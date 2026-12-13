@@ -279,6 +279,23 @@ fn tail_window(start: u64, length: u64, total: u64) -> bool {
     start > 0 && start.saturating_add(length) == total && start >= total / 2
 }
 
+/// GETs of one file generation that still count as start probing.
+const PROBE_GETS: u32 = 4;
+/// Media bytes served before the start probe is over (capped at a quarter).
+const PROBE_BYTES: u64 = 4 * 1024 * 1024;
+/// Time after publication during which reads count as start probing.
+const PROBE_WINDOW: Duration = Duration::from_secs(15);
+
+/// Whether a GET is part of a receiver's start probing of a file: one of the
+/// first few requests, soon after publication, before playback has consumed
+/// much of the file. A tail read then means the receiver needs the file's end
+/// before it plays. The same range later (a seek near the end) does not.
+fn start_probe(gets_before: u32, bytes_before: u64, total: u64, since_publish: Duration) -> bool {
+    gets_before < PROBE_GETS
+        && bytes_before < PROBE_BYTES.min(total / 4)
+        && since_publish < PROBE_WINDOW
+}
+
 /// `bytes=START-END` or a suffix `bytes=-N`: the reader asks for a fixed byte
 /// window. Open-ended `bytes=START-` is ordinary live/progressive reading.
 fn bounded_range(header: Option<&str>) -> bool {
@@ -299,6 +316,11 @@ struct Generation {
     first: AtomicBool,
     cancel: CancellationToken,
     live: LiveConsumption,
+    published: std::time::Instant,
+    /// GETs answered (file generations) and body bytes written so far,
+    /// counted while each response is still being written.
+    file_gets: AtomicU32,
+    body_bytes: AtomicU64,
 }
 impl Generation {
     fn mime(&self) -> &'static str {
@@ -345,8 +367,9 @@ struct Shared {
     clients: Mutex<VecDeque<Client>>,
     admission: tokio::sync::Mutex<()>,
     next_connection: AtomicU64,
-    /// The receiver read the end of a file before playing it (for example to
-    /// find its duration). It then needs a complete file, not a growing one.
+    /// The receiver read the end of a file while probing it before playback
+    /// (for example to find its duration). It then needs a complete file, not
+    /// a growing one. Learned only during start probing (see start_probe).
     tail_reads: AtomicBool,
     renderer: Ipv4Addr,
     server: String,
@@ -713,6 +736,9 @@ impl CastEndpoint {
             first: AtomicBool::new(false),
             cancel: CancellationToken::new(),
             live: LiveConsumption::default(),
+            published: std::time::Instant::now(),
+            file_gets: AtomicU32::new(0),
+            body_bytes: AtomicU64::new(0),
         });
         let output = PublishedMedia {
             uri: format!("http://{}{}", self.address, media.target),
@@ -956,7 +982,15 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         Body::File(file) => match protocol::byte_range(request.range.as_deref(), file.length) {
             ByteRange::Full => (200, Some(file.length), None, 0),
             ByteRange::Partial { start, length } => {
-                if !head && tail_window(start, length, file.length) {
+                if !head
+                    && tail_window(start, length, file.length)
+                    && start_probe(
+                        media.file_gets.load(Ordering::Acquire),
+                        media.body_bytes.load(Ordering::Acquire),
+                        file.length,
+                        media.published.elapsed(),
+                    )
+                {
                     shared.tail_reads.store(true, Ordering::Release);
                 }
                 (206, Some(length), Some((start, length, file.length)), start)
@@ -967,6 +1001,9 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
     writer.status = Some(status);
     if !head && matches!(status, 200 | 206) {
         shared.diag.accepted_get(media.id);
+        if matches!(media.body, Body::File(_)) {
+            media.file_gets.fetch_add(1, Ordering::AcqRel);
+        }
     }
     if head || matches!(media.body, Body::File(_)) {
         writer.event(

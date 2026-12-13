@@ -1373,7 +1373,10 @@ async fn play_session(
         };
         let state = &mut app.native().cast;
         if state.reconnect.is_none() {
+            // A new explicit connection learns delivery and Seek behavior
+            // again; an automatic reconnect keeps what this receiver showed.
             state.auto_fallback = None;
+            state.seek_unreliable = false;
         }
         state.live_available = live_available;
         state.composite_refusal = None;
@@ -1531,6 +1534,7 @@ async fn play_session(
                 session_generation,
                 position,
                 None,
+                None,
             )
             .await?;
         attempted_output = output.is_some();
@@ -1652,7 +1656,7 @@ async fn play_session(
                 }
                 output = start_output(OutputContext { entry, context, id, client: &client,
                     endpoint: &endpoint, files: files.clone(), trace, connection, cancel, stop },
-                    session_generation, position, cached).await?;
+                    session_generation, position, None, cached).await?;
                 let Some(started) = &output else {
                     attempted_output = false;
                     continue;
@@ -1726,6 +1730,8 @@ async fn play_session(
             // differing Host setting regenerates it at the current position
             // once it has settled; a paused output regenerates on Play.
             let mut dsp_stale = false;
+            // A settled DSP edit restarts with these settings (start_output).
+            let mut settings_restart = None;
             if mode == Mode::File
                 && out.l1
                 && let Some(baked) = out.baked.clone()
@@ -1743,10 +1749,10 @@ async fn play_session(
                             out.regenerate = Some((wanted, Instant::now()));
                         } else if settled && control.is_none() && !out.paused {
                             control = Some(Control::Restart);
-                            update(id, |s| {
-                                s.control_busy = true;
-                                s.restart_started = Some(Instant::now());
+                            settings_restart = Some(SettingsRestart {
+                                started: Some(Instant::now()),
                             });
+                            update(id, |s| s.control_busy = true);
                         }
                     }
                 }
@@ -1855,6 +1861,13 @@ async fn play_session(
                     Control::Next | Control::ProgramChanged | Control::Restart | Control::Play | Control::Pause | Control::Seek(_) => {
                         let next = matches!(control, Control::Next | Control::ProgramChanged);
                         let retain_pause = matches!(control, Control::Restart | Control::Seek(_)) && out.paused;
+                        // New file settings: a settled edit while playing, or Play
+                        // after an edit made while paused (no compensation then).
+                        let settings = match control {
+                            Control::Restart => settings_restart,
+                            Control::Play if dsp_stale => Some(SettingsRestart { started: None }),
+                            _ => None,
+                        };
                         let position = if let Control::Seek(target) = control {
                             target
                         } else if next {
@@ -1897,6 +1910,7 @@ async fn play_session(
                                 },
                                 session_generation,
                                 (snap.playback_generation, position),
+                                settings,
                                 if next { cached } else { None },
                             )
                             .await?;
@@ -3504,13 +3518,34 @@ struct OutputContext<'a> {
     cancel: &'a CancellationToken,
     stop: &'a Arc<AtomicBool>,
 }
+/// A restart that renders the current Host DSP settings into a new file.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SettingsRestart {
+    /// The receiver kept playing while the file was rebuilt: the new output
+    /// resumes after the preparation time. None when the output was paused.
+    pub started: Option<Instant>,
+}
+
+/// Where a file restart must resume: the anchor position plus the time the
+/// receiver kept playing since the restart began, within the duration.
+fn compensated_position(position: f64, settings: Option<SettingsRestart>, duration: f64) -> f64 {
+    settings.and_then(|s| s.started).map_or(position, |at| {
+        bounded_position(position + at.elapsed().as_secs_f64(), duration)
+    })
+}
+
+/// `settings` and the compensation belong to the anchor's program only: a
+/// newer program starts at 0 without them.
 async fn start_output(
     mut resources: OutputContext<'_>,
     session_generation: u64,
     anchor: (u64, f64),
+    settings: Option<SettingsRestart>,
     mut cached: Option<(String, media::Prepared)>,
 ) -> Result<Option<Output>, ApiError> {
     let mut seek_retried = false;
+    // After a receiver dropped the Seek: rebuild the file at this target.
+    let mut rebuild_at = None;
     loop {
         let input = with_app(|app| {
             let input = app.native_cast_input()?;
@@ -3538,11 +3573,14 @@ async fn start_output(
         if matches!(resources.entry, EnteredBy::AutoAdvance) && generation != anchor.0 {
             resources.entry = EnteredBy::ManualSelect;
         }
-        let position = if generation == anchor.0 {
-            anchor.1
-        } else {
-            0.0
-        };
+        let same_program = generation == anchor.0;
+        let position = if same_program { anchor.1 } else { 0.0 };
+        let settings = settings.filter(|_| same_program);
+        let duration = input
+            .current_item
+            .as_ref()
+            .and_then(|item| item.selected_durations.first().copied())
+            .unwrap_or(0) as f64;
         let cancel = resources.cancel.child_token();
         let attempt = start_output_once(
             OutputContext {
@@ -3552,7 +3590,12 @@ async fn start_output(
             input,
             mode,
             reason,
-            position,
+            Resume {
+                position,
+                settings,
+                rebuild_at: rebuild_at.filter(|_| same_program),
+                duration,
+            },
             cached.take(),
         );
         tokio::pin!(attempt);
@@ -3571,14 +3614,16 @@ async fn start_output(
         }
         // The first attempt has already retired its producer and URI. Retry the
         // same anchor only while this connection still owns this program.
-        // A receiver that dropped the Seek is retried once from the keyframe
-        // before the position (seek_unreliable is now set for the session).
+        // A receiver that dropped the Seek is retried once with a file that
+        // starts at the keyframe before the compensated target, measured now
+        // (seek_unreliable is set for the session).
         if result
             .as_ref()
             .is_err_and(|e| e.code == "cast_seek_ignored")
             && !seek_retried
         {
             seek_retried = true;
+            rebuild_at = same_program.then(|| compensated_position(position, settings, duration));
             continue;
         }
         let fallback = result.as_ref().err().and_then(|e| match e.code.as_str() {
@@ -3624,17 +3669,50 @@ async fn start_output(
 
 /// Result of positioning a just-started file with SOAP Seek.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SeekOutcome {
+pub(super) enum SeekOutcome {
+    /// RelTime moved to the target (within the elapsed play time).
     Verified,
-    /// The receiver reports no usable RelTime; keep the Seek and its clock.
+    /// The receiver reports no usable RelTime, or the target is too close to
+    /// the file start to tell; keep the Seek, RelTime polls correct the clock.
     Unconfirmed,
-    /// RelTime stayed near the file start: the receiver dropped the Seek.
+    /// RelTime stayed outside the target window after two Seeks.
     Ignored,
+    /// The receiver never reported PLAYING; no Seek was sent.
+    NotPlaying,
+    /// The Seek request itself failed (SOAP fault, transport error).
+    RequestFailed,
+}
+impl SeekOutcome {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Ignored => "ignored",
+            Self::NotPlaying => "not_playing",
+            Self::RequestFailed => "request_failed",
+        }
+    }
+    /// The receiver cannot be positioned by Seek: rebuild at the target.
+    fn needs_rebuild(self) -> bool {
+        matches!(self, Self::Ignored | Self::NotPlaying | Self::RequestFailed)
+    }
+}
+
+/// RelTime is often whole seconds and may lag the Seek a little.
+const SEEK_TOLERANCE_S: f64 = 3.0;
+
+/// Whether a RelTime reading shows an applied Seek to `offset`: not before it
+/// (minus tolerance) and not beyond the time played since the Seek (plus
+/// tolerance), so a receiver still reporting an old, later position fails.
+pub(super) fn seek_applied(at: f64, offset: f64, played: f64) -> bool {
+    at + SEEK_TOLERANCE_S >= offset && at <= offset + played.max(0.0) + SEEK_TOLERANCE_S
 }
 
 /// Seek a started file once the receiver plays it. Some receivers (an IJK
 /// player) answer a Seek sent during TRANSITIONING with 200 OK and then play
 /// from the start, so wait for PLAYING, confirm with RelTime and retry once.
+/// Bounds: PLAYING wait 6 s, then at most two Seeks with a 4 s check each
+/// (each SOAP call has its own timeout; a call may end past a deadline).
 async fn seek_started_file(
     client: &ControlClient,
     trace: &SessionTrace,
@@ -3645,8 +3723,6 @@ async fn seek_started_file(
 ) -> Result<(SeekOutcome, u8), ApiError> {
     const PLAYING_WAIT: Duration = Duration::from_secs(6);
     const VERIFY_WAIT: Duration = Duration::from_secs(4);
-    // RelTime is often whole seconds and may lag the Seek a little.
-    const TOLERANCE_S: f64 = 3.0;
     let pause = |d: Duration| async move {
         tokio::select! {
             biased;
@@ -3658,21 +3734,35 @@ async fn seek_started_file(
     loop {
         let op = soap(client.get_transport_info(cancel)).await;
         trace.record_operation(Some(connection), Some(output_id), &op);
-        if matches!(op.result, Ok(TransportState::Playing)) || Instant::now() >= playing_by {
+        if matches!(op.result, Ok(TransportState::Playing)) {
             break;
+        }
+        if Instant::now() >= playing_by {
+            return Ok((SeekOutcome::NotPlaying, 0));
         }
         pause(Duration::from_millis(250)).await?;
     }
     let mut attempts = 0u8;
     loop {
         attempts += 1;
-        record(
+        let sent = record(
             trace,
             connection,
             Some(output_id),
             soap(client.seek(Duration::from_secs_f64(offset), cancel)).await,
-        )?;
-        let verify_by = Instant::now() + VERIFY_WAIT;
+        );
+        if cancel.is_cancelled() {
+            return Err(error("cancelled"));
+        }
+        if sent.is_err() {
+            return Ok((SeekOutcome::RequestFailed, attempts));
+        }
+        // Too close to the file start: 0 s and the target look the same.
+        if offset <= SEEK_TOLERANCE_S {
+            return Ok((SeekOutcome::Unconfirmed, attempts));
+        }
+        let seeked = Instant::now();
+        let verify_by = seeked + VERIFY_WAIT;
         let mut seen = None;
         while Instant::now() < verify_by {
             pause(Duration::from_millis(500)).await?;
@@ -3680,7 +3770,7 @@ async fn seek_started_file(
             trace.record_operation(Some(connection), Some(output_id), &op);
             if let Ok(Some(at)) = op.result.map(|info| info.position) {
                 let at = at.as_secs_f64();
-                if at + TOLERANCE_S >= offset {
+                if seek_applied(at, offset, seeked.elapsed().as_secs_f64()) {
                     return Ok((SeekOutcome::Verified, attempts));
                 }
                 seen = Some(at);
@@ -3764,14 +3854,67 @@ async fn live_consumption(
     )
 }
 
+/// Where an output starts and how a file restart reaches that point.
+#[derive(Clone, Copy, Debug)]
+struct Resume {
+    /// Anchor position on the source timeline.
+    position: f64,
+    /// New file settings for the anchor's program (compensation source).
+    settings: Option<SettingsRestart>,
+    /// Rebuild the file at this target without Seek (the receiver dropped one).
+    rebuild_at: Option<f64>,
+    /// Item duration in seconds when known (0 otherwise), for bounding targets.
+    duration: f64,
+}
+
+/// A stop flag for one attempt's media preparation, set when the attempt is
+/// cancelled (a newer program) or the connection stops. Preparation of a
+/// superseded program ends at once instead of finishing a complete render.
+/// A published growing file keeps rendering until its generation is
+/// abandoned or the connection stops. The watcher ends with the last flag.
+pub(super) fn attempt_stop(
+    cancel: &CancellationToken,
+    connection: &Arc<AtomicBool>,
+) -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let watch = Arc::downgrade(&flag);
+    let (cancel, connection) = (cancel.clone(), connection.clone());
+    tokio::spawn(async move {
+        while let Some(flag) = watch.upgrade() {
+            if connection.load(Ordering::Acquire) {
+                flag.store(true, Ordering::Release);
+                break;
+            }
+            drop(flag);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    if let Some(flag) = watch.upgrade() {
+                        flag.store(true, Ordering::Release);
+                    }
+                    break;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+        }
+    });
+    flag
+}
+
 async fn start_output_once(
     resources: OutputContext<'_>,
     snap: crate::app_state::native_session::NativeCastInput,
     mode: Mode,
     reason: diagnostics::DeliveryReason,
-    position: f64,
+    resume: Resume,
     cached: Option<(String, media::Prepared)>,
 ) -> Result<Output, ApiError> {
+    let Resume {
+        position,
+        settings,
+        rebuild_at,
+        duration: known_duration,
+    } = resume;
     let OutputContext {
         entry,
         context,
@@ -3813,8 +3956,14 @@ async fn start_output_once(
         s.generation
     })
     .ok_or_else(|| error("cancelled"))?;
-    let restart_started = update(id, |s| s.restart_started.take()).flatten();
     let seek_unreliable = with_app(|app| Ok(app.native().cast.seek_unreliable))?;
+    // A receiver known to drop Seek gets a file that already starts at the
+    // compensated target (measured before preparation); no Seek follows.
+    let rebuild_at = rebuild_at.or_else(|| {
+        (mode == Mode::File && seek_unreliable && settings.is_some())
+            .then(|| compensated_position(position, settings, known_duration))
+    });
+    let render_stop = attempt_stop(cancel, stop);
     let output_id = trace.begin_output(
         &client.renderer().context,
         OutputConfig {
@@ -3884,7 +4033,10 @@ async fn start_output_once(
         // growing file; it gets a complete render instead.
         let tail_reader = endpoint.reads_file_tail();
         let prepared = match cached.filter(|(key, prepared)| {
-            *key == media_key(&item) && position == 0.0 && prepared.baked == wanted
+            *key == media_key(&item)
+                && position == 0.0
+                && rebuild_at.is_none()
+                && prepared.baked == wanted
         }) {
             Some((_, prepared)) => {
                 prefetch_hit = true;
@@ -3895,10 +4047,10 @@ async fn start_output_once(
                 files,
                 item.clone(),
                 wanted,
-                position,
-                seek_unreliable || with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
+                rebuild_at.unwrap_or(position),
+                rebuild_at.is_some() || with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
                 tail_reader,
-                stop.clone(),
+                render_stop.clone(),
             )
             .await
             .map_err(|_| error("cast_prepare_failed"))??,
@@ -3928,6 +4080,24 @@ async fn start_output_once(
         .map_err(|_| error("cast_publish_failed"))?
     };
     trace.prepared(output_id, prefetch_hit);
+    // Preparation can outlast a program change: publish only for the current
+    // program and connection operation.
+    let current = with_app(|app| {
+        Ok(app.native_cast_program_matches(snap.playback_generation)
+            && app.native().cast.operation == id)
+    })?;
+    if cancel.is_cancelled() || !current {
+        if let Some(producer) = live {
+            producer.stop().await;
+        }
+        endpoint.clear_generation();
+        trace.complete_output(output_id, Default::default());
+        return Err(error(if cancel.is_cancelled() {
+            "cancelled"
+        } else {
+            "stale_player"
+        }));
+    }
     let sinks = query_capabilities(client, id, trace, connection, Some(output_id), cancel).await;
     let auto_live = mode == Mode::Live
         && matches!(
@@ -3980,18 +4150,20 @@ async fn start_output_once(
         }
     }
     // A file restarted while the receiver kept playing resumes after the
-    // preparation time, not at the moment the restart began.
-    let target = restart_started
-        .filter(|_| mode == Mode::File)
-        .map_or(position, |at| {
-            bounded_position(position + at.elapsed().as_secs_f64(), duration)
-        });
+    // preparation time, not at the moment the restart began. A rebuilt file
+    // already starts there; a growing file plays from its keyframe origin.
+    let (strategy, target) = if rebuild_at.is_some() {
+        ("rebuild", rebuild_at.unwrap_or(position))
+    } else if growing_file && !complete_render {
+        ("growing_origin", file_origin)
+    } else {
+        (
+            "seek",
+            compensated_position(position, settings.filter(|_| mode == Mode::File), duration),
+        )
+    };
     let mut file_start = None;
-    if started.is_ok()
-        && mode == Mode::File
-        && (!growing_file || complete_render)
-        && target > file_origin
-    {
+    if started.is_ok() && mode == Mode::File && strategy == "seek" && target > file_origin {
         match seek_started_file(
             client,
             trace,
@@ -4006,33 +4178,27 @@ async fn start_output_once(
             Err(e) => started = Err(e),
         }
     }
-    if mode == Mode::File && (restart_started.is_some() || file_start.is_some() || complete_render)
+    if mode == Mode::File
+        && (settings.is_some() || file_start.is_some() || complete_render || rebuild_at.is_some())
     {
         trace.file_restart(
             output_id,
             diagnostics::FileRestart {
+                strategy,
                 target_s: (target * 10.0).round() / 10.0,
                 origin_s: (file_origin * 10.0).round() / 10.0,
                 compensation_ms: ((target - position).max(0.0) * 1000.0) as u64,
                 complete_render,
                 seek_attempts: file_start.map_or(0, |(_, attempts)| attempts),
-                seek: match file_start.map(|(outcome, _)| outcome) {
-                    None => "not_needed",
-                    Some(SeekOutcome::Verified) => "verified",
-                    Some(SeekOutcome::Unconfirmed) => "unconfirmed",
-                    Some(SeekOutcome::Ignored) => "ignored",
-                },
+                seek: file_start.map_or("not_needed", |(outcome, _)| outcome.code()),
             },
         );
     }
-    let seek_ignored = file_start.is_some_and(|(outcome, _)| outcome == SeekOutcome::Ignored);
-    if seek_ignored && !seek_unreliable {
-        // This receiver plays the file from its start. Rebuild once at the
-        // keyframe before the target (start_output) and remember it.
-        update(id, |s| {
-            s.seek_unreliable = true;
-            s.restart_started = restart_started;
-        });
+    if file_start.is_some_and(|(outcome, _)| outcome.needs_rebuild()) && !seek_unreliable {
+        // This receiver cannot be positioned by Seek (dropped, refused or not
+        // playing yet). Remember it for this connection and rebuild once at
+        // the keyframe before the compensated target (start_output).
+        update(id, |s| s.seek_unreliable = true);
         endpoint.clear_generation();
         trace.complete_output(output_id, Default::default());
         return Err(error("cast_seek_ignored"));

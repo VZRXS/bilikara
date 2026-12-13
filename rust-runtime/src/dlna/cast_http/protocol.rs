@@ -358,6 +358,11 @@ impl Writer<'_> {
             deadline = tokio::time::Instant::now() + WRITE_STALL;
             if body {
                 self.bytes += size as u64;
+                if let Some(generation) = self.generation {
+                    generation
+                        .body_bytes
+                        .fetch_add(size as u64, std::sync::atomic::Ordering::AcqRel);
+                }
                 if let Some(g) = self.generation {
                     self.shared.diag.written(size, g.id);
                     if !g.first.swap(true, Ordering::AcqRel) {

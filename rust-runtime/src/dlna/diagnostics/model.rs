@@ -261,6 +261,10 @@ pub(crate) struct LiveConsumption {
 /// seconds and fixed codes, no paths or titles.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub(crate) struct FileRestart {
+    /// How the file reached the target: seek (Seek after Play), rebuild (a
+    /// file starting at the keyframe before the target, no Seek) or
+    /// growing_origin (a growing render plays from its keyframe origin).
+    pub strategy: &'static str,
     /// Source second the output had to resume at (after preparation time).
     pub target_s: f64,
     /// Source second at the first keyframe of the published file.
@@ -270,6 +274,7 @@ pub(crate) struct FileRestart {
     /// The L1 render was completed before publication (tail-reading receiver).
     pub complete_render: bool,
     pub seek_attempts: u8,
-    /// not_needed, verified, unconfirmed or ignored.
+    /// not_needed, verified, unconfirmed, ignored, not_playing or
+    /// request_failed.
     pub seek: &'static str,
 }

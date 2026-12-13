@@ -130,40 +130,105 @@ fn file_tail_windows_are_recognized() {
 }
 
 #[test]
-fn a_receiver_that_reads_a_file_tail_is_remembered_for_the_session() {
+fn start_probe_covers_the_first_requests_before_much_of_the_file_is_read() {
+    let total = 100 * 1024 * 1024;
+    let soon = Duration::from_secs(1);
+    assert!(start_probe(0, 0, total, soon));
+    // An IJK-style probe: one 1 MiB head window, then the tail.
+    assert!(start_probe(1, 1 << 20, total, soon));
+    assert!(
+        !start_probe(PROBE_GETS, 0, total, soon),
+        "too many requests"
+    );
+    assert!(
+        !start_probe(1, PROBE_BYTES, total, soon),
+        "playback consumed data"
+    );
+    assert!(!start_probe(1, 0, total, PROBE_WINDOW), "too late");
+    // Small files: a quarter of the file read means playback started.
+    assert!(start_probe(1, 249_999, 1_000_000, soon));
+    assert!(!start_probe(1, 250_000, 1_000_000, soon));
+}
+
+fn million_byte_file(endpoint: &CastEndpoint, temp: &Temp, generation: u64) -> PublishedMedia {
+    let contents = (0..1_000_000u32).map(|i| i as u8).collect::<Vec<_>>();
+    let path = temp.file(&format!("complete-{generation}.ts"), &contents);
+    endpoint
+        .publish(
+            generation,
+            Body::File(FileBody {
+                path,
+                length: 1_000_000,
+                mp4: false,
+                converted: false,
+                growth: None,
+                _lease: None,
+            }),
+            TsMime::Mp2t,
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_receiver_that_reads_a_file_tail_while_probing_is_remembered_for_the_session() {
     run(async {
         let temp = Temp::new();
-        let path = temp.file("complete.ts", b"0123456789");
         let endpoint = endpoint().await;
-        let media = endpoint
-            .publish(
-                1,
-                Body::File(FileBody {
-                    path: path.clone(),
-                    length: 10,
-                    mp4: false,
-                    converted: false,
-                    growth: None,
-                    _lease: None,
-                }),
-                TsMime::Mp2t,
-            )
-            .unwrap();
-        let head = request(&endpoint, "GET", &media.uri, "Range: bytes=0-3\r\n").await;
+        let media = million_byte_file(&endpoint, &temp, 1);
+        let head = request(&endpoint, "GET", &media.uri, "Range: bytes=0-65535\r\n").await;
         assert_eq!(head.status, 206);
-        assert_eq!(head.body().await, b"0123");
-        let probe = request(&endpoint, "HEAD", &media.uri, "Range: bytes=6-9\r\n").await;
+        assert_eq!(head.body().await.len(), 65_536);
+        let probe = request(
+            &endpoint,
+            "HEAD",
+            &media.uri,
+            "Range: bytes=990000-999999\r\n",
+        )
+        .await;
         assert_eq!(probe.status, 206);
         assert!(
             !endpoint.reads_file_tail(),
             "head reads and HEAD do not count"
         );
-        let tail = request(&endpoint, "GET", &media.uri, "Range: bytes=6-9\r\n").await;
+        let tail = request(
+            &endpoint,
+            "GET",
+            &media.uri,
+            "Range: bytes=990000-999999\r\n",
+        )
+        .await;
         assert_eq!(tail.status, 206);
-        assert_eq!(tail.body().await, b"6789");
+        assert_eq!(tail.body().await.len(), 10_000);
         assert!(endpoint.reads_file_tail());
         endpoint.clear_generation();
         assert!(endpoint.reads_file_tail(), "kept for the receiver session");
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
+fn a_seek_into_the_last_quarter_during_playback_is_not_a_tail_probe() {
+    run(async {
+        let temp = Temp::new();
+        let endpoint = endpoint().await;
+        let media = million_byte_file(&endpoint, &temp, 1);
+        // Ordinary playback reads the first 300 KB of an open-ended request.
+        let mut playing = request(&endpoint, "GET", &media.uri, "Range: bytes=0-\r\n").await;
+        assert_eq!(playing.status, 206);
+        let mut played = vec![0; 300_000];
+        timeout(
+            Duration::from_secs(5),
+            playing.socket.read_exact(&mut played),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // The user then seeks to 75%: an open range ending at the file end.
+        let seek = request(&endpoint, "GET", &media.uri, "Range: bytes=750000-\r\n").await;
+        assert_eq!(seek.status, 206);
+        assert_eq!(seek.body().await.len(), 250_000);
+        drop(playing);
+        assert!(!endpoint.reads_file_tail());
         endpoint.shutdown().await;
     });
 }

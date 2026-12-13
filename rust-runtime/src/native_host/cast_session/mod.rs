@@ -202,11 +202,10 @@ pub(crate) struct State {
     pub trace: Option<Arc<SessionTrace>>,
     pub worker_started: bool,
     pub worker_mutation: bool,
-    /// A file DSP restart began here while the receiver kept playing; the
-    /// new output resumes after the preparation time (consumed once).
-    pub restart_started: Option<std::time::Instant>,
-    /// This receiver dropped a confirmed Seek in this session: restarted
-    /// files start at the keyframe before the position instead.
+    /// This receiver could not be positioned by Seek on this connection:
+    /// restarted files start at the keyframe before the target instead.
+    /// Cleared by a new explicit connection; an automatic reconnect to the
+    /// same receiver keeps it.
     pub seek_unreliable: bool,
     /// File delivery: Host DSP settings differ from the file being played
     /// and a regenerated file is pending.
