@@ -1656,9 +1656,20 @@ fn local_play_intent_cancels_backoff_but_a_requested_seek_reports_it() {
             // A requested control reports the recovery instead of silently
             // ending it; the user picks local playback or a retry explicitly
             // (playback_controls_during_recovery_report_it_and_offer_local_or_retry).
+            let before = host.snapshot();
             let refused = host.post("/api/player/control", json!({"action":"seek-absolute","item_id":item["id"],"playback_generation":generation,"target_seconds":31})).unwrap_err();
             assert_eq!(refused.code, "cast_recovering");
-            assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
+            let after = host.snapshot();
+            assert_eq!(after["cast"]["auto_reconnect"]["attempt"], 1);
+            // The refused seek leaves the paused handback and its program as they were.
+            for key in [
+                "player_control_command",
+                "playback_generation",
+                "player_status",
+            ] {
+                assert_eq!(after[key], before[key], "{key}");
+            }
+            assert_eq!(after["cast"]["resume"], before["cast"]["resume"]);
             continue;
         }
         // Actual local playback the Host reports still takes precedence.
@@ -3978,6 +3989,11 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     let play = json!({"action":"play","item_id":item,"playback_generation":generation});
     worker::restore(operation, Some("cast_receiver_unreachable".into()));
     let held = host.snapshot()["player_control_command"].clone();
+    let recovery_id = host.snapshot()["media_output"]["recovery"]["id"]
+        .as_u64()
+        .unwrap();
+    let ends = || with_app(|app| Ok(app.cast_session_ends())).unwrap();
+    let ends_before = ends();
 
     // Automatic reconnect: controls report the recovery and keep the cast.
     for refused in [
@@ -3998,7 +4014,17 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
         assert_eq!(recovery["retry_available"], false);
         let remaining = recovery["remaining_ms"].as_u64().unwrap();
         assert!(remaining > 0 && remaining <= 30_000, "{remaining}");
+        // The refusal names its recovery and carries the snapshot it was
+        // made against, so a client can tell a late refusal from a live one.
+        assert_eq!(recovery["id"], recovery_id);
+        assert_eq!(
+            refused.extra["data"]["media_output"]["recovery"]["id"],
+            recovery_id
+        );
+        assert!(refused.extra["data"]["state_revision"].is_u64());
     }
+    // Ordinary refusals are not session ends.
+    assert_eq!(ends(), ends_before);
     let snapshot = host.snapshot();
     assert_eq!(snapshot["playback_generation"], generation);
     assert_eq!(snapshot["cast"]["auto_reconnect"]["attempt"], 1);
@@ -4009,7 +4035,8 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
         remote_view["media_output"]["recovery"]["phase"],
         "recovering"
     );
-    let early = as_remote("/api/player/cast-recovery", json!({"action":"retry"})).unwrap_err();
+    let action = |action: &str, id: u64| json!({"action":action,"recovery_id":id});
+    let early = as_remote("/api/player/cast-recovery", action("retry", recovery_id)).unwrap_err();
     assert_eq!(early.code, "cast_recovering");
     assert_eq!(early.extra["recovery"]["retry_available"], false);
 
@@ -4027,6 +4054,9 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     assert_eq!(refused.extra["recovery"]["phase"], "waiting_network");
     assert_eq!(refused.extra["recovery"]["retry_available"], true);
     assert!(refused.extra["recovery"]["remaining_ms"].as_u64().unwrap() <= 600_000);
+    // The wait continues the same recovery.
+    assert_eq!(refused.extra["recovery"]["id"], recovery_id);
+    assert_eq!(ends(), ends_before);
     let wake = with_app(|app| {
         let state = &mut app.native().cast;
         state.worker_started = true;
@@ -4041,7 +4071,11 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
             .clone())
     })
     .unwrap();
-    as_remote("/api/player/cast-recovery", json!({"action":"retry"})).unwrap();
+    // A duplicate retry (a second tap or a second client) for the same
+    // recovery only wakes it again; an action naming another recovery is refused.
+    as_remote("/api/player/cast-recovery", action("retry", recovery_id)).unwrap();
+    host.post("/api/player/cast-recovery", action("retry", recovery_id))
+        .unwrap();
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -4051,10 +4085,28 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
                 .await
                 .unwrap()
         });
+    let other = as_remote(
+        "/api/player/cast-recovery",
+        action("local", recovery_id + 1),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (other.status, other.code.as_str()),
+        (409, "cast_not_recovering")
+    );
+    let waiting = host.snapshot();
+    assert_eq!(waiting["media_output"]["recovery"]["id"], recovery_id);
+    assert_eq!(
+        waiting["media_output"]["recovery"]["phase"],
+        "waiting_network"
+    );
+    assert_eq!(waiting["player_control_command"], held);
     for invalid in [
         json!({}),
-        json!({"action":"disconnect"}),
-        json!({"action":"local","x":1}),
+        json!({"action":"local"}),
+        json!({"action":"local","recovery_id":recovery_id.to_string()}),
+        json!({"action":"disconnect","recovery_id":recovery_id}),
+        json!({"action":"local","recovery_id":recovery_id,"x":1}),
     ] {
         assert_eq!(
             as_remote("/api/player/cast-recovery", invalid)
@@ -4066,7 +4118,7 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
 
     // Local playback: the cast ends and the receiver's playing state continues
     // locally at the recovery position once the worker drains.
-    as_remote("/api/player/cast-recovery", json!({"action":"local"})).unwrap();
+    as_remote("/api/player/cast-recovery", action("local", recovery_id)).unwrap();
     let drained = with_app(|app| {
         let state = &mut app.native().cast;
         assert!(state.reconnect.is_none());
@@ -4082,9 +4134,15 @@ fn playback_controls_during_recovery_report_it_and_offer_local_or_retry() {
     assert!(local["media_output"]["recovery"].is_null());
     assert_eq!(local["player_control_command"]["play_intent"], true);
     assert_eq!(local["player_control_command"]["target_seconds"], 21.0);
-    // A late second action changes nothing; local controls work again.
-    let late = as_remote("/api/player/cast-recovery", json!({"action":"retry"})).unwrap_err();
-    assert_eq!(late.code, "cast_not_recovering");
+    // A late second action (A -> end) changes nothing; local controls work again.
+    for late in ["retry", "local"] {
+        let late = as_remote("/api/player/cast-recovery", action(late, recovery_id)).unwrap_err();
+        assert_eq!(late.code, "cast_not_recovering");
+    }
+    assert_eq!(
+        host.snapshot()["player_control_command"],
+        local["player_control_command"]
+    );
     as_remote("/api/player/control", play).unwrap();
 }
 
@@ -4191,4 +4249,219 @@ fn cast_session_ends_survive_a_host_restart_in_the_diagnostics_export() {
     let after = ends();
     assert_eq!(summary(&after), expected);
     assert!(with_app(|app| Ok(app.native_diagnostics()["cast"].is_null())).unwrap());
+}
+
+/// Casting state for the recovery tests: a receiver that owns playback at
+/// 21 s of the current program. Returns the session's operation.
+fn cast_for_recovery(host: &Host) -> u64 {
+    let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.reconnect = None;
+        state.pending = None;
+        state.operation += 1;
+        state.playback_generation = generation;
+        state.owns_playback = true;
+        state.output_enabled = true;
+        state.connected = true;
+        state.selected = Some("receiver".into());
+        state.position = 21.0;
+        state.paused = false;
+        Ok(state.operation)
+    })
+    .unwrap()
+}
+
+fn recovery_id(host: &Host) -> u64 {
+    host.snapshot()["media_output"]["recovery"]["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The worker takes the queued request (it is now running or waiting on it).
+fn worker_takes_request(start_worker: bool) -> (u64, Option<Request>) {
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        let request = state.pending.take();
+        state.worker_started = start_worker;
+        Ok((state.operation, request))
+    })
+    .unwrap()
+}
+
+fn ack_commands(host: &Host) {
+    for _ in 0..4 {
+        let seq = host.snapshot()["player_control_command"]["seq"].clone();
+        if seq.is_null() {
+            return;
+        }
+        host.post("/api/player/control-ack", json!({"seq":seq}))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_recovery_that_reacquired_its_output_still_reports_itself() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let operation = cast_for_recovery(&host);
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    let id = recovery_id(&host);
+    // The reconnect attempt has reacquired the output but is not Active yet.
+    worker_takes_request(true);
+    with_app(|app| {
+        let state = &mut app.native().cast;
+        state.owns_playback = true;
+        state.phase = Phase::Connecting;
+        Ok(())
+    })
+    .unwrap();
+    let snapshot = host.snapshot();
+    let generation = snapshot["playback_generation"].clone();
+    let item = snapshot["current_item"]["id"].clone();
+    for (path, body) in [
+        (
+            "/api/player/control",
+            json!({"action":"pause","item_id":item,"playback_generation":generation}),
+        ),
+        (
+            "/api/player/next",
+            json!({"playback_generation":generation}),
+        ),
+    ] {
+        let refused = host.post(path, body).unwrap_err();
+        assert_eq!(
+            (refused.status, refused.code.as_str()),
+            (409, "cast_recovering"),
+            "{path}"
+        );
+        assert_eq!(refused.extra["recovery"]["id"], id);
+    }
+    // The way out is still offered and works.
+    host.post(
+        "/api/player/cast-recovery",
+        json!({"action":"local","recovery_id":id}),
+    )
+    .unwrap();
+    let (disconnect, request) = worker_takes_request(false);
+    assert!(matches!(request, Some(Request::Disconnect)));
+    worker::restore(disconnect, None);
+    assert_eq!(host.snapshot()["media_output"]["target"], "local");
+}
+
+#[test]
+fn recovery_local_hands_back_once_without_overwriting_later_commands() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for pause in [true, false] {
+        let host = Host::new();
+        let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+        let operation = cast_for_recovery(&host);
+        worker::restore(operation, Some("cast_receiver_unreachable".into()));
+        let id = recovery_id(&host);
+        // The worker is waiting on its reconnect attempt.
+        let (attempt, _) = worker_takes_request(true);
+        host.post(
+            "/api/player/cast-recovery",
+            json!({"action":"local","recovery_id":id}),
+        )
+        .unwrap();
+        let handback = host.snapshot()["player_control_command"].clone();
+        assert_eq!(handback["target_seconds"], 21.0);
+        assert_eq!(handback["play_intent"], true);
+        ack_commands(&host);
+        // The user changes the song and then pauses or seeks it.
+        host.post(
+            "/api/player/next",
+            json!({"playback_generation":generation}),
+        )
+        .unwrap();
+        let next = host.snapshot();
+        let next_generation = next["playback_generation"].as_u64().unwrap();
+        assert!(next_generation > generation);
+        let item = next["current_item"]["id"].clone();
+        let command = if pause {
+            json!({"action":"pause","item_id":item,"playback_generation":next_generation})
+        } else {
+            json!({"action":"seek-absolute","item_id":item,"playback_generation":next_generation,"target_seconds":5})
+        };
+        host.post("/api/player/control", command).unwrap();
+        let user = host.snapshot()["player_control_command"].clone();
+        assert!(!user.is_null());
+        // Only now does the cancelled attempt return, then the Disconnect
+        // drains. Neither hands back again: the user's command stands.
+        worker::restore(attempt, Some("cancelled".into()));
+        assert_eq!(host.snapshot()["player_control_command"], user);
+        let (disconnect, request) = worker_takes_request(false);
+        assert!(matches!(request, Some(Request::Disconnect)));
+        assert!(disconnect > attempt);
+        worker::restore(disconnect, None);
+        let after = host.snapshot();
+        assert_eq!(after["player_control_command"], user, "pause={pause}");
+        assert_eq!(after["playback_generation"], next_generation);
+        assert_eq!(after["media_output"]["target"], "local");
+        assert!(with_app(|app| Ok(app.native().cast.local_handback.is_none())).unwrap());
+    }
+}
+
+#[test]
+fn an_action_for_an_ended_recovery_does_not_touch_the_next_one() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    // Recovery A ends through local playback.
+    let operation = cast_for_recovery(&host);
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    let a = recovery_id(&host);
+    worker_takes_request(true);
+    host.post(
+        "/api/player/cast-recovery",
+        json!({"action":"local","recovery_id":a}),
+    )
+    .unwrap();
+    let (disconnect, _) = worker_takes_request(false);
+    worker::restore(disconnect, None);
+    ack_commands(&host);
+    // A later cast loses its receiver: recovery B.
+    let operation = cast_for_recovery(&host);
+    worker::restore(operation, Some("cast_receiver_unreachable".into()));
+    let b = recovery_id(&host);
+    assert!(b > a);
+    let before = host.snapshot();
+    for action in ["local", "retry"] {
+        let late = host
+            .post(
+                "/api/player/cast-recovery",
+                json!({"action":action,"recovery_id":a}),
+            )
+            .unwrap_err();
+        assert_eq!(
+            (late.status, late.code.as_str()),
+            (409, "cast_not_recovering")
+        );
+    }
+    let after = host.snapshot();
+    for key in ["player_control_command", "playback_generation"] {
+        assert_eq!(after[key], before[key], "{key}");
+    }
+    assert_eq!(after["media_output"]["recovery"]["id"], b);
+    assert_eq!(
+        after["cast"]["auto_reconnect"],
+        before["cast"]["auto_reconnect"]
+    );
+    // B's own action still works.
+    worker_takes_request(true);
+    host.post(
+        "/api/player/cast-recovery",
+        json!({"action":"local","recovery_id":b}),
+    )
+    .unwrap();
+    let (disconnect, request) = worker_takes_request(false);
+    assert!(matches!(request, Some(Request::Disconnect)));
+    worker::restore(disconnect, None);
+    assert!(host.snapshot()["media_output"]["recovery"].is_null());
 }

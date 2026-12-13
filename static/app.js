@@ -3682,7 +3682,11 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
     durationSeconds: output.duration,
     canSkip: Boolean(currentItem),
   } : presentationPlaybackStateModel(session);
-  const busy = state.presentationHostControlBusy || (network && (output.busy || globalThis.BilikaraMediaOutput?.busy?.()));
+  // A reconnecting cast keeps its controls reachable: they open the
+  // recovery explanation rather than wait for the output to settle.
+  const recovering = network && Boolean(window.BilikaraCastRecovery?.active());
+  const busy = state.presentationHostControlBusy
+    || (network && !recovering && (output.busy || globalThis.BilikaraMediaOutput?.busy?.()));
   if (elements.presentationHostAnnouncement) {
     elements.presentationHostAnnouncement.hidden = !active;
     elements.presentationHostAnnouncement.setAttribute("aria-hidden", String(!active));
@@ -4302,15 +4306,29 @@ function offerCastRecoveryForLocalControl() {
   return Boolean(recovery && window.BilikaraCastRecovery.open(recovery));
 }
 
+// A seek that never reaches the player ends the drag and repaints the
+// authoritative position instead of leaving the thumb where it was dropped.
+function endPresentationHostScrub() {
+  if (!state.presentationHostProgressScrubbing) return;
+  state.presentationHostProgressScrubbing = false;
+  renderPresentationHostSurface();
+}
+
 async function handlePresentationHostControl(action, button) {
   const network = networkOutputOwnsPlayback();
-  if (!network && offerCastRecoveryForLocalControl()) return;
+  // Recovery comes first: while a cast reconnects the output is also busy,
+  // and the explanation must still open from a local or network control.
+  if (offerCastRecoveryForLocalControl()) {
+    endPresentationHostScrub();
+    return;
+  }
   if (
     (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos", "windows"].includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
     || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
     || !button
   ) {
+    if (!state.presentationHostControlBusy) endPresentationHostScrub();
     return;
   }
   const session = state.hostPlaybackSession;
@@ -4329,7 +4347,13 @@ async function handlePresentationHostControl(action, button) {
       if (action === "seek") body.target_seconds = Number(elements.presentationHostProgress?.value || 0);
       if (action === "seek-relative") body.delta_seconds = Number(button.dataset.delta || 0);
       if (action === "next") body.expected_queue_version = state.data.queue_version;
-      const outcome = await apiPostExactStateCommand("/api/player/control",body);
+      let outcome;
+      try {
+        outcome = await apiPostExactStateCommand("/api/player/control",body);
+      } catch (error) {
+        if (window.BilikaraCastRecovery?.offer(error)) return;
+        throw error;
+      }
       if (outcome.snapshotAccepted) render();
       if (outcome.commandApplied && castCompositedActive()
         && state.data.purek?.output?.target_room_id === connection) {
@@ -22523,7 +22547,13 @@ async function requestNextTrack(expectedPlaybackGeneration = null, expectedQueue
   expectedQueueVersion = expectedQueueVersion ?? state.data?.queue_version ?? null;
   if(networkOutputOwnsPlayback()) {
     const item=state.data?.current_item;if(!item)return false;
-    const next=await apiPost("/api/player/control",{action:"next-track",item_id:item.id,playback_generation:state.data.playback_generation,expected_queue_version:expectedQueueVersion ?? state.data.queue_version});
+    let next;
+    try {
+      next=await apiPost("/api/player/control",{action:"next-track",item_id:item.id,playback_generation:state.data.playback_generation,expected_queue_version:expectedQueueVersion ?? state.data.queue_version});
+    } catch (error) {
+      if (window.BilikaraCastRecovery?.offer(error)) return false;
+      throw error;
+    }
     if(acceptHostStateSnapshot(next))render();return true;
   }
   if (

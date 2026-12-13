@@ -1042,6 +1042,17 @@ fn previous_sessions_keep_terminal_stages_after_trace_capacity_and_reconnect() {
     assert_eq!(ends.len(), 3);
     assert!(ends.iter().all(|e| e["reason"] == "unknown"));
     assert!(!report.json().contains("192.168"));
+
+    // Recovery-exit API codes are kept as classified session outcomes.
+    for code in ["cast_recovering", "cast_not_recovering"] {
+        next.end_failure(code);
+        let report = next.report();
+        let ends = report.diagnostics()["cast"]["previous_sessions"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(ends.last().unwrap()["reason"], code);
+    }
 }
 
 #[test]

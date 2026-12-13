@@ -53,6 +53,8 @@ fn known_code(code: &str) -> bool {
                 | "cast_native_output_active"
                 | "purek_native_output_active"
                 | "cast_not_waiting"
+                | "cast_recovering"
+                | "cast_not_recovering"
                 | "cast_preferences_write_failed"
                 | "cast_receiver_volume_failed"
                 | "cast_reconnect_superseded"
@@ -164,6 +166,8 @@ mod tests {
             ("cast.error.cast_cancelled", "cast_cancelled"),
             ("ktv.error.receiver_connected", "ktv_receiver_connected"),
             ("ktv.error.scan_required", "ktv_scan_required"),
+            ("castRecovery.title", "cast_recovering"),
+            ("castRecovery.title", "cast_not_recovering"),
         ] {
             let row = json!({"key":key, "code":code});
             assert_eq!(recent_errors(&json!([row])), vec![row]);

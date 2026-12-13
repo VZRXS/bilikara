@@ -185,6 +185,8 @@ const SESSION_CODES: &[&str] = &[
     "cast_reconnect_superseded",
     "cast_network_wait_expired",
     "cast_reconnect_exhausted",
+    "cast_recovering",
+    "cast_not_recovering",
     "cast_backend_unavailable",
     "cast_prepare_failed",
     "cast_publish_failed",

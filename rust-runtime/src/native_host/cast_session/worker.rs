@@ -786,7 +786,9 @@ fn restore_with_output(
                 && state.playback_generation == generation
                 && let Some(device) = state.selected.clone()
             {
+                state.recovery_seq += 1;
                 retry = Some(Reconnect {
+                    id: state.recovery_seq,
                     cause: cause.to_owned(),
                     generation,
                     device,
@@ -948,13 +950,19 @@ fn restore_with_output(
                 .clone()
                 .map(|code| (session_ends::Event::Ended, code));
         }
+        // A recovery exit already handed back once for its Disconnect: that
+        // operation and every older one drain without handing back again.
+        let handed_back = state.local_handback.is_some_and(|owner| id <= owner);
+        if state.local_handback == Some(id) {
+            state.local_handback = None;
+        }
         let record = persisted.map(|(event, reason)| {
             session_end_record(event, reason, app_version, state.trace.as_deref())
         });
         if let Some(record) = record {
             app.cast_record_session_end(record);
         }
-        if hand_back && generation.is_some() {
+        if hand_back && generation.is_some() && !handed_back {
             hand_back_local(app, id)?;
         }
         app.native().revision += 1;

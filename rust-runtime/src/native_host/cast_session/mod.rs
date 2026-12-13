@@ -64,6 +64,8 @@ pub(crate) enum Request {
 
 #[derive(Clone)]
 pub(crate) struct Reconnect {
+    /// Identifies this recovery to clients: actions must name it.
+    id: u64,
     cause: String,
     generation: u64,
     room_generation: u64,
@@ -102,6 +104,11 @@ pub(crate) enum Control {
 
 #[derive(Default)]
 pub(crate) struct State {
+    /// Last recovery identifier issued (Reconnect::id).
+    pub(super) recovery_seq: u64,
+    /// The Disconnect operation whose recovery exit already handed back to
+    /// local playback: it and every older operation must not hand back again.
+    pub(super) local_handback: Option<u64>,
     pub self_test: self_test::State,
     pub self_test_handoff_active: bool,
     pub delivered: bool,
@@ -423,6 +430,7 @@ impl State {
         }
         self.held_output = None;
         self.reconnect = None;
+        self.local_handback = None;
         if matches!(&request, Request::Connect { .. }) {
             self.duration = 0.0;
             self.receiver_state = None;
@@ -497,7 +505,7 @@ impl State {
         let retry = self.reconnect.as_ref()?;
         let waiting = self.phase == Phase::WaitingNetwork;
         Some(
-            json!({"phase":if waiting {"waiting_network"} else {"recovering"},
+            json!({"id":retry.id,"phase":if waiting {"waiting_network"} else {"recovering"},
             "remaining_ms":retry.deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u64,
             "retry_available":waiting}),
         )
@@ -1281,6 +1289,10 @@ pub(crate) fn enqueue(app: &mut crate::app_state::AppState, body: &Value) -> Res
         ));
     }
     let state = &mut app.native().cast;
+    // An output reacquired by a reconnect owns playback before it is Active.
+    if let Some(error) = state.recovery_error() {
+        return Err(error);
+    }
     if !state.owns_playback || state.phase != Phase::Active {
         return Err(ApiError::new(409, "cast_not_active", "Cast is not active"));
     }
@@ -1341,17 +1353,21 @@ pub(crate) fn recovery_action(
     body: &Value,
 ) -> Result<(), ApiError> {
     let action = match body.as_object() {
-        Some(fields) if fields.len() == 1 => body["action"].as_str(),
+        Some(fields) if fields.len() == 2 => body["action"].as_str(),
         _ => None,
     }
     .filter(|action| matches!(*action, "local" | "retry"))
     .ok_or_else(|| ApiError::invalid("Invalid recovery action"))?
     .to_owned();
+    let recovery_id = body["recovery_id"]
+        .as_u64()
+        .ok_or_else(|| ApiError::invalid("Invalid recovery action"))?;
     {
         app.native_authorize(identity, false)?;
         app.native_remote_mode_guard()?;
         let state = &mut app.native().cast;
-        let Some(retry) = state.reconnect.as_ref() else {
+        // A late action for an earlier recovery must not end or wake a newer one.
+        let Some(retry) = state.reconnect.as_ref().filter(|r| r.id == recovery_id) else {
             return Err(ApiError::new(
                 409,
                 "cast_not_recovering",
@@ -1381,14 +1397,23 @@ pub(crate) fn recovery_action(
         state.protocol_error = None;
         state.sink_protocols.clear();
         state.replace(Request::Disconnect, Phase::Recovering);
-        // Hand back now, at the recovery position and in the receiver's last
-        // play state instead of the recovery's paused hold. replace() cleared
-        // the held handback, and the drained disconnect republishes the same
-        // values, so the local command is issued exactly once.
+        // A reconnect may already have reacquired the output (owning playback
+        // while not yet Active). Local playback is the user's choice now: the
+        // handback below must reach the Host player, not the receiver. The
+        // Disconnect drain releases the output lease and receiver volume.
+        state.owns_playback = false;
+        state.l1 = false;
+        state.volume_host_gain = false;
+        // Hand back now, once, at the recovery position and in the receiver's
+        // last play state instead of the recovery's paused hold, bound to the
+        // recovery's program (resume_local checks it). The cancelled request
+        // and this Disconnect drain without handing back again, so a later
+        // user command or program change is never overwritten.
         state.position = position;
         state.paused = was_paused;
         state.resume_status_pending = false;
         let operation = state.operation;
+        state.local_handback = Some(operation);
         let item = app.native_cast_input()?.current_item.map(|item| item.id);
         app.native().cast.resume = Some(json!({"playback_generation":generation,"item_id":item,
             "position":position,"is_paused":was_paused,"operation_id":operation}));

@@ -659,7 +659,7 @@ pub(super) fn dispatch(
                 command["key"] = json!(key);
             }
             "/api/player/next" => {
-                if let Some(error) = app.native().cast.recovery_error() {
+                if let Some(error) = app.native_cast_recovery_error(host) {
                     return Err(error);
                 }
                 if app.native().cast.owns_playback {

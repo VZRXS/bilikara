@@ -2211,13 +2211,20 @@ impl AppState {
         }));
     }
 
+    /// `cast_recovering` with the snapshot the recovery is published in.
+    pub(crate) fn native_cast_recovery_error(&self, host: bool) -> Option<ApiError> {
+        let mut error = self.native_session.cast.recovery_error()?;
+        error.extra["data"] = self.native_snapshot(host).unwrap_or(Value::Null);
+        Some(error)
+    }
+
     pub(crate) fn native_control(
         &mut self,
         identity: &Identity,
         body: &Value,
         now: f64,
     ) -> Result<(), ApiError> {
-        self.native_authorize(identity, false)?;
+        let host = self.native_authorize(identity, false)?;
         self.native_remote_mode_guard()?;
         let generation = positive(body, "playback_generation")?;
         let item_id = text(body, "item_id")?;
@@ -2233,14 +2240,15 @@ impl AppState {
         } else {
             None
         };
+        // A reconnecting cast (also once its output is reacquired but not yet
+        // Active) keeps its handback paused: a command here would neither reach
+        // the receiver nor play locally. Report the recovery with the current
+        // snapshot, so a client can tell a late refusal from a live recovery.
+        if let Some(error) = self.native_cast_recovery_error(host) {
+            return Err(error);
+        }
         if self.native_session.cast.owns_playback {
             return crate::native_host::cast_session::enqueue(self, body);
-        }
-        // A reconnecting cast keeps its handback paused: a local command here
-        // would neither reach the receiver nor play locally. Report the
-        // recovery so the user can choose local playback or a retry.
-        if let Some(error) = self.native_session.cast.recovery_error() {
-            return Err(error);
         }
         let clear_return_hold = matches!(action.as_str(), "play" | "toggle-play" | "next-track");
         self.native_execute(AppStateRequest::IssuePlayerControl {

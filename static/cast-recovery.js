@@ -81,13 +81,21 @@
     if (n.dialog && n.dialog.open) options.close(n.dialog);
   }
 
-  // A rejected control: show the recovery the error carries, or the latest
-  // snapshot's. Returns false when the error is not a cast recovery or the
-  // recovery is no longer known (the caller keeps its ordinary message).
+  // A rejected control. The refusal carries the authoritative snapshot at the
+  // time it was made; the page accepts it through its own revision guard (so a
+  // late refusal cannot roll back newer state, and a first refusal arriving
+  // before any snapshot still shows the recovery). The dialog then opens only
+  // for the recovery that is still current and is the one that refused: a
+  // refusal from a recovery that has since ended or been replaced is stale.
+  // Returns false in that case (the caller keeps its ordinary message).
   function offer(error) {
     if (!options || !error || error.code !== "cast_recovering") return false;
-    var recovery = error.payload && error.payload.recovery;
-    return open(valid(recovery) ? recovery : current());
+    var payload = error.payload || {};
+    if (payload.data && typeof payload.data === "object" && options.accept) options.accept(payload.data);
+    var recovery = active();
+    var refused = payload.recovery;
+    if (!recovery || !refused || refused.id !== recovery.id) return false;
+    return open(recovery);
   }
 
   function current() {
@@ -110,12 +118,14 @@
   function act(action) {
     var n = nodes();
     var button = action === "retry" ? n.retry : n.local;
-    if (pending || !button || button.disabled) return Promise.resolve(false);
+    // Rust checks the action against this recovery under its lock.
+    var recoveryId = latest && latest.id;
+    if (pending || !button || button.disabled || !Number.isSafeInteger(recoveryId)) return Promise.resolve(false);
     pending = action;
     button.setAttribute("aria-busy", "true");
     render();
     return Promise.resolve().then(function () {
-      return options.request("/api/player/cast-recovery", { action: action });
+      return options.request("/api/player/cast-recovery", { action: action, recovery_id: recoveryId });
     }).then(function (snapshot) {
       if (snapshot && options.accept) options.accept(snapshot);
       if (action === "local") close();
@@ -139,7 +149,9 @@
     n.retry.addEventListener("click", function () { void act("retry"); });
     n.local.addEventListener("click", function () { void act("local"); });
     if (n.close) n.close.addEventListener("click", function () { close(); });
-    n.dialog.addEventListener("close", function () { opened = false; });
+    // The close event is queued: a rapid reopen may already have shown the
+    // dialog again, so follow its actual state.
+    n.dialog.addEventListener("close", function () { opened = n.dialog.open; });
     n.dialog.addEventListener("cancel", function (event) {
       // Escape closes the explanation; a pending action keeps its own fence.
       if (pending) event.preventDefault();

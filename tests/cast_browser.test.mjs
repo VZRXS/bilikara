@@ -539,6 +539,8 @@ test('Host network controls publish audience feedback for applied composited com
     appSection('async function handlePresentationHostControl(', 'function queuePlayerFrameSingleClick(') +
     'handlePresentationHostControl', {
       state, networkOutputOwnsPlayback:() => true, activeLocalPlayerElements:() => ({}),
+      // No cast recovery here (cast_recovery_browser covers that branch).
+      offerCastRecoveryForLocalControl:() => false,
       renderPresentationHostSurface() {}, render() {}, elements:{}, formatDurationSeconds:seconds => `1:${seconds-60}0`,
       showPresentationOperationFeedback: notice => notices.push({...notice}),
       apiPostExactStateCommand:async (url, body) => {
