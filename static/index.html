@@ -2140,16 +2140,19 @@
       <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
       <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
       <div class="pool-config-weight-row" data-gatcha-personal-pool>
-        <span data-i18n="gatcha.poolWeight">抽取概率</span>
-        <strong id="gatcha-pool-weight-label">UID 50% | 收藏夹 50%</strong>
+        <div id="gatcha-pool-weight-label" class="pool-weight-scale">
+          <span class="pool-weight-side" data-pool-weight-side="uid"><span class="pool-weight-swatch" aria-hidden="true"></span><span data-pool-weight-text>UID 50%</span></span>
+          <span id="gatcha-pool-weight-caption" class="pool-weight-caption" data-i18n="gatcha.poolWeight">抽取概率</span>
+          <span class="pool-weight-side" data-pool-weight-side="favlist"><span class="pool-weight-swatch" aria-hidden="true"></span><span data-pool-weight-text>收藏夹 50%</span></span>
+        </div>
         <input type="range" id="gatcha-pool-weight-slider" class="volume-slider pool-config-weight-slider"
-          min="0" max="100" step="1" value="50" />
+          min="0" max="100" step="1" value="50" aria-labelledby="gatcha-pool-weight-caption" />
       </div>
       <div id="gatcha-pool-source-list" class="selection-modal-grid pool-config-source-list" data-gatcha-personal-pool tabindex="0"
         aria-label="卡池来源列表" data-i18n-aria-label="gatcha.poolSourceListLabel">
         <section class="selection-modal-column pool-config-column">
           <div class="pool-config-list-head">
-            <h3 data-i18n="gatcha.uidPool">关注 UID 池</h3>
+            <h3><span data-i18n="gatcha.uidPool">关注 UID 池</span><span class="pool-config-count" data-pool-count="uid" hidden></span></h3>
             <div class="pool-config-bulk-actions">
               <button type="button" id="gatcha-pool-uid-select-all" class="toolbar-button ghost"
                 data-i18n="gatcha.poolSelectAll">全选</button>
@@ -2161,7 +2164,7 @@
         </section>
         <section class="selection-modal-column pool-config-column">
           <div class="pool-config-list-head">
-            <h3 data-i18n="gatcha.favlistPool">收藏夹池</h3>
+            <h3><span data-i18n="gatcha.favlistPool">收藏夹池</span><span class="pool-config-count" data-pool-count="favlist" hidden></span></h3>
             <div class="pool-config-bulk-actions">
               <button type="button" id="gatcha-pool-favlist-select-all" class="toolbar-button ghost"
                 data-i18n="gatcha.poolSelectAll">全选</button>

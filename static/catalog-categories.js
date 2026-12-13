@@ -431,8 +431,41 @@
     }
   }
 
+  // The pool dialog shows each source's share on its own end of the slider,
+  // above that source's column, and counts the selected sources in each
+  // column head. The slider's value and meaning are unchanged; the counts
+  // are selection ranges, not playable tracks.
+  function syncPoolBalance(root, t) {
+    const slider = root?.querySelector("#gatcha-pool-weight-slider");
+    if (!slider) return;
+    const uid = Math.max(0, Math.min(100, Number(slider.value || 50)));
+    const favlist = 100 - uid;
+    const sides = {
+      uid: t("gatcha.poolWeightUid", {value: uid}),
+      favlist: t("gatcha.poolWeightFavlist", {value: favlist}),
+    };
+    for (const side of root.querySelectorAll("[data-pool-weight-side]")) {
+      const text = side.querySelector("[data-pool-weight-text]");
+      if (text) text.textContent = sides[side.dataset.poolWeightSide] || "";
+    }
+    slider.setAttribute("aria-valuetext", t("gatcha.poolWeightValue", {uid, favlist}));
+    for (const [kind, list] of [["uid", "#gatcha-pool-uid-options"], ["favlist", "#gatcha-pool-favlist-options"]]) {
+      const count = root.querySelector(`[data-pool-count="${kind}"]`);
+      if (!count) continue;
+      const inputs = [...root.querySelectorAll(`${list} input[type="checkbox"]`)];
+      count.hidden = !inputs.length;
+      // The word stays for assistive technology when very narrow heads show
+      // only the numbers.
+      const word = document.createElement("span");
+      word.className = "pool-config-count-label";
+      word.textContent = t("gatcha.poolSelected");
+      count.replaceChildren(...(inputs.length
+        ? [word, ` ${inputs.filter(input => input.checked).length} / ${inputs.length}`] : []));
+    }
+  }
+
   window.BilikaraCatalogCategories = {
-    revealStrip, holdStrip,
+    revealStrip, holdStrip, syncPoolBalance,
     shrinkMessage(song, t) {
       switch (song.catalog_reason) {
         case "shrink_rejected": return t("gatcha.shrink_rejected");

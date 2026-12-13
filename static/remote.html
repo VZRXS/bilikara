@@ -669,16 +669,17 @@
           <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
           <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
           <section class="binding-sheet-section pool-config-section" data-gatcha-personal-pool>
-            <div class="pool-config-weight-head">
-              <span data-i18n="gatcha.poolWeight">抽取概率</span>
-              <strong id="gatcha-pool-weight-label">UID 50% | 收藏夹 50%</strong>
+            <div id="gatcha-pool-weight-label" class="pool-weight-scale">
+              <span class="pool-weight-side" data-pool-weight-side="uid"><span class="pool-weight-swatch" aria-hidden="true"></span><span data-pool-weight-text>UID 50%</span></span>
+              <span id="gatcha-pool-weight-caption" class="pool-weight-caption" data-i18n="gatcha.poolWeight">抽取概率</span>
+              <span class="pool-weight-side" data-pool-weight-side="favlist"><span class="pool-weight-swatch" aria-hidden="true"></span><span data-pool-weight-text>收藏夹 50%</span></span>
             </div>
             <input type="range" id="gatcha-pool-weight-slider" class="remote-volume-slider pool-config-weight-slider"
-              min="0" max="100" step="1" value="50" />
+              min="0" max="100" step="1" value="50" aria-labelledby="gatcha-pool-weight-caption" />
           </section>
           <section class="binding-sheet-section pool-config-section" data-gatcha-personal-pool>
             <div class="pool-config-list-head">
-              <h3 data-i18n="gatcha.uidPool">关注 UID 池</h3>
+              <h3><span data-i18n="gatcha.uidPool">关注 UID 池</span><span class="pool-config-count" data-pool-count="uid" hidden></span></h3>
               <div class="pool-config-bulk-actions">
                 <button type="button" id="gatcha-pool-uid-select-all" class="ghost-button" data-i18n="gatcha.poolSelectAll">全选</button>
                 <button type="button" id="gatcha-pool-uid-select-none" class="ghost-button" data-i18n="gatcha.poolSelectNone">全不选</button>
@@ -688,7 +689,7 @@
           </section>
           <section class="binding-sheet-section pool-config-section" data-gatcha-personal-pool>
             <div class="pool-config-list-head">
-              <h3 data-i18n="gatcha.favlistPool">收藏夹池</h3>
+              <h3><span data-i18n="gatcha.favlistPool">收藏夹池</span><span class="pool-config-count" data-pool-count="favlist" hidden></span></h3>
               <div class="pool-config-bulk-actions">
                 <button type="button" id="gatcha-pool-favlist-select-all" class="ghost-button" data-i18n="gatcha.poolSelectAll">全选</button>
                 <button type="button" id="gatcha-pool-favlist-select-none" class="ghost-button" data-i18n="gatcha.poolSelectNone">全不选</button>

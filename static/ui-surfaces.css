@@ -595,11 +595,77 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   gap: 8px;
 }
 :root .pool-config-list-head > h3 {
-  flex: 1 1 100px;
+  /* The title and its selected count stay on one line; the bulk tools wrap
+     below them first when the head is narrow. */
+  flex: 1 0 auto;
+  max-width: 100%;
   margin: 0;
   font-size: 16px;
   font-weight: 700;
   line-height: 24px;
+}
+:root .pool-config-list-head > h3 > .pool-config-count {
+  margin-inline-start: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+:root .pool-config-count[hidden] { display: none; }
+@media (max-width: 359.98px) {
+  /* Below the common 360px phone width the head shows only the numbers, so
+     the title, count and bulk tools keep their one-line rhythm. */
+  :root .pool-config-count-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* Pool weights, both clients: each source's share sits on its own end of the
+   slider, above that source's column, around the control's caption. The
+   swatches repeat the slider's filled and resting track colours. */
+:root .pool-weight-scale {
+  --pool-weight-rest: rgba(109, 98, 88, 0.22);
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto minmax(min-content, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 14px;
+  line-height: 20px;
+}
+:root[data-ui-client="remote"] .pool-weight-scale { --pool-weight-rest: var(--remote-slider-rest-bg); }
+:root .pool-weight-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 700;
+  white-space: nowrap;
+}
+:root .pool-weight-side[data-pool-weight-side="uid"] { justify-self: start; }
+:root .pool-weight-side[data-pool-weight-side="favlist"] { justify-self: end; }
+:root .pool-weight-caption {
+  min-width: 0;
+  color: var(--muted);
+  text-align: center;
+}
+:root .pool-weight-swatch {
+  flex: none;
+  width: 18px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+:root [data-pool-weight-side="favlist"] .pool-weight-swatch { background: var(--pool-weight-rest); }
+@media (max-width: 480px) {
+  /* Phone sheets give the caption its own row so the two ends never meet. */
+  :root .pool-weight-scale { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  :root .pool-weight-caption { grid-column: 1 / -1; grid-row: 1; }
 }
 :root .pool-config-bulk-actions {
   flex: 0 0 auto;

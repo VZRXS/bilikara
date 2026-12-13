@@ -1358,6 +1358,7 @@ function setLanguage(language) {
   publishHostAppearance();
   invalidateLanguageSensitiveRenderCache();
   applyStaticI18n();
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigModal, t);
   announceStaticI18n();
   renderLanguageSwitch();
   render();
@@ -20848,14 +20849,8 @@ function poolConfigSetMessage(message, isError = false) {
 
 function updatePoolConfigWeightLabel() {
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
-  const favlistWeight = 100 - uidWeight;
   setRangeFillPercent(elements.poolConfigWeightSlider, uidWeight);
-  if (elements.poolConfigWeightLabel) {
-    elements.poolConfigWeightLabel.textContent = t("gatcha.poolWeightValue", {
-      uid: uidWeight,
-      favlist: favlistWeight,
-    });
-  }
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigModal, t);
 }
 
 function renderPoolConfigOption({ type, id, title, meta, checked }) {
@@ -20970,6 +20965,7 @@ function renderPoolConfigModal() {
     elements.poolConfigMessage.textContent = state.poolConfigMessage || "";
     elements.poolConfigMessage.classList.toggle("is-error", Boolean(state.poolConfigMessageIsError));
   }
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigModal, t);
 }
 
 async function openPoolConfigModal() {
@@ -21069,6 +21065,7 @@ function setPoolConfigChecked(name, checked) {
     input.checked = Boolean(checked);
   });
   capturePoolConfigDraftFromControls();
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigModal, t);
 }
 
 function resetPoolConfigControls() {
@@ -24934,6 +24931,7 @@ elements.poolConfigWeightSlider?.addEventListener("input", () => {
     if (event.target?.matches?.('input[type="checkbox"]')) {
       capturePoolConfigDraftFromControls();
       poolConfigSetMessage("");
+      window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigModal, t);
     }
   });
 });

@@ -503,21 +503,10 @@ p {
   align-items: center;
 }
 
-.pool-config-weight-row span,
 .pool-config-list-head h3 {
   margin: 0;
-  font-size: 14px;
-  color: var(--accent);
-}
-
-.pool-config-list-head h3 {
   font-size: 15px;
-}
-
-.pool-config-weight-row strong {
-  color: var(--ink);
-  font-size: 14px;
-  white-space: nowrap;
+  color: var(--accent);
 }
 
 #gatcha-pool-weight-slider {

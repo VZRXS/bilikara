@@ -747,6 +747,7 @@ function setLanguage(language) {
   writeLocalPreference(storageKeys.language, nextLanguage);
   invalidateLanguageSensitiveRenderCache();
   applyStaticI18n();
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
   renderLanguageSwitch();
   renderRemoteConnectionStatus();
   if (state.data) {
@@ -7794,14 +7795,8 @@ function poolConfigSetMessage(message, isError = false) {
 
 function updatePoolConfigWeightLabel() {
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
-  const favlistWeight = 100 - uidWeight;
   setRangeFillPercent(elements.poolConfigWeightSlider, uidWeight);
-  if (elements.poolConfigWeightLabel) {
-    elements.poolConfigWeightLabel.textContent = t("gatcha.poolWeightValue", {
-      uid: uidWeight,
-      favlist: favlistWeight,
-    });
-  }
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
 }
 
 function renderPoolConfigOption({ type, id, title, meta, checked }) {
@@ -7910,6 +7905,7 @@ function renderPoolConfigSheet() {
     }
     elements.poolConfigSheetSave.textContent = state.poolConfigSaving ? t("gatcha.poolSaving") : t("gatcha.poolSave");
   }
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
 }
 
 async function openPoolConfigSheet() {
@@ -7958,6 +7954,7 @@ function setPoolConfigChecked(name, checked) {
   document.querySelectorAll(`input[name="${name}"]`).forEach((input) => {
     input.checked = Boolean(checked);
   });
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
 }
 
 function resetPoolConfigControls() {
@@ -10944,6 +10941,14 @@ elements.poolConfigScope?.addEventListener("change", ({ currentTarget }) => {
 });
 elements.poolConfigWeightSlider?.addEventListener("input", () => {
   updatePoolConfigWeightLabel();
+});
+// Column heads count the selected sources as the user ticks them.
+[elements.poolConfigUidOptions, elements.poolConfigFavlistOptions].forEach((list) => {
+  list?.addEventListener("change", (event) => {
+    if (event.target?.matches?.('input[type="checkbox"]')) {
+      window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
+    }
+  });
 });
 
 elements.poolConfigSheetReset?.addEventListener("click", () => {

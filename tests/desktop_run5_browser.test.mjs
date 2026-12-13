@@ -253,3 +253,119 @@ for (const [variant, init] of [['with scrollend', undefined], ['without scrollen
     assert.ok(stop.left < stop.max - 50 && Math.abs(kept - stop.left) <= 1, JSON.stringify({stop, kept}));
   });
 }
+
+// 09 · Pool weights and column heads -----------------------------------------
+
+const OWNERS = Array.from({length: 11}, (_, i) => ({uid: String(300 + i), name: '音乐库 ' + (i + 1), count: 10 + i}));
+const FOLDERS = Array.from({length: 12}, (_, i) => ({id: String(900 + i), title: '收藏夹 ' + (i + 1), uid: '42', count: 5 + i}));
+async function openPool(page, kind) {
+  await page.route('**/api/gatcha/pool-config*', route => route.request().method() === 'GET'
+    ? route.fulfill({json: {ok: true, data: {scope: 'pool', uid_weight: 65, favlist_weight: 35,
+      excluded_uids: ['300', '301'], excluded_favlist_folders: ['900', '901'],
+      uid_options: OWNERS, favlist_folder_options: FOLDERS}}})
+    : route.continue());
+  if (kind === 'desktop') await page.locator('[data-host-workspace="random"]').click();
+  if (kind === 'phone') {
+    await page.locator('[data-android-page="request"]').click();
+    await page.locator('#android-request-random').click();
+  }
+  await page.locator('#gatcha-pool-config-toggle').click();
+  const dialog = page.locator(kind === 'remote' ? '#gatcha-pool-config-sheet' : '#gatcha-pool-config-modal');
+  await dialog.waitFor({state: 'visible'});
+  await page.waitForFunction(() => document.querySelectorAll('#gatcha-pool-uid-options input').length === 11);
+  return dialog;
+}
+
+const poolGeometry = dialog => dialog.evaluate(node => {
+  const box = el => { const r = el.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width}; };
+  const scale = node.querySelector('#gatcha-pool-weight-label');
+  const [uid, favlist] = [...scale.querySelectorAll('[data-pool-weight-side]')];
+  const caption = scale.querySelector('.pool-weight-caption');
+  const columns = [...node.querySelectorAll('#gatcha-pool-uid-options, #gatcha-pool-favlist-options')]
+    .map(list => box(list.closest('.pool-config-column, .pool-config-section')));
+  const heads = [...node.querySelectorAll('.pool-config-list-head h3')].map(h3 => {
+    const count = h3.querySelector('.pool-config-count');
+    return {text: count.textContent, hidden: count.hidden, height: h3.getBoundingClientRect().height,
+      inline: count.getBoundingClientRect().top >= h3.getBoundingClientRect().top - 1
+        && count.getBoundingClientRect().bottom <= h3.getBoundingClientRect().top + 25,
+      overlap: (() => { const a = h3.getBoundingClientRect(), b = h3.parentElement.querySelector('.pool-config-bulk-actions').getBoundingClientRect();
+        return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom; })()};
+  });
+  const slider = node.querySelector('#gatcha-pool-weight-slider');
+  const hit = (a, b) => a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
+  return {sides: [uid.textContent.trim(), favlist.textContent.trim()], uid: box(uid), favlist: box(favlist),
+    caption: box(caption), scale: box(scale), slider: box(slider), columns, heads,
+    valueText: slider.getAttribute('aria-valuetext'), value: slider.value,
+    overflow: scale.scrollWidth > scale.clientWidth + 1,
+    clash: hit(box(uid), box(caption)) || hit(box(favlist), box(caption)) || hit(box(uid), box(favlist)),
+    swatches: [...scale.querySelectorAll('.pool-weight-swatch')].map(el => getComputedStyle(el).backgroundColor)};
+});
+
+test('09 desktop pool weights sit over their own columns with counts in the heads', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  const dialog = await openPool(page, 'desktop');
+  for (const [width, height] of [[1440, 900], [900, 700], [700, 600]]) {
+    await page.setViewportSize({width, height});
+    for (const theme of THEMES) {
+      await page.evaluate(theme => applyTheme(theme), theme);
+      await frames(page);
+      const g = await poolGeometry(dialog);
+      const detail = JSON.stringify({width, theme, ...g});
+      assert.deepEqual(g.sides, ['UID 65%', '收藏夹 35%'], detail);
+      assert.equal(g.valueText, 'UID 65% | 收藏夹 35%', detail);
+      assert.equal(g.overflow || g.clash, false, detail);
+      assert.ok(g.uid.left >= g.slider.left - 1 && Math.abs(g.uid.left - g.slider.left) <= 1, detail);
+      assert.ok(Math.abs(g.favlist.right - g.slider.right) <= 1, detail);
+      assert.ok(g.scale.bottom <= g.slider.top + 0.5, detail);
+      if (g.columns[0].top === g.columns[1].top) {
+        // Two columns: each end of the scale stands over its own column.
+        assert.ok(Math.abs(g.uid.left - g.columns[0].left) <= 2, detail);
+        assert.ok(Math.abs(g.favlist.right - g.columns[1].right) <= 6, detail);
+      }
+      assert.ok(g.swatches.every(color => color !== 'rgba(0, 0, 0, 0)'), detail);
+      assert.notEqual(g.swatches[0], g.swatches[1], detail);
+      assert.deepEqual(g.heads.map(h => [h.text, h.hidden]), [['已选 9 / 11', false], ['已选 10 / 12', false]], detail);
+      for (const head of g.heads) assert.ok(head.inline && !head.overlap && head.height <= 25, detail);
+    }
+  }
+  // Counts and sides follow the draft as it changes.
+  await page.locator('#gatcha-pool-uid-options input').nth(2).uncheck();
+  await page.locator('#gatcha-pool-favlist-select-all').click();
+  let g = await poolGeometry(dialog);
+  assert.deepEqual(g.heads.map(h => h.text), ['已选 8 / 11', '已选 12 / 12']);
+  await page.locator('#gatcha-pool-uid-select-none').click();
+  await page.locator('#gatcha-pool-weight-slider').evaluate(slider => {
+    slider.value = '30';
+    slider.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+  g = await poolGeometry(dialog);
+  assert.deepEqual([g.sides, g.heads.map(h => h.text), g.valueText],
+    [['UID 30%', '收藏夹 70%'], ['已选 0 / 11', '已选 12 / 12'], 'UID 30% | 收藏夹 70%']);
+  for (const [language, sides, count] of [['en', ['UID 30%', 'Favorites 70%'], 'Selected 0 / 11'], ['ja', ['UID 30%', 'お気に入り 70%'], '選択 0 / 11']]) {
+    await page.evaluate(language => setLanguage(language), language);
+    g = await poolGeometry(dialog);
+    assert.deepEqual([g.sides, g.heads[0].text], [sides, count], language);
+    assert.equal(g.overflow || g.clash, false, language);
+  }
+});
+
+for (const kind of ['phone', 'remote']) {
+  test(`09 ${kind} pool weights and counts fit narrow sheets in every language`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, kind, {width: 360, height: 760});
+    const dialog = await openPool(page, kind);
+    for (const width of [360, 390, 412]) {
+      await page.setViewportSize({width, height: 800});
+      for (const language of LANGUAGES) {
+        await page.evaluate(language => setLanguage(language), language);
+        await frames(page);
+        const g = await poolGeometry(dialog);
+        const detail = JSON.stringify({kind, width, language, ...g});
+        assert.equal(g.overflow || g.clash, false, detail);
+        assert.ok(g.uid.left >= g.slider.left - 1 && g.favlist.right <= g.slider.right + 1, detail);
+        assert.ok(g.uid.left < g.favlist.left, detail);
+        assert.ok(g.heads.every(head => !head.hidden && head.inline && !head.overlap), detail);
+        assert.ok(g.scale.right <= width && g.scale.left >= 0, detail);
+      }
+    }
+  });
+}

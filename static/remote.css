@@ -2108,7 +2108,6 @@ button[data-control-action="next-track"] {
   padding-right: 4px;
 }
 
-.pool-config-weight-head,
 .pool-config-list-head {
   display: flex;
   align-items: center;
@@ -2116,17 +2115,10 @@ button[data-control-action="next-track"] {
   gap: 10px;
 }
 
-.pool-config-weight-head span,
 .pool-config-list-head h3 {
   margin: 0;
   font-size: 14px;
   color: var(--accent);
-}
-
-.pool-config-weight-head strong {
-  font-size: 14px;
-  color: var(--ink);
-  white-space: nowrap;
 }
 
 #gatcha-pool-weight-slider {
