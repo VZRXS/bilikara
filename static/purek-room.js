@@ -578,7 +578,7 @@
     for(const node of existing.values())node.remove();
     paintReceivers();
   }
-  const errorKey=code=>["camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
+  const errorKey=code=>["camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
       :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","authorization_required","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`purek.error.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
   // Host-only stage and stable code for support reports; never addresses or URLs.
   const messageKey=code=>{

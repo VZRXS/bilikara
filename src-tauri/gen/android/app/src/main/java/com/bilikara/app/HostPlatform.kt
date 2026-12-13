@@ -16,6 +16,7 @@ internal class HostPlatform(private val activity: AppCompatActivity,
   private val updatePreferenceName: String = "bilikara-update-preferences-v1",
   private val diagnostics: HostWebViewDiagnostics = HostWebViewDiagnostics(activity),
   private val wifiDetection: HostWifiDetection? = null,
+  private val cameraPermission: HostCameraPermission? = null,
   private val openVideo: (Intent) -> Unit = activity::startActivity) {
   private var installed = false
   private val updater = HostUpdate(activity)
@@ -50,6 +51,15 @@ internal class HostPlatform(private val activity: AppCompatActivity,
         if (wifiDetection == null) respond(null, "permission_unavailable") else wifiDetection.permission(::respond)
         return@addWebMessageListener
       }
+      if (action == "camera-permission") {
+        fun respond(state: String?, failure: String?) {
+          if (state != null) result.put("ok", true).put("data", CameraPermissionPolicy.json(state))
+          else result.put("ok", false).put("code", failure).put("error", failure)
+          runCatching { reply.postMessage(result.toString()) }
+        }
+        if (cameraPermission == null) respond(null, "permission_unavailable") else cameraPermission.request(::respond)
+        return@addWebMessageListener
+      }
       if (input.optString("action") == "install-update") {
         updater.install(input.optJSONObject("package") ?: JSONObject()) { data, error ->
           if (error == null) result.put("ok", true).put("data", data)
@@ -81,6 +91,10 @@ internal class HostPlatform(private val activity: AppCompatActivity,
             openHostWifiSettings(Build.VERSION.SDK_INT) { setting -> activity.startActivity(Intent(setting)) })
           "open-location-settings" -> {
             activity.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            JSONObject().put("opened", true)
+          }
+          "open-app-settings" -> {
+            (cameraPermission ?: error("app_settings_unavailable")).openSettings()
             JSONObject().put("opened", true)
           }
           "open-room-authorization" -> {
@@ -166,6 +180,7 @@ internal class HostPlatform(private val activity: AppCompatActivity,
         val code = when (action) {
           "open-wifi-settings" -> "wifi_settings_unavailable"
           "open-location-settings" -> "location_settings_unavailable"
+          "open-app-settings" -> "app_settings_unavailable"
           else -> null
         }
         result.put("ok", false).put("code", code).put("error", code ?: "Android 系统操作失败，请确认有可用的浏览器或系统组件")

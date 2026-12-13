@@ -46,6 +46,113 @@ test('Android Host permission rejection after hidden still reaches the original 
  assert.equal(e.video.srcObject,null);assert.equal(e.timers.size,0);
 });
 
+// Android Host's own permission bridge (BilikaraAndroidPlatform.requestCameraPermission).
+function permissionHost(){
+ const e=environment({dataset:{nativeHost:'true',hostPlatform:'android'}});let requests=0,cameraCalls=0,answer;
+ const listeners=new Set();
+ e.context.document.addEventListener=(type,fn)=>{if(type==='visibilitychange')listeners.add(fn);};
+ e.context.document.removeEventListener=(type,fn)=>{if(type==='visibilitychange')listeners.delete(fn);};
+ const getUserMedia=e.context.navigator.mediaDevices.getUserMedia;
+ e.context.navigator.mediaDevices.getUserMedia=value=>{cameraCalls++;return getUserMedia(value);};
+ const platform={settingsOpened:0,requestCameraPermission:()=>{requests++;return new Promise((resolve,reject)=>{answer={resolve,reject};});},
+   openAppSettings:async()=>{platform.settingsOpened++;}};
+ e.context.BilikaraAndroidPlatform=platform;
+ return{...e,platform,listeners,answer:()=>answer,counts:()=>({requests,cameraCalls}),
+   show(){e.context.document.hidden=false;for(const fn of [...listeners])fn();}};
+}
+
+test('Android Host reports each refused camera state without opening the WebView camera',async()=>{
+ for(const state of ['denied','blocked','unavailable']){
+   const e=permissionHost(),scanner=e.scanner.create({video:e.video,onDecode(){},onError:assert.fail});
+   const opening=scanner.camera();
+   assert.equal(scanner.waitingForAndroidPermission(),true,'the system request keeps its pending state');
+   e.answer().resolve({state});
+   await assert.rejects(opening,error=>error.code===`camera_${state}`);
+   assert.deepEqual(e.counts(),{requests:1,cameraCalls:0});
+   assert.equal(scanner.waitingForAndroidPermission(),false);assert.equal(e.video.srcObject,null);assert.equal(e.timers.size,0);
+ }
+});
+
+test('Android Host opens the camera after a granted permission and only once the page is visible again',async()=>{
+ const e=permissionHost(),stream={getTracks:()=>[{stop(){}}]};
+ const scanner=e.scanner.create({video:e.video,onDecode(){},onError:assert.fail});
+ const opening=scanner.camera();e.context.document.hidden=true;
+ e.answer().resolve({state:'granted'});await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(e.counts(),{requests:1,cameraCalls:0},'a hidden page waits instead of losing the result');
+ assert.equal(scanner.waitingForAndroidPermission(),true);assert.equal(e.listeners.size,1);
+ e.show();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(e.counts(),{requests:1,cameraCalls:1});assert.equal(e.listeners.size,0);
+ e.cameraResolve(stream);await opening;
+ assert.equal(e.video.srcObject,stream);assert.equal(e.video.hidden,false);
+ scanner.stop();assert.equal(e.timers.size,0);
+});
+
+test('closing during the Android permission request settles silently and never opens the camera',async()=>{
+ for(const hidden of [false,true]){
+   const e=permissionHost(),scanner=e.scanner.create({video:e.video,onDecode(){},onError:assert.fail});
+   const opening=scanner.camera();
+   if(hidden){e.context.document.hidden=true;e.answer().resolve({state:'granted'});await new Promise(resolve=>setImmediate(resolve));}
+   scanner.stop();
+   assert.equal(await opening,undefined);
+   if(!hidden)e.answer().resolve({state:'granted'});
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.deepEqual(e.counts(),{requests:1,cameraCalls:0});assert.equal(e.listeners.size,0);assert.equal(e.timers.size,0);
+ }
+});
+
+test('an unavailable permission bridge leaves the decision to the WebView camera request',async()=>{
+ const e=permissionHost(),scanner=e.scanner.create({video:e.video,onDecode(){},onError:assert.fail});
+ const opening=scanner.camera();
+ e.answer().reject(Object.assign(new Error('Unsupported platform action'),{code:'permission_unavailable'}));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(e.counts(),{requests:1,cameraCalls:1});
+ e.cameraReject(new DOMException('Denied','NotAllowedError'));
+ await assert.rejects(opening,error=>error.code==='camera_permission');
+});
+
+test('a blocked camera offers the App settings page with a busy guard; other outcomes do not',async()=>{
+ const make=()=>{
+   const e=permissionHost(),elements=new Map();
+   const node=()=>({value:'',files:[],disabled:false,hidden:true,textContent:'',listeners:{},attributes:{},
+     setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},
+     addEventListener(key,fn){this.listeners[key]=fn;},click(){if(!this.disabled)return this.listeners.click?.();}});
+   for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#perm-image-input','#perm-capture-input'])elements.set(key,node());
+   elements.set('video',e.video);let markup='';
+   const root={classList:{add(){}},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
+   const errors=[];
+   const surface=e.scanner.surface({root,prefix:'perm',translate:key=>`t:${key}`,onDecode(){},onError:error=>errors.push(error.code),onCamera(){},onFile(){}});
+   return{e,surface,settings:elements.get('.ktv-scan-settings'),markup:()=>markup,errors};
+ };
+ const blocked=make();
+ assert.match(blocked.markup(),/<button type="button" id="perm-camera-settings" class="ktv-scan-settings" hidden><\/button>/);
+ assert.equal(blocked.settings.textContent,'t:ktv.cameraSettings');
+ let opening=blocked.surface.open();blocked.e.answer().resolve({state:'blocked'});
+ await assert.rejects(opening,error=>error.code==='camera_blocked');
+ assert.equal(blocked.settings.hidden,false,'a blocked camera shows the settings entry');
+ let release;blocked.e.platform.openAppSettings=()=>{blocked.e.platform.settingsOpened++;return new Promise(resolve=>{release=resolve;});};
+ const clicked=blocked.settings.click();
+ assert.equal(blocked.settings.disabled,true);assert.equal(blocked.settings.attributes['aria-busy'],'true');
+ blocked.settings.click();assert.equal(blocked.e.platform.settingsOpened,1,'duplicate activation is rejected while pending');
+ release();await clicked;
+ assert.equal(blocked.settings.disabled,false);assert.equal(blocked.settings.attributes['aria-busy'],undefined);
+ blocked.e.platform.openAppSettings=async()=>{throw new Error('no settings');};
+ await blocked.settings.click();assert.deepEqual(blocked.errors,['camera_settings']);
+ blocked.surface.stop();assert.equal(blocked.settings.hidden,true,'closing the scanner hides the entry');
+ opening=blocked.surface.open();assert.equal(blocked.settings.hidden,true,'a new attempt hides the earlier entry');
+ blocked.e.answer().resolve({state:'denied'});await assert.rejects(opening,error=>error.code==='camera_denied');
+ assert.equal(blocked.settings.hidden,true,'a refusal that can still be asked again keeps the system request path');
+ const unsupported=make();delete unsupported.e.platform.openAppSettings;
+ opening=unsupported.surface.open();unsupported.e.answer().resolve({state:'blocked'});
+ await assert.rejects(opening,error=>error.code==='camera_blocked');
+ assert.equal(unsupported.settings.hidden,true,'no entry without a settings bridge');
+ const {languages}=JSON.parse(readFileSync(new URL('../static/i18n.json',import.meta.url),'utf8'));
+ for(const lang of ['zh','en','ja'])for(const key of ['ktv.error.camera_denied','ktv.error.camera_blocked','ktv.error.camera_unavailable','ktv.error.camera_settings','ktv.cameraSettings']){
+   assert.equal(typeof languages[lang][key],'string',`${lang} ${key}`);assert.ok(languages[lang][key].length>0);
+ }
+ const host=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ for(const code of ['camera_denied','camera_blocked','camera_unavailable','camera_settings'])assert.match(host,new RegExp(`const errorKey=code=>\\[[^\\]]*"${code}"`));
+});
+
 test('missing camera with a numeric DOMException code keeps the image recovery hint',async()=>{
  const e=environment(),scanner=e.scanner.create({video:e.video,onDecode(){},onError:assert.fail});
  const opening=scanner.camera();
@@ -134,7 +241,7 @@ test('Android camera denial retains the permission hint and the same surface can
  const node=()=>({value:'',files:[],disabled:false,clicks:0,listeners:{},attributes:{},
    setAttribute(key,value){this.attributes[key]=value;},addEventListener(key,fn){this.listeners[key]=fn;},
    click(){this.clicks++;if(!this.disabled)this.listeners.click?.();}});
- for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','#denied-image-input','#denied-capture-input'])elements.set(key,node());
+ for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#denied-image-input','#denied-capture-input'])elements.set(key,node());
  elements.set('video',e.video);
  const root={classList:{add(){}},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
  e.context.document.addEventListener=()=>{};
@@ -164,7 +271,7 @@ test('Android system picker retains image/* and imports a valid GIF QR through t
  // Android picker were verified by the emulator. This guards the UI/file path.
  const elements=new Map(),decoded=[];let markup='',loading;
  const node=()=>({value:'',files:[],listeners:{},clicks:0,setAttribute(){},addEventListener(key,fn){this.listeners[key]=fn;},click(){this.clicks++;this.listeners.click?.();}});
- for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','#gif-image-input','#gif-capture-input'])elements.set(key,node());
+ for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#gif-image-input','#gif-capture-input'])elements.set(key,node());
  elements.set('video',e.video);e.context.document.addEventListener=()=>{};
  const root={classList:{add(){}},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
  const surface=e.scanner.surface({root,prefix:'gif',translate:key=>key,onCamera(){},onDecode:raw=>decoded.push(raw),onError:error=>assert.fail(error),

@@ -95,6 +95,8 @@ class HostBridgeRoleTest {
                 BilikaraHostWindow.postMessage('enter');
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'role-test',action:'environment'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'wifiPermission',action:'request-wifi-detection-permission'}));
+                BilikaraHostPlatform.postMessage(JSON.stringify({id:'cameraPermission',action:'camera-permission'}));
+                BilikaraHostPlatform.postMessage(JSON.stringify({id:'appSettings',action:'open-app-settings'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'videoSuccess',action:'open-bilibili-video',url:'https://www.bilibili.com/video/BV1yyjzzCEQn'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'videoFailure',action:'open-bilibili-video',url:'https://www.bilibili.com/video/BV1yyjzzCEQn?p=2'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'videoDenied',action:'open-bilibili-video',url:'https://account.bilibili.com/login'}));
@@ -124,6 +126,13 @@ class HostBridgeRoleTest {
               val permission = replies.getJSONObject("wifiPermission")
               assertFalse(permission.getBoolean("ok"))
               assertEquals("permission_unavailable", permission.getString("code"))
+              // Likewise without a camera permission owner: typed errors, no dialog or settings page.
+              val camera = replies.getJSONObject("cameraPermission")
+              assertFalse(camera.getBoolean("ok"))
+              assertEquals("permission_unavailable", camera.getString("code"))
+              val settings = replies.getJSONObject("appSettings")
+              assertFalse(settings.getBoolean("ok"))
+              assertEquals("app_settings_unavailable", settings.getString("code"))
               assertTrue(replies.getJSONObject("videoSuccess").getBoolean("ok"))
               assertFalse(replies.getJSONObject("videoFailure").getBoolean("ok"))
               assertFalse(replies.getJSONObject("videoDenied").getBoolean("ok"))
@@ -143,6 +152,8 @@ class HostBridgeRoleTest {
               assertFalse("Window authority on $path", replies.has("window"))
               assertFalse("Platform authority on $path", replies.has("platform"))
               assertFalse("Wi-Fi permission authority on $path", replies.has("wifiPermission"))
+              assertFalse("Camera permission authority on $path", replies.has("cameraPermission"))
+              assertFalse("App settings authority on $path", replies.has("appSettings"))
               assertFalse(replies.has("videoSuccess")); assertFalse(replies.has("videoFailure")); assertFalse(replies.has("videoDenied"))
               assertTrue(videoIntents.isEmpty())
               assertFalse("WebView diagnostic authority on $path", replies.has("diagnosticsDenied"))

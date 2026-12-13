@@ -524,10 +524,24 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         const outer=document.querySelector('.purek-card'),inner=document.getElementById('ktv-host-scan-view'),o=outer.getBoundingClientRect(),i=inner.getBoundingClientRect();
         return {insets:[i.left-o.left,o.right-i.right],radii:[parseFloat(getComputedStyle(outer).borderRadius),parseFloat(getComputedStyle(inner).borderRadius)],
           bounds:[o.left,o.right,innerWidth],scroll:document.querySelector('.purek-body').scrollHeight,
-          controls:[...inner.querySelectorAll('button')].map(n=>n.getBoundingClientRect().height)};
+          // Hidden controls (the camera-settings entry until a blocked camera) take no space.
+          visible:[...inner.querySelectorAll('button')].filter(n=>n.getClientRects().length>0).map(n=>n.id),
+          controls:[...inner.querySelectorAll('button')].filter(n=>n.getClientRects().length>0).map(n=>n.getBoundingClientRect().height),
+          settings:(()=>{const n=document.getElementById('ktv-host-camera-settings'),r=n.getBoundingClientRect();
+            return {hidden:n.hidden,display:getComputedStyle(n).display,size:[r.width,r.height]};})()};
       });
       assert.ok(geometry.insets.every(n=>Math.abs(n-21)<1),JSON.stringify(geometry));
-      assert.deepEqual(geometry.radii,[18,14]);assert.ok(geometry.controls.every(n=>n>=44));
+      assert.deepEqual(geometry.radii,[18,14]);
+      assert.deepEqual(geometry.visible,['ktv-host-capture','ktv-host-import'],JSON.stringify(geometry));
+      assert.ok(geometry.controls.every(n=>n>=44),JSON.stringify(geometry));
+      assert.deepEqual(geometry.settings,{hidden:true,display:'none',size:[0,0]});
+      // Shown as for a blocked camera, the settings entry keeps the 44px control height inside the scanner.
+      const shown=await page.evaluate(()=>{
+        const n=document.getElementById('ktv-host-camera-settings'),view=document.getElementById('ktv-host-scan-view');n.hidden=false;
+        const r=n.getBoundingClientRect(),v=view.getBoundingClientRect(),label=n.textContent;n.hidden=true;
+        return {height:r.height,inside:r.left>=v.left&&r.right<=v.right&&r.top>=v.top&&r.bottom<=v.bottom,label};
+      });
+      assert.ok(shown.height>=44&&shown.inside&&shown.label.length>0,JSON.stringify(shown));
       assert.ok(geometry.bounds[0]>=0&&geometry.bounds[1]<=geometry.bounds[2]+1);
       await page.locator('#ktv-host-import').scrollIntoViewIfNeeded();assert.equal(await page.locator('#ktv-host-import').isEnabled(),true);
     }

@@ -49,15 +49,21 @@ WKWebView 和 WebView2 按标准具备该入口。缺少 TextDecoder 或 GBK 表
 浏览器存储或 Remote 状态；跳转前释放相机，返回后不自动重启扫码。
 
 实时相机需要安全上下文和系统许可；iOS 声明扫码用途，未申请麦克风。
-Android 主清单声明 `android.permission.CAMERA`，由 WebView 的视频采集权限
-请求触发运行时授权；相机硬件声明为非必需，无摄像头设备仍可安装。
+Android 主清单声明 `android.permission.CAMERA`；相机硬件声明为非必需，无摄像头设备仍可安装。
+Android Host 打开相机前先经 Host 桥接 `camera-permission` 由 Activity 检查并申请运行时权限
+（`HostCameraPermission`），再调用 `getUserMedia`：未授权时总是发起系统请求，由系统决定弹窗或
+直接拒绝，App 不另存拒绝记录；结果按系统实际状态重新判断，并把已授权但被相机 app-op 关闭的情况
+当作关闭。拒绝但可再问时提示允许或改用图片；“不再询问”、被关闭时提示去系统设置，扫码画面
+同时显示“打开设置”（`open-app-settings`，打开本 App 的系统应用信息页，按异步动作保持 busy）；
+无相机时提示改用图片。权限框关闭后等页面重新可见再开相机（上限 15 秒）。桥接不可用时退回
+WebView 自身的权限请求。两个动作只对 Host 主文档开放。
 debug 清单继承主清单，无需重复声明。与 iOS 一样，仅在用户扫码时使用相机，
 不申请录音或存储权限；拒绝相机时保留权限提示和图片导入，图片在本机解码，
 不上传图片或文件名。
 各端图库／拍照输入保留 `accept="image/*"` 和原有 `Image → canvas` 解码路径，
 Android 系统选择器也允许 GIF；有效 GIF 已在模拟器验证可原样导入，不做 GIF
 专用拒绝或提示。不可读文件仍走现有图片／唯一二维码错误处理。
-Android Host 等待 `getUserMedia` 权限结果时，权限 Activity 引起的短暂隐藏
+Android Host 等待权限结果（含上述桥接申请）时，权限 Activity 引起的短暂隐藏
 不取消请求：恢复可见后允许即可预览，拒绝则保留原权限提示。若结果回来时
 仍在后台，新轨道立即停止且不挂载预览；已运行相机的后台事件及 `pagehide`
 仍立即取消并释放资源。沿用原请求期限，不另用延时猜测权限框是否结束。

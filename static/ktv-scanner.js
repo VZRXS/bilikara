@@ -537,9 +537,42 @@
       if(raw.length>12000)throw failure("qr_read");
       stop();await onDecode(raw);return true;
     }
+    // Android Host asks its own Activity for the camera permission before the
+    // WebView opens the camera, so a refusal, a "don't ask again" state or a
+    // separate system camera switch is reported instead of a silent or generic
+    // getUserMedia failure. Pending while the system request is shown (the
+    // visibility handlers keep it), cancelled by stop(). A bridge failure leaves
+    // the decision to the WebView's own permission request.
+    const permissionBridge=()=>{const platform=window.BilikaraAndroidPlatform;
+      return platform&&typeof platform.requestCameraPermission==="function"?platform:null;};
+    async function permit(ticket,platform){
+      let answer=null;
+      try{answer=await Promise.race([platform.requestCameraPermission(),new Promise((_,reject)=>{cancelCamera=reject;})]);}
+      catch(error){if(error&&error.name==="AbortError"||!current(ticket))throw aborted();return;}
+      if(!current(ticket))throw aborted();
+      const state=answer&&answer.state;
+      if(["denied","blocked","unavailable"].includes(state))throw failure(`camera_${state}`);
+      // The reply can precede the page becoming visible again after the system
+      // request; open the camera only once it is visible. A page still hidden
+      // after the bound is a real background exit.
+      if(document.hidden&&!await new Promise((resolve,reject)=>{
+        const done=value=>{document.removeEventListener("visibilitychange",check);clearTimeout(timer);resolve(value);};
+        const check=()=>{if(!document.hidden)done(true);};
+        const timer=setTimeout(()=>done(false),15000);
+        cancelCamera=error=>{document.removeEventListener("visibilitychange",check);clearTimeout(timer);reject(error);};
+        document.addEventListener("visibilitychange",check);
+      }))throw aborted();
+    }
     async function camera(){
       stop();const ticket=generation;
       if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw failure("camera_secure");
+      // Without the bridge the camera request starts synchronously, as before.
+      const platform=permissionBridge();
+      if(platform){
+        try{await permit(ticket,platform);}
+        catch(error){if(!current(ticket))return;stop();if(error&&error.name==="AbortError")return;throw error;}
+        finally{if(current(ticket))cancelCamera=null;}
+      }
       let timer;
       try{
         const request=navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
@@ -682,21 +715,39 @@
     root.innerHTML=`<video id="${prefix}-camera-preview" playsinline muted hidden></video>
       <button type="button" id="${prefix}-capture" class="ktv-scan-capture" data-i18n-aria-label="ktv.camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 8h3v3H8zm5 0h3v3h-3zm-5 5h3v3H8zm5 0h3v3h-3z"/></svg></button>
       <button type="button" id="${prefix}-import" class="ktv-scan-gallery" data-i18n-aria-label="purek.import"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m4 17 5-5 4 4 3-3 5 5"/></svg></button>
+      <button type="button" id="${prefix}-camera-settings" class="ktv-scan-settings" hidden></button>
       <input id="${prefix}-image-input" type="file" accept="image/*" hidden>
       <input id="${prefix}-capture-input" type="file" accept="image/*" capture="environment" hidden>`;
     const video=root.querySelector("video"),gallery=root.querySelector(".ktv-scan-gallery"),capture=root.querySelector(".ktv-scan-capture");
     const imageInput=root.querySelector(`#${prefix}-image-input`),captureInput=root.querySelector(`#${prefix}-capture-input`);
+    const settings=root.querySelector(".ktv-scan-settings");
     const scanner=create({video,onDecode,onError});
+    // Only a blocked camera (permanently refused or switched off) offers the
+    // App's system settings page, and only where the Host can open it.
+    const settingsPage=()=>{const platform=window.BilikaraAndroidPlatform;return platform&&typeof platform.openAppSettings==="function"?platform:null;};
     const live=()=>window.isSecureContext&&Boolean(navigator.mediaDevices)&&typeof navigator.mediaDevices.getUserMedia==="function";
-    const localize=()=>{gallery.setAttribute("aria-label",translate("purek.import"));capture.setAttribute("aria-label",translate("ktv.camera"));};
+    const localize=()=>{gallery.setAttribute("aria-label",translate("purek.import"));capture.setAttribute("aria-label",translate("ktv.camera"));settings.textContent=translate("ktv.cameraSettings");};
     localize();document.addEventListener("bilikara:i18n",localize);
     gallery.addEventListener("click",()=>{imageInput.value="";imageInput.click();});
     capture.addEventListener("click",onCamera);
+    settings.addEventListener("click",async()=>{
+      const platform=settingsPage();
+      if(settings.disabled||!platform)return;
+      settings.disabled=true;settings.setAttribute("aria-busy","true");
+      try{await platform.openAppSettings();}
+      catch{onError(failure("camera_settings"));}
+      finally{settings.disabled=false;settings.removeAttribute("aria-busy");}
+    });
     for(const input of[imageInput,captureInput])input.addEventListener("change",()=>{const file=input.files&&input.files[0];if(file)onFile(file,input);});
     return Object.freeze({...scanner,capture,gallery,video,imageInput,captureInput,live,
       setDisabled(value){gallery.disabled=value;capture.disabled=value;},
-      stop(){scanner.stop();imageInput.value="";captureInput.value="";},
-      open(){if(live())return scanner.camera();captureInput.value="";captureInput.click();return Promise.resolve();}
+      stop(){scanner.stop();imageInput.value="";captureInput.value="";settings.hidden=true;},
+      file(selected){settings.hidden=true;return scanner.file(selected);},
+      open(){
+        settings.hidden=true;
+        if(!live()){captureInput.value="";captureInput.click();return Promise.resolve();}
+        return scanner.camera().catch(error=>{if(error&&error.code==="camera_blocked"&&settingsPage())settings.hidden=false;throw error;});
+      }
     });
   }
   function validOfficial(raw){try{const u=new URL(raw);return ["http:","https:"].includes(u.protocol)

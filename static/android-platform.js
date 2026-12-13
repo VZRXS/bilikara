@@ -56,6 +56,10 @@
     openWifiSettings: () => call("open-wifi-settings"),
     openLocationSettings: () => call("open-location-settings"),
     requestWifiDetectionPermission: () => call("request-wifi-detection-permission", {}, 120000),
+    // Resolves {state}: granted, denied, blocked or unavailable; the system request
+    // is shown only while the permission can still be requested.
+    requestCameraPermission: () => call("camera-permission", {}, 120000),
+    openAppSettings: () => call("open-app-settings"),
     environment: () => call("environment"),
     webviewDiagnostics: () => call("webview-diagnostics"),
     shareDiagnostics: (token, format) => call("share-diagnostics", {token, format}, 60000),
