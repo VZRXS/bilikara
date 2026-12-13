@@ -99,7 +99,9 @@ internal class HostWebViewDiagnostics(private val activity: AppCompatActivity) {
     val base = "Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}\n" +
       "WebView: ${provider?.packageName ?: "未识别"}\n版本: ${provider?.versionName ?: "未知"}\n" +
       "标准模式能力基线: Chromium $UI_CHROMIUM_BASELINE / 兼容模式能力基线: $LEGACY_CHROMIUM_BASELINE\n" +
-      "原生消息桥: ${if (bridge) "支持" else "不支持"}"
+      "原生消息桥: ${if (bridge) "支持" else "不支持"}\n" +
+      HostStartupNetwork.diagnosticsLine(HostStartupNetwork.active(activity)) + "\n" +
+      HostStartupNetwork.lastRejectedOriginLine()
     report = "$base\n网页能力: 检测中"
     val current = AlertDialog.Builder(activity).setTitle("WebView 兼容性自检")
       .setMessage("正在检测当前 WebView…\n\n$report")
@@ -125,7 +127,9 @@ internal class HostWebViewDiagnostics(private val activity: AppCompatActivity) {
     val base = "Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}\n" +
       "WebView: ${provider?.packageName ?: "未识别"}\n版本: ${provider?.versionName ?: "未知"}\n" +
       "标准模式能力基线: Chromium $UI_CHROMIUM_BASELINE / 兼容模式能力基线: $LEGACY_CHROMIUM_BASELINE\n" +
-      "原生消息桥: ${if (bridge) "支持" else "不支持"}"
+      "原生消息桥: ${if (bridge) "支持" else "不支持"}\n" +
+      HostStartupNetwork.diagnosticsLine(HostStartupNetwork.active(activity)) + "\n" +
+      HostStartupNetwork.lastRejectedOriginLine()
     webView.evaluateJavascript(PROBE) { value ->
       if (generation != probeGeneration || dialog !== current || !current.isShowing || activity.isDestroyed) return@evaluateJavascript
       val facts = try { JSONObject(JSONTokener(value).nextValue() as String) } catch (_: Exception) { null }

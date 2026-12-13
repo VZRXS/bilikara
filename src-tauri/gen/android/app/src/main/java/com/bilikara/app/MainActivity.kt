@@ -27,6 +27,8 @@ open class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    // Registered before the first load so a failed startup check can still ask.
+    HostStartupNetwork.install(webView, this)
     webViewDiagnostics.checkOnCreate(webView)
   }
 
