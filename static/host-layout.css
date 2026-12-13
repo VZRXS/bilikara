@@ -1343,6 +1343,14 @@ html[data-host-layout="portrait"] .settings-section-card > .settings-requester-g
    subrow stays hidden; two visible subrows keep the ordinary 12px spacing. */
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.cache-panel-subrow { padding-bottom: 0; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-subrow:not([hidden]) ~ .cache-panel-subrow { padding-top: 12px; }
+/* Both device headings use the row height of their info trigger so each sits
+   the same distance above its controls. */
+html[data-host-layout="portrait"] #purek-settings > .settings-section-heading,
+html[data-host-layout="portrait"] #ear-monitor-host-settings > .settings-section-heading {
+  display: flex;
+  align-items: center;
+  min-height: var(--info-target);
+}
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
   margin: 0;
   padding: 14px;

@@ -289,3 +289,11 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   --accent-soft: rgba(34, 198, 238, 0.13);
   --accent-soft-hover: rgba(34, 198, 238, 0.2);
 }
+
+/* Every group heading occupies the row of its info button, so each heading
+   sits the same distance above its card. */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) #host-device-tools > .settings-section > .settings-section-heading {
+  display: flex;
+  align-items: center;
+  min-height: var(--info-target);
+}
