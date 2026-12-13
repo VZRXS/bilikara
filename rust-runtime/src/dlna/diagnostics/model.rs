@@ -274,6 +274,10 @@ pub(crate) struct FileRestart {
     /// The L1 render was completed before publication (tail-reading receiver).
     pub complete_render: bool,
     pub seek_attempts: u8,
+    /// Seek offset inside the file in whole milliseconds, rounded up (so an
+    /// offset just over the 3 s RelTime tolerance reads above 3000); 0 when
+    /// no Seek was sent.
+    pub seek_offset_ms: u64,
     /// not_needed, verified, unconfirmed, ignored, not_playing or
     /// request_failed.
     pub seek: &'static str,

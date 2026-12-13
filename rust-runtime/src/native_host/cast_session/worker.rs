@@ -1905,6 +1905,11 @@ async fn play_session(
                                 .is_some_and(|item| item.cache_status == "ready" && media_key(&item) == *key)))?) {
                             stopping.store(true, Ordering::Release);
                         }
+                        #[cfg(test)]
+                        while TEST_HOLD_RESTART.load(Ordering::Acquire) {
+                            TEST_RESTART_HELD.store(true, Ordering::Release);
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
                         let cached = take_prefetch(&mut prefetched, cancel).await;
                         failure_stage = "media_preparation";
                         output = start_output(
@@ -3530,6 +3535,13 @@ struct OutputContext<'a> {
     cancel: &'a CancellationToken,
     stop: &'a Arc<AtomicBool>,
 }
+/// Test hook: a playing output's restart (or song change) waits after the old
+/// output ended and before the new one is prepared, while this is set.
+#[cfg(test)]
+pub(super) static TEST_HOLD_RESTART: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_RESTART_HELD: AtomicBool = AtomicBool::new(false);
+
 /// A restart that renders the current Host DSP settings into a new file.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SettingsRestart {
@@ -3712,6 +3724,14 @@ impl SeekOutcome {
 
 /// RelTime is often whole seconds and may lag the Seek a little.
 const SEEK_TOLERANCE_S: f64 = 3.0;
+
+/// A rebuild for `rebuild_at` produced a file starting at `origin` that cannot
+/// be what was asked for: origin 0 while the target is past SEEK_TOLERANCE_S.
+/// A target within the tolerance may legitimately start at the first
+/// keyframe (0 s); that is indistinguishable within RelTime precision.
+pub(super) fn rebuild_lost_target(rebuild_at: Option<f64>, origin: f64) -> bool {
+    rebuild_at.is_some_and(|target| target > SEEK_TOLERANCE_S) && origin <= 0.0
+}
 
 /// Whether a RelTime reading shows an applied Seek to `offset`: not before it
 /// (minus tolerance) and not beyond the time played since the Seek (plus
@@ -4098,13 +4118,10 @@ async fn start_output_once(
         Ok(app.native_cast_program_matches(snap.playback_generation)
             && app.native().cast.operation == id)
     })?;
-    // A rebuild for a non-zero target that still produced a file from 0 would
-    // replay the whole song while claiming the target: a preparation failure,
-    // before the receiver is told about the file.
-    let wrong_rebuild = mode == Mode::File
-        && rebuild_at.is_some_and(|rebuild| rebuild > SEEK_TOLERANCE_S)
-        && file_origin <= 0.0;
-    if wrong_rebuild {
+    // A rebuild that still produced a file from 0 for a target past the RelTime
+    // tolerance would replay the song while claiming the target: a
+    // preparation failure, before the receiver is told about the file.
+    if mode == Mode::File && rebuild_lost_target(rebuild_at, file_origin) {
         endpoint.clear_generation();
         trace.complete_output(output_id, Default::default());
         return Err(error("cast_prepare_failed"));
@@ -4215,6 +4232,12 @@ async fn start_output_once(
                 compensation_ms: ((target - position).max(0.0) * 1000.0) as u64,
                 complete_render,
                 seek_attempts: file_start.map_or(0, |(_, attempts)| attempts),
+                // Only a Seek actually sent has an offset (not_playing sends none).
+                seek_offset_ms: file_start
+                    .filter(|(_, attempts)| *attempts > 0)
+                    .map_or(0, |_| {
+                        ((target - file_origin).max(0.0) * 1000.0).ceil() as u64
+                    }),
                 seek: file_start.map_or("not_needed", |(outcome, _)| outcome.code()),
             },
         );

@@ -150,8 +150,13 @@ fn start_probe_covers_the_first_requests_before_much_of_the_file_is_read() {
     assert!(!start_probe(1, 250_000, 1_000_000, soon));
 }
 
+/// Bytes of million_byte_file at the given offsets (byte i is i mod 256).
+fn million_bytes(range: std::ops::Range<u32>) -> Vec<u8> {
+    range.map(|i| i as u8).collect()
+}
+
 fn million_byte_file(endpoint: &CastEndpoint, temp: &Temp, generation: u64) -> PublishedMedia {
-    let contents = (0..1_000_000u32).map(|i| i as u8).collect::<Vec<_>>();
+    let contents = million_bytes(0..1_000_000);
     let path = temp.file(&format!("complete-{generation}.ts"), &contents);
     endpoint
         .publish(
@@ -177,7 +182,7 @@ fn a_receiver_that_reads_a_file_tail_while_probing_is_remembered_for_the_session
         let media = million_byte_file(&endpoint, &temp, 1);
         let head = request(&endpoint, "GET", &media.uri, "Range: bytes=0-65535\r\n").await;
         assert_eq!(head.status, 206);
-        assert_eq!(head.body().await.len(), 65_536);
+        assert_eq!(head.body().await, million_bytes(0..65_536));
         let probe = request(
             &endpoint,
             "HEAD",
@@ -198,7 +203,7 @@ fn a_receiver_that_reads_a_file_tail_while_probing_is_remembered_for_the_session
         )
         .await;
         assert_eq!(tail.status, 206);
-        assert_eq!(tail.body().await.len(), 10_000);
+        assert_eq!(tail.body().await, million_bytes(990_000..1_000_000));
         assert!(endpoint.reads_file_tail());
         endpoint.clear_generation();
         assert!(endpoint.reads_file_tail(), "kept for the receiver session");
@@ -223,10 +228,11 @@ fn a_seek_into_the_last_quarter_during_playback_is_not_a_tail_probe() {
         .await
         .unwrap()
         .unwrap();
+        assert_eq!(played, million_bytes(0..300_000));
         // The user then seeks to 75%: an open range ending at the file end.
         let seek = request(&endpoint, "GET", &media.uri, "Range: bytes=750000-\r\n").await;
         assert_eq!(seek.status, 206);
-        assert_eq!(seek.body().await.len(), 250_000);
+        assert_eq!(seek.body().await, million_bytes(750_000..1_000_000));
         drop(playing);
         assert!(!endpoint.reads_file_tail());
         endpoint.shutdown().await;

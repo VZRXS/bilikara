@@ -2739,6 +2739,7 @@ fn long_gop_live_keeps_l1_dsp_and_keyframe_seeks() {
     // keyframe before the target, never with a receiver SOAP Seek.
     let generation = snap["cast"]["generation"].as_u64().unwrap();
     let playback = snap["playback_generation"].clone();
+    let sought = Instant::now();
     host.post(
         "/api/cast/command",
         json!({"action":"seek-absolute","target_seconds":11,"playback_generation":playback}),
@@ -2767,10 +2768,13 @@ fn long_gop_live_keeps_l1_dsp_and_keyframe_seeks() {
     let start = &report.diagnostics()["cast"]["output"]["live_start"]["source_start_us"];
     let origin = start.as_i64().unwrap() as f64 / 1_000_000.0;
     assert!((9.9..=10.1).contains(&origin), "keyframe origin: {start}");
+    // The clock starts at the origin and cannot run ahead of the real time
+    // since the Seek (the live start check included); 0.25 s covers rounding.
+    let elapsed = sought.elapsed().as_secs_f64();
     let position = snap["cast"]["position"].as_f64().unwrap();
     assert!(
-        (origin..=origin + 4.0).contains(&position),
-        "position after the keyframe origin: {position}"
+        position >= origin && position <= origin + elapsed + 0.25,
+        "position {position} from origin {origin} within {elapsed:.2} s"
     );
     assert_eq!(snap["media_output"]["pipeline_level"], "L1");
     assert_eq!(snap["media_output"]["pipeline_reason"], Value::Null);
@@ -2857,10 +2861,11 @@ fn tail_reading_receiver_resumes_a_dsp_restart_from_a_complete_render() {
     // The complete render starts at the keyframe before the position, so the
     // Seek offset is often under the 3 s RelTime tolerance: indistinguishable
     // from 0 s, it stays unconfirmed; a larger offset must be verified.
-    let offset = restart["target_s"].as_f64().unwrap() - restart["origin_s"].as_f64().unwrap();
+    let offset_ms = restart["seek_offset_ms"].as_u64().unwrap();
+    assert!(offset_ms > 0, "{restart}");
     assert_eq!(
         restart["seek"],
-        if offset <= 3.0 {
+        if offset_ms <= 3000 {
             "unconfirmed"
         } else {
             "verified"
@@ -3010,7 +3015,7 @@ fn file_restart_seek_failures_rebuild_at_the_compensated_target() {
                 && s["media_output"]["status"] == "streaming"
         });
         let generation = snap["cast"]["generation"].as_u64().unwrap();
-        {
+        let first_action = {
             let mut state = receiver.state.lock().unwrap();
             match case {
                 // Later than target + played time (4 s check) + tolerance.
@@ -3018,7 +3023,8 @@ fn file_restart_seek_failures_rebuild_at_the_compensated_target() {
                 "fault" => state.fault_on = Some("Seek"),
                 _ => state.transitioning_for = Some(Duration::from_secs(7)),
             }
-        }
+            state.actions.len()
+        };
         // Back to neutral: a T3 copy from 0 that needs a Seek.
         host.post("/api/player/key-shift", json!({"key_shift":0}))
             .unwrap();
@@ -3037,13 +3043,42 @@ fn file_restart_seek_failures_rebuild_at_the_compensated_target() {
         assert_eq!(failed["strategy"], "seek", "{case}: {failed}");
         assert_eq!(failed["seek"], expected, "{case}: {failed}");
         assert_rebuilt_within_gop(failed, &outputs[n - 1]["file_restart"]);
+        // SOAP Seeks sent: two dropped ones, one refused, none before PLAYING;
+        // the rebuilt file is never sought.
+        let seeks = receiver.state.lock().unwrap().actions[first_action..]
+            .iter()
+            .filter(|a| *a == "Seek")
+            .count();
+        let expected_seeks = match case {
+            "stale" => 2,
+            "fault" => 1,
+            _ => 0,
+        };
+        assert_eq!(seeks, expected_seeks, "{case}");
+        assert_eq!(failed["seek_attempts"], expected_seeks, "{case}: {failed}");
+        // A Seek offset is recorded only when a Seek was sent.
+        assert_eq!(
+            failed["seek_offset_ms"].as_u64().unwrap() > 0,
+            expected_seeks > 0,
+            "{case}: {failed}"
+        );
         host.post("/api/cast/disconnect", json!({})).unwrap();
         host.wait(|s| s["cast"]["phase"] == "idle");
     }
 }
 
-/// A settled DSP restart's compensation belongs to its program: when the
-/// song changes during preparation, the next song starts at 0 without it.
+/// Clears a test hook flag when the test ends, even on failure.
+struct HookGuard(&'static AtomicBool);
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// A settled DSP restart's compensation belongs to its program. The restart is
+/// held after the old output ended and before the new one is prepared (where
+/// the earlier session timestamp was still waiting to be taken); the song
+/// changes there, and the next song starts at 0 without the held time.
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
 fn settings_restart_compensation_does_not_carry_into_the_next_song() {
@@ -3057,24 +3092,31 @@ fn settings_restart_compensation_does_not_carry_into_the_next_song() {
     let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
     let item = snap["current_item"]["id"].clone();
     thread::sleep(Duration::from_secs(6));
+    worker::TEST_RESTART_HELD.store(false, Ordering::Release);
+    worker::TEST_HOLD_RESTART.store(true, Ordering::Release);
+    let hold = HookGuard(&worker::TEST_HOLD_RESTART);
     host.post("/api/player/key-shift", json!({"key_shift":1}))
         .unwrap();
-    // The restart has started (debounce settled) when the cast turns busy.
-    let busy = host.wait(|s| s["cast"]["busy"] == true);
+    host.wait(|_| worker::TEST_RESTART_HELD.load(Ordering::Acquire));
+    let held = host.snapshot();
     // Cast controls are refused while the restart is in flight; a playlist
     // edit is not. Removing the current song promotes the next one (R7).
     host.post(
         "/api/playlist/remove",
-        json!({"item_id":item,"expected_queue_version":busy["queue_version"]}),
+        json!({"item_id":item,"expected_queue_version":held["queue_version"]}),
     )
     .unwrap();
+    host.wait(|s| s["current_item"]["id"] != item);
+    // Time an old restart timestamp would have added to the next song.
+    thread::sleep(Duration::from_secs(3));
+    drop(hold);
     let snap = host.wait(|s| {
         s["current_item"]["id"] != item
             && s["cast"]["busy"] == false
             && s["media_output"]["status"] == "streaming"
     });
     assert!(
-        snap["media_output"]["position"].as_f64().unwrap() < FIXTURE_GOP_S + 1.0,
+        snap["media_output"]["position"].as_f64().unwrap() < 2.0,
         "{}",
         snap["media_output"]
     );
@@ -3084,6 +3126,58 @@ fn settings_restart_compensation_does_not_carry_into_the_next_song() {
         restart.is_null() || restart["compensation_ms"] == 0,
         "{restart}"
     );
+}
+
+/// A complete render for a tail-reading receiver is cancelled by a song
+/// change: the held render exits through its own stop flag, and the old
+/// program's file never reaches the receiver.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn song_change_cancels_a_complete_render_before_its_uri_is_sent() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().read_tail_first = true;
+    let host = Host::new();
+    host.use_long_media();
+    host.connect_file(receiver.renderer());
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    let item = snap["current_item"]["id"].clone();
+    host.wait(|_| !receiver.state.lock().unwrap().tail_reads.is_empty());
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(media::TEST_RUNNING_RENDERS.load(Ordering::Acquire), 0);
+    media::TEST_HOLD_COMPLETE_RENDER.store(true, Ordering::Release);
+    let hold = HookGuard(&media::TEST_HOLD_COMPLETE_RENDER);
+    let sets = set_count(&receiver);
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
+    // The settled edit starts a complete L1 render, held at its first data.
+    host.wait(|_| media::TEST_RUNNING_RENDERS.load(Ordering::Acquire) == 1);
+    let held = host.snapshot();
+    host.post(
+        "/api/playlist/remove",
+        json!({"item_id":item,"expected_queue_version":held["queue_version"]}),
+    )
+    .unwrap();
+    // Still held: only the attempt's stop flag can end the render.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while media::TEST_RUNNING_RENDERS.load(Ordering::Acquire) != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the superseded render kept running"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(hold);
+    let snap = host.wait(|s| {
+        s["current_item"]["id"] != item
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_eq!(snap["media_output"]["file_applied"], Value::Null);
+    // Only the new song's file was sent after the edit.
+    assert_eq!(set_count(&receiver), sets + 1);
 }
 
 #[test]
@@ -3830,4 +3924,14 @@ fn rebuild_past_the_media_end_starts_at_the_final_keyframe() {
     // The URI the receiver got is the rebuilt file, and no Seek followed it.
     let state = receiver.state.lock().unwrap();
     assert_eq!(state.actions.iter().filter(|a| *a == "Seek").count(), 2);
+}
+
+#[test]
+fn a_rebuild_from_zero_is_rejected_only_past_the_seek_tolerance() {
+    // Within 3 s the first keyframe (0 s) is an acceptable start.
+    assert!(!worker::rebuild_lost_target(Some(3.0), 0.0));
+    assert!(worker::rebuild_lost_target(Some(3.001), 0.0));
+    assert!(worker::rebuild_lost_target(Some(40.0), 0.0));
+    assert!(!worker::rebuild_lost_target(Some(40.0), 28.0));
+    assert!(!worker::rebuild_lost_target(None, 0.0));
 }

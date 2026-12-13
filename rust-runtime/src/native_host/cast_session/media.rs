@@ -78,6 +78,14 @@ pub(super) fn l1_track_ids(
 }
 #[cfg(test)]
 pub(super) static TEST_L1_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+/// Test hook: an L1 complete render waits at each data block until this is
+/// cleared or its stop flag is set.
+#[cfg(test)]
+pub(super) static TEST_HOLD_COMPLETE_RENDER: AtomicBool = AtomicBool::new(false);
+/// Test hook: L1 renders currently running.
+#[cfg(test)]
+pub(super) static TEST_RUNNING_RENDERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Copied video does not use the encoder's GOP policy. The T4 ring bounds live
 /// output by retained bytes and the file path uses the session's file quota.
@@ -461,6 +469,18 @@ fn render_growing(
     stop: Arc<AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Declared>,
 ) {
+    #[cfg(test)]
+    struct Running;
+    #[cfg(test)]
+    impl Drop for Running {
+        fn drop(&mut self) {
+            TEST_RUNNING_RENDERS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    #[cfg(test)]
+    TEST_RUNNING_RENDERS.fetch_add(1, Ordering::AcqRel);
+    #[cfg(test)]
+    let _running = Running;
     let growth = Growth::new();
     let mut ready = Some(ready);
     let mut declared: Option<u64> = None;
@@ -513,6 +533,13 @@ fn render_growing(
                     true
                 }
                 Event::Data { bytes, time_us, .. } => {
+                    #[cfg(test)]
+                    while complete
+                        && TEST_HOLD_COMPLETE_RENDER.load(Ordering::Acquire)
+                        && !stop.load(Ordering::Acquire)
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     if growth.abandoned() {
                         return false;
                     }
