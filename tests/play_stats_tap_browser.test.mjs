@@ -1,4 +1,4 @@
-// Phone karaoke-stats deck: stories-style paging by tapping the card sides on
+// Phone karaoke-stats deck: only explicit controls and swipes page on
 // the real native alpha Host (Android phone layout) and the LAN Remote at
 // phone widths. Touches go through Chromium's input pipeline (CDP), so native
 // horizontal scrolling and click generation behave as on a touch device.
@@ -128,7 +128,7 @@ async function pen(cdp, from, to = from) {
 
 for (const kind of ['host', 'remote']) {
   for (const width of [360, 390, 412]) {
-    test(`${kind} ${width}px stats cards page by tapping their sides`, {skip, timeout: 120000}, async t => {
+    test(`${kind} ${width}px stats cards leave both sides available for reading`, {skip, timeout: 120000}, async t => {
       const {page, cdp} = await open(t, kind, width);
       const first = await page.locator('#play-stats .sc--intro').elementHandle();
       await page.locator('#play-stats .deck-hint.is-visible').waitFor();
@@ -137,16 +137,19 @@ for (const kind of ['host', 'remote']) {
       await page.waitForTimeout(400);
       let state = await read(page);
       assert.deepEqual([state.active, state.count, state.scroll], ['intro', '1 / 6', 0], 'the first card stays put');
-      // Right side forward, twice; the hint retires on the first page change.
       await tapAt(page, 0.8);
+      await page.waitForTimeout(350);
+      assert.equal((await read(page)).active,'intro');
+      const progress = page.locator('#play-stats .progress button');
+      await progress.nth(1).tap();
       await landed(page, 'song');
       state = await read(page);
       assert.deepEqual([state.count, state.hint], ['2 / 6', false]);
-      await tapAt(page, 0.45);
-      await landed(page, 'tag');
-      // Left third back.
-      await tapAt(page, 0.2);
-      await landed(page, 'song');
+      for (const x of [0.2,0.45,0.8]) {
+        await tapAt(page, x);
+        await page.waitForTimeout(350);
+        assert.equal((await read(page)).active, 'song');
+      }
       // A horizontal swipe pages natively once, never adding a tap page.
       const box = await page.locator('#play-stats .sc.is-active').boundingBox();
       const y = box.y + box.height * 0.45;
@@ -186,10 +189,10 @@ for (const kind of ['host', 'remote']) {
       state = await read(page);
       assert.deepEqual([state.active, state.count], ['tag', '3 / 6'], 'clearing a selection does not page');
       assert.equal(await page.evaluate(() => String(getSelection())), '', 'the tap cleared the selection');
-      await tapAt(page, 0.2);
+      await progress.nth(1).tap();
       await landed(page, 'song');
       assert.equal(await first.evaluate(el => el.isConnected && el.matches('#play-stats .deck > .sc--intro')), true,
-        'tap paging keeps the card nodes');
+        'progress paging keeps the card nodes');
       // English widens the replay button into the back third (the layout the
       // review measured); the language change repaints the deck.
       await page.evaluate(() => setLanguage('en'));
@@ -218,17 +221,18 @@ for (const kind of ['host', 'remote']) {
       await landed(page, 'intro');
       state = await read(page);
       assert.deepEqual([state.count, state.range], ['1 / 6', 'true'], 'replay ran; the range stays on all history');
-      // A plain pen tap pages like a finger.
+      // A pen tap also leaves the card in place.
       const intro = await page.locator('#play-stats .sc.is-active').boundingBox();
       await pen(cdp, {x: intro.x + intro.width * 0.8, y: intro.y + intro.height * 0.45});
-      await landed(page, 'song');
+      await page.waitForTimeout(350);
+      assert.equal((await read(page)).active,'intro');
+      await progress.nth(1).tap();
+      await landed(page,'song');
       // Keyboard paging still works after taps.
       await page.locator('#play-stats .deck').focus();
       await page.keyboard.press('ArrowLeft');
       await landed(page, 'intro');
       assert.equal(await page.locator('#play-stats [data-range="30d"]').getAttribute('aria-pressed'), 'false');
-      // Stories-style taps belong to touch and pen; a mouse click keeps its
-      // existing meaning (mouse users drag, use the arrows or the progress).
       const card = await page.locator('#play-stats .sc.is-active').boundingBox();
       await page.mouse.click(card.x + card.width * 0.8, card.y + card.height * 0.45);
       await page.waitForTimeout(400);
@@ -238,11 +242,15 @@ for (const kind of ['host', 'remote']) {
     });
   }
 
-  test(`${kind} stats tap paging is immediate with reduced motion`, {skip, timeout: 120000}, async t => {
+  test(`${kind} stats progress paging is immediate with reduced motion`, {skip, timeout: 120000}, async t => {
     const {page} = await open(t, kind, 360, {reducedMotion: 'reduce'});
     await tapAt(page, 0.8);
+    assert.equal((await read(page)).active,'intro');
+    await page.locator('#play-stats .progress button').nth(1).tap();
     await landed(page, 'song');
     await tapAt(page, 0.1);
+    assert.equal((await read(page)).active,'song');
+    await page.keyboard.press('Home');
     await landed(page, 'intro');
   });
 }
