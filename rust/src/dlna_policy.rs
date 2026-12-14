@@ -916,27 +916,111 @@ pub struct PositionInfo {
     pub duration: Option<Duration>,
 }
 
-/// Never return the receiver's (possibly private) media address to callers.
+/// The receiver's address is comparison-only. It must not be fetched or logged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TrackRelation {
     Same,
+    Alias,
     Different,
     #[default]
     Unknown,
 }
 
-pub fn track_relation(source: &str, published: &str) -> TrackRelation {
-    let Ok(fields) = response_fields(source, SoapAction::GetPositionInfo) else {
-        return TrackRelation::Unknown;
+impl TrackRelation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Same => "same",
+            Self::Alias => "alias",
+            Self::Different => "different",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Kept solely by the output that owns this SetURI. No serialization or raw accessor.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TrackAlias(Vec<u8>);
+
+impl std::fmt::Debug for TrackAlias {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TrackAlias(<private>)")
+    }
+}
+
+// Avoid URL parsers that also remove dot segments, change backslashes to
+// slashes or rewrite a query. Only HTTP(S) has a default port here.
+fn track_key(uri: &str) -> Vec<u8> {
+    let Some((scheme, rest)) = uri.split_once("://") else {
+        return uri.as_bytes().to_vec();
     };
-    match fields
-        .iter()
-        .find(|(key, _)| key == "TrackURI")
-        .map(|(_, value)| value.trim())
-    {
-        None | Some("") => TrackRelation::Unknown,
-        Some(uri) if uri.eq_ignore_ascii_case("NOT_IMPLEMENTED") => TrackRelation::Unknown,
-        Some(uri) if uri == published => TrackRelation::Same,
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return uri.as_bytes().to_vec(),
+    };
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    if authority.is_empty() || authority.contains(['@', '\\']) {
+        return uri.as_bytes().to_vec();
+    }
+    let host = authority.strip_suffix(default_port).unwrap_or(authority);
+    let mut key = scheme.to_ascii_lowercase().into_bytes();
+    key.extend_from_slice(b"://");
+    for (part, fold) in [(host, true), (tail, false)] {
+        let mut bytes = part.as_bytes();
+        while let Some((&b, next)) = bytes.split_first() {
+            bytes = next;
+            let mut value = b;
+            if b == b'%' {
+                let [hi, lo, rest @ ..] = bytes else {
+                    return uri.as_bytes().to_vec();
+                };
+                let (Some(h), Some(l)) = ((*hi as char).to_digit(16), (*lo as char).to_digit(16))
+                else {
+                    return uri.as_bytes().to_vec();
+                };
+                value = (h * 16 + l) as u8;
+                bytes = rest;
+                if !(value.is_ascii_alphanumeric() || b"-._~".contains(&value)) {
+                    key.extend([b'%', hi.to_ascii_uppercase(), lo.to_ascii_uppercase()]);
+                    continue;
+                }
+            }
+            key.push(if fold {
+                value.to_ascii_lowercase()
+            } else {
+                value
+            });
+        }
+    }
+    key
+}
+
+fn reported_track(source: &str) -> Option<Vec<u8>> {
+    let fields = response_fields(source, SoapAction::GetPositionInfo).ok()?;
+    let uri = fields.iter().find(|(key, _)| key == "TrackURI")?.1.trim();
+    (!uri.is_empty() && !uri.eq_ignore_ascii_case("NOT_IMPLEMENTED")).then(|| track_key(uri))
+}
+
+/// Only a confirmed start may supply this one observation. A missing or
+/// matching value closes the opportunity just like a different one.
+pub fn start_alias(source: &str, published: &str) -> Option<TrackAlias> {
+    let uri = reported_track(source)?;
+    (uri != track_key(published)).then_some(TrackAlias(uri))
+}
+
+pub fn track_relation(source: &str, published: &str) -> TrackRelation {
+    track_relation_with_alias(source, published, None)
+}
+
+pub fn track_relation_with_alias(
+    source: &str,
+    published: &str,
+    alias: Option<&TrackAlias>,
+) -> TrackRelation {
+    match reported_track(source) {
+        None => TrackRelation::Unknown,
+        Some(uri) if uri == track_key(published) => TrackRelation::Same,
+        Some(uri) if alias.is_some_and(|a| a.0 == uri) => TrackRelation::Alias,
         Some(_) => TrackRelation::Different,
     }
 }

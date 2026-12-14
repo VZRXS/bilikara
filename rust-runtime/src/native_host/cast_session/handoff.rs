@@ -99,11 +99,7 @@ impl State {
     fn evidence(&self, transition: &'static str, registration: &'static str) {
         if let Some(trace) = &self.trace {
             trace.room_evidence(diagnostics::RoomEvidence {
-                uri_relation: match self.handoff.relation {
-                    TrackRelation::Same => "same",
-                    TrackRelation::Different => "different",
-                    TrackRelation::Unknown => "unknown",
-                },
+                uri_relation: self.handoff.relation.label(),
                 ownership_transition: transition,
                 yield_reason: if self.handoff.foreign {
                     "foreign_track"
@@ -179,6 +175,9 @@ impl State {
     }
     pub(super) fn observe_relation(&mut self, relation: TrackRelation) {
         self.handoff.relation = relation;
+        if let Some(trace) = &self.trace {
+            trace.track_observation(relation);
+        }
     }
 }
 

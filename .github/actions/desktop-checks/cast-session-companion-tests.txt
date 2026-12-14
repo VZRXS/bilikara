@@ -14,6 +14,9 @@ native_host::cast_session::tests::file_mode_without_l1_keeps_t3_and_rejects_dsp_
 native_host::cast_session::tests::file_restart_seek_failures_rebuild_at_the_compensated_target
 native_host::cast_session::tests::handoff::foreign_show_does_not_restart
 native_host::cast_session::tests::handoff::foreign_tail_does_not_advance
+native_host::cast_session::tests::handoff::ordinary_dlna_reports_foreign_track_without_room_controls
+native_host::cast_session::tests::handoff::rewritten_track_is_private_and_only_learned_on_start
+native_host::cast_session::tests::handoff::terminal_during_position_backoff_checks_foreign_track
 native_host::cast_session::tests::handoff::yield_resume_and_delete
 native_host::cast_session::tests::l0_file_track_commit_requires_receiver_delivery_and_rejected_uri_restores_old_track
 native_host::cast_session::tests::l0_file_track_does_not_publish_after_current_is_replaced_during_capability_query

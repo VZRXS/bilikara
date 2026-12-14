@@ -180,6 +180,64 @@ fn track_uri_distinguishes_opaque_urls_and_missing_receiver_data() {
     }
 }
 
+#[test]
+fn track_uri_normalizes_only_http_spelling_and_unreserved_octets() {
+    let published = "http://receiver.test:80/Case/%7e/%2F?id=%61%2B&amp=1";
+    for (uri, expected) in [
+        (
+            "HTTP://RECEIVER.TEST/Case/~/%2f?id=a%2b&amp;amP=1",
+            TrackRelation::Different,
+        ),
+        (
+            "HTTP://RECEIVER.TEST/Case/~/%2f?id=a%2b&amp;amp=1",
+            TrackRelation::Same,
+        ),
+        (
+            "http://receiver.test/case/~/%2F?id=a%2B&amp;amp=1",
+            TrackRelation::Different,
+        ),
+        (
+            "http://receiver.test/Case/~//?id=a%2B&amp;amp=1",
+            TrackRelation::Different,
+        ),
+        (
+            "http://receiver.test/Case/~/%2F?id=a+&amp;amp=1",
+            TrackRelation::Different,
+        ),
+        (
+            "http://receiver.test/Case/~/%2F?amp=1&amp;id=a%2B",
+            TrackRelation::Different,
+        ),
+        (
+            "http://receiver.test/other/../Case/~/%2F?id=a%2B&amp;amp=1",
+            TrackRelation::Different,
+        ),
+        (
+            "http://receiver.test:81/Case/~/%2F?id=a%2B&amp;amp=1",
+            TrackRelation::Different,
+        ),
+    ] {
+        assert_eq!(
+            track_relation(
+                &response("GetPositionInfo", &format!("<TrackURI>{uri}</TrackURI>")),
+                published
+            ),
+            expected,
+            "{uri}"
+        );
+    }
+    assert_eq!(
+        track_relation(
+            &response(
+                "GetPositionInfo",
+                "<TrackURI>HTTPS://[::1]:443/%41</TrackURI>"
+            ),
+            "https://[::1]/A"
+        ),
+        TrackRelation::Same
+    );
+}
+
 fn response(action: &str, fields: &str) -> String {
     format!(
         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:{action}Response xmlns:u=\"{AV_TRANSPORT}1\">{fields}</u:{action}Response></s:Body></s:Envelope>"

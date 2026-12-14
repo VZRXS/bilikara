@@ -1352,8 +1352,30 @@ async fn connect(
     result
 }
 
-struct Output {
+// Never share learned addresses between publications, including a restart
+// of the very same live stream. Only the worker for this operation owns it.
+struct Track {
     uri: String,
+    alias: Option<crate::dlna::dlna_policy::TrackAlias>,
+}
+
+impl Track {
+    async fn after_start(
+        client: &ControlClient,
+        uri: String,
+        started: &Result<crate::dlna::control::StartResult, ApiError>,
+        cancel: &CancellationToken,
+    ) -> Self {
+        let alias = match started {
+            Ok(start) => client.starting_alias(&uri, start, cancel).await,
+            Err(_) => None,
+        };
+        Self { uri, alias }
+    }
+}
+
+struct Output {
+    track: Track,
     id: u64,
     generation: u64,
     item: PlaylistItem,
@@ -1607,7 +1629,7 @@ async fn observe_track(
     generation: u64,
     relation: TrackRelation,
     client: &ControlClient,
-    uri: &str,
+    track: &Track,
     cancel: &CancellationToken,
 ) -> bool {
     let retry = with_app(|app| {
@@ -1639,8 +1661,8 @@ async fn observe_track(
         _=cancel.cancelled()=>false,
         result=async{
             tokio::time::sleep(Duration::from_millis(300)).await;
-            tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(uri,cancel)).await
-        }=>matches!(result,Ok((_,TrackRelation::Same)))
+            tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(&track.uri,track.alias.as_ref(),cancel)).await
+        }=>matches!(result,Ok((_,TrackRelation::Same | TrackRelation::Alias)))
     };
     if verified {
         let _ = with_app(|app| {
@@ -2336,17 +2358,20 @@ async fn play_session(
                 };
                 let transport_observed_at = Instant::now();
                 let transport_failed = matches!(sample.decision, MonitorDecision::TransientFailure | MonitorDecision::Disconnected);
+                // Back off routine clock reads, never the ownership check
+                // on a possible end of song.
+                let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
                 let position_read = if !transport_failed && !out.intentional_stop
-                    && position_retry_at.is_none_or(|at| Instant::now() >= at)
+                    && (terminal || position_retry_at.is_none_or(|at| Instant::now() >= at))
                 {
                     let result = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => break,
                         _ = command_pending(id) => { next_poll = Instant::now(); continue; },
-                        result = tokio::time::timeout(MONITOR_TIMEOUT, client.position_for(&out.uri, cancel)) => result,
+                        result = tokio::time::timeout(MONITOR_TIMEOUT, client.position_for(&out.track.uri, out.track.alias.as_ref(), cancel)) => result,
                     };
                     let relation = result.as_ref().map(|(_, relation)| *relation).unwrap_or_default();
-                    if !observe_track(id, out.generation, relation, &client, &out.uri, cancel).await {
+                    if !observe_track(id, out.generation, relation, &client, &out.track, cancel).await {
                         out.end_progress = EndProgress::default();
                         continue;
                     }
@@ -2372,7 +2397,6 @@ async fn play_session(
                     .map_or(Duration::from_secs(2), |previous| poll_started.duration_since(previous));
                 let mut measured_progress = None;
                 let mut position_failed = false;
-                let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
                 let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
                 let mut measured_now = None;
                 let mut terminal_reset = true;
@@ -2943,7 +2967,7 @@ async fn play_show(
         show: show::Show,
         output: u64,
         generation: u64,
-        uri: String,
+        track: Track,
         began: Instant,
         seen_playing: bool,
         restarted: bool,
@@ -3170,7 +3194,7 @@ async fn play_show(
                     show,
                     output,
                     generation,
-                    uri: published.uri,
+                    track: Track::after_start(client, published.uri, &started, cancel).await,
                     began: Instant::now(),
                     seen_playing: false,
                     restarted: false,
@@ -3318,14 +3342,14 @@ async fn play_show(
                 };
                 // A continuous stream has no useful receiver clock, but its
                 // identity must be verified before echoing Play or re-sending.
-                if room.is_some() && sample.state.is_some(){
+                if sample.state.is_some(){
                     let relation=tokio::select!{
                         biased;
                         _=cancel.cancelled()=>return Err(error("cancelled")),
                         _=command_pending(id)=>{next_poll=Instant::now();continue;},
-                        result=tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(&r.uri,cancel))=>result.map(|(_,relation)|relation).unwrap_or_default()
+                        result=tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(&r.track.uri,r.track.alias.as_ref(),cancel))=>result.map(|(_,relation)|relation).unwrap_or_default()
                     };
-                    if !observe_track(id,r.generation,relation,client,&r.uri,cancel).await{continue;}
+                    if !observe_track(id,r.generation,relation,client,&r.track,cancel).await{continue;}
                 }
                 monitor = candidate;
                 network_diagnostics::observe(
@@ -3398,6 +3422,7 @@ async fn play_show(
                             continue;
                         }
                         r.restarted = true;
+                        r.track.alias = None;
                         stopped = 0;
                         let started = record(
                             trace,
@@ -3406,7 +3431,7 @@ async fn play_show(
                             client
                                 .start_with_delivery(
                                     StartRequest {
-                                        uri: &r.uri,
+                                        uri: &r.track.uri,
                                         title: "bilikara",
                                         file: None,
                                         capabilities: CapabilityQuery::Skip,
@@ -3416,6 +3441,9 @@ async fn play_show(
                                 )
                                 .await,
                         );
+                        if let Ok(start) = &started {
+                            r.track.alias = client.starting_alias(&r.track.uri, start, cancel).await;
+                        }
                         update(id, |s| s.control_busy = s.control.is_some());
                         if started.is_ok() {
                             continue;
@@ -4206,7 +4234,7 @@ pub(super) fn seek_applied(at: f64, offset: f64, played: f64) -> bool {
 /// (each SOAP call has its own timeout; a call may end past a deadline).
 async fn seek_started_file(
     client: &ControlClient,
-    uri: &str,
+    track: &Track,
     trace: &SessionTrace,
     connection: u64,
     output_id: u64,
@@ -4258,8 +4286,11 @@ async fn seek_started_file(
         let mut seen = None;
         while Instant::now() < verify_by {
             pause(Duration::from_millis(500)).await?;
-            let Ok((op, relation)) =
-                tokio::time::timeout(MONITOR_TIMEOUT, client.position_for(uri, cancel)).await
+            let Ok((op, relation)) = tokio::time::timeout(
+                MONITOR_TIMEOUT,
+                client.position_for(&track.uri, track.alias.as_ref(), cancel),
+            )
+            .await
             else {
                 continue;
             };
@@ -4763,6 +4794,7 @@ async fn start_output_once(
             )
             .await,
     );
+    let track = Track::after_start(client, published.uri, &started, cancel).await;
     // A receiver that reads the live URI only as short ranged windows never
     // starts playback. Auto retries with file delivery; a manual choice reports it.
     // The receiver plays during the check: its duration counts toward the
@@ -4829,7 +4861,7 @@ async fn start_output_once(
         update(id, |s| begin_seek_check(s, file_origin));
         match seek_started_file(
             client,
-            &published.uri,
+            &track,
             trace,
             connection,
             output_id,
@@ -4998,7 +5030,7 @@ async fn start_output_once(
         return Err(e);
     }
     Ok(Output {
-        uri: published.uri,
+        track,
         id: output_id,
         generation,
         item,
@@ -5244,17 +5276,18 @@ async fn play_replacement_file(
         app.native().revision += 1;
         Ok((generation, media))
     })?;
-    let position = tokio::select! {
+    let (position, alias) = tokio::select! {
         biased;
         _ = resources.cancel.cancelled() => return Err(error("cancelled")),
         _ = program_superseded(playback_generation) => return Err(error("stale_player")),
         result = async {
-            record(resources.trace, resources.connection, Some(out.id), resources.client.start_with_delivery(StartRequest {
+            let start = record(resources.trace, resources.connection, Some(out.id), resources.client.start_with_delivery(StartRequest {
                 uri: &media.uri,
                 title: &out.item.display_title,
                 file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64((out.duration-file_origin).max(0.0)) }),
                 capabilities: CapabilityQuery::Known(known),
             }, resources.cancel, Some((resources.endpoint, generation, policy))).await)?;
+            let alias = resources.client.starting_alias(&media.uri,&start,resources.cancel).await;
             let mut resumed = position;
             if position > file_origin {
                 let mut seek = soap(resources.client.seek(Duration::from_secs_f64(position-file_origin), resources.cancel)).await;
@@ -5273,11 +5306,14 @@ async fn play_replacement_file(
             if out.paused {
                 record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
             }
-            Ok::<f64, ApiError>(resumed)
+            Ok::<_, ApiError>((resumed,alias))
         } => result?,
     };
     out.generation = generation;
-    out.uri = media.uri;
+    out.track = Track {
+        uri: media.uri,
+        alias,
+    };
     out.start = position;
     out.began = Instant::now();
     out.last_position = None;

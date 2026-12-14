@@ -109,6 +109,9 @@ pub(super) struct SessionEvidence {
     pairing: Option<PairingEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
     handoff: Option<RoomEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uri_relation: Option<&'static str>,
+    different_track_polls: u64,
     pub(super) end_mechanism: Option<EndMechanism>,
     http: VecDeque<EndpointEvidence>,
     health_failures: Vec<HealthRead>,
@@ -291,6 +294,14 @@ impl SessionTrace {
         }
     }
 
+    pub(crate) fn track_observation(&self, relation: crate::dlna::dlna_policy::TrackRelation) {
+        let mut state = self.lock();
+        state.evidence.uri_relation = Some(relation.label());
+        if relation == crate::dlna::dlna_policy::TrackRelation::Different {
+            state.evidence.different_track_polls =
+                state.evidence.different_track_polls.saturating_add(1);
+        }
+    }
     pub(crate) fn room_evidence(&self, evidence: RoomEvidence) {
         self.lock().evidence.handoff = Some(evidence);
     }

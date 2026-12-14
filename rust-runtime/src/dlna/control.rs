@@ -50,6 +50,8 @@ const RETRY_SET_PLAY_AND_BODY: Duration = Duration::from_secs(2);
 pub struct StartResult {
     pub protocol_info: String,
     pub protocol_info_state: ProtocolInfoState,
+    // Only the final SetURI attempt can authorize a one-shot readback.
+    pub(crate) confirmed_set: Option<tokio::time::Instant>,
 }
 
 #[derive(Clone)]
@@ -367,6 +369,7 @@ impl ControlClient {
         let metadata = build_didl(request.uri, request.title, &protocol_info, request.file);
         let auto_live = matches!(delivery, Some((_, _, DeliveryPolicy::AutoLive)));
         let mut readback_started = false;
+        let mut confirmed_set = None;
         for attempt in 1..=2 {
             let confirm_by = candidate_deadline
                 .filter(|_| attempt == 2)
@@ -374,7 +377,8 @@ impl ControlClient {
             if let Some(trace) = transition {
                 trace.start();
             }
-            self.stop_for_start(cancel, stages, confirm_by, transition)
+            let stopped = self
+                .stop_for_start(cancel, stages, confirm_by, transition)
                 .await?;
             let receipt = delivery.map(|(endpoint, generation, policy)| {
                 if let Some(trace) = transition {
@@ -393,6 +397,7 @@ impl ControlClient {
             if let Some(trace) = transition {
                 trace.set_uri();
             }
+            let set_at = tokio::time::Instant::now();
             let play_sent = self
                 .set_and_play(request.uri, &metadata, cancel, stages)
                 .await?;
@@ -445,11 +450,15 @@ impl ControlClient {
             }
             stages.push(stage);
             result?;
+            // Our generation's endpoint observed the GET. A Play response
+            // alone, or a stop with no non-playing observation, isn't enough.
+            confirmed_set = stopped.then_some(set_at);
             break;
         }
         Ok(StartResult {
             protocol_info,
             protocol_info_state,
+            confirmed_set,
         })
     }
 
@@ -502,7 +511,7 @@ impl ControlClient {
         stages: &mut Vec<StageResult>,
         confirm_by: Option<tokio::time::Instant>,
         transition: Option<&diagnostics::TransitionTrace>,
-    ) -> Result<(), DlnaError> {
+    ) -> Result<bool, DlnaError> {
         let mut stopping = self.stop(cancel).await;
         if let Err(error) = &stopping.result {
             if error.is_cancelled() {
@@ -538,7 +547,7 @@ impl ControlClient {
         };
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
+            _ = cancel.cancelled() => Err(DlnaError::new(ErrorCode::Cancelled)),
             result = tokio::time::timeout_at(deadline, confirm) => {
                 if result.is_err() {
                     let mut stage = StageResult::new(Stage::StopUnconfirmed, since, None,
@@ -546,9 +555,9 @@ impl ControlClient {
                     stage.disposition = Disposition::Ignored;
                     stages.push(stage);
                 }
+                Ok(result.is_ok())
             }
         }
-        Ok(())
     }
 
     async fn set_and_play(
@@ -699,12 +708,46 @@ impl ControlClient {
         )
     }
     pub async fn get_position_info(&self, cancel: &CancellationToken) -> Operation<PositionInfo> {
-        self.position_for("", cancel).await.0
+        self.position_for("", None, cancel).await.0
+    }
+
+    /// A single paired observation at delivery, before any live-consumption
+    /// wait or file Seek. Never learn from an ordinary poll or a later Play.
+    pub(crate) async fn starting_alias(
+        &self,
+        published: &str,
+        start: &StartResult,
+        cancel: &CancellationToken,
+    ) -> Option<dlna_policy::TrackAlias> {
+        let now = tokio::time::Instant::now();
+        let deadline =
+            (start.confirmed_set? + Duration::from_secs(3)).min(now + Duration::from_millis(600));
+        if now >= deadline {
+            return None;
+        }
+        tokio::time::timeout_at(deadline, async {
+            if self.get_transport_info(cancel).await.result.ok()? != TransportState::Playing {
+                return None;
+            }
+            let body = self
+                .transport(SoapAction::GetPositionInfo, &[("InstanceID", "0")], cancel)
+                .await
+                .result
+                .ok()?;
+            if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            dlna_policy::start_alias(&body, published)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub(crate) async fn position_for(
         &self,
         published: &str,
+        alias: Option<&dlna_policy::TrackAlias>,
         cancel: &CancellationToken,
     ) -> (Operation<PositionInfo>, dlna_policy::TrackRelation) {
         let response = self
@@ -716,7 +759,7 @@ impl ControlClient {
             .as_ref()
             .ok()
             .filter(|_| !published.is_empty())
-            .map(|body| dlna_policy::track_relation(body, published))
+            .map(|body| dlna_policy::track_relation_with_alias(body, published, alias))
             .unwrap_or_default();
         (parsed(response, parse_position_info), relation)
     }

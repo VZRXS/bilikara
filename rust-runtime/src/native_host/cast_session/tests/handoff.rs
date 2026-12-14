@@ -147,6 +147,146 @@ fn connect(host: &Host, receiver: &Receiver, show: bool) -> Value {
     })
 }
 
+fn track_report(host: &Host) -> Value {
+    api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap()["diagnostics"]["cast"]["session_evidence"]
+        .clone()
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
+fn rewritten_track_is_private_and_only_learned_on_start() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for show in [false, true] {
+        let receiver = Receiver::new();
+        let host = Host::with_duration(120);
+        receiver.state.lock().unwrap().track_uri =
+            Some("http://redirect.invalid/fixture?opaque=abc".into());
+        let started = connect(&host, &receiver, show);
+        host.wait(|_| track_report(&host)["uri_relation"] == "alias");
+        let evidence = track_report(&host);
+        assert_eq!(evidence["uri_relation"], "alias");
+        assert!(!evidence.to_string().contains("redirect.invalid"));
+        let before = writes(&receiver);
+        receiver.state.lock().unwrap().track_uri = Some("http://room.invalid/late".into());
+        let held = host.wait(|s| s["media_output"]["room_handoff"]["state"] == "foreign");
+        assert_eq!(held["playback_generation"], started["playback_generation"]);
+        assert_eq!(before, writes(&receiver));
+        assert_eq!(track_report(&host)["uri_relation"], "different");
+        // Explicitly send a fresh URI. Its first report has no TrackURI;
+        // a later echo of the old alias must not acquire this generation.
+        receiver.state.lock().unwrap().track_uri = None;
+        let ready = host.wait(|s| s["media_output"]["room_handoff"]["can_resume"] == true);
+        host.post("/api/cast/resume", ready["cast"]["handoff_binding"].clone())
+            .unwrap();
+        host.wait(|s| {
+            s["media_output"]["room_handoff"]["state"] == "active"
+                && track_report(&host)["uri_relation"] == "unknown"
+        });
+        receiver.state.lock().unwrap().track_uri =
+            Some("http://redirect.invalid/fixture?opaque=abc".into());
+        host.wait(|s| s["media_output"]["room_handoff"]["state"] == "foreign");
+        disconnect(&host);
+    }
+    // A successful pull and a PLAYING reply without an observed stop
+    // cannot authorize learning an already-playing room track.
+    let receiver = Receiver::new();
+    let host = Host::with_duration(120);
+    host.use_long_media();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.fault_on = Some("Stop");
+        r.track_uri = Some("http://room.invalid/already-playing".into());
+    }
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    host.wait(|s| s["media_output"]["room_handoff"]["state"] == "foreign");
+    assert_eq!(track_report(&host)["uri_relation"], "different");
+    disconnect(&host);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
+fn terminal_during_position_backoff_checks_foreign_track() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::with_duration(120);
+    let started = connect(&host, &receiver, false);
+    let reads = |s: &ReceiverState| s.actions.iter().filter(|a| *a == "GetPositionInfo").count();
+    let baseline = {
+        let mut r = receiver.state.lock().unwrap();
+        r.fault_on = Some("GetPositionInfo");
+        reads(&r)
+    };
+    host.wait(|_| reads(&receiver.state.lock().unwrap()) >= baseline + 3);
+    let before = writes(&receiver);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.fault_on = None;
+        r.track_uri = Some("http://room.invalid/terminal".into());
+        r.state = "STOPPED";
+        r.position = 120;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let held = host.wait(|s| {
+        s["media_output"]["room_handoff"]["state"] == "foreign" || Instant::now() >= deadline
+    });
+    assert_eq!(held["media_output"]["room_handoff"]["state"], "foreign");
+    assert_eq!(held["playback_generation"], started["playback_generation"]);
+    assert_eq!(held["session_history"], started["session_history"]);
+    assert_eq!(before, writes(&receiver));
+    disconnect(&host);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
+fn ordinary_dlna_reports_foreign_track_without_room_controls() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::with_duration(120);
+    host.use_long_media();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer);
+        Ok(())
+    })
+    .unwrap();
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    let first = host.wait(|s| s["cast"]["receiver_state"] == "playing");
+    receiver.state.lock().unwrap().track_uri = Some("http://other.invalid/secret".into());
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let later = host.wait(|_| {
+        track_report(&host)["different_track_polls"]
+            .as_u64()
+            .unwrap_or_default()
+            >= 2
+            || Instant::now() >= deadline
+    });
+    let evidence = track_report(&host);
+    assert_eq!(evidence["uri_relation"], "different");
+    assert!(evidence["different_track_polls"].as_u64().unwrap() >= 2);
+    assert!(!evidence.to_string().contains("other.invalid"));
+    assert!(later["media_output"]["room_handoff"].is_null());
+    assert_eq!(later["playback_generation"], first["playback_generation"]);
+    disconnect(&host);
+}
+
 fn writes(receiver: &Receiver) -> Vec<String> {
     receiver
         .state
