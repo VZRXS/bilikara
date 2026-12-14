@@ -297,6 +297,44 @@
     }
 
     var bridge = global.BilikaraRemoteMode;
+    // Pure K assistance scans in a public room: the shared scanner asks the App for
+    // its own camera permission (and, when it is off, its settings page) before
+    // the page's camera request, with an id-bound reply on the same channel. The
+    // App answers only this bundled public document; LAN pages use the picker.
+    if (internet && bridge && typeof bridge.postMessage === "function") {
+      var cameraPending = {};
+      var cameraSequence = 0;
+      var cameraFailure = function (code) { return Object.assign(new Error(code), { code: code }); };
+      bridge.onmessage = function (event) {
+        var reply;
+        try { reply = JSON.parse(event.data); } catch (error) { return; }
+        var entry = reply && typeof reply.id === "string" ? cameraPending[reply.id] : null;
+        if (!entry) return;
+        delete cameraPending[reply.id];
+        global.clearTimeout(entry.timer);
+        if (reply.ok === true) entry.resolve(reply.data || {});
+        else entry.reject(cameraFailure(typeof reply.code === "string" ? reply.code : "permission_unavailable"));
+      };
+      var cameraCall = function (action, timeoutMs) {
+        return new Promise(function (resolve, reject) {
+          var id = "camera" + (++cameraSequence);
+          var timer = global.setTimeout(function () {
+            delete cameraPending[id];
+            reject(cameraFailure("timeout"));
+          }, timeoutMs);
+          cameraPending[id] = { resolve: resolve, reject: reject, timer: timer };
+          try { bridge.postMessage(JSON.stringify({ action: action, id: id })); } catch (error) {
+            global.clearTimeout(timer);
+            delete cameraPending[id];
+            reject(cameraFailure("permission_unavailable"));
+          }
+        });
+      };
+      global.BilikaraRemoteCamera = Object.freeze({
+        requestCameraPermission: function () { return cameraCall("camera-permission", 120000); },
+        openAppSettings: function () { return cameraCall("open-app-settings", 30000); },
+      });
+    }
     var controller = createController({
       fetch: global.fetch.bind(global),
       base: global.location.href,

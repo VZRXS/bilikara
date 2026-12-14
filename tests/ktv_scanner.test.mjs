@@ -47,16 +47,18 @@ test('Android Host permission rejection after hidden still reaches the original 
 });
 
 // Android Host's own permission bridge (BilikaraAndroidPlatform.requestCameraPermission).
-function permissionHost(){
- const e=environment({dataset:{nativeHost:'true',hostPlatform:'android'}});let requests=0,cameraCalls=0,answer;
+// remote: the App's bundled public Remote page (BilikaraRemoteCamera, no Host marker).
+// live: false models a WebView without getUserMedia (the system photo capture path).
+function permissionHost({remote=false,live=true}={}){
+ const e=environment({dataset:remote?{}:{nativeHost:'true',hostPlatform:'android'}});let requests=0,cameraCalls=0,answer;
  const listeners=new Set();
  e.context.document.addEventListener=(type,fn)=>{if(type==='visibilitychange')listeners.add(fn);};
  e.context.document.removeEventListener=(type,fn)=>{if(type==='visibilitychange')listeners.delete(fn);};
  const getUserMedia=e.context.navigator.mediaDevices.getUserMedia;
- e.context.navigator.mediaDevices.getUserMedia=value=>{cameraCalls++;return getUserMedia(value);};
+ e.context.navigator.mediaDevices=live?{getUserMedia:value=>{cameraCalls++;return getUserMedia(value);}}:undefined;
  const platform={settingsOpened:0,requestCameraPermission:()=>{requests++;return new Promise((resolve,reject)=>{answer={resolve,reject};});},
    openAppSettings:async()=>{platform.settingsOpened++;}};
- e.context.BilikaraAndroidPlatform=platform;
+ e.context[remote?'BilikaraRemoteCamera':'BilikaraAndroidPlatform']=platform;
  return{...e,platform,listeners,answer:()=>answer,counts:()=>({requests,cameraCalls}),
    show(){e.context.document.hidden=false;for(const fn of [...listeners])fn();}};
 }
@@ -108,6 +110,64 @@ test('an unavailable permission bridge leaves the decision to the WebView camera
  assert.deepEqual(e.counts(),{requests:1,cameraCalls:1});
  e.cameraReject(new DOMException('Denied','NotAllowedError'));
  await assert.rejects(opening,error=>error.code==='camera_permission');
+});
+
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('the App bundled public Remote asks the same way, keeps a late result while hidden and reports a busy request',async()=>{
+ const e=permissionHost({remote:true}),stream={getTracks:()=>[{stop(){}}]};
+ assert.equal(e.context.BilikaraAndroidPlatform,undefined,'the Remote never gets the Host bridge');
+ const scanner=e.scanner.create({video:e.video,onDecode(){},onError:assert.fail});
+ const opening=scanner.camera();e.context.document.hidden=true;
+ assert.equal(scanner.waitingForAndroidPermission(),true,'the permission dialog hiding the Remote keeps this scan');
+ e.answer().resolve({state:'granted'});await tick();
+ assert.deepEqual(e.counts(),{requests:1,cameraCalls:0});
+ e.show();await tick();
+ assert.deepEqual(e.counts(),{requests:1,cameraCalls:1},'the late grant opens the camera once visible');
+ e.cameraResolve(stream);await opening;
+ assert.equal(e.video.srcObject,stream);scanner.stop();assert.equal(e.timers.size,0);
+ for(const state of ['denied','blocked']){
+   const refused=permissionHost({remote:true}),second=refused.scanner.create({video:refused.video,onDecode(){},onError:assert.fail});
+   const asking=second.camera();refused.context.document.hidden=true;refused.answer().resolve({state});refused.context.document.hidden=false;
+   await assert.rejects(asking,error=>error.code===`camera_${state}`,'a late refusal still reaches its owner');
+   assert.deepEqual(refused.counts(),{requests:1,cameraCalls:0});
+ }
+ // A request still open from an earlier scan is reported, never doubled through the WebView.
+ const busy=permissionHost({remote:true}),again=busy.scanner.create({video:busy.video,onDecode(){},onError:assert.fail});
+ const pending=again.camera();
+ busy.answer().reject(Object.assign(new Error('busy'),{code:'permission_request_busy'}));
+ await assert.rejects(pending,error=>error.code==='camera_busy');
+ assert.deepEqual(busy.counts(),{requests:1,cameraCalls:0});assert.equal(busy.timers.size,0);
+});
+
+test('without a live camera the photo capture asks first: refusals are reported, a granted tap opens the picker, a lapsed tap asks again',async()=>{
+ const make=({activation,provider=true}={})=>{
+   const e=provider?permissionHost({live:false}):environment({dataset:{nativeHost:'true',hostPlatform:'android'}});
+   if(!provider)e.context.navigator.mediaDevices=undefined;
+   if(activation!==undefined)e.context.navigator.userActivation={isActive:activation};
+   const elements=new Map();
+   const node=()=>({value:'',files:[],disabled:false,hidden:true,textContent:'',clicks:0,listeners:{},attributes:{},
+     setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},
+     addEventListener(key,fn){this.listeners[key]=fn;},click(){this.clicks++;}});
+   for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#shot-image-input','#shot-capture-input'])elements.set(key,node());
+   elements.set('video',e.video);e.context.document.addEventListener??=()=>{};
+   const root={classList:{add(){}},set innerHTML(value){},querySelector:key=>elements.get(key)};
+   const surface=e.scanner.surface({root,prefix:'shot',translate:key=>key,onDecode(){},onError(){},onCamera(){},onFile(){}});
+   assert.equal(surface.live(),false);
+   return{e,surface,input:elements.get('#shot-capture-input'),settings:elements.get('.ktv-scan-settings')};
+ };
+ for(const state of ['denied','blocked','unavailable']){
+   const s=make({activation:true}),opening=s.surface.open();s.e.answer().resolve({state});
+   await assert.rejects(opening,error=>error.code===`camera_${state}`);
+   assert.equal(s.input.clicks,0,`${state}: no picker after a refusal`);
+   assert.equal(s.settings.hidden,state!=='blocked',`${state}: settings entry only when blocked`);
+ }
+ const granted=make({activation:true}),opening=granted.surface.open();granted.e.answer().resolve({state:'granted'});
+ await opening;assert.equal(granted.input.clicks,1,'an already granted, still active tap opens the picker');
+ const lapsed=make({activation:false}),later=lapsed.surface.open();lapsed.e.answer().resolve({state:'granted'});
+ await assert.rejects(later,error=>error.code==='camera_granted');assert.equal(lapsed.input.clicks,0);
+ // Without an App permission owner (browsers, iOS) the picker opens directly, as before.
+ const plain=make({provider:false});await plain.surface.open();assert.equal(plain.input.clicks,1);
 });
 
 test('a blocked camera offers the App settings page with a busy guard; other outcomes do not',async()=>{
@@ -172,7 +232,7 @@ test('permission result while still backgrounded releases tracks without startin
  e.context.document.hidden=false;assert.equal(e.video.srcObject,null);assert.equal(e.timers.size,0);
 });
 
-test('permission visibility exemption is restricted to Android Host; page retirement still cancels it',async()=>{
+test('permission visibility exemption is restricted to an App camera owner; page retirement still cancels it',async()=>{
  for(const dataset of [{},{nativeHost:'true',hostPlatform:'ios'},{nativeHost:'true',hostPlatform:'desktop'}]){
    const e=environment({dataset}),scanner=e.scanner.create({video:e.video,onDecode(){},onError(){}});
    const opening=scanner.camera();assert.equal(scanner.waitingForAndroidPermission(),false);scanner.stop();await opening;
@@ -182,7 +242,10 @@ test('permission visibility exemption is restricted to Android Host; page retire
  const remote=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8');
  assert.match(host,/if\(document.hidden&&!scanner.waitingForAndroidPermission\(\)\)stopScan\(\)/);
  assert.match(host,/window.addEventListener\("pagehide",\(\)=>\{localLife\+\+;scanner.stop\(\)/);
- assert.match(remote,/if\(document.hidden\)scanner.stop\(\)/,'Remote retains its existing lifecycle');
+ // Remote keeps only its own pending request (the exemption needs the App's bundled
+ // page provider), and a scan that is no longer accepted releases it.
+ assert.match(remote,/if\(document.hidden\)\{if\(!scanner.waitingForAndroidPermission\(\)\)scanner.stop\(\);\}/);
+ assert.match(remote,/if\(byId\("ktv-scanner"\).hidden&&\(scanner.waitingForAndroidPermission\(\)\|\|!scanner.video.hidden\)\)scanner.stop\(\);/);
 });
 test('the real bundled fallback reads QR pixels, rejects blank/multiple codes and tolerates unavailable native detection',async()=>{
  const e=environment(),text='https://wx.chunk.cn/projection/login?place_code=synthetic';
@@ -772,7 +835,7 @@ function remoteScanFixture(t, reply=(_request,view)=>({ok:true,data:view})) {
  const view={connection_id:connectionId,host_epoch:'fixture',revision:1,capabilities:{scan:true,submit:true},
   room:{status:'disconnected'},session:{connection_id:connectionId,request_id:requestId,status:'accepted',remaining_seconds:60}};
  let decode;
- context.BilikaraKtvScanner={...scanner,surface({onDecode}){decode=onDecode;return {capture:node("ktv-capture"),live:()=>true,stop(){},setDisabled(){}};}};
+ context.BilikaraKtvScanner={...scanner,surface({onDecode}){decode=onDecode;return {capture:node("ktv-capture"),video:{hidden:true},live:()=>true,stop(){},setDisabled(){},waitingForAndroidPermission:()=>false};}};
  Object.assign(context.document,{getElementById:node,addEventListener(){}});
  context.document.documentElement.classList={remove(){}};
  Object.assign(context,{t:key=>key,addEventListener(){},MutationObserver:class{observe(){}},AbortController,TextEncoder,

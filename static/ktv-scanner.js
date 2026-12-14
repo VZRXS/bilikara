@@ -472,6 +472,14 @@
   }
   const fit=(width,height,edge)=>{const scale=Math.min(1,edge/Math.max(width,height));return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};};
   const aborted=()=>Object.assign(new Error("Scanner closed"),{name:"AbortError"});
+  // The App's camera permission owner for an explicit scan: the Android Host
+  // bridge, or the App's bundled public Remote page (Pure K assistance). Absent
+  // elsewhere; Host and Remote never share one.
+  const cameraProvider=method=>{
+    for(const platform of [window.BilikaraAndroidPlatform,window.BilikaraRemoteCamera])
+      if(platform&&typeof platform[method]==="function")return platform;
+    return null;
+  };
   function create({video,onDecode,onError}){
     let generation=0,stream=null,frame=null,reader=null,objectUrl=null,lastFrame=0,cancelCamera=null;
     // Pending import steps of the current generation; closing or a new import
@@ -494,7 +502,8 @@
     }
     const current=ticket=>ticket===generation;
     const waitingForAndroidPermission=()=>{const data=document.documentElement&&document.documentElement.dataset;
-      return Boolean(data&&data.nativeHost==="true"&&data.hostPlatform==="android"&&cancelCamera!==null&&stream===null);};
+      const android=Boolean(data&&data.nativeHost==="true"&&data.hostPlatform==="android")||cameraProvider("requestCameraPermission")!==null;
+      return android&&cancelCamera!==null&&stream===null;};
     function stop(){
       generation++;if(frame!==null)cancelAnimationFrame(frame);frame=null;
       const canceled=aborted();
@@ -537,18 +546,21 @@
       if(raw.length>12000)throw failure("qr_read");
       stop();await onDecode(raw);return true;
     }
-    // Android Host asks its own Activity for the camera permission before the
-    // WebView opens the camera, so a refusal, a "don't ask again" state or a
-    // separate system camera switch is reported instead of a silent or generic
+    // The App asks its own Activity for the camera permission before the WebView
+    // opens the camera, so a refusal, a "don't ask again" state or a separate
+    // system camera switch is reported instead of a silent or generic
     // getUserMedia failure. Pending while the system request is shown (the
-    // visibility handlers keep it), cancelled by stop(). A bridge failure leaves
-    // the decision to the WebView's own permission request.
-    const permissionBridge=()=>{const platform=window.BilikaraAndroidPlatform;
-      return platform&&typeof platform.requestCameraPermission==="function"?platform:null;};
+    // visibility handlers keep it), cancelled by stop(). A request still open
+    // from an earlier scan is reported; any other bridge failure leaves the
+    // decision to the WebView's own permission request.
     async function permit(ticket,platform){
       let answer=null;
       try{answer=await Promise.race([platform.requestCameraPermission(),new Promise((_,reject)=>{cancelCamera=reject;})]);}
-      catch(error){if(error&&error.name==="AbortError"||!current(ticket))throw aborted();return;}
+      catch(error){
+        if(error&&error.name==="AbortError"||!current(ticket))throw aborted();
+        if(error&&error.code==="permission_request_busy")throw failure("camera_busy");
+        return;
+      }
       if(!current(ticket))throw aborted();
       const state=answer&&answer.state;
       if(["denied","blocked","unavailable"].includes(state))throw failure(`camera_${state}`);
@@ -567,7 +579,7 @@
       stop();const ticket=generation;
       if(!window.isSecureContext||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw failure("camera_secure");
       // Without the bridge the camera request starts synchronously, as before.
-      const platform=permissionBridge();
+      const platform=cameraProvider("requestCameraPermission");
       if(platform){
         try{await permit(ticket,platform);}
         catch(error){if(!current(ticket))return;stop();if(error&&error.name==="AbortError")return;throw error;}
@@ -706,7 +718,17 @@
         if(current(ticket))stop();
       }
     }
-    return Object.freeze({camera,file,stop,waitingForAndroidPermission});
+    // The system photo capture (no live camera) asks the same way first, so a
+    // refusal is reported instead of an empty picker result. It holds no stream.
+    async function permission(){
+      stop();const ticket=generation;const platform=cameraProvider("requestCameraPermission");
+      if(!platform)return;
+      try{await permit(ticket,platform);}
+      catch(error){if(!current(ticket)||error&&error.name==="AbortError")throw aborted();stop();throw error;}
+      finally{if(current(ticket))cancelCamera=null;}
+      if(!current(ticket))throw aborted();
+    }
+    return Object.freeze({camera,file,stop,permission,waitingForAndroidPermission});
   }
   // The same acquisition surface is mounted by mobile Host and Remote.
   // A live camera is optional; HTTP uses the system picture/capture picker.
@@ -723,8 +745,8 @@
     const settings=root.querySelector(".ktv-scan-settings");
     const scanner=create({video,onDecode,onError});
     // Only a blocked camera (permanently refused or switched off) offers the
-    // App's system settings page, and only where the Host can open it.
-    const settingsPage=()=>{const platform=window.BilikaraAndroidPlatform;return platform&&typeof platform.openAppSettings==="function"?platform:null;};
+    // App's system settings page, and only where the App can open it.
+    const settingsPage=()=>cameraProvider("openAppSettings");
     const live=()=>window.isSecureContext&&Boolean(navigator.mediaDevices)&&typeof navigator.mediaDevices.getUserMedia==="function";
     const localize=()=>{gallery.setAttribute("aria-label",translate("purek.import"));capture.setAttribute("aria-label",translate("ktv.camera"));settings.textContent=translate("ktv.cameraSettings");};
     localize();document.addEventListener("bilikara:i18n",localize);
@@ -745,8 +767,16 @@
       file(selected){settings.hidden=true;return scanner.file(selected);},
       open(){
         settings.hidden=true;
-        if(!live()){captureInput.value="";captureInput.click();return Promise.resolve();}
-        return scanner.camera().catch(error=>{if(error&&error.code==="camera_blocked"&&settingsPage())settings.hidden=false;throw error;});
+        const reveal=error=>{if(error&&error.code==="camera_blocked"&&settingsPage())settings.hidden=false;throw error;};
+        if(live())return scanner.camera().catch(reveal);
+        const pick=()=>{captureInput.value="";captureInput.click();};
+        if(!cameraProvider("requestCameraPermission")){pick();return Promise.resolve();}
+        return scanner.permission().then(()=>{
+          // The picker needs this tap's user activation. After a system
+          // permission dialog it has lapsed: ask for one more tap.
+          if(navigator.userActivation&&navigator.userActivation.isActive===false)throw failure("camera_granted");
+          pick();
+        }).catch(reveal);
       }
     });
   }

@@ -3,7 +3,7 @@ package com.bilikara.app
 import org.junit.Assert.*
 import org.junit.Test
 
-class HostCameraPermissionTest {
+class CameraPermissionPolicyTest {
   @Test fun withoutThePermissionTheSystemRequestIsAlwaysLaunched() {
     // Android decides whether it still shows a dialog; no App-side record can go stale.
     assertEquals(CameraPermissionPolicy.PROMPT, CameraPermissionPolicy.state(true, false, true))
@@ -28,7 +28,12 @@ class HostCameraPermissionTest {
     assertEquals(CameraPermissionPolicy.BLOCKED, CameraPermissionPolicy.afterRequest(true, true, false, false))
     // Declined; Android still lets the App ask again.
     assertEquals(CameraPermissionPolicy.DENIED, CameraPermissionPolicy.afterRequest(true, false, true, true))
-    // "Don't ask again", a refusal answered by the system without a dialog, or a dismissal.
+    // "Don't ask again", or a refusal answered by the system without a dialog.
     assertEquals(CameraPermissionPolicy.BLOCKED, CameraPermissionPolicy.afterRequest(true, false, true, false))
+    // A request the system interrupted (empty result) can simply be asked again.
+    assertEquals(CameraPermissionPolicy.DENIED,
+      CameraPermissionPolicy.afterRequest(true, false, true, false, cancelled = true))
+    assertEquals(CameraPermissionPolicy.GRANTED,
+      CameraPermissionPolicy.afterRequest(true, true, true, false, cancelled = true))
   }
 }

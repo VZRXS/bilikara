@@ -16,7 +16,7 @@ internal class HostPlatform(private val activity: AppCompatActivity,
   private val updatePreferenceName: String = "bilikara-update-preferences-v1",
   private val diagnostics: HostWebViewDiagnostics = HostWebViewDiagnostics(activity),
   private val wifiDetection: HostWifiDetection? = null,
-  private val cameraPermission: HostCameraPermission? = null,
+  private val cameraPermission: CameraPermission? = null,
   private val openVideo: (Intent) -> Unit = activity::startActivity) {
   private var installed = false
   private val updater = HostUpdate(activity)

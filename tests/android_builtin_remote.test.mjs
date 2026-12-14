@@ -30,7 +30,7 @@ function load({marker = true, attributes = {}, transport, bridge, fetchImpl, dia
     addEventListener: (type, listener) => { listeners[type] = listener; },
   };
   const context = {
-    URL, Response, Promise, JSON, String, Object, Array, Date, AbortController, console, isFinite,
+    URL, Response, Promise, JSON, String, Object, Array, Date, AbortController, console, isFinite, setTimeout, clearTimeout,
     document, location: {href: 'http://10.0.0.2:8000/remote'},
     localStorage: {setItem: (key, value) => storage.set(key, value)},
     sessionStorage: {setItem: (key, value) => session.set(key, value)},
@@ -407,6 +407,35 @@ test('a public room writes the submitted password to session storage only when i
   page.windowListeners['remote-connection-failed']();
   assert.deepEqual([...page.session], [['bilikara.builtinRemote.roomPassword', 'secret-1']]);
   assert.deepEqual(page.posted.filter(item => item.action), [{action: 'fallback-host-page', reason: 'handshake:sync'}]);
+});
+
+test('a public room page asks the App for its camera permission with an id-bound reply; LAN pages do not', async () => {
+  const sent = [];
+  const bridge = {postMessage: raw => sent.push(JSON.parse(raw))};
+  const camera = load({transport: {mode: 'internet'}, bridge}).context.BilikaraRemoteCamera;
+  assert.equal(typeof camera.requestCameraPermission, 'function');
+  const asking = camera.requestCameraPermission();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].action, 'camera-permission');
+  assert.match(sent[0].id, /^[A-Za-z0-9_-]{1,32}$/);
+  // Unrelated or malformed replies are ignored; the matching id settles the request.
+  bridge.onmessage({data: JSON.stringify({id: 'other', ok: true, data: {state: 'blocked'}})});
+  bridge.onmessage({data: 'not json'});
+  bridge.onmessage({data: JSON.stringify({id: sent[0].id, ok: true, data: {state: 'granted'}})});
+  assert.equal((await asking).state, 'granted');
+  const settings = camera.openAppSettings();
+  assert.equal(sent[1].action, 'open-app-settings');
+  assert.notEqual(sent[1].id, sent[0].id);
+  bridge.onmessage({data: JSON.stringify({id: sent[1].id, ok: false, code: 'app_settings_unavailable'})});
+  await assert.rejects(settings, error => error.code === 'app_settings_unavailable');
+  const busy = camera.requestCameraPermission();
+  bridge.onmessage({data: JSON.stringify({id: sent[2].id, ok: false, code: 'permission_request_busy'})});
+  await assert.rejects(busy, error => error.code === 'permission_request_busy');
+  // Within the App's 100-character channel limit.
+  for (const message of sent) assert.ok(JSON.stringify(message).length <= 100);
+  assert.equal(load({transport: {mode: 'lan'}}).context.BilikaraRemoteCamera, undefined);
+  assert.equal(load({marker: false, transport: {mode: 'internet'}}).context.BilikaraRemoteCamera, undefined);
+  assert.equal(load({transport: {mode: 'internet'}, bridge: null}).context.BilikaraRemoteCamera, undefined);
 });
 
 test('the App serves one page from one source, from the public sync list, and falls back once per session', () => {

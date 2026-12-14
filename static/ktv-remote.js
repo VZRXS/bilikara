@@ -24,7 +24,7 @@
     if(hint)return t(hint);
     if(room?.room_kind==="home"&&code==="purek_authorization")return t("purek.homeAuthorizationFailed");
     if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6)))return t(`purek.error.${code.slice(6)}`);
-    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected","away_expired","host_cancelled","session_ended"].includes(key)?key:"failed"}`);
+    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","camera_busy","camera_granted","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected","away_expired","host_cancelled","session_ended"].includes(key)?key:"failed"}`);
   }
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
   function clearPrivate(){officialUrl="";byId("ktv-authorization-url").value="";byId("ktv-open-wechat").removeAttribute("href");byId("ktv-room-url").value="";scanner.stop();}
@@ -55,6 +55,8 @@
       :(["pending","accepted"].includes(status)?"":s?t(status==="completed"?`ktv.room.${room?.status||"disconnected"}`:status==="approval_pending"&&s.kind==="resume"?"ktv.resumeApprovalPending":`ktv.session.${status}`):"");
     byId("ktv-invitation").hidden=status!=="pending";
     byId("ktv-scanner").hidden=status!=="accepted"||!canScan();
+    // A camera or a pending permission request belongs to this accepted scan only.
+    if(byId("ktv-scanner").hidden&&(scanner.waitingForAndroidPermission()||!scanner.video.hidden))scanner.stop();
     byId("ktv-authorization").hidden=!owned||home||room?.connection_type!=="purek";
     byId("ktv-authorization-url").hidden=!officialUrl;
     byId("ktv-copy-authorization").hidden=!officialUrl;
@@ -307,7 +309,9 @@
   // reconnecting stream and the first read already carry the new sequence.
   function advance(hidden){presenceSeq++;if((presenceSeq%2===0)!==hidden)presenceSeq++;}
   window.addEventListener("visibilitychange",()=>{advance(document.hidden);if(document.hidden)reportAway();},true);
-  document.addEventListener("visibilitychange",()=>{if(document.hidden)scanner.stop();else void refreshView();});
+  // The App's own camera permission request may briefly hide the page; that
+  // pending request is kept (it holds no camera) within the same scan.
+  document.addEventListener("visibilitychange",()=>{if(document.hidden){if(!scanner.waitingForAndroidPermission())scanner.stop();}else void refreshView();});
   function restorePage(){advance(false);return refreshView();}
   window.BilikaraKtvRemote=Object.freeze({presence:next=>presence(next,true),disconnected,away,transportAway(){retireActions();away();},suspendPage,restorePage,presenceSeq:()=>presenceSeq,room(value){if(roomStates.has(value?.status))room=value;paint();}});paint();
 })();

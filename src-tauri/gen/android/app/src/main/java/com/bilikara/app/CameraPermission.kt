@@ -42,16 +42,19 @@ internal object CameraPermissionPolicy {
 
   /**
    * After the request returned, recomputed from the system rather than taken from the
-   * callback. A refusal that still allows a rationale may be asked again; otherwise
-   * (don't ask again, a system-side refusal, or a dismissed request) only the system
-   * settings page can turn it on, and the next scan asks again anyway.
+   * callback. [cancelled] is a request the system interrupted without an answer (an
+   * empty result): it can simply be asked again. A refusal that still allows a
+   * rationale may be asked again too; otherwise (don't ask again, or a refusal the
+   * system answered without a dialog) only the system settings page can turn it on,
+   * and the next scan asks the system again anyway.
    */
-  fun afterRequest(hasCamera: Boolean, granted: Boolean, operationAllowed: Boolean, rationale: Boolean): String =
+  fun afterRequest(hasCamera: Boolean, granted: Boolean, operationAllowed: Boolean, rationale: Boolean,
+    cancelled: Boolean = false): String =
     when {
       !hasCamera -> UNAVAILABLE
       granted && operationAllowed -> GRANTED
       granted -> BLOCKED
-      rationale -> DENIED
+      cancelled || rationale -> DENIED
       else -> BLOCKED
     }
 
@@ -59,15 +62,19 @@ internal object CameraPermissionPolicy {
 }
 
 /**
- * Checks and, on an explicit Host scan, requests the camera permission. Registered
- * while MainActivity is constructed: construction must not touch the Context (the
+ * Checks and, on an explicit scan, requests the App's camera permission: for the Host
+ * page (MainActivity) and for the Remote Activity's bundled public page. Registered
+ * while the Activity is constructed: construction must not touch the Context (the
  * Activity is not attached yet); package facts are read on use.
  */
-internal class HostCameraPermission(private val activity: AppCompatActivity) {
+internal class CameraPermission(private val activity: AppCompatActivity) {
   private var pending: ((String?, String?) -> Unit)? = null
-  private val launcher = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+  // The multiple-permission contract keeps an interrupted request (an empty result)
+  // apart from a refusal; the single-permission contract reports both as false.
+  private val launcher = activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
     val state = CameraPermissionPolicy.afterRequest(hasCamera(), granted(), operationAllowed(),
-      activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA))
+      activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA),
+      cancelled = Manifest.permission.CAMERA !in it)
     finish(state, null)
   }
 
@@ -97,7 +104,7 @@ internal class HostCameraPermission(private val activity: AppCompatActivity) {
         reply(null, "permission_unavailable")
       else -> {
         pending = reply
-        try { launcher.launch(Manifest.permission.CAMERA) } catch (_: RuntimeException) {
+        try { launcher.launch(arrayOf(Manifest.permission.CAMERA)) } catch (_: RuntimeException) {
           finish(null, "permission_unavailable")
         }
       }

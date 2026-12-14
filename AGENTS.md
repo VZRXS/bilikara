@@ -251,6 +251,10 @@ insertion and conservation, not assert a global rebuild after every operation.
   media and signaling remain on the admitted network origin. Preserve the
   documented single-session fallback to the same peer page, network/proxy
   restrictions, identity/cookie continuity and explicit return semantics.
+  Scans ask the App's own CAMERA permission before the WebView camera: the Host
+  through its bridge, and only the bundled public Remote document (the one page
+  with `camera=(self)`) through its own mode bridge; neither path is exposed to
+  other documents.
 - **iOS Host:** Startup and the NativeJson/UIKit bridges admit only the owned
   main Host document at the exact origin/path, with frame/view/document checks.
   Preserve typed request allowlists, bounded requests, retirement and late-reply

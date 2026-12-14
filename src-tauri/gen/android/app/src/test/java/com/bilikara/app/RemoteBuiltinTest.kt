@@ -61,7 +61,9 @@ class RemoteBuiltinTest {
     assertEquals("DENY", local["X-Frame-Options"])
     val public = RemoteBuiltin.headers(room)
     assertTrue(public.getValue("Content-Security-Policy").contains("connect-src 'self' wss:"))
-    assertEquals("camera=(), microphone=(), geolocation=()", public["Permissions-Policy"])
+    // Only the bundled public page's own scan may use the camera; no other feature widens.
+    assertEquals("camera=(self), microphone=(), geolocation=()", public["Permissions-Policy"])
+    assertNull(local["Permissions-Policy"])
     for (headers in listOf(local, public)) {
       assertEquals("no-store", headers["Cache-Control"])
       assertEquals("nosniff", headers["X-Content-Type-Options"])

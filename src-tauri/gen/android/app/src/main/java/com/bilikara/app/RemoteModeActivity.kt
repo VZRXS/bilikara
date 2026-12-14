@@ -50,16 +50,32 @@ private fun MaterialButton.styleAction(primary: Boolean) {
     if (primary) R.color.bilikara_on_primary else R.color.bilikara_secondary_text))
 }
 
-internal fun installRemoteBridge(view: WebView, target: RemoteTarget, onAction: (String) -> Unit) {
+/** The bundled public page's explicit scan: the App's camera permission and its
+ * settings page, answered on the same channel with the request's id. The Activity
+ * decides whether the requesting document may use the camera at all. */
+internal fun interface RemoteCameraRequests {
+  fun handle(action: String, origin: String, reply: (JSONObject) -> Unit)
+}
+
+internal fun installRemoteBridge(view: WebView, target: RemoteTarget, camera: RemoteCameraRequests? = null,
+  onAction: (String) -> Unit) {
   if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
   WebViewCompat.addWebMessageListener(view, "BilikaraRemoteMode", setOf(target.origin)) {
-      _, message, origin, main, _ ->
+      _, message, origin, main, reply ->
     if (!main || !target.allows(origin.toString()) || !target.allowsDocument(view.url.orEmpty()) ||
       message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
     val raw = message.data ?: return@addWebMessageListener
     if (raw.length > 100) return@addWebMessageListener
     val message = runCatching { JSONObject(raw) }.getOrNull() ?: return@addWebMessageListener
     val action = message.opt("action") as? String ?: return@addWebMessageListener
+    if (action == "camera-permission" || action == "open-app-settings") {
+      val id = message.opt("id") as? String ?: return@addWebMessageListener
+      if (camera == null || !id.matches(Regex("[A-Za-z0-9_-]{1,32}"))) return@addWebMessageListener
+      camera.handle(action, origin.toString()) { result ->
+        runCatching { reply.postMessage(result.put("id", id).toString()) }
+      }
+      return@addWebMessageListener
+    }
     // Interface path or handshake tag only: no address, room or identity.
     if (action == "fallback-host-page") android.util.Log.i("bilikara", "Remote fallback: ${RemoteBuiltin.reason(message.opt("reason"))}")
     if (action in setOf("hello", "exit-remote-mode", "rescan-remote-mode", "fallback-host-page") ||
@@ -123,6 +139,8 @@ class RemoteModeActivity : AppCompatActivity() {
   private var leavingRoom: Runnable? = null
   private var cameraRequest: PermissionRequest? = null
   private var cameraPrompt = false
+  // The bundled public page asks before its own camera request (Pure K assistance scans).
+  private val cameraPermission = CameraPermission(this)
   private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     cameraPrompt = false
     cameraRequest?.let { request ->
@@ -412,7 +430,23 @@ class RemoteModeActivity : AppCompatActivity() {
         fallback.visibility = if (view.visibility == View.VISIBLE) View.INVISIBLE else View.GONE
       }
     }
-    installRemoteBridge(view, target) { action ->
+    val cameraRequests = RemoteCameraRequests { action, origin, reply ->
+      val result = JSONObject()
+      // Only the bundled public document, which alone may use the camera, of the current page.
+      if (page !== view || exiting || !builtin || !documentGate.bundled ||
+        !target.allowsCamera(origin, view.url.orEmpty())) {
+        reply(result.put("ok", false).put("code", "permission_unavailable"))
+      } else if (action == "camera-permission") {
+        cameraPermission.request { state, error ->
+          reply(if (state != null) result.put("ok", true).put("data", CameraPermissionPolicy.json(state))
+            else result.put("ok", false).put("code", error))
+        }
+      } else {
+        reply(if (runCatching { cameraPermission.openSettings() }.isSuccess) result.put("ok", true)
+          else result.put("ok", false).put("code", "app_settings_unavailable"))
+      }
+    }
+    installRemoteBridge(view, target, cameraRequests) { action ->
       if (page === view) when (action) {
         // A late handshake can hide the fallback without resizing an already
         // visible document. At the next navigation its height is decided anew.

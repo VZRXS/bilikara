@@ -169,7 +169,8 @@ every redirect, returns raster image types only and caps a cover at 8 MiB.
 The WebView keeps its original proxy rules for navigation. This mode requires
 WebView proxy override support. Remote receives its origin-scoped mode
 bridge. Only the hosted room also receives a TURN policy bridge. Both check the main frame. LAN camera requests are denied. Image
-import uses Android's document picker.
+import uses Android's document picker. A pending camera permission request keeps the scan while the
+system dialog hides the page, within the same accepted assistance request only.
 
 Public rooms admit the hosted HTTPS origin and its WSS signaling origin on port 443.
 The client connects to `/v1/rooms/<room-id>/socket` and authenticates both ordered
@@ -197,8 +198,13 @@ DNS during the peer session. WebViewClient still rejects foreign document and
 resource requests. Chromium traffic outside those hooks, including redirect
 hops, shares the exact HTTPS exception for the relay.
 Peer retirement, retry, navigation and native exit revoke the exception.
-The existing cover fetcher retains its raster-only CDN rules. The public document can request camera
-capture after Android camera consent. DataChannels require no microphone or camera grant.
+The existing cover fetcher retains its raster-only CDN rules. The bundled public document alone
+sends `Permissions-Policy: camera=(self)` (microphone and geolocation stay off; the hosted page keeps
+its own header) so its Pure K assistance scan can use the camera. Before that request its scanner asks
+the App through the mode bridge (`camera-permission`, id-bound reply; `open-app-settings` for a camera
+that is turned off). Both answer only that bundled public main document; the WebView request is then
+granted video capture only. The Remote never receives the Host bridge. DataChannels require no
+microphone or camera grant.
 
 The room form shows connection errors with Retry, Scan again and Return to Host.
 Page loading has a 12-second deadline. A foreground join has a 65-second overall

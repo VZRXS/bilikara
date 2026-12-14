@@ -15,7 +15,7 @@ open class MainActivity : TauriActivity() {
   private val hostLocalPlayback = HostLocalPlayback(this)
   private val hostExports = HostExports(this)
   private val hostPlatform = HostPlatform(this, diagnostics = webViewDiagnostics, wifiDetection = HostWifiDetection(this),
-    cameraPermission = HostCameraPermission(this))
+    cameraPermission = CameraPermission(this))
   private val hostPresentation by lazy { HostPresentation(this).also { it.localPlayback = hostLocalPlayback } }
 
   // Gradle's APK versionName can differ from Tauri's base SemVer, especially

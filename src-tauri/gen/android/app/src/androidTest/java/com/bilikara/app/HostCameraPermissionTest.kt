@@ -19,16 +19,17 @@ import kotlin.concurrent.thread
 
 /**
  * The real Host bridge reports the system camera state. Only states that need no
- * dialog are driven: the permission is granted (never revoked, which would end
- * this process) and the camera app-op uid mode (the one the system checks first) is switched off and back on.
+ * dialog are driven: the permission is granted and the camera app-op uid mode (the
+ * one the system checks first) is switched off, then restored to its original mode.
+ * The grant itself cannot be revoked in this process (revoking ends it); the
+ * connected test run uninstalls the App afterwards, which resets it.
  */
 @RunWith(AndroidJUnit4::class)
 class HostCameraPermissionTest {
-  private fun shell(command: String) {
+  private fun shell(command: String): String =
     InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command).use { output ->
-      android.os.ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+      android.os.ParcelFileDescriptor.AutoCloseInputStream(output).use { String(it.readBytes()) }
     }
-  }
 
   @Test fun hostBridgeReportsTheGrantedPermissionAndTheSeparateCameraSwitch() {
     val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -54,6 +55,8 @@ class HostCameraPermissionTest {
     }
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val pkg = context.packageName
+    // "Uid mode: CAMERA: ignore" and the like; restored exactly afterwards.
+    val originalMode = Regex("""CAMERA: (\w+)""").find(shell("appops get --uid $pkg CAMERA"))?.groupValues?.get(1) ?: "default"
     try {
       shell("pm grant $pkg android.permission.CAMERA")
       ActivityScenario.launch<CameraPermissionTestActivity>(Intent(context, CameraPermissionTestActivity::class.java)).use { scenario ->
@@ -100,7 +103,7 @@ class HostCameraPermissionTest {
         scenario.onActivity { view.destroy() }
       }
     } finally {
-      shell("appops set --uid $pkg CAMERA allow")
+      shell("appops set --uid $pkg CAMERA $originalMode")
       server.close()
       worker.join(2000)
     }
