@@ -1902,9 +1902,15 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     // The morph keeps content inert while its translated surface is moving.
     // Measure and interact only after its owner restores the settled layout.
     await page.locator('.playback-sheet-body:not([inert])').waitFor({ state: 'visible' });
+    // The panel's entry transform can still be running then: its fractional
+    // translation moves the range's edges by float residue (43.99997 in WebKit).
+    // Measure and click only the settled panel.
+    await page.waitForFunction(() => document.getElementById('playback-sheet-panel').getAnimations()
+      .every(animation => animation.playState !== 'running'));
     await range.waitFor({ state: 'visible' });
     await range.evaluate(node => node.blur());
     assert.equal(await range.evaluate(node => node.matches(':focus')), false);
+    assert.equal(await range.evaluate(node => getComputedStyle(node).height), '44px');
     const rect = await range.boundingBox();
     // WebKit can round the two viewport coordinates independently. Check the
     // exact layout height and hit-test both edges of the rendered control.
