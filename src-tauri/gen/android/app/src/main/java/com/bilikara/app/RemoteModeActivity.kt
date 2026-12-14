@@ -24,6 +24,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -244,18 +245,58 @@ class RemoteModeActivity : AppCompatActivity() {
   private fun cameraAllowed(request: PermissionRequest) = !exiting &&
     target.allowsCamera(request.origin.toString(), page?.url.orEmpty()) &&
     PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources
-  private var selection: ValueCallback<Array<Uri>>? = null
-  private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-    val image = uri?.takeIf {
-      it.scheme == "content" && it.authority != "$packageName.fileprovider" &&
-        runCatching { contentResolver.getType(it)?.startsWith("image/") == true }.getOrDefault(false)
+  // This instance's tag in its cache file names: a later instance (after a
+  // recreation or a process restore) removes only files of instances that are gone.
+  private val cacheOwner = RemoteCacheFiles.newOwner()
+  // The page's image inputs. Each library or camera launch keeps its launcher
+  // until its own result returns; a result goes only to the request that made
+  // it, while that request's page document is still the current one.
+  private val images: RemoteImageRequests<ValueCallback<Array<Uri>>, Uri> =
+    RemoteImageRequests(object : RemoteImageRequests.Io<ValueCallback<Array<Uri>>, Uri> {
+      override fun deliver(callback: ValueCallback<Array<Uri>>, result: Uri?) { callback.onReceiveValue(result?.let { arrayOf(it) }) }
+      override fun launchLibrary(): Boolean = runCatching { picker.launch(arrayOf("image/*")) }.isSuccess
+      override fun requestCamera(answer: (Boolean?) -> Unit) {
+        cameraPermission.request { state, _ ->
+          answer(when (state) {
+            CameraPermissionPolicy.GRANTED -> true
+            CameraPermissionPolicy.DENIED, CameraPermissionPolicy.BLOCKED -> false
+            // No camera, or the request could not be shown.
+            else -> null
+          })
+        }
+      }
+      override fun newCapture(): Pair<java.io.File, Uri> {
+        val file = RemoteCacheFiles.captureFile(java.io.File(cacheDir, RemoteCacheFiles.CAPTURES), cacheOwner)
+        return file to FileProvider.getUriForFile(this@RemoteModeActivity, "$packageName.fileprovider", file)
+      }
+      override fun launchCamera(uri: Uri): Boolean = runCatching { takePicture.launch(uri) }.isSuccess
+      override fun notice(refused: Boolean) {
+        android.widget.Toast.makeText(this@RemoteModeActivity,
+          if (refused) R.string.remote_mode_camera_denied else R.string.remote_mode_camera_unavailable,
+          android.widget.Toast.LENGTH_LONG).show()
+      }
+    })
+  private val picker: androidx.activity.result.ActivityResultLauncher<Array<String>> =
+    registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      val image = uri?.takeIf {
+        it.scheme == "content" && it.authority != "$packageName.fileprovider" &&
+          runCatching { contentResolver.getType(it)?.startsWith("image/") == true }.getOrDefault(false)
+      }
+      images.libraryResult(image)
     }
-    selection?.onReceiveValue(image?.let { arrayOf(it) })
-    selection = null
-  }
+  // A capture input (the LAN scanner's camera button) takes one photo with the
+  // system camera into this App's private cache and hands only that photo over.
+  private val takePicture: androidx.activity.result.ActivityResultLauncher<Uri> =
+    registerForActivityResult(ActivityResultContracts.TakePicture()) { taken -> images.cameraResult(taken) }
+  private val exports = RemoteExports(this, cacheOwner)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    RemoteCacheFiles.register(cacheOwner)
+    // Files of an instance that is gone (recreated, or a process restore) have
+    // no other owner left; this instance's own files are never touched.
+    val cache = cacheDir
+    Thread({ runCatching { RemoteCacheFiles.sweep(cache) } }, "bilikara-remote-cache-sweep").start()
     if (RemoteModeRestart.awaitingStop) { finish(); return }
     val prefs = ModeRoute.preferences(this)
     target = RemoteTargetStorage.read(prefs.getString("target", null)) ?: run { ModeRoute.openHost(this); return }
@@ -408,6 +449,7 @@ class RemoteModeActivity : AppCompatActivity() {
     page = view
     installTurnBridge(view)
     installEarPlaybackBridge(view)
+    exports.install(view, target, { images.document }) { page === view && !exiting }
     view.settings.apply {
       userAgentString += " bilikaraRemoteMode/1"
       javaScriptEnabled = true
@@ -461,7 +503,7 @@ class RemoteModeActivity : AppCompatActivity() {
     view.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
         if (target.allowsDocument(request.url.toString())) return false
-        if (!target.isPublic && request.isForMainFrame && request.hasGesture() && request.url.scheme == "https") {
+        if (RemoteLinks.opensExternally(request.isForMainFrame, request.hasGesture(), request.url.scheme)) {
           runCatching { startActivity(Intent(Intent.ACTION_VIEW, request.url).addCategory(Intent.CATEGORY_BROWSABLE)) }
         }
         return true
@@ -477,7 +519,9 @@ class RemoteModeActivity : AppCompatActivity() {
       }
       override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
         if (page !== v) return
+        images.documentChanged()
         releaseEarPlayback()
+        exports.discard()
         resetRelays()
         cameraRequest?.deny()
         cameraRequest = null
@@ -540,12 +584,10 @@ class RemoteModeActivity : AppCompatActivity() {
         if (cameraRequest === request) cameraRequest = null
       }
       override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-        if (selection != null || !target.allowsDocument(v.url.orEmpty())) { callback.onReceiveValue(null); return true }
-        selection = callback
-        try { picker.launch(arrayOf("image/*")) } catch (_: android.content.ActivityNotFoundException) {
-          selection = null
-          callback.onReceiveValue(null)
-        }
+        if (!target.allowsDocument(v.url.orEmpty())) { callback.onReceiveValue(null); return true }
+        // The system camera is the LAN scanner's capture path only; a public room
+        // keeps its live in-page camera and the photo library.
+        images.open(callback, capture = !target.isPublic && RemoteCapture.wantsCamera(params.isCaptureEnabled, params.acceptTypes))
         return true
       }
     }
@@ -660,8 +702,8 @@ class RemoteModeActivity : AppCompatActivity() {
     checkingBack = false
     cameraRequest?.deny()
     cameraRequest = null
-    selection?.onReceiveValue(null)
-    selection = null
+    images.documentChanged()
+    exports.discard()
     page?.let { view ->
       page = null
       frame.removeView(view)
@@ -761,6 +803,8 @@ class RemoteModeActivity : AppCompatActivity() {
     leavingRoom?.let { frame.removeCallbacks(it) }
     leavingRoom = null
     discardPage()
+    images.destroyed()
+    RemoteCacheFiles.unregister(cacheOwner)
     super.onDestroy()
   }
 }

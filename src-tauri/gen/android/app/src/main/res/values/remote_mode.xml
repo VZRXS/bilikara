@@ -7,4 +7,6 @@
     <string name="remote_mode_scan">Scan again</string>
     <string name="remote_mode_retry">Retry connection</string>
     <string name="remote_mode_leave_question">Return to the Host on this device?</string>
+    <string name="remote_mode_camera_denied">Camera not allowed. Choose a photo from your library.</string>
+    <string name="remote_mode_camera_unavailable">Camera unavailable. Choose a photo from your library.</string>
 </resources>

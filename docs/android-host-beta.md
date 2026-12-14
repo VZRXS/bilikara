@@ -131,8 +131,32 @@ target. **Scan again** returns to Host and opens the scanner after the session
 has resumed. In an Android emulator, scan the computer’s LAN address; the Host
 may reject requests addressed to the emulator alias `10.0.2.2`.
 Rotation retains the running WebView. The legacy MainActivity launch component
-also routes through this mode decision. The current Remote hides playlist
-export in the app WebView; use a browser Remote to save an export.
+also routes through this mode decision. The app WebView has no download path.
+A LAN Remote saves a history export (CSV or images) through the origin-scoped
+`BilikaraRemoteExport` bridge (`RemoteExports.kt`): the page sends only the
+validated format, source and page size; the App itself requests the Host's
+`/api/playlist/export` with this device's cookie and `Origin` (no redirects,
+CSV/PNG/ZIP only, a `bilikara-*` file name matching that type, at most 256 MiB),
+keeps the file in its private cache and offers the system save window. Bridge
+messages are limited to 2 KiB of UTF-8. One export runs at a time, and its slot
+stays taken until its own download or write has stopped and its own save window
+has returned. A save window result is applied only to the export that opened it;
+any other result (including one restored into a recreated Activity) is ignored,
+with nothing written or deleted. The chosen document is opened once, read/write and
+without truncation; its size comes from that same descriptor and only an empty
+document is written, then cut to the written length. A document with content is
+never touched (the page asks to save as a new file), and one whose size the provider
+cannot report is refused with its own request to choose another location. Closing
+the export dialog cancels the export: the page stops waiting at once, and the App
+stops the download or the write at the next 64 KiB chunk. A cancel before the open
+opens nothing, one during the open writes nothing, and one during the write cuts the
+document back to empty; nothing is ever deleted. A navigation, exit or destroy does
+the same without a reply; with the save window open, the prepared file is released
+at once. Prepared exports and camera photos carry their Activity instance's tag in
+the private cache. A new instance (a recreation or a process restore) removes the
+files of instances that are gone, checking each file's owner against the live
+instances at the moment of deletion. A public room has no such bridge, and the
+Remote page keeps the export button hidden whenever the bridge is absent.
 
 The Remote page itself comes from the app. Remote mode still navigates to the
 scanned Host's `/remote` (or the hosted room page), but serves the Remote assets
@@ -179,7 +203,20 @@ every redirect, returns raster image types only and caps a cover at 8 MiB.
 The WebView keeps its original proxy rules for navigation. This mode requires
 WebView proxy override support. Remote receives its origin-scoped mode
 bridge. Only the hosted room also receives a TURN policy bridge. Both check the main frame. LAN camera requests are denied. Image
-import uses Android's document picker. A pending camera permission request keeps the scan while the
+import uses Android's document picker. On a LAN Remote a capture image input (the
+scanner's camera button) instead asks for the App's camera permission and opens the
+system camera, which writes one photo into the App's private cache; a refused or
+unavailable camera falls back to the document picker with a short notice. Each file
+chooser request belongs to one page document: a reload or navigation answers it with
+nothing, and a later permission, camera or library result for it is dropped. Each
+library or camera launch keeps its launcher (under its own request id) until its own
+result returns, so a request made meanwhile is answered with nothing instead of
+receiving that late result. A public
+room keeps its in-page camera and the document picker.
+In LAN and public rooms alike, only a main-frame HTTPS link the user activated
+leaves the Remote, as an ordinary browsable `ACTION_VIEW`: the system chooses the
+handling app (usually the browser, or an app registered for that link); other
+navigations away from the Remote stay blocked. A pending camera permission request keeps the scan while the
 system dialog hides the page, within the same accepted assistance request only.
 
 Public rooms admit the hosted HTTPS origin and its WSS signaling origin on port 443.

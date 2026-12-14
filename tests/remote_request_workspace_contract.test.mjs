@@ -110,8 +110,10 @@ assert.ok(contains("<dialog id=\"history-export-dialog\"", this.markup));
 assert.ok(contains("aria-labelledby=\"history-export-title\"", this.markup));
 assert.ok(contains("dialog.showModal()", this.script));
 assert.ok(contains("elements.resortPlaylistButton?.classList.toggle(\"hidden\", isHistoryView)", this.script));
+// The App's Remote WebView exports only through its own LAN save bridge.
 assert.ok(contains(String.raw`elements.historyExportButton?.classList.toggle("hidden", !isHistoryView ||
-    /\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) || typeof window.BilikaraRemoteMode?.postMessage === "function");`, this.script));
+    (/\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) || typeof window.BilikaraRemoteMode?.postMessage === "function")
+      && !window.BilikaraRemoteModeExport);`, this.script));
 assert.ok(contains("historyExportGuard.run", this.script));
 download = this.script.slice(sourceIndex(this.script, "async function downloadHistoryExport"), sourceIndex(this.script, "elements.openRatingButton?.addEventListener"));
 assert.ok(sourceIndex(download, "mode === \"internet\"") < sourceIndex(download, "downloadBrowserFile"));

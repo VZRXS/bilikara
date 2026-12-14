@@ -260,6 +260,9 @@ insertion and conservation, not assert a global rebuild after every operation.
   through its bridge, and only the bundled public Remote document (the one page
   with `camera=(self)`) through its own mode bridge; neither path is exposed to
   other documents.
+  The LAN Remote Activity saves history exports only through its own
+  origin-scoped save bridge (system save window); it has no general download
+  path, and a public room has no export bridge.
 - **iOS Host:** Startup and the NativeJson/UIKit bridges admit only the owned
   main Host document at the exact origin/path, with frame/view/document checks.
   Preserve typed request allowlists, bounded requests, retirement and late-reply

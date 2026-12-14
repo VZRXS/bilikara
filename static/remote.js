@@ -498,6 +498,60 @@ const historyExportGuard = window.BilikaraExportGuard.createExportGuard([
   elements.historyExportCsvButton,
 ]);
 
+// Android Remote mode on a LAN Host: the App saves a history export through its
+// system save window (RemoteExports.kt). The page sends only the export options;
+// the App requests the Host itself. A public room has no such bridge.
+window.BilikaraRemoteModeExport = (() => {
+  const bridge = window.BilikaraRemoteExport;
+  if (typeof bridge?.postMessage !== "function") return null;
+  const failureKeys = {
+    busy: "remoteExport.busy",
+    save: "remoteExport.saveFailed",
+    picker: "remoteExport.pickerUnavailable",
+    target: "remoteExport.targetExists",
+    unverifiable: "remoteExport.targetUnverifiable",
+  };
+  let pending = null;
+  let sequence = 0;
+  bridge.onmessage = (event) => {
+    let result;
+    try { result = JSON.parse(event.data); } catch { return; }
+    if (!pending || result?.id !== pending.id) return;
+    const job = pending;
+    pending = null;
+    if (result.status === "saved" || result.status === "cancelled") {
+      job.resolve(result.status === "saved");
+      return;
+    }
+    job.reject(new Error(result.code === "host" && result.errorMessage
+      ? String(result.errorMessage)
+      : t(failureKeys[result.code] || "history.exportFailed")));
+  };
+  return Object.freeze({
+    save(format, source, pageSize) {
+      if (pending) return Promise.reject(new Error(t("remoteExport.busy")));
+      return new Promise((resolve, reject) => {
+        const id = `remote-export-${++sequence}`;
+        pending = { id, resolve, reject };
+        try {
+          bridge.postMessage(JSON.stringify({ action: "export", id, format, source, pageSize }));
+        } catch (error) {
+          pending = null;
+          reject(error);
+        }
+      });
+    },
+    // Closing the dialog while the Host renders ends the job; nothing is saved.
+    cancel() {
+      if (!pending) return;
+      const job = pending;
+      pending = null;
+      try { bridge.postMessage(JSON.stringify({ action: "cancel", id: job.id })); } catch { /* page leaving */ }
+      job.resolve(false);
+    },
+  });
+})();
+
 function createClientId() {
   // One key per document. A stream that this same live page reopens after the
   // background rebinds to its KTV presence; a replaced document never does.
@@ -2998,6 +3052,9 @@ async function downloadHistoryExport(format, source = selectedHistoryExportSourc
   if (!["csv", "image"].includes(normalizedFormat)) {
     return;
   }
+  if (window.BilikaraRemoteModeExport) {
+    return window.BilikaraRemoteModeExport.save(normalizedFormat, normalizedSource, normalizedPageSize);
+  }
   const params = new URLSearchParams({
     format: normalizedFormat,
     source: normalizedSource,
@@ -3124,6 +3181,13 @@ async function exportHistory(format) {
       const saved = await downloadHistoryExport(format, source, pageSize);
       if (!saved) {
         setHistoryExportMessage("");
+        return;
+      }
+      // The App's save window has already written the file; a browser has only started its download.
+      if (window.BilikaraRemoteModeExport) {
+        setHistoryExportMessage(format === "csv"
+          ? t("history.csvSaved", { source: sourceLabel })
+          : t("history.imageSaved", { source: sourceLabel }));
         return;
       }
       setHistoryExportMessage(format === "csv"
@@ -8734,8 +8798,11 @@ function renderListHeader(playlist, history) {
   elements.historyViewButton.setAttribute("aria-selected", String(isHistoryView));
   elements.resortPlaylistButton?.classList.toggle("hidden", isHistoryView);
   document.getElementById("history-stats-button")?.classList.toggle("hidden", !showStats);
+  // The App's Remote WebView cannot download files; it exports only through its
+  // own save bridge (LAN Hosts only).
   elements.historyExportButton?.classList.toggle("hidden", !isHistoryView ||
-    /\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) || typeof window.BilikaraRemoteMode?.postMessage === "function");
+    (/\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) || typeof window.BilikaraRemoteMode?.postMessage === "function")
+      && !window.BilikaraRemoteModeExport);
   setTextContent(elements.queueViewButton, "list.title");
   setTextContent(elements.historyViewButton, "history.title");
 }
@@ -11300,6 +11367,7 @@ elements.historyExportClose?.addEventListener("click", closeHistoryExportDialog)
 elements.historyExportSource?.addEventListener("change", syncHistoryExportPreview);
 elements.historyExportDialog?.addEventListener("close", () => {
   if (elements.historyExportDialog.open) return;
+  window.BilikaraRemoteModeExport?.cancel();
   unlockPlaybackSheetDocumentScroll();
   if (historyExportRestoreFocus) elements.historyExportButton?.focus({ preventScroll: true });
   remoteModalClosed("historyExport");

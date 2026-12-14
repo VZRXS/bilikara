@@ -7,4 +7,6 @@
     <string name="remote_mode_scan">重新扫码</string>
     <string name="remote_mode_retry">重试连接</string>
     <string name="remote_mode_leave_question">返回本机 Host 吗？</string>
+    <string name="remote_mode_camera_denied">未获得相机权限，请改为从相册选择照片。</string>
+    <string name="remote_mode_camera_unavailable">无法打开相机，请改为从相册选择照片。</string>
 </resources>

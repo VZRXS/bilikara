@@ -649,6 +649,92 @@ test('LAN Remote header shows the return action only inside the Android Remote W
 
 // Resizing into a compact layout can close the tool sheet. Use the same entry
 // as a user, only when it is closed; clicking an already open rail toggles it.
+test('Android LAN Remote WebView exports history only through the App save bridge', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
+  const {page,host} = await open(t,chromium,{viewport:{width:360,height:760}});
+  // The Remote-mode marker plus the App's LAN export bridge (RemoteExports.kt).
+  await page.addInitScript(()=>{
+    window.exportMessages=[];
+    window.BilikaraRemoteMode={postMessage:()=>{}};
+    window.BilikaraRemoteExport={postMessage:raw=>exportMessages.push(JSON.parse(raw))};
+    window.replyExport=reply=>window.BilikaraRemoteExport.onmessage({data:JSON.stringify(reply)});
+  });
+  await page.goto(host.base+'/remote');
+  await page.locator('#remote-identity-modal').waitFor({state:'visible'});
+  await page.locator('#remote-identity-input').fill('Remote export tester');
+  await page.locator('#remote-identity-submit').click();
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  await page.evaluate(()=>setLanguage('zh'));
+  await page.locator('#history-view-button').evaluate(button => button.click());
+  const exportButton = page.locator('#history-export-button');
+  await exportButton.waitFor({state:'visible'});
+  await exportButton.click();
+  await page.locator('#history-export-dialog').waitFor({state:'visible'});
+  const csv = page.locator('#history-export-csv-button'), image = page.locator('#history-export-image-button');
+  await page.locator('#history-export-page-size').selectOption('100');
+  await csv.click();
+  await page.waitForFunction(()=>exportMessages.length===1);
+  const [request] = await page.evaluate(()=>exportMessages);
+  assert.deepEqual(Object.keys(request).sort(), ['action','format','id','pageSize','source']);
+  assert.equal(request.action,'export');
+  assert.match(request.id,/^remote-export-\d+$/);
+  assert.equal(request.format,'csv');
+  assert.equal(request.pageSize,100);
+  assert.equal(request.source, await page.locator('#history-export-source').inputValue());
+  // §5.2: both export actions stay busy until the App answers.
+  for (const button of [csv,image]) {
+    assert.equal(await button.isDisabled(),true);
+    assert.equal(await button.getAttribute('aria-busy'),'true');
+  }
+  await csv.evaluate(button=>button.click());
+  assert.equal(await page.evaluate(()=>exportMessages.length),1,'a pending export rejects a second activation');
+  await page.evaluate(id=>replyExport({id:'other',status:'saved'}),request.id);
+  assert.equal(await csv.getAttribute('aria-busy'),'true','a reply for another id is ignored');
+  await page.evaluate(id=>replyExport({id,status:'saved',code:'',errorMessage:''}),request.id);
+  await page.waitForFunction(()=>!document.getElementById('history-export-csv-button').disabled);
+  assert.equal(await csv.getAttribute('aria-busy'),null);
+  await page.waitForFunction(()=>document.getElementById('app-toast').textContent.includes('已保存'));
+
+  // A Host refusal shows the Host's own text; an App failure its localized one.
+  await image.click();
+  await page.waitForFunction(()=>exportMessages.length===2);
+  const second = await page.evaluate(()=>exportMessages[1]);
+  assert.equal(second.format,'image');
+  await page.evaluate(id=>replyExport({id,status:'failed',code:'host',errorMessage:'请先登记点歌人'}),second.id);
+  await page.waitForFunction(()=>document.getElementById('app-toast').textContent.includes('请先登记点歌人'));
+  await csv.click();
+  await page.waitForFunction(()=>exportMessages.length===3);
+  await page.evaluate(id=>replyExport({id,status:'failed',code:'save',errorMessage:''}),(await page.evaluate(()=>exportMessages[2])).id);
+  await page.waitForFunction(()=>document.getElementById('app-toast').textContent.includes('无法保存导出文件'));
+  // A document that already had content is refused by the App, never overwritten.
+  await csv.click();
+  await page.waitForFunction(()=>exportMessages.length===4);
+  await page.evaluate(id=>replyExport({id,status:'failed',code:'target',errorMessage:''}),(await page.evaluate(()=>exportMessages[3])).id);
+  await page.waitForFunction(()=>document.getElementById('app-toast').textContent.includes('为避免覆盖已有文件'));
+  // A location whose file cannot be confirmed empty is refused with its own message.
+  await csv.click();
+  await page.waitForFunction(()=>exportMessages.length===5);
+  await page.evaluate(id=>replyExport({id,status:'failed',code:'unverifiable',errorMessage:''}),(await page.evaluate(()=>exportMessages[4])).id);
+  await page.waitForFunction(()=>document.getElementById('app-toast').textContent.includes('无法确认这个保存位置的文件是空的'));
+
+  // Closing the dialog while the Host renders cancels that export and frees the actions.
+  await csv.click();
+  await page.waitForFunction(()=>exportMessages.length===6);
+  const pending = await page.evaluate(()=>exportMessages[5]);
+  await page.locator('#history-export-close').click();
+  await page.locator('#history-export-dialog').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>exportMessages[6]),{action:'cancel',id:pending.id});
+  await page.waitForFunction(()=>!document.getElementById('history-export-csv-button').disabled);
+  assert.equal(await csv.getAttribute('aria-busy'),null);
+  // A late reply for the cancelled export changes nothing and claims no save.
+  const toastBefore = await page.locator('#app-toast').textContent();
+  assert.ok(!toastBefore.includes('已保存'));
+  await page.evaluate(id=>replyExport({id,status:'saved',code:'',errorMessage:''}),pending.id);
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(()=>exportMessages.length),7);
+  assert.ok(!(await page.locator('#app-toast').textContent()).includes('已保存'), 'a late reply after cancel claims no save');
+  assert.equal(await csv.getAttribute('aria-busy'),null);
+});
+
 async function openRequestWorkspace(page) {
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   if(await page.locator('#host-workspace-region').getAttribute('aria-hidden')==='true'||!await page.locator('#host-workspace-request').isVisible()) {
