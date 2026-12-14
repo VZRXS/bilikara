@@ -1342,3 +1342,41 @@ test('management announces a completed search once and keeps failed discovery re
   }
   assert.deepEqual(await page.evaluate(()=>fixture.messages),[dictionary.zh['cast.foundCount'].replace('{count}','1'),dictionary.zh['cast.empty']]);
 });
+
+// Same-QR suppression (115): within 30 s of an explicit KTV authorization
+// failure, Rust answers a rescan of the unchanged code with 409
+// purek_qr_unchanged and submits nothing. Every Host scan entry explains it.
+test('Host scan entries explain an unchanged room QR without exposing the code',async t=>{
+  for(const language of ['zh','en','ja']){
+    const page=await openManage(t,{platform:'android',width:390,language});
+    const expected=dictionary[language]['purek.error.qr_unchanged'];
+    assert.ok(expected,'translated');
+    if(language==='zh')assert.equal(expected,'二维码可能还没刷新，请等房台的码变化后再扫');
+    // Camera / photo decode.
+    const raw='https://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
+    await page.evaluate(raw=>{void fixtureDecode(raw);},raw);
+    await page.waitForFunction(()=>fixture.calls.some(call=>call.path==='/api/purek/prepare'));
+    await page.evaluate(()=>fixture.reject('purek_qr_unchanged','/api/purek/prepare'));
+    await page.waitForFunction(()=>!document.getElementById('purek-error').hidden);
+    assert.equal(await page.locator('#purek-error').innerText(),expected,`${language} decode`);
+    // Manual address entry.
+    await page.locator('#purek-dlna-entry summary').click();
+    await page.locator('#purek-dlna-url').fill(raw);await page.locator('#purek-address-confirmed').check();
+    await page.locator('#purek-dlna-connect').click();
+    assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/purek/prepare');
+    await page.evaluate(()=>fixture.reject('purek_qr_unchanged'));await idle(page,'#purek-dlna-connect');
+    assert.equal(await page.locator('#purek-error').innerText(),expected,`${language} manual`);
+    // A connection carrying the new scan material.
+    await page.locator('#purek-dlna-connect').click();
+    await page.evaluate(raw=>{
+      fixture.update({purek:{room_kind:'home',room_name:'Home receiver',connection_type:'purek'}});
+      fixture.resolve({connection_type:'purek',authorization_url:raw},'/api/purek/prepare');
+    },raw);
+    await page.waitForFunction(()=>!document.querySelector('#purek-submit').disabled);
+    await page.locator('#purek-submit').click();
+    assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
+    await page.evaluate(()=>fixture.reject('purek_qr_unchanged'));await idle(page,'#purek-submit');
+    assert.equal(await page.locator('#purek-error').innerText(),expected,`${language} connect`);
+    assert.doesNotMatch(await page.locator('#purek-error').innerText(),/purek_qr_unchanged/);
+  }
+});

@@ -563,6 +563,10 @@
       :home&&s?.status==="authorization_pending"?"purek.homeHelp":`ktv.session.${s?.status}`;
     byId("ktv-host-assistance").hidden=mobile&&!s&&!recovery;
     byId("ktv-host-session").textContent=s?t(sessionKey):recovery?t("ktv.recoveryAvailable"):"";
+    // Same-QR suppression keeps the session as is; only its error_code says so.
+    const sameQr=s?.error_code==="purek_qr_unchanged";
+    byId("ktv-host-session-error").hidden=!sameQr;
+    text(byId("ktv-host-session-error"),sameQr?t("purek.error.qr_unchanged"):"");
     for(const [id,visible]of[["ktv-host-approve",s?.status==="approval_pending"],["ktv-host-reject",s?.status==="approval_pending"],["ktv-host-cancel",active()&&s?.status!=="approval_pending"]]){byId(id).hidden=!visible;byId(id).disabled=pending;}
     byId("ktv-host-cancel").parentElement.hidden=!active();
     byId("ktv-host-approve").textContent=t(s?.kind==="resume"?"ktv.approveResume":connected||state.data?.media_output?.target==="purek"?"ktv.approveReplace":"ktv.approve");
@@ -588,6 +592,8 @@
     const hint=window.BilikaraKtvScanner.vendorHint(code);
     if(hint)return hint;
     if(code==="qr_open_failed")return "qr.openFailed";
+    // Same-QR suppression after an explicit authorization failure; no code suffix.
+    if(code==="purek_qr_unchanged")return "purek.error.qr_unchanged";
     if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return "purek.homeAuthorizationFailed";
     if(code.startsWith("cast_")||code==="authorization_required")return castErrorKey(code);
     return errorKey(code);

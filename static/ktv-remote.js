@@ -23,6 +23,7 @@
     const hint=window.BilikaraKtvScanner.vendorHint(code);
     if(hint)return t(hint);
     if(room?.room_kind==="home"&&code==="purek_authorization")return t("purek.homeAuthorizationFailed");
+    if(code==="purek_qr_unchanged")return t("purek.error.qr_unchanged");
     if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6)))return t(`purek.error.${code.slice(6)}`);
     const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","camera_busy","camera_granted","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected","away_expired","host_cancelled","session_ended"].includes(key)?key:"failed"}`);
   }
@@ -43,6 +44,17 @@
     webResult=result;byId("ktv-qr-web").hidden=!result;byId("ktv-qr-web-hint").hidden=result?.vendor!=="lebo";
     byId("ktv-qr-web-preview").textContent=result?t("qr.web",{preview:result.preview}):"";
     if(result)byId("ktv-qr-web-open").href=result.value;else byId("ktv-qr-web-open").removeAttribute("href");
+  }
+  // A session error (for example same-QR suppression) is shown once per
+  // request and code, whether it first arrives as the submission's own reply
+  // or as a private frame. A later attempt owns the message: late or repeated
+  // frames of the same request never paint a code already shown back over it.
+  // `seen` records that a frame carried a code, so only Rust clearing it (not
+  // a not-yet-updated view) retires the message.
+  let sessionErrors={request:"",codes:new Set(),seen:false};
+  function noteSessionError(request,code){
+    if(sessionErrors.request!==request)sessionErrors={request,codes:new Set(),seen:false};
+    sessionErrors.codes.add(code);
   }
   function paint(){
     const s=view?.session,status=s?.status,home=room?.room_kind==="home";
@@ -77,7 +89,17 @@
     for(const id of ["ktv-menu-scan","ktv-menu-resume","ktv-accept","ktv-rescan","ktv-import","ktv-submit-url","ktv-copy-authorization","ktv-load-authorization","ktv-share-authorization","ktv-check"])byId(id).disabled=locked||!canScan();
     byId("ktv-decline").disabled=locked;
     const footer=dialog.querySelector(":scope > .ktv-actions");footer.hidden=[...footer.children].every(node=>node.hidden);
-    if(s?.error_code&&!locked&&dialog.open)showError({code:s.error_code});
+    const request=s?.request_id||"",code=s?.error_code||"";
+    if(sessionErrors.request!==request)sessionErrors={request,codes:new Set(),seen:false};
+    if(code){
+      sessionErrors.seen=true;
+      if(!sessionErrors.codes.has(code)&&!locked&&dialog.open){sessionErrors.codes.add(code);showError({code});}
+    }else if(sessionErrors.seen){
+      // Rust cleared the code (a new code succeeded): retire only its message.
+      const node=byId("ktv-remote-error");
+      if([...sessionErrors.codes].some(shown=>node.textContent===message(shown)))node.hidden=true;
+      sessionErrors.codes.clear();sessionErrors.seen=false;
+    }
   }
   function open(){
     if(dialog.open)return;
@@ -225,7 +247,10 @@
       return;
     }
     // Never call the transport with pixels, filenames, blobs or image data.
-    const response=await post("ktv.scan.submit",{...bound,url:raw});
+    let response;
+    // The Host's answer for this request counts as shown for its later frames.
+    try{response=await post("ktv.scan.submit",{...bound,url:raw});}
+    catch(error){if(error?.code)noteSessionError(bound.request_id,error.code);throw error;}
     if(ticket!==life||binding()?.request_id!==bound.request_id)return;presence(response);
     if(binding()?.request_id!==bound.request_id)return;
     officialUrl=validOfficial(response.authorization_url)?response.authorization_url:"";

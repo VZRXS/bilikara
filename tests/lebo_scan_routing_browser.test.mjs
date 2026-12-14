@@ -325,3 +325,117 @@ test('Remote: a late LeBo scan callback after the request entered authorization 
   assert.equal(await page.locator('#ktv-qr-web').isVisible(),false);
   await homeConnectionCheck(page);
 });
+
+// Same-QR suppression (115): the Host refuses an assisted Submit of the
+// unchanged code with purek_qr_unchanged; the phone explains it.
+test('Remote assistance: an unchanged room QR asks the phone to wait for the room code to change', async t => {
+  for(const language of ['zh','en','ja']){
+    const page=await openRemote(t,{language,hostReply:()=>({ok:false,code:'purek_qr_unchanged'})});
+    await page.locator('#ktv-room-url').fill('http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678');
+    await page.locator('#ktv-submit-url').click();
+    await page.waitForFunction(()=>!document.getElementById('ktv-remote-error').hidden);
+    assert.deepEqual(await page.evaluate(()=>fixturePosts),['ktv.scan.submit']);
+    assert.equal(await page.locator('#ktv-remote-error').innerText(),dictionary[language]['purek.error.qr_unchanged']);
+  }
+});
+
+// Same-QR suppression on the assistance session (115): the Host snapshot and the
+// approved Remote's private frame carry session.error_code. The rejected rescan
+// keeps the candidate, status and deadline and only bumps the revision; a later
+// successful submission clears the code. Only error_code drives the hint.
+test('Host assistance shows the unchanged-QR hint from session.error_code without treating the session as new', async t => {
+  for(const language of ['zh','en','ja']){
+    const host=await openManage(t,{platform:'desktop',width:700,language});
+    const hint=host.locator('#ktv-host-session-error');
+    const session=(revision,error_code)=>({host_epoch:'fixture',revision,devices:[],candidate_owned:true,
+      session:{request_id:REQUEST,connection_id:CONNECTION,status:'accepted',kind:'scan',remaining_seconds:120,...(error_code?{error_code}:{})}});
+    await host.evaluate(value=>fixture.update({ktv_assistance:value}),session(6));
+    const status=await host.locator('#ktv-host-session').innerText();
+    assert.equal(await hint.isVisible(),false);
+    await host.evaluate(value=>fixture.update({ktv_assistance:value}),session(7,'purek_qr_unchanged'));
+    assert.equal(await hint.isVisible(),true,`${language} hint shown`);
+    assert.equal(await hint.innerText(),dictionary[language]['purek.error.qr_unchanged']);
+    assert.equal(await host.locator('#ktv-host-session').innerText(),status,'the accepted session is unchanged');
+    assert.equal(await host.locator('#ktv-host-cancel').isVisible(),true,'the same session stays cancelable');
+    // Rust: a successful new code moves the session on and clears the code.
+    await host.evaluate(value=>fixture.update({ktv_assistance:{...value,session:{...value.session,status:'authorization_pending'}}}),session(8));
+    assert.equal(await hint.isVisible(),false,`${language} a new code clears the hint`);
+  }
+});
+
+test('Remote assistance shows the unchanged-QR hint from its private frame and keeps scanning', async t => {
+  for(const language of ['zh','en','ja']){
+    const page=await openRemote(t,{language,cameraQr:''});
+    const flag=revision=>{const accepted=frame(revision,'accepted');return {...accepted,session:{...accepted.session,error_code:'purek_qr_unchanged'}};};
+    await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),flag(3));
+    const error=page.locator('#ktv-remote-error'),hint=dictionary[language]['purek.error.qr_unchanged'];
+    assert.equal(await error.isVisible(),true,`${language} hint shown`);
+    assert.equal(await error.innerText(),hint);
+    assert.equal(await page.locator('#ktv-scanner').isVisible(),true,'the same accepted scan continues');
+    // A new local attempt replaces the hint with its own result; neither its
+    // repaint nor a repeated frame of the same session brings the hint back.
+    await page.evaluate(async()=>{
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=96;const context=canvas.getContext('2d');context.fillStyle='#fff';context.fillRect(0,0,96,96);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));const data=new DataTransfer();
+      data.items.add(new File([blob],'blank.png',{type:'image/png'}));
+      const input=document.getElementById('ktv-image-input');input.files=data.files;input.dispatchEvent(new Event('change'));
+    });
+    await page.waitForFunction(hint=>{const node=document.getElementById('ktv-remote-error');return !node.hidden&&node.textContent!==hint&&!document.querySelector('#ktv-remote-modal [aria-busy="true"]');},hint);
+    const local=await error.innerText();
+    assert.ok(local.length>0,`${language} the local failure is shown`);
+    await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),flag(4));
+    assert.equal(await error.innerText(),local,`${language} a repeated frame keeps the newer local failure`);
+    // A new submission gets its own answer from the Host.
+    await page.locator('#ktv-room-url').fill('http://192.168.1.2:8080/description.xml');
+    await page.locator('#ktv-submit-url').click();
+    await page.waitForFunction(()=>!document.querySelector('#ktv-remote-modal [aria-busy="true"]'));
+    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_invalid'],`${language} the new submission shows its own result`);
+    await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),flag(5));
+    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_invalid'],`${language} an old flagged frame does not replace it`);
+    // Rust: a successful new code moves the session on and clears the code.
+    await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),frame(6,'authorization_pending'));
+    assert.equal(await error.isVisible(),false,`${language} success clears the message`);
+  }
+});
+
+// The submission's own 409 purek_qr_unchanged can beat its private frame. It
+// is recorded as shown for that request, so the first late flagged frame does
+// not paint it back over the next attempt's result (after, or during it).
+test('Remote assistance: a direct unchanged-QR reply is shown once, and its late frame never covers the next result', async t => {
+  for(const [language,during] of [['zh',false],['en',false],['ja',false],['zh',true]]){
+    let submits=0,releaseSecond=null;
+    const page=await openRemote(t,{language,hostReply:async request=>{
+      if(request.operation!=='ktv.scan.submit')return {ok:false,code:'ktv_stale'};
+      submits++;
+      if(submits===1)return {ok:false,code:'purek_qr_unchanged'};
+      if(during)await new Promise(resolve=>{releaseSecond=resolve;});
+      return {ok:false,code:'purek_qr_invalid'};
+    }});
+    const error=page.locator('#ktv-remote-error'),flagged={...frame(3,'accepted')};
+    flagged.session={...flagged.session,error_code:'purek_qr_unchanged'};
+    const url=page.locator('#ktv-room-url'),submit=page.locator('#ktv-submit-url');
+    const idle=()=>page.waitForFunction(()=>!document.querySelector('#ktv-remote-modal [aria-busy="true"]'));
+    await url.fill('http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678');
+    await submit.click();await idle();
+    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_unchanged'],`${language} direct reply`);
+    await url.fill('http://192.168.1.2:8080/description.xml');
+    await submit.click();
+    if(during){
+      await page.waitForFunction(()=>Boolean(document.querySelector('#ktv-remote-modal [aria-busy="true"]')));
+      for(let i=0;i<200&&!releaseSecond;i++)await new Promise(resolve=>setTimeout(resolve,25));
+      // The first flagged frame lands while the second attempt is in flight.
+      await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),flagged);
+      releaseSecond();
+      await idle();
+    }else{
+      await idle();
+      await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),flagged);
+    }
+    assert.equal(submits,2);
+    assert.equal(await error.isVisible(),true);
+    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_invalid'],`${language}${during?' during':''}: the late frame keeps the newer result`);
+    // Rust clearing the code later still retires only its own message.
+    await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),frame(4,'authorization_pending'));
+    assert.equal(await error.isVisible(),false,`${language} the success frame clears the message`);
+  }
+});

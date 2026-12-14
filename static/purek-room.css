@@ -69,6 +69,8 @@
 #purek-output-status {color:var(--muted);font-size:13px;line-height:1.45;}
 #purek-modal .purek-actions { padding: 0; margin: 0; border: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 #purek-error:not([hidden]) { color: var(--danger-text, var(--accent)); margin-top: 0; }
+/* The assisted rescan of an unchanged room QR (session.error_code). */
+#ktv-host-session-error:not([hidden]) { color: var(--danger-text, var(--accent)); margin: 0; }
 @media (hover: hover) and (pointer: fine) {
   .purek-action:not(:disabled):hover { transform: translateY(-1px); }
 }
