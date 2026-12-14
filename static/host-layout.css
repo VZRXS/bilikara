@@ -411,13 +411,6 @@ html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-cont
   overflow: auto;
   transform: none;
 }
-html[data-host-layout="portrait"] .menu-toggle {
-  position: relative;
-  width: 28px; min-width: 28px; max-width: 28px;
-  height: 28px; min-height: 28px; max-height: 28px;
-  border-radius: 999px;
-}
-html[data-host-layout="portrait"] .menu-toggle::before { content: ""; position: absolute; inset: -8px; }
 html[data-host-layout="portrait"] .song-item {
   grid-template-columns: var(--queue-badge-column-width) minmax(0, 1fr);
   padding-inline: 12px;
@@ -654,8 +647,7 @@ html[data-host-layout="portrait"] .android-host-dock {
 .android-host-dock button:focus-visible,
 .android-menu-row:focus-visible,
 .android-page-tabs button:focus-visible,
-.android-settings-back:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+.android-settings-back:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 
 html[data-host-layout="portrait"] .android-my-page {

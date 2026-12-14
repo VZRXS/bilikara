@@ -79,17 +79,9 @@
   --field-focus-outline-offset: -1px;
   --focus-spread: 3px;
   --field-focus-shadow: 0 0 0 var(--focus-spread) var(--accent-soft-hover);
-  --filled-action-focus-shadow: var(--field-focus-shadow);
-  --filled-action-halo: rgba(255, 255, 255, .2);
+  --action-focus-outline: var(--field-focus-outline);
   --filled-action-focus-outline: 1px solid var(--primary-action-color);
 }
-/* Bounded phone/Remote scrollports keep the same thin line and soft paint
-   inside the control, without expanding its layout or hit rectangle. */
-:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) {
-  --field-focus-shadow: inset 0 0 0 var(--focus-spread) var(--accent-soft-hover);
-  --filled-action-focus-shadow: inset 0 0 0 var(--focus-spread) var(--filled-action-halo);
-}
-:root[data-theme="blue"] { --filled-action-halo: rgba(7, 28, 42, .2); }
 @media (forced-colors: active) {
   :root {
     --field-focus-outline: 1px solid Highlight;
@@ -339,7 +331,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --primary-action-bg: var(--accent);
   --primary-action-color: #ffffff;
   --outline-action-border: #94847a;
-  --danger-action-border: rgba(177, 69, 69, 0.38);
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
   --modal-card-border: 1px solid var(--line);
@@ -362,7 +353,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --danger-btn-color: #f38e91;
   --danger-btn-bg: rgba(243, 142, 145, 0.10);
   --danger-btn-hover-bg: rgba(243, 142, 145, 0.17);
-  --danger-action-border: rgba(243, 142, 145, 0.42);
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 30, 26, 23;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -376,7 +366,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --danger-btn-color: #fb7185;
   --danger-btn-bg: rgba(251, 113, 133, 0.10);
   --danger-btn-hover-bg: rgba(251, 113, 133, 0.17);
-  --danger-action-border: rgba(251, 113, 133, 0.44);
   --host-control-hover-bg: var(--dark-control-hover-bg);
   --modal-surface-rgb: 17, 25, 40;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -396,7 +385,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   color: var(--ink);
 }
 :root .action-destructive {
-  border: 1px solid var(--danger-action-border);
+  border: 1px solid transparent;
   background: var(--danger-btn-bg);
   color: var(--danger-btn-color, var(--red));
 }
@@ -410,9 +399,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root .action-primary:not(:disabled):active { box-shadow: inset 0 0 0 1px currentColor; }
 :root :is(.action-primary, .action-outline, .action-destructive):focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 /* The filled action keeps that same fine geometry in its paired foreground. */
 :root :is(.action-primary, .next-button, .primary-button, .purek-primary,
@@ -420,7 +408,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root .mode-switch:not(.theme-switch) .mode-button.active:focus-visible {
   outline: var(--filled-action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--filled-action-focus-shadow);
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .action-outline:not(:disabled):hover {
@@ -521,21 +508,19 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 .cache-preview-field input:focus-visible+.cache-preview-switch,
 .cache-hires-field input:focus-visible+.cache-hires-switch {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 /* The on track is tinted, so an accent-on-accent boundary would disappear. */
 :root :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
   + :is(.cache-preview-switch, .cache-hires-switch) {
   outline-color: var(--ink);
-  box-shadow: var(--filled-action-focus-shadow);
 }
 :root:is([data-theme="dark"], [data-theme="blue"])
   :is(.cache-preview-field, .cache-hires-field) input:checked:focus-visible
   + :is(.cache-preview-switch, .cache-hires-switch) {
   outline-color: var(--primary-action-color);
-  box-shadow: var(--filled-action-focus-shadow), var(--switch-checked-shadow, 0 0 transparent);
+  box-shadow: var(--switch-checked-shadow, 0 0 transparent);
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -782,10 +767,11 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 /* Header pills and close controls reuse ordinary secondary-button colors.
    Center 32px controls on the title's 24px first line, while
    preserving the header's flow height and its horizontal insets. */
-:root :is(.pool-config-head-actions > .toolbar-button,
+:root :is(.panel-header-pill, .pool-config-head-actions > .toolbar-button,
   .pool-config-head-actions > .ghost-button,
   .playback-sheet-status-actions > #open-rating-button,
   .playback-sheet-status-actions > #refresh-button) {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -799,8 +785,18 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background: var(--btn-secondary-bg);
   color: var(--ink);
   font-size: 14px;
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
+}
+@media (pointer: coarse) {
+  :root :is(.panel-header-pill, .pool-config-head-actions > .toolbar-button,
+    .pool-config-head-actions > .ghost-button, .playback-sheet-status-actions > #open-rating-button,
+    .playback-sheet-status-actions > #refresh-button)::before {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
 }
 :root :is(.session-user-rename-head .banner-close, .selection-modal-head .banner-close, .binding-sheet-close,
   #confirm-close,
@@ -855,9 +851,12 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 
 :root :is(button, a[href], summary, [tabindex="0"], [role="button"], [role="tab"], [role="menuitem"],
   input[type="range"], input[type="checkbox"], input[type="radio"]):focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
+}
+
+@media (forced-colors: active) {
+  :root .action-destructive { border-color: ButtonText; }
 }
 
 /* compat83 lowers :focus-visible to :focus. Only the legacy Host needs
@@ -866,8 +865,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   :is(button, a[href], summary, [role="button"]):focus {
   --field-focus-outline: none;
   --filled-action-focus-outline: none;
-  --field-focus-shadow: none;
-  --filled-action-focus-shadow: none;
+  --action-focus-outline: none;
 }
 
 /* One closed-field chevron. The select still opens the platform picker. */
@@ -922,7 +920,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   outline-offset: var(--field-focus-outline-offset);
   box-shadow: var(--field-focus-shadow);
 }
-/* An opaque native field would cover its shell's inset halo. */
+/* An opaque native field would cover its shell's focus boundary. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
   .runtime-settings-select-shell:focus-within { background-color: var(--input-bg); }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
@@ -1089,9 +1087,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   line-height: 17px;
 }
 :root .gatcha-scope-card:focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 :root .gatcha-scope-tags {
   display: flex;
@@ -1129,9 +1126,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root[data-theme="blue"] .gatcha-scope-tag[aria-pressed="true"] { color: var(--accent); }
 :root .gatcha-scope-tag[aria-pressed="true"] .gatcha-scope-tag-count { color: inherit; }
 :root .gatcha-scope-tag:focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 :root .gatcha-scope-summary {
   flex: 0 0 auto;
@@ -1281,13 +1277,11 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='4' fill='white'/%3E%3C/svg%3E");
 }
 :root :is(.selection-option, .binding-option) > input:focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 :root :is(.selection-option, .binding-option) > input:checked:focus-visible {
   outline: var(--filled-action-focus-outline);
-  box-shadow: var(--filled-action-focus-shadow);
 }
 :root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: default; }
 :root .song-detail-card {
@@ -1538,7 +1532,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Inline Next retains its existing feedback. Remote pointer use must not
    inherit a keyboard outline from modal focus restoration. */
 :root:not([data-remote-input-modality="pointer"]) .playback-restart-popover button:focus-visible,
-:root:not([data-remote-input-modality="pointer"]) .playback-song-actions.is-expanded .playback-restart-action:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
+:root:not([data-remote-input-modality="pointer"]) .playback-song-actions.is-expanded .playback-restart-action:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 :root .playback-restart-popover svg,
 :root .playback-song-actions .playback-restart-action svg { width: 26px; height: 26px; }
 /* Action labels are not selectable prose. Keep real inputs, text, and links
@@ -2157,9 +2151,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   #favlist-browse-back, #sources-follow-back, #catalog-advanced-back):focus-visible,
 :root:not([data-ui-client="remote"]) :is(.av-sync-step-button, .av-sync-reset-button,
   .critical-banner-region .banner-action):focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 :root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-tabs), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
 :root:not([data-ui-client="remote"]) .category-browser-tabs { padding-top: 2px; }
@@ -2173,7 +2166,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 .ktv-scan-capture svg {width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
 :root .ktv-scan-gallery {position:absolute;right:12px;bottom:12px;display:flex;align-items:center;justify-content:center;gap:0;width:44px;min-width:44px;max-width:44px;min-height:44px;height:44px;padding:0;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:16px;font-weight:400;line-height:1.2;box-shadow:none;}
 .ktv-scan-gallery svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;}
-.ktv-scan-view button:focus-visible {outline: var(--field-focus-outline);outline-offset: var(--field-focus-outline-offset);}
+.ktv-scan-view button:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 .ktv-scan-view .ktv-scan-capture:focus-visible {outline-offset: var(--field-focus-outline-offset);}
 .ktv-scan-view button:disabled {opacity:.5;}
 @media (max-height:480px) {.ktv-scan-view {min-height:140px;max-height:45vh;aspect-ratio:auto;}}
@@ -2310,12 +2303,15 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   min-height: 36px;
   margin-inline-start: auto;
 }
-:root .requester-color-field .cache-panel-label {
+:root .settings-requester-group .requester-style-field { gap: 8px; }
+:root .settings-requester-group .requester-style-field .cache-panel-label {
+  font-size: 12px;
+  color: var(--muted);
   font-weight: 700;
   letter-spacing: normal;
   text-transform: none;
 }
-:root .requester-display-field { min-height: 36px; }
+:root .requester-display-field { min-height: 36px; justify-content: flex-end; }
 :root .requester-style-field > .runtime-settings-select-shell {
   display: grid;
   align-items: center;
@@ -2432,6 +2428,42 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--primary-action-bg);
   color: var(--primary-action-color);
 }
+/* Keep dividers out of the row layout so drag targets and scroll budgets
+   do not change. Current song and drop feedback own their surfaces. */
+:root :is(.queue-card-head, .queue-panel-head) {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+:root :is(.song-item, .queue-item, .history-item):not(:first-child):not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after) {
+  background: linear-gradient(var(--line), var(--line)) no-repeat center top / calc(100% - 16px) 1px;
+  border-radius: 0;
+}
+:root { --row-toggle-size: 32px; --row-toggle-hit: 32px; }
+:root[data-host-layout="portrait"] { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
+@media (pointer: coarse) {
+  :root { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
+}
+:root[data-ui-client="remote"] :is(.queue-actions-wrap, .history-actions-wrap) { min-height: 36px; }
+:root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) {
+  min-width: var(--row-toggle-hit);
+  /* The remaining 6px per side are within the metadata gap and row padding. */
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+}
+:root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle {
+  position: relative;
+  width: var(--row-toggle-size);
+  min-width: var(--row-toggle-size);
+  height: var(--row-toggle-size);
+  min-height: var(--row-toggle-size);
+  padding: 0;
+}
+:root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle::before {
+  content: "";
+  position: absolute;
+  inset: calc((var(--row-toggle-size) - var(--row-toggle-hit)) / 2);
+}
 :root .media-row-actions.menu-content .secondary-button,
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle {
   background: var(--media-row-control-bg);
@@ -2445,9 +2477,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--media-row-control-active-bg);
 }
 :root :is(.media-row-actions button, .menu-toggle):focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 :root .media-row-actions.menu-content button:focus-visible { outline-offset: var(--field-focus-outline-offset); }
 :root .media-row-actions.menu-content .primary-button:focus-visible {
@@ -2463,10 +2494,6 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 @media (pointer: coarse) {
   :root .media-row-actions.menu-content button::before { content: ""; position: absolute; inset: -4px 0; }
   :root .media-row-actions.menu-content .icon-button::before { inset: -4px; }
-  :root[data-ui-client="remote"] :is(.queue-actions-wrap, .history-actions-wrap) > .menu-toggle {
-    min-width: 44px;
-    min-height: 44px;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   :root .media-row-actions.menu-content { animation: none; }

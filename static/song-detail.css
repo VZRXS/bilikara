@@ -103,7 +103,7 @@
 .request-workspace .song-detail-close:focus-visible,
 .selection-modal .song-detail-close:focus-visible,
 .remote-shell > .song-detail-view .song-detail-close:focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
 
@@ -271,7 +271,7 @@
 }
 
 .song-detail-bilibili-link:focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
 

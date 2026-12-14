@@ -41,8 +41,7 @@ async function checkSuppressionRow(page, prompt) {
     assert.ok(focus.active && focus.visible, language);
     assert.deepEqual(focus.line, ['solid','1px','-1px'], language);
     assert.notEqual(focus.color, 'rgba(0, 0, 0, 0)', language);
-    assert.match(focus.shadow, /0px 0px 0px 3px/, language);
-    assert.equal(focus.shadow.includes('inset'),focus.platform==='android',language);
+    assert.doesNotMatch(focus.shadow, /0px 0px 0px 3px/, language);
     await row.getByText(label, {exact:true}).click();
     assert.equal(await checkbox.isChecked(), true, language);
     await row.click({position:{x:line.width - 2, y:line.height / 2}});

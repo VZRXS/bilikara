@@ -29,11 +29,12 @@
   flex:0 0 18px; width:18px; height:18px; min-height:18px; margin:0; padding:0;
   accent-color:var(--accent); cursor:pointer;
 }
-#remote-names-suppress:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); box-shadow: var(--field-focus-shadow); }
+#remote-names-suppress:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 #remote-names-error:empty { display:none; }
 #user-sync-member { width:100%; }
 #user-sync-category { width:100%; margin:12px 0; }
-#user-sync-status:is([data-sync-status="signedOut"], [data-sync-status="conflict"]) {
+#user-sync-status[data-sync-status="signedOut"] { color:var(--accent); font-size:13px; font-weight:700; }
+#user-sync-status[data-sync-status="conflict"] {
   color:var(--ink); font-size:16px; line-height:1.5; font-weight:600;
 }
 #user-sync-settings .user-sync-tools[hidden] { display:none; }

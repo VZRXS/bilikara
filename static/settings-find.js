@@ -15,7 +15,7 @@
     const input = find.querySelector(".settings-find-input");
     const results = find.querySelector(".settings-find-results");
     const reduceMotion = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-    const shown = node => Boolean(node) && !node.closest("[hidden], .hidden") && node.getClientRects().length > 0;
+    const shown = node => Boolean(node) && !node.closest("[hidden], .hidden, [inert]") && getComputedStyle(node).visibility === "visible" && node.getClientRects().length > 0;
     const fold = text => String(text || "").normalize("NFKC").toLocaleLowerCase().replace(/\s+/g, " ").trim();
     let markTimer = 0, marked = null;
 
@@ -23,9 +23,16 @@
       return [...body.children].filter(section => section.matches(".settings-section") && shown(section)).flatMap(section => {
         const heading = section.querySelector(".settings-section-heading h3");
         if (!heading) return [];
-        const fields = [...section.querySelectorAll(".cache-panel-label")].filter(shown).map(label => ({
-          label, text: label.textContent.trim(), row: label.closest(".cache-panel-row") || label,
-        })).filter(field => field.text);
+        // Read localized captions only, never option text, field values or live status.
+        const fields = [...section.querySelectorAll(".cache-panel-label, label > [data-i18n], label[data-i18n], button[data-i18n], button > [data-i18n]")]
+          .filter(shown).flatMap(label => {
+            const action = label.closest("button");
+            const row = label.closest(".cache-panel-row") || action || label;
+            const target = action || controlFor(label, row);
+            const text = label.textContent.trim();
+            if (!text || !usable(target) || target.type === "password") return [];
+            return [{label, text, row}];
+          });
         return [{ section, heading, title: heading.textContent.trim(), fields }];
       });
     }
@@ -95,9 +102,10 @@
     // the label. Only labels without a control of their own fall back to the
     // row's first usable control. Help bubbles are not the setting.
     function controlFor(label, row) {
-      const named = label.closest("label")?.control
-        || (label.id && [...row.querySelectorAll(CONTROLS)].find(node => (
-          (node.getAttribute("aria-labelledby") || "").split(/\s+/).includes(label.id)))) || null;
+      const named = label.closest("button") || label.closest("label")?.control
+        || (label.id && [...row.querySelectorAll(CONTROLS)].find(node =>
+          !node.closest(".cache-advanced-info")
+          && (node.getAttribute("aria-labelledby") || "").split(/\s+/).includes(label.id)));
       if (named) return usable(named) ? named : null;
       return [...row.querySelectorAll(CONTROLS)].find(usable) || null;
     }

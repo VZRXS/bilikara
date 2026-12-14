@@ -1,6 +1,6 @@
 // Rendered checks for the adopted desktop UI run-4 items on the real native Host
 // (desktop) and the native alpha (Android phone Host and LAN Remote): the
-// dual-screen console, the quick request ticket, output route figures, small
+// dual-screen console, the quick request form, device controls, small
 // action/heading icons, the export range check and the first-page search wait.
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
@@ -118,10 +118,15 @@ test('export range previews follow the Rust export order and omit archived sessi
   assert.equal(api.exportPreviewModel({}, 'history'), null);
 });
 
-test('desktop dual-screen console places the current song beside the list and falls back on narrow stages',
+test('desktop console keeps the original title and uses the whole stage for pending songs',
   {skip, timeout: 120000}, async t => {
     const {page} = await open(t, 'desktop');
     await fixture(page);
+    const titleAxis = () => page.locator('#current-title').evaluate(node => {
+      const r=node.getBoundingClientRect(),style=getComputedStyle(node);
+      return [r.x,r.y,style.fontSize,style.lineHeight];
+    });
+    const local = await titleAxis();
     await page.evaluate(() => {
       state.presentationSession = {...state.presentationSession, mode: 'localDualScreen', phase: 'active'};
       applyPresentationCompositionDom(state.presentationSession.generation, 'stageOnly');
@@ -130,7 +135,7 @@ test('desktop dual-screen console places the current song beside the list and fa
     });
     await page.locator('#work-rail-queue').click();
     const measure = () => page.evaluate(() => {
-      const root = elements.presentationHostAnnouncement, now = root.querySelector('.presentation-host-now');
+      const root = elements.presentationHostAnnouncement;
       const list = root.querySelector('.presentation-host-next-song-overlay');
       const rect = node => { const r = node.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height}; };
       const rows = [...list.querySelectorAll('.player-delay-now-row, .player-delay-list-row')].map(row => ({
@@ -138,63 +143,58 @@ test('desktop dual-screen console places the current song beside the list and fa
         duration: rect(row.querySelector('.player-delay-duration')), row: rect(row),
         align: getComputedStyle(row.querySelector('.player-delay-duration')).textAlign,
       }));
-      const sleeve = now.querySelector('.presentation-host-now-sleeve');
-      return {display: getComputedStyle(now).display, root: rect(root), now: rect(now), list: rect(list), rows,
-        title: now.querySelector('.presentation-host-now-title').textContent,
-        singer: now.querySelector('.presentation-host-now-singer').textContent,
-        tag: now.querySelector('.presentation-host-now-tag').textContent,
-        sleeve: getComputedStyle(sleeve).display === 'none' ? '' : sleeve.getAttribute('src'),
-        disc: getComputedStyle(now.querySelector('.vinyl-disc')).transform,
-        listBackground: getComputedStyle(list).backgroundColor, ariaHidden: now.getAttribute('aria-hidden'),
-        media: window.run4Media.isConnected && window.run4Media.parentElement === elements.playerFrame,
-        expectedTitle: delayOverlayTitleForItem(state.data.current_item), tagText: t('player.tag')};
+      return {root: rect(root), list: rect(list), rows,
+        duplicate: Boolean(root.querySelector('.presentation-host-now, .vinyl-disc')),
+        countdown: getComputedStyle(list.querySelector('.player-delay-countdown')).display,
+        title: document.querySelector('#current-title').textContent,
+        singer: document.querySelector('#stage-context-singer').textContent,
+        next: getComputedStyle(document.querySelector('.stage-context-next')).display,
+        covers: [...list.querySelectorAll('.player-delay-cover')].map(n => n.getAttribute('src')),
+        media: window.run4Media.isConnected && window.run4Media.parentElement === elements.playerFrame};
     });
     for (const theme of THEMES) {
       await page.evaluate(theme => { applyTheme(theme); renderPresentationHostSurface(); }, theme);
       const result = await measure();
-      assert.equal(result.display, 'grid', `${theme}: the wide stage shows the current song`);
-      assert.ok(Math.abs(result.now.width / result.root.width - 0.38) < 0.01, JSON.stringify(result.now));
-      assert.ok(Math.abs(result.now.right - result.list.left) < 1, 'the list starts where the current song ends');
-      assert.ok(result.list.right <= result.root.right + 0.5);
-      assert.equal(result.title, result.expectedTitle);
+      assert.deepEqual(await titleAxis(), local);
+      assert.deepEqual([result.duplicate,result.next,result.countdown], [false,'none','none']);
+      assert.ok(Math.abs(result.list.width-result.root.width)<1);
+      assert.match(result.title, /夜风列车/);
       assert.equal(result.singer, '小夏');
-      assert.equal(result.tag, result.tagText);
-      assert.equal(result.ariaHidden, 'true', 'the stage header already names the current song');
-      assert.equal(result.sleeve, '', 'without playback ambience only the CSS record is drawn');
-      assert.equal(result.listBackground, 'rgba(0, 0, 0, 0)', 'one console surface behind both columns');
+      assert.deepEqual(result.covers, [null,null,null]);
       assert.equal(result.rows.length, 3);
       for (const row of result.rows) {
-        assert.ok(row.requester.top >= row.title.bottom - 1, `${theme}: requester sits below the title ${JSON.stringify(row)}`);
+        assert.ok(row.requester.left >= row.title.right - 1 && row.requester.right <= row.duration.left + 1, JSON.stringify(row));
         assert.ok(row.duration.left >= row.title.right - 1 && row.duration.right <= row.row.right + 0.5);
         assert.equal(row.align, 'right');
       }
     }
     await page.evaluate(() => { applyPlaybackAmbience(true, {persist: false}); renderPresentationHostSurface(); });
     const ambient = await measure();
-    assert.match(ambient.sleeve, /\/pic\/cat_2\.jpg$/, 'playback ambience loads the cover sleeve');
-    assert.notEqual(ambient.disc, 'none', 'the record slides out from behind the sleeve');
+    assert.deepEqual(ambient.covers.map(url => new URL(url).pathname), ['/pic/cat_1.jpg','/pic/cat_3.jpg','/pic/cat_4.jpg']);
+    await page.evaluate(() => {
+      state.data.playlist[0].cover_url = location.origin+'/pic/missing-cover.jpg';
+      renderPresentationHostSurface();
+    });
+    await page.waitForFunction(() => {
+      const node = elements.presentationHostAnnouncement.querySelector('.player-delay-now-row .player-delay-cover');
+      return node.src.endsWith('missing-cover.jpg') && node.hidden && !node.parentElement.classList.contains('has-cover');
+    });
     await page.evaluate(() => { applyPlaybackAmbience(false, {persist: false}); renderPresentationHostSurface(); });
-    // Admission follows the actual stage, not the window: 620x280 container minimum.
-    const seen = new Set();
+    assert.deepEqual((await measure()).covers, [null,null,null]);
     for (const [width, height] of [[900, 700], [700, 600], [760, 900]]) {
       await page.setViewportSize({width, height});
       const narrow = await measure();
-      const wide = narrow.root.width >= 620 && narrow.root.height >= 280;
-      seen.add(wide);
-      assert.equal(narrow.display, wide ? 'grid' : 'none', `${width}x${height}: ${JSON.stringify(narrow.root)}`);
-      if (wide) assert.ok(Math.abs(narrow.now.right - narrow.list.left) < 1);
-      else assert.ok(Math.abs(narrow.list.left - narrow.root.left) < 1, 'a narrow stage keeps the original list');
+      assert.ok(Math.abs(narrow.list.left - narrow.root.left) < 1);
       assert.ok(narrow.list.right <= narrow.root.right + 0.5);
       assert.equal(narrow.media, true);
     }
-    assert.ok(seen.has(false), 'at least one narrow desktop window falls back to the list');
     await page.setViewportSize({width: 1440, height: 900});
     const restored = await measure();
-    assert.equal(restored.display, 'grid');
+    assert.ok(Math.abs(restored.list.width-restored.root.width)<1);
     assert.equal(restored.media, true, 'presentation changes never move media');
   });
 
-test('desktop quick request ticket keeps the form order, control geometry and icons through busy states',
+test('plain quick request keeps form order, control geometry and text through busy states',
   {skip, timeout: 120000}, async t => {
     const {page} = await open(t, 'desktop');
     let release;
@@ -206,17 +206,16 @@ test('desktop quick request ticket keeps the form order, control geometry and ic
     await page.locator('[data-request-view="quick"]').click();
     const measure = () => page.evaluate(() => {
       const rect = node => { const r = node.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height}; };
-      const ticket = document.querySelector('.quick-request-ticket'), head = document.querySelector('.quick-request-ticket-head');
-      const stub = document.querySelector('.quick-request-ticket-stub'), panel = document.getElementById('request-quick-panel');
+      const form = document.getElementById('add-form'), panel = document.getElementById('request-quick-panel');
       const submit = document.querySelector('#add-form button[type="submit"]'), next = document.getElementById('queue-next-button');
       const icon = node => { const style = getComputedStyle(node, '::before'); return {mask: style.webkitMaskImage || style.maskImage, width: parseFloat(style.width)}; };
       const probe = document.createElement('input'); probe.style.height = 'var(--host-control-height)'; probe.style.fontSize = 'var(--host-control-font-size)';
       panel.appendChild(probe); const control = {height: parseFloat(getComputedStyle(probe).height), font: getComputedStyle(probe).fontSize}; probe.remove();
-      return {ticket: rect(ticket), head: rect(head), panel: rect(panel), stubBorder: getComputedStyle(stub).borderTopStyle,
+      return {form: rect(form), panel: rect(panel),
         order: [...document.querySelectorAll('#requester-select, #url-input, #add-form button[type="submit"], #queue-next-button')].map(node => rect(node)),
         submit: {...rect(submit), font: getComputedStyle(submit).fontSize, text: submit.textContent, busy: submit.getAttribute('aria-busy'), icon: icon(submit)},
         next: {...rect(next), font: getComputedStyle(next).fontSize, icon: icon(next)}, control,
-        pressing: getComputedStyle(document.querySelector('.quick-request-pressing')).display,
+        decorated: Boolean(document.querySelector('.quick-request-ticket,.quick-request-pressing')),
         scroll: panel.scrollWidth <= panel.clientWidth};
     });
     for (const [width, height] of [[1440, 900], [900, 700], [700, 600]]) {
@@ -224,9 +223,8 @@ test('desktop quick request ticket keeps the form order, control geometry and ic
       for (const theme of THEMES) {
         await page.evaluate(theme => applyTheme(theme), theme);
         const result = await measure();
-        assert.equal(result.stubBorder, 'dashed', `${width}/${theme}: the form sits on a ticket stub`);
-        assert.equal(result.pressing, 'block');
-        assert.ok(result.ticket.left >= result.panel.left - 0.5 && result.ticket.right <= result.panel.right + 0.5, JSON.stringify(result));
+        assert.equal(result.decorated, false);
+        assert.ok(result.form.left >= result.panel.left - 0.5 && result.form.right <= result.panel.right + 0.5, JSON.stringify(result));
         assert.equal(result.scroll, true, `${width}x${height}: no horizontal overflow`);
         const [select, url, submit, next] = result.order;
         assert.ok(select.bottom <= url.top && url.bottom <= submit.top, 'requester, link, then actions');
@@ -235,8 +233,7 @@ test('desktop quick request ticket keeps the form order, control geometry and ic
         assert.equal(result.submit.font, result.control.font, 'fonts are unchanged');
         assert.equal(result.next.font, result.control.font);
         for (const icon of [result.submit.icon, result.next.icon]) {
-          assert.match(icon.mask, /svg/, 'a masked glyph precedes each action label');
-          assert.equal(icon.width, 18);
+          assert.equal(icon.mask, 'none');
         }
       }
     }
@@ -246,12 +243,12 @@ test('desktop quick request ticket keeps the form order, control geometry and ic
     await page.waitForFunction(() => document.querySelector('#add-form button[type="submit"]').getAttribute('aria-busy') === 'true');
     const busy = await measure();
     assert.equal(busy.submit.text, await page.evaluate(() => t('search.adding')));
-    assert.match(busy.submit.icon.mask, /svg/, 'the busy label keeps its icon');
+    assert.equal(busy.submit.icon.mask, 'none');
     release();
     await page.waitForFunction(() => !document.querySelector('#add-form button[type="submit"]').hasAttribute('aria-busy'));
     const settled = await measure();
     assert.equal(settled.submit.text, await page.evaluate(() => t('request.submit')));
-    assert.match(settled.submit.icon.mask, /svg/);
+    assert.equal(settled.submit.icon.mask, 'none');
   });
 
 test('phone Host keeps its original quick request, console and tools layout', {skip, timeout: 120000}, async t => {
@@ -265,38 +262,28 @@ test('phone Host keeps its original quick request, console and tools layout', {s
     form: getComputedStyle(document.getElementById('add-form')).flexShrink,
     icons: [...document.querySelectorAll('#add-form .ui-icon')].map(node => getComputedStyle(node, '::before').display),
   }));
-  assert.deepEqual(result.wrappers, ['contents', 'contents', 'contents'], 'the ticket wrappers do not exist for phone layout');
-  assert.ok(result.hidden.length >= 4 && result.hidden.every(display => display === 'none'), JSON.stringify(result.hidden));
+  assert.deepEqual(result.wrappers, []);
+  assert.deepEqual(result.hidden, []);
   assert.equal(result.form, '0', 'the native phone rule still keeps the form at its natural height');
-  assert.deepEqual(result.icons, ['none', 'none'], 'phone form actions keep their plain labels');
+  assert.deepEqual(result.icons, [], 'phone form actions keep their plain labels');
 });
 
-test('desktop output route figures explain destinations and fold away once casting', {skip, timeout: 120000}, async t => {
+test('desktop output cards give the actual tools the same compact insets', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await page.locator('#work-rail-tools').click();
   await page.evaluate(() => { for (const id of ['purek-settings', 'ear-monitor-host-settings']) document.getElementById(id).hidden = false; });
   for (const theme of THEMES) {
     await page.evaluate(theme => applyTheme(theme), theme);
-    const figures = await page.locator('.output-route-figure').evaluateAll(nodes => nodes.map(node => {
-      const card = node.closest('.settings-section-card').getBoundingClientRect(), r = node.getBoundingClientRect();
-      const probe = document.createElement('span'); probe.style.color = 'var(--accent-deep)'; node.appendChild(probe);
-      const accent = getComputedStyle(probe).color; probe.remove();
-      return {route: node.dataset.outputRoute, height: r.height, inside: r.left >= card.left && r.right <= card.right,
-        color: getComputedStyle(node).color, accent, hidden: node.getAttribute('aria-hidden'),
-        first: node === node.parentElement.firstElementChild};
-    }));
-    assert.deepEqual(figures.map(figure => figure.route), ['cast', 'guide-vocal']);
-    for (const figure of figures) {
-      assert.equal(figure.height, 124);
-      assert.equal(figure.inside, true);
-      assert.equal(figure.color, figure.accent, `${theme}: line art follows the theme accent`);
-      assert.equal(figure.hidden, 'true');
-      assert.equal(figure.first, true, 'the figure opens its card');
-    }
+    assert.equal(await page.locator('.output-route-figure').count(),0);
+    const card = await page.locator('.purek-settings-card').evaluate(n => {
+      const s=getComputedStyle(n);
+      return [s.paddingTop,s.paddingBottom,n.getBoundingClientRect().height];
+    });
+    assert.deepEqual(card.slice(0,2),['7px','7px']);
+    assert.ok(card[2]>=44);
   }
   await page.evaluate(() => { document.getElementById('purek-output').hidden = false; });
-  assert.equal(await page.locator('[data-output-route="cast"]').evaluate(node => getComputedStyle(node).display), 'none');
-  assert.equal(await page.locator('[data-output-route="guide-vocal"]').evaluate(node => getComputedStyle(node).display), 'grid');
+  assert.ok(await page.locator('#purek-output').isVisible());
   assert.equal(await page.locator('#ear-monitor-host-title').innerText(), await page.evaluate(() => t('earMonitor.hostTitle')));
 });
 
@@ -581,11 +568,12 @@ test('Remote export actions keep both labels inside their equal columns in three
   }
 });
 
-test('desktop dual-screen console truncates a 24-character requester inside its column', {skip, timeout: 120000}, async t => {
+test('desktop dual-screen console keeps a long requester in the stage title', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await fixture(page);
   await page.evaluate(() => {
     state.data.current_item = {...state.data.current_item, requester_name: 'M'.repeat(24)};
+    renderStageContext(state.data.current_item,state.data.playlist);
     state.presentationSession = {...state.presentationSession, mode: 'localDualScreen', phase: 'active'};
     applyPresentationCompositionDom(state.presentationSession.generation, 'stageOnly');
     renderCurrentPresentationScene(); renderPresentationHostSurface();
@@ -595,20 +583,15 @@ test('desktop dual-screen console truncates a 24-character requester inside its 
   for (const [width, height] of [[1440, 900], [1180, 800], [1024, 768], [900, 700]]) {
     await page.setViewportSize({width, height});
     const result = await page.evaluate(() => {
-      const root = elements.presentationHostAnnouncement, now = root.querySelector('.presentation-host-now');
-      const name = now.querySelector('.presentation-host-now-singer > span');
-      const range = document.createRange(); range.selectNodeContents(name);
-      const text = range.getBoundingClientRect(), shown = name.getBoundingClientRect(), panel = now.getBoundingClientRect();
-      const list = root.querySelector('.presentation-host-next-song-overlay').getBoundingClientRect();
-      return {display: getComputedStyle(now).display, panel: [panel.left, panel.right], shown: [shown.left, shown.right],
-        textWider: text.width > shown.width, list: list.left, content: name.textContent};
+      const name = document.querySelector('#stage-context-singer');
+      const shown = name.getBoundingClientRect(), panel = name.closest('.panel-head').getBoundingClientRect();
+      return {width:shown.width, inside:shown.left>=panel.left && shown.right<=panel.right+0.5,
+        ellipsis:getComputedStyle(name).textOverflow, text:name.textContent};
     });
-    if (result.display === 'none') continue;
+    assert.equal(result.text, 'M'.repeat(24));
+    assert.ok(result.inside && result.width>0, JSON.stringify({width,result}));
+    assert.equal(result.ellipsis,'ellipsis');
     seen.add(width);
-    assert.equal(result.content, 'M'.repeat(24));
-    assert.ok(result.shown[0] >= result.panel[0] && result.shown[1] <= result.panel[1], `${width}: ${JSON.stringify(result)}`);
-    assert.ok(result.shown[1] <= result.list + 0.5, `${width}: the name never reaches the following list`);
-    assert.equal(result.textWider, true, 'the overflowing name is clipped with an ellipsis');
   }
-  assert.ok(seen.size >= 2, 'the console was measured at several stage widths');
+  assert.equal(seen.size,4);
 });

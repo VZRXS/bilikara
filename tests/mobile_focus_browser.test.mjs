@@ -131,7 +131,7 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
             for(let y=0;y<crop.height;y++)for(let x=0;x<crop.width;x++){
               const index=(y*crop.width+x)*4,px=x+crop.x+.5,py=y+crop.y+.5;
               const changed=(a,b)=>[0,1,2].some(c=>Math.abs(a[index+c]-b[index+c])>2);
-              if(px>bounds.x+1&&px<bounds.x+bounds.width-1&&py>bounds.y+1&&py<bounds.y+bounds.height-1){
+              if(px>bounds.x&&px<bounds.x+bounds.width&&py>bounds.y&&py<bounds.y+bounds.height){
                 if(changed(active,idle))inside++;
                 if(changed(clippedActive,clippedIdle))clippedInside++;
               }
@@ -142,12 +142,13 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
           if(evidence&&control.name==='text'&&theme==='light'){
             mkdirSync(evidence,{recursive:true});writeFileSync(path.join(evidence,`clipped-${engine.name()}-${client}.png`),clipFocused);writeFileSync(path.join(evidence,`unclipped-${engine.name()}-${client}.png`),unclipFocused);
           }
-          assert.ok(sample.paint.inside>10 && sample.paint.clippedInside>10,'keyboard focus stays visible inside the component when clipped: '+JSON.stringify(sample));
-          if(mobile){assert.equal(sample.paint.outside,0,'no field focus paint is lost outside the clipping boundary: '+JSON.stringify(sample));assert.equal(sample.paint.clippedOutside,0);}
+          assert.ok(sample.paint.outside>10, 'external halo is actually painted: '+JSON.stringify(sample));
+          assert.equal(sample.paint.clippedOutside,0,'a hard crop at the field edge suppresses the external halo');
+          assert.ok(sample.paint.clippedInside>10 && sample.paint.inside>10, 'the inner paint survives a hard crop');
         }
         assert.deepEqual([focused.outline,focused.width,focused.offset],['solid',1,-1],JSON.stringify(sample));
         assert.match(focused.shadow,/0px 0px 0px 3px/,JSON.stringify(sample));
-        assert.equal(focused.shadow.split(/, (?=rgba?\()/)[0].includes('inset'),mobile,JSON.stringify(sample));
+        assert.equal(focused.shadow.split(/, (?=rgba?\()/)[0].includes('inset'),false,JSON.stringify(sample));
         if(['form','div','label'].includes(control.owner)){
           assert.deepEqual(await field.evaluate(n=>[n===document.activeElement,getComputedStyle(n).outlineStyle,getComputedStyle(n).boxShadow]),
             [true,'none','none'],'only the shell draws the indicator for '+control.name);

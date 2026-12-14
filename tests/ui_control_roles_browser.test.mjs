@@ -187,18 +187,20 @@ async function settingsGrouping(page, platform, engine) {
         const heading=group.querySelector('.diagnostic-heading').getBoundingClientRect();
         const network=group.querySelector('#network-diagnostics-row');
         const sync=document.querySelector('#user-sync-status');
-        if (!network.closest('.diagnostic-heading') || !sync.closest('.settings-section-heading-with-status') || sync.getAttribute('role')!=='status') throw Error('status and switch must belong to their headings');
+        if (network.previousElementSibling!==group.querySelector('.diagnostic-heading') || !copy.closest('.diagnostic-heading') || !sync.closest('.settings-section-heading-with-status') || sync.getAttribute('role')!=='status') throw Error('network must follow the report heading and sync status must remain with its title');
         const actions=copy.parentElement.getBoundingClientRect();
         const row=group.getBoundingClientRect();
         const buttons=[...copy.parentElement.querySelectorAll('button,select')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
-        return {below:actions.top>=heading.bottom+4,
+        const title=group.querySelector('.cache-advanced-label-row').getBoundingClientRect();
+        return {grouped:(title.right<=actions.left+.5 || title.bottom<=actions.top+.5)
+            && (!network.getClientRects().length || network.getBoundingClientRect().top>=heading.bottom),
           fits:buttons.every(n=>{const r=n.getBoundingClientRect();return r.left>=row.left-1&&r.right<=row.right+1&&n.scrollWidth<=n.clientWidth+1;}),
           nonoverlap:buttons.every((n,i)=>buttons.slice(i+1).every(m=>{const a=n.getBoundingClientRect(),b=m.getBoundingClientRect();return a.right<=b.left+.5||b.right<=a.left+.5||a.bottom<=b.top+.5||b.bottom<=a.top+.5;})),
           heading:{top:heading.top,bottom:heading.bottom},actions:{top:actions.top,bottom:actions.bottom},
           overflow:document.documentElement.scrollWidth-innerWidth};
       });
-      assert.ok(diagnostics.below&&diagnostics.fits&&diagnostics.nonoverlap&&diagnostics.overflow<=1,
-        'diagnostic output actions sit below their heading and remain bounded: '+JSON.stringify({platform,language,viewport,diagnostics}));
+      assert.ok(diagnostics.grouped&&diagnostics.fits&&diagnostics.nonoverlap&&diagnostics.overflow<=1,
+        'diagnostic output actions belong with their heading and remain bounded: '+JSON.stringify({platform,language,viewport,diagnostics}));
       await saveEvidence(page,`settings-diagnostics-${engine}-${platform}-${viewport.width}-${language}`,diagnostics);
     }
   }
@@ -234,8 +236,10 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       for (const owner of [field,primary]) {
         assert.equal(owner.outline,'solid');
         assert.equal(owner.outlineOffset,-1);
-        assert.match(owner.shadow,/0px 0px 0px 3px/);
-        assert.equal(owner.shadow.includes('inset'),platform!=='desktop');
+        if(owner===field){
+          assert.match(owner.shadow,/0px 0px 0px 3px/);
+          assert.doesNotMatch(owner.shadow,/inset/);
+        }else assert.doesNotMatch(owner.shadow,/0px 0px 0px 3px/);
       }
       assert.ok(contrast(primary.outlineColor,primary.background)>=3,
         'an inset primary focus ring contrasts with the filled button, rather than painting accent on accent');
@@ -272,7 +276,7 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       await revealOwner(page, platform, '#data-reset-button');
       const destructive = await readControl(page, '#data-reset-button');
       assert.notEqual(destructive.surface, destructive.surroundingSurface, 'destructive maintenance actions retain a visible button surface');
-      assert.ok(destructive.borderWidth >= 1 && destructive.borderColor !== 'rgba(0, 0, 0, 0)', 'destructive actions retain a bounded outline');
+      assert.ok(destructive.borderWidth === 1 && destructive.borderColor === 'rgba(0, 0, 0, 0)', 'transparent border preserves geometry');
       assert.ok(contrast(destructive.color, destructive.surface) >= 4.5, 'danger text remains readable over its tinted surface');
       assert.notEqual(destructive.color, primary.color);
       sample.destructive = destructive;
@@ -445,7 +449,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the sha
     await tag.press('Space');
     const keyboardFocus = await tag.evaluate(n=>({outline:getComputedStyle(n).outlineWidth,shadow:getComputedStyle(n).boxShadow}));
     assert.equal(keyboardFocus.outline,'1px','Remote keyboard activation retains the shared fine indicator');
-    assert.match(keyboardFocus.shadow,/0px 0px 0px 3px.*inset|inset.*0px 0px 0px 3px/,'Remote keyboard focus keeps the halo inside the control');
+    assert.doesNotMatch(keyboardFocus.shadow,/0px 0px 0px 3px/,'buttons use just the fine outline');
     await tag.click();
     const pointerFocus = await tag.evaluate(n=>({outline:getComputedStyle(n).outlineStyle,shadow:getComputedStyle(n).boxShadow}));
     assert.deepEqual(pointerFocus,{outline:'none',shadow:'none'},'returning to pointer input clears both keyboard focus paints');
@@ -530,8 +534,13 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
         const tr=title.getBoundingClientRect(),hr=help.getBoundingClientRect(),cr=card.getBoundingClientRect(),close=modal.querySelector('#purek-close').getBoundingClientRect();
         const ts=getComputedStyle(title),cs=getComputedStyle(card);
         const firstLineCenter=tr.top+parseFloat(ts.paddingTop)+parseFloat(ts.lineHeight)/2;
-        const discover=modal.querySelector('#cast-discover').getBoundingClientRect();
-        return {headerFit:discover.height>=44 && discover.left>=hr.right-.5 && discover.right<=close.left+.5 && close.right<=cr.right,
+        const pill=modal.querySelector('#cast-discover'),discover=pill.getBoundingClientRect(),style=getComputedStyle(pill);
+        const hit=discover.height-2*(parseFloat(getComputedStyle(pill,'::before').top)||0);
+        const text = new Range(); text.selectNodeContents(pill);
+        const label = text.getBoundingClientRect();
+        return {pill:[discover.height,style.fontSize,style.fontWeight],hit, discover, label, hr, close,
+          delta:discover.top+discover.height/2-firstLineCenter,
+          headerFit:label.top>=discover.top-.5 && label.bottom<=discover.bottom+.5 && discover.left>=hr.right-.5 && discover.right<=close.left+.5 && close.right<=cr.right,
           title:title.textContent,titleInset:tr.top-cr.top-parseFloat(cs.borderTopWidth),
           centerDelta:hr.top+hr.height/2-firstLineCenter,button:{width:hr.width,height:hr.height,margin:getComputedStyle(help).margin},
           contained:hr.left>=cr.left&&hr.right<=cr.right&&hr.top>=cr.top&&hr.bottom<=cr.bottom,
@@ -544,6 +553,8 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
       assert.ok(Math.abs(geometry.centerDelta)<.5,'help aligns with the first title line, not a wrapped-title block: '+JSON.stringify({platform,language,width,geometry}));
       assert.equal(geometry.titleInset,20,'alignment preserves the shared title inset');
       assert.deepEqual(geometry.button,{width:platform==='desktop'?32:44,height:platform==='desktop'?32:44,margin:'0px'});
+      assert.deepEqual(geometry.pill,[32,'14px','400']);
+      assert.ok(Math.abs(geometry.delta)<.5 && geometry.hit>=(platform==='desktop'?32:44),JSON.stringify(geometry));
       assert.ok(geometry.headerFit&&geometry.contained&&geometry.separate&&geometry.headerGap>=12,JSON.stringify(geometry));
       assert.deepEqual(geometry.hitOwners,Array(4).fill('purek-dialog-help'),'help has no separate overlay or neighboring action owner');
       await saveEvidence(page,`scanner-${engine.name()}-${platform}-${width}-${language}-${theme}`,geometry);
@@ -701,8 +712,12 @@ for (const [engine,platform] of [[chromium,'desktop'],[chromium,'android'],[webk
           const hint=box('#app-remote-hint'),icon=box('#app-remote-hint svg');
           const local=box('#remote-mini-popover .remote-access-entry--local');
           const card=document.querySelector('#remote-mini-popover .remote-access-card');
+          const text=selector=>{const range=new Range();range.selectNodeContents(document.querySelector(selector));return range.getBoundingClientRect();};
           return {axes:[center(a)-center(b), center(b)-center(glyph),password.top-duration.top,password.bottom-duration.bottom,
             box('#internet-remote-regenerate').y-password.y,center(icon)-center(box('#app-remote-hint .contextual-info-glyph'))],
+            red:[box('#remote-mini-popover .remote-access-qr').top-text('#internet-remote-summary').bottom,
+              text('[for="internet-remote-password"]').top-text('#internet-remote-disclosure .remote-access-title').bottom],
+            blue:[box('#remote-popover-copy-link').y-box('#remote-popover-url-hint').bottom,icon.y-box('.internet-remote-primary-actions').bottom],
             gap:password.y-a.bottom, top:b.y-heading.bottom, line:b.height, shift:action.y-heading.bottom,
             hit:[hit.width,hit.height],clear:hit.y>=heading.bottom && hit.bottom<=duration.top+.05,
             nameTarget:box('#app-remote-hint button').width,overflow:card.scrollWidth-card.clientWidth,
@@ -714,7 +729,8 @@ for (const [engine,platform] of [[chromium,'desktop'],[chromium,'android'],[webk
         assert.equal(result.nameTarget,target,detail);
         assert.ok(result.clear && result.overflow<=1 && Math.abs(result.above-result.below)<=1,detail);
         if(language==='zh'){
-          assert.ok(Math.abs(result.top-(10+(target-result.line)/2))<=1,detail);
+          assert.ok(Math.abs(result.red[0]-result.red[1])<=1,detail);
+          assert.ok(Math.abs(result.blue[0]-9)<=1&&Math.abs(result.blue[0]-result.blue[1])<=1,detail);
           assert.ok(Math.abs(result.gap-7)<=1,detail);
           assert.ok(Math.abs(result.shift-(result.top+result.line+7+44+12))<=1,detail);
         }
@@ -752,8 +768,10 @@ for (const [engine,platform] of [[chromium,'android'],[webkit,'ios'],[chromium,'
       if(expected){
         assert.equal(paint.focused,true);
         assert.deepEqual(paint.line,['solid','1px','-1px']);
-        assert.match(paint.shadow,/0px 0px 0px 3px/);
-        assert.match(paint.shadow,/inset/);
+        if(await locator.evaluate(n=>n.classList.contains('search-input-wrap'))){
+          assert.match(paint.shadow,/0px 0px 0px 3px/);
+          assert.doesNotMatch(paint.shadow,/inset/);
+        }else assert.doesNotMatch(paint.shadow,/0px 0px 0px 3px/);
       }else{
         assert.equal(paint.line[0],'none');
         assert.equal(paint.shadow,'none');

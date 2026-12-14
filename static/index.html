@@ -336,7 +336,7 @@
                   </button>
                 </div>
               </div>
-              <div class="presentation-display-map" id="presentation-display-map" aria-hidden="true" hidden></div>
+              <div class="presentation-display-map" id="presentation-display-map" hidden></div>
               <div class="presentation-display-list" id="presentation-display-list" aria-live="polite"></div>
             </div>
             <div class="presentation-host-target-section hidden" id="presentation-host-target-section">
@@ -964,7 +964,6 @@
                 </span>
               </div>
               <div class="settings-section-card purek-settings-card">
-                <div class="output-route-figure" data-output-route="cast" aria-hidden="true"><svg viewBox="0 0 276 86" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="17" width="76" height="48" rx="6"/><path d="M47 65v9m-16 1h32"/><path class="output-route-fill" d="M41 33l14 8-14 8z"/><g transform="translate(121 26) scale(1.42)"><path d="M9 15l6-6M10 7l2-2a4 4 0 0 1 6 6l-2 2M14 17l-2 2a4 4 0 0 1-6-6l2-2"/></g><rect x="176" y="11" width="91" height="57" rx="6"/><path d="m195 69-5 7m58-7 5 7M185 49a10 10 0 0 1 10 10m-10-17a17 17 0 0 1 17 17m-17-24a24 24 0 0 1 24 24"/></svg></div>
                 <div id="cast-wifi-settings" class="cache-contextual-info-region" hidden>
                   <label class="cache-preview-field" for="cast-wifi-toggle">
                     <span id="cast-wifi-label"></span>
@@ -989,7 +988,6 @@
                 <h3 id="ear-monitor-host-title" data-i18n="earMonitor.hostTitle">局域网耳机原唱垫音</h3>
               </div>
               <div class="settings-section-card">
-                <div class="output-route-figure" data-output-route="guide-vocal" aria-hidden="true"><svg viewBox="0 0 276 86" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="17" width="76" height="48" rx="6"/><path d="M47 65v9m-16 1h32"/><path class="output-route-fill" d="M41 33l14 8-14 8z"/><path d="M110 37.5v11M114 31v24M118 26v34M122 34v18M126 38.5v9M130 35v16M134 36.5v13M138 28v30M142 32v22M146 38v10M150 33.5v19M154 39v8M158 36.5v13M162 34v18M166 27.5v31"/><rect x="190" y="10" width="34" height="66" rx="6"/><path d="M201 16h12m-8 54h4m-11-29a9 9 0 0 1 18 0v6h-4v-6h4m-18 0v6h4v-6h-4"/></svg></div>
                 <div class="cache-panel-row ear-monitor-host-row">
                   <label class="cache-preview-field ear-monitor-host-field" for="ear-monitor-host-toggle">
                     <span class="ear-monitor-host-label" id="ear-monitor-host-label" data-i18n="earMonitor.hostAllow">允许局域网耳机原唱垫音</span>
@@ -1020,7 +1018,7 @@
             </div>
             <div class="settings-find" data-settings-find>
               <button type="button" class="toolbar-button ui-icon ui-icon-search settings-find-trigger" id="settings-find-trigger"
-                aria-expanded="false" aria-controls="settings-find-panel"><span data-i18n="settings.find">查找设置</span></button>
+                aria-expanded="false" aria-controls="settings-find-panel" data-i18n-aria-label="settings.find" aria-label="查找设置"></button>
               <div class="settings-find-panel" id="settings-find-panel" role="dialog" aria-label="查找设置"
                 data-i18n-aria-label="settings.find" hidden>
                 <input type="search" class="settings-find-input" id="settings-find-input" autocomplete="off" enterkeyhint="search"
@@ -1082,10 +1080,14 @@
                   </label>
                 </div>
                 <div class="cache-panel-row settings-control-row playback-ambience-row">
-                  <div>
+                  <div class="cache-advanced-label-row cache-contextual-info-region">
                     <p class="cache-panel-label" id="playback-ambience-label" data-i18n="settings.playbackAmbience">播放氛围</p>
+                    <span class="cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="playback-ambience-help" aria-labelledby="playback-ambience-label"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <span class="cache-advanced-tooltip" id="playback-ambience-help" role="tooltip" data-i18n="settings.playbackAmbienceHint"></span>
+                    </span>
                   </div>
-                  <label class="cache-preview-field" for="playback-ambience-checkbox" title="全屏“即将播放”和双屏控制台显示歌曲封面与封面色背景" data-i18n-title="settings.playbackAmbienceHint">
+                  <label class="cache-preview-field" for="playback-ambience-checkbox">
                     <input id="playback-ambience-checkbox" type="checkbox" aria-labelledby="playback-ambience-label" />
                     <span class="cache-preview-switch" aria-hidden="true">
                       <span class="cache-preview-switch-thumb"></span>
@@ -1284,38 +1286,36 @@
                           data-i18n="service.diagnosticsHint">不含个人信息</span>
                       </span>
                     </div>
-                    <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
-                      <label class="cache-preview-field" for="network-diagnostics-toggle">
-                        <span data-i18n="network.title">网络诊断</span>
-                        <input type="checkbox" id="network-diagnostics-toggle">
-                        <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
-                      </label>
+                    <div class="cache-panel-actions diagnostic-panel-actions">
+                      <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="webview-diagnostics-button" hidden>
+                        <span data-i18n="service.webviewDiagnostics">WebView 兼容性自检</span>
+                      </button>
+                      <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-copy-button">
+                        <span data-i18n="service.copyDiagnosticsMarkdown">复制 .md</span>
+                      </button>
+                      <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-text-button" hidden>
+                        <span data-i18n="service.shareDiagnosticsText">分享为 .txt</span>
+                      </button>
+                      <span id="diagnostic-format-control" hidden>
+                        <select id="diagnostic-format-select" class="cache-quality-select diagnostic-format-select" aria-label="诊断文件格式" data-i18n-aria-label="service.diagnosticsFormat">
+                          <option value="zip">ZIP</option>
+                          <option value="txt">TXT</option>
+                        </select>
+                      </span>
+                      <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-package-button">
+                        <span data-i18n="service.downloadDiagnostics">生成诊断包</span>
+                      </button>
+                      <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-share-button" hidden>
+                        <span data-i18n="service.shareDiagnostics">分享文件</span>
+                      </button>
                     </div>
                   </div>
-                  <div class="diagnostic-panel-controls">
-                    <div class="cache-panel-actions diagnostic-panel-actions">
-                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="webview-diagnostics-button" hidden>
-                      <span data-i18n="service.webviewDiagnostics">WebView 兼容性自检</span>
-                    </button>
-                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-copy-button">
-                      <span data-i18n="service.copyDiagnosticsMarkdown">复制 .md</span>
-                    </button>
-                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-text-button" hidden>
-                      <span data-i18n="service.shareDiagnosticsText">分享为 .txt</span>
-                    </button>
-                    <span id="diagnostic-format-control" hidden>
-                      <select id="diagnostic-format-select" class="cache-quality-select diagnostic-format-select" aria-label="诊断文件格式" data-i18n-aria-label="service.diagnosticsFormat">
-                        <option value="zip">ZIP</option>
-                        <option value="txt">TXT</option>
-                      </select>
-                    </span>
-                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-package-button">
-                      <span data-i18n="service.downloadDiagnostics">生成诊断包</span>
-                    </button>
-                    <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-share-button" hidden>
-                      <span data-i18n="service.shareDiagnostics">分享文件</span>
-                    </button>
-                    </div>
+                  <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
+                    <label class="cache-preview-field" for="network-diagnostics-toggle">
+                      <span data-i18n="network.title">网络诊断</span>
+                      <input type="checkbox" id="network-diagnostics-toggle">
+                      <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                    </label>
                   </div>
                 </div>
                 <div class="cache-panel-row cache-panel-subrow" id="performance-diagnostics-row" hidden>
@@ -1381,17 +1381,6 @@
           <div class="request-workspace-body">
             <section class="request-subview request-quick-view" id="request-quick-panel" role="tabpanel"
               data-request-panel="quick" aria-labelledby="workspace-request-heading">
-              <!-- Desktop request ticket; on other layouts these wrappers are display: contents. -->
-              <div class="quick-request-ticket">
-              <div class="quick-request-ticket-head">
-              <div class="request-subview-copy">
-                <p class="section-tag" data-i18n="request.quickTag">Quick Request</p>
-                <h3 data-i18n="request.quickTitle">快速点歌</h3>
-              </div>
-                <span class="quick-request-pressing" aria-hidden="true"><span class="vinyl-disc"></span></span>
-                <svg class="quick-request-wave" viewBox="0 0 292 40" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M1 40v-12M5 40v-27M9 40v-38M13 40v-20M17 40v-10M21 40v-18M25 40v-14M29 40v-34M33 40v-25M37 40v-11M41 40v-21M45 40v-9M49 40v-15M53 40v-21M57 40v-35M61 40v-27M65 40v-16M69 40v-13M73 40v-26M77 40v-16M81 40v-9M85 40v-12M89 40v-27M93 40v-38M97 40v-20M101 40v-10M105 40v-18M109 40v-14M113 40v-34M117 40v-25M121 40v-11M125 40v-21M129 40v-9M133 40v-15M137 40v-21M141 40v-35M145 40v-27M149 40v-16M153 40v-13M157 40v-26M161 40v-16M165 40v-9M169 40v-12M173 40v-27M177 40v-38M181 40v-20M185 40v-10M189 40v-18M193 40v-14M197 40v-34M201 40v-25M205 40v-11M209 40v-21M213 40v-9M217 40v-15M221 40v-21M225 40v-35M229 40v-27M233 40v-16M237 40v-13M241 40v-26M245 40v-16M249 40v-9M253 40v-12M257 40v-27M261 40v-38M265 40v-20M269 40v-10M273 40v-18M277 40v-14M281 40v-34M285 40v-25M289 40v-11"/></svg>
-              </div>
-              <div class="quick-request-ticket-stub">
               <button type="button" class="toolbar-button" hidden id="user-sync-pick" data-i18n="userSync.past">选择以前用过的名称</button>
               <p id="user-sync-pick-capacity" role="status" data-i18n="userSync.capacity" hidden></p>
               <form id="add-form" class="add-form compact-form">
@@ -1400,13 +1389,11 @@
                   data-i18n="session.openUsers" aria-hidden="true" inert>先添加本场用户</button>
                 <input id="url-input" name="url" type="text" placeholder="Bilibili 链接 / BV / av / YouTube 链接"
                   data-i18n-placeholder="request.urlPlaceholder" autocomplete="off" />
-                <button type="submit" class="ui-icon ui-icon-queue" data-i18n="request.submit">点歌</button>
-                <button type="button" id="queue-next-button" class="secondary ui-icon ui-icon-next"
+                <button type="submit" data-i18n="request.submit">点歌</button>
+                <button type="button" id="queue-next-button" class="secondary"
                   data-i18n="request.next">顶歌</button>
                 <p class="help-text message-surface message-inline" id="form-message" role="status" aria-live="polite"></p>
               </form>
-              </div>
-              </div>
               <div class="native-alpha-notice">
                 <span data-mobile-build-label data-i18n="mobile.androidLabel">Android</span>
                 <span data-i18n="mobile.betaNotice">请保持应用在前台播放。</span>
@@ -1750,7 +1737,7 @@
             <div class="queue-subview-actions">
               <button type="button" id="resort-playlist-button" class="toolbar-button ghost"
                 aria-label="重新排序" data-i18n-aria-label="request.resort" data-i18n="request.resort">重新排序</button>
-              <button type="button" id="clear-playlist-button" class="toolbar-button ghost"
+              <button type="button" id="clear-playlist-button" class="toolbar-button ghost action-destructive"
                 aria-label="清空" data-i18n-aria-label="common.clear" data-i18n="common.clear">清空</button>
             </div>
           </div>
@@ -2288,7 +2275,7 @@
             </span>
           </span>
         </div>
-        <button type="button" class="toolbar-button settings-tool-button" id="cast-discover" data-i18n="cast.discover">查找设备</button>
+        <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>
         <button type="button" class="banner-close" id="purek-close" data-i18n-aria-label="common.close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
       <div class="purek-body">

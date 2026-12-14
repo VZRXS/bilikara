@@ -177,9 +177,8 @@ body.is-cursor-hidden * {
 }
 
 .presentation-output-exit:focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 
 .presentation-output-exit:disabled {

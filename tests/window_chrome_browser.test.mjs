@@ -102,8 +102,8 @@ test('Windows drag-region double click retains one owner when resize retargets i
     assert.deepEqual(await page.evaluate(()=>actions),['native'],
       'The release/dblclick retargeted to the header must not toggle the already-maximized window again');
     await page.locator('h1').dblclick();
-    assert.deepEqual(await page.evaluate(()=>actions),['native','web'],'An independent title double click still works');
+    assert.deepEqual(await page.evaluate(()=>actions),['native'],'Ordinary title text never toggles the window');
     await page.locator('button').dblclick();
-    assert.deepEqual(await page.evaluate(()=>actions),['native','web'],'Interactive controls never toggle the window');
+    assert.deepEqual(await page.evaluate(()=>actions),['native'],'Interactive controls never toggle the window');
   } finally { await browser.close(); }
 });

@@ -163,8 +163,8 @@
 }
 .result-pager [data-page-action] svg { width: 20px; height: 20px; }
 .result-pager [data-page-action]:disabled { opacity: .3; }
-.result-pager:focus-visible, .result-pager button:focus-visible, .result-pager input:focus-visible {
-  outline: var(--field-focus-outline);
+.result-pager:focus-visible, .result-pager button:focus-visible {
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
 .result-pager-editor, .result-pager-dots { grid-area: 1 / 1; }

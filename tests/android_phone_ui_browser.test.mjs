@@ -861,14 +861,16 @@ test('Android headings, insets, empty guidance and segmented fills share one pho
       await page.locator('#android-request-tabs [data-request-back]').click();
     }
     const quick=await page.locator('#request-quick-panel').evaluate(n=>{
-      const p=n.closest('#host-workspace-request').getBoundingClientRect(),title=n.querySelector('h3').getBoundingClientRect();const s=getComputedStyle(n.querySelector('h3'));return {position:[title.x-p.x,title.y-p.y],type:[s.fontSize,s.fontWeight,s.lineHeight,s.letterSpacing,s.fontFamily],subtitle:getComputedStyle(n.querySelector('.section-tag')).display};
+      const panel=n.getBoundingClientRect(),first=n.querySelector('#requester-empty-button').getBoundingClientRect();
+      return {left:first.x-panel.x,top:first.y-panel.y,height:first.height,duplicate:!!n.querySelector('h3,.section-tag')};
     });
+    assert.deepEqual(quick,{left:0,top:0,height:44,duplicate:false});
     await page.locator('#android-request-random').click();
     const random=await page.locator('#gatcha-panel').evaluate(n=>{
       const p=n.getBoundingClientRect(),title=n.querySelector('h2').getBoundingClientRect();const s=getComputedStyle(n.querySelector('h2'));return {position:[title.x-p.x,title.y-p.y],type:[s.fontSize,s.fontWeight,s.lineHeight,s.letterSpacing,s.fontFamily],subtitle:getComputedStyle(n.querySelector('.section-tag')).display};
-    });quick.position.forEach((value,i)=>assert.ok(Math.abs(value-random.position[i])<1,JSON.stringify({quick,random})));
-    assert.deepEqual(quick.type,random.type,'Quick Request and Gatcha share heading typography');
-    assert.equal(quick.subtitle,'block');assert.equal(random.subtitle,'block');
+    });
+    assert.equal(random.subtitle,'block');
+    assert.ok(random.position.every(v=>v>=0)&&Number.parseFloat(random.type[0])>=16, JSON.stringify(random));
     await go(page,'my');await page.locator('#android-open-settings').click();await settle(page);
     const settingsHead=page.locator('#host-workspace-settings > .settings-workspace-head');
     assert.equal(await settingsHead.count(),1,'Settings retains its own heading independently of Tools');
@@ -1715,7 +1717,7 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
     return {page,entry,origin,room,requests,redirect};
 }
 
-test('public Remote restores one inset focus owner after touch in each theme', {timeout:45000}, async t=>{
+test('public Remote restores one role-specific focus owner after touch in each theme', {timeout:45000}, async t=>{
   const {page,entry}=await hostedRoomPage(t,'/remote.html',200,true);
   await page.goto(entry.replace('#','?browser#'));
   const overlay=page.locator('.internet-remote-join-overlay');
@@ -1743,7 +1745,10 @@ test('public Remote restores one inset focus owner after touch in each theme', {
       assert.equal(result.keyboard,true,selector);
       assert.equal(result.duplicate,false,selector);
       assert.deepEqual(result.line,['solid','1px','-1px'],selector);
-      assert.match(result.shadow,/0px 0px 0px 3px inset/,selector);
+      if(selector==='#requester-display-style') {
+        assert.match(result.shadow,/0px 0px 0px 3px/,selector);
+        assert.doesNotMatch(result.shadow,/inset/,selector);
+      } else assert.doesNotMatch(result.shadow,/0px 0px 0px 3px/,selector);
     }
   }
 });

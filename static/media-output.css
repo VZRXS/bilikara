@@ -44,8 +44,7 @@
 }
 .media-output-card button:disabled,.media-output-card select:disabled {opacity:.55;cursor:default;}
 .media-output-card button:not(.media-output-help):not(.settings-tool-button):active {background:var(--host-control-pressed-bg, var(--btn-secondary-bg));transform:none;}
-.media-output-card :is(button:not(.media-output-help):not(.settings-tool-button),input):focus-visible {outline: var(--field-focus-outline, 1px solid var(--accent));outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+.media-output-card :is(button:not(.media-output-help):not(.settings-tool-button),input):focus-visible {outline: var(--action-focus-outline, 1px solid var(--accent));outline-offset: var(--field-focus-outline-offset, -1px);
 }
 /* Keep the pipeline test a compact tool. The shared settings-tool owner gives
    it 30px desktop / 44px phone geometry; the grid must not stretch its width. */

@@ -157,9 +157,11 @@ assert.ok(contains("--remote-peer-action-height: 44px", this.remote_styles));
 assert.ok(contains("--remote-close-control-size: 32px", this.remote_styles));
 assert.ok(contains(`.binding-sheet-close,
 .rating-close`, this.remote_styles));
-pool_head_rule = this.remote_styles.match(new RegExp("\\.pool-config-head-actions \\.ghost-button\\s*\\{([^}]*)\\}",""))[1];
-assert.ok(contains("height: var(--remote-peer-action-height)", pool_head_rule));
-assert.ok(contains("font-size: var(--remote-peer-action-font-size)", pool_head_rule));
+const shared = readFileSync(path.join(ROOT, "static", "ui-surfaces.css"), "utf8");
+pool_head_rule = shared.match(/\.panel-header-pill,[^{}]*\.pool-config-head-actions > \.ghost-button[^{}]*\{([^}]*)\}/)[1];
+for (const property of ["height: var(--panel-header-control-size)", "font-size: 14px", "font-weight: 400"]) {
+  assert.ok(contains(property, pool_head_rule));
+}
 form_action_rule = this.remote_styles.match(new RegExp("\\.remote-identity-actions :is\\(\\.primary-button, \\.ghost-button\\),\\s*\\.internet-remote-join-card \\.primary-button\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("height: var(--remote-form-control-height)", form_action_rule));
 assert.ok(contains("min-height: var(--remote-form-control-height)", form_action_rule));
@@ -734,12 +736,12 @@ assert.ok(contains("flex-direction: row", update_heading));
 assert.ok(contains("align-items: center", update_heading));
 assert.ok(!contains("setClassToggle(elements.appUpdateRow, \"has-update\"", this.script));
 },
-async test_titlebar_double_click_uses_the_whole_noninteractive_surface() {
+async test_window_maximize_is_explicit_and_leaves_topbar_double_clicks_alone() {
 let chrome;
 chrome = this.script.slice(sourceIndex(this.script, "function renderWindowMaximizeState"), sourceIndex(this.script, "function initializeHostShell"));
-assert.ok(contains("elements.topbar?.addEventListener(\"dblclick\"", chrome));
-assert.ok(contains("closest(\"button, a, input, select, textarea", chrome));
-assert.ok(contains("closest(\"[data-tauri-drag-region]\")", chrome));
+assert.ok(!contains('elements.topbar?.addEventListener("dblclick"', this.script));
+assert.ok(contains('elements.windowMaximize?.addEventListener("click", toggleWindowMaximize)', chrome));
+assert.ok(contains('initializeNativeMaximizeRegion(appWindow)', chrome));
 assert.ok(contains("appWindow.toggleMaximize()", chrome));
 },
 async test_request_feedback_uses_persistent_prerequisite_and_action_toasts() {
@@ -929,7 +931,7 @@ test("HostBuildReviewRepairTest.test_audio_variants_are_persistent_and_expand_as
 test("HostBuildReviewRepairTest.test_narrow_stage_keeps_song_title_peer_size", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_narrow_stage_keeps_song_title_peer_size(); });
 test("HostBuildReviewRepairTest.test_stage_title_uses_spare_height_before_single_line_marquee", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_stage_title_uses_spare_height_before_single_line_marquee(); });
 test("HostBuildReviewRepairTest.test_advanced_service_copy_uses_info_buttons_and_local_update_badge", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_advanced_service_copy_uses_info_buttons_and_local_update_badge(); });
-test("HostBuildReviewRepairTest.test_titlebar_double_click_uses_the_whole_noninteractive_surface", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_titlebar_double_click_uses_the_whole_noninteractive_surface(); });
+test("HostBuildReviewRepairTest.test_window_maximize_is_explicit_and_leaves_topbar_double_clicks_alone", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_window_maximize_is_explicit_and_leaves_topbar_double_clicks_alone(); });
 test("HostBuildReviewRepairTest.test_request_feedback_uses_persistent_prerequisite_and_action_toasts", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_request_feedback_uses_persistent_prerequisite_and_action_toasts(); });
 test("HostBuildReviewRepairTest.test_ultranarrow_toolbar_menus_and_windows_frame_keep_desktop_geometry", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_ultranarrow_toolbar_menus_and_windows_frame_keep_desktop_geometry(); });
 test("HostBuildReviewRepairTest.test_service_ready_mark_matches_the_web_indicator_size", async () => { const instance = Object.create(HostBuildReviewRepairTest); await instance.setUpClass(); await instance.test_service_ready_mark_matches_the_web_indicator_size(); });

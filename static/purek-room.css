@@ -1,6 +1,6 @@
 /* The section heading sits outside its control card on desktop. Phone settings
    retain the shared single group surface; dialog action roles are unchanged. */
-.purek-settings-card {padding-block:14px;}
+.purek-settings-card {padding-block:7px;}
 .purek-settings[hidden], #purek-modal [hidden] { display: none !important; }
 .purek-heading { justify-content: flex-start; gap: 6px; }
 #cast-wifi-settings:not([hidden]) {
@@ -19,7 +19,7 @@
 #purek-open::before {content:"";position:absolute;inset:auto 0;top:50%;height:44px;transform:translateY(-50%);}
 :root .purek-action { min-width: 0; height: 44px; min-height: 44px; padding: 0 16px; border-radius: var(--host-control-radius, 14px); font-size: 16px; line-height: 1; font-weight: 400; }
 :root .purek-primary:not(:disabled) { background: var(--primary-action-bg); color: var(--primary-action-color); }
-:root .purek-action:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
+:root .purek-action:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 :root .purek-primary:focus-visible { outline: var(--filled-action-focus-outline); }
 .purek-assistance-actions {display:flex;gap:8px;flex-wrap:wrap;}
 .purek-assistance-actions > .purek-action {flex:1 1 auto;}
@@ -38,8 +38,8 @@
 }
 #purek-modal .selection-modal-head { margin: 0; padding: 0; border: 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 #purek-modal #cast-discover {
-  margin-inline-start:auto; max-width:40%; min-height:44px; height:auto; flex:none;
-  white-space:normal; overflow-wrap:anywhere; line-height:1.25;
+  margin-inline-start:auto; max-width:44%; flex:none;
+  white-space:normal; overflow-wrap:anywhere; line-height:1.1;
 }
 #ktv-host-assistance { display:grid; gap:12px; min-width:0; }
 #ktv-host-session { margin-inline-start:auto; }
@@ -107,12 +107,12 @@ html[data-host-layout="portrait"] #purek-settings #ktv-host-room-status {flex:1 
 .purek-dlna-entry {min-width:0;}
 .purek-dlna-entry > summary {border-radius:14px;box-sizing:border-box;min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;color:var(--ink);font-size:16px;list-style:none;}
 .purek-dlna-entry > summary::-webkit-details-marker {display:none;}
-.purek-dlna-entry > summary::after {content:"";flex:none;width:7px;height:7px;margin-right:4px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform 120ms ease;}
-.purek-dlna-entry[open] > summary::after {transform:rotate(45deg);}
+.purek-dlna-entry > summary::after {content:"";flex:none;width:7px;height:7px;margin-right:4px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);transition:transform 120ms ease;}
+.purek-dlna-entry[open] > summary::after {transform:rotate(225deg);}
 @media (prefers-reduced-motion:reduce) {.purek-dlna-entry > summary::after {transition:none;}}
 .purek-dlna-entry > form {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;min-width:0;margin-block:8px;}
 .purek-dlna-entry input {width:100%;min-width:0;}
-.purek-dlna-entry > summary:focus-visible {outline: var(--field-focus-outline);outline-offset: var(--field-focus-outline-offset);box-shadow: var(--field-focus-shadow);}
+.purek-dlna-entry > summary:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 
 /* R1 T6 receiver controls, inside next's shared Scan/Manage surface. */
 .purek-receivers, #cast-devices {display:grid;gap:12px;min-width:0;}

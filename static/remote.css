@@ -386,9 +386,8 @@ h1 {
 }
 
 :root:not([data-remote-input-modality="pointer"]) .remote-menu-toggle:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .remote-menu-toggle:active:not(:disabled) {
@@ -663,9 +662,8 @@ h1 {
 }
 
 .remote-menu-section-toggle:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .remote-menu-section-toggle-label {
@@ -1609,9 +1607,8 @@ h1 {
 
 
 :root:not([data-remote-input-modality="pointer"]) #remote-av-sync-panel .remote-lock-button:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 #remote-av-sync-panel .remote-lock-button:not(:disabled):active {
@@ -1860,9 +1857,8 @@ h1 {
 .player-progress-range:is(:focus, :active, .is-engaged):not(:disabled)::-moz-range-thumb { opacity: 1; }
 
 .player-progress-range:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 
@@ -2163,14 +2159,6 @@ button[data-control-action="next-track"] {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
-}
-
-.pool-config-head-actions .ghost-button {
-  min-height: var(--remote-peer-action-height);
-  height: var(--remote-peer-action-height);
-  padding: 0 14px;
-  font-size: var(--remote-peer-action-font-size);
-  line-height: 1;
 }
 
 .binding-accordion {
@@ -2584,9 +2572,8 @@ select:disabled {
 .remote-sources-mode-tab:focus-visible,
 .toggle-button:focus-visible,
 .remote-request-tabs-viewport:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .history-export-row {
@@ -3490,19 +3477,15 @@ select:disabled {
   display: grid;
   gap: 12px;
   align-items: center;
-  padding: 14px;
-  border-radius: 18px;
-  background: var(--item-bg);
-  border: var(--item-border);
+  padding: 8px 12px;
+  border: 1px solid transparent;
 }
 
 .history-item {
   min-width: 0;
   display: block;
-  padding: 14px;
-  border-radius: 18px;
-  background: var(--item-bg);
-  border: var(--item-border);
+  padding: 8px 12px;
+  border: 1px solid transparent;
 }
 
 .queue-item {
@@ -4048,9 +4031,8 @@ body.remote-identity-modal-open {
 }
 
 .remote-info-button:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 .info-trigger-wrap.is-visible .remote-info-button {
   color: var(--accent);
@@ -4193,9 +4175,9 @@ body.remote-identity-modal-open {
 }
 
 :root[data-ui-client="remote"] .playback-dock:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow), var(--dock-shadow);
+  box-shadow: var(--dock-shadow);
 }
 
 
@@ -4482,9 +4464,8 @@ body.remote-identity-modal-open {
 .playback-sheet-status-actions { position: relative; z-index: 1; }
 
 :root:not([data-remote-input-modality="pointer"]) .playback-sheet-collapse:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .playback-sheet-status-actions {
@@ -4496,18 +4477,6 @@ body.remote-identity-modal-open {
   max-width: 100%;
   justify-content: flex-end;
   justify-self: end;
-}
-
-.playback-sheet-status-actions #open-rating-button,
-.playback-sheet-status-actions #refresh-button {
-  min-height: 44px;
-  margin: 0;
-  padding: 8px 9px;
-  border-radius: 14px;
-  font-size: 14px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  white-space: normal;
 }
 
 .playback-sheet-status-actions #open-rating-button:disabled {
@@ -4613,9 +4582,8 @@ body.remote-identity-modal-open {
 }
 
 .playback-metadata-field.is-disclosable:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .playback-metadata-popover[hidden] {
@@ -4905,7 +4873,7 @@ body.remote-identity-modal-open {
 }
 
 #remote-ear-monitor select:focus {
-  /* The shared shell owns the inset focus ring outside native WebKit paint. */
+  /* The shared shell owns the focus boundary outside native WebKit paint. */
   outline: none;
   box-shadow: none;
 }
@@ -5598,7 +5566,7 @@ html.remote-modal-scroll-locked {
   box-shadow: var(--dark-control-rail-shadow);
 }
 :root:is([data-theme="dark"], [data-theme="blue"]) .theme-switch .mode-button:not(.active):focus-visible {
-  box-shadow: var(--field-focus-shadow), var(--dark-control-rail-shadow);
+  box-shadow: var(--dark-control-rail-shadow);
 }
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .remote-step-button,
@@ -5785,9 +5753,8 @@ html.remote-modal-scroll-locked {
 
 .binding-sheet-close:focus-visible,
 .rating-close:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 
@@ -5796,8 +5763,7 @@ html.remote-modal-scroll-locked {
 :root[data-remote-input-modality="pointer"] body :is(button, [role="button"]):is(:focus, :focus-visible) {
   --field-focus-outline: none;
   --filled-action-focus-outline: none;
-  --field-focus-shadow: none;
-  --filled-action-focus-shadow: none;
+  --action-focus-outline: none;
 }
 :root[data-remote-input-modality="pointer"] .playback-dock:focus {
   box-shadow: var(--dock-shadow);

@@ -46,9 +46,9 @@ assert.equal(document.documentElement.dataset.remoteInputModality, 'keyboard');
 (await checked(this.node, ["-e", program], root));
 rule = (await this._first_base_rule(this.styles, ":root[data-remote-input-modality=\"pointer\"] body :is(button, [role=\"button\"]):is(:focus, :focus-visible)"));
 // Pointer activation clears both parts of the shared focus family; keyboard
-// modality still restores the line and decorative halo through its owner.
+// modality still restores the action outline through its owner.
 assert.deepEqual(rule, {"--field-focus-outline":"none", "--filled-action-focus-outline":"none",
-  "--field-focus-shadow":"none", "--filled-action-focus-shadow":"none"});
+  "--action-focus-outline":"none"});
 assert.ok(contains(".binding-sheet-close:focus-visible,", this.styles));
 for (const selector of iterableValues([".remote-menu-toggle", "#remote-av-sync-panel .remote-lock-button"])) {
 assert.ok(contains(concatenate(concatenate(":root:not([data-remote-input-modality=\"pointer\"]) ", selector), ":focus-visible {"), this.styles));

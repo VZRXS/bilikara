@@ -1118,7 +1118,9 @@ index = readFileSync(path.join(path.join(ROOT, "static"), "index.html"), "utf8")
 assert.ok(contains("state.presentationDisplayBusy", presentation));
 assert.ok(contains("list.setAttribute(\"aria-busy\", \"true\")", presentation));
 assert.ok(contains("state.presentationControlBusy || state.presentationDisplayBusy", presentation));
-assert.ok(contains("replacement?.focus()", presentation));
+assert.ok(contains("focusPresentationChoice(target.id, fromMap)", presentation));
+assert.ok(contains('(mapOption || find(elements.presentationDisplayList, "presentationDisplayId"))?.focus()', presentation));
+assert.ok(contains("if (presentationDisplayDisabled(target)) return", presentation));
 assert.ok(contains("aria-controls=\"presentation-settings-panel\"", index));
 assert.ok(contains("id=\"presentation-output-status\" role=\"status\"", index));
 assert.ok(contains("id=\"presentation-display-list\" aria-live=\"polite\"", index));

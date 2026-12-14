@@ -2424,7 +2424,8 @@ function normalizePresentationDisplayInfo(candidate) {
       id,
       name: String(display.name || ""),
       geometryKnown: ["positionX", "positionY", "width", "height"].every(key => reported(display[key]))
-        && Number(display.width) > 0 && Number(display.height) > 0,
+        && Number(display.width) > 0 && Number(display.height) > 0
+        && (display.scaleFactor === undefined || (reported(display.scaleFactor) && Number(display.scaleFactor) > 0)),
       positionX: Number(display.positionX || 0),
       positionY: Number(display.positionY || 0),
       width: Math.max(0, Number(display.width || 0)),
@@ -2736,22 +2737,23 @@ function createPresentationDeviceIcon(iconType) {
   return iconElement;
 }
 
+function presentationDisplayDisabled(display) {
+  return state.presentationControlBusy || state.presentationDisplayBusy
+    || state.presentationSession.phase !== "inactive" || !display?.selectable;
+}
+
 function createPresentationDisplayOption(
   display,
   iconType = display.controller ? "host" : "output",
 ) {
   const selected = display.id === state.presentationSelectedDisplayId;
-  const sessionActive = state.presentationSession.phase !== "inactive";
   const active = display.id === state.presentationSession.selectedOutputDisplayId
     && state.presentationSession.phase === "active";
   const button = document.createElement("button");
   button.type = "button";
   button.className = `presentation-display-option${selected ? " is-selected" : ""}`;
   button.dataset.presentationDisplayId = display.id;
-  button.disabled = state.presentationControlBusy
-    || state.presentationDisplayBusy
-    || sessionActive
-    || !display.selectable;
+  button.disabled = presentationDisplayDisabled(display);
   button.setAttribute("aria-pressed", String(selected));
 
   const number = document.createElement("span");
@@ -2891,9 +2893,7 @@ function renderPresentationDisplayList() {
 // The audience-screen map draws the system-reported arrangement above the
 // list so similar monitors can be told apart: the Host's screen is
 // underlined and the screen about to be used carries the selection colour.
-// It is decorative; choosing stays in the list and numbered identification
-// still needs the explicit action. Missing, mirrored or overlapping geometry
-// keeps the plain list.
+// Both views select the same output. Only Identify opens numbered windows.
 function presentationDisplayGeometry(displays) {
   if (displays.length < 2 || displays.length > 6) return null;
   const rects = [];
@@ -2918,22 +2918,28 @@ function presentationDisplayGeometry(displays) {
 // vertically), the scale grows within the width and maxHeight; otherwise the
 // map is omitted.
 const PRESENTATION_MAP_CELL_HEIGHT = 30;
-function createPresentationDisplayPlan(geometry, { width, height, maxHeight = height, highlight, labels, minimum }) {
+function createPresentationDisplayPlan(geometry, { width, height, maxHeight = height, highlight, minimum }) {
   let ratio = Math.min(width / geometry.width, height / geometry.height);
-  const shortest = Math.min(...geometry.rects.map(rect => rect.h));
-  if (shortest * ratio < PRESENTATION_MAP_CELL_HEIGHT) {
-    ratio = Math.min(width / geometry.width, maxHeight / geometry.height, PRESENTATION_MAP_CELL_HEIGHT / shortest);
+  const required = Math.max(...geometry.rects.map(rect => Math.max(
+    minimum / rect.w, Math.max(minimum, PRESENTATION_MAP_CELL_HEIGHT) / rect.h,
+  )));
+  if (ratio < required) {
+    if (required * geometry.width > width || required * geometry.height > maxHeight) return null;
+    ratio = required;
   }
-  if (geometry.rects.some(rect => Math.min(rect.w, rect.h) * ratio < minimum
-    || rect.h * ratio < PRESENTATION_MAP_CELL_HEIGHT - 0.5)) return null;
   const plan = document.createElement("span");
   plan.className = "presentation-display-plan";
-  plan.setAttribute("aria-hidden", "true");
   plan.style.width = `${Math.round(geometry.width * ratio)}px`;
   plan.style.height = `${Math.round(geometry.height * ratio)}px`;
   for (const rect of geometry.rects) {
-    const screen = document.createElement("span");
+    const screen = document.createElement("button");
+    screen.type = "button";
     screen.className = "presentation-display-screen";
+    screen.disabled = presentationDisplayDisabled(rect.display);
+    screen.setAttribute("aria-pressed", String(rect.display.id === highlight));
+    const index = presentationDisplayNumber(rect.display.id);
+    screen.setAttribute("aria-label", [index, rect.display.name, rect.display.controller && t("display.controllerDisplay")]
+      .filter(Boolean).join(" · "));
     screen.classList.toggle("is-target", rect.display.id === highlight);
     screen.classList.toggle("is-host", rect.display.controller);
     // A separate attribute: list lookups for real options never match the map.
@@ -2944,15 +2950,10 @@ function createPresentationDisplayPlan(geometry, { width, height, maxHeight = he
     });
     const glass = document.createElement("span");
     glass.className = "presentation-display-glass";
-    if (labels) {
-      const number = document.createElement("span");
-      number.className = "presentation-display-index";
-      number.textContent = String(presentationDisplayNumber(rect.display.id));
-      if (rect.display.id === highlight && rect.w * ratio >= 66 && rect.h * ratio >= 38) {
-        glass.append(createPresentationDeviceIcon("output"));
-      }
-      glass.append(number);
-    }
+    const number = document.createElement("span");
+    number.className = "presentation-display-index";
+    number.textContent = String(index);
+    glass.append(number);
     screen.append(glass);
     plan.append(screen);
   }
@@ -2969,9 +2970,11 @@ function renderPresentationDisplayMap(displays = state.presentationDisplayInfo?.
   const geometry = discovery === "available" ? presentationDisplayGeometry(displays) : null;
   if (!geometry || !presentationDisplayListWidth) {
     if (!map.hidden || presentationDisplayMapKey) {
+      const focusedId = map.contains(document.activeElement) && document.activeElement.dataset.displayMapId;
       map.hidden = true;
       map.replaceChildren();
       presentationDisplayMapKey = "";
+      if (focusedId) focusPresentationChoice(focusedId, false);
     }
     return;
   }
@@ -2979,17 +2982,23 @@ function renderPresentationDisplayMap(displays = state.presentationDisplayInfo?.
   // reachable with a smaller map; the arrangement, Host mark and target stay.
   const compact = !elements.presentationHostTargetSection?.classList.contains("hidden") && window.innerHeight < 800;
   const height = compact ? 58 : window.innerHeight < 720 ? 90 : 122;
-  const key = JSON.stringify([geometry.rects.map(rect => [rect.display.id, rect.x, rect.y, rect.w, rect.h, rect.display.controller]),
+  const minimum = window.matchMedia("(any-pointer: coarse)").matches ? 44 : 26;
+  const key = JSON.stringify([minimum, t("display.controllerDisplay"), geometry.rects.map(rect => [
+    rect.display.id, rect.x, rect.y, rect.w, rect.h, rect.display.controller, rect.display.name,
+    presentationDisplayDisabled(rect.display),
+  ]),
     state.presentationSelectedDisplayId, presentationDisplayListWidth, height]);
   if (key === presentationDisplayMapKey) return;
   presentationDisplayMapKey = key;
   const plan = createPresentationDisplayPlan(geometry, {
     width: presentationDisplayListWidth - (compact ? 14 : 24), height, maxHeight: 122,
-    highlight: state.presentationSelectedDisplayId, labels: true, minimum: compact ? 12 : 26,
+    highlight: state.presentationSelectedDisplayId, minimum,
   });
+  const focusedId = map.contains(document.activeElement) && document.activeElement.dataset.displayMapId;
   map.classList.toggle("is-compact", compact);
   map.replaceChildren(...(plan ? [plan] : []));
   map.hidden = !plan;
+  if (focusedId) focusPresentationChoice(focusedId, true);
 }
 
 // The display menu can render while closed; draw the map once it has width.
@@ -3228,26 +3237,21 @@ async function toggleLocalPresentation() {
   }
 }
 
-function selectPresentationDisplay(displayId) {
-  if (
-    state.presentationControlBusy
-    || state.presentationDisplayBusy
-    || state.presentationSession.phase !== "inactive"
-  ) {
-    return;
-  }
+function focusPresentationChoice(id, fromMap) {
+  const find = (root, key) => [...(root?.querySelectorAll("button:enabled") || [])]
+    .find(button => button.dataset[key] === id);
+  const mapOption = fromMap && find(elements.presentationDisplayMap, "displayMapId");
+  (mapOption || find(elements.presentationDisplayList, "presentationDisplayId"))?.focus();
+}
+
+function selectPresentationDisplay(displayId, fromMap = false) {
   const target = presentationDisplayById(String(displayId || ""));
-  if (!target?.selectable) {
-    return;
-  }
+  if (presentationDisplayDisabled(target)) return;
   state.presentationSelectedDisplayId = target.id;
   const alternatives = presentationHostAlternatives(target);
   state.presentationSelectedHostDisplayId = alternatives.find((display) => display.builtIn)?.id || "";
   renderPresentationOutputControl();
-  const replacement = Array.from(
-    elements.presentationDisplayList?.querySelectorAll("button[data-presentation-display-id]") || [],
-  ).find((option) => option.dataset.presentationDisplayId === target.id);
-  replacement?.focus();
+  focusPresentationChoice(target.id, fromMap);
 }
 
 function selectPresentationHostDisplay(displayId) {
@@ -3531,6 +3535,7 @@ function presentationHostAnnouncementSnapshot() {
     requester: String(item?.requester_name || ""),
     durationSeconds: durationSecondsForItem(item),
     cacheStatus: presentationCacheStatusForItem(item),
+    cover: presentationCoverUrl(item),
   }));
   const snapshotKey = JSON.stringify({
     presentationGeneration: Number(state.presentationSession?.generation || 0),
@@ -3580,40 +3585,6 @@ function presentationHostAnnouncementSnapshot() {
   return state.presentationHostAnnouncementModel;
 }
 
-// Desktop dual-screen console: the current song beside the following list.
-// The record is CSS; only playback ambience loads the cover sleeve. Whether the
-// two columns fit is decided in CSS from the stage size. The stage header
-// already names the song, so this panel is hidden from assistive technology.
-function renderPresentationHostNow(root) {
-  let panel = root.querySelector(":scope > .presentation-host-now");
-  if (!panel) {
-    panel = document.createElement("div");
-    panel.className = "presentation-host-now";
-    panel.setAttribute("aria-hidden", "true");
-    panel.innerHTML = '<div class="presentation-host-now-art"><img class="presentation-host-now-sleeve" alt="" hidden>'
-      + '<span class="vinyl-disc"></span></div><div class="presentation-host-now-copy">'
-      + '<p class="section-tag presentation-host-now-tag"><span class="presentation-host-now-bars">'
-      + "<i></i><i></i><i></i><i></i><i></i></span><span></span></p>"
-      + '<p class="presentation-host-now-title"></p><p class="presentation-host-now-singer"><span></span></p></div>';
-    panel.querySelector("img").referrerPolicy = "no-referrer";
-    root.prepend(panel);
-  }
-  const item = state.data?.current_item || null;
-  if (panel.hidden !== !item) panel.hidden = !item;
-  if (!item) return;
-  setTextContent(panel.querySelector(".presentation-host-now-tag > span:last-child"), t("player.tag"));
-  setTextContent(panel.querySelector(".presentation-host-now-title"), delayOverlayTitleForItem(item));
-  setTextContent(panel.querySelector(".presentation-host-now-singer > span"), item.requester_name || "—");
-  const cover = presentationCoverUrl(item);
-  const sleeve = panel.querySelector(".presentation-host-now-sleeve");
-  if ((sleeve.getAttribute("src") || "") !== cover) {
-    if (cover) sleeve.setAttribute("src", cover);
-    else sleeve.removeAttribute("src");
-  }
-  if (sleeve.hidden !== !cover) sleeve.hidden = !cover;
-  panel.classList.toggle("has-sleeve", Boolean(cover));
-}
-
 function renderPresentationHostAnnouncement() {
   const renderer = presentationRendererApi();
   if (!renderer || !elements.presentationHostAnnouncement) {
@@ -3624,7 +3595,6 @@ function renderPresentationHostAnnouncement() {
     return null;
   }
   overlay.classList.add("presentation-host-next-song-overlay");
-  renderPresentationHostNow(elements.presentationHostAnnouncement);
   const model = presentationHostAnnouncementSnapshot();
   if (overlay.bilikaraPresentationModel !== model) {
     renderer.renderOverlay(overlay, model, {
@@ -6454,32 +6424,7 @@ function initializeWindowChrome() {
     elements.windowClose?.addEventListener("click", () => appWindow.close().catch(() => {}));
     syncWindowFrameState();
   }
-  let nativeDragDoubleClick = false;
-  elements.topbar?.addEventListener("mousedown", (event) => {
-    const target = event.target instanceof Element ? event.target : null;
-    // Tauri handles the second press, before dblclick. Maximizing can move
-    // the drag region away from the pointer, retargeting release/dblclick to
-    // the header. Keep the press's owner instead of toggling a second time.
-    // Every new press clears this even when the OS consumed the old release.
-    nativeDragDoubleClick = event.button === 0 && event.detail === 2
-      && Boolean(target?.closest("[data-tauri-drag-region]"));
-  }, true);
-  elements.topbar?.addEventListener("dblclick", (event) => {
-    const nativeOwned = nativeDragDoubleClick;
-    nativeDragDoubleClick = false;
-    const target = event.target instanceof Element ? event.target : null;
-    if (
-      event.button !== 0
-      || platform !== "windows"
-      || nativeOwned
-      || target?.closest("[data-tauri-drag-region]")
-      || target?.closest("button, a, input, select, textarea, [role='button']")
-    ) {
-      return;
-    }
-    event.preventDefault();
-    toggleWindowMaximize();
-  }, true);
+
 }
 
 function initializeHostShell() {
@@ -20604,7 +20549,7 @@ function renderConfirmPopover() {
       : intent.type === "reset-player" ? t("service.resetPlayerAction") : intent.primaryLabel || t("common.confirm");
   // Resetting the player discards custom playback settings and unmutes at full
   // volume, so its confirmation shares the restrained destructive treatment.
-  const destructive = intent.type === "reset-data" || intent.type === "clear-history" || intent.type === "reset-player";
+  const destructive = intent.type === "clear-playlist" || intent.type === "reset-data" || intent.type === "clear-history" || intent.type === "reset-player";
   elements.confirmOk.classList.toggle("next-button", !isExport && !destructive);
   elements.confirmOk.classList.toggle("toolbar-button", isExport || destructive);
   elements.confirmOk.classList.toggle("action-destructive", destructive);
@@ -23923,6 +23868,11 @@ elements.presentationSettingsToggle?.addEventListener("click", async () => {
   if (state.presentationSettingsOpen) {
     await refreshPresentationDisplays();
   }
+});
+
+elements.presentationDisplayMap?.addEventListener("click", (event) => {
+  const cell = event.target.closest("button[data-display-map-id]");
+  if (cell && !cell.disabled) selectPresentationDisplay(cell.dataset.displayMapId, true);
 });
 
 elements.presentationDisplayList?.addEventListener("click", (event) => {

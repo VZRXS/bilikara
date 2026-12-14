@@ -717,9 +717,8 @@ p {
 }
 
 .project-link:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .backup-text {
@@ -833,9 +832,8 @@ p {
 }
 
 .banner-close:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 #dismiss-backup-button {
@@ -985,8 +983,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-status-chip { z-index: 68; }
 .internet-remote-public-row { display: grid; width: 100%; min-width: 0; min-height: 32px; grid-template-columns: auto auto minmax(0, 1fr) 18px; align-items: center; gap: 7px; padding: 2px 0; box-sizing: border-box; cursor: pointer; }
 .internet-remote-disclosure { min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; line-height: 1; text-align: left; cursor: pointer; }
-.internet-remote-disclosure:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+.internet-remote-disclosure:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 .internet-remote-disclosure-meta { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--remote-access-meta-font-size, 12px); font-weight: 700; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .internet-remote-disclosure-meta.is-active { color: var(--green); font-weight: 700; }
@@ -994,8 +991,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-disclosure-chevron { width: 18px; height: 18px; color: var(--muted); transition: transform 180ms ease; }
 .internet-remote-disclosure[aria-expanded="true"] ~ .internet-remote-disclosure-chevron { transform: rotate(180deg); }
 .internet-remote-entry-title { color: var(--ink); font-family: var(--font-sans); font-size: var(--remote-access-title-font-size, var(--host-control-font-size, 14px)); font-weight: 700; line-height: 1.2; letter-spacing: normal; }
-/* Keep the former help centre as the title axis. The hit box uses the
-   space above the glyph, ending at the control row even on touch screens. */
+/* The duration target ends at the input track. Use the lower portion
+   of the disclosure row for its visible title and icon, so the two
+   help targets stay on separate rows with the original 8px visual gap. */
 .internet-remote-config-row {
   --field-gap: 7px;
   --label-half: 7.2px; /* half the 12px × 1.2 label line */
@@ -1004,7 +1002,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   grid-template-columns: minmax(0, 1fr) 116px;
   align-items: center;
   gap: var(--field-gap) 10px;
-  padding-top: calc(var(--info-target) / 2 - var(--label-half));
+  padding-top: max(8px, calc(var(--info-target) - 2 * var(--label-half) - var(--field-gap) + 0.1px));
 }
 .internet-remote-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.2; letter-spacing: 0.16em; text-transform: uppercase; overflow-wrap: anywhere; }
 .internet-remote-field-heading { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
@@ -1060,7 +1058,12 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   overflow-wrap: anywhere;
 }
 #app-remote-hint > :is(svg, .cache-advanced-info) { flex: none; }
-#remote-mini-control.is-qr-pinned .remote-access-entry--local { --entry-gap: 12px; }
+/* The gap after the actions matches the 7px details gap plus 2px
+   before actions. Keep the real help target below its visible first line. */
+#remote-mini-control.is-qr-pinned .remote-access-entry--local { --entry-gap: 9px; }
+#app-remote-hint { align-items: flex-start; line-height: 18px; }
+#app-remote-hint .cache-advanced-info-button { align-items: start; }
+#app-remote-hint > .cache-advanced-info { align-items: start; height: calc(var(--info-target) - var(--entry-gap)); }
 #remote-mini-control.is-qr-pinned #internet-remote-local-content { row-gap: var(--entry-gap); }
 #remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-qr { align-self: start; }
 #remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-details { align-self: end; }
@@ -1242,6 +1245,30 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   padding-left: 0;
   border-top: 1px solid var(--line);
   border-left: 0;
+  gap: 0;
+}
+#remote-mini-control.is-qr-pinned .internet-remote-internet-content { padding-top: 0; }
+#remote-mini-control.is-qr-pinned .internet-remote-public-row {
+  padding-block: 0;
+  /* Match the LAN title-to-content gap. Keep the duration target clear
+     of the disclosure, placing both icons on the last visible line. */
+  --heading-slack: max(0px, calc(var(--info-target) - 29.4px));
+}
+#remote-mini-control.is-qr-pinned .internet-remote-public-row > :not(.internet-remote-public-info) {
+  align-self: center;
+  margin-block-start: min(calc(2 * var(--heading-slack)), calc(var(--info-target) - 18px));
+}
+#remote-mini-control.is-qr-pinned .internet-remote-disclosure {
+  display: flex;
+  align-items: center;
+}
+@media (pointer: coarse) {
+  #remote-mini-control.is-qr-pinned .internet-remote-public-row > .internet-remote-disclosure { align-self: end; }
+  #remote-mini-control.is-qr-pinned .internet-remote-disclosure .remote-access-title { line-height: 1; }
+}
+#remote-mini-control.is-qr-pinned .internet-remote-public-info .cache-advanced-info-button {
+  padding-top: min(calc(var(--info-target) - 18px), calc(2 * var(--heading-slack)));
+
 }
 
 #remote-mini-control.is-qr-pinned .remote-access-expand-hint {
@@ -1529,9 +1556,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 .cache-advanced-info-button:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .cache-advanced-info.is-visible .cache-advanced-info-button {
@@ -1895,14 +1921,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   justify-content: flex-end;
 }
 
-.diagnostic-panel-controls {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
 .diagnostic-heading {
   display: flex;
   align-items: center;
@@ -1910,9 +1928,14 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   flex-wrap: wrap;
   gap: 4px 8px;
 }
-.diagnostic-heading > #network-diagnostics-row { width: auto; margin: 0 0 0 auto; padding: 0; border: 0; }
+#network-diagnostics-row .cache-preview-field { width: 100%; justify-content: space-between; }
+#performance-diagnostics-row:not([hidden]) {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
 #user-sync-status { min-width: 0; margin-block: 0; overflow-wrap: anywhere; }
-.diagnostic-panel-controls > .diagnostic-panel-actions { margin-inline-start: auto; }
+.diagnostic-heading > .diagnostic-panel-actions { margin-inline-start: auto; min-width: 0; max-width: 100%; flex-wrap: wrap; }
 
 /* The native Files/share format is an inline maintenance choice. Keep its
    real select as the complete focus/hit owner and match the adjacent tools. */
@@ -3012,11 +3035,13 @@ body.is-tauri-fullscreen-active {
 .player-delay-list-row {
   min-height: clamp(70px, 8vh, 90px);
   padding: 16px 24px;
-  border-radius: 18px;
-  background: var(--delay-list-row-bg);
-  border: var(--delay-list-row-border);
+  border-radius: 0;
+  background: transparent;
+  border: 0;
   color: var(--ink);
 }
+
+.player-delay-list-row + .player-delay-list-row { box-shadow: 0 -1px 0 var(--line); }
 
 .player-delay-list-row .player-delay-song-title {
   font-size: clamp(18px, 2.2vw, 28px);
@@ -3298,9 +3323,8 @@ body.is-tauri-fullscreen-active {
 }
 
 .av-sync-lock-button:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .av-sync-lock-button:not(:disabled):active {
@@ -4029,8 +4053,7 @@ button.queue-current-drag-handle.cache-advanced-info-button {
 button.queue-current-drag-handle:disabled { cursor: default; }
 button.queue-current-drag-handle[aria-busy="true"] { cursor: progress; }
 button.queue-current-drag-handle:active { cursor: grabbing; }
-button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 .queue-current.defer-dragging { opacity: 0.52; }
 
@@ -4337,9 +4360,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
   align-items: stretch;
   min-height: 96px;
   padding: 12px 10px;
-  border-radius: 20px;
-  border: var(--song-item-border);
-  background: var(--song-item-bg);
+  border: 1px solid transparent;
   flex: 0 0 auto;
   cursor: default;
   overflow: visible;
@@ -4588,10 +4609,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   align-items: stretch;
-  padding: 10px 14px;
-  border-radius: 20px;
-  border: 1px solid rgba(91, 66, 47, 0.1);
-  background: rgba(255, 255, 255, 0.74);
+  padding: 8px;
+  flex-shrink: 0;
 }
 
 /* Combined with .song-main above */
@@ -5597,9 +5616,22 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
 }
 
 .presentation-panel-heading {
-  min-height: 82px;
-  padding: 18px 20px;
-  border-bottom: 0;
+  position: relative;
+  padding: 12px 20px;
+}
+.presentation-panel-heading::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: var(--panel-inset, 20px);
+  right: var(--panel-inset, 20px);
+  border-bottom: 1px solid var(--line);
+}
+.presentation-panel-heading .presentation-panel-label-row .cache-panel-label {
+  font: 700 18px/24px var(--font-sans);
+  color: var(--ink);
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .presentation-panel-heading-main {
@@ -5673,7 +5705,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
 }
 
 .presentation-target-section {
-  padding: 16px 20px 18px;
+  padding: 10px 20px 16px;
 }
 
 .presentation-target-heading {
@@ -5744,74 +5776,44 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
   border-radius: 14px;
 }
 
-/* Relative screen placement drawn from the system's display geometry. It is
-   noninteractive; the list below remains the selection control. */
+/* The physical rectangles are the buttons. Inset the paint, never the target. */
 .presentation-display-map:not([hidden]) {
   display: grid;
   place-items: center;
   margin-bottom: 10px;
-  padding: 11px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: radial-gradient(circle at center, var(--line) 0.9px, transparent 1px) 50% 50% / 12px 12px;
-  pointer-events: none;
+  padding: 6px;
 }
-
 .presentation-display-plan {
   position: relative;
   display: block;
-  flex: none;
-  pointer-events: none;
 }
-
 .presentation-display-screen {
   position: absolute;
   display: grid;
   box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
   padding: 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
 }
-
 .presentation-display-glass {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  /* The bottom inset belongs to the Host underline; the number centres above it. */
+  display: grid;
+  place-items: center;
   padding-bottom: 7px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: linear-gradient(155deg, var(--line), transparent), var(--bg-middle);
+  background: var(--bg-middle);
 }
-
 .presentation-display-screen.is-target .presentation-display-glass {
   border: 2px solid var(--green);
   background: var(--tool-ready-bg);
 }
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .presentation-display-screen.is-target .presentation-display-glass {
-    background: linear-gradient(165deg, color-mix(in srgb, var(--green) 24%, transparent),
-      color-mix(in srgb, var(--green) 8%, transparent)), var(--bg-middle);
-  }
-}
-
-.presentation-display-screen.is-target .presentation-display-index,
-.presentation-display-screen.is-target .presentation-device-icon {
-  color: var(--green);
-}
-
-.presentation-display-glass .presentation-device-icon {
-  width: 24px;
-  height: 24px;
-  background: none;
-}
-
-.presentation-display-glass .presentation-device-icon svg {
-  width: 18px;
-  height: 18px;
+.presentation-display-screen.is-target .presentation-display-index { color: var(--green); }
+@media (hover: hover) and (pointer: fine) {
+  .presentation-display-screen:enabled:hover .presentation-display-glass { background: var(--accent-soft); }
 }
 
 /* The Host's own screen is underlined. */
@@ -5824,12 +5826,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--field-focus-outl
   height: 3px;
   border-radius: 999px;
   background: var(--muted);
-}
-
-/* Short windows that also ask for a Host screen keep the same map, smaller,
-   so both lists stay reachable. */
-.presentation-display-map.is-compact:not([hidden]) {
-  padding: 6px;
 }
 
 .presentation-display-option {
@@ -7092,9 +7088,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 }
 
 .rating-close:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .rating-cover {
@@ -7751,7 +7746,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 :root:is([data-theme="dark"], [data-theme="blue"]) .selection-modal-column,
 :root:is([data-theme="dark"], [data-theme="blue"]) .bbdown-login-panel,
 :root:is([data-theme="dark"], [data-theme="blue"]) .remote-card,
-:root:is([data-theme="dark"], [data-theme="blue"]) .history-item,
 :root:is([data-theme="dark"], [data-theme="blue"]) .queue-empty,
 :root:is([data-theme="dark"], [data-theme="blue"]) .developer-tag-reset-fields,
 :root:is([data-theme="dark"], [data-theme="blue"]) .category-browser-card,
@@ -8196,9 +8190,8 @@ body {
 }
 
 .work-rail-button:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .layout,
@@ -8449,9 +8442,8 @@ body {
 
 .request-subview-tabs button:focus-visible,
 .request-mode-tabs button:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .request-workspace-body,
@@ -8485,7 +8477,10 @@ body {
 }
 
 .request-quick-view .add-form {
-  margin-top: 18px;
+  margin-top: 0;
+}
+.request-quick-view #user-sync-pick:not([hidden]) ~ .add-form {
+  margin-top: 12px;
 }
 
 .request-search-view,
@@ -9126,9 +9121,8 @@ body[data-tauri-platform="windows"] .window-drag-region {
   border-color: var(--sync-focus-border);
 }
 .topbar :is(.remote-mini-trigger, .status-chip-toggle):focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 @media (prefers-reduced-motion: reduce) {
   .topbar :is(.mode-control, .status-chip) { transition: none; }
@@ -9369,9 +9363,8 @@ body[data-tauri-platform="linux"] .app-shell {
 }
 
 .stage-controls-toggle:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .stage-control-backdrop {
@@ -11143,7 +11136,9 @@ body.is-tauri-fullscreen-active .left-column {
   position: relative;
 }
 
-.settings-find-trigger {
+.toolbar-button.settings-find-trigger {
+  width: 44px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -11176,7 +11171,6 @@ body.is-tauri-fullscreen-active .left-column {
 }
 
 .settings-find-results {
-  --field-focus-shadow: inset 0 0 0 var(--focus-spread) var(--accent-soft-hover);
   min-height: 0;
   display: grid;
   align-content: start;
@@ -11401,15 +11395,8 @@ body.is-tauri-fullscreen-active .left-column {
   border-top: 1px solid var(--line);
 }
 
-/* Diagnostic switches belong to the Diagnostics group: no group divider before
-   them, and only the visible subrows take space. */
-.settings-section-card > .cache-panel-row:not([hidden]):not(.hidden) ~ .cache-panel-row.cache-panel-subrow:not([hidden]):not(.hidden) {
-  border-top: 0;
-}
-
-:root .settings-section-card > .cache-panel-row.cache-panel-subrow {
-  padding-top: 0;
-}
+/* Network is part of the reports group. Only visible performance tools
+   start a separate maintenance row. */
 
 .settings-section-card.cache-advanced-inline-view {
   gap: 0;
@@ -11495,7 +11482,7 @@ body.is-tauri-fullscreen-active .left-column {
     justify-content: space-between;
   }
 
-  .settings-section-card > .cache-panel-row:not(.cache-panel-update-row) > :first-child {
+  .settings-section-card > .cache-panel-row:not(.cache-panel-update-row):not(.diagnostic-panel-row) > :first-child {
     min-width: max-content;
     flex: 1 1 auto;
   }
@@ -11754,12 +11741,13 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini
   line-height: 1.25;
 }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading {
-  padding: 14px;
+  --panel-inset: 14px;
+  padding: 12px 14px;
   min-height: 0;
   gap: 12px;
 }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-target-section {
-  padding: 0 14px 14px;
+  padding: 8px 14px 14px;
 }
 .topbar .presentation-output-panel .presentation-display-list {
   width: 100%;
@@ -11886,7 +11874,7 @@ body.is-presentation-control-host .presentation-host-next-song-overlay .player-d
 body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-list-row {
   min-height: clamp(42px, calc(var(--legacy-cqh, 1cqh) * 13), 64px);
   padding: clamp(6px, calc(var(--legacy-cqh, 1cqh) * 1.7), 12px) clamp(10px, calc(var(--legacy-cqw, 1cqw) * 2.5), 18px);
-  border-radius: clamp(10px, calc(var(--legacy-cqw, 1cqw) * 2), 16px);
+  border-radius: 0;
 }
 
 body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-list-row .player-delay-song-title {
@@ -12113,9 +12101,8 @@ body.is-presentation-control-host .presentation-host-controls {
 }
 
 .presentation-host-progress:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .presentation-host-progress:disabled {
@@ -12155,9 +12142,8 @@ body.is-presentation-control-host .presentation-host-controls {
 }
 
 .presentation-host-controls button:focus-visible {
-  outline: var(--field-focus-outline, 1px solid var(--accent));
+  outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
 }
 
 .presentation-host-controls button:disabled {
@@ -12511,8 +12497,7 @@ html .volume-adjust-popover::backdrop {
 .session-user-tools svg, .source-tools svg { display: block; width: 20px; height: 20px; margin: auto; }
 .session-user-tools [data-mode][aria-pressed="true"], .source-tools .source-select-mode[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-deep); }
 .session-user-trash-slot { border-radius: 50%; width: 52px; height: 52px; display: grid; place-items: center; flex: 0 0 52px; }
-.session-user-trash-slot:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+.session-user-trash-slot:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 .session-user-tools .session-user-trash, .source-tools .source-remove-selected { color: var(--danger-btn-color, var(--red)); background: var(--danger-icon-bg, rgba(177,69,69,.12)); }
 .session-user-tools .session-user-trash::before { content: none; }
@@ -12570,8 +12555,7 @@ html .volume-adjust-popover::backdrop {
 
 /* QR on the left; guidance and the browser action share the right column. */
 .bbdown-login-qr-code { display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: var(--qr-frame-padding); border: 0; border-radius: 0; background: white; color: var(--ink); box-shadow: none; cursor: pointer; }
-.bbdown-login-qr-code:focus-visible { outline: var(--field-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--field-focus-shadow, none);
+.bbdown-login-qr-code:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 .bbdown-login-qr-code:active:not(:disabled) { opacity: .8; }
 .bbdown-login-qr-code:disabled { cursor: wait; opacity: .55; }

@@ -567,7 +567,13 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
     assert.equal(await row.locator('.cast-modes').getAttribute('aria-label'),dictionary[language]['cast.deliveryThisRun']);
     assert.equal(await page.evaluate(()=>window.originalRow===document.querySelector('[data-cast-device="one"]')),true);
     assert.equal(await page.locator('.purek-card').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
-    for(const selector of ['#cast-discover','[data-cast-connect="one"]','[data-cast-device="one"] [data-cast-compatibility-test]'])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),44);
+    assert.deepEqual(await page.locator('#cast-discover').evaluate(n=>{
+      const s=getComputedStyle(n);
+      const range=new Range();range.selectNodeContents(n);
+      const text=range.getBoundingClientRect(),box=n.getBoundingClientRect();
+      return [box.height,s.fontSize,s.fontWeight,text.top>=box.top-.5&&text.bottom<=box.bottom+.5];
+    }),[32,'14px','400',true]);
+    for(const selector of ['[data-cast-connect="one"]','[data-cast-device="one"] [data-cast-compatibility-test]'])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),44);
     assert.equal(await row.locator('.cast-modes').evaluate(n=>n.getBoundingClientRect().height),48);
     const geometry=await page.locator('.purek-card').evaluate(n=>{
       const card=n.getBoundingClientRect(),close=n.querySelector('#purek-close').getBoundingClientRect(),title=getComputedStyle(n.querySelector('h2'));

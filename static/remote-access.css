@@ -405,3 +405,17 @@
   }
 
 }
+
+/* Only pinned Host management chrome is fixed UI. Read-only share cards
+   and the small hover preview keep their existing selection behavior. */
+#remote-mini-control.is-qr-pinned #remote-mini-popover,
+#remote-mini-control.is-qr-pinned #remote-mini-popover * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+#remote-mini-control.is-qr-pinned #remote-mini-popover img { -webkit-user-drag: none; }
+#remote-mini-control.is-qr-pinned #remote-mini-popover :is(input, textarea, a[href], #internet-remote-current-password-value, [data-copyable], .error-details, .diagnostic-details) {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}

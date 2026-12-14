@@ -69,9 +69,8 @@
 :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
   .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs,
   .gatcha-scope-tabs, .rating-tabs) > button:focus-visible {
-  outline: var(--field-focus-outline);
+  outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
-  box-shadow: var(--field-focus-shadow);
 }
 :root :is(.request-mode-back, .remote-request-secondary-back) {
   display: inline-flex;

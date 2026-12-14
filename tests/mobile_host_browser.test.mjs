@@ -1397,7 +1397,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     if(evidence)writeFileSync(path.join(evidence,`header-${platform}-${nativeDock?'native':'web'}.json`),JSON.stringify({scroll,my,settings,samples},null,2));
   });
 
-for(const client of ['android','ios','remote'])test(`${client} Quick Request retains inset focus and viewport geometry in the real Host [IOS-09-09]`,
+for(const client of ['android','ios','remote'])test(`${client} Quick Request retains field focus and viewport geometry in the real Host [IOS-09-09]`,
   {skip:unavailable,timeout:90000},async t=>{
     let {page,host}=await open(t,client==='remote'?'android':client,{keyboard:client==='ios'});
     const errors=[],advisories=[],samples=[];

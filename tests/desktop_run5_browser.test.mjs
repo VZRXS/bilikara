@@ -469,9 +469,16 @@ test('13 desktop audience-screen map follows reported placement in every theme',
     assert.equal(by.tv.border, m.green, detail);
     assert.equal(by.tv.borderWidth, '2px', detail);
     assert.notEqual(by.laptop.border, m.green, detail);
-    assert.deepEqual([m.focusable, m.ariaHidden, m.pointer, m.within], [0, 'true', 'none', true], detail);
+    assert.deepEqual([m.focusable, m.ariaHidden, m.pointer, m.within], [3, null, 'auto', true], detail);
     assertCells(await cellLayout(page), detail);
   }
+  const cell = page.locator('[data-display-map-id="tall"]');
+  await cell.click();
+  assert.equal(await cell.getAttribute('aria-pressed'), 'true');
+  assert.equal(await cell.evaluate(n => document.activeElement === n), true);
+  assert.equal(await page.locator('#presentation-display-list [aria-pressed=true]').getAttribute('data-presentation-display-id'), 'tall');
+  await page.locator('[data-display-map-id="tv"]').press('Space');
+  assert.equal(await page.locator('#presentation-display-list [aria-pressed=true]').getAttribute('data-presentation-display-id'), 'tv');
   // The list still chooses; the map follows it.
   await page.locator('#presentation-display-list button[data-presentation-display-id="tall"]').click();
   await frames(page);
@@ -594,6 +601,13 @@ test('13 desktop map accepts a reported origin of zero', {skip, timeout: 120000}
   const by = Object.fromEntries(m.screens.map(screen => [screen.id, screen]));
   assert.equal(m.hidden, false, JSON.stringify(m));
   assert.ok(by.laptop.x < by.tv.x && Math.abs(by.laptop.y - by.tv.y) < 1 && Math.abs(by.laptop.w - by.tv.w) < 1, JSON.stringify(m));
+  await page.locator('[data-display-map-id="tv"]').focus();
+  const focused = await page.evaluate(() => {
+    // A geometry refresh can report mirrored screens while the menu is open.
+    renderPresentationDisplayMap(state.presentationDisplayInfo.displays.map(display => ({...display, positionX: 0})));
+    return document.activeElement.dataset.presentationDisplayId;
+  });
+  assert.equal(focused, 'tv', 'focus transfers to the corresponding row when the map disappears');
 });
 
 // 14 · Settings finder -------------------------------------------------------
@@ -657,7 +671,14 @@ test('14 desktop settings finder locates fields from the header in every languag
       f = await finder(page);
       assert.deepEqual([f.hidden, f.expanded], [true, 'false']);
       // Rows with several settings focus the matched label's own control.
-      for (const [key, id] of [['settings.requesterDisplayLabel', 'requester-display-style'], ['service.resetOffset', 'reset-offset-checkbox']]) {
+      for (const [key, id] of [
+        ['settings.requesterDisplayLabel', 'requester-display-style'],
+        ['settings.requesterMulticolorLabel', 'requester-multicolor'],
+        ['settings.playbackAmbience', 'playback-ambience-checkbox'],
+        ['service.resetOffset', 'reset-offset-checkbox'],
+        ['service.copyDiagnosticsMarkdown', 'diagnostic-copy-button'],
+        ['network.title', 'network-diagnostics-toggle'],
+      ]) {
         const text = await page.evaluate(key => t(key), key);
         await page.locator('#settings-find-trigger').click();
         await page.locator('#settings-find-input').fill(text);

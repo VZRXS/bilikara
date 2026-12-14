@@ -18,7 +18,7 @@
 .queue-item {
   position: relative;
   gap: 10px;
-  padding: 12px 12px;
+  padding: 8px 12px;
   grid-template-columns: minmax(0, 1fr);
   transition:
     border-color 0.18s ease,
@@ -148,7 +148,7 @@
   display: block;
 }
 
-.queue-drag-handle:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
+.queue-drag-handle:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 
 .queue-state {
   grid-area: 2 / 1;
@@ -334,7 +334,8 @@
   gap: 8px;
 }
 
-.queue-title {
+.queue-title,
+.history-title {
   font-size: 17px;
   font-weight: 700;
   line-height: 1.35;
@@ -351,7 +352,8 @@
     min-height: 0;
   }
 
-  .queue-title {
+  .queue-title,
+  .history-title {
     font-size: 16px;
   }
 }

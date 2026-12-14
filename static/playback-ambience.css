@@ -103,10 +103,10 @@
 
 /* ------------------------------------------------- dual-screen console list */
 :root[data-playback-ambience="on"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-now-row.has-cover {
-  grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 4), 36px) clamp(96px, calc(var(--legacy-cqw, 1cqw) * 16), 150px) minmax(0, 1fr) auto auto;
+  grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 4), 36px) clamp(48px, calc(var(--legacy-cqw, 1cqw) * 16), 150px) minmax(0, 1fr) minmax(48px, calc(var(--legacy-cqw, 1cqw) * 16)) auto;
 }
 :root[data-playback-ambience="on"] body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-list-row.has-cover {
-  grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 4), 36px) clamp(72px, calc(var(--legacy-cqw, 1cqw) * 11), 104px) minmax(0, 1fr) auto auto;
+  grid-template-columns: clamp(28px, calc(var(--legacy-cqw, 1cqw) * 4), 36px) clamp(48px, calc(var(--legacy-cqw, 1cqw) * 11), 104px) minmax(0, 1fr) minmax(48px, calc(var(--legacy-cqw, 1cqw) * 16)) auto;
   background: transparent;
   border: 0;
 }
