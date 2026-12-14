@@ -61,17 +61,23 @@
 
 /* -------------------------------------------- stage: who is singing, what's next
    Sits on the "Now Playing" tag row. Same 12px muted type as the tag. */
+/* The outer heading stays display:contents so the output controls occupy
+   both columns below the title and the fullscreen action. */
+.stage-title-block { display: contents; }
 .stage-context { display: none; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .stage-title-block {
   display: grid;
+  min-width: 0;
+  grid-column: 1;
+  grid-row: 1 / 3;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 12px;
   align-items: baseline;
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > :not(.section-tag):not(.stage-context) {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .stage-title-block > #current-title {
   grid-column: 1 / -1;
 }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .host-peer-heading > .section-tag {
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) > .panel-head .stage-title-block > .section-tag {
   grid-area: 1 / 1 / 2 / 2;
 }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) body .player-panel:not(:fullscreen):not(:-webkit-full-screen):not(.is-tauri-fullscreen) .stage-context:not([hidden]) {

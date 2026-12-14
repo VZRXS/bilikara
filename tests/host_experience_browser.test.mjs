@@ -1906,7 +1906,14 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     await range.evaluate(node => node.blur());
     assert.equal(await range.evaluate(node => node.matches(':focus')), false);
     const rect = await range.boundingBox();
-    assert.equal(rect.height, 44);
+    // WebKit can round the two viewport coordinates independently. Check the
+    // exact layout height and hit-test both edges of the rendered control.
+    assert.deepEqual(await range.evaluate(node => {
+      const r = node.getBoundingClientRect(), x = r.left + r.width / 2;
+      return [getComputedStyle(node).height, node.offsetHeight,
+        ...[r.top + 0.5, r.bottom - 0.5].map(y => document.elementFromPoint(x, y) === node)];
+    }), ['44px', 44, true, true]);
+    assert.ok(Math.abs(rect.height - 44) < 0.001, JSON.stringify(rect));
     const initialPosition = Number(await range.inputValue());
     await range.click({ position: { x: rect.width / 2, y: rect.height / 2 } });
     assert.equal(await range.evaluate(node => node.classList.contains('is-engaged')), true);

@@ -48,9 +48,11 @@ async function open(t, { playableMedia = false } = {}) {
 }
 
 const headingState = page => page.evaluate(() => {
-  const heading = document.querySelector('.player-panel > .panel-head .host-peer-heading');
+  const heading = document.querySelector('.player-panel > .panel-head .stage-title-block');
   const context = document.getElementById('stage-context');
-  return { heading: getComputedStyle(heading).display, context: context.getBoundingClientRect().width > 0 && getComputedStyle(context).display !== 'none' };
+  const titleVisible = heading.querySelector('#current-title').getBoundingClientRect().width > 0;
+  return { heading: titleVisible ? getComputedStyle(heading).display : 'none',
+    context: context.getBoundingClientRect().width > 0 && getComputedStyle(context).display !== 'none' };
 });
 
 test('desktop fullscreen hides the stage heading and singer line on native and DOM paths', { skip: nativeLimit, timeout: 90000 }, async t => {

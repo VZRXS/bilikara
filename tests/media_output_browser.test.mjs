@@ -145,7 +145,11 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     const stage=page.locator('#presentation-host-controls');
     const consoleCard=page.locator('[data-media-output="console"]');
     await checkOutputHelp(page,consoleCard);
-    assert.equal(await consoleCard.evaluate(n=>Math.abs(n.getBoundingClientRect().right-n.closest('.panel-head').getBoundingClientRect().right)<1),true,'DLNA console spans both Host heading columns');
+    const spansHeading=n=>{
+      const row=n.getBoundingClientRect(),heading=n.closest('.panel-head').getBoundingClientRect();
+      return Math.abs(row.left-heading.left)<1 && Math.abs(row.right-heading.right)<1;
+    };
+    assert.equal(await consoleCard.evaluate(spansHeading),true,'DLNA console spans both Host heading columns');
     const pause=stage.locator('#presentation-host-play'),beforePause=commands.length;
     gate=new Promise(resolve=>release=resolve);
     await pause.click();assert.equal(await pause.isDisabled(),true);assert.equal(await pause.getAttribute('aria-busy'),'true');
@@ -170,6 +174,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       for(const theme of ['light','dark','blue']) {
         await page.evaluate(theme=>applyTheme(theme),theme);
         if(!android)await page.setViewportSize({width:700,height:700});
+        assert.equal(await consoleCard.evaluate(spansHeading),true,'narrow DLNA console retains both heading edges');
         assert.equal(await stage.evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
         assert.equal(await consoleCard.evaluate(switchAtRight),true,'DLNA switch stays on the right edge across languages, themes and viewport sizes');
         for(const button of await stage.locator('button:visible').all())assert.ok(await button.evaluate(n=>n.getBoundingClientRect().height>=44));

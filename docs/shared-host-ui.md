@@ -332,9 +332,8 @@ pairs. Solid selected language segments use that shared pair. Routine
 update checks and diagnostics remain secondary; an eligible update may use the
 primary role. Inputs/selects share their role's fill, boundary, typography and
 quiet focus treatment. Keyboard focus is visible without heavy stacked rings;
-mobile field/action focus stays inset, and a filled primary uses its paired
-foreground for a visible inner outline. Desktop fields may retain a faint outer
-halo. Help opens from the actual named info button, not the surrounding
+all clients use a single 1px line with the paired foreground on filled primaries.
+Only editable fields and selects add the 3px soft external halo. Help opens from the actual named info button, not the surrounding
 label or action row; its 32px desktop / 44px coarse-pointer slot occupies normal
 layout space. Switch labels retain their associated row target without overlapping
 neighbors, while the 48×30px visual track remains fixed. Normal ear-monitor
@@ -342,7 +341,7 @@ On/Off text is redundant with the switch and stays hidden; saving/error feedback
 and the stable accessible name remain. Gacha's scope tabs start 12px below their
 dialog header and use a pointer cursor when enabled. Clearing history is a
 destructive action with a scope-specific confirmation. Danger actions retain
-a tinted surface and visible boundary. Reset player uses this restrained warning
+a tinted surface and a transparent resting border. Reset player uses this restrained warning
 role at entry and confirmation; its copy explains playback reload/defaults,
 100% volume and unmuting while keeping queue/history/cache.
 

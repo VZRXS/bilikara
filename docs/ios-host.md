@@ -509,10 +509,10 @@ from Android's native inset notifications. Browser simulations check geometry
 and event ownership, not native keyboard or lifecycle behavior.
 
 Mobile Host and Remote text, numeric, search, pagination and select fields use
-shared 2px inset focus outlines. The field or its existing pill/search/select
-shell owns the outline, so bounded scrollports retain the focus paint without
-changing control size or page padding. Desktop Host keeps its external focus
-halos; native checkbox, radio and range treatments remain separate. The iOS
+the same 1px focus line and soft 3px outer halo as desktop fields.
+The field or its existing pill/search/select shell owns the paint.
+Buttons use the line alone. Keep native checkbox, radio and range semantics.
+The iOS
 adapter compares the focused field with the actual VisualViewport: visible
 fields do not scroll, while occluded fields reveal only through their nearest
 scroll owner. Native viewport panning is not applied a second time. Physical
@@ -1021,10 +1021,10 @@ Settings; desktop popover state does not hide this embedded content during
 an interactive return. Nodes, input values, pending guards and scroll position
 are retained. Settings remains an ordinary full-row action with
 12px clearance from the preceding controls. Queue tabs retain a 12px gap before the first song;
-queue/history cards keep their own shapes with 8px vertical padding and normal
+pending and history rows use open surfaces and separators with 8px vertical padding and normal
 badge touch targets.
 
-Pending queue cards share the current card's 48px badge, 54px badge column,
+Pending queue rows share the current card's 48px badge, 54px badge column,
 12px inline inset and 8px column gap. Both requester pills and the queue/history
 ellipsis circle have a 28px visual height; the circle retains a 44px hit target.
 This avoids inflating the history metadata row and its apparent lower whitespace.
