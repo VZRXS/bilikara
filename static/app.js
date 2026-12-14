@@ -3685,7 +3685,9 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
   // A reconnecting cast keeps its controls reachable: they open the
   // recovery explanation rather than wait for the output to settle.
   const recovering = network && Boolean(window.BilikaraCastRecovery?.active());
-  const busy = state.presentationHostControlBusy
+  // Rust's Pure K room handoff holds playback while yielded, paused for other
+  // media or changing hands; only Resume (or Disconnect) leaves it.
+  const busy = state.presentationHostControlBusy || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
     || (network && !recovering && (output.busy || globalThis.BilikaraMediaOutput?.busy?.()));
   if (elements.presentationHostAnnouncement) {
     elements.presentationHostAnnouncement.hidden = !active;
@@ -4325,6 +4327,7 @@ async function handlePresentationHostControl(action, button) {
   if (
     (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos", "windows"].includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
+    || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
     || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
     || !button
   ) {
@@ -6519,20 +6522,22 @@ function markLocalVolumeWrite() {
 
 function queueLocalPlayerSettingsWrite(path, body, options) {
   const item = state.data?.current_item?.item_incarnation_id || "";
+  const holdEpoch = options?.holdEpoch ?? Number(state.handoffHoldEpoch || 0);
+  if (handoffWriteRetired(path, holdEpoch)) return Promise.reject(handoffDroppedWrite());
   const receiverConnection = path === "/api/player/volume"
     ? globalThis.BilikaraVolumeControl?.receiverConnection(state.data?.media_output) ?? null
     : null;
   if (!state.playerSettingsWrites) state.playerSettingsWrites = [];
   return new Promise((resolve, reject) => {
     const tail = state.playerSettingsWrites.at(-1);
-    if (["/api/player/volume", "/api/player/key-shift"].includes(path) && tail?.path === path
+    if (["/api/player/volume", "/api/player/key-shift"].includes(path) && tail?.path === path && tail.holdEpoch === holdEpoch
       && tail.receiverConnection === receiverConnection && (receiverConnection !== null || tail.item === item)) {
       // Keep the final slider value, including any earlier explicit volume
       // intent when the last operation only changes mute.
       Object.assign(tail.body, body);
       tail.waiters.push({resolve, reject});
     } else {
-      state.playerSettingsWrites.push({path, body: {...body}, options, item, receiverConnection, waiters: [{resolve, reject}]});
+      state.playerSettingsWrites.push({path, body: {...body}, options, item, receiverConnection, holdEpoch, waiters: [{resolve, reject}]});
     }
     if (!state.playerSettingsWriteActive) void drainLocalPlayerSettingsWrites();
   });
@@ -6543,6 +6548,11 @@ async function drainLocalPlayerSettingsWrites() {
     const write = state.playerSettingsWrites.shift();
     state.playerSettingsWriteActive = write;
     try {
+      if (handoffWriteRetired(write.path, write.holdEpoch)) {
+        const error = handoffDroppedWrite();
+        write.waiters.forEach(waiter => waiter.reject(error));
+        continue;
+      }
       const isCurrent = () => {
         const connection = globalThis.BilikaraVolumeControl?.receiverConnection(state.data?.media_output) ?? null;
         if (write.receiverConnection !== null) return write.receiverConnection === connection;
@@ -6562,6 +6572,17 @@ async function drainLocalPlayerSettingsWrites() {
       state.playerSettingsWriteActive = null;
     }
   }
+}
+
+// Key shift and AV delay are refused by Rust while a Pure K room holds
+// playback. A write queued before a hold never leaves, even after Resume.
+const HANDOFF_HELD_WRITES = ["/api/player/key-shift", "/api/player/av-delay-action"];
+function handoffDroppedWrite() {
+  return Object.assign(new Error(t("cast.handoff.request.dropped")), {code: "cast_handoff_dropped"});
+}
+function handoffWriteRetired(path, holdEpoch) {
+  return HANDOFF_HELD_WRITES.includes(path)
+    && (Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data)) || holdEpoch !== Number(state.handoffHoldEpoch || 0));
 }
 
 function clientHeaders(extraHeaders = {}) {
@@ -11147,6 +11168,11 @@ function render() {
   if (networkTools) networkTools.hidden = !Number.isSafeInteger(data.network?.generation) || state.networkRefreshUnsupported;
   window.BilikaraPureK?.sync(data.purek);
   syncMediaOutputComponents();
+  // Each start of a room hold retires playback-parameter writes queued before it.
+  const handoffHeld = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
+  if (handoffHeld && !state.handoffHeldSeen) state.handoffHoldEpoch = Number(state.handoffHoldEpoch || 0) + 1;
+  state.handoffHeldSeen = handoffHeld;
+  if (elements.nextButton) elements.nextButton.disabled = handoffHeld;
   renderCacheSettings(data.bbdown, data.ffmpeg, data.cache_policy);
   window.BilikaraDefaultAudioTrack?.sync(data.player_settings);
   renderEarMonitorHostSetting();
@@ -16572,8 +16598,10 @@ function renderKeyShiftControls(playbackMode) {
   const isLocalMode = playbackMode === "local";
   setClassToggle(elements.keyShiftPanel, "hidden", !isLocalMode);
   const unavailable = networkDspUnavailable();
+  // A Pure K room handoff holds playback parameters with playback itself.
+  const held = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
   for (const control of elements.keyShiftPanel.querySelectorAll("input,button:not(.cache-advanced-info-button)")) {
-    control.disabled = unavailable || control.getAttribute("aria-busy") === "true";
+    control.disabled = unavailable || held || control.getAttribute("aria-busy") === "true";
   }
   renderNetworkDspHelp(elements.keyShiftPanel, "host-key-shift-network-dsp");
 
@@ -16583,7 +16611,7 @@ function renderKeyShiftControls(playbackMode) {
   }
 
   if (elements.keyShiftResetButton) {
-    elements.keyShiftResetButton.disabled = unavailable || keyShift === 0
+    elements.keyShiftResetButton.disabled = unavailable || held || keyShift === 0
       || elements.keyShiftResetButton.getAttribute("aria-busy") === "true";
   }
   const pitchStatus = document.getElementById("pitch-status");
@@ -16598,6 +16626,10 @@ function renderKeyShiftControls(playbackMode) {
 }
 
 async function setLocalPlayerKeyShift(keyShift) {
+  if (Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))) {
+    renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
+    return;
+  }
   const boundedKeyShift = Math.max(-6, Math.min(6, Number(keyShift || 0)));
   const requestSeq = markLocalVolumeWrite();
   state.pendingPlayerKeyShift = {value: boundedKeyShift, seq: requestSeq};
@@ -17297,7 +17329,8 @@ function renderAvSyncControls(playbackMode, playerSettings) {
   elements.avSyncPanel.classList.toggle("hidden", !isLocalMode);
   const offsetMs = currentAvOffsetMs();
   const delayState = playerSettings?.av_delay || {};
-  const unavailable = networkDspUnavailable();
+  // A Pure K room handoff holds playback parameters with playback itself.
+  const unavailable = networkDspUnavailable() || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
   renderNetworkDspHelp(elements.avSyncPanel, "host-av-sync-network-dsp");
   elements.avOffsetInput.disabled = unavailable || state.avOffsetSaving;
   elements.avSyncPanel.querySelectorAll("button[data-step]").forEach((button) => {
@@ -18605,6 +18638,8 @@ function syncMediaOutputComponents() {
   window.BilikaraMediaOutput?.sync(state.data, {host:true,t,
     request:(...args)=>window.BilikaraPureK?.requestOutput?.(...args) || apiPost(...args),
     openManagement:()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();window.BilikaraPureK?.show();},
+    // Rejects when the state cannot be reread, so the caller can say so.
+    refresh:()=>fetchState(),
     bindHelp:bindHostContextualInfo,
     onError:(message,key,code)=>setAppMessage(message,true,key,code),
     onNotice:message=>setAppMessage(message,false),
@@ -22569,7 +22604,7 @@ async function advanceLocalPlayerNow({
 async function requestNextTrack(expectedPlaybackGeneration = null, expectedQueueVersion = null) {
   expectedQueueVersion = expectedQueueVersion ?? state.data?.queue_version ?? null;
   if(networkOutputOwnsPlayback()) {
-    const item=state.data?.current_item;if(!item)return false;
+    const item=state.data?.current_item;if(!item||Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data)))return false;
     let next;
     try {
       next=await apiPost("/api/player/control",{action:"next-track",item_id:item.id,playback_generation:state.data.playback_generation,expected_queue_version:expectedQueueVersion ?? state.data.queue_version});
@@ -22996,11 +23031,16 @@ async function setAvOffset(offsetMs) {
 }
 
 function dispatchAvDelayAction(action) {
+  const holdEpoch = Number(state.handoffHoldEpoch || 0);
+  if (Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))) {
+    renderAvSyncControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
+    return Promise.resolve();
+  }
   // Adjust/reset/lock are ordered operations, not interchangeable tail values.
   // Keep every accepted action, including an input while an earlier one awaits.
   state.avOffsetPending = Number(state.avOffsetPending || 0) + 1;
   state.avOffsetSaving = true;
-  const task = (state.avOffsetTask || Promise.resolve()).then(() => performAvDelayAction(action));
+  const task = (state.avOffsetTask || Promise.resolve()).then(() => performAvDelayAction(action, holdEpoch));
   state.avOffsetTask = task.catch(() => {});
   return task.finally(() => {
     state.avOffsetPending -= 1;
@@ -23009,7 +23049,9 @@ function dispatchAvDelayAction(action) {
   });
 }
 
-async function performAvDelayAction(action) {
+async function performAvDelayAction(action, holdEpoch = Number(state.handoffHoldEpoch || 0)) {
+  // An action queued before a hold is dropped, not sent (see the write queue).
+  if (Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data)) || holdEpoch !== Number(state.handoffHoldEpoch || 0)) return;
   const previousOffsetMs = currentAvOffsetMs();
   const activeElement = document.activeElement;
   activeElement?.setAttribute?.("aria-busy", "true");
@@ -23967,7 +24009,7 @@ function hostRestartContext(requirePresentation = true) {
   const network = networkOutputOwnsPlayback();
   return { key: `${item?.id}:${item?.item_incarnation_id}:${generation}`,
     itemId: item?.id, generation, title: item?.display_title || item?.title,
-    enabled: Boolean(item && (!requirePresentation || network || presentationCompositionActive() || usesIosApplicationTransport()) && !state.presentationHostControlBusy
+    enabled: Boolean(item && (!requirePresentation || network || presentationCompositionActive() || usesIosApplicationTransport()) && !state.presentationHostControlBusy && !Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
       && (network ? !state.data.media_output.busy && !globalThis.BilikaraMediaOutput?.busy?.()
         : state.hostPlaybackSession?.readyCommitted && isCurrentHostPlaybackSession(state.hostPlaybackSession))) };
 }

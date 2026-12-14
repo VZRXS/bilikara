@@ -7,6 +7,17 @@
   const refresh = () => document.querySelectorAll("[data-media-output]").forEach(root => instances.get(root)?.refresh());
   const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
   const selected = data => ["purek","native"].includes(data?.media_output?.target);
+  // Pure K room handoff: present only while output is on. Anything but
+  // "active" holds bilikara's playback controls (Rust owns the state).
+  const HANDOFF_STATES = ["active","yielding","yielded","foreign","resuming"];
+  const handoffOf = data => {
+    const handoff = selected(data) ? data?.media_output?.room_handoff : null;
+    return handoff && HANDOFF_STATES.includes(handoff.state) ? handoff : null;
+  };
+  const handoffHeld = data => Boolean(handoffOf(data)) && handoffOf(data).state !== "active";
+  const HANDOFF_ERRORS = ["purek_authorization","purek_identity_changed","purek_network","cast_no_media","cast_resume_failed"];
+  const HANDOFF_REQUEST_ERRORS = ["cast_handoff_stale","cast_handoff_busy","cast_yielded"];
+  const SNAPSHOT_WAIT_MS = 15000;
   function create(root, options) {
     root.classList.add("media-output-card");
     const heading = options.host?'<span class="media-output-heading"></span>':'<p class="media-output-heading panel-tag"></p>';
@@ -16,6 +27,21 @@
     nodes.pipeline=document.createElement("button");nodes.pipeline.type="button";
     nodes.pipeline.className="toolbar-button cache-retry-current-button settings-tool-button media-output-pipeline-test";nodes.pipeline.hidden=true;
     root.append(nodes.pipeline);
+    // Yield / resume. Host cast groups get the explicit actions; the Host
+    // console and Remote only describe the state.
+    const handoffActions = options.host && ["settings","room"].includes(root.dataset.mediaOutput);
+    nodes.handoff=document.createElement("div");nodes.handoff.className="media-output-handoff";nodes.handoff.hidden=true;
+    nodes.handoffStatus=document.createElement("span");nodes.handoffStatus.className="media-output-handoff-status";
+    nodes.handoffStatus.setAttribute("role","status");
+    nodes.handoff.append(nodes.handoffStatus);
+    if(handoffActions){
+      nodes.handoffError=document.createElement("p");nodes.handoffError.className="media-output-handoff-error";nodes.handoffError.hidden=true;
+      const actions=document.createElement("div");actions.className="media-output-handoff-actions";
+      const action=(name)=>{const button=document.createElement("button");button.type="button";
+        button.className=`toolbar-button cache-retry-current-button settings-tool-button media-output-${name}`;button.hidden=true;actions.append(button);return button;};
+      nodes.yield=action("yield");nodes.resume=action("resume");nodes.rescan=action("rescan");nodes.handoffActions=actions;
+      nodes.handoff.append(nodes.handoffError,actions);
+    }
     const header = document.createElement("div"), help = document.createElement("span");
     const helpId = `media-output-help-${++nextHelpId}`;
     header.className = `media-output-header ${options.host?"cache":"remote"}-contextual-info-region`;
@@ -56,8 +82,10 @@
       }
       header.classList.add("purek-settings-controls");
     }
+    // Its own row directly below the header (title, switch and tools).
+    root.insertBefore(nodes.handoff,header.nextElementSibling??null);
     options.bindHelp?.(header);
-    let current = null, errorKey = "", errorContext = "", actionEpoch = 0;
+    let current = null, errorKey = "", errorContext = "", actionEpoch = 0, acting = null, handoffWatch = null, handoffFocus = null;
     // Progress, latency and unrelated snapshot revisions do not retire a failure.
     const context = data => JSON.stringify(["target","requested_target","status","authorized","available","offset_mode","last_error"].map(key=>data?.media_output?.[key]));
     const visible = () => root.getClientRects().length > 0 && getComputedStyle(root).visibility !== "hidden";
@@ -73,7 +101,7 @@
     async function act(control, work) {
       if (pending || control.disabled) return;
       clearError(); const epoch=++actionEpoch; watchVisibility();
-      pending = true; control.setAttribute("aria-busy", "true");
+      pending = true; acting = control; control.setAttribute("aria-busy", "true");
       const disabled = control.disabled; control.disabled = true; refresh(); options.onBusy?.();
       try { await work(); clearError(); }
       catch (error) {
@@ -83,7 +111,7 @@
         else clearError();
         options.onError?.(options.t(key), key, error?.code);
       }
-      finally { pending = false; control.disabled = disabled; control.removeAttribute("aria-busy"); refresh(); options.onBusy?.(); }
+      finally { pending = false; acting = null; control.disabled = disabled; control.removeAttribute("aria-busy"); refresh(); options.onBusy?.(); }
     }
     const post = async body => {
       const response = await options.request("/api/player/output", body);
@@ -94,6 +122,62 @@
       else if(current?.media_output?.available&&(!window.BilikaraNativeOutput||window.BilikaraNativeOutput.decoderKind()==='unavailable'))throw {outputKey:'mediaOutput.decoderUnavailable'};
       await post({target,experimental:true});
     };
+    // After acceptance the state comes from snapshots, not the reply. The wait
+    // belongs to this request: it starts before the POST (a snapshot may beat
+    // the reply). Progress is a change of this room's handoff state or error,
+    // of the handoff binding revision (Rust moves it on acceptance and on each
+    // result, so a repeated identical failure still counts even when the
+    // resuming frame was never seen), or a different connection/room.
+    // Unrelated snapshot or session revisions do not count.
+    const handoffMark = data => {
+      const handoff = handoffOf(data), binding = data?.cast?.handoff_binding;
+      return JSON.stringify([handoff?.state ?? null, handoff?.error_code ?? null, binding?.connection_id ?? null,
+        binding?.room_generation ?? null, binding?.revision ?? null]);
+    };
+    const handoffRequest = async route => {
+      const watch = {mark: handoffMark(current), progressed: false, wake: null};
+      handoffWatch = watch;
+      try {
+        let response;
+        const sent = JSON.stringify(current?.cast?.handoff_binding ?? null);
+        try { response = await options.request(route, current?.cast?.handoff_binding || {}); }
+        catch (error) {
+          const code = error?.code || "";
+          let key = HANDOFF_REQUEST_ERRORS.includes(code) ? `cast.handoff.request.${code}`
+            : code === "cast_no_media" ? "cast.handoff.error.cast_no_media"
+            : error?.status === 403 ? "cast.handoff.request.forbidden" : "mediaOutput.error";
+          if (code === "cast_handoff_stale") {
+            // «Refreshed» only once a newer binding was actually accepted.
+            try { await options.refresh?.(); } catch { /* Reported below. */ }
+            if (JSON.stringify(current?.cast?.handoff_binding ?? null) === sent) key = "cast.handoff.request.stale_failed";
+          }
+          throw {outputKey: key, code};
+        }
+        if (response?.accepted !== true) throw {outputKey: "mediaOutput.error"};
+        if (!watch.progressed) await new Promise(resolve => { watch.wake = resolve; setTimeout(resolve, SNAPSHOT_WAIT_MS); });
+        if (watch.progressed) return;
+        // Nothing arrived: reread once, never resubmit the old binding.
+        try { await options.refresh?.(); } catch { /* Reported below. */ }
+        if (!watch.progressed) throw {outputKey: "cast.handoff.request.unconfirmed"};
+      } finally { if (handoffWatch === watch) handoffWatch = null; }
+    };
+    // Keyboard focus on a handoff action follows the action that replaces it,
+    // unless the user has moved elsewhere.
+    nodes.handoff.addEventListener("focusin", event => { if (event.target.matches?.("button")) handoffFocus = event.target; });
+    document.addEventListener?.("focusin", event => { if (!nodes.handoff.contains(event.target)) handoffFocus = null; });
+    document.addEventListener?.("pointerdown", event => { if (!nodes.handoff.contains(event.target)) handoffFocus = null; }, true);
+    const restoreHandoffFocus = () => {
+      if (!handoffFocus || !nodes.yield || !visible()) return;
+      const active = document.activeElement;
+      const lost = !active || active === document.body || nodes.handoff.contains(active) && (active.hidden || active.disabled);
+      if (!lost) return;
+      const next = [nodes.resume, nodes.yield, nodes.rescan].find(node => node !== active && !node.hidden && !node.disabled);
+      next?.focus({preventScroll: true});
+    };
+    nodes.yield?.addEventListener("click", () => act(nodes.yield, () => handoffRequest("/api/cast/yield")));
+    nodes.resume?.addEventListener("click", () => act(nodes.resume, () => handoffRequest("/api/cast/resume")));
+    // Reuse the existing scan/management dialog; Disconnect lives there.
+    nodes.rescan?.addEventListener("click", () => options.openManagement?.());
     nodes.toggle.addEventListener("change", () => {
       const enabled=nodes.toggle.checked;
       if(pending||nodes.toggle.disabled){refresh();return;}
@@ -141,7 +225,40 @@
       nodes.capabilities.hidden = !lines.length;
       text(nodes.capabilities, lines.join("\n"));
     }
+    const setBusy = (node, busy) => { if (busy) node.setAttribute("aria-busy", "true"); else node.removeAttribute("aria-busy"); };
+    function renderHandoff(output, handoff, host, t) {
+      const state = handoff?.state, transitioning = ["yielding","resuming"].includes(state);
+      const statusKey = !handoff || state === "active" ? ""
+        : options.host || ["yielded","foreign"].includes(state) ? `cast.handoff.state.${state}` : "";
+      nodes.handoffStatus.hidden = !statusKey;
+      text(nodes.handoffStatus, statusKey ? t(statusKey) : "");
+      let visible = Boolean(statusKey);
+      if (nodes.yield) {
+        const code = handoff?.error_code;
+        const errorKey = host && code && state !== "active" ? `cast.handoff.error.${HANDOFF_ERRORS.includes(code) ? code : "cast_resume_failed"}` : "";
+        nodes.handoffError.hidden = !errorKey;
+        text(nodes.handoffError, errorKey ? t(errorKey) : "");
+        // Foreign media only pauses bilikara: the Host may confirm the yield
+        // or take playback back, each by its own capability.
+        nodes.yield.hidden = !host || !["active","yielding","foreign"].includes(state);
+        nodes.yield.disabled = pending || output.busy || transitioning || !handoff?.can_yield;
+        setBusy(nodes.yield, acting === nodes.yield || state === "yielding");
+        text(nodes.yield, t(nodes.yield.hasAttribute("aria-busy") ? "mediaOutput.working" : "cast.handoff.yield"));
+        nodes.resume.hidden = !host || !["yielded","foreign","resuming"].includes(state);
+        nodes.resume.disabled = pending || output.busy || transitioning || !handoff?.can_resume;
+        setBusy(nodes.resume, acting === nodes.resume || state === "resuming");
+        text(nodes.resume, t(nodes.resume.hasAttribute("aria-busy") ? "mediaOutput.working" : "cast.handoff.resume"));
+        nodes.rescan.hidden = !host || code !== "purek_authorization" || state === "active" || root.dataset.mediaOutput === "room";
+        text(nodes.rescan, t("cast.handoff.rescan"));
+        nodes.handoffActions.hidden = nodes.yield.hidden && nodes.resume.hidden && nodes.rescan.hidden;
+        visible = visible || Boolean(errorKey) || !nodes.handoffActions.hidden;
+      }
+      nodes.handoff.hidden = !visible;
+    }
     function render(data) {
+      if (handoffWatch && !handoffWatch.progressed && handoffMark(data) !== handoffWatch.mark) {
+        handoffWatch.progressed = true; handoffWatch.wake?.();
+      }
       if(errorKey&&errorContext!==context(data))clearError();
       current = data;
       const output = data?.media_output, network = selected(data), t = options.t;
@@ -150,6 +267,9 @@
       root.hidden = !output || (!network && !waiting && !receiverReconnecting && (!options.host || root.dataset.mediaOutput === "console"));
       if (root.hidden) { actionEpoch++; clearError(); return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
+      const handoff = handoffOf(data), held = handoffHeld(data);
+      renderHandoff(output, handoff, host, t);
+      restoreHandoffFocus();
       if(nodes.addDevice){
         if(noDevice)nodes.addDevice.setAttribute("data-media-output-add-device","");
         else nodes.addDevice.removeAttribute("data-media-output-add-device");
@@ -176,18 +296,19 @@
       // A local pipeline preview does not select DLNA, on any mirrored surface.
       nodes.toggle.checked=!nativePreview && (network || waiting);
       nodes.toggle.setAttribute("aria-label",t("mediaOutput.dlna")+(!network&&noDevice?` · ${t("mediaOutput.status.notConnected")}`:""));
-      nodes.toggle.disabled=pending||output.busy||nativePreview||(!network&&noDevice);
+      // The DLNA switch keeps its own meaning; a held handoff only disables it.
+      nodes.toggle.disabled=pending||output.busy||nativePreview||held||(!network&&noDevice);
       nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineStop":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
       const trackError = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output.last_error)
         ? `cast.error.${output.last_error}` : null;
       nodes.retry.hidden=!host||!network||!output.last_error||Boolean(trackError && phase!=="error");
       text(nodes.retry,t(nodes.retry.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineRetry":"mediaOutput.retry"));
-      nodes.retry.disabled=pending||output.busy;
+      nodes.retry.disabled=pending||output.busy||held;
       nodes.mode.hidden = !network || root.dataset.mediaOutput === "console";
       text(nodes.mode.firstElementChild,t("mediaOutput.mode"));
       text(nodes.select.options[0],t("mediaOutput.splice"));text(nodes.select.options[1],t("mediaOutput.gradual"));
       if (!nodes.select.hasAttribute("aria-busy")) nodes.select.value=output.offset_mode||"splice";
-      nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy;
+      nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy || held;
       const serverError = output.status==="error" || output.status==="unsupported";
       const deliveryError = ["cast_live_rejected", "cast_live_unsupported"].includes(output.last_error) ? `cast.error.${output.last_error}` : null;
       const specific = deliveryError || {purek_authorization_required:"purek.error.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"purek.output.noAvTransport",purek_output_no_video_format:"purek.output.noVideoFormat",purek_output_not_requested:"purek.output.notRequested",purek_output_request_rejected:"purek.output.requestRejected",purek_output_no_delivery:"purek.output.noDelivery"}[output.last_error];
@@ -240,5 +361,5 @@
       text(node,node.hidden?"":options.t("mediaOutput.latencyShort",args));
     }
   }
-  globalThis.BilikaraMediaOutput=Object.freeze({sync,selected,busy:()=>pending});
+  globalThis.BilikaraMediaOutput=Object.freeze({sync,selected,handoffHeld,busy:()=>pending});
 })();

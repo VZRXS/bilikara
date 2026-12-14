@@ -7572,7 +7572,16 @@ function markRemoteKeyShiftWrite(keyShift) {
   return state.remoteKeyShiftSaveSeq;
 }
 
+// Rust refuses playback parameters while the Pure K room holds playback.
+function remotePlaybackWriteMessage(error) {
+  return error?.code === "cast_yielded" ? t("cast.handoff.request.cast_yielded") : error?.message;
+}
+
 async function setRemoteKeyShift(keyShift) {
+  if (Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))) {
+    renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
+    return;
+  }
   const boundedKeyShift = Math.max(-6, Math.min(6, Number(keyShift || 0)));
   const currentValue = currentRemoteKeyShift();
   if (boundedKeyShift === currentValue) {
@@ -7594,7 +7603,7 @@ async function setRemoteKeyShift(keyShift) {
     }
     state.remoteLocalKeyShift = null;
     state.remoteKeyShiftEchoSuppressUntil = 0;
-    setFormMessage(error.message, true);
+    setFormMessage(remotePlaybackWriteMessage(error), true);
     renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   }
 }
@@ -7668,12 +7677,14 @@ function renderRemoteAvSyncControls(playbackMode, playerSettings) {
   elements.remoteAvSyncPanel.classList.toggle("hidden", !isLocalMode);
   const offsetMs = currentRemoteAvOffsetMs(playerSettings);
   const delayState = playerSettings?.av_delay || {};
-  elements.remoteAvOffsetInput.disabled = state.remoteAvDelaySaving;
+  // A Pure K room handoff holds playback parameters with playback itself.
+  const held = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
+  elements.remoteAvOffsetInput.disabled = state.remoteAvDelaySaving || held;
   elements.remoteAvSyncPanel.querySelectorAll("button[data-av-step]").forEach((button) => {
-    button.disabled = state.remoteAvDelaySaving;
+    button.disabled = state.remoteAvDelaySaving || held;
   });
   if (elements.remoteAvOffsetResetButton) {
-    elements.remoteAvOffsetResetButton.disabled = state.remoteAvDelaySaving || !Boolean(delayState.has_local_adjustment);
+    elements.remoteAvOffsetResetButton.disabled = state.remoteAvDelaySaving || held || !Boolean(delayState.has_local_adjustment);
   }
   if (elements.remoteAvDelayLockButton) {
     const locked = Boolean(delayState.locked);
@@ -7683,7 +7694,7 @@ function renderRemoteAvSyncControls(playbackMode, playerSettings) {
       "data-av-lock-icon",
       locked ? "locked" : "unlocked",
     );
-    elements.remoteAvDelayLockButton.disabled = state.remoteAvDelaySaving || !Boolean(delayState.lock_button_enabled);
+    elements.remoteAvDelayLockButton.disabled = state.remoteAvDelaySaving || held || !Boolean(delayState.lock_button_enabled);
     elements.remoteAvDelayLockButton.dataset.locked = String(locked);
     elements.remoteAvDelayLockButton.dataset.hasLocal = String(hasLocal);
     elements.remoteAvDelayLockButton.setAttribute("aria-pressed", String(locked));
@@ -7735,8 +7746,12 @@ function renderRemoteKeyShiftControls(playbackMode, playerSettings) {
   if (document.activeElement !== elements.remoteKeyShiftInput) {
     elements.remoteKeyShiftInput.value = String(keyShift);
   }
+  const held = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
+  for (const control of [elements.remoteKeyShiftInput, elements.remoteKeyShiftDecButton, elements.remoteKeyShiftIncButton]) {
+    if (control) control.disabled = held;
+  }
   if (elements.remoteKeyShiftResetButton) {
-    elements.remoteKeyShiftResetButton.disabled = keyShift === 0;
+    elements.remoteKeyShiftResetButton.disabled = held || keyShift === 0;
   }
 }
 
@@ -8385,6 +8400,10 @@ async function dispatchRemoteAvDelayAction(action) {
   if (state.remoteAvDelaySaving) {
     return;
   }
+  if (Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))) {
+    renderRemoteAvSyncControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
+    return;
+  }
   // Incoming playback snapshots replace state.data. A bare AV decision has
   // no authoritative revision: apply it only while the captured snapshot is
   // still current (including across restart and song changes).
@@ -8409,7 +8428,7 @@ async function dispatchRemoteAvDelayAction(action) {
       },
     };
   } catch (error) {
-    setFormMessage(error.message, true);
+    setFormMessage(remotePlaybackWriteMessage(error), true);
   } finally {
     state.remoteAvDelaySaving = false;
     activeElement?.removeAttribute?.("aria-busy");
@@ -8507,7 +8526,9 @@ function hasLocalSplitMedia(item) {
 }
 
 function canRemoteControlPlayer(currentItem, playbackMode) {
-  return Boolean(currentItem && playbackMode === "local" && hasLocalSplitMedia(currentItem));
+  // Yielded to (or paused for) the Pure K room: Remote offers no playback control.
+  return Boolean(currentItem && playbackMode === "local" && hasLocalSplitMedia(currentItem))
+    && !globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data);
 }
 
 function currentPlayerStatus(currentItem, snapshot = state.data) {
@@ -8683,6 +8704,7 @@ function renderPlayerControls(currentItem, playbackMode) {
     isPaused,
     hasKnownDuration,
     pendingAction: state.playerControlPendingAction || "",
+    held: Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data)),
   });
   if (controlSignature === state.playerControlsRenderSignature) {
     return;
@@ -8699,7 +8721,7 @@ function renderPlayerControls(currentItem, playbackMode) {
       const action = button.dataset.controlAction || "";
       const isPending = action === state.playerControlPendingAction;
       const disabled = action === "next-track"
-        ? Boolean(state.playerControlPendingAction)
+        ? Boolean(state.playerControlPendingAction) || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
         : !canControl || Boolean(state.playerControlPendingAction);
       button.disabled = disabled;
       button.classList.toggle("is-pending", isPending);
@@ -9683,7 +9705,7 @@ async function sendPlayerControl(action, controlValue = 0) {
 
 async function sendPlayerNext() {
   const currentItem = state.data?.current_item;
-  if (!currentItem) {
+  if (!currentItem || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))) {
     return;
   }
   const expectedPlaybackGeneration = state.data.playback_generation;

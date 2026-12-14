@@ -49,6 +49,15 @@
 /* Keep the pipeline test a compact tool. The shared settings-tool owner gives
    it 30px desktop / 44px phone geometry; the grid must not stretch its width. */
 .media-output-pipeline-test,.media-output-retry {justify-self:start;max-width:100%;white-space:normal;line-height:1.2;}
+/* Pure K room handoff: its own row, separate from the DLNA switch. */
+.media-output-handoff {display:grid;gap:8px;min-width:0;}
+.media-output-handoff-status {color:var(--ink);font-weight:700;}
+.media-output-handoff-error {color:var(--danger-btn-color, var(--red));}
+.media-output-handoff-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.media-output-handoff-actions > button {max-width:100%;white-space:normal;line-height:1.2;}
+/* Touch-first phones (including the management dialog) use the 44px
+   maintenance target; desktop keeps the 30px compact tool. */
+@media (pointer:coarse) {:root .media-output-handoff-actions > .toolbar-button.settings-tool-button {--cache-control-height:44px;}}
 .media-output-mode {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;min-width:0;}
 .media-output-mode > span:first-child {color:var(--muted);font-size:12px;line-height:1.4;}
 .media-output-mode select {width:100%;}
