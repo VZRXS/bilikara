@@ -126,14 +126,127 @@ fn assistance_must_have_a_valid_grant_and_does_not_replace_the_room_on_repeat() 
     .unwrap();
     let generation = || with_app(|app| Ok(app.native().cast.room_generation)).unwrap();
     let original = generation();
+    let revision = || with_app(|app| Ok(app.native().revision)).unwrap();
+    let before_repeat = revision();
     assert_eq!(
         submit(receiver.qr()).unwrap_err().code,
         "purek_qr_unchanged"
     );
     assert_eq!(generation(), original);
+    let host_view = || host.snapshot()["ktv_assistance"].clone();
+    let phone_view = || {
+        with_app(|app| {
+            Ok(super::super::super::purek::assistance::connection_frame(
+                app,
+                &connection,
+            ))
+        })
+        .unwrap()
+    };
+    for view in [host_view(), phone_view()] {
+        assert_eq!(view["session"]["status"], "accepted");
+        assert_eq!(view["session"]["error_code"], "purek_qr_unchanged");
+        assert_eq!(view["session"]["request_id"], *id);
+        for forbidden in [
+            "test-secret-token",
+            "fingerprint",
+            "projection_url",
+            "authorization_url",
+        ] {
+            assert!(!view["session"].to_string().contains(forbidden));
+        }
+    }
+    // The SSE publisher checks the revision even for rejected requests.
+    assert!(revision() > before_repeat);
     submit(receiver.qr_with_token("updated-token")).unwrap();
+    for view in [host_view(), phone_view()] {
+        assert_eq!(view["session"]["status"], "authorization_pending");
+        assert!(view["session"]["error_code"].is_null());
+    }
     assert_eq!(generation(), original + 1);
     assert_eq!(receiver.state.lock().unwrap().actions.len(), 2);
+}
+
+#[test]
+fn description_and_confirmation_gates_allow_explicit_check_after_official_approval() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for confirmation in [false, true] {
+        let receiver = Receiver::new();
+        let host = Host::new();
+        assert!(
+            crate::execute_app_state(AppStateRequest::SetCurrentItem {
+                schema_version: 1,
+                expected_queue_version: None,
+                item_id: None,
+                reset_av_delay: false,
+                now: 5.0
+            })
+            .error()
+            .is_none()
+        );
+        {
+            let mut r = receiver.state.lock().unwrap();
+            r.gated = !confirmation;
+            r.gate_confirmation = confirmation;
+        }
+        host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+            .unwrap();
+        host.post("/api/cast/connect", json!({})).unwrap();
+        host.wait(|s| {
+            s["cast"]["phase"] == "idle"
+                && s["purek"]["busy"] == false
+                && s["purek"]["error_stage"]
+                    == if confirmation {
+                        "revalidation"
+                    } else {
+                        "description"
+                    }
+        });
+        let before = receiver.state.lock().unwrap().actions.clone();
+        assert_eq!(before.len(), if confirmation { 2 } else { 0 });
+        assert_eq!(
+            host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+                .unwrap_err()
+                .code,
+            "purek_qr_unchanged"
+        );
+        let diagnostic = report(&host);
+        let evidence = &diagnostic["diagnostics"]["cast"]["session_evidence"]["pairing"];
+        assert_eq!(
+            evidence["description"],
+            if confirmation { "ok" } else { "failed" }
+        );
+        assert_eq!(
+            evidence["registration"],
+            if confirmation { "ok" } else { "not_attempted" }
+        );
+        assert_eq!(
+            evidence["confirmation"],
+            if confirmation {
+                "failed"
+            } else {
+                "not_attempted"
+            }
+        );
+        {
+            let mut r = receiver.state.lock().unwrap();
+            assert_eq!(r.actions, before);
+            r.gated = false;
+            r.gate_confirmation = false;
+        }
+        host.post("/api/cast/connect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "active" && s["purek"]["connected"] == true);
+        let diagnostic = report(&host);
+        let evidence = &diagnostic["diagnostics"]["cast"]["session_evidence"]["pairing"];
+        assert_eq!(evidence["qr_relation"], "same");
+        assert_eq!(evidence["confirmation"], "ok");
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["busy"] == false);
+        host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+            .unwrap();
+    }
 }
 
 #[test]

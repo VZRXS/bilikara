@@ -660,6 +660,8 @@ mod qr_retry;
 
 #[path = "tests/android_output.rs"]
 mod android_output;
+#[path = "tests/handoff.rs"]
+mod handoff;
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);

@@ -12,6 +12,9 @@ native_host::cast_session::tests::android_output::android_purek_output_retains_r
 native_host::cast_session::tests::file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused
 native_host::cast_session::tests::file_mode_without_l1_keeps_t3_and_rejects_dsp_edits
 native_host::cast_session::tests::file_restart_seek_failures_rebuild_at_the_compensated_target
+native_host::cast_session::tests::handoff::foreign_show_does_not_restart
+native_host::cast_session::tests::handoff::foreign_tail_does_not_advance
+native_host::cast_session::tests::handoff::yield_resume_and_delete
 native_host::cast_session::tests::l0_file_track_commit_requires_receiver_delivery_and_rejected_uri_restores_old_track
 native_host::cast_session::tests::l0_file_track_does_not_publish_after_current_is_replaced_during_capability_query
 native_host::cast_session::tests::l0_file_track_first_delivery_missed_retry_commits_new_body_and_selection
