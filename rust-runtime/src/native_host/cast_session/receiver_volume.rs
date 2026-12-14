@@ -170,6 +170,7 @@ impl ReceiverVolume {
 
 fn active(cast: &State, operation: u64) -> bool {
     cast.operation == operation
+        && !cast.room_held()
         && cast.owns_playback
         && cast.connected
         && cast.output_enabled
@@ -178,9 +179,18 @@ fn active(cast: &State, operation: u64) -> bool {
 }
 
 pub(super) async fn run(operation: u64, client: Arc<ControlClient>, cancel: CancellationToken) {
+    let fence = with_app(|app| Ok(app.native().cast.handoff.suppress.clone())).ok();
     let mut last_write: Option<Instant> = None;
     let mut restore_volume = None;
     while !cancel.is_cancelled() {
+        if fence
+            .as_ref()
+            .is_some_and(|f| f.load(std::sync::atomic::Ordering::Acquire))
+        {
+            restore_volume = None;
+            tokio::time::sleep(POLL_INTERVAL).await;
+            continue;
+        }
         let (suspended, work) = with_app(|app| {
             let cast = &app.native().cast;
             if cast.operation == operation && (!cast.output_enabled || cast.volume_host_gain) {
@@ -285,7 +295,9 @@ pub(super) async fn run(operation: u64, client: Arc<ControlClient>, cancel: Canc
             _ = tokio::time::sleep(POLL_INTERVAL) => {}
         }
     }
-    if let Some(percent) = restore_volume {
+    if let Some(percent) = restore_volume
+        && !fence.is_some_and(|f| f.load(std::sync::atomic::Ordering::Acquire))
+    {
         restore_muted_volume(&client, percent).await;
     }
 }

@@ -2128,6 +2128,7 @@ impl AppState {
         let received_mono_ms = crate::native_host::host_mono_ms();
         let snapshot = self.native_core_snapshot()?;
         if self.native_session.cast.operation != operation
+            || self.native_session.cast.room_held()
             || generation != snapshot.playback_generation
         {
             return Err(ApiError::new(409, "stale_player", "Playback changed"));

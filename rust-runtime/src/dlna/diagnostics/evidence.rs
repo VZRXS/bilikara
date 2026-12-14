@@ -94,10 +94,21 @@ struct PairingEvidence {
     confirmation: &'static str,
 }
 
+#[derive(Clone, Serialize)]
+pub(crate) struct RoomEvidence {
+    pub uri_relation: &'static str,
+    pub ownership_transition: &'static str,
+    pub yield_reason: &'static str,
+    pub stop_suppressed: bool,
+    pub registration_state: &'static str,
+}
+
 #[derive(Clone, Default, Serialize)]
 pub(super) struct SessionEvidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pairing: Option<PairingEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff: Option<RoomEvidence>,
     pub(super) end_mechanism: Option<EndMechanism>,
     http: VecDeque<EndpointEvidence>,
     health_failures: Vec<HealthRead>,
@@ -280,6 +291,9 @@ impl SessionTrace {
         }
     }
 
+    pub(crate) fn room_evidence(&self, evidence: RoomEvidence) {
+        self.lock().evidence.handoff = Some(evidence);
+    }
     pub(crate) fn transport_poll(&self, poll: TransportPoll) {
         let mut s = self.lock();
         let at_ms = ms(self.elapsed());

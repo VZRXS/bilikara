@@ -5410,8 +5410,8 @@ impl AppState {
             return self.execute_receiver_volume(request);
         }
         #[cfg(feature = "native-host")]
-        if self.native_session.cast.owns_playback
-            && !self.native_session.cast.l1
+        if (self.native_session.cast.room_held()
+            || (self.native_session.cast.owns_playback && !self.native_session.cast.l1))
             && matches!(
                 &request,
                 AppStateRequest::SetKeyShift { .. }
@@ -5425,10 +5425,29 @@ impl AppState {
                     }
             )
         {
+            if self.native_session.cast.room_held() {
+                return execute_error_response(rejected(
+                    "cast_yielded",
+                    "Receiver playback is held",
+                ));
+            }
             return execute_error_response(rejected(
                 "cast_setting_unavailable",
                 "Pitch and AV delay cannot change during casting",
             ));
+        }
+        #[cfg(feature = "native-host")]
+        if self.native_session.cast.room_held()
+            && matches!(
+                &request,
+                AppStateRequest::IssuePlayerControl { .. }
+                    | AppStateRequest::AdvanceToNext { .. }
+                    | AppStateRequest::RestartPlaybackProgram { .. }
+                    | AppStateRequest::FinalizeCurrentPlayback { .. }
+                    | AppStateRequest::SetAudioVariant { .. }
+            )
+        {
+            return execute_error_response(rejected("cast_yielded", "Receiver playback is held"));
         }
         #[cfg(feature = "native-host")]
         if self.native_session.cast.owns_playback && !self.native_session.cast.worker_mutation {
@@ -5586,6 +5605,12 @@ impl AppState {
             self.settle_artifact_attempt(&item, token);
         }
         self.observe_artifact_program();
+        #[cfg(feature = "native-host")]
+        if let Some(data) = &self.data {
+            self.native_session
+                .cast
+                .sync_held_program(data.playback_generation);
+        }
         #[cfg(feature = "native-host")]
         if l1_track_change
             && response.error().is_none()

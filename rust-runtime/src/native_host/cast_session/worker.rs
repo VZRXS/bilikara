@@ -13,7 +13,7 @@ use crate::dlna::{
         OutputConfig, TraceReplacement, TransportPoll,
     },
     discovery,
-    dlna_policy::{FileMetadata, PolicyError, TransportState},
+    dlna_policy::{FileMetadata, PolicyError, TrackRelation, TransportState},
     purek,
 };
 use crate::experimental_libav::cast_mux::CastSession;
@@ -110,7 +110,7 @@ fn clock_after_observation(running: bool, state: TransportState) -> bool {
 
 fn update<T>(operation: u64, action: impl FnOnce(&mut State) -> T) -> Option<T> {
     with_app(|app| {
-        if app.native().cast.operation != operation {
+        if app.native().cast.operation != operation || app.native().cast.handoff.retiring() {
             return Ok(None);
         }
         let result = action(&mut app.native().cast);
@@ -522,6 +522,20 @@ fn confirm_takeover(
 ) -> Result<(), ApiError> {
     if app.native().cast.operation != id || cancel.is_cancelled() {
         return Err(error("cancelled"));
+    }
+    let (retiring, restarting, program) = {
+        let current = &app.native().cast;
+        (
+            current.handoff.retiring(),
+            current.handoff.restarting,
+            current.playback_generation,
+        )
+    };
+    if restarting && !app.native_cast_program_matches(program) {
+        return Err(error("stale_player"));
+    }
+    if retiring {
+        return Err(error("cast_yielded"));
     }
     if let Some(retry) = app.native().cast.reconnect.clone() {
         if !reconnect_current(app, &retry) {
@@ -1339,6 +1353,7 @@ async fn connect(
 }
 
 struct Output {
+    uri: String,
     id: u64,
     generation: u64,
     item: PlaylistItem,
@@ -1490,6 +1505,161 @@ type Prefetch = (
     tokio::task::JoinHandle<Result<media::Prepared, ApiError>>,
 );
 
+// Both output loops return to this barrier before handling another program.
+// Keep the platform lease and registration, but never run ordinary health
+// maintenance here: a route change there can revoke or redo registration.
+async fn wait_for_return(
+    id: u64,
+    room: &mut Option<purek::Session>,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    with_app(|app| {
+        let s = &mut app.native().cast;
+        if s.operation != id {
+            return Err(error("cancelled"));
+        }
+        if s.handoff.step == handoff::Step::Yielding {
+            s.parked();
+            clear_file_delivery(s);
+            s.error_code = None;
+            app.native().revision += 1;
+        }
+        Ok(())
+    })?;
+    loop {
+        let requested = with_app(|app| {
+            let s = &app.native().cast;
+            if s.operation != id {
+                return Err(error("cancelled"));
+            }
+            Ok((s.handoff.step == handoff::Step::Resuming).then_some(s.playback_generation))
+        })?;
+        if let Some(generation) = requested {
+            use purek::PureKErrorCode as Code;
+            let result = match room {
+                Some(room) => room
+                    .check_retained(cancel)
+                    .await
+                    .map_err(|code| match code {
+                        Code::AuthorizationRequired | Code::AuthorizationRejected => {
+                            "purek_authorization"
+                        }
+                        Code::IdentityChanged | Code::RouteChanged => "purek_identity_changed",
+                        _ => "purek_network",
+                    }),
+                None => Err("purek_identity_changed"),
+            };
+            if with_app(|app| {
+                let input = app.native_cast_input()?;
+                let s = &mut app.native().cast;
+                if s.operation != id || cancel.is_cancelled() {
+                    return Err(error("cancelled"));
+                }
+                if s.handoff.step != handoff::Step::Resuming || generation != s.playback_generation
+                {
+                    return Ok(false);
+                }
+                if let Err(code) = result {
+                    s.handoff_failed(code);
+                } else if input.playback_generation != generation
+                    || !input
+                        .current_item
+                        .is_some_and(|i| i.cache_status == "ready")
+                {
+                    s.handoff_failed("cast_no_media");
+                } else {
+                    s.handoff.restarting = true;
+                    s.phase = Phase::Connecting;
+                }
+                let ready = s.handoff.restarting;
+                app.native().revision += 1;
+                Ok(ready)
+            })? {
+                return Ok(());
+            }
+        }
+        tokio::select! {
+            _=cancel.cancelled()=>return Err(error("cancelled")),
+            _=tokio::time::sleep(Duration::from_millis(60))=>{}
+        }
+    }
+}
+
+fn failed_return(id: u64) -> bool {
+    with_app(|app| {
+        let s = &mut app.native().cast;
+        if s.operation != id || !s.handoff.restarting {
+            return Ok(false);
+        }
+        s.handoff_failed("cast_resume_failed");
+        let generation = app.native_cast_input()?.playback_generation;
+        app.native().cast.sync_held_program(generation);
+        app.native().revision += 1;
+        Ok(true)
+    })
+    .unwrap_or(false)
+}
+
+// A receiver can echo the previous URL during SetURI. Discard this whole
+// poll even if a second read clears the discrepancy. Never follow the URL.
+async fn observe_track(
+    id: u64,
+    generation: u64,
+    relation: TrackRelation,
+    client: &ControlClient,
+    uri: &str,
+    cancel: &CancellationToken,
+) -> bool {
+    let retry = with_app(|app| {
+        let cast = &mut app.native().cast;
+        if cast.operation != id || cast.generation != generation || cast.room_held() {
+            return Ok(None);
+        }
+        cast.observe_relation(relation);
+        if relation != TrackRelation::Different {
+            return Ok(Some((false, cast.playback_generation)));
+        }
+        if cast.room.as_ref().and_then(|r| r.room_kind()) != Some("ktv") {
+            return Ok(None);
+        }
+        let previous = (cast.paused, cast.playback_generation);
+        cast.begin_hold(true);
+        app.native().revision += 1;
+        Ok(Some(previous))
+    })
+    .ok()
+    .flatten();
+    let Some((paused, program)) = retry else {
+        return false;
+    };
+    if relation != TrackRelation::Different {
+        return true;
+    }
+    let verified = tokio::select! {
+        _=cancel.cancelled()=>false,
+        result=async{
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(uri,cancel)).await
+        }=>matches!(result,Ok((_,TrackRelation::Same)))
+    };
+    if verified {
+        let _ = with_app(|app| {
+            let s = &mut app.native().cast;
+            if s.operation == id
+                && s.generation == generation
+                && s.playback_generation == program
+                && s.handoff.step == handoff::Step::Yielding
+                && !cancel.is_cancelled()
+            {
+                s.clear_transient_track(paused);
+                app.native().revision += 1;
+            }
+            Ok(())
+        });
+    }
+    false
+}
+
 async fn play_session(
     context: &Arc<HostContext>,
     id: u64,
@@ -1605,6 +1775,7 @@ async fn play_session(
     let mut output_ids = std::collections::BTreeMap::new();
     let mut prefetched: Option<Prefetch> = None;
     let mut attempted_output = false;
+    let suppress = with_app(|app| Ok(app.native().cast.handoff.suppress.clone()))?;
     let mut leaving_show = false;
     let mut entry = with_app(|app| {
         Ok(if app.native().cast.reconnect.is_some() {
@@ -1628,6 +1799,26 @@ async fn play_session(
         ))
     });
     let result = loop {
+        if suppress.load(Ordering::Acquire) {
+            attempted_output = false;
+            if let Some((_, flag, _)) = &prefetched {
+                flag.store(true, Ordering::Release);
+            }
+            let _ = take_prefetch(&mut prefetched, cancel).await;
+            if let Some(mut previous) = output.take() {
+                if let Some(live) = previous.live.take() {
+                    live.stop().await;
+                }
+                trace.ended(previous.id, EndedBy::Manual);
+                trace.complete_output(previous.id, Default::default());
+            }
+            endpoint.clear_generation();
+            if let Err(e) = wait_for_return(id, room, cancel).await {
+                break Err(e);
+            }
+            leaving_show = false;
+            entry = EnteredBy::Restart;
+        }
         let mut failure_stage = "media_preparation";
         // The continuous composited cast runs its own loop; it returns here
         // when the picture is pure again or composited output was refused.
@@ -1651,6 +1842,7 @@ async fn play_session(
                     leaving_show = true;
                     continue;
                 }
+                Err(_) if !cancel.is_cancelled() && failed_return(id) => continue,
                 Err(e) if !cancel.is_cancelled() && is_local_pipeline_failure(&e) => {
                     attempted_output = false;
                     if let Err(error) = suspend_failed_output(id, e, "media_pipeline", false) {
@@ -1675,7 +1867,13 @@ async fn play_session(
             }
             Ok(((s.playback_generation, s.position), s.paused))
         })?;
-        if with_app(|app|Ok(app.native().cast.output_enabled && app.native_cast_input()?.current_item.is_some()))? {
+        if with_app(|app| {
+            let available = app.native().cast.output_enabled && app.native_cast_input()?.current_item.is_some();
+            if !available && app.native().cast.handoff.restarting {
+                return Err(error("cast_no_media"));
+            }
+            Ok(available)
+        })? {
         attempted_output = true;
         output = start_output(
                 OutputContext {
@@ -1718,7 +1916,9 @@ async fn play_session(
             if cancel.is_cancelled() {
                 break;
             }
+            if suppress.load(Ordering::Acquire){switch=true;return Ok(());}
             room_health(room, &endpoint, trace, connection, id, cancel, &mut last_health_probe).await?;
+            if suppress.load(Ordering::Acquire){continue;}
             // The device switched to the composited picture: retire this
             // output and hand the receiver to the continuous cast.
             if wants_show(id) {
@@ -2126,37 +2326,48 @@ async fn play_session(
                 // monitor RPC and a command 4s. Check pending commands every
                 // 20ms; dropping a poll future aborts its HTTP request.
                 let poll_started = Instant::now();
+                let mut candidate = monitor.clone();
                 let sample = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => break,
                     _ = command_pending(id) => { next_poll = Instant::now(); continue; },
-                    result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(&client, cancel)) =>
-                        result.unwrap_or_else(|_| monitor.timed_out()),
+                    result = tokio::time::timeout(MONITOR_TIMEOUT, candidate.poll(&client, cancel)) =>
+                        result.unwrap_or_else(|_| candidate.timed_out()),
                 };
+                let transport_observed_at = Instant::now();
+                let transport_failed = matches!(sample.decision, MonitorDecision::TransientFailure | MonitorDecision::Disconnected);
+                let position_read = if !transport_failed && !out.intentional_stop
+                    && position_retry_at.is_none_or(|at| Instant::now() >= at)
+                {
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        _ = command_pending(id) => { next_poll = Instant::now(); continue; },
+                        result = tokio::time::timeout(MONITOR_TIMEOUT, client.position_for(&out.uri, cancel)) => result,
+                    };
+                    let relation = result.as_ref().map(|(_, relation)| *relation).unwrap_or_default();
+                    if !observe_track(id, out.generation, relation, &client, &out.uri, cancel).await {
+                        out.end_progress = EndProgress::default();
+                        continue;
+                    }
+                    Some(result.map(|(op, _)| op))
+                } else {
+                    None
+                };
+                monitor = candidate;
                 network_diagnostics::observe(id,
                     sample.operation.as_ref().and_then(|op| op.stages.first()),
                     sample.operation.is_none() && sample.decision == MonitorDecision::TransientFailure);
                 if let Some(op) = &sample.operation {
                     trace.record_operation(Some(connection), Some(out.id), op);
                 }
-                let transport_failed = matches!(sample.decision, MonitorDecision::TransientFailure | MonitorDecision::Disconnected);
                 if !transport_failed && sample.operation.is_some() {
-                    last_response = Instant::now();
+                    last_response = transport_observed_at;
                 }
                 let old_position = with_app(|app| Ok(app.native().cast.position))?;
-                // Freeze on the observation, before reading position or applying
-                // the fallback clock. Keep the last credible position when a TV
-                // resets RelTime on STOPPED; never add recovery time to resume.
-                if let Some(state) = sample.state {
-                    let running = clock_after_observation(out.clock_running, state);
-                    if running != out.clock_running {
-                        out.start = old_position;
-                        out.began = Instant::now();
-                    }
-                    out.clock_running = running;
-                }
+                // Do not apply even the transport clock until this poll's
+                // TrackURI has been checked against the published generation.
                 let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);
-                let transport_observed_at = Instant::now();
                 let poll_interval = out.last_poll_start.replace(poll_started)
                     .map_or(Duration::from_secs(2), |previous| poll_started.duration_since(previous));
                 let mut measured_progress = None;
@@ -2165,18 +2376,10 @@ async fn play_session(
                 let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
                 let mut measured_now = None;
                 let mut terminal_reset = true;
-                if !transport_failed && !out.intentional_stop
-                    && position_retry_at.is_none_or(|at| Instant::now() >= at)
-                {
+                if let Some(result) = position_read {
                     if position_retry_at.is_some() {
-                        position_retry_at = Some(Instant::now() + POSITION_RETRY);
+                        position_retry_at = Some(poll_started + POSITION_RETRY);
                     }
-                    let result = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => break,
-                        _ = command_pending(id) => { next_poll = Instant::now(); continue; },
-                        result = tokio::time::timeout(MONITOR_TIMEOUT, client.get_position_info(cancel)) => result,
-                    };
                     if sample.decision == MonitorDecision::Disabled && sample.operation.is_none() {
                         // Some receivers only implement the position read.
                         network_diagnostics::observe(id, result.as_ref().ok().and_then(|op| op.stages.first()), result.is_err());
@@ -2259,6 +2462,18 @@ async fn play_session(
                         }
                         Err(_) => { poll.position_error = Some("timeout"); position_failed = true; position_faults = 0; }
                     }
+                }
+                if suppress.load(Ordering::Acquire){continue;}
+                // Freeze on the observation, before reading position or applying
+                // the fallback clock. Keep the last credible position when a TV
+                // resets RelTime on STOPPED; never add recovery time to resume.
+                if let Some(state) = sample.state {
+                    let running = clock_after_observation(out.clock_running, state);
+                    if running != out.clock_running {
+                        out.start = old_position;
+                        out.began = Instant::now();
+                    }
+                    out.clock_running = running;
                 }
                 if let Some(room) = room.as_mut() {
                     room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
@@ -2446,6 +2661,12 @@ async fn play_session(
         Ok(())
     }
     .await;
+        if result.is_err()
+            && !cancel.is_cancelled()
+            && (failed_return(id) || suppress.load(Ordering::Acquire))
+        {
+            continue;
+        }
         if switch && result.is_ok() {
             continue;
         }
@@ -2545,7 +2766,7 @@ async fn play_session(
         // its own bounded protocol timeout and runs concurrently below.
         // next can register a room before any song exists. That connection has
         // no media ownership and must not stop unrelated receiver playback.
-        if attempted_output {
+        if attempted_output && !suppress.load(Ordering::Acquire) {
             let cleanup = CancellationToken::new();
             let timeout = cleanup.clone();
             let timer = tokio::spawn(async move {
@@ -2605,6 +2826,7 @@ async fn play_session(
 
 /// How the continuous composited loop handed the session back.
 enum ShowExit {
+    Held,
     /// The device's picture is pure media again.
     Pure,
     /// Composited output cannot run here: fall back to pure media, reason.
@@ -2631,6 +2853,17 @@ async fn room_health(
     if last_health_probe.is_some_and(|last| Instant::now() < room.next_health_probe(last)) {
         return Ok(());
     }
+    // Serialize admission with a probe which can re-register or release.
+    if !with_app(|app| {
+        let cast = &mut app.native().cast;
+        if cast.operation != id || cast.room_held() {
+            return Ok(false);
+        }
+        cast.handoff.health_running = true;
+        Ok(true)
+    })? {
+        return Ok(());
+    }
     if let Some(stage) = room.renew_announcement(cancel).await {
         trace.purek(connection, &stage);
     }
@@ -2646,6 +2879,7 @@ async fn room_health(
         network_diagnostics::observe(id, Some(&read.stage), false);
     }
     trace.record_purek_operation(connection, &health);
+    update(id, |s| s.handoff.health_running = false);
     *last_health_probe = Some(Instant::now());
     if !matches!(
         health.result,
@@ -2736,6 +2970,7 @@ async fn play_show(
             if cancel.is_cancelled() {
                 return Err(error("cancelled"));
             }
+            if with_app(|app| Ok(app.native().cast.handoff.retiring()))?{return Ok(ShowExit::Held);}
             room_health(
                 room,
                 endpoint,
@@ -2810,6 +3045,7 @@ async fn play_show(
                         return Ok(None);
                     }
                     s.owns_playback = true;
+                    if !s.handoff.restarting {
                     s.paused = s
                         .reconnect
                         .as_ref()
@@ -2821,6 +3057,10 @@ async fn play_show(
                         }
                         s.resume = None;
                         s.published_resume = None;
+                    }
+                    } else {
+                        if input.playback_generation!=s.playback_generation{return Err(error("stale_player"));}
+                        s.paused=false;
                     }
                     s.generation += 1;
                     s.l1 = false;
@@ -2886,6 +3126,7 @@ async fn play_show(
                             "l1_unavailable" => "l1_unavailable",
                             _ => return Err(e),
                         };
+                        if with_app(|app|Ok(app.native().cast.handoff.restarting))?{return Err(e);}
                         return Ok(ShowExit::Refused(reason));
                     }
                 };
@@ -2900,6 +3141,10 @@ async fn play_show(
                             return Err(error("cast_publish_failed"));
                         }
                     };
+                if !with_app(|app|Ok(!app.native().cast.handoff.restarting || app.native_cast_program_matches(playback_generation)))?{
+                    show.stop().await;
+                    return Err(error("stale_player"));
+                }
                 let bytes_before = endpoint.diagnostics().bytes_written;
                 let started = record(
                     trace,
@@ -2942,6 +3187,7 @@ async fn play_show(
                     }
                     // The receiver refused a live MPEG-TS URI: pure media
                     // (file delivery) may still work.
+                    if with_app(|app|Ok(app.native().cast.handoff.restarting))?{return Err(e);}
                     return Ok(ShowExit::Refused("receiver_rejected"));
                 }
                 confirm_reconnected_transport(id, client, trace, connection, output, cancel)
@@ -2949,6 +3195,7 @@ async fn play_show(
                 with_app(|app| {
                     confirm_takeover(app, id, cancel)?;
                     let s = &mut app.native().cast;
+                    s.resumed();
                     s.phase = Phase::Active;
                     s.owns_playback = true;
                     s.l1 = true;
@@ -3061,13 +3308,26 @@ async fn play_show(
             if Instant::now() >= next_poll {
                 next_poll = Instant::now() + Duration::from_secs(2);
                 let poll_started = Instant::now();
+                let mut candidate = monitor.clone();
                 let sample = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(error("cancelled")),
                     _ = command_pending(id) => { next_poll = Instant::now(); continue; },
-                    result = tokio::time::timeout(MONITOR_TIMEOUT, monitor.poll(client, cancel)) =>
-                        result.unwrap_or_else(|_| monitor.timed_out()),
+                    result = tokio::time::timeout(MONITOR_TIMEOUT, candidate.poll(client, cancel)) =>
+                        result.unwrap_or_else(|_| candidate.timed_out()),
                 };
+                // A continuous stream has no useful receiver clock, but its
+                // identity must be verified before echoing Play or re-sending.
+                if room.is_some() && sample.state.is_some(){
+                    let relation=tokio::select!{
+                        biased;
+                        _=cancel.cancelled()=>return Err(error("cancelled")),
+                        _=command_pending(id)=>{next_poll=Instant::now();continue;},
+                        result=tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(&r.uri,cancel))=>result.map(|(_,relation)|relation).unwrap_or_default()
+                    };
+                    if !observe_track(id,r.generation,relation,client,&r.uri,cancel).await{continue;}
+                }
+                monitor = candidate;
                 network_diagnostics::observe(
                     id,
                     sample.operation.as_ref().and_then(|op| op.stages.first()),
@@ -3103,7 +3363,12 @@ async fn play_show(
                         // A pause on the TV remote pauses the Host; the TV
                         // keeps reading the stream, which now holds the frame.
                         TransportState::Paused => {
-                            update(id, |s| s.paused = true);
+                            if update(id, |s| {
+                                s.paused = true;
+                                s.control_busy = true;
+                            }).is_none() {
+                                continue;
+                            }
                             r.show.shared.retarget();
                             let _ = record(
                                 trace,
@@ -3111,6 +3376,7 @@ async fn play_show(
                                 Some(r.output),
                                 soap(client.play(cancel)).await,
                             );
+                            update(id, |s| s.control_busy = s.control.is_some());
                         }
                         TransportState::Stopped | TransportState::NoMedia => {
                             stopped = stopped.saturating_add(1);
@@ -3128,6 +3394,9 @@ async fn play_show(
                     }
                     // A receiver that dropped the stream once gets it again.
                     if !r.restarted {
+                        if update(id, |s| s.control_busy = true).is_none() {
+                            continue;
+                        }
                         r.restarted = true;
                         stopped = 0;
                         let started = record(
@@ -3147,6 +3416,7 @@ async fn play_show(
                                 )
                                 .await,
                         );
+                        update(id, |s| s.control_busy = s.control.is_some());
                         if started.is_ok() {
                             continue;
                         }
@@ -3239,6 +3509,9 @@ pub(super) fn advance(id: u64, generation: u64) -> Result<(), ApiError> {
 }
 
 fn advance_locked(app: &mut crate::app_state::AppState, generation: u64) -> Result<(), ApiError> {
+    if app.native().cast.room_held() {
+        return Err(handoff::held_error());
+    }
     app.native().cast.worker_mutation = true;
     let result = app.native_execute(AppStateRequest::AdvanceToNext {
         schema_version: 1,
@@ -3613,7 +3886,8 @@ fn measured_position(
 pub(super) fn finish_song(id: u64, generation: u64) -> Result<bool, ApiError> {
     with_app(|app| {
         let s = &app.native().cast;
-        if s.operation != id
+        if s.room_held()
+            || s.operation != id
             || s.cancel.is_cancelled()
             || !s.connected
             || !s.output_enabled
@@ -3727,6 +4001,16 @@ async fn start_output(
             let state = &mut app.native().cast;
             if state.operation != resources.id || resources.cancel.is_cancelled() {
                 return Err(error("cancelled"));
+            }
+            if state.handoff.retiring()
+                || (state.handoff.restarting
+                    && (input.playback_generation != anchor.0
+                        || input
+                            .current_item
+                            .as_ref()
+                            .is_none_or(|i| i.cache_status != "ready")))
+            {
+                return Err(error("stale_player"));
             }
             if input
                 .current_item
@@ -3922,6 +4206,7 @@ pub(super) fn seek_applied(at: f64, offset: f64, played: f64) -> bool {
 /// (each SOAP call has its own timeout; a call may end past a deadline).
 async fn seek_started_file(
     client: &ControlClient,
+    uri: &str,
     trace: &SessionTrace,
     connection: u64,
     output_id: u64,
@@ -3973,7 +4258,14 @@ async fn seek_started_file(
         let mut seen = None;
         while Instant::now() < verify_by {
             pause(Duration::from_millis(500)).await?;
-            let op = soap(client.get_position_info(cancel)).await;
+            let Ok((op, relation)) =
+                tokio::time::timeout(MONITOR_TIMEOUT, client.position_for(uri, cancel)).await
+            else {
+                continue;
+            };
+            if relation == TrackRelation::Different {
+                continue;
+            }
             trace.record_operation(Some(connection), Some(output_id), &op);
             if let Ok(Some(at)) = op.result.map(|info| info.position) {
                 let at = at.as_secs_f64();
@@ -4429,6 +4721,17 @@ async fn start_output_once(
         }));
     }
     let sinks = query_capabilities(client, id, trace, connection, Some(output_id), cancel).await;
+    if !with_app(|app| {
+        Ok(!app.native().cast.handoff.restarting
+            || app.native_cast_program_matches(snap.playback_generation))
+    })? {
+        if let Some(producer) = live {
+            producer.stop().await;
+        }
+        endpoint.clear_generation();
+        trace.complete_output(output_id, Default::default());
+        return Err(error("stale_player"));
+    }
     let auto_live = mode == Mode::Live
         && matches!(
             reason,
@@ -4526,6 +4829,7 @@ async fn start_output_once(
         update(id, |s| begin_seek_check(s, file_origin));
         match seek_started_file(
             client,
+            &published.uri,
             trace,
             connection,
             output_id,
@@ -4632,6 +4936,7 @@ async fn start_output_once(
             now: now(),
         })?;
         let s = &mut app.native().cast;
+        s.resumed();
         s.phase = Phase::Active;
         s.owns_playback = true;
         // L1 means the Host's DSP edits reach the receiver: applied live, or
@@ -4693,6 +4998,7 @@ async fn start_output_once(
         return Err(e);
     }
     Ok(Output {
+        uri: published.uri,
         id: output_id,
         generation,
         item,
@@ -4971,6 +5277,7 @@ async fn play_replacement_file(
         } => result?,
     };
     out.generation = generation;
+    out.uri = media.uri;
     out.start = position;
     out.began = Instant::now();
     out.last_position = None;
@@ -5128,6 +5435,7 @@ async fn command_pending(id: u64) {
         if with_app(|app| {
             let cast = &app.native().cast;
             Ok(cast.operation != id
+                || cast.handoff.retiring()
                 || cast.control.is_some()
                 || cast.output_enabled != cast.owns_playback)
         })

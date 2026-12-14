@@ -3,6 +3,34 @@
 use super::*;
 
 #[test]
+fn retained_check_never_registers_or_releases_on_a_route_or_identity_change() {
+    let fixture = Fixture::start(vec![
+        device("uuid:fixture", false),
+        authorized(),
+        device("uuid:fixture", true),
+        device("uuid:fixture", true),
+        device("uuid:other", true),
+        authorized(),
+    ]);
+    let mut session = connect(&client(), &fixture).result.unwrap();
+    let cancel = CancellationToken::new();
+    assert_eq!(run(session.check_retained(&cancel)), Ok(()));
+    session.client.route_lookup = |_| Ok(Ipv4Addr::new(127, 0, 0, 2));
+    assert_eq!(
+        run(session.check_retained(&cancel)),
+        Err(PureKErrorCode::RouteChanged)
+    );
+    session.client.route_lookup = |_| Ok(Ipv4Addr::LOCALHOST);
+    assert_eq!(
+        run(session.check_retained(&cancel)),
+        Err(PureKErrorCode::IdentityChanged)
+    );
+    assert!(session.is_registered());
+    run(session.release()).result.unwrap();
+    assert_eq!(fixture.join().len(), 6);
+}
+
+#[test]
 fn home_code_pairs_the_routed_host_ip_before_description_then_can_control_and_revoke() {
     let host = Ipv4Addr::new(127, 0, 0, 2);
     let mut client = client();

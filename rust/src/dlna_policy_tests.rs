@@ -154,6 +154,32 @@ fn parse(source: &str) -> Result<RendererDescription, PolicyError> {
     )
 }
 
+#[test]
+fn track_uri_distinguishes_opaque_urls_and_missing_receiver_data() {
+    let published = "http://receiver.test/a?x=1&y=2";
+    for (field, expected) in [
+        ("", TrackRelation::Unknown),
+        ("<TrackURI/>", TrackRelation::Unknown),
+        (
+            "<TrackURI>NOT_IMPLEMENTED</TrackURI>",
+            TrackRelation::Unknown,
+        ),
+        (
+            "<TrackURI>http://receiver.test/a?x=1&amp;y=2</TrackURI>",
+            TrackRelation::Same,
+        ),
+        (
+            "<TrackURI>http://receiver.test/a?x=1&amp;y=3</TrackURI><RelTime>broken</RelTime>",
+            TrackRelation::Different,
+        ),
+    ] {
+        assert_eq!(
+            track_relation(&response("GetPositionInfo", field), published),
+            expected
+        );
+    }
+}
+
 fn response(action: &str, fields: &str) -> String {
     format!(
         "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:{action}Response xmlns:u=\"{AV_TRANSPORT}1\">{fields}</u:{action}Response></s:Body></s:Envelope>"

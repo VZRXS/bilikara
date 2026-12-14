@@ -217,6 +217,9 @@ impl State {
             "measured_adjust_latency_ms":null,"position_source":"sender_estimate",
             "thermal_status":null,"thermal_headroom":null,
             "failure":if host {self.failure()} else {Value::Null}});
+        if let Some(handoff) = self.room_handoff(host, current) {
+            projection["room_handoff"] = handoff;
+        }
         if status == "waiting" {
             match current.map(|i| i.cache_status.as_str()) {
                 None => projection["waiting_reason"] = json!("song"),

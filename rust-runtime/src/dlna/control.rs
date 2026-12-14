@@ -699,11 +699,26 @@ impl ControlClient {
         )
     }
     pub async fn get_position_info(&self, cancel: &CancellationToken) -> Operation<PositionInfo> {
-        parsed(
-            self.transport(SoapAction::GetPositionInfo, &[("InstanceID", "0")], cancel)
-                .await,
-            parse_position_info,
-        )
+        self.position_for("", cancel).await.0
+    }
+
+    pub(crate) async fn position_for(
+        &self,
+        published: &str,
+        cancel: &CancellationToken,
+    ) -> (Operation<PositionInfo>, dlna_policy::TrackRelation) {
+        let response = self
+            .transport(SoapAction::GetPositionInfo, &[("InstanceID", "0")], cancel)
+            .await;
+        // Even a malformed RelTime must not hide a valid foreign TrackURI.
+        let relation = response
+            .result
+            .as_ref()
+            .ok()
+            .filter(|_| !published.is_empty())
+            .map(|body| dlna_policy::track_relation(body, published))
+            .unwrap_or_default();
+        (parsed(response, parse_position_info), relation)
     }
 
     pub async fn get_volume(&self, cancel: &CancellationToken) -> Operation<u8> {
@@ -778,7 +793,7 @@ pub enum MonitorDecision {
 /// Per-worker observation bookkeeping, never playback or playlist authority.
 /// Call every two seconds; stopped/no-media observations are returned to AppState
 /// for duration-aware end-of-song handling, never treated as transport failures.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TransportMonitor {
     retry_at: Option<Instant>,
     retry_step: usize,

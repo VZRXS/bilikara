@@ -916,6 +916,31 @@ pub struct PositionInfo {
     pub duration: Option<Duration>,
 }
 
+/// Never return the receiver's (possibly private) media address to callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TrackRelation {
+    Same,
+    Different,
+    #[default]
+    Unknown,
+}
+
+pub fn track_relation(source: &str, published: &str) -> TrackRelation {
+    let Ok(fields) = response_fields(source, SoapAction::GetPositionInfo) else {
+        return TrackRelation::Unknown;
+    };
+    match fields
+        .iter()
+        .find(|(key, _)| key == "TrackURI")
+        .map(|(_, value)| value.trim())
+    {
+        None | Some("") => TrackRelation::Unknown,
+        Some(uri) if uri.eq_ignore_ascii_case("NOT_IMPLEMENTED") => TrackRelation::Unknown,
+        Some(uri) if uri == published => TrackRelation::Same,
+        Some(_) => TrackRelation::Different,
+    }
+}
+
 pub fn parse_position_info(source: &str) -> Result<PositionInfo, PolicyError> {
     let fields = response_fields(source, SoapAction::GetPositionInfo)?;
     let time = |key| {

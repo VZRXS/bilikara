@@ -583,7 +583,8 @@ impl Generator {
                             } else {
                                 let ended = with_app(|app| {
                                     let cast = &app.native().cast;
-                                    if (cast.operation, cast.generation) != self.identity
+                                    if cast.room_held()
+                                        || (cast.operation, cast.generation) != self.identity
                                         || self.cancelled()
                                     {
                                         return Err(ApiError::new(
@@ -1114,7 +1115,8 @@ impl Generator {
                         {
                             match with_app(|app| {
                                 let cast = &app.native().cast;
-                                if (cast.operation, cast.generation) != identity
+                                if cast.room_held()
+                                    || (cast.operation, cast.generation) != identity
                                     || !cast.owns_playback
                                     || stream.cancellation().load(Ordering::Acquire)
                                     || !app.native_cast_program_matches(watched.generation)

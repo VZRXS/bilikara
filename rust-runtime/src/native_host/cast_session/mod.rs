@@ -8,6 +8,7 @@ use crate::dlna::{
 };
 use std::sync::Arc;
 
+mod handoff;
 mod l1;
 mod media;
 pub(crate) mod overlay;
@@ -31,6 +32,7 @@ pub(crate) enum Phase {
     Discovering,
     Connecting,
     Active,
+    Yielded,
     Recovering,
     WaitingNetwork,
 }
@@ -105,6 +107,7 @@ pub(crate) enum Control {
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub(super) handoff: handoff::Handoff,
     /// Last recovery identifier issued (Reconnect::id).
     pub(super) recovery_seq: u64,
     /// The Disconnect operation whose recovery exit already handed back to
@@ -343,6 +346,7 @@ impl State {
             .cloned()
             .unwrap_or_default();
         json!({"self_test":self.self_test.snapshot(),"phase":self.projected_phase(),"owns_playback":self.owns_playback,
+            "handoff_binding":self.handoff_binding(),
             "auto_reconnect":self.auto_reconnect_snapshot(),"waiting_network":self.wait_snapshot(),
             "discovery_outcome":self.discovery_outcome,"discovery_hint":self.discovery_hint,
             "network_hint":self.network_facts.network_hint(),"network_facts":self.network_facts,
@@ -437,6 +441,7 @@ impl State {
             self.discovery_hint = None;
         }
         self.held_output = None;
+        self.handoff = Default::default();
         self.reconnect = None;
         self.local_handback = None;
         if matches!(&request, Request::Connect { .. }) {
@@ -545,6 +550,9 @@ impl State {
     /// the recovery instead of silently giving up the cast or dropping the
     /// command; the user chooses local playback or an immediate retry.
     pub(crate) fn recovery_error(&self) -> Option<ApiError> {
+        if self.handoff.blocked() {
+            return Some(handoff::held_error());
+        }
         let recovery = self.recovery()?;
         let mut error = ApiError::new(409, "cast_recovering", "投屏正在恢复连接");
         error.extra = json!({"recovery":recovery});
@@ -552,6 +560,9 @@ impl State {
     }
 
     pub(crate) fn volume_control(&self) -> Option<&'static str> {
+        if self.handoff.blocked() {
+            return None;
+        }
         self.owns_playback.then(|| {
             if self.volume_host_gain {
                 "host_gain"
@@ -573,6 +584,7 @@ impl State {
 
     pub(crate) fn receiver_volume_connection(&self) -> Option<u64> {
         (self.owns_playback
+            && !self.handoff.blocked()
             && self.output_enabled
             && !self.volume_host_gain
             && self.receiver_volume.declared())
@@ -740,6 +752,14 @@ pub(super) fn route(
             ));
         }
         validate_cast_request(app, context, method, body)?;
+        if matches!(path, "/api/cast/yield" | "/api/cast/resume") {
+            return handoff::request(app, path, body);
+        }
+        if app.native().cast.handoff.blocked()
+            && !matches!(path, "/api/cast/disconnect" | "/api/cast/mark-problem")
+        {
+            return Err(handoff::held_error());
+        }
         if path == "/api/cast/mark-problem" {
             if !body.as_object().is_some_and(serde_json::Map::is_empty) {
                 return Err(ApiError::invalid("Expected an empty problem marker"));
@@ -1097,6 +1117,9 @@ fn connect(
         app.native_authorize(identity, true)?;
         validate_cast_request(app, context, method, body)?;
         let cast = &app.native().cast;
+        if cast.room_held() {
+            return Err(handoff::held_error());
+        }
         if cast.pipeline_running || cast.self_test.running {
             let reason = if cast.self_test.running {
                 "self_test"

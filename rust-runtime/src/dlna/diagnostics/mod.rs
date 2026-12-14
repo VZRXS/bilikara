@@ -5,6 +5,7 @@
 //! bilikara-next 7750dca, native_host/purek/trace.rs (MIT), including 0870f2b.
 //! Copyright (c) 2026 bilikara contributors. See NOTICE.md and README.md.
 mod evidence;
+pub(crate) use evidence::RoomEvidence;
 use evidence::SessionEvidence;
 pub(crate) use evidence::{EndCheck, EndDurationSource, EndGrace, EndMechanism, TransportPoll};
 mod playback;

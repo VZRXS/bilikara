@@ -105,6 +105,10 @@ struct ReceiverState {
     set_uris: Vec<String>,
     uri: Option<String>,
     reported_uri: Option<String>,
+    track_uri: Option<String>,
+    stale_once: bool,
+    gated: bool,
+    gate_confirmation: bool,
     releases: usize,
     bytes: u64,
 }
@@ -171,6 +175,10 @@ impl Receiver {
             set_uris: Vec::new(),
             uri: None,
             reported_uri: None,
+            track_uri: None,
+            stale_once: false,
+            gated: false,
+            gate_confirmation: false,
             releases: 0,
             bytes: 0,
         }));
@@ -495,24 +503,39 @@ impl Receiver {
                                 .map(|s| s.replace('&', "&amp;"))
                                 .unwrap_or_default()
                         ),
-                        "GetPositionInfo" => format!(
-                            "<Track>1</Track><TrackDuration>{}</TrackDuration><RelTime>{}</RelTime>",
-                            if state.no_position {
-                                "NOT_IMPLEMENTED".into()
+                        "GetPositionInfo" => {
+                            let uri = if std::mem::take(&mut state.stale_once) {
+                                Some("http://fixture.invalid/previous")
                             } else {
-                                time(state.duration)
-                            },
-                            if state.no_position {
-                                "NOT_IMPLEMENTED".into()
-                            } else {
-                                if state.millisecond_rel_time {
-                                    format!("{}.{:03}", time(state.position), state.position_ms)
+                                state.track_uri.as_deref()
+                            };
+                            format!(
+                                "<Track>1</Track>{}<TrackDuration>{}</TrackDuration><RelTime>{}</RelTime>",
+                                uri.map(|uri| format!(
+                                    "<TrackURI>{}</TrackURI>",
+                                    uri.replace('&', "&amp;")
+                                ))
+                                .unwrap_or_default(),
+                                if state.no_position {
+                                    "NOT_IMPLEMENTED".into()
                                 } else {
-                                    time(state.position)
+                                    time(state.duration)
+                                },
+                                if state.no_position {
+                                    "NOT_IMPLEMENTED".into()
+                                } else {
+                                    if state.millisecond_rel_time {
+                                        format!("{}.{:03}", time(state.position), state.position_ms)
+                                    } else {
+                                        time(state.position)
+                                    }
                                 }
-                            }
-                        ),
+                            )
+                        }
                         "SetDeviceAuthorization" => {
+                            if state.gate_confirmation && field(&raw, "Enable") == Some("1") {
+                                state.gated = true;
+                            }
                             if field(&raw, "Enable") == Some("0") {
                                 state.releases += 1;
                                 releasing.store(true, Ordering::Release);
@@ -549,6 +572,8 @@ impl Receiver {
                             ),
                         )
                     }
+                } else if state.gated {
+                    (204, String::new())
                 } else if state
                     .description_resource
                     .is_some_and(|path| raw.split_ascii_whitespace().nth(1) != Some(path))

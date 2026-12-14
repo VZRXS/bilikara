@@ -501,6 +501,43 @@ impl std::fmt::Debug for Session {
     }
 }
 impl Session {
+    /// Read-only check before an explicit return. Unlike poll_health, this must
+    /// never change a binding, release it or register on another interface.
+    pub(crate) async fn check_retained(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(), PureKErrorCode> {
+        let registration = self
+            .registration
+            .as_ref()
+            .filter(|_| !self.closed)
+            .ok_or(PureKErrorCode::AuthorizationRequired)?;
+        let route = self
+            .client
+            .route(self.target, &mut self.context.clone(), cancel)
+            .map_err(|e| e.code)?;
+        if route != registration.local {
+            return Err(PureKErrorCode::RouteChanged);
+        }
+        let description = self
+            .read_description(Phase::Confirm, cancel)
+            .await
+            .0
+            .map_err(|e| e.code)?;
+        let previous = self
+            .description
+            .as_ref()
+            .ok_or(PureKErrorCode::Description)?;
+        if !description.udn.eq_ignore_ascii_case(&previous.udn)
+            || description.manager != previous.manager
+            || description.av_transport != previous.av_transport
+            || description.rendering != previous.rendering
+        {
+            return Err(PureKErrorCode::IdentityChanged);
+        }
+        Ok(())
+    }
+
     pub fn context(&self) -> &DeviceContext {
         &self.context
     }
