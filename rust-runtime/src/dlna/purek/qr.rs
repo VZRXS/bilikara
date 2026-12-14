@@ -124,6 +124,19 @@ impl Room {
         Self::parse_on(raw, NetworkPolicy::Lan)
     }
 
+    /// Include the parsed destination and the outer room/bill binding.
+    /// The caller holds a new random salt for a single failed attempt.
+    pub(crate) fn retry_key(&self, salt: &[u8; 32]) -> [u8; 16] {
+        let mut digest = Sha256::new();
+        digest.update(salt);
+        digest.update(self.description.as_str().as_bytes());
+        digest.update([0]);
+        digest.update(self.token.as_bytes());
+        digest.update([0]);
+        digest.update(self.authorization_url.as_bytes());
+        digest.finalize()[..16].try_into().expect("SHA-256 prefix")
+    }
+
     pub fn facts(&self) -> &QrFacts {
         &self.facts
     }

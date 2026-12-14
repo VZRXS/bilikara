@@ -1157,16 +1157,60 @@ async fn connect(
             .as_ref()
             .is_some_and(|room| room.kind() == purek::RoomKind::Ktv);
     let mut room = None;
-    let renderer = if let Some(parsed) = qr.clone() {
+    let renderer = if let Some(parsed) = qr.as_ref() {
         let approval = if confirmed {
             purek::AddressApproval::ConfirmHostname
         } else {
             purek::AddressApproval::LanLiteralOnly
         };
-        let operation = pairing_client(Some(&parsed))
-            .connect_parsed(Ok(parsed), approval, cancel, Instant::now())
+        let (network, room_generation, relation) = with_app(|app| {
+            let session = app.native();
+            let network = session.network.generation();
+            let cast = &mut session.cast;
+            if cast.operation != id || cancel.is_cancelled() {
+                return Err(error("cancelled"));
+            }
+            if cast.reconnect.is_some() {
+                cast.check_scan(Some(parsed), network)?;
+            }
+            Ok((
+                network,
+                cast.room_generation,
+                cast.qr_retry.begin(parsed, network),
+            ))
+        })?;
+        let operation = pairing_client(Some(parsed))
+            .connect_parsed(Ok(parsed.clone()), approval, cancel, Instant::now())
             .await;
         trace.record_purek_operation(connection, &operation);
+        trace.pairing_result(relation, &operation);
+        // Never exit through the bookkeeping branch: a successfully registered
+        // lease still needs admission or cleanup below.
+        let _ = with_app(|app| {
+            if let Some(grant) = assisted
+                && super::super::purek::assistance::check_current(
+                    app,
+                    &grant.remote,
+                    (&grant.request, &grant.epoch),
+                )
+                .is_err()
+            {
+                return Ok(());
+            }
+            let session = app.native();
+            if session.cast.operation == id
+                && session.cast.room_generation == room_generation
+                && !cancel.is_cancelled()
+                && network == session.network.generation()
+            {
+                session.cast.qr_retry.finish(
+                    parsed,
+                    network,
+                    operation.result.as_ref().err().map(|error| error.code),
+                );
+            }
+            Ok(())
+        });
         if operation.result.is_err() {
             record_room_failure(id, &operation);
         }

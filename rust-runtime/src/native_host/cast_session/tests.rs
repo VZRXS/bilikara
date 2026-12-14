@@ -609,12 +609,15 @@ impl Receiver {
         crate::dlna::session_fixture::renderer(&location, &description)
     }
     fn qr(&self) -> String {
+        self.qr_with_token("test-secret-token")
+    }
+    fn qr_with_token(&self, token: &str) -> String {
         use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         let mut inner = url::Url::parse("https://conn.dolphinstar.cn/Remote").unwrap();
         inner
             .query_pairs_mut()
             .append_pair("url", &format!("http://{}/room", self.address))
-            .append_pair("token", "test-secret-token")
+            .append_pair("token", token)
             .append_pair("name", "Test Room")
             .append_pair("appid", "test-app");
         let mut outer = url::Url::parse("https://wx.chunk.cn/projection/login").unwrap();
@@ -626,6 +629,9 @@ impl Receiver {
         outer.into()
     }
 }
+
+#[path = "tests/qr_retry.rs"]
+mod qr_retry;
 
 #[path = "tests/android_output.rs"]
 mod android_output;

@@ -1522,6 +1522,18 @@ fn stage_candidate(
     let candidate_id = random_id()?;
     let state = app.native();
     let authorization = room.authorization_url().map(str::to_owned);
+    if let Err(error) = state
+        .cast
+        .check_scan(room.authorization.as_ref(), state.network.generation())
+    {
+        // Permission and the still-accepted connection were checked above.
+        // Publish only the allowlisted result, never the candidate or its key.
+        if error.code == "purek_qr_unchanged" {
+            state.ktv.session.as_mut().unwrap().error = Some(error.code.clone());
+            state.revision += 1;
+        }
+        return Err(error);
+    }
     state.cast.cancel_discovery();
     state.cast.room_generation += 1;
     state.cast.room_error = None;
@@ -1529,6 +1541,7 @@ fn stage_candidate(
     let session = state.ktv.session.as_mut().unwrap();
     session.room_generation = state.cast.room_generation;
     session.phase = Phase::AuthorizationPending;
+    session.error = None;
     let owner = CandidateBinding::new(session, &state.state_epoch);
     state.ktv.candidate = Some(Candidate {
         id: candidate_id,

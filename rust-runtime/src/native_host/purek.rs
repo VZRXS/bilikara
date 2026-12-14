@@ -174,6 +174,9 @@ pub(super) fn route(
         if let Some(reason) = reason {
             return Err(busy(app, reason));
         }
+        session
+            .cast
+            .check_scan(room.authorization.as_ref(), session.network.generation())?;
         session.cast.cancel_discovery();
         session.cast.room_generation += 1;
         session.cast.room_error = None;

@@ -13,6 +13,7 @@ mod media;
 pub(crate) mod overlay;
 pub(super) mod pipeline;
 mod projection;
+mod qr_retry;
 mod receiver_volume;
 pub(crate) use receiver_volume::Level as ReceiverLevel;
 pub(super) mod self_test;
@@ -123,6 +124,7 @@ pub(crate) struct State {
     pub room_error: Option<String>,
     // Sanitized next-compatible code/stage derived from the failed transport operation.
     pub room_failure: Option<(String, &'static str)>,
+    pub(super) qr_retry: qr_retry::Retry,
     // Local output failures do not revoke the receiver connection or room lease.
     pub output_failure: Option<(String, &'static str)>,
     /// Nonterminal track-switch result for the current output.
@@ -1140,10 +1142,15 @@ fn connect(
         {
             let room = if let Some(url) = body["url"].as_str().or(body["description_url"].as_str())
             {
-                super::purek::Room::from_input_at(
+                let session = app.native();
+                let scanned = super::purek::Room::from_input_at(
                     url,
-                    app.native().cast.discovered_pairing_location(None),
-                )?
+                    session.cast.discovered_pairing_location(None),
+                )?;
+                session
+                    .cast
+                    .check_scan(scanned.authorization.as_ref(), session.network.generation())?;
+                scanned
             } else {
                 if super::purek::assistance::staged_room(app.native()) {
                     return Err(ApiError::new(
@@ -1198,6 +1205,12 @@ fn connect(
             ),
             (None, _) => None,
         };
+        if let Some(PairingRoom::Prepared(room)) = &qr {
+            let session = app.native();
+            session
+                .cast
+                .check_scan(Some(room), session.network.generation())?;
+        }
         let ktv = matches!(&qr, Some(PairingRoom::Prepared(room))
             if room.kind() == crate::dlna::purek::RoomKind::Ktv);
         let renderer = if qr.is_some() {

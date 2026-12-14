@@ -85,8 +85,19 @@ pub(crate) struct TransportPoll {
     pub intentional_stop: bool,
 }
 
+#[derive(Clone, Serialize)]
+struct PairingEvidence {
+    qr_relation: &'static str,
+    repeat_blocked: bool,
+    description: &'static str,
+    registration: &'static str,
+    confirmation: &'static str,
+}
+
 #[derive(Clone, Default, Serialize)]
 pub(super) struct SessionEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing: Option<PairingEvidence>,
     pub(super) end_mechanism: Option<EndMechanism>,
     http: VecDeque<EndpointEvidence>,
     health_failures: Vec<HealthRead>,
@@ -197,6 +208,31 @@ impl State {
 }
 
 impl SessionTrace {
+    pub(crate) fn pairing_result<T>(
+        &self,
+        relation: &'static str,
+        operation: &purek::PureKOperation<T>,
+    ) {
+        let outcome = |phase| match operation.stages.iter().rev().find(|s| s.phase == phase) {
+            None => "not_attempted",
+            Some(s) if s.stage.result.is_ok() => "ok",
+            Some(_) => "failed",
+        };
+        self.lock().evidence.pairing = Some(PairingEvidence {
+            qr_relation: relation,
+            repeat_blocked: false,
+            description: outcome(purek::Phase::DescriptionBefore),
+            registration: outcome(purek::Phase::Register),
+            confirmation: outcome(purek::Phase::Confirm),
+        });
+    }
+    pub(crate) fn pairing_rescan(&self, relation: &'static str, blocked: bool) {
+        if let Some(pairing) = self.lock().evidence.pairing.as_mut() {
+            pairing.qr_relation = relation;
+            pairing.repeat_blocked = blocked;
+        }
+    }
+
     pub(crate) fn end_mechanism(&self, mechanism: EndMechanism) {
         let mut s = self.lock();
         if s.archive_state == ArchiveState::ReceiverConnection {

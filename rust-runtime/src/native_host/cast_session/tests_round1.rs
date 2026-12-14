@@ -633,8 +633,24 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
             assert_eq!(rejected["purek"]["error_code"], "purek_authorization");
             assert_eq!(rejected["purek"]["error_stage"], "authorization");
             assert_eq!(rejected["purek"]["connected"], false);
-            host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
-                .unwrap();
+            let actions = receiver.state.lock().unwrap().actions.clone();
+            let repeat = host
+                .post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+                .unwrap_err();
+            assert_eq!(
+                (repeat.status, repeat.code.as_str()),
+                (409, "purek_qr_unchanged")
+            );
+            assert_eq!(receiver.state.lock().unwrap().actions, actions);
+            assert_eq!(
+                host.snapshot()["purek"]["error_code"],
+                "purek_authorization"
+            );
+            host.post(
+                "/api/purek/prepare",
+                json!({"qr_url":receiver.qr_with_token("refreshed-room-token")}),
+            )
+            .unwrap();
             assert_eq!(host.snapshot()["purek"]["error_code"], Value::Null);
             assert_eq!(host.snapshot()["purek"]["error_stage"], Value::Null);
         }
