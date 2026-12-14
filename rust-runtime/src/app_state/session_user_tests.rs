@@ -44,6 +44,166 @@ fn id(app: &AppState, name: &str) -> String {
     app.data.as_ref().unwrap().session_user_ids[name].clone()
 }
 
+fn orders(snapshot: &AppSnapshot) -> Value {
+    let entries = json!(snapshot.session_user_entries);
+    json!(
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| &u["join_order"])
+            .collect::<Vec<_>>()
+    )
+}
+
+#[test]
+fn join_order_follows_ids_across_edits_and_resets_only_for_a_new_room() {
+    let mut app = fixture();
+    let alice = id(&app, "Alice");
+    let bob = id(&app, "Bob");
+    let dana = id(&app, "Dana");
+    let before = app.data.as_ref().unwrap().snapshot().unwrap();
+    assert_eq!(orders(&before), json!([0, 1, 2, 3]));
+    let renamed = edit(
+        &mut app,
+        json!({"action":"rename","user_id":alice,"name":"Aimer"}),
+    );
+    assert_eq!(orders(&renamed), json!([0, 1, 2, 3]));
+    let moved = edit(
+        &mut app,
+        json!({"action":"reorder","user_ids":[dana],"before_user_id":alice}),
+    );
+    assert_eq!(orders(&moved), json!([3, 0, 1, 2]));
+    let removed = edit(&mut app, json!({"action":"remove","user_ids":[bob]}));
+    assert_eq!(orders(&removed), json!([3, 0, 2]));
+    let joined = command(
+        &mut app,
+        json!({"schema_version":1,"command":"add_session_user","name":"Bob","now":4.0}),
+    );
+    assert_eq!(orders(&joined), json!([3, 0, 2, 4]));
+    assert_ne!(id(&app, "Bob"), bob);
+    let new_room = command(
+        &mut app,
+        json!({"schema_version":1,"command":"begin_session",
+        "new_session":{"file_name":"new.json","session_started_at":5.0},"now":5.0}),
+    );
+    assert_eq!(orders(&new_room), json!([0, 1, 2, 3]));
+}
+
+#[test]
+fn join_order_and_requester_projection_use_present_ids_on_both_transports() {
+    let mut app = fixture();
+    let alice = id(&app, "Alice");
+    let bob = id(&app, "Bob");
+    add(&mut app, "current", "Alice", None);
+    add(&mut app, "waiting", "Bob", None);
+    let renamed = edit(
+        &mut app,
+        json!({"action":"rename","user_id":alice,"name":"Aimer"}),
+    );
+    for view in [json!(project_remote_state(&renamed)), json!(renamed)] {
+        assert_eq!(view["session_user_entries"][0]["join_order"], 0);
+        assert_eq!(view["session_user_entries"][0]["name"], "Aimer");
+        assert_eq!(view["current_item"]["requester_name"], "Alice");
+        assert_eq!(view["current_item"]["requester_user_id"], alice);
+        assert_eq!(view["playlist"][0]["requester_user_id"], bob);
+    }
+    edit(&mut app, json!({"action":"remove","user_ids":[alice,bob]}));
+    let rejoined = command(
+        &mut app,
+        json!({"schema_version":1,"command":"add_session_user","name":"Alice","now":4.0}),
+    );
+    for view in [json!(rejoined), json!(project_remote_state(&rejoined))] {
+        assert_eq!(
+            view["current_item"].get("requester_user_id"),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            view["playlist"][0].get("requester_user_id"),
+            Some(&Value::Null)
+        );
+        assert_eq!(view["current_item"]["requester_name"], "Alice");
+    }
+}
+
+#[test]
+fn join_order_does_not_assign_a_legacy_guest_to_a_later_namesake_on_restart() {
+    let mut app = AppState::default();
+    let mut song = video("guest");
+    song["requester_name"] = json!("Guest");
+    command(
+        &mut app,
+        json!({"schema_version":1,"command":"initialize","state":{
+            "session_started_at":1,"session_played_file":"guest.json","updated_at":1,"current_item":song
+        }}),
+    );
+    let before = command(
+        &mut app,
+        json!({"schema_version":1,"command":"add_session_user","name":"Guest","now":2.0}),
+    );
+    let seed = app.data.as_ref().unwrap().native_checkpoint();
+    let after = command(
+        &mut AppState::default(),
+        json!({"schema_version":1,"command":"initialize","state":seed}),
+    );
+    for snapshot in [before, after] {
+        assert_eq!(
+            json!(snapshot)["current_item"].get("requester_user_id"),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            json!(project_remote_state(&snapshot))["current_item"].get("requester_user_id"),
+            Some(&Value::Null)
+        );
+    }
+}
+
+#[test]
+fn join_order_missing_for_one_member_skips_only_their_public_identity() {
+    let mut app = fixture();
+    let original = app.data.as_ref().unwrap().session_join_order.clone();
+    let alice = id(&app, "Alice");
+    command(
+        &mut app,
+        json!({"schema_version":1,"command":"add_session_user","name":"Eve","now":2.0}),
+    );
+    let eve = id(&app, "Eve");
+    add(&mut app, "current", "Eve", None);
+    add(&mut app, "waiting", "Alice", None);
+
+    // Simulate a roster update that missed the corresponding order allocation.
+    let data = app.data.as_mut().unwrap();
+    data.session_join_order = original;
+    let snapshot = data.snapshot().unwrap();
+    assert_eq!(orders(&snapshot), json!([0, 1, 2, 3]));
+    assert!(snapshot.session_user_entries.iter().all(|u| u.id != eve));
+    for view in [json!(snapshot), json!(project_remote_state(&snapshot))] {
+        assert_eq!(view["current_item"]["requester_name"], "Eve");
+        assert_eq!(
+            view["current_item"].get("requester_user_id"),
+            Some(&Value::Null)
+        );
+        assert_eq!(view["playlist"][0]["requester_user_id"], alice);
+    }
+    assert_eq!(data.requester_user_ids["current"], eve);
+}
+
+#[test]
+fn join_order_rejects_duplicate_or_reused_checkpoint_numbers() {
+    let app = fixture();
+    let alice = id(&app, "Alice");
+    let original = json!(app.data.as_ref().unwrap().native_checkpoint());
+    for invalid in [json!(1), json!(4)] {
+        let mut seed = original.clone();
+        seed["session_join_order"]["by_id"][&alice] = invalid;
+        let response = AppState::default().execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: serde_json::from_value(seed).unwrap(),
+        });
+        assert_eq!(response.error().unwrap().kind, "invalid_initial_state");
+    }
+}
+
 #[test]
 fn rename_keeps_request_labels_order_program_and_singer_identity() {
     let mut app = fixture();

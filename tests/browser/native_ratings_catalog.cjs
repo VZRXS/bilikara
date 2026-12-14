@@ -205,15 +205,26 @@ async function until(fn, label, timeout=5000) {const deadline=performance.now()+
   // Compare every request field/order, excluding only its seven live progress fields.
   const cacheProgressFields=new Set(["cache_status","cache_progress","cache_activity_at","cache_download_current_bytes","cache_download_total_bytes","cache_download_tracks","cache_message"]);
   const requestSnapshot=playlist=>playlist.map(item=>Object.fromEntries(Object.entries(item).filter(([key])=>!cacheProgressFields.has(key))));
-  const stablePlaylist=requestSnapshot((await okay("/api/state",undefined,hostCookie)).playlist);
+  const beforeRemoval=await okay("/api/state",undefined,hostCookie);
+  const removedId=beforeRemoval.session_user_entries.find(user=>user.name==="Renamed")?.id;
+  assert.match(removedId||"",/^[0-9a-f]{64}$/,"Renamed is a present member before removal");
+  const queuedPlaylist=requestSnapshot(beforeRemoval.playlist);
   await fixture("control?metadata=hold");metadata=(await stats()).counts.metadata;
   const removedOwner=add({allow_repeat:true},remoteCookie);
   await until(async()=>(await stats()).counts.metadata>metadata,"owner's delayed add");
   await okay("/api/session-users/remove",{name:"Renamed"},hostCookie);
+  // A departed member keeps the request-time label on already queued songs;
+  // the public member ID names present members only, so it becomes null.
+  // Nothing else about those songs, or any other song, changes.
+  const stablePlaylist=requestSnapshot((await okay("/api/state",undefined,hostCookie)).playlist);
+  assert.ok(queuedPlaylist.filter(item=>item.requester_user_id===removedId).length>0,"Renamed has queued songs");
+  assert.deepEqual(stablePlaylist,queuedPlaylist.map(item=>item.requester_user_id===removedId?{...item,requester_user_id:null}:item),
+    "removing a member clears only the member ID of their queued songs");
   await fixture("control?metadata=release");
   const removedResult=await removedOwner;
   assert.equal(removedResult.status,409);
   assert.equal(removedResult.body.code,"identity_required","removed stable identity cannot authorize a late add");
+  // The rejected late add leaves the post-removal queue exactly as it was.
   assert.deepEqual(requestSnapshot((await okay("/api/state",undefined,hostCookie)).playlist),stablePlaylist);
   assert.equal(await appendCount(),stableAppends);
   await fixture("control?metadata=hold&rating=hold");metadata=(await stats()).counts.metadata;

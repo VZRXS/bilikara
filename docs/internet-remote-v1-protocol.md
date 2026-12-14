@@ -90,6 +90,14 @@ all connected bindings, without rewriting existing request/history labels.
 The sanitized state carries ordered `session_user_entries` and a roster
 version. Renames preserve the user ID; removal and same-name registration do
 not reuse it. Metadata fetches retain the admitted ID/name/session generation.
+Each entry carries a zero-based integer `join_order`. Reordering or renaming
+members preserves it. Leaving and rejoining allocates a fresh number. Old
+checkpoints acquire numbers once in their saved roster order. Both the current
+item and waiting items expose `requester_user_id` as the stable ID while that
+member is present, otherwise JSON null. The request-time `requester_name`
+remains unchanged. These V1 response fields are additive. Older Hosts can omit
+them, and clients must not infer an ID from a matching name. They grant no
+permission and do not affect queue order or request validation.
 An older Host remains usable for registration, but the new Remote disables
 rename rather than emulating it with registration.
 Maintenance operations such as application updates, diagnostics, downloader

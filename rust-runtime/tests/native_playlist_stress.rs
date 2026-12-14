@@ -35,7 +35,7 @@ impl Session {
             .unwrap()
         };
         let mut response = serde_json::to_value(state.execute(request)).unwrap();
-        // Ownership is persisted privately, rather than exposed by the public snapshot.
+        // Private ownership survives departures even when the public ID becomes null.
         // Attach that actual persistence projection only inside this test harness.
         let owners = response["persistence"]["requester_user_ids"].clone();
         let response_cursor = response["persistence"]["stable_cycle_cursor"].clone();
@@ -182,6 +182,19 @@ fn registered(snapshot: &Value, item: &Value) -> bool {
             .iter()
             .any(|entry| entry["id"] == id)
     })
+}
+
+fn roster_id<'a>(snapshot: &'a Value, name: &Value) -> Option<&'a str> {
+    rows(&snapshot["session_user_entries"])
+        .iter()
+        .find(|entry| entry["name"] == *name)?["id"]
+        .as_str()
+}
+
+fn project_departure(item: &mut Value, removed: &str) {
+    if item["requester_user_id"] == removed {
+        item["requester_user_id"] = Value::Null;
+    }
 }
 fn assert_cycle(snapshot: &Value) {
     let actual: Vec<_> = rows(&snapshot["playlist"])
@@ -573,6 +586,9 @@ fn lifecycle(seeds: usize, steps: usize) {
             );
             if let Some(id) = requested {
                 let entry = active(after).into_iter().find(|e| e["id"] == id).unwrap();
+                let singer = roster_id(&before, &fields["requester_name"]).unwrap();
+                assert_eq!(entry["requester_user_id"], singer);
+                assert_eq!(owner(after, &entry), Some(singer));
                 admitted.insert(id.clone(), entry.clone());
                 if !before["current_item"].is_null() {
                     let old = ids(&before["playlist"]);
@@ -616,6 +632,16 @@ fn lifecycle(seeds: usize, steps: usize) {
             }
             // Account only for the exact authorized patch, never copy the
             // production result into the oracle's expected payload ledger.
+            let mut expected_current = before["current_item"].clone();
+            if command == "remove_session_user" {
+                assert_eq!(after["requester_user_ids"], before["requester_user_ids"]);
+                if let Some(removed) = roster_id(&before, &fields["name"]) {
+                    for entry in admitted.values_mut() {
+                        project_departure(entry, removed);
+                    }
+                    project_departure(&mut expected_current, removed);
+                }
+            }
             if command == "update_item" {
                 admitted
                     .get_mut(fields["item_id"].as_str().unwrap())
@@ -647,7 +673,7 @@ fn lifecycle(seeds: usize, steps: usize) {
                 let patches_current = ["apply_cache_event", "update_item"].contains(&command)
                     && fields["item_id"] == before["current_item"]["id"];
                 if !patches_current {
-                    assert_eq!(after["current_item"], before["current_item"]);
+                    assert_eq!(after["current_item"], expected_current);
                 }
                 // assert_conserved above checks the complete current payload
                 // against only the explicitly authorized patch when selected.
@@ -857,9 +883,14 @@ fn returning_and_removed_singers_rejoin_without_losing_waiting_songs() {
     let before = session.snapshot();
     session.call("remove_session_user", json!({"name":"B"}));
     let orphaned = session.snapshot();
-    for key in ["playlist", "current_item"] {
-        assert_eq!(orphaned[key], before[key]);
+    let removed = roster_id(&before, &json!("B")).unwrap();
+    let mut expected = before["playlist"].clone();
+    for entry in expected.as_array_mut().unwrap() {
+        project_departure(entry, removed);
     }
+    assert_eq!(orphaned["playlist"], expected);
+    assert_eq!(orphaned["current_item"], before["current_item"]);
+    assert_eq!(orphaned["requester_user_ids"], before["requester_user_ids"]);
     session.call("add_session_user", json!({"name":"B"}));
     session.add("b3", "B", "tail");
     session.call("resort_playlist_by_cycle", json!({}));
@@ -868,6 +899,14 @@ fn returning_and_removed_singers_rejoin_without_losing_waiting_songs() {
         ["b1", "c1", "b2", "b3"]
     );
     let after = session.snapshot();
+    assert_eq!(
+        after["playlist"][0].get("requester_user_id"),
+        Some(&Value::Null)
+    );
+    assert_eq!(
+        after["playlist"][3]["requester_user_id"],
+        roster_id(&after, &json!("B")).unwrap()
+    );
     assert_eq!(
         owner(&after, &after["playlist"][0]),
         owner(&before, &before["playlist"][0])

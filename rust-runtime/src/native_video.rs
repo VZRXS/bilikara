@@ -847,6 +847,7 @@ fn assemble(
         owner_name: view.owner.name,
         owner_url: owner_url(view.owner.mid),
         requester_name: String::new(),
+        requester_user_id: None,
         queue_slot_type: "cycle".into(),
         cache_status: "pending".into(),
         cache_progress: 0.0,

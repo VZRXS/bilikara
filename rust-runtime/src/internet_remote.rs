@@ -527,6 +527,7 @@ pub(crate) fn project_remote_state(snapshot: &AppSnapshot) -> RemoteStateV1 {
             .map(|user| bilikara_rust::RemoteSessionUserV1 {
                 id: user.id.clone(),
                 name: user.name.clone(),
+                join_order: Some(user.join_order),
             })
             .collect(),
         session_users_version: snapshot.session_users_version.clone(),
@@ -630,6 +631,7 @@ fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
         owner_mid: item.owner_mid.max(0) as u64,
         owner_name: item.owner_name.clone(),
         requester_name: item.requester_name.clone(),
+        requester_user_id: item.requester_user_id.clone(),
         cache_status: cache_status(&item.cache_status),
         cache_message: public_cache_failure(item),
         cache_progress: item.cache_progress.clamp(0.0, 100.0) as f32,
@@ -801,6 +803,7 @@ mod tests {
                 stable_cycle_cursor: None,
                 automatic_volume: Default::default(),
                 session_user_ids: std::collections::HashMap::new(),
+                session_join_order: None,
                 requester_user_ids: std::collections::HashMap::new(),
 
                 playback_mode: "local".into(),
@@ -1032,6 +1035,7 @@ mod tests {
             owner_name: "Singer".to_owned(),
             owner_url: "https://space.bilibili.com/42".to_owned(),
             requester_name: "Alice".to_owned(),
+            requester_user_id: None,
             queue_slot_type: "cycle".to_owned(),
             cache_status: "ready".to_owned(),
             cache_progress: 100.0,

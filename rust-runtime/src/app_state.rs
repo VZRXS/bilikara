@@ -163,6 +163,9 @@ pub struct PlaylistItem {
     pub owner_url: String,
     #[serde(default)]
     pub requester_name: String,
+    /// Filled only on snapshots, never used as an admission or rotation key.
+    #[serde(default)]
+    pub requester_user_id: Option<String>,
     #[serde(default = "default_queue_slot_type")]
     pub queue_slot_type: String,
     #[serde(default = "default_cache_status")]
@@ -355,6 +358,8 @@ pub struct AppStateSeed {
     pub session_users: Vec<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub session_user_ids: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session_join_order: Option<session_users::SessionJoinOrder>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub requester_user_ids: HashMap<String, String>,
     /// Private LAN registration digests, never bearer tokens or public state.
@@ -1106,6 +1111,7 @@ pub struct PersistenceSnapshot {
     history: Vec<HistoryEntry>,
     session_users: Vec<String>,
     session_user_ids: HashMap<String, String>,
+    session_join_order: session_users::SessionJoinOrder,
     requester_user_ids: HashMap<String, String>,
     session_started_at: f64,
     session_played_file: String,
@@ -1204,6 +1210,7 @@ struct AppStateData {
     session_history: Vec<HistoryEntry>,
     session_users: Vec<String>,
     session_user_ids: HashMap<String, String>,
+    session_join_order: session_users::SessionJoinOrder,
     requester_user_ids: HashMap<String, String>,
     session_user_epoch: String,
     remote_identities: HashMap<String, String>,
@@ -1553,6 +1560,7 @@ fn assign_new_item_incarnation(
 ) -> Result<(), ExecuteError> {
     item.item_incarnation_id =
         allocate_authoritative_identity('i', namespace, counter, "item_incarnation_id_exhausted")?;
+    item.requester_user_id = None;
     clear_committed_artifact(item, true);
     item.cache_status = "pending".to_owned();
     item.cache_progress = 0.0;
@@ -2139,6 +2147,7 @@ impl AppStateData {
             .checked_add(1)
             .filter(|value| *value <= MAX_SAFE_JSON_INTEGER)
             .ok_or_else(|| rejected("invalid_initial_state", "playback generation exhausted"))?;
+        let legacy_roster = seed.session_join_order.is_none();
         let mut data = Self {
             user_sync: seed.user_sync,
             cast: Default::default(),
@@ -2162,6 +2171,7 @@ impl AppStateData {
             session_history: seed.session_history,
             session_users: seed.session_users,
             session_user_ids: seed.session_user_ids,
+            session_join_order: seed.session_join_order.unwrap_or_default(),
             requester_user_ids: seed.requester_user_ids,
             session_user_epoch: namespace.iter().map(|byte| format!("{byte:02x}")).collect(),
             remote_identities: seed.remote_identities,
@@ -2180,8 +2190,12 @@ impl AppStateData {
             audio_supplements: HashMap::new(),
             active_cache_attempts: HashMap::new(),
         };
-        data.sync_user_ids(namespace);
-        data.restore_requester_ids();
+        data.sync_user_ids(namespace)?;
+        // Once migrated, a missing requester ID means a non-member. Never
+        // claim their request on restart just because a namesake has joined.
+        if legacy_roster {
+            data.restore_requester_ids();
+        }
         if data.stable_cycle_cursor.is_none() {
             // Old saves have no transition origin. Use only an ordinary current
             // as a one-time baseline, never a priority/manual interruption.
@@ -2343,9 +2357,16 @@ impl AppStateData {
                 default_audio_track: self.player_settings.default_audio_track,
                 key_shift: self.player_settings.key_shift,
             },
-            current_item: self.current_item.clone(),
+            current_item: self
+                .current_item
+                .as_ref()
+                .map(|item| self.snapshot_item(item)),
             current_item_started: self.current_item_started,
-            playlist: self.playlist.clone(),
+            playlist: self
+                .playlist
+                .iter()
+                .map(|item| self.snapshot_item(item))
+                .collect(),
             history: self.history.clone(),
             session_history: self.session_history.clone(),
             session_users: self.session_users.clone(),
@@ -2410,6 +2431,7 @@ impl AppStateData {
             history: self.history.clone(),
             session_users: self.session_users.clone(),
             session_user_ids: self.session_user_ids.clone(),
+            session_join_order: self.session_join_order.clone(),
             requester_user_ids: self.requester_user_ids.clone(),
             session_started_at: self.session_started_at,
             session_played_file: self.session_played_file.clone(),
@@ -3904,7 +3926,7 @@ fn apply_mutation(
                 ));
             }
             data.session_users.push(normalized);
-            data.sync_user_ids(identity_namespace);
+            data.sync_user_ids(identity_namespace)?;
             rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
@@ -3918,7 +3940,7 @@ fn apply_mutation(
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             };
             data.session_users.remove(index);
-            data.sync_user_ids(identity_namespace);
+            data.sync_user_ids(identity_namespace)?;
             rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
@@ -3983,7 +4005,7 @@ fn apply_mutation(
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             }
             data.session_users = normalized;
-            data.sync_user_ids(identity_namespace);
+            data.sync_user_ids(identity_namespace)?;
             rebuild_playlist_order(data, None)?;
             Ok(MutationResult::changed(mutation_value(true), true))
         }
@@ -6051,7 +6073,14 @@ impl AppState {
                         .collect();
                     next.audio_supplements
                         .retain(|id, s| live.get(id) == Some(&s.item_incarnation_id));
-                    next.sync_user_ids(&namespace);
+                    if closes_session || mutation.effects.delete_runtime_files {
+                        // BeginSession and DiscardBackup may retain a roster.
+                        // Allocate from zero in that roster's current order.
+                        next.session_join_order = Default::default();
+                    }
+                    if let Err(error) = next.sync_user_ids(&namespace) {
+                        return execute_error_response(error);
+                    }
                     next.user_sync.items.retain(|id, _| live.contains_key(id));
                     if current.session_played_file != next.session_played_file {
                         for account in next.user_sync.accounts.values_mut() {
@@ -6752,6 +6781,7 @@ mod tests {
             owner_name: String::new(),
             owner_url: String::new(),
             requester_name: requester_name.to_owned(),
+            requester_user_id: None,
             queue_slot_type: "cycle".to_owned(),
             cache_status: "pending".to_owned(),
             cache_progress: 0.0,
@@ -6817,6 +6847,7 @@ mod tests {
             stable_cycle_cursor: None,
             automatic_volume: Default::default(),
             session_user_ids: std::collections::HashMap::new(),
+            session_join_order: None,
             requester_user_ids: std::collections::HashMap::new(),
 
             playback_mode: "local".to_owned(),

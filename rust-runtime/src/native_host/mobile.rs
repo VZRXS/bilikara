@@ -63,6 +63,7 @@ pub fn start_diagnosed(directory: &Path, assets: AssetSource) -> Result<NativeHo
             stable_cycle_cursor: None,
             automatic_volume: Default::default(),
             session_user_ids: Default::default(),
+            session_join_order: None,
             requester_user_ids: Default::default(),
             playback_mode: "local".into(),
             player_settings: PlayerSettingsSeed::default(),

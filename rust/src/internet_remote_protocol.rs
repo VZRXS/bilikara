@@ -1647,6 +1647,8 @@ pub struct RemotePlaylistItemV1 {
     pub owner_mid: u64,
     pub owner_name: String,
     pub requester_name: String,
+    #[serde(default)]
+    pub requester_user_id: Option<String>,
     pub cache_status: RemoteCacheStatusV1,
     /// Only the page and an allowlisted durl failure code, never Host diagnostics.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1722,6 +1724,9 @@ pub struct RemotePlaybackStatusV1 {
 pub struct RemoteSessionUserV1 {
     pub id: String,
     pub name: String,
+    /// Absent from older V1 Hosts. Zero is the first join, not a missing value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_order: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2681,6 +2686,16 @@ mod tests {
     }
 
     #[test]
+    fn join_order_extends_response_v1_without_requiring_it_from_older_hosts() {
+        let user = serde_json::json!({"id":"a".repeat(64),"name":"Alice","join_order":7});
+        let parsed: RemoteSessionUserV1 = serde_json::from_value(user.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), user);
+        let old = serde_json::json!({"id":"b".repeat(64),"name":"Bob"});
+        let parsed: RemoteSessionUserV1 = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), old);
+    }
+
+    #[test]
     fn remote_state_shape_has_no_local_paths_urls_or_maintenance_state() {
         let state = RemoteStateV1 {
             queue_mutation_version: 1,
@@ -2703,6 +2718,7 @@ mod tests {
                 owner_mid: 42,
                 owner_name: "Singer".into(),
                 requester_name: "Guest".into(),
+                requester_user_id: None,
                 cache_status: RemoteCacheStatusV1::Ready,
                 cache_message: String::new(),
                 cache_progress: 1.0,
@@ -2744,6 +2760,19 @@ mod tests {
                 duration_seconds: 180.0,
             }),
         };
+        let mut wire = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            wire["current_item"].get("requester_user_id"),
+            Some(&Value::Null)
+        );
+        wire["current_item"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requester_user_id");
+        assert_eq!(
+            serde_json::from_value::<RemoteStateV1>(wire).unwrap(),
+            state
+        );
         let encoded = serde_json::to_string(&state).unwrap();
         for forbidden in [
             "original_url",

@@ -73,6 +73,7 @@ impl AppStateData {
             session_history: self.session_history.clone(),
             session_users: self.session_users.clone(),
             session_user_ids: self.session_user_ids.clone(),
+            session_join_order: Some(self.session_join_order.clone()),
             requester_user_ids: self.requester_user_ids.clone(),
             remote_identities: self.remote_identities.clone(),
             gatcha_pool_preferences: self.gatcha_pool_preferences.clone(),
@@ -584,6 +585,54 @@ mod tests {
         assert_eq!(saved.session_archives, initial.session_archives);
         assert_eq!(saved.session_played, initial.session_played);
         assert_eq!(saved.session_users, vec!["Alice", "Bob"]);
+    }
+
+    #[test]
+    fn join_order_migrates_old_rosters_and_keeps_the_next_number_across_restart() {
+        let directory = TestDirectory::new();
+        let mut initial = seed();
+        initial.session_users = vec!["Bob".into(), "Alice".into(), "Carol".into()];
+        fs::write(
+            directory.0.join("host-state.json"),
+            serde_json::to_vec(&json!({"schema_version":1,"state":initial})).unwrap(),
+        )
+        .unwrap();
+        let mut app = AppState::default();
+        let first = snapshot(app.initialize_native(&directory.0, seed()));
+        assert_eq!(json!(first.session_user_entries)[1]["join_order"], 1);
+        let run = |app: &mut AppState, mut v: Value| {
+            v["schema_version"] = json!(1);
+            snapshot(app.execute(serde_json::from_value(v).unwrap()))
+        };
+        run(
+            &mut app,
+            json!({"command":"remove_session_user","name":"Carol","now":11.0}),
+        );
+        let moved = run(
+            &mut app,
+            json!({"command":"move_session_user_to_index","name":"Alice","target_index":0,"now":12.0}),
+        );
+        assert_eq!(json!(moved.session_user_entries)[0]["join_order"], 1);
+        drop(app);
+        let mut app = AppState::default();
+        let restart = snapshot(app.initialize_native(&directory.0, seed()));
+        assert_eq!(restart.session_user_entries, moved.session_user_entries);
+        let joined = run(
+            &mut app,
+            json!({"command":"add_session_user","name":"Carol","now":13.0}),
+        );
+        assert_eq!(json!(joined.session_user_entries)[2]["join_order"], 3);
+        let cleared = run(
+            &mut app,
+            json!({"command":"resolve_native_session","continue_previous":false,
+          "new_session":{"file_name":"fresh.json","session_started_at":14.0},"now":14.0}),
+        );
+        assert!(cleared.session_user_entries.is_empty());
+        let first = run(
+            &mut app,
+            json!({"command":"add_session_user","name":"Dana","now":15.0}),
+        );
+        assert_eq!(json!(first.session_user_entries)[0]["join_order"], 0);
     }
 
     #[test]

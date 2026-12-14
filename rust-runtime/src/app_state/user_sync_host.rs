@@ -86,7 +86,8 @@ impl AppState {
                 .identity_namespace
                 .as_ref()
                 .map_err(|_| ApiError::invalid("Identity unavailable"))?;
-            next.sync_user_ids(ns);
+            next.sync_user_ids(ns)
+                .map_err(|_| ApiError::invalid("本场加入序号已用尽"))?;
             next.session_user_ids[&room_name].clone()
         };
         let a = next.user_sync.account_mut().unwrap();

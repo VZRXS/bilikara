@@ -6,6 +6,15 @@ use super::*;
 pub struct SessionUserEntry {
     pub id: String,
     pub name: String,
+    pub join_order: u64,
+}
+
+// Keep the high-water mark even when the newest (or last) member leaves.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionJoinOrder {
+    next: u64,
+    by_id: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -25,11 +34,19 @@ pub enum SessionUserEdit {
 }
 
 impl AppStateData {
-    pub(super) fn sync_user_ids(&mut self, namespace: &[u8; IDENTITY_NAMESPACE_BYTES]) {
+    pub(super) fn sync_user_ids(
+        &mut self,
+        namespace: &[u8; IDENTITY_NAMESPACE_BYTES],
+    ) -> Result<(), ExecuteError> {
         self.session_user_ids
             .retain(|name, _| self.session_users.contains(name));
+        let order = &mut self.session_join_order;
+        order
+            .by_id
+            .retain(|id, _| self.session_user_ids.values().any(|current| current == id));
         for name in &self.session_users {
-            self.session_user_ids
+            let id = self
+                .session_user_ids
                 .entry(name.clone())
                 .or_insert_with(|| {
                     let mut hash = Sha256::new();
@@ -39,7 +56,18 @@ impl AppStateData {
                     hash.update(name.as_bytes());
                     format!("{:x}", hash.finalize())
                 });
+            if !order.by_id.contains_key(id) {
+                if order.next >= MAX_SAFE_JSON_INTEGER {
+                    return Err(rejected(
+                        "session_user_order_exhausted",
+                        "本场加入序号已用尽",
+                    ));
+                }
+                order.by_id.insert(id.clone(), order.next);
+                order.next += 1;
+            }
         }
+        Ok(())
     }
 
     pub(super) fn user_name_for_id(&self, id: &str) -> Option<&str> {
@@ -57,9 +85,11 @@ impl AppStateData {
         self.session_users
             .iter()
             .filter_map(|name| {
+                let id = self.session_user_ids.get(name)?;
                 Some(SessionUserEntry {
-                    id: self.session_user_ids.get(name)?.clone(),
+                    id: id.clone(),
                     name: name.clone(),
+                    join_order: *self.session_join_order.by_id.get(id)?,
                 })
             })
             .collect()
@@ -105,6 +135,16 @@ impl AppStateData {
                 )
             })
     }
+
+    pub(super) fn snapshot_item(&self, item: &PlaylistItem) -> PlaylistItem {
+        let mut projected = item.clone();
+        projected.requester_user_id = self
+            .requester_user_ids
+            .get(&item.id)
+            .filter(|id| self.session_join_order.by_id.contains_key(*id))
+            .cloned();
+        projected
+    }
 }
 
 pub(super) fn validate_user_ids(seed: &AppStateSeed) -> Result<(), ExecuteError> {
@@ -124,6 +164,21 @@ pub(super) fn validate_user_ids(seed: &AppStateSeed) -> Result<(), ExecuteError>
             "invalid_initial_state",
             "invalid session user identities",
         ));
+    }
+    if let Some(order) = &seed.session_join_order {
+        let mut seen = HashSet::new();
+        if order.next > MAX_SAFE_JSON_INTEGER
+            || order.by_id.len() != seed.session_users.len()
+            || order
+                .by_id
+                .iter()
+                .any(|(id, n)| !ids.contains(id) || *n >= order.next || !seen.insert(*n))
+        {
+            return Err(rejected(
+                "invalid_initial_state",
+                "invalid session join order",
+            ));
+        }
     }
     Ok(())
 }
