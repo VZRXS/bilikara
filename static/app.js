@@ -2010,6 +2010,13 @@ function presentationSyncApi() {
 
 const presentationOutputClockIntervalMs = 250;
 const presentationOutputHeartbeatMs = 1000;
+// A Host drift correction that has not landed within this bound (monotonic,
+// from its first start) is a real stall.
+const presentationInternalCorrectionMs = 1000;
+// Within that bound a playing same-source drift smaller than one clock cadence
+// of media time is not urgent: the next cadence publication carries it. A drift
+// of at least this much still publishes at once.
+const presentationCorrectionJumpSeconds = 0.25;
 
 function stopPresentationOutputHeartbeat() {
   if (state.presentationOutputHeartbeatTimer !== null) {
@@ -2109,7 +2116,33 @@ function publishPresentationOutputState(session = state.hostPlaybackSession, { f
   const ownsAudio = !nativeOutput && session?.readyCommitted && audio
     && isCurrentHostPlaybackSession(session, video, audio);
   const outputClock = ownsAudio && !session.seekSettling ? audio.bilikaraAudioClock : null;
-  const outputTime = ownsAudio && !session.seekSettling
+  // Uncaptured audio follows video: a Host drift correction seeks it to the
+  // playing video (syncSplitPlayer). That decoder correction is not transport
+  // intent. Until the audio lands, the playing video carries the same timeline,
+  // so the audience neither pauses nor receives a jump for it. A real pause,
+  // a stalled video or a correction that never lands keeps its usual effect.
+  const uncapturedOutput = ownsAudio && !audio.bilikaraAudioClock;
+  const correction = uncapturedOutput ? session.internalAudioCorrection : null;
+  const correctionNow = performance.now();
+  const correctionPhase = correction && !session.seekSettling
+    ? internalAudioCorrectionPhase(correction, audio, correctionNow) : "ended";
+  // Flags alone do not show a playing video: require its media time to move.
+  const correcting = correctionPhase === "pending"
+    && session.logicalPlayIntent && state.localShouldBePlaying
+    && !video.paused && !video.seeking && !video.ended && video.readyState >= 3
+    && internalCorrectionVideoAdvancing(correction, video, correctionNow);
+  // An unlanded correction leaves no usable clock once its video cannot be
+  // borrowed (frozen, failed or buffering): the audio has not reached the
+  // playing timeline, whatever its own readiness flags say. The same holds
+  // once it is past its bound. Both pause the audience until the audio lands.
+  const correctionHolds = correctionPhase === "stalled" || (correctionPhase === "pending" && !correcting);
+  const clockSource = `${correcting ? "video" : "output"}:${correction?.generation || 0}`;
+  // A landed correction's audio restarts behind the prediction for a moment.
+  // Do not turn that restart into a jump per correction inside its bound.
+  const correctionElapsed = correction ? correctionNow - correction.startedAt : NaN;
+  const correctionSettling = Boolean(correction) && !session.seekSettling
+    && correctionElapsed >= 0 && correctionElapsed < presentationInternalCorrectionMs;
+  const outputTime = correcting ? NaN : ownsAudio && !session.seekSettling
     ? Number(outputClock ? (outputClock.outputTime?.() ?? outputClock.time()) : audio.currentTime) : NaN;
   // Host video can pause/seek internally to follow captured audio. Forwarding
   // those decoder observations as transport intent makes the audience repeat
@@ -2118,11 +2151,11 @@ function publishPresentationOutputState(session = state.hostPlaybackSession, { f
   const pitchDelay = Number(audio?.bilikaraPitch?.delay(outputRate) || 0);
   const mediaTime = Number.isFinite(outputTime)
     ? outputTime + currentAvOffsetSeconds() - pitchDelay : Number(video?.currentTime || 0);
-  const outputPlaying = ownsAudio && !session.seekSettling
+  const outputPlaying = correcting || (!correctionHolds && (ownsAudio && !session.seekSettling
     ? session.logicalPlayIntent && state.localShouldBePlaying && mediaTime >= 0
       && (outputClock ? outputClock.isOutputRunning()
         : !audio.paused && audio.readyState >= 2 && !audio.seeking && !audio.error)
-    : video && !video.paused;
+    : video && !video.paused));
   const clock = {
     itemIdentity: scene.currentItemIdentity,
     mediaTime: Math.max(0, mediaTime),
@@ -2163,15 +2196,21 @@ function publishPresentationOutputState(session = state.hostPlaybackSession, { f
     clock: { ...clock, mediaTime: undefined, sampledAt: undefined },
   });
   const previous = state.presentationOutputLastPublication;
-  const clockJumped = previous && Math.abs(
-    sync.predictedMediaTime(previous.clock, now) - clock.mediaTime,
-  ) > sync.softSyncThresholdSeconds;
+  // Jumps compare clocks of one source. Switching between the correcting video
+  // and the landed audio rebases the reference; the cadence carries the time.
+  if (previous && previous.base.source !== clockSource) previous.base = { source: clockSource, clock };
+  const clockDrift = previous && Math.abs(
+    sync.predictedMediaTime(previous.base.clock, now) - clock.mediaTime,
+  );
+  // A paused clock has no restart to wait for: its position changes publish at once.
+  const clockJumped = previous && (correctionSettling && !clock.paused
+    ? clockDrift >= presentationCorrectionJumpSeconds : clockDrift > sync.softSyncThresholdSeconds);
   const interval = clock.paused ? presentationOutputHeartbeatMs : presentationOutputClockIntervalMs;
   if (!force && previous?.signature === signature
     && previous.remoteQrImage === payload.remoteAccess.qr_image
     && previous.internetQrImage === payload.internetRemote.qr_image && !clockJumped
     && now - previous.sentAt < interval) return false;
-  state.presentationOutputLastPublication = { signature, clock, sentAt: now,
+  state.presentationOutputLastPublication = { signature, clock, sentAt: now, base: { source: clockSource, clock },
     remoteQrImage: payload.remoteAccess.qr_image, internetQrImage: payload.internetRemote.qr_image };
   const envelope = sync.makeEnvelope("master-state", payload, {
     senderId: state.presentationOutputSenderId,
@@ -2194,6 +2233,64 @@ function publishPresentationOutputState(session = state.hostPlaybackSession, { f
     // BroadcastChannel is primary; storage is only a same-origin fallback.
   }
   return true;
+}
+
+// Repeated samples of one playing video frame may share this grace.
+const presentationCorrectionFrameGraceMs = 150;
+
+// Start a Host drift correction of uncaptured audio (syncSplitPlayer). Each
+// correction owns a generation and a monotonic start. A repeated correction of
+// one unrecovered stall keeps that start, so it cannot extend its own bound.
+function beginInternalAudioCorrection(session, audio, video, target) {
+  if (audio.bilikaraAudioClock) {
+    session.internalAudioCorrection = null;
+    return null;
+  }
+  const now = performance.now();
+  const previous = session.internalAudioCorrection;
+  if (previous && internalAudioCorrectionPhase(previous, audio, now) !== "ended") {
+    previous.target = target;
+    return previous;
+  }
+  session.internalAudioCorrectionGeneration = Number(session.internalAudioCorrectionGeneration || 0) + 1;
+  session.internalAudioCorrection = {
+    generation: session.internalAudioCorrectionGeneration, startedAt: now, target, phase: "pending",
+    videoTime: Number(video.currentTime), videoAt: now,
+  };
+  return session.internalAudioCorrection;
+}
+
+// pending: the audience may follow the playing video; stalled: past its bound
+// without landing, a real stall until the audio reaches its target; ended:
+// landed. An ended correction is never borrowed again.
+function internalAudioCorrectionPhase(correction, audio, now) {
+  if (!correction || correction.phase === "ended") return "ended";
+  if (!audio.seeking && !audio.error && audio.readyState >= 2
+    && Number(audio.currentTime) >= correction.target) {
+    correction.phase = "ended";
+    return "ended";
+  }
+  const elapsed = now - correction.startedAt;
+  if (!(elapsed >= 0 && elapsed < presentationInternalCorrectionMs)) correction.phase = "stalled";
+  return correction.phase;
+}
+
+// Audio media events record a landing as it happens, so a later independent
+// wait cannot reuse an ended correction even without a publication between.
+function observeInternalAudioCorrectionLanding(session, audio) {
+  if (!isCurrentHostPlaybackSession(session, session.video, audio)) return;
+  internalAudioCorrectionPhase(session.internalAudioCorrection, audio, performance.now());
+}
+
+function internalCorrectionVideoAdvancing(correction, video, now) {
+  if (video.error) return false;
+  const time = Number(video.currentTime);
+  if (time > correction.videoTime) {
+    correction.videoTime = time;
+    correction.videoAt = now;
+    return true;
+  }
+  return now - correction.videoAt < presentationCorrectionFrameGraceMs;
 }
 
 const presentationModes = new Set(["singleScreen", "localDualScreen", "networkRenderer"]);
@@ -14273,6 +14370,7 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
     && !shouldHoldCurrentItemForTransition(video.dataset.playerItemId),
   );
   session.seekSettling = true;
+  session.internalAudioCorrection = null;
   session.seekResumeAfterSettle = resumeAfterSeek;
   session.seekSettleStartedAt = Date.now();
   session.seekResumePending = resumeAfterSeek;
@@ -16353,9 +16451,13 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
       state.localPlayerSyncLastSeekAt = now;
       return reportAction("pitch-reprime");
     }
+    // Record whether an earlier correction landed before this seek moves audio.
+    internalAudioCorrectionPhase(session.internalAudioCorrection, audio, performance.now());
     if (setMediaCurrentTime(audio, targetAudioTime)) {
       state.localPlayerSyncLastSeekAt = now;
       action = "audio-drift-correction";
+      // Audience output keeps the playing video clock until this lands.
+      beginInternalAudioCorrection(session, audio, video, targetAudioTime);
       correction = {
         // Same sign as drift_seconds (video minus offset-adjusted audio).
         // The post-seek snapshot alone misleadingly reports zero drift.
@@ -18976,11 +19078,13 @@ function renderPlayer(currentItem, playbackMode) {
   });
 
   addMountedPlayerListener(audio, "seeked", () => {
+    observeInternalAudioCorrectionLanding(session, audio);
     settleSplitPlayerSeek(video, audio);
     if (state.localVideoHeldForAudio) scheduleSplitAudioClockRecovery(video, audio);
   });
 
   addMountedPlayerListener(audio, "canplay", () => {
+    observeInternalAudioCorrectionLanding(session, audio);
     state.localAudioPlaybackBlocked = false;
     updateSplitPlaybackStartOverlay(video, audio);
     if (!synchronizeStartupPlayer()) {
@@ -19088,6 +19192,7 @@ function renderPlayer(currentItem, playbackMode) {
   });
 
   addMountedPlayerListener(audio, "playing", () => {
+    observeInternalAudioCorrectionLanding(session, audio);
     if(holdLocalPlaybackForNetworkOutput())return;
     clearWebKitAudioStarvationTimer(session);
     state.localAudioPlaybackBlocked = false;

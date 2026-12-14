@@ -369,6 +369,10 @@ function revealMountedPlayerControlsForUserInteraction() {}
 function resumeAudioContextBestEffort() {}
 function reportPlayerStatus() {}
 function publishPresentationPlaybackState() { return Promise.resolve(null); }
+// Audience correction lifecycle is covered by presentation_publish.test.mjs.
+function internalAudioCorrectionPhase() { return "ended"; }
+function beginInternalAudioCorrection() { return null; }
+function observeInternalAudioCorrectionLanding() {}
 let advances = 0;
 async function handleLocalPlaybackEnded() { advances += 1; }
 let nextTrackRequests = 0;

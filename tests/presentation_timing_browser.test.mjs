@@ -172,6 +172,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const steady = await output.evaluate(() => ({time:window.timingVideo.currentTime,
         seeks:window.timingSeekCount,layoutReads:window.timingLayoutReads,mutations:window.timingMutations,
         rate:window.timingVideo.playbackRate,paused:window.timingVideo.paused,
+        pauses:window.timingEvents.filter(event=>event.type==='pause').map(event=>event.time),
         frames:window.timingPresentedFrames,
         reportedFrames:window.timingVideo.getVideoPlaybackQuality?.().totalVideoFrames,
         frameSamples:window.timingFrameSamples}));
@@ -180,6 +181,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(messages.output>=10&&messages.output<=22,JSON.stringify(messages));
       assert.ok(messages.playback>=4&&messages.playback<=7,JSON.stringify(messages));
       assert.equal(steady.layoutReads,0); assert.equal(steady.mutations,0);
+      // Host-internal audio drift corrections are not transport intent: steady
+      // dual-screen playback must never pause the audience between frames.
+      assert.deepEqual(steady.pauses,[],JSON.stringify({messages,pauses:steady.pauses}));
       assert.ok(steady.seeks<=2,JSON.stringify(steady)); assert.ok(steady.rate>=.96&&steady.rate<=1.04);assert.equal(steady.paused,false);
       assert.ok(steady.frames>30,'the audience must present actual frames throughout the sample');
       assert.ok(steady.frameSamples.at(-1).time-steady.frameSamples[0].time>3,
