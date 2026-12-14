@@ -82,6 +82,10 @@ struct ReceiverState {
     /// After a Seek, RelTime reports this many seconds beyond the target (a
     /// receiver still reporting an old, later position of another file).
     overshoot_seek: Option<u64>,
+    /// Report RelTime with milliseconds: `position` plus `position_ms`, and a
+    /// Seek keeps its millisecond target (real receivers report fractions).
+    millisecond_rel_time: bool,
+    position_ms: u64,
     /// After each Play, report TRANSITIONING for this long.
     transitioning_for: Option<Duration>,
     played_at: Option<Instant>,
@@ -147,6 +151,8 @@ impl Receiver {
             read_tail_first: false,
             ignore_seek: false,
             overshoot_seek: None,
+            millisecond_rel_time: false,
+            position_ms: 0,
             transitioning_for: None,
             played_at: None,
             tail_reads: Vec::new(),
@@ -458,12 +464,15 @@ impl Receiver {
                         }
                         "Seek" if state.ignore_seek => String::new(),
                         "Seek" => {
-                            let target = field(&raw, "Target").unwrap();
-                            state.position = target
+                            let target = field(&raw, "Target")
+                                .unwrap()
                                 .split(':')
-                                .fold(0.0, |v, p| v * 60.0 + p.parse::<f64>().unwrap())
-                                as u64
-                                + state.overshoot_seek.unwrap_or(0);
+                                .fold(0.0, |v, p| v * 60.0 + p.parse::<f64>().unwrap());
+                            state.position = target as u64 + state.overshoot_seek.unwrap_or(0);
+                            if state.millisecond_rel_time {
+                                state.position_ms =
+                                    ((target.fract() * 1000.0).round() as u64).min(999);
+                            }
                             String::new()
                         }
                         "GetTransportInfo" => format!(
@@ -496,7 +505,11 @@ impl Receiver {
                             if state.no_position {
                                 "NOT_IMPLEMENTED".into()
                             } else {
-                                time(state.position)
+                                if state.millisecond_rel_time {
+                                    format!("{}.{:03}", time(state.position), state.position_ms)
+                                } else {
+                                    time(state.position)
+                                }
                             }
                         ),
                         "SetDeviceAuthorization" => {
@@ -4951,4 +4964,288 @@ fn psi_prefix_takes_the_first_pat_and_its_pmt() {
     let mut broken = video;
     broken[0] = 0;
     assert_eq!(media::psi_prefix(&broken), None);
+}
+
+/// A paused restart on a long GOP (keyframes at 0 and 10 s) at 4 s: the
+/// nearest keyframe (0 s) is 4 s from the target, beyond the deviation limit,
+/// so the complete render is sought to the paused point instead of
+/// restarting the song from its start.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn long_gop_keyframe_resume_beyond_the_deviation_limit_seeks_instead() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().read_tail_first = true;
+    let host = Host::new();
+    host.use_video("long-gop-12s.mp4");
+    host.connect_file(receiver.renderer());
+    host.wait(|s| s["media_output"]["status"] == "streaming");
+    host.wait(|_| !receiver.state.lock().unwrap().tail_reads.is_empty());
+    receiver.state.lock().unwrap().position = 4;
+    host.wait(|s| {
+        s["cast"]["position"]
+            .as_f64()
+            .is_some_and(|p| (3.9..=4.5).contains(&p))
+    });
+    host.command("pause");
+    let paused = host.wait(|s| s["cast"]["is_paused"] == true && s["cast"]["busy"] == false);
+    let generation = paused["cast"]["generation"].as_u64().unwrap();
+    let mark = receiver.state.lock().unwrap().actions.len();
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
+    host.command("play");
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    let outputs = recent_outputs();
+    let restart = &outputs.last().unwrap()["file_restart"];
+    assert_eq!(restart["strategy"], "seek", "{restart}");
+    assert!(
+        receiver.state.lock().unwrap().actions[mark..]
+            .iter()
+            .any(|a| a == "Seek"),
+        "the complete render is sought to the paused point"
+    );
+    assert!(
+        snap["cast"]["position"].as_f64().unwrap() >= 3.0,
+        "not restarted from the song start: {}",
+        snap["cast"]
+    );
+}
+
+/// A song change while a keyframe cut is being copied ends the copy through
+/// the attempt's stop flag; only the new song's file reaches the receiver.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn song_change_cancels_a_keyframe_cut_copy() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().read_tail_first = true;
+    let host = Host::new();
+    host.use_long_media();
+    host.connect_file(receiver.renderer());
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    let item = snap["current_item"]["id"].clone();
+    host.wait(|_| !receiver.state.lock().unwrap().tail_reads.is_empty());
+    thread::sleep(Duration::from_secs(6));
+    assert_eq!(media::TEST_CUTTING.load(Ordering::Acquire), 0);
+    media::TEST_HOLD_CUT.store(true, Ordering::Release);
+    let hold = HookGuard(&media::TEST_HOLD_CUT);
+    let sets = set_count(&receiver);
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
+    host.wait(|_| media::TEST_CUTTING.load(Ordering::Acquire) == 1);
+    let held = host.snapshot();
+    host.post(
+        "/api/playlist/remove",
+        json!({"item_id":item,"expected_queue_version":held["queue_version"]}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while media::TEST_CUTTING.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < deadline, "the superseded cut kept copying");
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(hold);
+    host.wait(|s| {
+        s["current_item"]["id"] != item
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    assert_eq!(set_count(&receiver), sets + 1, "only the new song's file");
+}
+
+/// A keyframe cut that fails keeps the complete render and its checked Seek:
+/// real Seeks, a positive offset, unconfirmed within 3 s and verified beyond,
+/// and a verified Seek moves the clock to the target.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn a_failed_keyframe_cut_keeps_the_checked_seek() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // 2 s GOP: the render starts within 2 s of the position (short offset);
+    // 10 s GOP from 6 s: the render starts at 0 (long offset).
+    for (video, long_offset) in [(None, false), (Some("long-gop-12s.mp4"), true)] {
+        let receiver = Receiver::new();
+        {
+            let mut state = receiver.state.lock().unwrap();
+            state.read_tail_first = true;
+            state.millisecond_rel_time = true;
+        }
+        let host = Host::new();
+        match video {
+            Some(name) => host.use_video(name),
+            None => host.use_long_media(),
+        }
+        host.connect_file(receiver.renderer());
+        let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+        host.wait(|_| !receiver.state.lock().unwrap().tail_reads.is_empty());
+        receiver.state.lock().unwrap().position = 6;
+        host.wait(|s| s["cast"]["position"].as_f64().is_some_and(|p| p >= 5.9));
+        let generation = snap["cast"]["generation"].as_u64().unwrap();
+        media::TEST_FAIL_CUT.store(true, Ordering::Release);
+        let fail = HookGuard(&media::TEST_FAIL_CUT);
+        let mark = receiver.state.lock().unwrap().actions.len();
+        host.post("/api/player/key-shift", json!({"key_shift":2}))
+            .unwrap();
+        let snap = host.wait(|s| {
+            s["cast"]["generation"].as_u64().unwrap() > generation
+                && s["cast"]["busy"] == false
+                && s["media_output"]["status"] == "streaming"
+        });
+        drop(fail);
+        let outputs = recent_outputs();
+        let restart = &outputs.last().unwrap()["file_restart"];
+        assert_eq!(restart["strategy"], "seek", "{restart}");
+        assert_eq!(restart["complete_render"], true, "{restart}");
+        let seeks = receiver.state.lock().unwrap().actions[mark..]
+            .iter()
+            .filter(|a| *a == "Seek")
+            .count();
+        assert!(seeks >= 1, "{restart}");
+        assert_eq!(restart["seek_attempts"], seeks, "{restart}");
+        let offset_ms = restart["seek_offset_ms"].as_u64().unwrap();
+        assert!(offset_ms > 0, "{restart}");
+        assert_eq!(offset_ms > 3000, long_offset, "{restart}");
+        assert_eq!(
+            restart["seek"],
+            if long_offset {
+                "verified"
+            } else {
+                "unconfirmed"
+            },
+            "{restart}"
+        );
+        if long_offset {
+            // RelTime is reported in milliseconds here; target_s is rounded
+            // to 0.1 s. The clock sits at the target on both sides.
+            let target = restart["target_s"].as_f64().unwrap();
+            assert!(
+                (snap["cast"]["position"].as_f64().unwrap() - target).abs() <= 0.3,
+                "a verified Seek moves the clock to the target: {}",
+                snap["cast"]
+            );
+        }
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle");
+    }
+}
+
+#[test]
+fn keyframe_resume_accepts_only_starts_within_the_seek_tolerance() {
+    assert!(worker::keyframe_resume_fits(8.0, 8.0));
+    assert!(worker::keyframe_resume_fits(5.0, 8.0));
+    assert!(worker::keyframe_resume_fits(11.0, 8.0));
+    // A long GOP: the start at 0 s for a target at 4 s.
+    assert!(!worker::keyframe_resume_fits(0.0, 4.0));
+    // The last group of a song (20 s) for a target at 28 s.
+    assert!(!worker::keyframe_resume_fits(20.0, 28.0));
+    assert!(!worker::keyframe_resume_fits(11.01, 8.0));
+}
+
+#[test]
+fn keyframe_source_time_ignores_leading_audio() {
+    // First video at source 4 s with DTS 0.25 s after audio at DTS 0: the
+    // timestamp origin is 3.75 s. The next keyframe at DTS 2.25 s is at 6 s,
+    // not 4 s + 2.25 s.
+    assert_eq!(
+        media::keyframe_source_us(4_000_000, 3_750_000, true, 0),
+        4_000_000
+    );
+    assert_eq!(
+        media::keyframe_source_us(4_000_000, 3_750_000, false, 2_250_000),
+        6_000_000
+    );
+}
+
+/// A neutral T3 keyframe start predicted from a slow previous copy (4.2 s)
+/// while this copy and the receiver start fast: the copy begins at the
+/// keyframe about 4 s past the receiver's position. It must not start there
+/// without a Seek; it is prepared once more the ordinary way and sought.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file render and HTTP endpoint"]
+fn a_keyframe_start_past_a_fast_receiver_is_prepared_again_and_sought() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().read_tail_first = true;
+    let host = Host::new();
+    host.use_long_media();
+    host.connect_file(receiver.renderer());
+    let snap = host.wait(|s| s["media_output"]["status"] == "streaming");
+    host.wait(|_| !receiver.state.lock().unwrap().tail_reads.is_empty());
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    thread::sleep(Duration::from_secs(4));
+    host.post("/api/player/key-shift", json!({"key_shift":1}))
+        .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+    });
+    let generation = snap["cast"]["generation"].as_u64().unwrap();
+    // The receiver holds a position 0.3 s past a whole second, off the 2 s
+    // keyframe grid (the copy keyframes and the previous cut origin share that
+    // grid), so the copy below starts about 3.7 s past it: beyond the 3 s limit
+    // plus this copy's own preparation, within the 1 s start lead that hid it.
+    {
+        let mut state = receiver.state.lock().unwrap();
+        state.millisecond_rel_time = true;
+        state.position = 4;
+        state.position_ms = 300;
+    }
+    let before = host.wait(|s| {
+        s["cast"]["position"]
+            .as_f64()
+            .is_some_and(|p| p >= 4.0 && (0.2..0.6).contains(&p.fract()))
+    });
+    let position = before["cast"]["position"].as_f64().unwrap();
+    // The previous copy on this connection was slow (3 s): the predicted
+    // target is the position + 4 s, and its keyframe about 3.7 s ahead.
+    with_app(|app| {
+        app.native().cast.t3_prep = Some(Duration::from_millis(3000));
+        Ok(())
+    })
+    .unwrap();
+    let mark = receiver.state.lock().unwrap().actions.len();
+    host.post("/api/player/key-shift", json!({"key_shift":0}))
+        .unwrap();
+    let snap = host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["status"] == "streaming"
+            && s["media_output"]["file_settings"] == json!({"av_offset_ms":0,"key_shift":0})
+    });
+    let outputs = recent_outputs();
+    let restart = &outputs.last().unwrap()["file_restart"];
+    let actions = receiver.state.lock().unwrap().actions[mark..].to_vec();
+    let seeks = actions.iter().filter(|a| *a == "Seek").count();
+    let sets = actions.iter().filter(|a| *a == "SetAVTransportURI").count();
+    assert_eq!(restart["strategy"], "seek", "{restart}");
+    assert_eq!(restart["origin_s"], 0.0, "prepared again from 0: {restart}");
+    assert!(
+        seeks >= 1,
+        "the receiver is sought to its position: {restart}"
+    );
+    assert_eq!(restart["seek_attempts"], seeks, "{restart}");
+    assert_eq!(sets, 1, "one published file for the neutral restart");
+    let target = restart["target_s"].as_f64().unwrap();
+    assert!(
+        target >= position && target < position + 3.0,
+        "target at the receiver's position, not the predicted copy start: {restart}"
+    );
+    let clock = snap["cast"]["position"].as_f64().unwrap();
+    assert!(
+        clock < position + 3.0,
+        "the clock is not ahead of the receiver: {}",
+        snap["cast"]
+    );
 }

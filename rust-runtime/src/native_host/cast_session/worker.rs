@@ -3673,6 +3673,9 @@ async fn start_output(
     let mut seek_retried = false;
     // After a receiver dropped the Seek: rebuild the file at this target.
     let mut rebuild_at = None;
+    // A keyframe start that would begin past the target is prepared once more
+    // the ordinary way.
+    let mut keyframe = true;
     loop {
         let input = with_app(|app| {
             let input = app.native_cast_input()?;
@@ -3722,6 +3725,7 @@ async fn start_output(
                 settings,
                 rebuild_at: rebuild_at.filter(|_| same_program),
                 duration,
+                keyframe,
             },
             cached.take(),
         );
@@ -3751,6 +3755,14 @@ async fn start_output(
         {
             seek_retried = true;
             rebuild_at = same_program.then(|| compensated_position(position, settings, duration));
+            continue;
+        }
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == "cast_keyframe_overshoot")
+            && keyframe
+        {
+            keyframe = false;
             continue;
         }
         let fallback = result.as_ref().err().and_then(|e| match e.code.as_str() {
@@ -3835,6 +3847,14 @@ const KEYFRAME_PUBLISH_LEAD_S: f64 = 1.0;
 const DEFAULT_T3_PREP_S: f64 = 1.0;
 /// Bytes per second assumed when copying a cut file (phone storage).
 const CUT_COPY_BYTES_PER_S: f64 = 150_000_000.0;
+/// Largest distance between a keyframe resume start and its target; beyond
+/// it (a long GOP, the last group of a song) the file is sought instead.
+const KEYFRAME_RESUME_MAX_DEVIATION_S: f64 = SEEK_TOLERANCE_S;
+
+/// Whether a keyframe resume starting at `origin` is close enough to `target`.
+pub(super) fn keyframe_resume_fits(origin: f64, target: f64) -> bool {
+    (origin - target).abs() <= KEYFRAME_RESUME_MAX_DEVIATION_S
+}
 
 /// A rebuild for `rebuild_at` produced a file starting at `origin` that cannot
 /// be what was asked for: origin 0 while the target is past SEEK_TOLERANCE_S.
@@ -4008,6 +4028,8 @@ struct Resume {
     rebuild_at: Option<f64>,
     /// Item duration in seconds when known (0 otherwise), for bounding targets.
     duration: f64,
+    /// Keyframe resume allowed (cleared after a keyframe start overshot).
+    keyframe: bool,
 }
 
 /// A stop flag for one attempt's media preparation, set when the attempt is
@@ -4057,6 +4079,7 @@ async fn start_output_once(
         settings,
         rebuild_at,
         duration: known_duration,
+        keyframe,
     } = resume;
     let OutputContext {
         entry,
@@ -4186,8 +4209,11 @@ async fn start_output_once(
         // at a keyframe instead, without a Seek: a T3 copy at the keyframe
         // before the predicted target, an L1 render cut at the keyframe
         // nearest the exact target once the render is complete.
-        let keyframe_resume =
-            settings.is_some() && tail_reader && rebuild_at.is_none() && !seek_unreliable;
+        let keyframe_resume = keyframe
+            && settings.is_some()
+            && tail_reader
+            && rebuild_at.is_none()
+            && !seek_unreliable;
         let neutral = wanted.is_neutral() && wanted.track == item.selected_audio_variant_id;
         if keyframe_resume && neutral {
             let lead = if settings.and_then(|s| s.started).is_some() {
@@ -4239,24 +4265,38 @@ async fn start_output_once(
         // starts playing. A failed cut keeps the render and its Seek.
         if keyframe_resume && prepared.growth.is_some() && !prepared.keyframes.is_empty() {
             let started = settings.and_then(|s| s.started).is_some();
-            let total = prepared.file.summary.bytes as f64;
-            let target = compensated_position(position, settings, known_duration)
+            let base = compensated_position(position, settings, known_duration)
                 + if started {
-                    KEYFRAME_PUBLISH_LEAD_S + total / CUT_COPY_BYTES_PER_S
+                    KEYFRAME_PUBLISH_LEAD_S
                 } else {
                     0.0
                 };
-            if let Some(index) =
+            let pick = |target: f64| {
                 media::nearest_keyframe(&prepared.keyframes, (target * 1_000_000.0) as i64)
-            {
-                let (start_us, offset) = prepared.keyframes[index];
-                if offset == 0 {
-                    keyframe_cut = Some(target);
-                } else {
+                    .map(|index| prepared.keyframes[index])
+            };
+            // A copy takes time only when the group is not the file start:
+            // estimate it from the bytes after that group.
+            let target = match pick(base) {
+                Some((_, offset)) if started && offset > 0 => {
+                    let copied = prepared.file.summary.bytes.saturating_sub(offset) as f64;
+                    base + copied / CUT_COPY_BYTES_PER_S
+                }
+                _ => base,
+            };
+            match pick(target) {
+                // Too far from the target (a long GOP, the last group): keep
+                // the complete render and its checked Seek.
+                Some((start_us, _))
+                    if !keyframe_resume_fits(start_us as f64 / 1_000_000.0, target) => {}
+                Some((_, 0)) => keyframe_cut = Some(target),
+                Some((start_us, offset)) => {
                     let session = files.clone();
                     let source = prepared.file;
+                    let stop = render_stop.clone();
                     let cut = tokio::task::spawn_blocking(move || {
-                        let cut = media::cut_at_keyframe(&session, &source, offset, start_us);
+                        let cut =
+                            media::cut_at_keyframe(&session, &source, offset, start_us, &stop);
                         (cut, source)
                     })
                     .await
@@ -4268,9 +4308,28 @@ async fn start_output_once(
                             prepared.origin = start_us as f64 / 1_000_000.0;
                             keyframe_cut = Some(target);
                         }
+                        // A song change, disconnect or recovery cancellation
+                        // ends the attempt; nothing was published yet.
+                        (Err(_), _)
+                            if cancel.is_cancelled() || render_stop.load(Ordering::Acquire) =>
+                        {
+                            return Err(error("cancelled"));
+                        }
                         (Err(_), source) => prepared.file = source,
                     }
                 }
+                None => {}
+            }
+        }
+        // A T3 keyframe start that begins past where the receiver is now
+        // cannot be sought back: prepare it once more the ordinary way (from
+        // 0 with a Seek). The current position is used without the expected
+        // start lead, since a receiver may start much faster than that lead.
+        if keyframe_start_at.is_some() && prepared.growth.is_none() && prepared.origin > 0.0 {
+            let now = compensated_position(position, settings, known_duration);
+            if prepared.origin > now + KEYFRAME_RESUME_MAX_DEVIATION_S {
+                trace.complete_output(output_id, Default::default());
+                return Err(error("cast_keyframe_overshoot"));
             }
         }
         trace.output_preflight(output_id, prepared.preflight);
@@ -4379,16 +4438,34 @@ async fn start_output_once(
     // A file restarted while the receiver kept playing resumes after the
     // preparation time, not at the moment the restart began. A rebuilt file
     // already starts there; a growing file plays from its keyframe origin.
+    // The receiver started: a keyframe start still more than the limit ahead
+    // of where it should be (an unexpectedly fast start) is replaced once by
+    // the ordinary file with a Seek; a Seek cannot move back before the
+    // file start.
+    if started.is_ok()
+        && keyframe_start_at.is_some()
+        && file_origin
+            > compensated_position(position, settings, duration) + KEYFRAME_RESUME_MAX_DEVIATION_S
+    {
+        endpoint.clear_generation();
+        trace.complete_output(output_id, Default::default());
+        return Err(error("cast_keyframe_overshoot"));
+    }
     let (strategy, target) = if let Some(rebuild) = rebuild_at {
         // The rebuilt file starts before the media end (media::file); a
         // target past it is recorded at the end it was kept to.
         ("rebuild", bounded_position(rebuild, duration))
     } else if let Some(target) = keyframe_cut {
         ("keyframe_cut", bounded_position(target, duration))
-    } else if let Some(target) =
-        keyframe_start_at.filter(|_| !rebuild_lost_target(keyframe_start_at, file_origin))
-    {
-        // A copy from 0 for a later target lacked media facts: Seek instead.
+    } else if let Some(target) = keyframe_start_at.filter(|_| {
+        // A copy from 0 for a later target lacked media facts, or the start is
+        // too far behind (a long GOP): Seek within the file instead.
+        !rebuild_lost_target(keyframe_start_at, file_origin)
+            && keyframe_resume_fits(
+                file_origin,
+                compensated_position(position, settings, duration),
+            )
+    }) {
         ("keyframe_start", bounded_position(target, duration))
     } else if growing_file && !complete_render {
         ("growing_origin", file_origin)

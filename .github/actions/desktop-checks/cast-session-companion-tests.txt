@@ -1,6 +1,8 @@
 native_host::cast_session::media::android_tests::android_media_startup_cache_and_failure_matrix
 native_host::cast_session::media::android_tests::android_media_startup_child
 native_host::cast_session::show::tests::mpeg2_encoder_preflight_requires_muxed_video_packets
+native_host::cast_session::tests::a_failed_keyframe_cut_keeps_the_checked_seek
+native_host::cast_session::tests::a_keyframe_start_past_a_fast_receiver_is_prepared_again_and_sought
 native_host::cast_session::tests::android_output::android_output_restart_set_and_play_faults_release_failed_session
 native_host::cast_session::tests::android_output::android_output_roundtrips_keep_connection_until_explicit_disconnect
 native_host::cast_session::tests::android_output::android_output_stop_http_error_preserves_room_and_local_resume
@@ -15,6 +17,7 @@ native_host::cast_session::tests::l0_file_track_does_not_publish_after_current_i
 native_host::cast_session::tests::l0_file_track_first_delivery_missed_retry_commits_new_body_and_selection
 native_host::cast_session::tests::l0_file_track_two_missed_deliveries_restore_original_body_and_selection
 native_host::cast_session::tests::learned_live_mode_pause_resume_mode_switch_and_connect_cancellation
+native_host::cast_session::tests::long_gop_keyframe_resume_beyond_the_deviation_limit_seeks_instead
 native_host::cast_session::tests::long_gop_live_keeps_l1_dsp_and_keyframe_seeks
 native_host::cast_session::tests::purek_disconnect_and_replacement_await_enable_zero
 native_host::cast_session::tests::rebuild_past_the_media_end_starts_at_the_final_keyframe
@@ -56,4 +59,5 @@ native_host::cast_session::tests::self_test_scenarios::self_test_ui_order_discon
 native_host::cast_session::tests::self_test_scenarios::self_test_unmatched_room_is_reported_and_handoff_owns_only_the_tested_device
 native_host::cast_session::tests::settings_restart_compensation_does_not_carry_into_the_next_song
 native_host::cast_session::tests::song_change_cancels_a_complete_render_before_its_uri_is_sent
+native_host::cast_session::tests::song_change_cancels_a_keyframe_cut_copy
 native_host::cast_session::tests::tail_reading_receiver_resumes_a_dsp_restart_from_a_complete_render

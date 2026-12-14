@@ -86,6 +86,15 @@ pub(super) static TEST_HOLD_COMPLETE_RENDER: AtomicBool = AtomicBool::new(false)
 #[cfg(test)]
 pub(super) static TEST_RUNNING_RENDERS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+/// Test hooks for keyframe cuts: hold the copy at each block, count running
+/// copies, and make the next cuts fail.
+#[cfg(test)]
+pub(super) static TEST_HOLD_CUT: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_CUTTING: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(super) static TEST_FAIL_CUT: AtomicBool = AtomicBool::new(false);
 
 /// Copied video does not use the encoder's GOP policy. The T4 ring bounds live
 /// output by retained bytes and the file path uses the session's file quota.
@@ -310,6 +319,23 @@ pub(super) struct Prepared {
 /// the byte offset where the group starts.
 pub(super) type Keyframe = (i64, u64);
 
+/// Source time of a keyframe group in an L1 render: the first group starts at
+/// the render's source start; later groups map their video DTS through the
+/// render's timestamp origin. Leading audio in the first chunk therefore does
+/// not shift later groups.
+pub(super) fn keyframe_source_us(
+    source_start_us: i64,
+    timestamp_origin_us: i64,
+    first: bool,
+    time_us: i64,
+) -> i64 {
+    if first {
+        source_start_us
+    } else {
+        timestamp_origin_us.saturating_add(time_us)
+    }
+}
+
 /// Index of the keyframe whose source time is nearest `target_us` (the
 /// earlier one on a tie).
 pub(super) fn nearest_keyframe(keys: &[Keyframe], target_us: i64) -> Option<usize> {
@@ -373,14 +399,33 @@ pub(super) fn psi_prefix(head: &[u8]) -> Option<Vec<u8>> {
 /// (source `start_us`): its PSI first when that group carries none, then the
 /// group and everything after it. The receiver plays it from its first byte
 /// without a Seek, so decoding starts at an IDR of a closed group.
+/// `stop` is the attempt's stop flag: a song change, disconnect or recovery
+/// cancellation ends the copy between blocks (the partial file is removed).
 pub(super) fn cut_at_keyframe(
     session: &CastSession,
     file: &CastFile,
     offset: u64,
     start_us: i64,
+    stop: &AtomicBool,
 ) -> Result<CastFile, ApiError> {
     use std::io::{Read, Seek, SeekFrom};
     let failed = || ApiError::new(409, "cast_prepare_failed", "Cannot cut cast media");
+    #[cfg(test)]
+    struct Cutting;
+    #[cfg(test)]
+    impl Drop for Cutting {
+        fn drop(&mut self) {
+            TEST_CUTTING.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    #[cfg(test)]
+    TEST_CUTTING.fetch_add(1, Ordering::AcqRel);
+    #[cfg(test)]
+    let _cutting = Cutting;
+    #[cfg(test)]
+    if TEST_FAIL_CUT.load(Ordering::Acquire) {
+        return Err(failed());
+    }
     let mut source = std::fs::File::open(file.path()).map_err(|_| failed())?;
     let mut head = vec![0; 64 * 1024];
     let read = source.read(&mut head).map_err(|_| failed())?;
@@ -407,8 +452,16 @@ pub(super) fn cut_at_keyframe(
     };
     write(&mut out, &prefix)?;
     write(&mut out, &first)?;
+    let cancelled = || ApiError::new(409, "cancelled", "Cast cut cancelled");
     let mut buffer = vec![0; 1024 * 1024];
     loop {
+        #[cfg(test)]
+        while TEST_HOLD_CUT.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if stop.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
         let n = source.read(&mut buffer).map_err(|_| failed())?;
         if n == 0 {
             break;
@@ -424,6 +477,9 @@ pub(super) fn cut_at_keyframe(
         duration_us: end_us.saturating_sub(start_us).max(1),
         ..file.summary.clone()
     };
+    if stop.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
     let length = out.written();
     let cut = out
         .declare(length, summary)
@@ -635,7 +691,7 @@ fn render_growing(
         let mut error = None;
         // Complete renders: keyframe group boundaries, delivered with the file.
         let mut keyframes: Vec<Keyframe> = Vec::new();
-        let mut first_time_us = None;
+        let mut timestamp_origin_us = facts.source_start_us;
         let mut declare =
             |growing: &mut GrowingTs, length: u64, origin_us: i64, keyframes: Vec<Keyframe>| {
                 let summary = CastSummary {
@@ -667,6 +723,7 @@ fn render_growing(
             &mut |event| match event {
                 Event::Start(start) => {
                     origin_us = start.source_start_us;
+                    timestamp_origin_us = start.timestamp_origin_us;
                     true
                 }
                 Event::Data {
@@ -684,10 +741,14 @@ fn render_growing(
                     if growth.abandoned() {
                         return false;
                     }
-                    let first = *first_time_us.get_or_insert(time_us);
                     if complete && key {
                         keyframes.push((
-                            origin_us.saturating_add(time_us.saturating_sub(first)),
+                            keyframe_source_us(
+                                origin_us,
+                                timestamp_origin_us,
+                                keyframes.is_empty(),
+                                time_us,
+                            ),
                             growing.written(),
                         ));
                     }
