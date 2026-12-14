@@ -266,6 +266,12 @@ fn all_native_companion_commands_preserve_flags_paths_and_private_outputs() {
         for arch in ["x86_64", "aarch64"] {
             let c = config(root, os, arch);
             let commands = prepare::companion_commands(&c, &prefix, &out, true, false).unwrap();
+            let cpp = prepare::stretch_command(&c, &out, false);
+            assert!(cpp.contains(&c.root.join("media-libav/stretch.cpp").into_os_string()));
+            assert!(
+                !cpp.iter()
+                    .any(|arg| arg.to_string_lossy().contains("python"))
+            );
             assert_eq!(commands.len(), 4);
             assert!(
                 commands[0]
@@ -293,6 +299,18 @@ fn all_native_companion_commands_preserve_flags_paths_and_private_outputs() {
                     .any(|arg| arg.to_string_lossy().contains("python"))
             );
             if os == "windows" {
+                for flag in [
+                    "cl.exe",
+                    "/std:c++17",
+                    "/MD",
+                    "/EHsc",
+                    "/c",
+                    "/Fostretch.obj",
+                ] {
+                    assert!(cpp.contains(&OsString::from(flag)), "{cpp:?}");
+                }
+                assert!(commands[0].contains(&OsString::from("stretch.obj")));
+                assert!(commands[0].contains(&OsString::from("swresample.lib")));
                 assert!(commands[0].contains(&OsString::from("/I.")));
                 assert!(commands[0].contains(&OsString::from("/Fo.\\")));
                 assert!(commands[0].contains(&OsString::from("/OUT:bilikara_media_libav.dll")));
@@ -308,6 +326,27 @@ fn all_native_companion_commands_preserve_flags_paths_and_private_outputs() {
                 })));
                 assert!(prepare::companion_commands(&c, &prefix, &out, false, true).is_err());
             } else {
+                for flag in [
+                    "-std=c++17",
+                    "-fPIC",
+                    "-fvisibility=hidden",
+                    "-Werror",
+                    "-c",
+                ] {
+                    assert!(cpp.contains(&OsString::from(flag)), "{cpp:?}");
+                }
+                assert!(cpp.contains(&out.join("stretch.o").into_os_string()));
+                assert!(commands[0].contains(&out.join("stretch.o").into_os_string()));
+                assert!(commands[0].contains(&OsString::from("-lswresample")));
+                assert!(commands[0].contains(&OsString::from(if os == "macos" {
+                    "-lc++"
+                } else {
+                    "-lstdc++"
+                })));
+                assert!(
+                    prepare::stretch_command(&c, &out, true)
+                        .contains(&OsString::from("-fsanitize=address,undefined"))
+                );
                 let sanitizers =
                     prepare::companion_commands(&c, &prefix, &out, false, true).unwrap();
                 assert!(sanitizers[0].contains(&OsString::from("-fsanitize=address,undefined")));
@@ -317,6 +356,14 @@ fn all_native_companion_commands_preserve_flags_paths_and_private_outputs() {
                     );
                 } else {
                     assert!(commands[0].contains(&OsString::from("-Wl,-z,defs")));
+                    for command in [&commands[0], &commands[1], &commands[3]] {
+                        let source = command
+                            .iter()
+                            .position(|arg| arg.to_string_lossy().ends_with(".c"))
+                            .unwrap();
+                        let libm = command.iter().position(|arg| arg == "-lm").unwrap();
+                        assert!(source < libm, "libm must follow the C source");
+                    }
                 }
             }
         }
@@ -400,7 +447,13 @@ fn windows_msvc_companion_paths_compile_generated_header() {
         root.join("media-libav/test_shim.c"),
         "#include \"build_config.h\"\n#include <selected_prefix.h>\n\
          _Static_assert(GENERATED_VALUE + PREFIX_VALUE == 42, \"wrong selected headers\");\n\
-         int main(void) { return GENERATED_VALUE + PREFIX_VALUE != 42; }\n",
+         int stretch_fixture(void);\n\
+         int main(void) { return GENERATED_VALUE + PREFIX_VALUE != stretch_fixture(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("media-libav/stretch.cpp"),
+        "extern \"C\" int stretch_fixture(void) { return 42; }\n",
     )
     .unwrap();
     let platform = Platform::current().unwrap();
@@ -416,13 +469,19 @@ fn windows_msvc_companion_paths_compile_generated_header() {
     let out = out.canonicalize().unwrap();
     assert!(out.as_os_str().to_string_lossy().starts_with(r"\\?\"));
     let commands = prepare::companion_commands(&c, &prefix, &out, true, false).unwrap();
+    prepare::run_companion_commands(&out, &[prepare::stretch_command(&c, &out, false)]).unwrap();
     let mut compiler = commands[1].clone();
     // This is a compiler/path probe without FFmpeg prerequisites. The later
     // bundle recipe still builds and executes the actual libav C companion.
     compiler.retain(|arg| {
-        !["avformat.lib", "avcodec.lib", "avutil.lib"]
-            .iter()
-            .any(|library| arg == library)
+        ![
+            "avformat.lib",
+            "avcodec.lib",
+            "avutil.lib",
+            "swresample.lib",
+        ]
+        .iter()
+        .any(|library| arg == library)
     });
     prepare::run_companion_commands(&out, &[compiler, commands[2].clone()]).unwrap();
     assert!(out.join("test_shim.exe").is_file());

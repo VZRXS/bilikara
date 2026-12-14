@@ -1,7 +1,60 @@
 fn main() {
+    // Native iOS system adapters only. Rust owns playback identity, DSP,
+    // scheduling and transport; this file supplies AVFoundation/AudioQueue.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if matches!(target_os.as_str(), "ios" | "macos") {
+        println!("cargo:rerun-if-changed=src/apple_native_media.m");
+        cc::Build::new()
+            .file("src/apple_native_media.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .flag("-Wno-deprecated-declarations")
+            .compile("bilikara_apple_native_media");
+        for framework in [
+            "AVFoundation",
+            "AudioToolbox",
+            "CoreMedia",
+            "CoreVideo",
+            "QuartzCore",
+            "WebKit",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+        if target_os == "ios" {
+            println!("cargo:rustc-link-lib=framework=UIKit");
+            println!("cargo:rustc-link-lib=framework=AVFAudio");
+        } else {
+            println!("cargo:rustc-link-lib=framework=AppKit");
+        }
+    }
     let windows_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if windows_msvc {
+        println!("cargo:rerun-if-changed=src/windows_native_media.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .file("src/windows_native_media.cpp")
+            .flag("/std:c++17")
+            .flag("/EHsc")
+            .compile("bilikara_windows_native_media");
+        for library in [
+            "mfplat",
+            "mfreadwrite",
+            "mfuuid",
+            "ole32",
+            "uuid",
+            "user32",
+            "d3d11",
+            "dcomp",
+            "comctl32",
+            "dwmapi",
+            "delayimp",
+        ] {
+            println!("cargo:rustc-link-lib={library}");
+        }
+        for library in ["mfplat.dll", "mfreadwrite.dll"] {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{library}");
+        }
         // tauri-build embeds Common Controls v6 in application binaries only.
         // Native HWND/WebView tests need the same activation context in the lib
         // test executable; otherwise Windows fails before running any tests.
@@ -19,6 +72,7 @@ fn main() {
     }
     let app_manifest = tauri_build::AppManifest::new().commands(&[
         "android_alpha_status",
+        "ios_host_status",
         "android_webview_diagnostics",
         "set_window_fullscreen",
         "set_window_maximize_region",
@@ -34,12 +88,15 @@ fn main() {
         "start_desktop_update",
         "cancel_desktop_update",
         "open_external_web_url",
+        "open_location_settings",
         "open_bilibili_login",
         "get_presentation_displays",
+        "performance_environment",
         "get_presentation_session",
         "show_presentation_display_identifiers",
         "dismiss_presentation_display_identifiers",
         "activate_local_presentation",
+        "set_network_presentation",
         "mark_presentation_host_ready",
         "mark_presentation_controller_ready",
         "send_presentation_command",
@@ -49,6 +106,12 @@ fn main() {
         "request_presentation_output_state",
         "record_presentation_video_geometry",
         "deactivate_local_presentation",
+        "get_media_engine_status",
+        "set_media_engine_preference",
+        "media_engine_command",
+        "set_media_engine_surface",
+        "get_media_engine_snapshot",
+        "apple_native_media_request",
     ]);
     let mut attributes = tauri_build::Attributes::new().app_manifest(app_manifest);
     if windows_msvc {

@@ -10,6 +10,8 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+// The macOS backend bundle carries the product's package version.
+const packageVersion = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 export const suffix = process.platform === 'win32' ? '.exe' : '';
 export function nativeTarget() {
   const arch = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
@@ -92,6 +94,7 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
   }
   directory(vendor); directoryIfMissing(`${resources}/vendor`);
   for (const name of ['bilikara-desktop-host', 'bilikara-updater']) copy(fixture, `${code}/${name}${suffix}`);
+  tree(path.join(root, 'resources/cast-samples'), `${resources}/cast-samples`);
   tree(path.join(root, 'static'), `${resources}/static`, name => name === 'vendor');
   tree(path.join(root, 'static/vendor'), `${resources}/vendor`, name => ['LICENSE.txt', 'README.md'].includes(name));
   for (const name of ['LICENSE.txt', 'README.md']) {
@@ -106,10 +109,11 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
   } });
   if (macosApp) put('Contents/Info.plist', { kind: 'file', mode: fileMode, plist: {
     CFBundleExecutable: 'bilikara-desktop-host', CFBundleIdentifier: 'com.bilikara.backend', CFBundleName: 'bilikara backend',
-    CFBundlePackageType: 'APPL', CFBundleShortVersionString: '0.8.0', CFBundleVersion: '0.8.0', LSUIElement: true,
+    CFBundlePackageType: 'APPL', CFBundleShortVersionString: packageVersion, CFBundleVersion: packageVersion, LSUIElement: true,
   } });
-  const tool = environment.PATH.split(path.delimiter).map(p => path.join(p, `BBDown${suffix}`)).find(p => existsSync(p));
-  if (tool) { copy(tool, `${vendor}/BBDown${suffix}`); if (macosApp) link(`${resources}/vendor/BBDown`, '../../Frameworks/BBDown'); }
+  // DEPRECATED (v0.9): BBDown is never staged, even when one is on PATH.
+  // const tool = environment.PATH.split(path.delimiter).map(p => path.join(p, `BBDown${suffix}`)).find(p => existsSync(p));
+  // if (tool) { copy(tool, `${vendor}/BBDown${suffix}`); if (macosApp) link(`${resources}/vendor/BBDown`, '../../Frameworks/BBDown'); }
   if (process.platform === 'darwin') copy(path.join(root, `tools/aria2/macos-${arch}.json`), `${resources}/vendor/aria2-macos.json`);
   if (prefix) {
     const data = JSON.parse(readFileSync(path.join(prefix, 'bin/ffmpeg-runtime.json')));
@@ -126,9 +130,10 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
       if (process.platform !== 'win32' || path.extname(name).toLowerCase() === '.asc') copy(path.join(prefix, 'source', name), `${docs}/THIRD_PARTY_SOURCES/${name}`);
     }
     const recipes = process.platform === 'win32' ? ['build-windows.sh', 'build-windows-libraries.sh', 'prepare-windows.ps1'] : ['build-posix.sh', 'build-posix-libraries.sh'];
-    for (const name of ['probe.h', 'probe.c', 'pcm.c', 'remux.c', 'test_shim.c', 'windows_io.h', 'xtask.sh', 'REBUILD.md', 'fixtures/synthetic.h264', ...recipes]) {
+    for (const name of ['probe.h', 'probe.c', 'pcm.c', 'remux.c', 'live_ts.c', 'live_audio.c', 'composite.c', 'cast_mux.c', 'cast_audio.c', 'ear_audio.c', 'EAR_AUDIO.md', 'CAST_MUX.md', 'stretch.cpp', 'test_shim.c', 'windows_io.h', 'xtask.sh', 'REBUILD.md', 'fixtures/synthetic.h264', ...recipes]) {
       copy(path.join(root, 'media-libav', name), `${docs}/THIRD_PARTY_SOURCES/media-libav/${name}`);
     }
+    tree(path.join(root, 'media-libav/signalsmith'), `${docs}/THIRD_PARTY_SOURCES/media-libav/signalsmith`);
     for (const name of ['Cargo.toml', 'Cargo.lock']) copy(path.join(root, 'xtask', name), `${docs}/THIRD_PARTY_SOURCES/xtask/${name}`);
     tree(path.join(root, 'xtask/src'), `${docs}/THIRD_PARTY_SOURCES/xtask/src`);
     copy(path.join(root, 'LICENSE'), `${docs}/THIRD_PARTY_SOURCES/xtask/LICENSE`);
@@ -139,10 +144,11 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
   if (compliance) {
     for (const name of ['LICENSE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md']) copy(path.join(root, name), `${docs}/${name}`);
     const licenses = `${docs}/THIRD_PARTY_LICENSES`;
-    copy(path.join(root, 'third_party/BBDown-LICENSE.txt'), `${licenses}/BBDown-LICENSE.txt`);
+    // DEPRECATED (v0.9): BBDown license/version/source records are not packaged.
+    // copy(path.join(root, 'third_party/BBDown-LICENSE.txt'), `${licenses}/BBDown-LICENSE.txt`);
     copy(path.join(root, 'third_party/ebur128-LICENSE.txt'), `${licenses}/ebur128-LICENSE.txt`);
     copy(environment.BILIKARA_FFMPEG_SOURCE_ARCHIVE, `${docs}/THIRD_PARTY_SOURCES/ffmpeg-9.0.1.tar.xz`);
-    text(`${licenses}/bbdown-version.txt`, `${(environment.XTASK_FIXTURE_TOOL_VERSION || 'BBDown 1.6.3').replace(/\r\n|\r/g, '\n')}\n`);
+    // text(`${licenses}/bbdown-version.txt`, `${(environment.XTASK_FIXTURE_TOOL_VERSION || 'BBDown 1.6.3').replace(/\r\n|\r/g, '\n')}\n`);
     text(`${licenses}/libav-source.txt`, 'FFmpeg libraries (libav) redistribution notes\n\n'
       + 'This native product uses dynamically loaded libraries from the FFmpeg project.\n'
       + 'FFmpeg and ffprobe executables are not bundled. The library build disables\n'
@@ -152,17 +158,17 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
       + '- Exact source archive: ../THIRD_PARTY_SOURCES/ffmpeg-9.0.1.tar.xz\n'
       + '- Build scripts and companion source: ../THIRD_PARTY_SOURCES/media-libav/\n'
       + '- Upstream legal information: https://ffmpeg.org/legal.html\n');
-    let toolPath = realpathSync(tool);
-    if (toolPath.startsWith('\\\\?\\UNC\\')) toolPath = `\\\\${toolPath.slice(8)}`;
-    else if (toolPath.startsWith('\\\\?\\')) toolPath = toolPath.slice(4);
-    let notice = 'BBDown redistribution notes\n\n'
-      + 'The packaged runtime includes a pinned BBDown vendor executable and restores\n'
-      + 'the writable runtime copy from that immutable vendor instead of polling releases.\n\n'
-      + `- Bundled build path: ${toolPath}\n`;
-    for (const [label, key] of [['Version', 'VERSION'], ['Upstream release commit', 'RELEASE_COMMIT'], ['Asset', 'ARCHIVE_NAME'], ['Source URL', 'SOURCE_URL'], ['Asset SHA-256', 'SHA256']]) {
-      notice += `- ${label}: ${environment[`BILIKARA_BBDOWN_${key}`]?.trim() || 'not recorded'}\n`;
-    }
-    text(`${licenses}/bbdown-source.txt`, `${notice}- Upstream repository: https://github.com/nilaoda/BBDown\n- License: MIT; see BBDown-LICENSE.txt\n`);
+    // let toolPath = realpathSync(tool);
+    // if (toolPath.startsWith('\\\\?\\UNC\\')) toolPath = `\\\\${toolPath.slice(8)}`;
+    // else if (toolPath.startsWith('\\\\?\\')) toolPath = toolPath.slice(4);
+    // let notice = 'BBDown redistribution notes\n\n'
+    //   + 'The packaged runtime includes a pinned BBDown vendor executable and restores\n'
+    //   + 'the writable runtime copy from that immutable vendor instead of polling releases.\n\n'
+    //   + `- Bundled build path: ${toolPath}\n`;
+    // for (const [label, key] of [['Version', 'VERSION'], ['Upstream release commit', 'RELEASE_COMMIT'], ['Asset', 'ARCHIVE_NAME'], ['Source URL', 'SOURCE_URL'], ['Asset SHA-256', 'SHA256']]) {
+    //   notice += `- ${label}: ${environment[`BILIKARA_BBDOWN_${key}`]?.trim() || 'not recorded'}\n`;
+    // }
+    // text(`${licenses}/bbdown-source.txt`, `${notice}- Upstream repository: https://github.com/nilaoda/BBDown\n- License: MIT; see BBDown-LICENSE.txt\n`);
   }
   if (shell && !macosApp) {
     copy(fixture, `bilikara-desktop${suffix}`);

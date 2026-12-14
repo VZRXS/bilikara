@@ -1,0 +1,51 @@
+name: Prune build caches
+
+on:
+  workflow_run:
+    workflows: [CI, Bundle, Release]
+    types: [completed]
+    branches: [main, build/next-ci]
+
+permissions: {}
+
+concurrency:
+  group: prune-build-caches
+  cancel-in-progress: false
+
+jobs:
+  repository:
+    if: github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      managed: ${{ steps.scope.outputs.managed }}
+    steps:
+      - id: scope
+        shell: bash
+        env:
+          MANAGED: ${{ github.repository == 'VZRXS/bilikara-next' || github.repository == 'kevinx96/bilikara-next' }}
+        run: |
+          if [[ "$MANAGED" != true ]]; then
+            echo "Skipping cache cleanup: $GITHUB_REPOSITORY is outside the managed repositories."
+          fi
+          echo "managed=$MANAGED" >> "$GITHUB_OUTPUT"
+
+  prune:
+    needs: repository
+    if: needs.repository.outputs.managed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      # workflow_run uses the default branch. Never load the triggering head.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const {pathToFileURL} = require('node:url');
+            const {pruneCaches} = await import(pathToFileURL(require('node:path').resolve('scripts/ci_cache.mjs')).href);
+            await pruneCaches({github, context, core});

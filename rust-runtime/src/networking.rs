@@ -12,7 +12,15 @@ mod policy;
 mod posix;
 #[cfg(any(windows, test))]
 mod windows;
+#[cfg(all(windows, feature = "native-host"))]
+pub(crate) mod windows_events;
+#[cfg(all(windows, feature = "native-host"))]
+pub(crate) mod windows_wlan;
+#[cfg(all(windows, feature = "native-host"))]
+pub(crate) use windows::{adapter_id, windows_version};
 
+#[cfg(feature = "native-host")]
+pub(crate) use policy::lan_interface_address;
 pub use policy::rank_lan_ipv4_candidates;
 
 use serde::{Deserialize, Serialize};
@@ -110,9 +118,14 @@ pub fn detect_lan_ipv4_addresses(request: &NetworkAddressRequest) -> NetworkAddr
 /// Local transport addresses include secondary adapters even when they are not
 /// preferred for QR display. This list never includes arbitrary remote hosts.
 #[cfg(feature = "native-host")]
-pub(crate) fn local_transport_addresses() -> Vec<std::net::IpAddr> {
-    local_interfaces()
-        .into_iter()
+pub fn local_transport_addresses() -> Vec<std::net::IpAddr> {
+    transport_addresses(&local_interfaces())
+}
+
+#[cfg(feature = "native-host")]
+pub(crate) fn transport_addresses(interfaces: &[InterfaceAddress]) -> Vec<IpAddr> {
+    interfaces
+        .iter()
         .filter(|interface| interface.is_up != Some(false))
         .filter_map(|interface| interface.address.parse().ok())
         .collect()
@@ -120,21 +133,25 @@ pub(crate) fn local_transport_addresses() -> Vec<std::net::IpAddr> {
 
 /// Current LAN Remote addresses from local interface and routing tables only.
 pub fn local_lan_ipv4_addresses() -> Vec<String> {
-    rank_lan_ipv4_candidates(&local_interfaces(), &[], &normalized_platform(""))
+    lan_ipv4_addresses(&local_interfaces())
+}
+
+pub(crate) fn lan_ipv4_addresses(interfaces: &[InterfaceAddress]) -> Vec<String> {
+    rank_lan_ipv4_candidates(interfaces, &[], &normalized_platform(""))
 }
 
 #[cfg(windows)]
-fn local_interfaces() -> Vec<InterfaceAddress> {
+pub(crate) fn local_interfaces() -> Vec<InterfaceAddress> {
     windows::interfaces()
 }
 
 #[cfg(unix)]
-fn local_interfaces() -> Vec<InterfaceAddress> {
+pub(crate) fn local_interfaces() -> Vec<InterfaceAddress> {
     posix::interfaces()
 }
 
 #[cfg(not(any(windows, unix)))]
-fn local_interfaces() -> Vec<InterfaceAddress> {
+pub(crate) fn local_interfaces() -> Vec<InterfaceAddress> {
     Vec::new()
 }
 
@@ -373,19 +390,36 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn live_windows_gateways_match_net_ip_configuration() {
-        let script = "Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | \
-                      ForEach-Object { $_.InterfaceAlias }";
+        // A disconnected TAP adapter can retain its configured gateway while
+        // all its IPv4 addresses are Tentative. IP Helper only offers Preferred
+        // addresses to Host callers. Check both sides against the OS.
+        let script = "ConvertTo-Json -Compress -InputObject @(Get-NetIPConfiguration | \
+            Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { \
+            @{alias=$_.InterfaceAlias; preferred=($_.IPv4Address.AddressState -contains 'Preferred')} })";
         let Some(output) = command_output("powershell", &["-NoProfile", "-Command", script]) else {
             assert!(!required_on_ci(), "Get-NetIPConfiguration must run on CI");
             return;
         };
-        let aliases: HashSet<&str> = output
-            .lines()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
+        #[derive(Deserialize)]
+        struct Gateway {
+            alias: String,
+            preferred: bool,
+        }
+        let gateways: Vec<Gateway> = serde_json::from_str(&output).unwrap();
+        let aliases: HashSet<&str> = gateways
+            .iter()
+            .filter(|gateway| gateway.preferred)
+            .map(|gateway| gateway.alias.as_str())
             .collect();
         assert!(!required_on_ci() || !aliases.is_empty(), "{output}");
         let interfaces = local_interfaces();
+        for gateway in gateways.iter().filter(|gateway| !gateway.preferred) {
+            assert!(
+                !interfaces.iter().any(|item| item.name == gateway.alias),
+                "non-preferred IPv4 address published for {}",
+                gateway.alias
+            );
+        }
         for alias in &aliases {
             let matching: Vec<&InterfaceAddress> = interfaces
                 .iter()
@@ -398,7 +432,7 @@ mod tests {
                 assert!(item.hardware.is_some(), "{item:?}");
             }
         }
-        // Get-NetIPConfiguration omits hidden and disconnected adapters.
+        // Check the reverse mapping for connected physical adapters.
         let connected_hardware = |item: &&InterfaceAddress| {
             item.has_default_route && item.is_up == Some(true) && item.hardware == Some(true)
         };

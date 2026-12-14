@@ -2,6 +2,7 @@ import { readSourceText as readFileSync } from './frontend_contract_support.mjs'
 // Existing frontend checks transferred to node:test; no Python execution.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import path from 'node:path';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
@@ -45,7 +46,9 @@ assert.ok(!contains(interactive, dock));
 assert.ok(!contains("data-control-action", dock));
 assert.ok(!contains("chevron", dock.toLowerCase()));
 assert.ok(!contains("grabber", dock.toLowerCase()));
-assert.deepEqual(countOccurrences(dock, "class=\"playback-dock-marquee-text\""), 2);
+const marqueeNodes = [...dock.matchAll(/class="([^"]*)"/g)]
+  .filter(match => match[1].split(/\s+/).includes("playback-dock-marquee-text"));
+assert.equal(marqueeNodes.length, 2, "title and requester retain their separate marquee nodes");
 },
 async test_sheet_header_and_content_order_match_the_product_contract() {
 let collapse, header, marker, panel, panel_id, panel_start, positions, sequence, settings, sheet;
@@ -74,7 +77,8 @@ assert.ok(!contains("playback-sheet-progress-block", sheet));
 settings = sheet.match(new RegExp("<div class=\"playback-sheet-settings-card\">.*?</div>\\s*</section>\\s*</div>","s"))[0];
 assert.ok(contains("class=\"playback-sheet-secondary\" aria-label=\"设置\" data-i18n-aria-label=\"settings.title\"", sheet));
 assert.ok(!contains("playback-sheet-settings-title", sheet));
-assert.deepEqual(countOccurrences(settings, "class=\"remote-setting-panel\""), 3);
+assert.deepEqual(countOccurrences(settings, "class=\"remote-setting-panel\""), 4);
+assert.ok(sourceIndex(settings, 'data-media-output="remote"') < sourceIndex(settings, 'id="remote-av-sync-panel"'), 'network output belongs to the same settings group before AV delay');
 for (const panel_id of iterableValues(["remote-av-sync-panel", "remote-volume-panel", "remote-key-shift-panel"])) {
 assert.ok(contains(("id=\"" + String(panel_id) + "\""), settings));
 }
@@ -390,9 +394,81 @@ rating_open = this.script.slice(sourceIndex(this.script, "function openRatingPro
 assert.ok(!contains("retirePlaybackSheetForModal()", rating_open));
 assert.ok(contains("if (!playbackSheetIsOpen()) unlockPlaybackSheetDocumentScroll();", this.script));
 assert.ok(contains("elements.playbackSheet.inert = Boolean(state.ratingPromptElement", this.script));
-escape_owner = this.script.slice(sourceIndex(this.script, "document.addEventListener(\"keydown\", (event) => {"), sourceIndex(this.script, "document.addEventListener(\"visibilitychange\""));
-assert.ok(sourceIndex(escape_owner, "if (state.ratingPromptElement)") < sourceIndex(escape_owner, "else if (state.audioVariantBarExpanded)"));
-assert.ok(sourceIndex(escape_owner, "else if (state.audioVariantBarExpanded)") < sourceIndex(escape_owner, "else if (playbackSheetIsOpen())"));
+// Escape goes to the most recently opened modal layer. A rating prompt opened
+// above the playback sheet is registered and outranks it, and the playback
+// sheet closes its audio variant popover before the sheet itself.
+escape_owner = this.script.slice(sourceIndex(this.script, "registerRemoteModal(\"playback\""), sourceIndex(this.script, "registerRemoteModal(\"historyExport\""));
+assert.ok(contains("remoteModalOpened(\"rating\");", this.script));
+assert.ok(contains("remoteModalOpened(\"playback\");", this.script));
+assert.ok(Number(escape_owner.match(/registerRemoteModal\("rating", \{rank: (\d+)/)[1]) > Number(escape_owner.match(/registerRemoteModal\("playback", \{rank: (\d+)/)[1]));
+assert.ok(sourceIndex(escape_owner, "if (state.audioVariantBarExpanded) setAudioVariantPopoverOpen(false, { restoreFocus: true });") < sourceIndex(escape_owner, "else closePlaybackSheet();"));
+assert.ok(contains("escape: () => closeRatingPrompt({ submit: false })", escape_owner));
+},
+async test_modal_key_dispatcher_follows_actual_opening_order() {
+// Run the real dispatcher block with stub layers and dispatch Escape in the
+// orders the product can reach, instead of comparing static ranks.
+const start = sourceIndex(this.script, "function remoteModalStore()");
+const endMarker = "escape: () => closeRemoteIdentityRename()});";
+const block = this.script.slice(start, sourceIndex(this.script, endMarker) + endMarker.length);
+// The rating prompt reports its opening only after it becomes the open element.
+const ratingOpen = this.script.slice(sourceIndex(this.script, "function openRatingPrompt"), sourceIndex(this.script, "function currentPlaybackClockSeconds"));
+assert.ok(sourceIndex(ratingOpen, "state.ratingPromptElement = root;") < sourceIndex(ratingOpen, "remoteModalOpened(\"rating\");"));
+const calls = [];
+const listeners = [];
+const context = vm.createContext({
+  calls,
+  state: { playbackSheetOpen: false, ratingPromptElement: null, bindingSheetOpen: false, audioVariantBarExpanded: false },
+  elements: { historyExportDialog: { open: false }, duplicateDialog: { open: false, close: value => calls.push(`duplicate:${value}`) },
+    // The binding sheet counts as open until .hidden is added at the end of its slide-out.
+    bindingSheet: { contains: () => true, classList: { contains: name => name === "hidden" && !context.state.bindingSheetOpen } },
+    remoteIdentityModal: { classList: { contains: () => false } } },
+  document: { activeElement: null, addEventListener: (type, handler, capture) => { if (type === "keydown" && capture === true) listeners.push(handler); } },
+  playbackRestartMenu: { open: false, isOpen() { return this.open; }, close() { this.open = false; calls.push("restart"); } },
+  playbackSheetIsOpen: () => context.state.playbackSheetOpen,
+  remoteIdentityModalIsOpen: () => false,
+  closePlaybackMetadataPopover: () => false,
+  closeRemoteContextualInfo: () => false,
+  closePlaybackSheet: () => { context.state.playbackSheetOpen = false; context.remoteModalClosed("playback"); calls.push("sheet"); },
+  closeRatingPrompt: () => { context.state.ratingPromptElement = null; context.remoteModalClosed("rating"); calls.push("rating"); },
+  closeBindingSheet: () => { context.state.bindingSheetOpen = false; context.remoteModalClosed("binding"); calls.push("binding"); },
+  setAudioVariantPopoverOpen: () => calls.push("variant"),
+});
+vm.runInContext(block, context);
+assert.equal(listeners.length, 1);
+const escape = () => listeners[0]({ key: "Escape", preventDefault() {}, stopImmediatePropagation() {} });
+// Playback sheet, then a rating prompt above it: Escape closes the rating first.
+context.state.playbackSheetOpen = true; context.remoteModalOpened("playback");
+context.state.ratingPromptElement = { contains: () => true }; context.remoteModalOpened("rating");
+escape(); escape();
+assert.deepEqual(calls.splice(0), ["rating", "sheet"]);
+// The opposite opening order puts the sheet on top, whatever the ranks are.
+context.state.ratingPromptElement = { contains: () => true }; context.remoteModalOpened("rating");
+context.state.playbackSheetOpen = true; context.remoteModalOpened("playback");
+escape(); escape();
+assert.deepEqual(calls.splice(0), ["sheet", "rating"]);
+// The replay menu inside the sheet closes before the sheet itself.
+context.state.playbackSheetOpen = true; context.remoteModalOpened("playback");
+context.playbackRestartMenu.open = true;
+escape(); escape();
+assert.deepEqual(calls.splice(0), ["restart", "sheet"]);
+// A div layer that opens after a native dialog stays below that dialog.
+context.elements.duplicateDialog.open = true; context.remoteModalOpened("duplicate");
+context.state.bindingSheetOpen = true; context.remoteModalOpened("binding");
+escape();
+assert.deepEqual(calls.splice(0), ["duplicate:cancel"]);
+context.elements.duplicateDialog.open = false; context.remoteModalClosed("duplicate");
+escape();
+assert.deepEqual(calls.splice(0), ["binding"]);
+// A layer stays on top through its exit: a rating card still leaving above the
+// playback sheet absorbs a second Escape, which never reaches the sheet.
+context.state.playbackSheetOpen = true; context.remoteModalOpened("playback");
+context.state.ratingPromptElement = { contains: () => true }; context.remoteModalOpened("rating");
+context.closeRatingPrompt = () => { context.state.ratingPromptClosingElement = context.state.ratingPromptElement; context.state.ratingPromptElement = null; calls.push("rating"); };
+escape(); escape();
+assert.deepEqual(calls.splice(0), ["rating"]);
+context.state.ratingPromptClosingElement = null; context.remoteModalClosed("rating");
+escape();
+assert.deepEqual(calls.splice(0), ["sheet"]);
 },
 async test_sheet_css_uses_measured_two_column_threshold_and_one_scroller() {
 let body_rule, column, header_rule, portrait_rule, rule, sheet_rule;
@@ -640,6 +716,7 @@ test("RemotePlaybackDockTest.test_audio_variant_bar_is_one_row_with_one_scrollab
 test("RemotePlaybackDockTest.test_modal_contract_has_no_gestures_and_restores_dock_focus", async () => { const instance = Object.create(RemotePlaybackDockTest); await instance.setUpClass(); await instance.test_modal_contract_has_no_gestures_and_restores_dock_focus(); });
 test("RemotePlaybackDockTest.test_scroll_lock_waits_for_the_last_modal_owner", async () => { const instance = Object.create(RemotePlaybackDockTest); await instance.setUpClass(); await instance.test_scroll_lock_waits_for_the_last_modal_owner(); });
 test("RemotePlaybackDockTest.test_other_true_modals_retire_playback_ownership_first", async () => { const instance = Object.create(RemotePlaybackDockTest); await instance.setUpClass(); await instance.test_other_true_modals_retire_playback_ownership_first(); });
+test("RemotePlaybackDockTest.test_modal_key_dispatcher_follows_actual_opening_order", async () => { const instance = Object.create(RemotePlaybackDockTest); await instance.setUpClass(); await instance.test_modal_key_dispatcher_follows_actual_opening_order(); });
 test("RemotePlaybackDockTest.test_sheet_css_uses_measured_two_column_threshold_and_one_scroller", async () => { const instance = Object.create(RemotePlaybackDockTest); await instance.setUpClass(); await instance.test_sheet_css_uses_measured_two_column_threshold_and_one_scroller(); });
 test("RemotePlaybackDockTest.test_new_accessible_labels_exist_in_all_languages", async () => { const instance = Object.create(RemotePlaybackDockTest); await instance.setUpClass(); await instance.test_new_accessible_labels_exist_in_all_languages(); });
 test("RemotePlaybackDockTest.test_transport_strip_uses_one_stable_svg_control_tree", async () => { const instance = Object.create(RemotePlaybackDockTest); await instance.setUpClass(); await instance.test_transport_strip_uses_one_stable_svg_control_tree(); });

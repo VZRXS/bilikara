@@ -4,19 +4,21 @@ Android uses the same `static/index.html`, `app.js`, workspace components and
 media elements as desktop. There is one APK, no alternate tablet document,
 second player, navigation reload or separate application state.
 
-Layout adapts automatically to the actual WebView's CSS window width: below
-700 px uses the five-page Android phone dock; 700 px and above uses the shared
-desktop layout. Wide tablet portrait is therefore desktop too; a narrow split
-window is phone. Opening the keyboard changes available height, not this
-width-based choice. Native desktop windows keep desktop navigation at every
-width and use their existing narrow workspace layout.
+Android uses the shared iPad/Desktop two-column admission rule: the WebView
+must have enough CSS width for the stage, workspace and gap, and enough CSS
+height after reserving the desktop chrome. The minimums scale with the root
+font size. Phone-size windows, including short landscape and narrow split
+windows, use the five-page Android phone dock. The native keyboard overlays the
+layout viewport. Desktop and iPad keep their existing compact fallbacks.
 
-Host settings have no manual layout or screen-direction selector. Ordinary
-Android windows follow the system auto-rotation setting; earlier saved manual
-layout/direction values do not pin them. Fullscreen playback temporarily requests
-landscape and returns to system orientation on exit, including Android Back.
-Some large-screen and multi-window Android environments may ignore fullscreen
-orientation requests.
+Host settings have no manual layout or screen-direction selector. The Host
+requests portrait if the window cannot fit the shared two-column layout even
+after rotating to landscape. A tablet whose landscape dimensions fit can still
+follow system rotation from its narrower portrait layout. Fullscreen playback
+temporarily requests landscape and restores the current windowed direction on
+exit, including Android Back. The runtime policy never writes the earlier manual
+preferences. The Host Activity opts out of Android API 36 large-screen orientation
+overrides; some multi-window modes or OEM policies can still ignore the request.
 
 Existing private window-preference storage and its bounded, origin/main-frame/
 Host-path-scoped bridge remain compatible. They own no playlist/session/player
@@ -26,7 +28,7 @@ checks; normal responsive layout and rotation do not write those preferences.
 The phone-only dock and settings embedding switch off at desktop widths. Existing
 request tabs, login/cache controls and audience-display selector return to their
 desktop positions, preserving the same nodes/listeners. Desktop responsive rules
-still collapse tools into a drawer on short windows. Native capability
+retain the compact drawer on desktop and iPad. Native capability
 restrictions are unchanged.
 
 Resizing and rotation do not reset playback, queue, session, login, search drafts
@@ -62,8 +64,10 @@ action; it retains visible focus and pressed/busy feedback without a separate bu
 Long-press selection retains the page capacity and media nodes. See
 [source management](source-management.md) for its floating tools and gestures.
 
-My keeps Bilibili login and playback/download settings in separate rounded
-cards. The compact login status aligns with its heading. Queue, history,
+My presents desktop runtime controls and Bilibili login first, the original
+casting and LAN ear-monitor tools next, and one Settings entry last. These
+remain separate rounded groups; layout moves the original controls instead of
+creating mobile copies. The compact login status aligns with its heading. Queue, history,
 request, session-user and My pages place their shared bilingual heading outside
 the content card. Queue/history actions align with the top-right of the entire
 heading pair. Settings uses an external chevron Back action without a duplicate
@@ -115,9 +119,9 @@ Desktop browser and desktop Tauri click/fullscreen shortcuts are unchanged.
 
 ## Acceptance
 
-1. Enable system auto-rotation and rotate a phone; inspect phone portrait and desktop
-   landscape, including short-height drawers. Repeat on a wide tablet and in
-   a narrow split window. Open a text keyboard: layout must not oscillate.
+1. Enable system auto-rotation and turn a phone while using ordinary Host pages.
+   The window should stay portrait. Resize a tablet or split window across the
+   shared two-column boundary in both directions. Open a text keyboard: layout must not oscillate.
 2. During playback, enter a search draft, resize the window several times and rotate.
    Playback must continue with the same media nodes and input contents.
 3. Restart the app without uninstalling. Layout must remain responsive despite

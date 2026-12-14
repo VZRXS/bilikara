@@ -1,5 +1,6 @@
 (function initializeSongDetail(global) {
   "use strict";
+  let nextDetailId = 0;
 
   function stringValue(value) {
     return String(value ?? "").trim();
@@ -54,7 +55,21 @@
 
   function canonicalBilibiliUrl(item) {
     const bvid = normalizedBvid(item);
-    return bvid ? `https://www.bilibili.com/video/${bvid}` : "";
+    if (!/^BV[0-9a-z]{10}$/i.test(bvid)) return "";
+    let page = item?.page;
+    if (page == null) {
+      for (const key of ['resolved_url', 'original_url', 'url']) {
+        try {
+          const url = new URL(stringValue(item?.[key]));
+          if (bvidFromBilibiliUrl(url.href) === bvid && url.searchParams.getAll('p').length === 1) {
+            page = url.searchParams.get('p'); break;
+          }
+        } catch {}
+      }
+    }
+    const validPage = (typeof page === 'number' || typeof page === 'string')
+      && /^[1-9]\d{0,9}$/.test(String(page)) && Number.isSafeInteger(Number(page)) && Number(page) <= 2147483647;
+    return `https://www.bilibili.com/video/${bvid}${validPage ? `?p=${Number(page)}` : ''}`;
   }
 
   function renderBilibiliMetadata(elements, item, translate) {
@@ -62,8 +77,8 @@
     const bilibiliUrl = canonicalBilibiliUrl(item);
     elements.bvid.textContent = bvid;
     elements.bvid.classList.toggle("hidden", !bvid);
-    elements.bilibiliLink.textContent = bvid ? translate("search.openOnBilibili") : "";
-    elements.bilibiliLink.classList.toggle("hidden", !bvid);
+    elements.bilibiliLink.textContent = bilibiliUrl ? translate("search.openOnBilibili") : "";
+    elements.bilibiliLink.classList.toggle("hidden", !bilibiliUrl);
     if (bilibiliUrl) {
       elements.bilibiliLink.href = bilibiliUrl;
       elements.bilibiliLink.removeAttribute("aria-disabled");
@@ -98,7 +113,7 @@
     );
   }
 
-  function renderOwnerLabel(container, item, name, owners = []) {
+  function renderOwnerLabel(container, item, name, owners = [], translate = global.t) {
     container.classList.add("song-detail-owner");
     const avatarUrl = ownerAvatarFromCachedOwners(item, owners);
     const mark = document.createElement(avatarUrl ? "img" : "span");
@@ -109,7 +124,8 @@
       mark.src = avatarUrl;
     } else {
       mark.className = "song-detail-up-mark owner-badge";
-      mark.textContent = "UP";
+      mark.textContent = translate?.("owner.badge") || "UP";
+      mark.title = translate?.("owner.badgeLabel") || mark.textContent;
     }
     const label = document.createElement("strong");
     label.textContent = name;
@@ -189,6 +205,8 @@
       ? options.resolveReturnFocus
       : null;
     const onClose = typeof options?.onClose === "function" ? options.onClose : null;
+    // Optional shared modal key dispatcher (Remote): { id, register, opened, closed }.
+    const modal = options?.modal || null;
     const requestButtonClass = stringValue(options?.requestButtonClass);
     const nextButtonClass = stringValue(options?.nextButtonClass);
     if (!container) {
@@ -198,6 +216,9 @@
     const root = document.createElement("section");
     root.className = "song-detail-view hidden";
     root.setAttribute("aria-hidden", "true");
+    root.setAttribute("role", "dialog");
+    const titleId = `song-detail-title-${++nextDetailId}`;
+    root.setAttribute("aria-labelledby", titleId);
     root.innerHTML = `
       <div class="song-detail-backdrop"></div>
       <div class="song-detail-surface">
@@ -226,8 +247,8 @@
             </div>
           </div>
           <div class="song-detail-actions">
-            <button type="button" class="song-detail-request" data-song-detail-request>${translate("request.submit")}</button>
-            <button type="button" class="song-detail-next" data-song-detail-next>${translate("request.moveNext")}</button>
+            <button type="button" class="song-detail-request ui-icon ui-icon-queue" data-song-detail-request>${translate("request.submit")}</button>
+            <button type="button" class="song-detail-next ui-icon ui-icon-next" data-song-detail-next>${translate("request.moveNext")}</button>
           </div>
         </article>
       </div>`;
@@ -251,6 +272,7 @@
     requestButtonClass.split(/\s+/).filter(Boolean).forEach((className) => elements.request.classList.add(className));
     nextButtonClass.split(/\s+/).filter(Boolean).forEach((className) => elements.next.classList.add(className));
 
+    elements.title.id = titleId;
     elements.close.dataset.i18nAriaLabel = "common.close";
     elements.playsLabel.dataset.i18n = "search.playCountLabel";
     elements.ratingLabel.dataset.i18n = "search.detailRating";
@@ -301,7 +323,7 @@
       elements.duration.textContent = duration;
       elements.duration.classList.toggle("hidden", !duration);
       elements.title.textContent = stringValue(item?.title) || stringValue(item?.bvid) || "Bilibili";
-      renderOwnerLabel(elements.owner, item, firstValue(item, ["owner_name", "author"]) || translate("search.detailOwnerUnknown"));
+      renderOwnerLabel(elements.owner, item, firstValue(item, ["owner_name", "author"]) || translate("search.detailOwnerUnknown"), [], translate);
       activeBilibiliUrl = renderBilibiliMetadata(elements, item, translate);
       elements.plays.textContent = formatCompactCount(firstValue(item, ["played_count", "play_count", "play", "view", "views"]));
       const rating = ratingValue(item);
@@ -314,6 +336,10 @@
       if (!itemUrl) {
         return false;
       }
+      const destination = options.resolveContainer?.() || container;
+      if (root.parentElement !== destination) destination.appendChild(root);
+      root.classList.toggle("is-page-modal", destination === document.body);
+      root.setAttribute("aria-modal", String(destination === document.body || document.documentElement?.dataset?.uiClient === "remote"));
       generation += 1;
       activeItem = { ...(item || {}) };
       activeUrl = itemUrl;
@@ -322,6 +348,7 @@
       root.classList.remove("hidden", "closing");
       root.setAttribute("aria-hidden", "false");
       render(activeItem);
+      modal?.opened(modal.id);
       global.requestAnimationFrame(() => elements.close?.focus({ preventScroll: true }));
       return true;
     }
@@ -354,6 +381,8 @@
           }
         }
         previouslyFocused = null;
+        // After the focus restore above, so a layer still open on top keeps focus.
+        modal?.closed(modal.id);
         onClose?.({ item: closingItem, reason, restoredFocus: restoreFocus });
       };
       if (immediate) {
@@ -396,12 +425,28 @@
       }
       if (onOpenExternal) {
         event.preventDefault();
-        onOpenExternal(activeBilibiliUrl);
+        onOpenExternal(activeBilibiliUrl, elements.bilibiliLink);
       }
     });
     elements.request.addEventListener("click", () => request("tail"));
     elements.next.addEventListener("click", () => request("next"));
+    // With a dispatcher, the detail is a layer until its 220 ms exit ends
+    // (closing); the dispatcher then owns Tab and Escape before this listener.
+    modal?.register(modal.id, {
+      rank: 9.5,
+      isOpen: () => !root.classList.contains("hidden") && root.getAttribute("aria-modal") === "true",
+      closing: () => root.classList.contains("closing"),
+      root: () => root, initialFocus: () => elements.close,
+      escape: () => close(),
+    });
     root.addEventListener("keydown", (event) => {
+      if (event.key === "Tab" && root.getAttribute("aria-modal") === "true") {
+        const nodes = [...root.querySelectorAll('button,a[href],input,select,textarea,[tabindex]')]
+          .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length);
+        const first = nodes[0], last = nodes[nodes.length - 1];
+        if (event.shiftKey && document.activeElement === first) {event.preventDefault();last?.focus();}
+        else if (!event.shiftKey && document.activeElement === last) {event.preventDefault();first?.focus();}
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

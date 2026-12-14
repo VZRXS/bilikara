@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { root, runNative } from './desktop_construction_support.mjs';
+import { root, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { buildNativeHost, buildNativeImages } from './native_runtime_artifacts.mjs';
 import { HttpClient, RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
@@ -10,7 +10,7 @@ const executable = await buildNativeHost();
 const decoder = await buildNativeImages();
 const prefix = 'https://rtc.kevinx96.icu/remote.html#';
 test('real Internet QR keeps the 2048-character contract independently of UTF-8 capacity', async t => {
-  const home = mkdtempSync(path.join(root, '.tmp/qr 字符边界 '));
+  const home = workspaceTempDirectory('qr 字符边界 ');
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const host = await RunningHost.start(executable, home, ['--headless', '--no-browser', '--data-dir', path.join(home, 'data'), '--static-dir', path.join(root, 'static')]);
   try {

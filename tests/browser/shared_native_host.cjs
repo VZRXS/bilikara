@@ -3,6 +3,7 @@
 // metadata/media/login fixture in run_desktop_rust_host.mjs. OS bridges are
 // fixtures; this is browser evidence, not Android device or OS update evidence.
 const assert=require("node:assert/strict"),fs=require("node:fs/promises"),path=require("node:path"),os=require("node:os");
+const {releaseAll} = require("../release_all.cjs");
 const {spawn}=require("node:child_process"),{once}=require("node:events"),{createInterface}=require("node:readline");
 const {chromium,firefox,webkit}=require("playwright");
 // Use a codec-capable installed browser; neither path changes the served CSP
@@ -106,7 +107,7 @@ const token="shared-ui-private-fixture";
    const sharedUser=page.locator('.session-user-badge[data-name="Shared Fixture"]');
    await page.evaluate(()=>{
     const badge=document.querySelector('.session-user-badge[data-name="Shared Fixture"]');
-    window.sharedComponents={badge,toggle:badge.querySelector('.session-user-name'),actions:badge.querySelector('.android-user-actions'),
+    window.sharedComponents={badge,toggle:badge.querySelector('.session-user-name'),checkbox:badge.querySelector('.session-user-checkbox'),
      account:document.querySelector('#host-account-settings'),delayParent:document.querySelector('#advance-delay-field').parentElement,
      sourceParent:document.querySelector('#cache-source-row').parentElement};
    });
@@ -122,7 +123,7 @@ const token="shared-ui-private-fixture";
     assert.deepEqual(await page.locator('#session-user-input').evaluate(e=>[e.selectionStart,e.selectionEnd,document.activeElement===e]),[2,8,true]);
     const view=await page.evaluate(()=>{
      const c=sharedComponents,badge=document.querySelector('.session-user-badge[data-name="Shared Fixture"]'),style=getComputedStyle(badge);
-     return {same:c.badge===badge&&c.toggle===badge.querySelector('.session-user-name')&&c.actions===badge.querySelector('.android-user-actions')
+     return {same:c.badge===badge&&c.toggle===badge.querySelector('.session-user-name')&&c.checkbox===badge.querySelector('.session-user-checkbox')
       &&c.account===document.querySelector('#host-account-settings')&&c.delayParent===document.querySelector('#advance-delay-field').parentElement
       &&c.sourceParent===document.querySelector('#cache-source-row').parentElement,
       toggle:badge.querySelector('.session-user-name').tagName,actions:[...badge.querySelectorAll('[data-user-action]')].map(b=>[b.dataset.userAction,b.getAttribute('aria-label')]),
@@ -132,34 +133,29 @@ const token="shared-ui-private-fixture";
     assert.equal(view.toggle,'SPAN');assert.equal(view.overflow,false);
     assert.equal(await sharedUser.locator('.session-user-name').getAttribute('role'),'button');
     assert.equal(await sharedUser.locator('.session-user-name').getAttribute('tabindex'),'0');
-    assert.deepEqual(view.actions,[['up','上移'],['down','下移'],['remove','删除']]);
+    assert.deepEqual(view.actions,[]);
+    assert.equal(await sharedUser.locator('.session-user-name').getAttribute('aria-keyshortcuts'),'Alt+ArrowUp Alt+ArrowDown');
     componentViews.push({width,height,...view});
     if(height===320) {
      const neighbor=page.locator('.session-user-badge[data-name="Layout Two"]');
      const neighborHeight=(await neighbor.boundingBox()).height;
      const coarse=await page.evaluate(()=>state.sessionUserEditor.coarse);
-     if(!coarse)await page.locator('.session-user-mode-button[data-mode="rename"]').click();
+     await page.locator('.session-user-mode-button[data-mode="rename"]').click();
      await sharedUser.locator('.session-user-name').click({timeout:5000});
-     if(coarse)assert.equal(await sharedUser.locator('.session-user-name').getAttribute('aria-expanded'),'true');
-     else await page.locator('.session-user-rename-panel').waitFor({state:'visible'});
+     await page.locator('.session-user-rename-panel').waitFor({state:'visible'});
      assert.ok(Math.abs((await neighbor.boundingBox()).height-neighborHeight)<1,'Opening one user must not stretch neighboring badges');
      await screenshot('short-viewport-user-actions');
-     if(coarse)await sharedUser.locator('.session-user-name').click();
-     else {
-      await page.locator('.session-user-rename-panel .banner-close').click();
-      await page.locator('.session-user-mode-button[data-mode="rename"]').click();
-     }
+     await page.locator('.session-user-rename-panel .banner-close').click();
+     await page.locator('.session-user-mode-button[data-mode="rename"]').click();
      await page.locator('#session-user-input').evaluate(e=>{e.focus();e.setSelectionRange(2,8);});
     }
     await screenshot('shared-users-'+width+'x'+height);
    }
    await page.locator('#session-user-input').clear();
    const coarse=await page.evaluate(()=>state.sessionUserEditor.coarse);
-   if(coarse)await sharedUser.locator('.session-user-name').click();
-   else assert.equal(await sharedUser.getAttribute('draggable'),'true','fine pointers use the accepted drag control');
-   const down=sharedUser.locator('[data-user-action="down"]');
+   if(!coarse)assert.equal(await sharedUser.getAttribute('draggable'),'true','fine pointers use the accepted drag control');
    const move=async action=>{
-    if(coarse)await sharedUser.locator(`[data-user-action="${action}"]`).click();
+    if(coarse){await sharedUser.locator('.session-user-name').focus();await page.keyboard.press(action==='down'?'Alt+ArrowDown':'Alt+ArrowUp');}
     else await sharedUser.dragTo(page.locator(`.session-user-badge[data-name="${action==='down'?'Layout Three':'Layout Two'}"]`),{targetPosition:{x:8,y:18}});
    };
    let resumeReorder;
@@ -170,18 +166,18 @@ const token="shared-ui-private-fixture";
    assert.equal(await page.locator('.session-user-tools').getAttribute('aria-busy'),'true');
    assert.equal(counts['/api/session-users/edit']-reorderBefore,1);
    await page.setViewportSize({width:platform==='desktop'?700:390,height:850});await go('users');
-   assert.equal(await down.isDisabled(),true);
-   assert.equal(await page.evaluate(()=>sharedComponents.actions===document.querySelector('.session-user-badge[data-name="Shared Fixture"] .android-user-actions')),true);
+   assert.equal(await page.locator('.session-user-mode-button[data-mode="rename"]').isDisabled(),true);
+   assert.equal(await page.evaluate(()=>sharedComponents.checkbox===document.querySelector('.session-user-badge[data-name="Shared Fixture"] .session-user-checkbox')),true);
    resumeReorder();
    await page.waitForFunction(()=>!state.sessionUserEditor.busy&&state.data.session_users[1]==='Shared Fixture');
    assert.equal(await page.locator('.session-user-tools').getAttribute('aria-busy'),null);
    // A service-error response is a local browser transport fixture; retry then
    // uses the real native route. No production endpoint is contacted.
    await page.route('**/api/session-users/edit',route=>route.fulfill({json:{ok:false,error:'Fixture reorder retry'}}),{times:1});
-   const up=sharedUser.locator('[data-user-action="up"]');await move('up');
+   await move('up');
    await page.waitForFunction(()=>!state.sessionUserEditor.busy);
    await page.locator('.app-toast.is-error:not(.hidden)').filter({hasText:'Fixture reorder retry'}).waitFor({state:'visible'});
-   assert.equal(await up.isDisabled(),false);assert.equal(await page.locator('.session-user-tools').getAttribute('aria-busy'),null);
+   assert.equal(await page.locator('.session-user-mode-button[data-mode="rename"]').isDisabled(),false);assert.equal(await page.locator('.session-user-tools').getAttribute('aria-busy'),null);
    assert.equal(await page.evaluate(()=>state.data.session_users[1]),'Shared Fixture');
    await move('up');await page.waitForFunction(()=>!state.sessionUserEditor.busy&&state.data.session_users[0]==='Shared Fixture');
    assert.equal(counts['/api/session-users/edit']-reorderBefore,3);
@@ -254,8 +250,8 @@ const token="shared-ui-private-fixture";
    };
    await ownership();
    await go("request");await page.locator('[data-request-view="search"]').click();
-   await page.locator("#lark-search-query").fill("Desktop fixture");await page.locator("#lark-search-button").click();
-   await page.waitForFunction(()=>document.querySelector("#lark-search-results .search-result-item"));
+   await page.locator("#shared-search-query").fill("Desktop fixture");await page.locator("#shared-search-button").click();
+   await page.waitForFunction(()=>document.querySelector("#shared-search-results .search-result-item"));
    await screenshot("search");
    await ownership();
    if(await page.locator('[data-request-back]:visible').count())await page.locator('[data-request-back]:visible').click();
@@ -381,8 +377,8 @@ const token="shared-ui-private-fixture";
    summaries.push({platform,passed:true,counts,consoleErrors,browserWarnings,osBridge:"fixture",renderedLayouts:true,componentViews,sharedUserActions:true,sharedNavigation:true,persistentMedia:true,pitchOwnerPreserved:true,pitchPhase,persistentSession:true,countdownPauseResume:true,closeStartsNew:true,timeoutAndRetry:true});
    await fs.writeFile(path.join(evidence,platform+'-completed.json'),JSON.stringify(summaries.at(-1),null,2));
   } catch(error){if(page){await screenshot("failed").catch(()=>{});console.error(JSON.stringify(await page.evaluate(()=>({phase:state.hostPlaybackSession?.phase,start:state.localPlaybackStartState,bootstrap:state.hostPlaybackBootstrapRestartPending,pageHidden:state.pageHidePlaybackRestartRequired,generation:state.data.playback_generation,program:JSON.stringify(state.data.playback_program),current:state.data.current_item&&{id:state.data.current_item.id,status:state.data.current_item.cache_status,artifact:state.data.current_item.artifact_set_id,url:state.data.current_item.video_media_url},savedMedia:window.sharedOwnership&&{time:sharedOwnership.video.currentTime,duration:sharedOwnership.video.duration,error:sharedOwnership.video.error?.code,connected:sharedOwnership.video.isConnected,generation:sharedOwnership.generation,program:sharedOwnership.program},media:Array.from(document.querySelectorAll("video,audio")).map(m=>({type:m.tagName,time:m.currentTime,duration:m.duration,ready:m.readyState,paused:m.paused,error:m.error?.code}))})).catch(()=>({}))),JSON.stringify({platform,errors,consoleErrors,httpErrors,counts}));}throw error;}
-  finally {await context.close();if(child?.exitCode===null)await stop();}
- }} finally {await browser.close();await fs.rm(temporary,{recursive:true,force:true});}
+  finally {await releaseAll([()=>context.close(),async()=>{if(child?.exitCode===null)await stop();}]);}
+ }} finally {await releaseAll([()=>browser.close(),()=>fs.rm(temporary,{recursive:true,force:true})]);}
  assert.deepEqual(summaries[0].componentViews.filter(view=>view.width>=800),summaries[1].componentViews.filter(view=>view.width>=800),'At the same desktop widths native desktop and Android profiles reuse user component structure and base colors');
  await fs.writeFile(path.join(evidence,"shared-ui-summary.json"),JSON.stringify(summaries,null,2));
  console.log("PASS shared desktop/Android native Host UI, layout, media ownership, login, requests, settings, updates and persisted session");

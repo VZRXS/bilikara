@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { webkit } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { root, runNative } from './desktop_construction_support.mjs';
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
 import { HttpClient, RunningHost, isolatedEnvironment, waitFor } from './native_host_support.mjs';
@@ -115,28 +115,38 @@ async function startFixture(folder, t, { deferPendingAudio = false } = {}) {
     if (url.pathname === '/x/web-interface/nav') return {code:0,data:{wbi_img:{img_url:'https://i0.hdslb.com/bfs/wbi/'+'a'.repeat(32)+'.png',sub_url:'https://i0.hdslb.com/bfs/wbi/'+'b'.repeat(32)+'.png'}}};
     writeFileSync(path.join(evidence,'unhandled-provider.txt'), raw + '\n', {flag:'a'});
     return {fixtureResponse:{status:503,data:{error:'offline synthetic provider only'}}};
-  }, certs);
+  }, certs, request => {
+    // Longer rendering runs can cross the Remote's automatic rating deadline.
+    // Keep that submission on the local fixture and reject unrelated writes.
+    return request.url === '/rate-song'
+      ? { data: { success: true } }
+      : { status: 503, data: { error: 'offline synthetic provider only' } };
+  });
   t.after(async () => { releasePending?.(); await provider.close(); });
-  const env = {...isolatedEnvironment(home), ...provider.environment, BILIKARA_LIBAV_COMPANION:companion, NO_PROXY:'127.0.0.1,localhost', no_proxy:'127.0.0.1,localhost', BILIKARA_CF_API_URL:'http://127.0.0.1:1', BILIKARA_CATALOG_SHEETS_URL:'http://127.0.0.1:1/disabled.csv'};
+  const env = {...isolatedEnvironment(home), ...provider.environment, BILIKARA_LIBAV_COMPANION:companion, NO_PROXY:'127.0.0.1,localhost', no_proxy:'127.0.0.1,localhost', BILIKARA_CF_API_URL:provider.base, BILIKARA_CATALOG_SHEETS_URL:'http://127.0.0.1:1/disabled.csv'};
   const executable = await buildNativeHost();
   const host = await RunningHost.start(executable, home, ['--headless','--port','0','--data-dir',data,'--static-dir',path.join(root,'static')], env);
-  t.after(() => host.close());
+  // A restart can reuse the listening port. Verify shutdown exactly once
+  // before the successor binds, even when the test exits early.
+  let shutdown;
+  const stopHost = () => shutdown ??= host.close(releasePending);
+  t.after(stopHost);
   await host.api('/api/session-users/add',{name:'练习者'});
   for (const bvid of bvids) await host.api('/api/playlist/add',{url:`https://www.bilibili.com/video/${bvid}`,allow_repeat:true});
   if (!deferPendingAudio) await waitFor(async () => { const state = await host.api('/api/state'); const items=[state.current_item,...state.playlist]; if(items.some(i=>i?.cache_status==='failed')) assert.fail(JSON.stringify(items.map(i=>({title:i?.title,status:i?.cache_status,message:i?.cache_message})))); return state.current_item?.cache_status === 'ready' && state.playlist.every(i => i.cache_status === 'ready'); }, 'synthetic audio publication', 60000);
-  return {host, provider, executable, env, data, home, releasePending, pendingRequests};
+  return {host, provider, executable, env, data, home, stopHost, pendingRequests};
 }
 
 test('continued session freshly caches and analyzes pending audio after a real Host restart', { timeout: 180000 }, async t => {
   const fixture = await startFixture(await fixtures(), t, { deferPendingAudio: true });
-  const { host, executable, home, data, env, releasePending, pendingRequests } = fixture;
+  const { host, executable, home, data, env, stopHost, pendingRequests } = fixture;
   await host.api('/api/player/volume', {volume_percent:50});
   await host.api('/api/player/automatic-volume', {action:'enable',enabled:true});
   await waitFor(() => pendingRequests.length > 0, 'pending media transfer reaches the real downloader');
   const before = await host.api('/api/state');
   assert.ok([before.current_item,...before.playlist].some(item => item.cache_status !== 'ready'));
   assert.equal(before.automatic_volume.enabled, true);
-  await host.close(releasePending);
+  await stopHost();
   const restarted = await RunningHost.start(executable, home,
     ['--headless','--port','0','--data-dir',data,'--static-dir',path.join(root,'static')], env);
   t.after(() => restarted.close());
@@ -226,6 +236,13 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   await page.locator('#volume-value').click();
   const dialog=page.locator('.volume-adjust-popover');
   await settle(dialog);
+  const borders = await dialog.evaluate(panel => {
+    const border = node => getComputedStyle(node).borderTop;
+    return [...panel.querySelectorAll('[data-volume-step], [data-volume-reset], .volume-adjust-fields label')].map(border);
+  });
+  assert.equal(borders.length, 4);
+  for (const border of borders) assert.match(border, /^1px solid (?!rgba\(0, 0, 0, 0\))/);
+  assert.equal(await dialog.locator('.volume-adjust-fields input').evaluate(n => getComputedStyle(n).borderTopWidth), '0px');
   assert.equal(await dialog.locator('[data-auto-status]').isVisible(),true,'Host state stays visible even while automatic volume is off');
   assert.equal(await dialog.locator('[data-auto-status]').textContent(),'已关闭 · 手动音量');
   // Help belongs to the info button, not the setting title or its switch.
@@ -270,6 +287,8 @@ test('actual desktop Host calibration, local/public authorization and rendered s
     await page.setViewportSize({width:700,height:600});
     await page.locator('#work-rail-settings').click();
     await page.locator(`#language-switch [data-language=${language}]`).click();
+    // The native preference is saved asynchronously before labels are repainted.
+    await page.waitForFunction(language=>state.language===language,language);
     await page.locator(`#theme-switch [data-theme=${theme}]`).click();
     await page.locator('#work-rail-settings').click();
     if(await tray.isVisible() && await tray.getAttribute('aria-expanded')!=='true')await tray.click();
@@ -341,13 +360,35 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   assert.equal(await remote.title(), 'bilikara remote');
   await remote.locator('#playback-dock').click();
   await settle(remote.locator('.playback-sheet-panel'));
-  await remote.locator('#remote-volume-value').click();
+  // Real SSE can arrive between press and release. WebKit cancels activation
+  // when rendering replaces the text node hit by that press, even if unchanged.
+  const volumeTrigger=remote.locator('#remote-volume-value');
+  await volumeTrigger.scrollIntoViewIfNeeded();
+  const triggerBounds=await volumeTrigger.boundingBox();
+  await remote.mouse.move(triggerBounds.x+triggerBounds.width/2,triggerBounds.y+triggerBounds.height/2);
+  await remote.mouse.down();
+  await host.api('/api/session-users/add',{name:'音量点击期间的访客'});
+  await remote.waitForFunction(()=>state.data.session_users.includes('音量点击期间的访客')&&!state.renderDebounceTimer);
+  await remote.mouse.up();
   const remoteDialog=remote.locator('.volume-adjust-popover');
   await settle(remoteDialog);
   assert.equal(await remoteDialog.evaluate(node=>node.open),true);
   assert.equal(await remoteDialog.locator('[data-auto-switch]').isVisible(),false);
   assert.equal(await remoteDialog.locator('[data-auto-reference]').isVisible(),false);
   assert.equal(await remoteDialog.locator('[data-auto-resume]').isVisible(),false);
+  const centers=await remoteDialog.evaluate(dialog=>['[data-auto-label]','[data-auto-info] .contextual-info-glyph','[data-auto-status]'].map(selector=>{
+    const rect=dialog.querySelector(selector).getBoundingClientRect();
+    return rect.top+rect.height/2;
+  }));
+  assert.ok(Math.max(...centers)-Math.min(...centers)<=1,JSON.stringify(centers));
+  const openedVolume=Number(await remoteDialog.locator('input[type=number]').inputValue());
+  const openedBounds=await remoteDialog.boundingBox();
+  for(const [step,expected] of [[10,openedVolume+10],[10,openedVolume+20],[10,openedVolume+30],[-10,openedVolume+20],[-10,openedVolume+10],[-10,openedVolume]]) {
+    await remoteDialog.locator(`[data-volume-step="${step}"]`).click();
+    await remote.waitForFunction(expected=>state.data.player_settings.volume_percent===expected&&!document.querySelector('.volume-adjust-popover [aria-busy="true"]'),expected);
+    const bounds=await remoteDialog.boundingBox();
+    assert.ok(Math.abs(bounds.x-openedBounds.x)<1&&Math.abs(bounds.y-openedBounds.y)<1,'volume steps preserve the open editor anchor');
+  }
   await remoteDialog.locator('[data-auto-info]').click();
   await remote.waitForFunction(()=>document.querySelector('#remote-automatic-volume-help').matches(':popover-open'));
   await settle(remoteDialog); await settle(remote.locator('#remote-automatic-volume-help'));
@@ -362,12 +403,37 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   await phone.api('/api/player/volume',{volume_percent:66});
   assert.equal((await host.request('/api/player/automatic-volume',{action:'reference',context:stale})).status,409);
   await remote.keyboard.press('Escape'); await remote.keyboard.press('Escape');
+  // The help closes first, then only the editor: the playback sheet below stays open.
+  await remote.waitForFunction(()=>!document.querySelector('.volume-adjust-popover').open);
+  assert.equal(await remote.evaluate(()=>playbackSheetIsOpen()),true,'Escape in the volume editor keeps the playback sheet');
   await host.api('/api/player/next',{playback_generation:(await host.api('/api/state')).playback_generation});
   await waitFor(async()=>{const current=await host.api('/api/state');return current.current_item?.title==='海风练习' && current.automatic_volume.status==='automatic' && current;},'next song returns to automatic',45000);
   const next=await host.api('/api/state'); assert.ok(Math.abs(next.player_settings.volume_percent-32)<=1);
   await remote.locator('#remote-volume-value').click(); await remote.waitForFunction(()=>state.data.automatic_volume.status==='automatic');
   await settle(remoteDialog);
   await remote.screenshot({path:path.join(evidence,'05-remote-next-automatic.png')});
+  // Above the playback sheet the editor owns Tab in both directions: every
+  // press moves to the next (previous) control in its focus order and wraps.
+  for (const key of ['Tab','Shift+Tab']) {
+    const order=await remote.evaluate(()=>{
+      const editor=document.querySelector('.volume-adjust-popover');
+      window.volumeTrailOrder=[...editor.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])')]
+        .filter(node=>!node.disabled && !node.hidden && !node.closest('[hidden], .hidden, [inert]') && node.getAttribute('aria-hidden')!=='true'
+          && node.getClientRects().length && getComputedStyle(node).visibility!=='hidden');
+      return window.volumeTrailOrder.map(node=>node.dataset ? Object.keys(node.dataset).join(',')||node.className||node.tagName : node.tagName);
+    });
+    assert.ok(order.length>1,JSON.stringify(order));
+    const back=key==='Shift+Tab';
+    let current=await remote.evaluate(()=>window.volumeTrailOrder.indexOf(document.activeElement));
+    for (let step=0;step<Math.max(10,order.length+1);step++) {
+      await remote.keyboard.press(key);
+      const expected=current<0 ? (back?order.length-1:0) : (current+(back?order.length-1:1))%order.length;
+      const actual=await remote.evaluate(()=>window.volumeTrailOrder.indexOf(document.activeElement));
+      assert.equal(actual,expected,`${key} step ${step} in the volume editor: expected ${order[expected]}, got ${order[actual]??'outside'} (${JSON.stringify(order)})`);
+      current=actual;
+    }
+  }
+  assert.equal(await remoteDialog.evaluate(node=>node.open),true);
   // An unrelated real SSE update preserves a numeric draft and modal focus.
   const draft=remoteDialog.locator('input[type=number]'); await draft.fill('73');
   await host.api('/api/session-users/add',{name:'会场访客'});
@@ -375,6 +441,8 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   assert.equal(await draft.inputValue(),'73');
   assert.equal(await draft.evaluate(node=>document.activeElement===node),true);
   await remote.keyboard.press('Escape'); await remote.waitForFunction(()=>!document.querySelector('.volume-adjust-popover').open);
+  assert.equal(await remote.evaluate(()=>playbackSheetIsOpen() && document.getElementById('playback-sheet-panel').contains(document.activeElement)),true,
+    'closing the volume editor returns focus to the open playback sheet');
   const savedTarget=JSON.parse(readFileSync(path.join(fixture.data,'host-state.json'))).state.automatic_volume.target_lufs;
   await page.locator('#volume-value').click();
   let releaseReference, enteredReference;
@@ -400,6 +468,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
       if(role==='host') {
         await p.locator('#work-rail-settings').click();
         await p.locator(`#language-switch [data-language=${language}]`).click();
+        await p.waitForFunction(language => state.language === language, language);
         await p.locator(`#theme-switch [data-theme=${theme}]`).click();
         await p.locator('#work-rail-settings').click();
         if(await p.locator('#stage-controls-toggle').isVisible() && await p.locator('#stage-controls-toggle').getAttribute('aria-expanded')!=='true')await p.locator('#stage-controls-toggle').click();
@@ -421,7 +490,17 @@ test('actual desktop Host calibration, local/public authorization and rendered s
       assert.ok(bounds.x>=7 && bounds.y>=7 && bounds.x+bounds.width<=width-7 && bounds.y+bounds.height<=height-7);
       assert.equal(await help.evaluate(node=>node.matches(':popover-open') && node.contains(document.elementFromPoint(node.getBoundingClientRect().x+12,node.getBoundingClientRect().y+12))),true);
       const row=await popup.locator('.automatic-volume-row').boundingBox();
-      if(role==='remote')assert.ok(row.height<=32.1,'Remote status fits one row');
+      if(role==='remote'){
+        const layout=await popup.locator('.automatic-volume-row').evaluate(node=>{
+          const info=node.querySelector('[data-auto-info]').getBoundingClientRect();
+          const status=node.querySelector('[data-auto-status]');
+          const text=document.createRange();text.selectNodeContents(status);
+          return {target:info.height, lines:new Set([...text.getClientRects()].map(r=>Math.round(r.top))).size,
+            overlaps:info.right>status.getBoundingClientRect().left};
+        });
+        assert.deepEqual(layout,{target:44,lines:1,overlaps:false},JSON.stringify({language,layout,row}));
+        assert.equal(row.height,44,'the touch help button sets exactly one row');
+      }
       const panel=await popup.evaluate(node=>{
         const box=node.getBoundingClientRect(),form=node.querySelector('form').getBoundingClientRect(),css=getComputedStyle(node);
         const insets=[form.left-box.left-parseFloat(css.borderLeftWidth),box.right-form.right-parseFloat(css.borderRightWidth),form.top-box.top-parseFloat(css.borderTopWidth),box.bottom-form.bottom-parseFloat(css.borderBottomWidth)];
@@ -429,14 +508,19 @@ test('actual desktop Host calibration, local/public authorization and rendered s
           const b=button.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect();
           return {height:b.height,textInside:text.top>=b.top && text.bottom<=b.bottom && text.left>=b.left && text.right<=b.right};
         });
-        const label=node.querySelector('[data-auto-label]'),labelRange=document.createRange();labelRange.selectNodeContents(label);
-        const labelBottom=labelRange.getBoundingClientRect().bottom;
+        const label=node.querySelector('[data-auto-label]');
+        const lastRow=node.querySelector('.automatic-volume-row').getBoundingClientRect();
+        const centers=['[data-auto-label]', '[data-auto-info] .contextual-info-glyph', '[data-auto-status]'].map(selector=>{
+          const rect=node.querySelector(selector).getBoundingClientRect();
+          return rect.top+rect.height/2;
+        });
         const labelCss=getComputedStyle(label),peer=getComputedStyle(document.querySelector(node.classList.contains('is-remote-volume')?'#remote-volume-panel .panel-tag':'#volume-panel .section-tag'));
         const textStyle=css=>({size:css.fontSize,weight:css.fontWeight,color:css.color,spacing:css.letterSpacing,transform:css.textTransform});
         const status=getComputedStyle(node.querySelector('[data-auto-status]'));
         const accent=css.getPropertyValue('--accent').trim();
         const rgb=/^#[\da-f]{6}$/i.test(accent)?`rgb(${accent.slice(1).match(/../g).map(pair=>Number.parseInt(pair,16)).join(', ')})`:accent;
-        return {width:box.width,insets,buttons,overflow:node.scrollWidth>node.clientWidth,trailingTextSpace:form.bottom-labelBottom,labelStyle:textStyle(labelCss),peerStyle:textStyle(peer),accentStatus:status.color===rgb};
+        return {width:box.width,insets,buttons,overflow:node.scrollWidth>node.clientWidth,centers,
+          trailingSpace:form.bottom-lastRow.bottom,labelStyle:textStyle(labelCss),peerStyle:textStyle(peer),accentStatus:status.color===rgb};
       });
       assert.equal(panel.width,232,'keep the existing volume editor width');
       assert.ok(panel.insets.every(inset=>Math.abs(inset-20)<0.1),'all four panel insets stay 20px');
@@ -445,7 +529,10 @@ test('actual desktop Host calibration, local/public authorization and rendered s
       assert.deepEqual(panel.labelStyle,panel.peerStyle,'automatic volume and playback setting headings share the same typography');
       assert.equal(panel.labelStyle.size,'12px');assert.equal(panel.labelStyle.weight,'400');
       assert.equal(panel.accentStatus,true,'active automatic status uses the selected theme accent');
-      if(role==='remote')assert.ok(panel.trailingTextSpace>=0 && panel.trailingTextSpace<=1,'the last status text aligns to the content edge without extra line-box whitespace');
+      if(role==='remote') {
+        assert.ok(Math.abs(panel.trailingSpace)<=1,'no extra space after the help target');
+        assert.ok(Math.max(...panel.centers)-Math.min(...panel.centers)<=1,JSON.stringify({language,panel}));
+      }
       geometry.push({role,language,theme,viewport:[width,height],bounds,row,panel});
       await p.keyboard.press('Escape'); await p.keyboard.press('Escape');
       await p.waitForFunction(()=>!document.querySelector('.volume-adjust-popover').open);
@@ -454,8 +541,12 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   // A real native HTML media-control change follows the same manual command.
   // SSE's automatic application has already left the song automatic, so its
   // volumechange echo did not manufacture a manual override.
+  // Native intent is accepted only while its actual controls are revealed.
+  // Merely assigning volume on a hidden native UI is an observation/echo.
+  await page.evaluate(()=>state.hostPlaybackSession.video.focus());
+  await page.waitForFunction(()=>state.hostPlaybackSession.video.controls);
   await page.evaluate(()=>{state.hostPlaybackSession.video.volume=0.42;});
-  await waitFor(async()=>{const snapshot=await host.api('/api/state');return snapshot.automatic_volume.status==='manual' && snapshot.player_settings.volume_percent===42;},'native volume event reaches AppState');
+  await waitFor(async()=>{const snapshot=await host.api('/api/state');return snapshot.automatic_volume.status==='manual' && snapshot.player_settings.volume_percent===42;},'native volume event reaches AppState').catch(async error=>{ throw new Error(`${error.message}: ${JSON.stringify({host:(await host.api('/api/state')).player_settings,browser:await page.evaluate(()=>({volume:state.hostPlaybackSession.video.volume,localVolume:state.localPlayerVolume,phase:state.hostPlaybackSession.phase,platform:document.documentElement.dataset.hostPlatform,applying:state.hostPlaybackSession.applyingVolume}))})}`); });
   await host.api('/api/player/automatic-volume',{action:'resume',context:(await host.api('/api/state')).automatic_volume.context});
   await page.waitForFunction(()=>state.data.automatic_volume.status==='automatic' && Math.abs(state.hostPlaybackSession.video.volume-0.32)<1e-6);
   await page.evaluate(()=>{state.hostPlaybackSession.video.muted=true;});
@@ -497,6 +588,58 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   assert.deepEqual(consoleErrors.filter(entry=>!expectedConsole(entry)),[]);
   const diagnostics=await host.api('/api/diagnostics/native');
   writeFileSync(path.join(evidence,'browser-summary.json'),JSON.stringify({desktopViewport,remoteViewport,engine:'WebKit browser simulation',nativeDesktopHost:true,referenceVolume:50,remoteManualVolume:65,nextAutomaticVolume:next.player_settings.volume_percent,media,disabledResponsiveness,responsiveness,waitingGeometry,geometry,analysis:diagnostics.events.filter(event=>event.event==='automatic-volume-analysis'),errors,consoleErrors},null,2));
+});
+
+// Android presentation against the actual native Host/PCM service. The platform
+// marker is adapted in HTML; this does not qualify an Android WebView or IME.
+for(const engine of [chromium,webkit])test(`${engine.name()} Android phone enables automatic volume without autofocus on its numeric input`,{timeout:120000},async t=>{
+  const {host}=await startFixture(await fixtures(),t);
+  const browser=await engine.launch({headless:true,args:engine===chromium?['--autoplay-policy=no-user-gesture-required']:[]});t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:393,height:852},hasTouch:true});
+  await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+  await context.addInitScript(()=>{
+    localStorage.setItem('bilikara.update.automatic','false');
+    window.BilikaraHostWindow={postMessage(raw){if(['enter','exit'].includes(raw))return;const{id}=JSON.parse(raw);queueMicrotask(()=>this.onmessage({data:JSON.stringify({id,ok:true,data:{layout:'auto',orientation:'system'}})}));}};
+  });
+  await context.route('**/*',async route=>{
+    const url=new URL(route.request().url());if(url.origin!==host.base)return route.abort();
+    if(url.pathname==='/'){
+      const response=await route.fetch();return route.fulfill({response,body:(await response.text()).replace('data-host-platform="desktop"','data-host-platform="android"')});
+    }return route.continue();
+  });
+  const page=await context.newPage();await page.goto(host.base);
+  await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse&&window.BilikaraHostLayout);
+  await page.locator('#volume-value').scrollIntoViewIfNeeded();await page.locator('#volume-value').tap();
+  const dialog=page.locator('.volume-adjust-popover');await dialog.waitFor({state:'visible'});
+  await dialog.evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
+  assert.equal(await dialog.locator('[data-volume-close]').evaluate(n=>document.activeElement===n&&n.autofocus),true);
+  assert.equal(await dialog.locator('[data-auto-switch]').isDisabled(),false);
+  const alignment = await dialog.evaluate(panel => {
+    const bounds = selector => panel.querySelector(selector).getBoundingClientRect();
+    const centers = ['[data-auto-label]', '[data-auto-info] .contextual-info-glyph', '.cache-hires-switch']
+      .map(bounds).map(rect => rect.top + rect.height / 2);
+    return { centers, help: bounds('[data-auto-info]').height, toggle: bounds('.automatic-volume-toggle').height };
+  });
+  assert.ok(alignment.help >= 44 && alignment.toggle >= 44, JSON.stringify(alignment));
+  assert.ok(Math.max(...alignment.centers) - Math.min(...alignment.centers) <= 1, JSON.stringify(alignment));
+  await dialog.locator('.automatic-volume-toggle').tap();
+  await page.waitForFunction(()=>state.data.automatic_volume.enabled&&!document.querySelector('[data-auto-switch]').disabled);
+  assert.equal(await dialog.locator('[data-auto-switch]').isChecked(),true);
+  const events=await page.evaluate(()=>BilikaraVolumeControl.getDiagnostics());
+  assert.deepEqual(events.slice(-4).map(entry=>entry.event),['pointerdown','change','request','success']);
+  assert.equal(events.at(-4).disabled,false);assert.equal(events.at(-4).scanner_available,true);
+  assert.equal(events.at(-1).enabled,true);
+  assert.equal(await page.evaluate(()=>{const copy=BilikaraVolumeControl.getDiagnostics();copy[0].event='changed';return BilikaraVolumeControl.getDiagnostics()[0].event;}),'pointerdown');
+  await dialog.locator('.automatic-volume-toggle').evaluate(node=>{
+    for(let i=0;i<40;i++)node.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+  });
+  assert.equal(await page.evaluate(()=>BilikaraVolumeControl.getDiagnostics().length),24);
+  await dialog.evaluate(n=>Promise.allSettled(n.getAnimations({subtree:true}).map(a=>a.finished)));
+  assert.equal(await dialog.locator('.cache-hires-switch').evaluate(n=>{
+    const track=n.getBoundingClientRect(),thumb=n.firstElementChild.getBoundingClientRect();
+    return thumb.x+thumb.width/2>track.x+track.width/2;
+  }),true,'the rendered switch indicates its enabled state');
+  await page.screenshot({path:path.join(evidence,`${engine.name()}-android-automatic-enabled.png`)});
 });
 
 test('missing or older PCM capability leaves native manual controls usable', {timeout:120000}, async t=>{

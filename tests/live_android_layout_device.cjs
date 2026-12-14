@@ -78,7 +78,7 @@ async function connect() {
   await fs.mkdir(directory,{recursive:true});
   const rotationKeys=["accelerometer_rotation","user_rotation"];
   const originalRotation=rotationKeys.map(key=>adb("shell","settings","get","system",key));
-  adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.MainActivity`);
+  adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.LaunchRouterActivity`);
   let {browser,page}=await connect();const errors=[];
   let phase="startup";
   const pageError=error=>errors.push({message:error.message,stack:error.stack,phase});
@@ -99,30 +99,27 @@ async function connect() {
     };
     await settings();
     assert.equal(await page.locator('[data-android-layout-mode], [data-android-orientation-mode]').count(),0);
-    const rotate=async rotation=>{
-      // Rotate only the disposable emulator through OS window settings. The
-      // app must follow the system; never call its retired manual UI controls.
+    const setSystemRotation=rotation=>{
       adb("shell","settings","put","system","accelerometer_rotation","0");
       adb("shell","settings","put","system","user_rotation",String(rotation));
-      await page.waitForFunction(landscape=>(innerWidth>innerHeight)===landscape,rotation===1);
     };
-    await rotate(1);
-    await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==="landscape");
+    // The disposable phone stays in portrait even if the OS asks for landscape.
+    await page.waitForFunction(()=>innerWidth<innerHeight && BilikaraHostLayout.isPortrait());
+    await page.evaluate(()=>BilikaraHostWindowPreferences.client.load());
+    setSystemRotation(1);
+    await page.waitForTimeout(700);
+    assert.equal(await page.evaluate(()=>innerWidth<innerHeight && BilikaraHostLayout.isPortrait()),true);
     await verifySame();
-    assert.equal(await page.locator("#presentation-settings").evaluate(el=>!!el.closest(".topbar")),true);
-    await settings();
-    await page.screenshot({path:path.join(directory,"native-system-landscape.png")});
+    await page.screenshot({path:path.join(directory,"native-phone-portrait-lock.png")});
     const persisted=await page.evaluate(()=>BilikaraHostWindowPreferences.client.load());
     await browser.close();
     adb("shell","am","force-stop",app);
-    adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.MainActivity`);
+    adb("shell","am","start","-W","-n",`${app}/com.bilikara.app.LaunchRouterActivity`);
     phase="restart";
     ({browser,page}=await connect());page.on("pageerror",pageError);
     await page.waitForFunction(()=>window.BilikaraHostWindowPreferences?.client && document.documentElement.dataset.hostLayoutMode==="auto");
     assert.deepEqual(await page.evaluate(()=>BilikaraHostWindowPreferences.client.load()),persisted);
-    assert.equal(await page.evaluate(()=>innerWidth>innerHeight),true);
-    await rotate(0);
-    await page.waitForFunction(()=>document.documentElement.dataset.hostLayout==="portrait");
+    await page.waitForFunction(()=>innerWidth<innerHeight && BilikaraHostLayout.isPortrait());
     await page.locator('[data-android-page="playback"]').click();
     phase="fullscreen-playback";
     await installMedia(browser.contexts()[0],page);
@@ -145,7 +142,7 @@ async function connect() {
       if(exit==="button") await tapFullscreen();
       else adb("shell","input","keyevent","4");
       await page.waitForFunction(()=>!document.fullscreenElement && innerWidth<innerHeight);
-      assert.equal((await page.evaluate(()=>BilikaraHostWindowPreferences.client.load())).orientation,persisted.orientation,"System rotation does not rewrite private preferences");
+      assert.equal((await page.evaluate(()=>BilikaraHostWindowPreferences.client.load())).orientation,persisted.orientation,"The phone lock and fullscreen rotation do not rewrite private preferences");
       await page.waitForFunction(()=>!document.querySelector("video").paused && !document.querySelector("audio").paused);
     }
     await settings();

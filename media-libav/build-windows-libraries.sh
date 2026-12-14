@@ -28,9 +28,9 @@ else
       cp "$BILIKARA_LIBAV_SOURCE_DIR/$name" "$prefix/source/$name"
     done
   else
-    curl --fail --location --retry 5 "$url" -o "$prefix/source/ffmpeg-${version}.tar.xz"
-    curl --fail --location --retry 5 "$url.asc" -o "$prefix/source/ffmpeg-${version}.tar.xz.asc"
-    curl --fail --location --retry 5 https://ffmpeg.org/ffmpeg-devel.asc -o "$prefix/source/ffmpeg-devel.asc"
+    curl --fail --location --retry 5 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 120 "$url" -o "$prefix/source/ffmpeg-${version}.tar.xz"
+    curl --fail --location --retry 5 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 120 "$url.asc" -o "$prefix/source/ffmpeg-${version}.tar.xz.asc"
+    curl --fail --location --retry 5 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 120 https://ffmpeg.org/ffmpeg-devel.asc -o "$prefix/source/ffmpeg-devel.asc"
   fi
   # Same pinned official release signer used by the accepted Linux 9.0.1 build.
   mkdir -p "$work/keyring"
@@ -45,10 +45,16 @@ else
   cd "$work/ffmpeg-${version}"
   # Preserve the accepted codec/demuxer corpus; no --disable-everything pruning.
   # /MD is required: fd protocol and companion must share the UCRT fd table.
+  # Media Foundation gives the composited cast (L2) the system's H.264
+  # encoder (h264_mf, hardware MFT first); FFmpeg loads mfplat.dll from
+  # System32 at run time, and no codec ships with the package. FFmpeg 9's
+  # mfenc.c uses D3D11 types unconditionally, so it needs d3d11va as well
+  # (d3d11.dll/dxgi.dll are also loaded at run time, never packaged).
   ./configure --prefix="$prefix" --toolchain=msvc --arch="$ffmpeg_arch" --target-os=win64 \
     --extra-cflags=-MD --extra-cxxflags=-MD --disable-autodetect --disable-debug \
     --disable-doc --disable-programs --disable-static --enable-shared "$asm_flag" \
     --disable-avdevice --disable-swscale --enable-swresample --disable-network \
+    --enable-mediafoundation --enable-d3d11va \
     2>&1 | tee "$prefix/records/configure.log"
   make -j4 2>&1 | tee "$prefix/records/build.log"
   make install 2>&1 | tee "$prefix/records/install.log"

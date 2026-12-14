@@ -7,11 +7,20 @@ This file is intended to document known third-party components and legal notices
 ## Experimental automatic volume
 
 The shared Rust runtime uses [ebur128 0.1.10](https://github.com/sdroege/ebur128)
-(MIT) to measure integrated loudness from the existing in-process libav decoder.
+(MIT) to measure integrated loudness from in-process decoded PCM.
 Only integrated mode and its bounded histogram are used; no true-peak or LRA
 scan. Default Cargo features are disabled. The upstream license is retained in
 `third_party/ebur128-LICENSE.txt` and packaged in
 `license/THIRD_PARTY_LICENSES/ebur128-LICENSE.txt`.
+
+The optional `portable-loudness` backend (selected by the iOS shell) uses
+[Symphonia 0.6.1](https://github.com/pdeljanov/Symphonia/tree/v0.6.1)
+(MPL-2.0), enabling only AAC, FLAC and ISO MP4 support with default features
+disabled. It statically links into Rust; there is no extra dynamic library or
+media executable. The upstream source is unmodified. Its license and exact
+source links are retained in `static/vendor/symphonia/` and embedded with the
+shared Host assets. Locked crate versions/checksums remain in both Cargo
+lockfiles. Other platforms retain their existing libav scanner by default.
 
 ## Native YouTube quick requests
 
@@ -47,6 +56,218 @@ The independent [quircs](https://github.com/dignifiedquire/quircs) decoder
 (MIT, 0.10.3) is a Rust test-only dependency. It is not linked into the Host,
 updater or desktop build tool.
 
+Native Host camera/image import decodes QR codes locally with
+[rxing 0.9.3](https://github.com/rxing-core/rxing), a pure Rust port of ZXing
+with QR enhancements ported from zxing-cpp (Apache-2.0). Only QR decoding,
+multiple-code detection and character encoding support are enabled; image
+codecs, encoders and other barcode formats are excluded.
+
+The following Apache-2.0 license covers rxing and its ZXing/zxing-cpp-derived code.
+
+```text
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [2019-2026] [rxing developers]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+```
+
 ## Browser verification
 
 [Playwright](https://github.com/microsoft/playwright) 1.63.0 (Apache-2.0) is a
@@ -64,6 +285,38 @@ bundled in the desktop product.
   and README in `license/THIRD_PARTY_LICENSES/signalsmith-stretch/`.
 - The source README and `scripts/vendor_signalsmith.mjs` identify and reproduce
   the JavaScript lifecycle adaptation. The compiled DSP is unchanged.
+
+### Native media output DSP
+
+The optional libav companion also compiles the native C++ Signalsmith Stretch
+1.3.2 source from that same commit. It uses Signalsmith Linear 0.6.6, commit
+`7bb1c8f36794d6980080ce817c91f8da8fe56a66`, under MIT
+([upstream](https://github.com/Signalsmith-Audio/linear)). Source headers, both
+licenses and exact Git/SHA-256 provenance are in `media-libav/signalsmith/`
+and the desktop rebuild kit at
+`license/THIRD_PARTY_SOURCES/media-libav/signalsmith/`. The native wrapper is
+`media-libav/stretch.cpp`; the browser WebAssembly module remains independent.
+
+## GStreamer playback engine (Linux desktop, v0.9 Preview 1)
+
+- The Linux x86_64 desktop shell embeds bilikara's native playback engine
+  (`media-engine/`, MIT, this project) through the gstreamer-rs bindings
+  `gstreamer` 0.23.7, `gstreamer-app` 0.23.5, `gstreamer-video` 0.23.6,
+  `gstreamer-base` 0.23.6 and `glib` 0.20.12 (each MIT OR Apache-2.0). Locked
+  versions and checksums are in `media-engine/Cargo.lock` and
+  `src-tauri/Cargo.lock`.
+- GStreamer itself (core, base, good and libav plugins; LGPL-2.1-or-later) is
+  **not redistributed**. The engine dynamically uses the operating system's
+  GStreamer 1.20 or newer runtime and plugins, which keep their distribution
+  licenses and source offers. The `gst-libav` decoders use the system FFmpeg
+  libraries, not bilikara's packaged libav prefix.
+- Hardware video decoders are ranked out by default; software decoding is the
+  supported preview configuration.
+- The engine's pitch element compiles the same Signalsmith Stretch 1.3.2 C++
+  source (`media-libav/stretch.cpp` and `media-libav/signalsmith/`, MIT) as the
+  native media output DSP above.
+- Windows, macOS, Android and iOS builds do not include the engine in this
+  preview and keep the existing WebView (Legacy) playback path.
 
 ## 1. bilikara
 
@@ -84,9 +337,9 @@ It does not apply to third-party tools, platform content, downloaded media, cach
 - License: MIT License, according to the upstream repository at the time this notice was written
 - Notes:
   - BBDown is an independent third-party project.
-  - Packaged builds bundle the architecture-matched BBDown 1.6.3 release asset from upstream tag `1.6.3` / commit `45622f79cd766e0fc6f5cbd49fcf4960340f35c3`.
-  - Release builds verify a pinned SHA-256 for each supported Windows and macOS asset and retain the selected URL, hash, version output, and MIT license in packaged compliance material.
-  - Packaged runtime repair copies the immutable vendor executable to the writable tool directory and does not poll GitHub for a newer BBDown release.
+  - Deprecated since v0.9: native desktop packages no longer bundle, verify or invoke BBDown, and their compliance material no longer carries BBDown records.
+  - Releases through v0.8 bundled the architecture-matched BBDown 1.6.3 release asset from upstream tag `1.6.3` / commit `45622f79cd766e0fc6f5cbd49fcf4960340f35c3`, verified a pinned SHA-256 for each supported Windows and macOS asset, and retained the selected URL, hash, version output, and MIT license in packaged compliance material.
+  - Those releases' packaged runtime repair copied the immutable vendor executable to the writable tool directory and did not poll GitHub for a newer BBDown release.
   - Non-packaged development environments may still use the legacy online acquisition path when no local binary is available.
   - BBDown's README includes its own usage notice. Users and redistributors should review the upstream repository before use or redistribution.
   - Account data such as `BBDown.data`, cookies, or tokens may contain sensitive user information and must not be shared, committed, uploaded, or published.
@@ -109,6 +362,22 @@ It does not apply to third-party tools, platform content, downloaded media, cach
 
 Legacy source-mode CLI helpers are retained for compatibility tests. Their
 presence in this repository does not make them native product dependencies.
+
+Android uses the same signed FFmpeg 9.0.1 source with a smaller LGPL-only
+library profile. `xtask android-libav` is adapted from bilikara-next's MIT
+build tooling with bilikara R2 (A1) safeguards. Its output contains four FFmpeg
+shared libraries, the C/C++ companion (including the native Signalsmith
+Stretch/Linear sources above) and the NDK's `libc++_shared.so`. The NDK runtime
+is covered by the NDK `NOTICE`, copied into the APK as
+`assets/bilikara-media/<abi>/licenses/Android-NDK-NOTICE.txt` beside the
+Signalsmith licenses. The APK's `assets/bilikara-media/<abi>/licenses/libav-source.txt`
+records the exact configuration, source hash, signing fingerprint and
+source-kit filename. Distribute
+`bilikara-android-libav-9.0.1-<abi>-source-kit.zip` alongside the
+corresponding APK at the same download location. The separate kit contains
+the unmodified signed upstream archive, license texts, companion source,
+configuration records and rebuild tooling; it is not embedded in the APK.
+See `docs/android-libav.md`.
 
 ## 4. aria2c
 
@@ -155,9 +424,126 @@ legacy product, rather than making them dependencies of the native package.
 ## 9. Bilibili and External Services
 
 - Bilibili: bilikara can parse Bilibili URLs, use Bilibili embedded playback, interact with Bilibili APIs, and rely on user-provided account login data.
-- GitHub: non-packaged development mode may use GitHub Releases to acquire BBDown; packaged builds do not poll for BBDown updates. aria2 release metadata is checked for an official matching asset before the project mirror is used.
+- GitHub: the legacy non-packaged development mode may use GitHub Releases to acquire BBDown (deprecated since v0.9); packaged builds do not acquire BBDown. aria2 release metadata is checked for an official matching asset before the project mirror is used.
 - QR code generation for native LAN and Internet Remote access is local; it does not send private invitation links to an external QR service.
 
 These services are independent third parties. bilikara is not affiliated with, endorsed by, sponsored by, or officially associated with them.
 
 Use of these services may be subject to their own terms, rate limits, access restrictions, privacy policies, and legal requirements. bilikara does not grant any license to platform content, media, accounts, APIs, paid access, or service names and trademarks.
+
+## DLNA protocol and discovery
+
+- Source: [VZRXS/bilikara PR #120](https://github.com/VZRXS/bilikara/pull/120)
+  by FMPeach (MIT), commit `297ae1de`; `rust-runtime/src/show_dlna.rs`
+  and `rust-runtime/src/show_dlna/discovery.rs`, including their fixtures.
+  Only the protocol policy, per-interface discovery and AVTransport control
+  ideas listed here were adopted; the PR's Kirakara Show process integration
+  and media path were not.
+- Adaptation: media-backend-independent pure protocol policy in
+  `rust/src/dlna_policy.rs` and native discovery/control in
+  `rust-runtime/src/dlna/` (`mod.rs`, `discovery.rs`, `control.rs` and their
+  tests), ported from bilikara R1 (T1/T2) at `b49e1ae`. The upstream MIT
+  notice is retained in the repository's `LICENSE`
+  (Copyright (c) 2026 bilikara contributors).
+- SOAP/DIDL formatting and MPEG-TS MIME preference follow Kirakara-App (MIT),
+  commit `e449070`, `lib/services/dlna/dlna_control_point.dart`.
+  Its copyright and permission notice are retained in
+  `third_party/Kirakara-App-LICENSE.txt`.
+- XML parsing uses `roxmltree` 0.20.0 (MIT OR Apache-2.0); URL parsing uses the
+  `url` crate (MIT OR Apache-2.0). No Kirakara Show binary is required.
+- Native discovery uses `socket2` 0.6.5 (MIT OR Apache-2.0). The Windows
+  self-test network profile uses `windows` 0.61.3 (MIT OR Apache-2.0).
+
+## DLNA cast HTTP transport
+
+The per-reader MPEG-TS continuity rewrite and keyframe join in
+`rust-runtime/src/dlna/cast_http/` follow Kirakara-Show (MIT, Copyright (c)
+2026 键盘Office), `apps/show_host/cast/mpeg_ts_muxer.cpp` and
+`cast_http_server.cpp`. The complete permission notice is in
+`rust-runtime/src/dlna/cast_http/NOTICE.md`. HTTP parsing, retention, file
+delivery and lifecycle are independent implementations; no Kirakara-Show
+binary is used.
+
+## Pure K / DolphinStar authorization adaptation
+
+- Sources: bilikara-next (MIT), commit `7750dca707286e74616a7e08ed5df506b9809b6f`,
+  `rust-runtime/src/native_host/purek.rs`, `purek/{protocol,health,trace,tests}.rs`,
+  with historical behavior from `dd88c12`, `3c8a129`, and `0870f2b`.
+  Copyright (c) 2026 bilikara contributors; permission notice retained in `LICENSE`.
+- Sources: [ChunK-Helper](https://github.com/FMPeach/ChunK-Helper) (MIT),
+  local reference commit `3b00533af18c4938285ded40ca12829c0e89ed9e` (the R1
+  adaptation below; the ChunK-Helper section further down records revision
+  `e223fac` for next's earlier room parsing, which remains a separate reference),
+  `src/PureKBridge.Core/Qr/PureKQrParser.cs`,
+  `src/PureKBridge.Core/PureK/{DeviceAuthorizationClient,ConnectionServices}.cs`,
+  and `src/PureKBridge.Core/Network/{RendererClient,SsdpAdvertisement,RendererHealthMonitor}.cs`.
+  Copyright (c) 2026 键盘Office; the complete permission notice is reproduced
+  in the ChunK-Helper section below.
+- Adaptation: Rust QR policy, authorization lifecycle, health monitoring and
+  loopback fixtures in `rust-runtime/src/dlna/purek/`, ported from bilikara R1
+  (T9) at `b49e1ae`. These share the DLNA XML/SOAP and control layer; no C#
+  runtime or vendor SDK is bundled.
+
+## General DLNA session diagnostics
+
+The diagnostics in `rust-runtime/src/dlna/diagnostics/` adapt stage priority
+and bounded retention from bilikara-next `7750dca`, `native_host/purek/trace.rs`,
+including `0870f2b` (MIT, Copyright (c) 2026 bilikara contributors).
+See that directory's `NOTICE.md` and the repository's `LICENSE`.
+
+## DLNA self-test sample B
+
+The bundled `cast-samples/sample-b.ts` is a synthetic test pattern and generated
+tones, with no third-party footage, music or artwork. It is encoded with the
+parameters of Kirakara-Show's cast profile (1080p30 H.264 CBR without B-frames,
+AAC 48 kHz stereo); only those numeric parameters were taken from
+`Kirakara-Show/apps/show_host/cast/`, not its code or media. Its adjacent
+`SOURCE.md` (`resources/cast-samples/SOURCE.md` in the repository) records the
+inputs, generation command, tool versions and pinned checksum. These files
+reside in `_internal/cast-samples/` on Windows/Linux, in the backend app's
+`Contents/Resources/cast-samples/` on macOS, and, unless a build sets
+`bilikara.includeCastSamples=false`, as uncompressed `cast-samples/` assets in
+the Android APK.
+
+FFmpeg 7.1.1 with libx264 (GPL-2.0-or-later) was used only for offline asset
+generation; those encoder binaries are not bundled or invoked by the product.
+Source Code Pro Bold (SIL OFL 1.1) supplied the rendered text; only glyph pixels,
+not the font software, are included in the clip. The shipped libav libraries
+retain their separately documented LGPL build and compliance materials below.
+
+## ChunK-Helper / Pure K room protocol integration
+
+The room QR validation, device-authorization SOAP flow and SSDP announcement
+format were adapted from [FMPeach/ChunK-Helper](https://github.com/FMPeach/ChunK-Helper),
+revision `e223fac61e3991689bf7ef7125297583f5b56b9e`.
+No upstream binary or .NET runtime is included.
+
+MIT License
+
+Copyright (c) 2026 键盘Office
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## jsQR
+
+The Remote's local QR reader uses the unmodified jsQR 1.4.0 browser distribution
+by Cosmo Wolfe and contributors, under Apache-2.0. See
+`static/qr-decoder.LICENSE` for its full license and
+`static/qr-decoder.README.md` for source, integrity and reproduction instructions.
+No third-party runtime service receives scanned images.

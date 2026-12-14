@@ -234,7 +234,7 @@ class RustMigrationTest(unittest.TestCase):
     @contextmanager
     def _lookup_environment(root: Path, *, executable: Path | None = None):
         with patch.object(
-            rust_backend, "__file__", str(root / "bilikara" / "rust_backend.py")
+            rust_backend, "__file__", str(root / "deprecated" / "bilikara" / "rust_backend.py")
         ), patch("bilikara.rust_backend.platform.system", return_value="Linux"), patch.object(
             rust_backend.sys, "executable", str(executable or root / "python")
         ):

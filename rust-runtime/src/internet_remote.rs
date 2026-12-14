@@ -118,6 +118,14 @@ impl InternetRemoteError {
 }
 
 impl InternetRemotePeers {
+    #[cfg(feature = "native-host")]
+    pub(crate) fn ktv_peers(&self) -> Vec<(String, String, Option<String>)> {
+        self.peers
+            .iter()
+            .filter(|(_, p)| p.profile == RemoteProfile::Controller)
+            .map(|(id, p)| (id.clone(), p.epoch.clone(), p.session_name.clone()))
+            .collect()
+    }
     pub(crate) fn open(
         &mut self,
         peer_id: &str,
@@ -128,6 +136,15 @@ impl InternetRemotePeers {
             return Err(InternetRemoteError::InvalidPeerId);
         }
         if !valid_epoch(epoch) {
+            return Err(InternetRemoteError::InvalidEpoch);
+        }
+        // Opening a replacement channel must introduce a new epoch. Otherwise
+        // the native KTV binding cannot distinguish it from the existing peer.
+        if self
+            .peers
+            .get(peer_id)
+            .is_some_and(|peer| peer.epoch == epoch)
+        {
             return Err(InternetRemoteError::InvalidEpoch);
         }
         if !self.peers.contains_key(peer_id) && self.peers.len() >= MAX_INTERNET_REMOTE_PEERS {
@@ -317,7 +334,27 @@ fn validation_result(
 ) -> InternetRemoteValidation {
     let expected_revision = expected_revision(&decoded.request);
     let stale_revision = match &decoded.request {
-        RemoteRequestV1::PlaylistMove {
+        RemoteRequestV1::PlaylistRemove {
+            expected_queue_version: Some(version),
+            ..
+        }
+        | RemoteRequestV1::PlaylistResort {
+            expected_queue_version: Some(version),
+            ..
+        }
+        | RemoteRequestV1::PlaylistMoveNext {
+            expected_queue_version: Some(version),
+            ..
+        }
+        | RemoteRequestV1::PlaylistPlayNow {
+            expected_queue_version: Some(version),
+            ..
+        }
+        | RemoteRequestV1::PlaylistMove {
+            expected_queue_version: Some(version),
+            ..
+        }
+        | RemoteRequestV1::PlaybackNext {
             expected_queue_version: Some(version),
             ..
         } => version != &snapshot.queue_version,
@@ -387,6 +424,7 @@ fn stale_request_target(request: &RemoteRequestV1, snapshot: &AppSnapshot) -> bo
         } => !current_matches(item_id, *playback_generation),
         RemoteRequestV1::PlaybackNext {
             playback_generation,
+            ..
         } => *playback_generation != snapshot.playback_generation,
         RemoteRequestV1::PlayerSetAudioVariant {
             item_id,
@@ -410,7 +448,9 @@ fn expected_revision(request: &RemoteRequestV1) -> Option<u64> {
         | RemoteRequestV1::PlaylistMove {
             expected_revision, ..
         }
-        | RemoteRequestV1::PlaylistResort { expected_revision }
+        | RemoteRequestV1::PlaylistResort {
+            expected_revision, ..
+        }
         | RemoteRequestV1::PlaylistMoveNext {
             expected_revision, ..
         }
@@ -429,6 +469,38 @@ fn expected_revision(request: &RemoteRequestV1) -> Option<u64> {
 
 pub(crate) fn project_remote_state(snapshot: &AppSnapshot) -> RemoteStateV1 {
     RemoteStateV1 {
+        queue_mutation_version: snapshot.queue_mutation_version,
+        audio_supplements: snapshot
+            .audio_supplements
+            .iter()
+            .map(|(id, s)| {
+                (
+                    id.clone(),
+                    bilikara_rust::RemoteAudioSupplementV1 {
+                        item_incarnation_id: s.item_incarnation_id.clone(),
+                        page: s.page,
+                        cache_attempt_token: s.cache_attempt_token,
+                        message: s.message.clone(),
+                        status: s.status.clone(),
+                        progress: s.progress,
+                        ready: s.ready.as_ref().and_then(|event| {
+                            if let crate::app_state::CacheEvent::Ready { audio_variants, .. } =
+                                event
+                            {
+                                Some(bilikara_rust::RemoteAudioSupplementReadyV1 {
+                                    audio_variants: audio_variants
+                                        .iter()
+                                        .filter_map(project_audio_variant)
+                                        .collect(),
+                                })
+                            } else {
+                                None
+                            }
+                        }),
+                    },
+                )
+            })
+            .collect(),
         automatic_volume: Some(bilikara_rust::RemoteAutomaticVolumeV1 {
             enabled: snapshot.automatic_volume.enabled,
             calibrated: snapshot.automatic_volume.calibrated,
@@ -521,6 +593,17 @@ fn public_history_identity(key: &str) -> (String, u32) {
     (identity.to_owned(), page)
 }
 
+fn public_cache_failure(item: &PlaylistItem) -> String {
+    if item.cache_status != "failed" {
+        return String::new();
+    }
+    static CODE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| regex::Regex::new(
+        r"P[1-9][0-9]{0,9} \[durl_(?:unavailable|segmented|missing|stream|format|codec|timing|io|invalid|normalize|download)\]"
+    ).expect("cache failure code")).find(&item.cache_message)
+        .map_or_else(String::new, |m| m.as_str().to_owned())
+}
+
 fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
     let (selected_pages, selected_durations, selected_parts) = project_parts(
         &item.selected_pages,
@@ -548,6 +631,7 @@ fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
         owner_name: item.owner_name.clone(),
         requester_name: item.requester_name.clone(),
         cache_status: cache_status(&item.cache_status),
+        cache_message: public_cache_failure(item),
         cache_progress: item.cache_progress.clamp(0.0, 100.0) as f32,
         cache_activity_at: item.cache_activity_at,
         cache_download_current_bytes: item.cache_download_current_bytes,
@@ -556,6 +640,7 @@ fn project_item(item: &PlaylistItem) -> bilikara_rust::RemotePlaylistItemV1 {
             .cache_download_tracks
             .iter()
             .map(|track| bilikara_rust::RemoteCacheDownloadTrackV1 {
+                audio_extraction_page: track.audio_extraction_page,
                 key: track.key.clone(),
                 label: track.label.clone(),
                 current_bytes: track.current_bytes,
@@ -710,6 +795,10 @@ mod tests {
         let response = state.execute(AppStateRequest::Initialize {
             schema_version: 1,
             state: Box::new(AppStateSeed {
+                user_sync: Default::default(),
+                last_playback_generation: 0,
+                queue_departures: Vec::new(),
+                stable_cycle_cursor: None,
                 automatic_volume: Default::default(),
                 session_user_ids: std::collections::HashMap::new(),
                 requester_user_ids: std::collections::HashMap::new(),
@@ -965,6 +1054,13 @@ mod tests {
         };
 
         let projected = project_item(&item);
+        assert!(projected.cache_message.is_empty());
+        let mut failed = item.clone();
+        failed.cache_status = "failed".into();
+        failed.cache_message = "缓存失败: P2 [durl_codec] private/path?token=secret".into();
+        assert_eq!(project_item(&failed).cache_message, "P2 [durl_codec]");
+        failed.cache_message = "P2 [durl_private] secret".into();
+        assert!(project_item(&failed).cache_message.is_empty());
         assert_eq!(projected.cache_download_current_bytes, 120);
         assert_eq!(projected.cache_download_total_bytes, 200);
         assert_eq!(projected.cache_download_tracks[0].key, "audio-p2");
@@ -992,5 +1088,18 @@ mod tests {
         ] {
             assert!(!encoded.contains(forbidden), "forbidden field {forbidden}");
         }
+
+        let mut validating = item;
+        validating.cache_status = "downloading".into();
+        validating.cache_activity_at = 19.0;
+        validating.cache_download_tracks[0].phase = "validating".into();
+        validating.cache_download_tracks[0].audio_extraction_page = Some(2);
+        let projected = project_item(&validating);
+        assert_eq!(projected.cache_activity_at, 19.0);
+        assert_eq!(projected.cache_download_tracks[0].phase, "validating");
+        assert_eq!(
+            projected.cache_download_tracks[0].audio_extraction_page,
+            Some(2)
+        );
     }
 }

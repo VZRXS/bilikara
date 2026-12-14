@@ -7,7 +7,7 @@ pub(super) const URL: &str = "https://docs.google.com/spreadsheets/d/18IFzVZh7Hh
 const TTL: Duration = Duration::from_secs(60);
 // Snapshot downloads have a separate budget from the short D1 keyword read.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ROWS: usize = 100_000;
 
 #[derive(Debug, Default)]
@@ -33,7 +33,7 @@ fn unavailable() -> CatalogError {
     )
 }
 
-pub(super) fn fetch(endpoint: &str, request: &CatalogRequest) -> Result<Vec<Value>, CatalogError> {
+pub(super) fn google_url(endpoint: &str) -> Result<url::Url, CatalogError> {
     let url = url::Url::parse(endpoint).map_err(|_| unavailable())?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if (!loopback && endpoint != URL)
@@ -44,6 +44,15 @@ pub(super) fn fetch(endpoint: &str, request: &CatalogRequest) -> Result<Vec<Valu
     {
         return Err(unavailable());
     }
+    Ok(url)
+}
+
+pub(super) fn fetch(endpoint: &str, request: &CatalogRequest) -> Result<Vec<Value>, CatalogError> {
+    parse(&download(endpoint, request)?)
+}
+
+fn download(endpoint: &str, request: &CatalogRequest) -> Result<Vec<u8>, CatalogError> {
+    let url = google_url(endpoint)?;
     let client = crate::http_client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(SNAPSHOT_TIMEOUT)
@@ -75,26 +84,62 @@ pub(super) fn fetch(endpoint: &str, request: &CatalogRequest) -> Result<Vec<Valu
         return Err(unavailable());
     }
     let mut bytes = Vec::new();
-    response
-        .take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| unavailable())?;
-    parse(&bytes)
+    let mut reader = response.take((MAX_BYTES + 1) as u64);
+    let mut chunk = [0; 32 * 1024];
+    loop {
+        let n = reader.read(&mut chunk).map_err(|_| unavailable())?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        if bytes.len() > MAX_BYTES {
+            return Err(unavailable());
+        }
+    }
+    Ok(bytes)
 }
 
 pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Value>, CatalogError> {
-    if bytes.len() > MAX_BYTES {
-        return Err(unavailable());
-    }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| unavailable())?
-        .trim_start_matches('\u{feff}');
-    // csv follows RFC-style quoting permissively; check quote boundaries first
-    // so truncated snapshots and stray quotes cannot become a partial success.
-    validate_quotes(text)?;
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    visit_rows(
+        std::io::Cursor::new(bytes),
+        false,
+        &AtomicBool::new(false),
+        |headers, record| {
+            let raw = headers
+                .iter()
+                .zip(record.iter())
+                .map(|(k, v)| (k.into(), json!(v)))
+                .collect();
+            if let Some(mut item) = read::normalize_item(&Value::Object(raw))
+                && seen.insert(item["bvid"].as_str().unwrap().to_owned())
+            {
+                item["source"] = json!("sheets");
+                items.push(item);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(items)
+}
+
+use std::{
+    io::Seek,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+pub(super) fn visit_rows<R: Read + Seek>(
+    mut source: R,
+    require_tags: bool,
+    stop: &AtomicBool,
+    mut visit: impl FnMut(&csv::StringRecord, &csv::StringRecord) -> Result<(), CatalogError>,
+) -> Result<(), CatalogError> {
+    validate_quotes(&mut source, stop)?;
+    source.rewind().map_err(|_| unavailable())?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
-        .from_reader(text.as_bytes());
+        .from_reader(source);
     let headers = reader.headers().map_err(|_| unavailable())?.clone();
     let mut names = HashSet::new();
     if headers.iter().any(|h| !names.insert(h))
@@ -104,45 +149,74 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Vec<Value>, CatalogError> {
     {
         return Err(unavailable());
     }
-    let mut items = Vec::new();
-    let mut seen = HashSet::new();
-    for (index, record) in reader.records().enumerate() {
-        if index >= MAX_ROWS {
-            return Err(unavailable());
-        }
-        let record = record.map_err(|_| unavailable())?;
-        if record.iter().any(|field| field.len() > 64 * 1024) {
-            return Err(unavailable());
-        }
-        let raw: serde_json::Map<String, Value> = headers
+    if require_tags
+        && !["tag_1", "tag_2", "tag_3", "tag_4", "tag_5"]
             .iter()
-            .zip(record.iter())
-            .map(|(key, value)| (key.into(), json!(value)))
-            .collect();
-        if let Some(mut item) = read::normalize_item(&Value::Object(raw))
-            && seen.insert(item["bvid"].as_str().unwrap().to_owned())
-        {
-            item["source"] = json!("sheets");
-            items.push(item);
-        }
+            .all(|h| names.contains(h))
+    {
+        return Err(unavailable());
     }
-    Ok(items)
+    let mut row = csv::StringRecord::new();
+    let mut count = 0;
+    while reader.read_record(&mut row).map_err(|_| unavailable())? {
+        count += 1;
+        if stop.load(Ordering::Acquire)
+            || count > MAX_ROWS
+            || row.iter().any(|f| f.len() > 64 * 1024)
+        {
+            return Err(unavailable());
+        }
+        visit(&headers, &row)?;
+    }
+    Ok(())
 }
 
-fn validate_quotes(text: &str) -> Result<(), CatalogError> {
-    // 0=start of field, 1=unquoted, 2=quoted, 3=after closing quote.
+fn validate_quotes<R: Read + Seek>(source: &mut R, stop: &AtomicBool) -> Result<(), CatalogError> {
+    let mut bom = [0; 3];
+    if source.read_exact(&mut bom).is_err() || bom != [0xef, 0xbb, 0xbf] {
+        source.rewind().map_err(|_| unavailable())?;
+    }
+    let mut total = source.stream_position().map_err(|_| unavailable())? as usize;
+    let mut field_bytes = 0;
+    let mut columns = 1;
+    let mut buffer = [0; 32768];
+    // csv accepts some malformed quote boundaries. Validate them across chunk boundaries.
     let mut state = 0;
-    for b in text.bytes() {
-        state = match (state, b) {
-            (0, b'"') => 2,
-            (0 | 1 | 3, b',' | b'\r' | b'\n') => 0,
-            (1, b'"') => return Err(unavailable()),
-            (0 | 1, _) => 1,
-            (2, b'"') => 3,
-            (2, _) => 2,
-            (3, b'"') => 2,
-            _ => return Err(unavailable()),
-        };
+    loop {
+        let n = source.read(&mut buffer).map_err(|_| unavailable())?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+        if total > MAX_BYTES || stop.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        for &b in &buffer[..n] {
+            if state != 2 && matches!(b, b',' | b'\r' | b'\n') {
+                field_bytes = 0;
+                if b == b',' {
+                    columns += 1;
+                } else {
+                    columns = 1;
+                }
+            } else {
+                field_bytes += 1;
+            }
+            // Quoted fields may double every character by escaping quote marks.
+            if field_bytes > 2 * 65536 + 2 || columns > 256 {
+                return Err(unavailable());
+            }
+            state = match (state, b) {
+                (0, b'"') => 2,
+                (0 | 1 | 3, b',' | b'\r' | b'\n') => 0,
+                (1, b'"') => return Err(unavailable()),
+                (0 | 1, _) => 1,
+                (2, b'"') => 3,
+                (2, _) => 2,
+                (3, b'"') => 2,
+                _ => return Err(unavailable()),
+            };
+        }
     }
     if state == 2 {
         return Err(unavailable());

@@ -92,7 +92,8 @@ static uint32_t output_error(int code) {
     return status == BM_INVALID_MEDIA ? BM_BACKEND_FAILURE : status;
 }
 
-static void remux_packets(AVFormatContext *s, Call *call, const BmRemuxRequest *q, BmRemuxResult *r, int flac) {
+static void remux_packets(AVFormatContext *s, Call *call, const BmRemuxRequest *q, BmRemuxResult *r, int mode) {
+    const int flac = mode == COPY_FLAC;
     AVFormatContext *out = NULL;
     AVPacket *packet = NULL;
     AVCodecParameters *configuration = NULL;
@@ -102,12 +103,25 @@ static void remux_packets(AVFormatContext *s, Call *call, const BmRemuxRequest *
     RemuxOutput io = { .input = call, .path = q->staging_path };
     int ret = 0, close_ret = 0, flac_count_corrected = 0;
     r->stage = 1;
-    if (s->iformat != av_find_input_format("mov")) { r->status = BM_UNSUPPORTED_FORMAT; goto done; }
-    if (s->nb_streams != 1 || media_type(s->streams[0]->codecpar->codec_type) != q->media_type ||
-        (flac && q->media_type != 2)) {
-        r->status = BM_CONTRACT; goto done;
+    AVStream *in = NULL;
+    unsigned stream_count = s->nb_streams;
+    if (mode == COPY_DURL) {
+        /* Only the explicit durl operation may discard the other stream. */
+        for (unsigned i = 0; i < stream_count; ++i) {
+            if (media_type(s->streams[i]->codecpar->codec_type) == q->media_type) {
+                if (in) { r->status = BM_CONTRACT; goto done; }
+                in = s->streams[i];
+            }
+        }
+        if (!in) { r->status = BM_CONTRACT; goto done; }
+    } else {
+        if (s->iformat != av_find_input_format("mov")) { r->status = BM_UNSUPPORTED_FORMAT; goto done; }
+        if (stream_count != 1 || media_type(s->streams[0]->codecpar->codec_type) != q->media_type ||
+            (flac && q->media_type != 2)) {
+            r->status = BM_CONTRACT; goto done;
+        }
+        in = s->streams[0];
     }
-    AVStream *in = s->streams[0];
     const AVCodecParameters *par = in->codecpar;
     if (flac ? par->codec_id != AV_CODEC_ID_FLAC :
         ((q->media_type == 1 && par->codec_id != AV_CODEC_ID_H264) ||
@@ -243,10 +257,16 @@ static void remux_packets(AVFormatContext *s, Call *call, const BmRemuxRequest *
             }
             break;
         }
-        if (packet->stream_index != in->index) { r->status = BM_CONTRACT; goto done; }
+        if (s->nb_streams != stream_count || packet->stream_index < 0 ||
+            (unsigned)packet->stream_index >= stream_count) { r->status = BM_CONTRACT; goto done; }
         r->status = accumulate(scan, packet);
         if (r->status) goto done;
         if (packet->flags & AV_PKT_FLAG_CORRUPT) { r->status = BM_INVALID_MEDIA; goto done; }
+        if (packet->stream_index != in->index) {
+            if (mode != COPY_DURL) { r->status = BM_CONTRACT; goto done; }
+            av_packet_unref(packet);
+            continue;
+        }
         for (int i = 0; i < packet->side_data_elems; i++) {
             const AVPacketSideData *sd = &packet->side_data[i];
             if (flac && sd->type == AV_PKT_DATA_SKIP_SAMPLES &&
@@ -369,7 +389,7 @@ uint32_t bm_flac_info_v1(uint32_t size, BmRemuxInfo *info) {
     if (!av_guess_format("flac", NULL, NULL)) return BM_UNAVAILABLE;
     return bm_remux_info_v1(size, info);
 }
-static uint32_t copy_profile(const BmRemuxRequest *q, BmRemuxResult **out, int flac) {
+static uint32_t copy_profile(const BmRemuxRequest *q, BmRemuxResult **out, int mode) {
     if (!out) return BM_INVALID_REQUEST;
     *out = NULL;
     if (!q || !q->input.cancelled || !q->staging_path ||
@@ -384,16 +404,19 @@ static uint32_t copy_profile(const BmRemuxRequest *q, BmRemuxResult **out, int f
     if (!r) return BM_BACKEND_FAILURE;
     *out = r;
     BmResult *metadata = NULL;
-    uint32_t status = inspect(&q->input, &metadata, NULL, NULL, q, r, NULL, flac, NULL, NULL);
+    uint32_t status = inspect(&q->input, &metadata, NULL, NULL, q, r, NULL, mode, NULL, NULL);
     bm_release(metadata);
     if (status) r->status = status;
     return BM_OK;
 }
 uint32_t bm_copy_remux_mp4_v1(const BmRemuxRequest *q, BmRemuxResult **out) {
-    return copy_profile(q, out, 0);
+    return copy_profile(q, out, COPY_MP4);
+}
+uint32_t bm_copy_durl_v1(const BmRemuxRequest *q, BmRemuxResult **out) {
+    return copy_profile(q, out, COPY_DURL);
 }
 uint32_t bm_copy_flac_v1(const BmRemuxRequest *q, BmRemuxResult **out) {
     if (!av_guess_format("flac", NULL, NULL)) return BM_UNAVAILABLE;
-    return copy_profile(q, out, 1);
+    return copy_profile(q, out, COPY_FLAC);
 }
 void bm_remux_release_v1(BmRemuxResult *r) { free(r); }

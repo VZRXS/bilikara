@@ -31,7 +31,9 @@ module.exports = async function checkRatingDialog(page, item, notes, { role = 'r
   if (role === 'remote') await page.waitForFunction(()=>!remoteIdentityModalIsOpen());
   await page.setViewportSize(role === 'remote' ? {width:440,height:956} : {width:1920,height:1080});
   await page.evaluate(({item,role})=>{
-   fetchState=async()=>{};state.eventSource?.close();state.ratingOptOut=true;
+   fetchState=async()=>{};state.ratingOptOut=true;
+   if (role === 'remote') { closeEventStream();clearStateFallbackTimer(); }
+   else state.eventSource?.close();
    state.ratingSubmittedKeys.clear();state.ratingPendingKeys.clear();state.ratingQueuedKeys.clear();state.ratingSavedScores.clear();
    const current={...item,id:'rating-current',display_title:'Current song',requester_name:selectedRequesterName(),cache_status:'pending'};
    const previous={...item,id:'rating-previous',item_id:'rating-previous',bvid:'BV0000000001',threshold_reached:false};
@@ -127,6 +129,6 @@ module.exports = async function checkRatingDialog(page, item, notes, { role = 'r
   throw error;
  } finally {
   release?.();await page.evaluate(()=>closeRatingPrompt({submit:false}));
-  await page.unroute('**/api/rating/submit');await page.reload();await page.waitForFunction(()=>state.data?.capabilities);
+  await page.unroute('**/api/rating/submit');
  }
 };

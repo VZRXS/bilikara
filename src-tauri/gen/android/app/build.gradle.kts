@@ -74,7 +74,7 @@ android {
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".alpha"
-            // Only loopback is permitted by network_security_config.xml.
+            // API 24+ uses the network security config and the per-mode WebView policy.
             manifestPlaceholders["usesCleartextTraffic"] = "false"
             isDebuggable = true
             isJniDebuggable = true
@@ -113,8 +113,13 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json is a stub in JVM unit tests; RemoteBuiltin parses state JSON.
+    testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }
 
 apply(from = "tauri.build.gradle.kts")
+apply(from = "media.gradle.kts")
+apply(from = "cast-samples.gradle.kts")
+apply(from = "remote-builtin.gradle.kts")

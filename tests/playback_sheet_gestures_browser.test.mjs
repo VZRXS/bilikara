@@ -17,6 +17,7 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
   mkdirSync(evidence,{recursive:true});
   let browser,host,passed=false,identityReady=false,phase='setup';
   const errors=[],external=[],commands=[],httpFailures=[],warnings=[],geometry=[];
+  const failureDetails=[];
   try {
     const video=path.join(home,'video.mp4'),audio=path.join(home,'audio.m4a');
     if (process.env.BILIKARA_TEST_MEDIA_VIDEO || process.env.BILIKARA_TEST_MEDIA_AUDIO) {
@@ -54,8 +55,18 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     for(const p of [player,remote]) {
       p.setDefaultTimeout(12000);
       p.on('pageerror',error=>errors.push(error.message));
-      p.on('console',message=>{if(['error','warning'].includes(message.type()))warnings.push(message.text());});
-      p.on('response',response=>{if(response.status()>=400)httpFailures.push({path:new URL(response.url()).pathname,status:response.status(),beforeIdentity:!identityReady,phase});});
+      p.on('console',message=>{if(['error','warning'].includes(message.type()))warnings.push({text:message.text(),url:message.location().url});});
+      p.on('response',response=>{
+        if(response.status()<400)return;
+        const failure={path:new URL(response.url()).pathname,status:response.status(),beforeIdentity:!identityReady,phase};
+        httpFailures.push(failure);
+        if(p===player && response.status()===409 && failure.path==='/api/player/status' && response.request().method()==='POST'){
+          const report=response.request().postDataJSON();
+          failure.item=report.item_id;
+          failure.generation=report.playback_generation;
+          failureDetails.push(response.json().then(reply=>{failure.code=reply.code;}).catch(()=>{}));
+        }
+      });
       p.on('request',request=>{if(['/api/player/control','/api/player/next'].includes(new URL(request.url()).pathname))commands.push(request.postDataJSON());});
     }
     await player.goto(host.base);
@@ -78,7 +89,9 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
       geometry.push({name,...metrics});await remote.screenshot({path:path.join(evidence,name+'.png')});
     };
     const idle=()=>remote.waitForFunction(()=>!playbackSheetGesture?.active);
-    const openByClick=async()=>{await dock.tap();await sheet.waitFor({state:'visible'});await delay(300);};
+    // Visibility begins before the morph finishes; its body remains inert and
+    // controls can still be outside the viewport until the actual owner settles.
+    const openByClick=async()=>{await dock.tap();await sheet.waitFor({state:'visible'});await idle();};
     const closeByClick=async()=>{await collapse.tap();await sheet.waitFor({state:'hidden'});};
     const clickMotion=async(expanded)=>{
       // Read actual rendered frames around the click, without modifying UI.
@@ -172,27 +185,53 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     const body=remote.locator('.playback-sheet-body');
     assert.equal(await body.evaluate(node=>node.scrollHeight>node.clientHeight+1),false);
     let base=await body.boundingBox(),baseX=base.x+3,baseY=base.y+20;
+    // Cross the measured slide midpoint, which also closes the shorter morph
+    // path. A fixed 300px drag may stop on the expanded side; taking the
+    // evidence screenshot before release must not require a recent flick.
+    const panelBox=await remote.locator('#playback-sheet-panel').boundingBox();
+    const bodyCloseDistance=.65*(remote.viewportSize().height-panelBox.y);
+    assert.ok(baseY+bodyCloseDistance<remote.viewportSize().height,'the body close stays within the touch viewport');
     await touch('touchStart',baseX,baseY);
-    for(const dy of [20,80,180,300]){await touch('touchMove',baseX,baseY+dy);await delay(30);}
+    for(const fraction of [.1,.3,.6,1]){await touch('touchMove',baseX,baseY+bodyCloseDistance*fraction);await delay(30);}
     assert.equal(await remote.evaluate(()=>playbackSheetGesture.active),true);
-    await screen('body-swipe-closing');await touch('touchEnd');await idle();await sheet.waitFor({state:'hidden'});
+    await screen('body-swipe-closing');
+    assert.ok(await sheet.locator('.playback-sheet-backdrop').evaluate(node=>parseFloat(getComputedStyle(node).opacity)<.5),'body close passes the position midpoint without depending on release velocity');
+    await touch('touchEnd');await idle();await sheet.waitFor({state:'hidden'});
     await openByClick();
     // An ordinary control keeps its tap/jitter behavior. A deliberate vertical
     // drag from that same real target closes without dispatching its action.
-    const play=remote.locator('[data-control-action="toggle-play"]'),controlBox=await play.boundingBox();
+    const play=remote.locator('[data-control-action="toggle-play"]');
+    const controlPoint=async(name)=>{
+      await play.tap({trial:true});
+      const point=await play.evaluate(button=>{
+        const box=button.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2;
+        return {x,y,box:{x:box.x,y:box.y,width:box.width,height:box.height},
+          active:!!playbackSheetGesture?.active,bodyInert:document.querySelector('.playback-sheet-body').inert,
+          disabled:button.disabled,hit:button.contains(document.elementFromPoint(x,y)),
+          jitterHit:button.contains(document.elementFromPoint(x+2,y+3))};
+      });
+      geometry.push({name,...point});
+      assert.equal(point.active,false,'control input waits for the real sheet motion owner');
+      assert.equal(point.bodyInert,false,'the control body is interactive');
+      assert.equal(point.disabled,false,'the real control is enabled');
+      assert.ok(point.hit&&point.jitterHit,'fresh control coordinates hit its actual touch target');
+      return point;
+    };
     const beforeTap=commands.length;
     for(let i=0;i<2;i++){
+      const {x,y}=await controlPoint(`control-tap-before-${i}`);
       const reply=remote.waitForResponse(r=>new URL(r.url()).pathname==='/api/player/control');
-      await touch('touchStart',controlBox.x+controlBox.width/2,controlBox.y+controlBox.height/2);
-      await touch('touchMove',controlBox.x+controlBox.width/2+2,controlBox.y+controlBox.height/2+3);
+      await touch('touchStart',x,y);
+      await touch('touchMove',x+2,y+3);
       await touch('touchEnd');await reply;await remote.waitForFunction(()=>!state.playerControlPendingAction);
       assert.equal(commands.length,beforeTap+i+1,'small pointer jitter retains a single ordinary activation');
       assert.equal(await remote.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
     }
     commands.splice(beforeTap);
     const beforeDrag=commands.length;
-    await touch('touchStart',controlBox.x+controlBox.width/2,controlBox.y+controlBox.height/2);
-    for(const dy of [16,60,130,220]){await touch('touchMove',controlBox.x+controlBox.width/2,controlBox.y+controlBox.height/2+dy);await delay(25);}
+    const {x:dragX,y:dragY}=await controlPoint('control-drag-before');
+    await touch('touchStart',dragX,dragY);
+    for(const dy of [16,60,130,220]){await touch('touchMove',dragX,dragY+dy);await delay(25);}
     assert.equal(await remote.evaluate(()=>playbackSheetGesture.active),true,'vertical intent can start on an ordinary button');
     await screen('button-drag-active');await touch('touchEnd');await idle();
     assert.equal(commands.length,beforeDrag,'releasing a claimed button gesture must not play/pause');
@@ -222,10 +261,16 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     // Short content viewport: the entire overflowing body retains native scroll.
     await remote.setViewportSize({width:640,height:320});await openByClick();await idle();
     assert.equal(await body.evaluate(node=>node.scrollHeight>node.clientHeight+1),true);
+    await body.evaluate(node=>{
+      window.playbackSheetScrollEnded=false;
+      node.addEventListener('scrollend',()=>{window.playbackSheetScrollEnded=true;},{once:true});
+    });
     base=await body.boundingBox();baseX=base.x+3;baseY=base.y+Math.min(200,base.height-20);
     await touch('touchStart',baseX,baseY);
     for(const dy of [20,60,100,150]){await touch('touchMove',baseX,baseY-dy);await delay(30);}
-    await touch('touchEnd');await delay(150);
+    await touch('touchEnd');
+    // A tap during native momentum scrolling can stop the scroll without clicking.
+    await remote.waitForFunction(()=>window.playbackSheetScrollEnded);
     assert.ok(await body.evaluate(node=>node.scrollTop)>0,'Actual browser scroll wins over closing');
     assert.equal(await remote.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
     await screen('short-body-scroll-priority');await closeByClick();
@@ -285,22 +330,59 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     await touch('touchStart',x,y);await touch('touchMove',x,y-25);await delay(150);await touch('touchEnd');await idle();await sheet.waitFor({state:'hidden'});
     await touch('touchStart',x,y);await touch('touchMove',x+70,y-4);await touch('touchCancel');
     assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),false);
+    // Synthetic flicks carry only a few samples, so the velocity the page sees
+    // depends on how quickly it handles each one; a loaded browser can stretch
+    // them past the sheet's 100ms recent-velocity window. Each gesture first
+    // starts its drag (the heavy step) and waits until that sample has left
+    // the window, then flicks with two light moves. The rule is asserted only
+    // when the page handled those moves and the release at most 70ms apart:
+    // 126px in 70ms is at least 1800px/s, while even the whole 812px viewport
+    // as travel needs at most ~1420px/s. Otherwise the starting state is
+    // restored and the gesture repeated, at most three times. The log listens
+    // on the window capture phase, ahead of the sheet's document listeners.
+    await remote.evaluate(()=>{window.sheetPointerLog=[];for(const type of ['pointermove','pointerup'])
+      window.addEventListener(type,event=>window.sheetPointerLog.push({type,at:performance.now()}),{capture:true,passive:true});});
+    const settled=()=>remote.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const quickGesture=async(name,startOpen,perform)=>{
+      const attempts=[];
+      for(let attempt=0;attempt<3;attempt++) {
+        if(await remote.evaluate(()=>state.playbackSheetOpen)!==startOpen) {
+          await delay(750);await (startOpen?openByClick:closeByClick)(); // after the 700ms post-gesture click guard
+        }
+        await idle();await remote.evaluate(()=>{window.sheetPointerLog.length=0;});
+        await perform();await idle();
+        const log=await remote.evaluate(()=>window.sheetPointerLog);
+        const moves=log.filter(entry=>entry.type==='pointermove').map(entry=>entry.at),up=log.find(entry=>entry.type==='pointerup')?.at;
+        // The two flick moves and the release were quick, and the earlier
+        // (starting) sample had already left the 100ms window.
+        if(up!==undefined&&moves.length>=3&&moves.at(-1)-moves.at(-2)<=70&&up-moves.at(-1)<=70&&moves.at(-2)-moves.at(-3)>=110) return;
+        attempts.push(log.map(entry=>entry.type.slice(7)+'@'+entry.at.toFixed(1)).join(' '));
+      }
+      assert.fail(`${name}: the runner did not deliver it as a quick gesture in 3 attempts; page-handled times: ${JSON.stringify(attempts)}`);
+    };
     // Real quick flicks decide by recent velocity, before passing halfway.
-    await touch('touchStart',x,y);
-    await touch('touchMove',x,y-12);await delay(20);await touch('touchMove',x,y-130);await touch('touchEnd');
-    await idle();assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),true,'Upward flick expands');
-    box=await header.boundingBox();x=box.x+25;y=box.y+box.height/2;
-    await touch('touchStart',x,y);
-    await touch('touchMove',x,y+12);await delay(20);await touch('touchMove',x,y+140);await touch('touchEnd');
-    await idle();await sheet.waitFor({state:'hidden'});
+    await quickGesture('Upward flick',false,async()=>{
+      box=await dock.boundingBox();x=box.x+box.width/2;y=box.y+box.height/2;
+      await touch('touchStart',x,y);await touch('touchMove',x,y-12);await settled();await delay(150);
+      await touch('touchMove',x,y-24);await delay(20);await touch('touchMove',x,y-150);await touch('touchEnd');
+    });
+    assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),true,'Upward flick expands');
+    await quickGesture('Downward flick',true,async()=>{
+      box=await header.boundingBox();x=box.x+25;y=box.y+box.height/2;
+      await touch('touchStart',x,y);await touch('touchMove',x,y+12);await settled();await delay(150);
+      await touch('touchMove',x,y+24);await delay(20);await touch('touchMove',x,y+150);await touch('touchEnd');
+    });
+    await sheet.waitFor({state:'hidden'});
     // Reverse direction shortly before release: use recent movement, not the
     // full gesture average or a previous animation's velocity.
-    box=await dock.boundingBox();x=box.x+box.width/2;y=box.y+box.height/2;
-    await touch('touchStart',x,y);
-    for(const dy of [12,120,300,400]) {await touch('touchMove',x,y-dy);await delay(35);}
-    await delay(140);
-    await touch('touchMove',x,y-380);await delay(20);await touch('touchMove',x,y-260);await touch('touchEnd');
-    await idle();await sheet.waitFor({state:'hidden'});
+    await quickGesture('Reversed release',false,async()=>{
+      box=await dock.boundingBox();x=box.x+box.width/2;y=box.y+box.height/2;
+      await touch('touchStart',x,y);
+      for(const dy of [12,120,300,400]) {await touch('touchMove',x,y-dy);await delay(35);}
+      await settled();await delay(140);
+      await touch('touchMove',x,y-380);await delay(20);await touch('touchMove',x,y-260);await touch('touchEnd');
+    });
+    await sheet.waitFor({state:'hidden'});
     for(const [width,height] of [[320,640],[360,640],[360,1000],[812,375]]) {
       await remote.setViewportSize({width,height});await openByClick();
       await remote.waitForFunction(()=>!state.playbackMetadataLayoutFrame);
@@ -344,21 +426,33 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     // Existing Next remains deliberate and usable during the passive preview.
     const nextPage=await hintContext.newPage(),explicitCommands=[];
     nextPage.on('pageerror',error=>errors.push(error.message));
-    nextPage.on('request',request=>{if(['/api/player/control','/api/player/next'].includes(new URL(request.url()).pathname))explicitCommands.push(new URL(request.url()).pathname);});
+    nextPage.on('request',request=>{
+      const pathname=new URL(request.url()).pathname;
+      if(['/api/player/control','/api/player/next'].includes(pathname))explicitCommands.push(pathname);
+    });
     await nextPage.goto(host.base+'/remote');
     await nextPage.locator('#remote-identity-modal').waitFor({state:'hidden'});
     await nextPage.locator('#playback-dock').tap();
     await nextPage.waitForFunction(()=>document.querySelector('.playback-restart-popover').classList.contains('is-hint-open'));
-    const original=await nextPage.evaluate(()=>state.data.current_item.id);
+    const original=await nextPage.evaluate(()=>({item:state.data.current_item.id,generation:state.data.playback_generation}));
+    const nextResponse=nextPage.waitForResponse(response=>response.url()===host.base+'/api/player/next' && response.request().method()==='POST');
+    phase='explicit-next';
     await nextPage.locator('[data-control-action="next-track"]').tap();
-    await nextPage.waitForFunction(id=>state.data.current_item.id!==id,original);
+    const advanced=await nextResponse;
+    assert.ok(advanced.ok(),`Next failed with HTTP ${advanced.status()}`);
+    await nextPage.waitForFunction(old=>state.data.current_item?.id && state.data.current_item.id!==old.item && state.data.playback_generation>old.generation,original);
     assert.deepEqual(explicitCommands,['/api/player/next']);await hintContext.close();
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-    assert.ok(httpFailures.every(f=>f.path==='/api/remote/connection-diagnostic'&&f.status===403&&f.beforeIdentity),JSON.stringify(httpFailures));
-    assert.ok(warnings.every(w=>w==='Failed to load resource: the server responded with a status of 403 (Forbidden)'),JSON.stringify(warnings));
+    await Promise.all(failureDetails);
+    // Next can retire an in-flight Host observation before it reaches Rust.
+    const retired=f=>f.phase==='explicit-next' && f.path==='/api/player/status' && f.status===409
+      && f.code==='stale_player' && f.item===original.item && f.generation===original.generation;
+    assert.ok(httpFailures.every(f=>retired(f)||(f.path==='/api/remote/connection-diagnostic'&&f.status===403&&f.beforeIdentity)),JSON.stringify(httpFailures));
+    assert.ok(warnings.every(w=>httpFailures.some(f=>w.url===host.base+f.path &&
+      w.text==='Failed to load resource: the server responded with a status of '+(f.status===403?'403 (Forbidden)':'409 (Conflict)'))),JSON.stringify(warnings));
     writeFileSync(path.join(evidence,'result.json'),JSON.stringify({passed:true,variant,geometry,commands,explicitCommands,errors,external,warnings,httpFailures},null,2)+'\n','utf8');passed=true;
   } catch(error) {
-    writeFileSync(path.join(evidence,'failure.json'),JSON.stringify({phase,error:String(error.stack),errors,external,commands,httpFailures,geometry},null,2)+'\n','utf8');
+    writeFileSync(path.join(evidence,'failure.json'),JSON.stringify({phase,error:String(error.stack),errors,external,commands,httpFailures,warnings,geometry},null,2)+'\n','utf8');
     for (const [i,page] of (browser?.contexts().flatMap(c=>c.pages())||[]).entries())try{await page.screenshot({path:path.join(evidence,`failure-${i}.png`)});}catch{}
     throw error;
   } finally {await browser?.close();await host?.close();if(passed)rmSync(home,{recursive:true,force:true});}

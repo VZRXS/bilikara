@@ -74,15 +74,11 @@ assert.ok(contains("id=\"gatcha-candidate-card\" class=\"search-card-surface\"",
 assert.ok(!contains(".search-result-cover.is-empty span", styles));
 },
 async test_host_history_icon_button_matches_other_history_actions() {
-let css, declaration, history_rule, menu_rule, rule;
-css = readFileSync(path.join(path.join(ROOT, "static"), "styles.css"), "utf8");
-menu_rule = sourceIndex(css, ".menu-content .icon-button {");
-history_rule = sourceIndex(css, ".history-actions .icon-button {");
-rule = css.slice(history_rule, sourceIndex(css, "}", history_rule));
-assert.ok(menu_rule < history_rule);
-for (const declaration of iterableValues(["width: 36px;", "height: 36px;", "min-width: 36px;", "min-height: 36px;"])) {
-assert.ok(contains(declaration, rule));
-}
+const css = readFileSync(path.join(ROOT, "static", "ui-surfaces.css"), "utf8");
+const menuStart = sourceIndex(css, ".media-row-actions.menu-content button {");
+const iconStart = sourceIndex(css, ".media-row-actions.menu-content .icon-button {");
+assert.ok(contains("height: var(--row-menu-action-size);", css.slice(menuStart, sourceIndex(css, "}", menuStart))));
+assert.ok(contains("width: var(--row-menu-action-size);", css.slice(iconStart, sourceIndex(css, "}", iconStart))));
 },
 async test_remote_omits_bvid() {
 (await this.assert_metadata_order("static/remote.js", {remote: true}));
@@ -95,7 +91,7 @@ remote_html = readFileSync(path.join(path.join(ROOT, "static"), "remote.html"), 
 assert.deepEqual(countOccurrences(host_js, "renderOwnerBadgeLabel(owner, ownerName);"), 1);
 assert.deepEqual(countOccurrences(remote_js, "renderOwnerBadgeLabel(owner, ownerName);"), 1);
 for (const source of iterableValues([host_js, remote_js])) {
-assert.ok(contains("window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners);", source));
+assert.ok(contains("window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);", source));
 assert.ok(contains("link.className = \"rating-link song-detail-bilibili-link\";", source));
 assert.ok(contains("link.textContent = t(\"search.openOnBilibili\");", source));
 }
@@ -184,14 +180,14 @@ const cases = {
   foreignUrl: normalizedBvid({ url: "https://example.com/video/BVfake" }),
   unrelatedId: normalizedBvid({ id: "BVwrong", aid: "BVwrong2", mid: "BVwrong3" }),
   shortValid: normalizedBvid({ bvid: "BV1" }),
-  canonical: canonicalBilibiliUrl({ bvid: "bvAb12" }),
+  canonical: canonicalBilibiliUrl({ bvid: "bv1yyjzzCEQn" }),
   unavailable: canonicalBilibiliUrl({ url: "https://example.com/video/BVfake" }),
 };
 console.log(JSON.stringify(cases));
 `);
 completed = (await runNative("node", ["-e", script], process.env, 5 * 1000, root));
 assert.deepEqual(completed.status, 0, completed.stderr);
-assert.deepEqual(JSON.parse(completed.stdout), {["direct"]: "BVAb12", ["url"]: "BVUrl123", ["resolved"]: "BV9x", ["original"]: "BV7Y", ["invalidDirectDoesNotFallThrough"]: "", ["foreignUrl"]: "", ["unrelatedId"]: "", ["shortValid"]: "BV1", ["canonical"]: "https://www.bilibili.com/video/BVAb12", ["unavailable"]: ""});
+assert.deepEqual(JSON.parse(completed.stdout), {["direct"]: "BVAb12", ["url"]: "BVUrl123", ["resolved"]: "BV9x", ["original"]: "BV7Y", ["invalidDirectDoesNotFallThrough"]: "", ["foreignUrl"]: "", ["unrelatedId"]: "", ["shortValid"]: "BV1", ["canonical"]: "https://www.bilibili.com/video/BV1yyjzzCEQn", ["unavailable"]: ""});
 },
 async test_detail_bilibili_state_is_hidden_and_cleared_without_a_bvid() {
 let close_source, completed, helper_source, script, source;
@@ -218,7 +214,7 @@ const elements = { bvid: element(), bilibiliLink: element() };
 const translate = (key) => ({
   "search.openOnBilibili": "Open on Bilibili",
 })[key];
-const firstUrl = renderBilibiliMetadata(elements, { bvid: "bvFirst" }, translate);
+const firstUrl = renderBilibiliMetadata(elements, { bvid: "bv1yyjzzCEQn" }, translate);
 const before = {
   bvidText: elements.bvid.textContent,
   bvidHidden: elements.bvid.classList.contains("hidden"),
@@ -240,7 +236,7 @@ console.log(JSON.stringify({ firstUrl, secondUrl, before, after }));
 `);
 completed = (await runNative("node", ["-e", script], process.env, 5 * 1000, root));
 assert.deepEqual(completed.status, 0, completed.stderr);
-assert.deepEqual(JSON.parse(completed.stdout), {["firstUrl"]: "https://www.bilibili.com/video/BVFirst", ["secondUrl"]: "", ["before"]: {["bvidText"]: "BVFirst", ["bvidHidden"]: false, ["linkText"]: "Open on Bilibili", ["linkHidden"]: false, ["href"]: "https://www.bilibili.com/video/BVFirst"}, ["after"]: {["bvidText"]: "", ["bvidHidden"]: true, ["linkText"]: "", ["linkHidden"]: true, ["href"]: "", ["ariaDisabled"]: "true", ["tabindex"]: "-1"}});
+assert.deepEqual(JSON.parse(completed.stdout), {["firstUrl"]: "https://www.bilibili.com/video/BV1yyjzzCEQn", ["secondUrl"]: "", ["before"]: {["bvidText"]: "BV1yyjzzCEQn", ["bvidHidden"]: false, ["linkText"]: "Open on Bilibili", ["linkHidden"]: false, ["href"]: "https://www.bilibili.com/video/BV1yyjzzCEQn"}, ["after"]: {["bvidText"]: "", ["bvidHidden"]: true, ["linkText"]: "", ["linkHidden"]: true, ["href"]: "", ["ariaDisabled"]: "true", ["tabindex"]: "-1"}});
 close_source = (await this.function_source(source, "close", "request"));
 assert.ok(contains("activeBilibiliUrl = \"\";", close_source));
 assert.ok(contains("renderBilibiliMetadata(elements, null, translate);", close_source));
@@ -254,16 +250,16 @@ host_init_start = sourceIndex(host, "function initSearchDetailController");
 host_init = host.slice(host_init_start, sourceIndex(host, `
 elements.searchResults.addEventListener`, host_init_start));
 remote_init = (await this.function_source(remote, "initSearchDetailController", "selectedFollowOwner"));
-assert.ok(contains("onOpenExternal: openExternalUrl,", host_init));
+assert.ok(contains("onOpenExternal: openBilibiliVideo,", host_init));
 assert.ok(!contains("onOpenExternal", remote_init));
 assert.ok(!contains("/api/", remote_init));
 assert.ok(contains(`event.preventDefault();
-        onOpenExternal(activeBilibiliUrl);`, detail));
+        onOpenExternal(activeBilibiliUrl, elements.bilibiliLink);`, detail));
 },
 async test_detail_bilibili_link_translation_exists_in_all_languages() {
 let expected, language, translations, value;
 translations = JSON.parse(readFileSync(path.join(path.join(ROOT, "static"), "i18n.json"), "utf8"))["languages"];
-expected = {["zh"]: "跳转 B 站", ["en"]: "Open on Bilibili", ["ja"]: "Bilibiliで開く"};
+expected = {["zh"]: "跳转 B 站", ["en"]: "Open on Bilibili", ["ja"]: "Bilibili で開く"};
 for (const [language, value] of iterableValues(Object.entries(expected))) {
 assert.deepEqual(translations[language]["search.openOnBilibili"], value);
 assert.ok(!contains("search.detailBvidLabel", translations[language]));
@@ -355,7 +351,7 @@ assert.ok(contains("elements.close.addEventListener(\"click\", () => close());",
 async test_nonexpanded_search_add_success_preserves_host_and_remote_results() {
 let host, host_handler, host_result, remote, remote_add, remote_result;
 host = readFileSync(path.join(path.join(ROOT, "static"), "app.js"), "utf8");
-host_handler = host.slice(sourceIndex(host, "elements.searchResults.addEventListener(\"click\""), sourceIndex(host, "async function handleLarkSearchSubmit", sourceIndex(host, "elements.searchResults.addEventListener(\"click\"")));
+host_handler = host.slice(sourceIndex(host, "elements.searchResults.addEventListener(\"click\""), sourceIndex(host, "async function handleSharedSearchSubmit", sourceIndex(host, "elements.searchResults.addEventListener(\"click\"")));
 host_result = (await this.run_node((`
 const listeners = {};
 const elements = {
@@ -388,8 +384,8 @@ const state = { submitting: false, gatchaCandidate: null };
 const elements = {
   searchQuery: { value: "anime" },
   searchResults: { innerHTML: "existing results" },
-  larkSearchQuery: { value: "database" },
-  larkSearchResults: { innerHTML: "existing database results" },
+  sharedSearchQuery: { value: "database" },
+  sharedSearchResults: { innerHTML: "existing database results" },
 };
 function selectedRequesterName() { return "tester"; }
 function setMessageForSource() {}
@@ -896,16 +892,23 @@ test('shared owner label renders cached identity without changing the item or ac
     const document = {createElement: tag => ({tag, className:'', textContent:''})};
     ${helpers}
     const owners = [{uid:'671767',name:'VZRXS',avatar_url:'https://i1.hdslb.com/avatar.jpg'}];
-    function render(item) {
+    function render(item, ...translator) {
       const before = JSON.stringify(item);
       const label = {classList:{add(){}},replaceChildren(...children){this.children=children;}};
-      renderOwnerLabel(label,item,item.owner_name,owners);
-      return {tag:label.children[0].tag,src:label.children[0].src || '',text:label.children[0].textContent,name:label.children[1].textContent,unchanged:JSON.stringify(item)===before};
+      renderOwnerLabel(label,item,item.owner_name,owners,...translator);
+      const [mark,name] = label.children;
+      return {tag:mark.tag,src:mark.src || '',text:mark.textContent,title:mark.title,name:name.textContent,unchanged:JSON.stringify(item)===before};
     }
-    console.log(JSON.stringify([render({owner_name:'VZRXS',owner_mid:3145040}),render({owner_name:'Someone else',owner_mid:671767})]));
+    const {languages} = require("./static/i18n.json");
+    const stranger = {owner_name:'Someone else',owner_mid:671767};
+    const standalone = render(stranger);
+    global.t = key => languages.ja[key];
+    console.log(JSON.stringify([render({owner_name:'VZRXS',owner_mid:3145040}),render(stranger,key => languages.zh[key]),render(stranger),standalone]));
   `], root);
   assert.deepEqual(JSON.parse(result.stdout), [
     {tag:'img',src:'https://i1.hdslb.com/avatar.jpg',text:'',name:'VZRXS',unchanged:true},
-    {tag:'span',src:'',text:'UP',name:'Someone else',unchanged:true},
+    {tag:'span',src:'',text:'UP',title:'UP 主',name:'Someone else',unchanged:true},
+    {tag:'span',src:'',text:'投',title:'投稿者',name:'Someone else',unchanged:true},
+    {tag:'span',src:'',text:'UP',title:'UP',name:'Someone else',unchanged:true},
   ]);
 });

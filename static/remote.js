@@ -6,6 +6,12 @@ let playbackSheetGesture = null;
 document.addEventListener("pointerdown", () => {
   document.documentElement.dataset.remoteInputModality = "pointer";
 }, true);
+// Assistive activation can arrive as a trusted click without a preceding key.
+document.addEventListener("click", (event) => {
+  if (event.isTrusted && event.detail === 0 && !event.pointerType) {
+    document.documentElement.dataset.remoteInputModality = "keyboard";
+  }
+}, true);
 document.addEventListener("keydown", (event) => {
   if (!event.altKey && !event.ctrlKey && !event.metaKey) {
     document.documentElement.dataset.remoteInputModality = "keyboard";
@@ -29,111 +35,6 @@ const browsePageSize = 100;
 const searchResultItemByElement = new WeakMap();
 const remoteResultPagers = new WeakMap();
 let searchDetailController = null;
-const categoryBrowseDefinitionsRaw = [
-  { key: "hotBlood", tags: ["热血", "战斗"] },
-  { key: "fantasy", tags: ["奇幻", "冒险", "魔法", "科幻"] },
-  { key: "yuri", tags: ["百合"] },
-  { key: "vtuberSeries", tags: ["vtuber系列", "Hololive", "Vtuber"] },
-  { key: "idol", tags: ["偶像", "bangdream", "Lovelive系列", "偶像大师系列","SHOW BY ROCK!!","ガールズバンドクライ","22/7","Togenashi Togeari"] },
-  { key: "school", tags: ["校园", "学园","社团"] },
-  { key: "healing", tags: ["治愈", "催泪", "致郁"] },
-  { key: "vocaloid", tags: ["V家", "VOCALOID","DECO*27","Giga"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "detective", tags: ["推理","名探偵コナン","智斗"] },
-  { key: "mecha", tags: ["机战", "高达系列"] },
-  { key: "sliceOfLife", tags: ["日常"] },
-  { key: "moe", tags: ["萌系"] },
-  { key: "sports", tags: ["运动"] },
-  { key: "original", tags: ["原创"] },
-  { key: "mangaAdapted", tags: ["漫画改", "漫改", "动漫改"] },
-  { key: "gameAdapted", tags: ["游戏改", "Galgame", "GALGAME","鳴潮","ウマ娘","Key社","MAGES","Leaf","柚子社","August","游戏","ヘブンバーンズレッド","原神"] },
-  { key: "novelAdapted", tags: ["小说改", "轻改","轻小说改"] },
-  { key: "pjsk", tags: ["pjsk","プロジェクトセカイ"] },
-  { key: "symphogear", tags: ["战姬绝唱","戦姫絶唱シンフォギア"] },
-  { key: "pokemonSeries", tags: ["宝可梦系列"] },
-  { key: "childhood", tags: ["童年", "宝可梦系列"] },
-  { key: "bangDream", tags: ["bangdream","BanG Dream!","バンドリ！"] },
-  { key: "loveLive", tags: ["Lovelive系列","ラブライブ!"] },
-  { key: "idolmaster", tags: ["偶像大师系列","アイドルマスター"] },
-  { key: "isekai", tags: ["异世界", "穿越"] },
-  { key: "kamitsubaki", tags: ["神椿", "KAMITSUBAKI", "神椿工作室", "KAMITSUBAKI STUDIO","V.W.P","ヰ世界情緒","Albemuth","花譜"] },
-  { key: "youth", tags: ["青春","WHITE ALBUM2","HoneyWorks","励志"] },
-  { key: "otome", tags: ["乙女", "逆后宫"] },
-  { key: "kids", tags: ["子供向"] },
-  { key: "comedy", tags: ["搞笑", "喜剧"] },
-  { key: "tokusatsu", tags: ["特摄"] },
-  { key: "dark", tags: ["黑暗", "悬疑", "战争", "心理", "恐怖", "犯罪","扭曲"] },
-  { key: "godsDemons", tags: ["神魔"] },
-  { key: "workplace", tags: ["职场"] },
-  { key: "gourmet", tags: ["美食"] },
-  { key: "history", tags: ["历史","架空"] },
-  { key: "touhouProject", tags: ["东方project"] },
-  { key: "macross", tags: ["マクロス", "超时空要塞"] },
-  { key: "gundam", tags: ["高达系列"] },
-  { key: "longRunning", tags: ["名探偵コナン","NARUTO","ナルト","BLEACH","ONE PIECE","火影忍者","海贼王","銀魂","银魂","家庭教師ヒットマンREBORN!","家庭教师","鬼滅の刃","鬼灭之刃","呪術廻戦","咒术回战","ジョジョの奇妙な冒険","ドラゴンボール","聖闘士星矢","幽☆遊☆白書","THE FIRST SLAM DUNK","FAIRY TAIL"] },
-];
-const categoryBrowseFullFieldTags = new Set([
-  "Hololive",
-  "Vtuber",
-  "SHOW BY ROCK!!",
-  "ガールズバンドクライ",
-  "22/7",
-  "Togenashi Togeari",
-  "VOCALOID",
-  "DECO*27",
-  "Giga",
-  "名探偵コナン",
-  "Galgame",
-  "GALGAME",
-  "鳴潮",
-  "ウマ娘",
-  "Key社",
-  "MAGES",
-  "Leaf",
-  "柚子社",
-  "August",
-  "游戏",
-  "ヘブンバーンズレッド",
-  "原神",
-  "プロジェクトセカイ",
-  "戦姫絶唱シンフォギア",
-  "BanG Dream!",
-  "バンドリ！",
-  "ラブライブ!",
-  "アイドルマスター",
-  "KAMITSUBAKI",
-  "神椿工作室",
-  "KAMITSUBAKI STUDIO",
-  "V.W.P",
-  "ヰ世界情緒",
-  "Albemuth",
-  "花譜",
-  "WHITE ALBUM2",
-  "HoneyWorks",
-  "超时空要塞",
-  "东方project",
-  "マクロス",
-  "NARUTO",
-  "ナルト",
-  "BLEACH",
-  "ONE PIECE",
-  "火影忍者",
-  "海贼王",
-  "銀魂",
-  "银魂",
-  "家庭教師ヒットマンREBORN!",
-  "家庭教师",
-  "鬼滅の刃",
-  "鬼灭之刃",
-  "呪術廻戦",
-  "咒术回战",
-  "ジョジョの奇妙な冒険",
-  "ドラゴンボール",
-  "聖闘士星矢",
-  "幽☆遊☆白書",
-  "THE FIRST SLAM DUNK",
-  "FAIRY TAIL",
-].map(categoryBrowseTagKey));
 const categoryBrowseImageUrls = [
   "/pic/cat_1.jpg",
   "/pic/cat_2.jpg",
@@ -183,12 +84,8 @@ const storageKeys = {
   theme: "bilikara.ui.theme",
 };
 
-function categoryBrowseTagKey(value) {
-  return String(value || "").normalize("NFKC").trim().toLowerCase();
-}
-
 function categoryBrowseUsesFullFieldSearch(tag) {
-  return categoryBrowseFullFieldTags.has(categoryBrowseTagKey(tag));
+  return window.BilikaraCatalogCategories?.usesFullField(tag) || false;
 }
 
 const state = {
@@ -200,6 +97,8 @@ const state = {
   data: null,
   submitting: false,
   retryActivityById: {},
+  retryButtonTimer: null,
+  retryButtonDeadline: 0,
   listView: "queue",
   openQueueMenuId: null,
   openHistoryMenuId: null,
@@ -269,6 +168,7 @@ const state = {
   remoteQrSectionOpen: false,
   remoteSettingsSectionOpen: false,
   remoteConnectionPhase: "connecting",
+  lanDisplaySuspended: document.hidden && window.BilikaraRemoteTransport?.mode !== "internet",
   remoteConnectionOfflineTimer: null,
   remoteConnectionFailureStartedAt: null,
   remoteIssueSignatures: new Set(),
@@ -330,6 +230,7 @@ const state = {
   playbackSheetTransitionSequence: 0,
   playbackSheetScrollLock: null,
   ratingPromptElement: null,
+  ratingPromptClosingElement: null,
   ratingPromptItem: null,
   ratingPromptItems: null,
   ratingPromptActiveTab: "current",
@@ -375,6 +276,9 @@ const elements = {
   languageSwitch: document.getElementById("language-switch"),
   themeSwitch: document.getElementById("theme-switch"),
   remoteMenuToggle: document.getElementById("remote-menu-toggle"),
+  menuReconnect: document.getElementById("remote-menu-reconnect"),
+  issueReconnect: document.getElementById("remote-issue-reconnect"),
+  toastMessage: document.getElementById("remote-toast-message"),
   remoteMenuPanel: document.getElementById("remote-menu-panel"),
   remoteConnectionIndicator: document.getElementById("remote-connection-indicator"),
   remoteConnectionStatusIndicator: document.getElementById("remote-connection-status-indicator"),
@@ -460,6 +364,7 @@ const elements = {
   poolConfigSheetCancel: document.getElementById("gatcha-pool-config-sheet-cancel"),
   poolConfigSheetReset: document.getElementById("gatcha-pool-config-sheet-reset"),
   poolConfigSheetSave: document.getElementById("gatcha-pool-config-sheet-save"),
+  poolConfigScope: document.getElementById("gatcha-pool-scope"),
   poolConfigWeightSlider: document.getElementById("gatcha-pool-weight-slider"),
   poolConfigWeightLabel: document.getElementById("gatcha-pool-weight-label"),
   poolConfigUidOptions: document.getElementById("gatcha-pool-uid-options"),
@@ -542,11 +447,11 @@ const elements = {
   sourcesFavlistPullForm: document.getElementById("sources-favlist-pull-form"),
   sourcesFavlistUidInput: document.getElementById("sources-favlist-uid-input"),
   sourcesPullFavlistButton: document.getElementById("sources-pull-favlist-button"),
-  larkSearchForm: document.getElementById("lark-search-form"),
-  larkSearchQuery: document.getElementById("lark-search-query"),
-  larkSearchButton: document.getElementById("lark-search-button"),
-  larkSearchMessage: document.getElementById("lark-search-message"),
-  larkSearchResults: document.getElementById("lark-search-results"),
+  sharedSearchForm: document.getElementById("shared-search-form"),
+  sharedSearchQuery: document.getElementById("shared-search-query"),
+  sharedSearchButton: document.getElementById("shared-search-button"),
+  sharedSearchMessage: document.getElementById("shared-search-message"),
+  sharedSearchResults: document.getElementById("shared-search-results"),
   addNextButton: document.getElementById("add-next-button"),
   resortPlaylistButton: document.getElementById("resort-playlist-button"),
   refreshButton: document.getElementById("refresh-button"),
@@ -558,6 +463,7 @@ const elements = {
   gatchaInitView: document.getElementById("gatcha-init-view"),
   gatchaResultView: document.getElementById("gatcha-result-view"),
   gatchaCandidateTitle: document.getElementById("gatcha-candidate-title"),
+  gatchaCandidateCover: document.getElementById("gatcha-candidate-cover"),
   refreshGatchaCacheButton: document.getElementById("refresh-gatcha-cache-button"),
   gatchaUidMessage: document.getElementById("gatcha-uid-message"),
   listTag: document.getElementById("list-tag"),
@@ -567,7 +473,9 @@ const elements = {
   queueViewButton: document.getElementById("queue-view-button"),
   historyViewButton: document.getElementById("history-view-button"),
   historyExportButton: document.getElementById("history-export-button"),
+  duplicateDialog: document.getElementById("duplicate-request-dialog"),
   historyExportDialog: document.getElementById("history-export-dialog"),
+  ktvRemoteDialog: document.getElementById("ktv-remote-modal"),
   historyExportClose: document.getElementById("history-export-close"),
   historyExportStatus: document.getElementById("history-export-status"),
   historyExportRow: document.getElementById("history-export-row"),
@@ -590,10 +498,19 @@ const historyExportGuard = window.BilikaraExportGuard.createExportGuard([
 ]);
 
 function createClientId() {
+  // One key per document. A stream that this same live page reopens after the
+  // background rebinds to its KTV presence; a replaced document never does.
+  // It is also a same-page proof, so it must be cryptographically random;
+  // randomUUID is unavailable on plain LAN HTTP, getRandomValues is not.
   if (window.crypto && typeof window.crypto.randomUUID === "function") {
     return window.crypto.randomUUID();
   }
-  return `remote-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    return `remote-${Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("")}`;
+  }
+  // Not cryptographically random: never offered as a rebinding key.
+  return `weak-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 function clientHeaders(extraHeaders = {}) {
@@ -631,8 +548,10 @@ function localizedApiMessage(message) {
   if (!raw) {
     return "";
   }
-  if (raw === "队列已更新，请重新拖动") return t("remote.queueChanged");
+  if (["队列已更新，请重新拖动", "队列已更新，请刷新后重试"].includes(raw)) return t("remote.queueChanged");
   if (raw === "歌曲已离开等待队列，请刷新后重试") return t("remote.queueItemMissing");
+  if (raw === "共享曲库暂时不可用") return t("gatcha.catalogUnavailable");
+  if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
   const bbdownMessage = localizedBBDownLoginMessage(raw);
@@ -659,7 +578,7 @@ function renderOwnerBadgeLabel(element, ownerName) {
   }
   const badge = document.createElement("span");
   badge.className = "owner-badge";
-  badge.textContent = "UP";
+  badge.textContent = t("owner.badge");
   badge.setAttribute("aria-hidden", "true");
   const name = document.createElement("span");
   name.className = "owner-badge-name";
@@ -671,6 +590,17 @@ function renderOwnerBadgeLabel(element, ownerName) {
 function requesterBadgeText(requesterName) {
   const normalized = String(requesterName || "").trim();
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
+}
+
+function renderListRequester(node, name) {
+  if (!node) return;
+  if (window.BilikaraMediaList) {
+    window.BilikaraMediaList.renderRequester(node, name, t);
+  } else {
+    const label = requesterBadgeText(name);
+    node.textContent = label;
+    node.classList.toggle("hidden", !label);
+  }
 }
 
 function ownerLineText(ownerName) {
@@ -766,6 +696,12 @@ function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n-aria-label]").forEach((element) => {
     setElementAttribute(element, "aria-label", element.dataset.i18nAriaLabel);
   });
+  // Localize resident step controls even while the ear-monitor panel is hidden
+  // or unavailable. Keep the original nodes and their pending/disabled state.
+  root.querySelectorAll("[data-ear-lead-step]").forEach((button) => {
+    const delta = Number(button.dataset.earLeadStep);
+    setElementAttribute(button, "aria-label", delta < 0 ? "earMonitor.later" : "earMonitor.earlier", { ms: Math.abs(delta) });
+  });
   root.querySelectorAll("[data-i18n-alt]").forEach((element) => {
     setElementAttribute(element, "alt", element.dataset.i18nAlt);
   });
@@ -811,6 +747,7 @@ function setLanguage(language) {
   writeLocalPreference(storageKeys.language, nextLanguage);
   invalidateLanguageSensitiveRenderCache();
   applyStaticI18n();
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
   renderLanguageSwitch();
   renderRemoteConnectionStatus();
   if (state.data) {
@@ -877,12 +814,18 @@ function blurActiveEditableElement() {
   activeElement.blur();
 }
 
-function closeOpenMenus() {
+function closeOpenMenus({ restoreFocus = false } = {}) {
+  const trigger = restoreFocus && document.querySelector(
+    ':is(.queue-actions-wrap, .history-actions-wrap) > .menu-toggle[aria-expanded="true"]',
+  );
   document.querySelectorAll(".menu-content").forEach((menu) => {
     menu.classList.add("hidden");
+    window.BilikaraMediaList?.trackActions(menu, false);
+    menu.parentElement.querySelector('[data-action="toggle-menu"]')?.setAttribute("aria-expanded", "false");
   });
   state.openQueueMenuId = null;
   state.openHistoryMenuId = null;
+  trigger?.focus?.({ preventScroll: true });
 }
 
 function isAppleTabletClient() {
@@ -1002,7 +945,7 @@ function syncRemoteRequestPanelSizeTier() {
 
 function syncRemoteSearchModeSelection() {
   window.BilikaraBrowseSearch?.primary(elements.searchForm, {translate:t});
-  window.BilikaraBrowseSearch?.primary(elements.larkSearchForm, {translate:t});
+  window.BilikaraBrowseSearch?.primary(elements.sharedSearchForm, {translate:t});
   const activeMode = normalizeRemoteSearchMode(state.remoteSearchMode);
   state.remoteSearchMode = activeMode;
   elements.remoteSearchModeButtons?.forEach((button) => {
@@ -1450,8 +1393,28 @@ function syncRemoteConnectionIndicator(phase) {
 }
 
 function renderRemoteConnectionStatus() {
+  if (state.lanDisplaySuspended) return;
   const phase = normalizeRemoteConnectionPhase(state.remoteConnectionPhase);
   const statusText = t(remoteConnectionStatusKey(phase));
+  if (elements.menuReconnect) {
+    const busy = Boolean(state.finishManualReconnect);
+    const transport = window.BilikaraRemoteTransport;
+    const supported = transport?.mode !== "internet" || typeof transport.reconnectNow === "function";
+    elements.menuReconnect.hidden = !supported || !(busy || phase === "offline" || phase === "reconnecting");
+    for (const button of [elements.menuReconnect, elements.issueReconnect]) {
+      if (!button) continue;
+      button.disabled = busy;
+      if (busy) button.setAttribute("aria-busy", "true");
+      else button.removeAttribute("aria-busy");
+      button.dataset.i18n = busy ? "remote.reconnecting" : state.lanRecoveryFailed ? "remoteMode.retry" : "remote.reconnect";
+      setTextContent(button, button.dataset.i18n);
+    }
+    if (state.toastOffersReconnect) {
+      if (phase === "connected" && !busy) setAppMessage("");
+      else if (state.lanRecoveryFailed) setTextContent(elements.toastMessage, "remote.resumeLanFailed");
+      else if (state.remoteOfflineToast) setTextContent(elements.toastMessage, "remote.connectionOfflineToast");
+    }
+  }
   syncRemoteConnectionIndicator(phase);
   setTextContent(elements.remoteConnectionStatusValue, remoteConnectionStatusKey(phase));
   setTextContent(elements.remoteConnectionStatusText, remoteConnectionStatusKey(phase));
@@ -1477,6 +1440,7 @@ function setRemoteConnectionPhase(phase) {
     state.currentPlaybackClockSignature = "";
   }
   state.remoteConnectionPhase = nextPhase;
+  setRemoteEarMonitorConnected(nextPhase === "connected");
   renderRemoteConnectionStatus();
   return true;
 }
@@ -1636,8 +1600,53 @@ function renderRemoteQr(url, targets = []) {
 }
 
 window.addEventListener("remote-connection-message", (event) => {
-  setAppMessage(event.detail?.message, event.detail?.isError);
+  setAppMessage(event.detail?.message, event.detail?.isError, event.detail?.recovering || Boolean(state.finishManualReconnect));
 });
+
+window.addEventListener("remote-connection-failed", () => {
+  state.finishManualReconnect?.(false);
+  setRemoteConnectionPhase("offline");
+});
+window.addEventListener("remote-connection-ready", () => {
+  closeRescanForRecovery();
+  state.finishManualReconnect?.(true);
+  state.remoteReconnectNeedsSnapshot = false;
+  clearRemoteIssue("remote-connection-offline");
+  setRemoteConnectionPhase("connected");
+});
+
+async function reconnectRemote() {
+  if (state.finishManualReconnect) return;
+  const transport = window.BilikaraRemoteTransport;
+  let timer;
+  const completion = new Promise(resolve => {
+    state.finishManualReconnect = resolve;
+    timer = window.setTimeout(() => resolve(false), 20_000);
+  });
+  state.remoteReconnectNeedsSnapshot = true;
+  renderRemoteConnectionStatus();
+  let connected = false;
+  try {
+    if (transport?.mode === "internet") {
+      if (!transport.reconnectNow?.()) state.finishManualReconnect(false);
+    } else {
+      clearEventStreamReconnectTimer();
+      state.eventStreamRetryMs = eventStreamInitialRetryMs;
+      connectStateStream(); // Replaces the old EventSource before opening the new one.
+    }
+    connected = await completion;
+  } finally {
+    window.clearTimeout(timer);
+    state.finishManualReconnect = null;
+    if (!connected) {
+      setRemoteConnectionPhase("offline");
+      if (!state.toastOffersReconnect || !elements.appToast.classList.contains("is-error")) {
+        setAppMessage(t("remote.connectionOfflineToast"), true, true);
+      }
+    }
+    renderRemoteConnectionStatus();
+  }
+}
 
 window.addEventListener("remote-operation-message", (event) => {
   setAppMessage(event.detail?.message, event.detail?.isError);
@@ -1647,7 +1656,9 @@ function setFormMessage(message, isError = false) {
   setAppMessage(message, isError);
 }
 
-function setAppMessage(message, isError = false) {
+function setAppMessage(message, isError = false, offerReconnect = false) {
+  if (state.lanDisplaySuspended && (offerReconnect || (!message && state.toastOffersReconnect))) return;
+  if (state.lanRecoveryFailed && message === t("remote.connectionOfflineToast")) message = t("remote.resumeLanFailed");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
     return;
@@ -1658,13 +1669,23 @@ function setAppMessage(message, isError = false) {
   }
   const toastParent = document.querySelector("dialog[open]") || document.body;
   if (elements.appToast.parentElement !== toastParent) toastParent.append(elements.appToast);
-  elements.appToast.textContent = message || "";
+  (elements.toastMessage || elements.appToast).textContent = message || "";
+  const transport = window.BilikaraRemoteTransport;
+  state.toastOffersReconnect = Boolean(offerReconnect && (transport?.mode !== "internet" || transport.reconnectNow));
+  state.remoteOfflineToast = state.toastOffersReconnect && message === t("remote.connectionOfflineToast");
+  if (elements.issueReconnect) elements.issueReconnect.hidden = !state.toastOffersReconnect;
+  const rescan = document.getElementById("remote-issue-rescan");
+  if (rescan) rescan.hidden = !(state.lanRecoveryFailed && state.toastOffersReconnect);
+  elements.appToast.classList.toggle("has-reconnect-action", state.toastOffersReconnect);
   elements.appToast.classList.toggle("is-error", Boolean(isError));
   elements.appToast.classList.toggle("hidden", !message);
-  if (message) {
+  if (message && !state.toastOffersReconnect) {
     state.appToastTimer = window.setTimeout(() => {
       elements.appToast.classList.add("hidden");
       state.appToastTimer = null;
+      if (remoteIssueSignatureSet().has("remote-connection-offline")) {
+        setAppMessage(t("remote.connectionOfflineToast"), true, true);
+      }
     }, 2800);
   }
 }
@@ -1674,8 +1695,8 @@ function setSearchMessage(message, isError = false) {
   if (isError && message) setAppMessage(message, true);
 }
 
-function setLarkSearchMessage(message, isError = false) {
-  if (elements.larkSearchMessage) elements.larkSearchMessage.textContent = "";
+function setSharedSearchMessage(message, isError = false) {
+  if (elements.sharedSearchMessage) elements.sharedSearchMessage.textContent = "";
   if (isError && message) setAppMessage(message, true);
 }
 
@@ -1684,8 +1705,8 @@ function setMessageForSource(source, message, isError = false) {
     setSearchMessage(message, isError);
     return;
   }
-  if (source === "lark" || source === "shared") {
-    setLarkSearchMessage(message, isError);
+  if (source === "shared") {
+    setSharedSearchMessage(message, isError);
     return;
   }
   if (source === "favorites") {
@@ -1721,6 +1742,8 @@ function localizedCacheMessage(message, cacheStatus = "") {
   if (raw.includes("\n")) {
     raw = raw.split("\n")[0].trim();
   }
+  const extraction = globalThis.BilikaraPartSelector?.extractionMessage?.(raw);
+  if (extraction) return extraction;
   const loginRequired = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);
   if (loginRequired) return t("cache.downloadLoginRequired", { source: loginRequired[1] });
   const status = String(cacheStatus || "").trim();
@@ -1781,6 +1804,11 @@ function duplicateConfirmMessage(duplicateItem, sessionEntry, activeItem) {
 }
 
 async function apiPost(url, payload = {}, options = {}) {
+  if (["/api/playlist/remove", "/api/playlist/move-next", "/api/playlist/play-now",
+    "/api/playlist/resort", "/api/playlist/clear", "/api/player/next"].includes(url)
+    && payload.expected_queue_version === undefined && state.data?.queue_mutation_version >= 1 && state.data?.queue_version) {
+    payload = { ...payload, expected_queue_version: state.data.queue_version };
+  }
   const timeoutMs = Math.max(0, Number(options.timeoutMs || 0));
   const returnEnvelope = options.returnEnvelope === true;
   const controller = timeoutMs > 0 && typeof AbortController === "function"
@@ -1799,6 +1827,7 @@ async function apiPost(url, payload = {}, options = {}) {
     });
     const data = await response.json();
     if (!response.ok || !data.ok) {
+      if (data.code === "queue_changed" && data.data) applyStateSnapshot(data.data);
       const error = new Error(localizedApiMessage(data.error) || t("error.requestFailed"));
       error.status = response.status;
       error.code = data.code || "";
@@ -1838,6 +1867,49 @@ function normalizedRemoteIdentity(payload) {
   };
 }
 
+let pastNamesRequest = null;
+let pastNamesSelect = null;
+
+function syncPastNames(snapshot) {
+  const version = snapshot?.capabilities?.past_names;
+  const key = version && JSON.stringify([snapshot.state_epoch, version]);
+  if (key && key === pastNamesRequest?.key) return;
+  if (pastNamesSelect) pastNamesSelect.remove();
+  pastNamesSelect = null;
+  pastNamesRequest = null;
+  if (!key) return;
+  const request = {key};
+  pastNamesRequest = request;
+  void fetch("/api/remote/past-names", {cache: "no-store", headers: clientHeaders()})
+    .then(async response => {
+      const payload = await response.json();
+      if (request !== pastNamesRequest) return;
+      if (!response.ok || !payload.ok) throw Error();
+      if (!Array.isArray(payload.data) || !payload.data.length) {
+        pastNamesRequest = null;
+        return;
+      }
+      const select = document.createElement("select");
+      select.id = "remote-past-names";
+      select.className = "remote-past-names";
+      select.dataset.i18nAriaLabel = "userSync.pastNames";
+      select.setAttribute("aria-label", t("userSync.pastNames"));
+      const placeholder = new Option(t("userSync.pastNames"), "");
+      placeholder.dataset.i18n = "userSync.pastNames";
+      select.add(placeholder);
+      for (const row of payload.data) select.add(new Option(row.name, row.requester));
+      select.onchange = event => {
+        const name = select.value;
+        select.selectedIndex = 0;
+        if (name) void submitRemoteIdentity(event, name);
+      };
+      pastNamesSelect = select;
+      renderRemoteIdentity();
+    }).catch(() => {
+      if (request === pastNamesRequest) pastNamesRequest = null;
+    });
+}
+
 function renderRemoteIdentity() {
   const identity = state.remoteIdentity;
   const registered = Boolean(identity.registered && identity.name);
@@ -1852,16 +1924,27 @@ function renderRemoteIdentity() {
     elements.remoteIdentityRename.disabled = !registered || state.remoteIdentitySaving || unavailable;
     elements.remoteIdentityRename.title = unavailable ? t("remoteIdentity.upgradeRequired") : t("remoteIdentity.rename");
   }
+  if (pastNamesSelect) {
+    const anchor = modalOpen ? elements.remoteIdentityInput : document.getElementById("remote-requester-row");
+    if (anchor && anchor.nextElementSibling !== pastNamesSelect) anchor.after(pastNamesSelect);
+    pastNamesSelect.disabled = state.remoteIdentityChecking || state.remoteIdentitySaving;
+    if (state.remoteIdentitySaving) pastNamesSelect.setAttribute("aria-busy", "true");
+    else pastNamesSelect.removeAttribute("aria-busy");
+  }
   const identityModal = elements.remoteIdentityModal;
+  const identityWasOpen = Boolean(identityModal && !identityModal.classList.contains("hidden")
+    && !identityModal.classList.contains("closing"));
   if (identityModal && modalOpen) {
     identityModal.classList.remove("hidden", "closing");
     identityModal.inert = false;
+    if (!identityWasOpen) remoteModalOpened("identity");
   } else if (identityModal && !identityModal.classList.contains("hidden") && !identityModal.classList.contains("closing")) {
     const finish = () => {
       if (!identityModal.classList.contains("closing")) return;
       identityModal.classList.add("hidden");
       identityModal.classList.remove("closing");
       syncRemoteShellInert();
+      remoteModalClosed("identity");
     };
     identityModal.inert = true;
     identityModal.classList.add("closing");
@@ -1886,6 +1969,9 @@ function renderRemoteIdentity() {
   if (elements.remoteIdentityCancel) {
     elements.remoteIdentityCancel.classList.toggle("hidden", !renameMode);
   }
+  // The registration modal covers the header exit inside Android Remote mode.
+  document.getElementById("remote-identity-mode-exit")
+    ?.classList.toggle("hidden", renameMode || !state.remoteModeExitAvailable);
   if (elements.remoteIdentitySubmit) {
     elements.remoteIdentitySubmit.textContent = t(
       state.remoteIdentitySaving
@@ -1909,22 +1995,29 @@ function renderRemoteIdentity() {
 }
 
 function applyRemoteIdentity(payload) {
+  const wasRegistered = Boolean(state.remoteIdentity?.registered);
   state.remoteIdentity = normalizedRemoteIdentity(payload);
   state.remoteIdentityChecking = false;
   state.remoteIdentitySaving = false;
   state.remoteIdentityModalMode = "register";
   state.remoteIdentityError = "";
   renderRemoteIdentity();
+  if (!wasRegistered && state.remoteIdentity.registered && state.eventStreamHealthy) {
+    reportNativeRemoteConnection("connected");
+  }
 }
 
 async function fetchRemoteIdentity({ showExpired = false } = {}) {
   state.remoteIdentityChecking = true;
   state.remoteIdentityError = "";
   renderRemoteIdentity();
+  const controller = window.BilikaraRemoteTransport?.mode === "internet" ? null : new AbortController();
+  const deadline = controller && window.setTimeout(() => controller.abort(), 4000);
   try {
     const response = await fetch("/api/remote-identity", {
       cache: "no-store",
       credentials: "same-origin",
+      signal: controller?.signal,
       headers: clientHeaders(),
     });
     const payload = await response.json();
@@ -1933,19 +2026,23 @@ async function fetchRemoteIdentity({ showExpired = false } = {}) {
       throw new Error(localizedApiMessage(payload.error) || t("error.requestFailed"));
     }
     applyRemoteIdentity(payload.data);
+    state.retryIdentityOnConnect = false;
     if (showExpired && !state.remoteIdentity.registered) {
       state.remoteIdentityError = t("remoteIdentity.expired");
       renderRemoteIdentity();
     }
   } catch (error) {
-    state.remoteIdentity = normalizedRemoteIdentity(null);
+    state.retryIdentityOnConnect = true;
     state.remoteIdentityChecking = false;
     state.remoteIdentityError = error?.message || t("error.requestFailed");
     renderRemoteIdentity();
+  } finally {
+    if (controller) window.clearTimeout(deadline);
   }
 }
 
 function syncRemoteIdentityWithSnapshot(snapshot) {
+  syncPastNames(snapshot);
   if (!state.remoteIdentity.registered) {
     renderRemoteIdentity();
     return;
@@ -1999,18 +2096,18 @@ function closeRemoteIdentityRename() {
   });
 }
 
-async function submitRemoteIdentity(event) {
+async function submitRemoteIdentity(event, pastRequester = "") {
   event.preventDefault();
   if (state.remoteIdentityChecking || state.remoteIdentitySaving) {
     return;
   }
-  const name = String(elements.remoteIdentityInput?.value || "").trim();
+  const name = String(pastRequester || elements.remoteIdentityInput?.value || "").trim();
   if (!name || Array.from(name).length > 24) {
     state.remoteIdentityError = t(name ? "session.nameLength" : "remoteIdentity.required");
     renderRemoteIdentity();
     return;
   }
-  const renameMode = state.remoteIdentity.registered && state.remoteIdentityModalMode === "rename";
+  const renameMode = !pastRequester && state.remoteIdentity.registered && state.remoteIdentityModalMode === "rename";
   state.remoteIdentitySaving = true;
   state.remoteIdentityError = "";
   renderRemoteIdentity();
@@ -2260,6 +2357,9 @@ function syncPlaybackDockMarquees() {
       container.style.setProperty("--playback-dock-marquee-duration", `${durationSeconds}s`);
       container.classList.add("is-scrolling");
       globalThis.BilikaraTextMarquee?.configure(container, textNode, availableWidth, naturalWidth);
+      if (key === "requester") {
+        renderListRequester(container.querySelector(":scope > .text-marquee-copy"), state.data?.current_item?.requester_name);
+      }
     } else {
       globalThis.BilikaraTextMarquee?.reset(container, textNode);
       container.style.removeProperty("--playback-dock-marquee-offset");
@@ -2482,7 +2582,7 @@ function renderRatingPromptContent() {
   const bvid = String(activeItem.bvid || "").trim();
   const ownerName = String(activeItem.owner_name || "").trim() || t("rating.unknownOwner");
   const coverUrl = safeHttpUrl(activeItem.cover_url);
-  const url = safeHttpUrl(ratingItemUrl(activeItem) || (bvid ? `https://www.bilibili.com/video/${bvid}` : ""));
+  const url = window.BilikaraSongDetail.canonicalBilibiliUrl(activeItem);
   const media = document.createElement("div");
   media.className = "song-detail-hero";
   const cover = document.createElement("div");
@@ -2503,13 +2603,9 @@ function renderRatingPromptContent() {
   }
   const copy = document.createElement("div");
   copy.className = "song-detail-facts";
-  const title = document.createElement("h2");
-  title.className = "song-detail-title rating-title";
-  title.dataset.i18n = "rating.title";
-  title.textContent = t("rating.title");
   const owner = document.createElement("p");
   owner.className = "rating-owner";
-  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners);
+  window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
   copy.append(owner);
   if (url) {
     const link = document.createElement("a");
@@ -2526,7 +2622,7 @@ function renderRatingPromptContent() {
   score.append(root.querySelector(".rating-stars"));
   copy.appendChild(score);
   media.appendChild(copy);
-  content.replaceChildren(title, media);
+  content.replaceChildren(media);
   const addUpButton = root.querySelector("[data-rating-add-up]");
   if (addUpButton) {
     const ownerUid = ratingOwnerUid(activeItem);
@@ -2570,6 +2666,8 @@ function closeRatingPrompt({ submit = false, restoreFocus = true, trigger = null
   root.querySelector('[role="dialog"]')?.setAttribute("aria-modal", "false");
 
   state.ratingPromptElement = null;
+  // The leaving card stays the rating layer (closing) until it is removed.
+  state.ratingPromptClosingElement = root;
   state.ratingPromptItem = null;
   state.ratingPromptItems = null;
   state.ratingPromptActiveTab = "current";
@@ -2582,8 +2680,13 @@ function closeRatingPrompt({ submit = false, restoreFocus = true, trigger = null
 
   const animation = root.querySelector(".rating-card")?.getAnimations()
     .find((entry) => entry.animationName === "scale-to-center-card");
-  if (animation) animation.finished.catch(() => {}).then(() => root.remove());
-  else root.remove();
+  const removeRoot = () => {
+    root.remove();
+    if (state.ratingPromptClosingElement === root) state.ratingPromptClosingElement = null;
+    remoteModalClosed("rating");
+  };
+  if (animation) animation.finished.catch(() => {}).then(removeRoot);
+  else removeRoot();
 
   if (
     restoreFocus
@@ -2625,6 +2728,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   }
   if (
     remoteIdentityModalIsOpen()
+    || elements.duplicateDialog?.open
     || elements.historyExportDialog?.open
     || state.bindingSheetOpen
     || state.gatchaFavlistSheetOpen
@@ -2673,6 +2777,14 @@ function openRatingPrompt(item, { manual = false } = {}) {
   closeButton.dataset.i18nAriaLabel = "rating.closeLabel";
   closeButton.setAttribute("aria-label", t("rating.closeLabel"));
   closeButton.innerHTML = '<svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg>';
+
+  const header = document.createElement("div");
+  header.className = "rating-header";
+  const title = document.createElement("h2");
+  title.className = "song-detail-title rating-title";
+  title.dataset.i18n = "rating.title";
+  title.textContent = t("rating.title");
+  header.append(title, closeButton);
 
   const content = document.createElement("div");
   content.dataset.ratingContent = "";
@@ -2732,11 +2844,12 @@ function openRatingPrompt(item, { manual = false } = {}) {
   message.dataset.ratingMessage = "";
   const body = document.createElement("div");
   body.className = "rating-body";
-  body.append(content, stars, actions, tabs, message);
-  card.append(closeButton, body);
+  body.append(header, tabs, content, stars, actions, message);
+  card.append(body);
   root.append(backdrop, card);
   document.body.appendChild(root);
   state.ratingPromptElement = root;
+  remoteModalOpened("rating");
   state.ratingPromptPreviousFocus = previousFocus;
   state.ratingPromptReturnFocusToDock = returnFocusToDock;
   lockPlaybackSheetDocumentScroll();
@@ -2868,7 +2981,7 @@ function selectedHistoryExportSource() {
 
 function selectedHistoryExportPageSize() {
   const pageSize = Number.parseInt(String(elements.historyExportPageSize?.value || "200"), 10);
-  return [200, 150, 100, 80, 60, 50].includes(pageSize) ? pageSize : 200;
+  return [300, 200, 150, 100, 80, 60, 50].includes(pageSize) ? pageSize : 200;
 }
 
 async function downloadHistoryExport(format, source = selectedHistoryExportSource(), pageSize = selectedHistoryExportPageSize()) {
@@ -2878,7 +2991,7 @@ async function downloadHistoryExport(format, source = selectedHistoryExportSourc
   const normalizedFormat = String(format || "").trim().toLowerCase();
   const normalizedSource = source;
   const requestedPageSize = Number.parseInt(String(pageSize || "200"), 10);
-  const normalizedPageSize = [200, 150, 100, 80, 60, 50].includes(requestedPageSize) ? requestedPageSize : 200;
+  const normalizedPageSize = [300, 200, 150, 100, 80, 60, 50].includes(requestedPageSize) ? requestedPageSize : 200;
   if (!["csv", "image"].includes(normalizedFormat)) {
     return;
   }
@@ -2925,9 +3038,24 @@ function openHistoryExportDialog() {
   elements.historyExportStatus.textContent = "";
   historyExportRestoreFocus = true;
   dialog.showModal();
+  remoteModalOpened("historyExport");
   lockPlaybackSheetDocumentScroll();
+  syncHistoryExportPreview();
   elements.historyExportClose.focus({ preventScroll: true });
   void loadHistoryExportSessions();
+}
+
+// Shared range check (export-download.js), directly below the range field.
+let historyExportPreview = null;
+function syncHistoryExportPreview() {
+  const api = window.BilikaraExportDownload;
+  const field = elements.historyExportSource?.closest(".history-export-field");
+  if (!api?.createExportPreview || !field) return;
+  if (!historyExportPreview) historyExportPreview = api.createExportPreview(document);
+  if (historyExportPreview.previousElementSibling !== field) field.after(historyExportPreview);
+  const model = elements.historyExportDialog?.open
+    ? api.exportPreviewModel(state.data, selectedHistoryExportSource()) : null;
+  api.renderExportPreview(historyExportPreview, model, t);
 }
 
 let historyExportSessionsRequest = 0;
@@ -3018,6 +3146,40 @@ async function submitAddRequest(url, position, options = {}) {
   });
 }
 
+let duplicateRequestPending = false;
+function positionDuplicateDialog() {
+  const dialog = elements.duplicateDialog;
+  if (!dialog?.open) return;
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop || 0;
+  const bottom = top + (viewport?.height || innerHeight);
+  const dock = elements.playbackDock?.getBoundingClientRect();
+  const limit = dock?.height && dock.top > top + 150 ? Math.min(bottom, dock.top) : bottom;
+  dialog.style.setProperty("--visible-top", top + "px");
+  dialog.style.setProperty("--visible-height", (limit - top) + "px");
+  dialog.style.setProperty("--visible-left", (viewport?.offsetLeft || 0) + "px");
+  dialog.style.setProperty("--visible-width", (viewport?.width || innerWidth) + "px");
+}
+
+function confirmDuplicateRequest(message) {
+  const dialog = elements.duplicateDialog;
+  if (duplicateRequestPending) return false;
+  closeRemoteContextualInfo();
+  dialog.querySelector("#duplicate-request-message").textContent = message;
+  dialog.returnValue = "";
+  dialog.showModal();
+  remoteModalOpened("duplicate");
+  duplicateRequestPending = true;
+  positionDuplicateDialog();
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      duplicateRequestPending = false;
+      remoteModalClosed("duplicate");
+      resolve(dialog.returnValue === "confirm");
+    }, { once: true });
+  });
+}
+
 async function submitAddRequestWithDuplicateConfirm(url, position, requesterName, options = {}) {
   try {
     return {
@@ -3028,7 +3190,7 @@ async function submitAddRequestWithDuplicateConfirm(url, position, requesterName
     if (error.code !== "duplicate_session_request") {
       throw error;
     }
-    const confirmed = window.confirm(
+    const confirmed = await confirmDuplicateRequest(
       duplicateConfirmMessage(
         error.payload?.duplicate_item,
         error.payload?.session_entry,
@@ -3052,8 +3214,18 @@ async function submitAddRequestWithDuplicateConfirm(url, position, requesterName
 
 async function fetchState(options = {}) {
   const { force = true } = options;
-  const response = await fetch("/api/state", { headers: clientHeaders() });
-  const payload = await response.json();
+  const controller = window.BilikaraRemoteTransport?.mode === "internet" ? null : new AbortController();
+  const reads = state.lanSnapshotReads || (state.lanSnapshotReads = new Set());
+  if (controller) reads.add(controller);
+  const timer = controller && window.setTimeout(() => controller.abort(), 4000);
+  let response, payload;
+  try {
+    response = await fetch("/api/state", { headers: clientHeaders(), signal: controller?.signal, cache:"no-store" });
+    payload = await response.json();
+    if (controller?.signal.aborted) throw new Error(t("error.stateFailed"));
+  } finally {
+    if (controller) { window.clearTimeout(timer); reads.delete(controller); }
+  }
   if (reenterExpiredLocalRemote(response, payload)) return;
   if (!response.ok || !payload.ok) {
     throw new Error(localizedApiMessage(payload.error) || t("error.stateFailed"));
@@ -3097,7 +3269,7 @@ function reportRemoteIssue(signature, message, isError = true) {
   }
   remoteIssueSignatureSet().add(normalizedSignature);
   if (typeof setAppMessage === "function") {
-    setAppMessage(message, isError);
+    setAppMessage(message, isError, normalizedSignature === "remote-connection-offline");
   }
   return true;
 }
@@ -3107,7 +3279,11 @@ function clearRemoteIssue(signature) {
   if (!normalizedSignature) {
     return false;
   }
-  return remoteIssueSignatureSet().delete(normalizedSignature);
+  const cleared = remoteIssueSignatureSet().delete(normalizedSignature);
+  if (cleared && normalizedSignature === "remote-connection-offline" && state.remoteOfflineToast && !state.finishManualReconnect) {
+    setAppMessage("");
+  }
+  return cleared;
 }
 
 function clearRemoteIssueByPrefix(prefix, keepSignature = "") {
@@ -3130,6 +3306,7 @@ function clearRemoteIssueByPrefix(prefix, keepSignature = "") {
 }
 
 function noteRemoteFallbackSuccess() {
+  if (state.remoteReconnectNeedsSnapshot) return;
   clearRemoteConnectionOfflineTimer();
   state.remoteConnectionFailureStartedAt = null;
   clearRemoteIssue("remote-connection-offline");
@@ -3165,7 +3342,7 @@ function scheduleStateFallbackRefresh(delayMs = stateFallbackRefreshMs) {
 }
 
 async function refreshCacheStatusOnly() {
-  if (state.eventStreamHealthy || state.stateFallbackFetchInFlight) {
+  if (state.eventStreamHealthy || state.stateFallbackFetchInFlight || state.foregroundProbe) {
     return;
   }
   state.stateFallbackFetchInFlight = true;
@@ -3198,7 +3375,7 @@ function armRemoteConnectionOfflineGrace() {
   state.remoteConnectionOfflineTimer = window.setTimeout(() => {
     state.remoteConnectionOfflineTimer = null;
     if (
-      state.eventStreamHealthy
+      state.eventStreamHealthy || state.lanDisplaySuspended || state.foregroundProbe || state.foregroundWindow
       || state.remoteConnectionFailureStartedAt !== startedAt
     ) {
       return;
@@ -3369,22 +3546,38 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   const shouldRender = forceRender
     || !state.data
     || nextRenderSignature !== state.dataRenderSignature;
-  const loginFailure = [snapshot.current_item, ...(snapshot.playlist || [])].find((item) => {
-    if (!item || item.cache_status !== "failed" || !String(item.cache_message).includes("下载需要登录 Bilibili")) return false;
+  globalThis.BilikaraPartSelector?.notifyExtraction?.(snapshot, state.data, message => setAppMessage(message));
+  const cacheFailure = [snapshot.current_item, ...(snapshot.playlist || [])].find((item) => {
+    if (!item || item.cache_status !== "failed" || (!String(item.cache_message).includes("下载需要登录 Bilibili")
+      && !globalThis.BilikaraPartSelector?.extractionMessage?.(item.cache_message))) return false;
     const previous = [state.data?.current_item, ...(state.data?.playlist || [])]
       .find((entry) => entry?.item_incarnation_id === item.item_incarnation_id);
     return !previous || previous.cache_status !== "failed" || previous.cache_message !== item.cache_message;
   });
-  if (loginFailure) setAppMessage(localizedCacheMessage(loginFailure.cache_message, "failed"), true);
+  if (cacheFailure) setAppMessage(localizedCacheMessage(cacheFailure.cache_message, "failed"), true);
+  globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
-  globalThis.BilikaraVolumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
-  if (epochTransition === "restart" || previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id) {
+  syncRemoteEarMonitor(snapshot);
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  volumeControl?.refreshAutomatic(elements.remoteVolumeSlider);
+  const songChanged = epochTransition === "restart"
+    || previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id;
+  const receiverConnection = volumeControl?.receiverConnection(snapshot.media_output) ?? null;
+  const receiverChanged = epochTransition === "restart"
+    || (volumeControl?.receiverConnection(previousSnapshot?.media_output) ?? null) !== receiverConnection;
+  const localSongChanged = songChanged && receiverConnection === null;
+  const volumeUnavailable = volumeControl?.networkVolumeUnavailable(snapshot.media_output);
+  const receiverSuspended = receiverConnection !== null && volumeUnavailable
+    && !volumeControl.networkVolumeUnavailable(previousSnapshot?.media_output);
+  if (localSongChanged || receiverChanged || receiverSuspended || (state.remoteVolumeCommitTimer && volumeUnavailable)) {
     clearRemoteVolumeCommitTimer();
     state.remoteVolumeSaveSeq += 1;
     state.remoteSettingsEchoSuppressUntil = 0;
     state.remoteLocalVolumePercent = null;
     state.remoteLocalMuted = null;
-    globalThis.BilikaraVolumeControl?.resetForSong(elements.remoteVolumeSlider, snapshot.player_settings.volume_percent);
+  }
+  if (localSongChanged) {
+    volumeControl?.resetForSong(elements.remoteVolumeSlider, snapshot.player_settings.volume_percent);
   }
   const programChanged = Boolean(
     previousSnapshot
@@ -3431,7 +3624,9 @@ function closeEventStream() {
 }
 
 function reportNativeRemoteConnection(event, receivedRevision = null) {
-  if (!state.data?.capabilities?.event_heartbeat) return;
+  // SSE is public before registration; this endpoint requires a requester.
+  // applyRemoteIdentity reports an already healthy stream after admission.
+  if (!state.remoteIdentity?.registered || !state.data?.capabilities?.event_heartbeat) return;
   // Fixed measurements only, no title/user, cookie, invite or arbitrary error.
   fetch("/api/remote/connection-diagnostic", {
     method: "POST", headers: {...clientHeaders(), "Content-Type":"application/json"},
@@ -3445,12 +3640,19 @@ function reportNativeRemoteConnection(event, receivedRevision = null) {
 }
 
 function armNativeEventStreamWatchdog(source) {
-  if (!state.data?.capabilities?.event_heartbeat) return;
   state.eventStreamLastFrameAt = Date.now();
+  if (!state.data?.capabilities?.event_heartbeat) return;
   window.clearTimeout(state.eventStreamWatchdog);
   state.eventStreamWatchdog = window.setTimeout(() => {
     if (state.eventSource !== source) return;
+    if (state.foregroundProbe) return;
+    if (!document.hidden && Date.now() - state.eventStreamLastFrameAt > nativeEventStreamDeadlineMs + 5000) {
+      void recoverLanForeground();
+      return;
+    }
     reportNativeRemoteConnection("stale");
+    // A silently stalled stream is lost like an erroring one.
+    window.BilikaraKtvRemote?.away();
     closeEventStream();
     setRemoteConnectionPhase("reconnecting");
     // Read-only local Host snapshot; never trigger a media/library refresh.
@@ -3481,7 +3683,7 @@ function scheduleEventStreamReconnect() {
   const delayMs = eventStreamReconnectDelayMs(baseDelayMs);
   state.eventStreamReconnectTimer = window.setTimeout(() => {
     state.eventStreamReconnectTimer = null;
-    connectStateStream();
+    if (!state.foregroundProbe) connectStateStream();
   }, delayMs);
   state.eventStreamRetryMs = Math.min(eventStreamMaxRetryMs, baseDelayMs * 2);
   return delayMs;
@@ -3511,6 +3713,17 @@ function remoteConnectionRecoveryPhase() {
     : "reconnecting";
 }
 
+function startLanRecoveryWindow() {
+  if (state.lanDisplaySuspended || state.foregroundWindow || state.lanRecoveryFailed) return;
+  state.foregroundWindow = window.setTimeout(() => {
+    state.foregroundWindow = null;
+    if (state.lanDisplaySuspended || state.eventStreamHealthy) return;
+    state.lanRecoveryFailed = true;
+    setRemoteConnectionPhase("offline");
+    setAppMessage(t("remote.resumeLanFailed"), true, true);
+  }, 30_000);
+}
+
 function connectStateStream() {
   const recoveryPhase = remoteConnectionRecoveryPhase();
   if (typeof window.EventSource !== "function") {
@@ -3525,8 +3738,22 @@ function connectStateStream() {
   if (typeof setRemoteConnectionPhase === "function") {
     setRemoteConnectionPhase(recoveryPhase);
   }
-  const source = new window.EventSource(`/api/events?client_id=${encodeURIComponent(state.clientId)}`);
+  const ktvSeq = Number(window.BilikaraKtvRemote?.presenceSeq?.()) || 0;
+  // A weak page key keeps the immediate-retirement mode: no rebinding.
+  const pageKey = state.clientId.startsWith("weak-") ? "" : state.clientId;
+  const source = new window.EventSource(`/api/events?client_id=${encodeURIComponent(pageKey)}&ktv_seq=${ktvSeq}`);
   state.eventSource = source;
+  if (window.BilikaraRemoteTransport?.mode !== "internet") {
+    state.eventStreamWatchdog = window.setTimeout(() => {
+      if (state.eventSource !== source || state.eventStreamHealthy) return;
+      startLanRecoveryWindow();
+      streamLost();
+    }, 8000);
+  }
+  source.addEventListener("ktv", event => {
+    if (state.eventSource!==source) return;
+    try {window.BilikaraKtvRemote?.presence(JSON.parse(event.data));} catch { /* malformed private frame */ }
+  });
   scheduleStateFallbackRefresh();
 
   source.addEventListener("state", (event) => {
@@ -3541,8 +3768,24 @@ function connectStateStream() {
         reportNativeRemoteConnection("out_of_order", Number(snapshot.state_revision));
         return;
       }
-      if (!state.eventStreamHealthy) reportNativeRemoteConnection("connected");
+      const firstFrame = !state.eventStreamHealthy;
+      if (firstFrame) reportNativeRemoteConnection("connected");
       state.eventStreamHealthy = true;
+      if (window.BilikaraRemoteTransport?.mode !== "internet") {
+        if (firstFrame && state.retryIdentityOnConnect && !state.remoteIdentityChecking) {
+          void fetchRemoteIdentity();
+        }
+        window.clearTimeout(state.eventStreamWatchdog);
+        window.clearTimeout(state.foregroundWindow);
+        state.foregroundWindow = null;
+        if (state.lanRecoveryFailed) {
+          state.lanRecoveryFailed = false;
+          setAppMessage("");
+          closeRescanForRecovery();
+        }
+        state.finishManualReconnect?.(true);
+        state.remoteReconnectNeedsSnapshot = false;
+      }
       armNativeEventStreamWatchdog(source);
       state.eventStreamRetryMs = eventStreamInitialRetryMs;
       clearStateFallbackTimer();
@@ -3567,10 +3810,14 @@ function connectStateStream() {
     } catch { /* Invalid heartbeats cannot extend the liveness deadline. */ }
   });
 
-  source.addEventListener("error", () => {
+  function streamLost() {
     if (state.eventSource !== source) {
       return;
     }
+    // A dropped stream is not leaving: Rust keeps the KTV presence through a
+    // bounded grace and the reconnecting stream rebinds to it.
+    window.BilikaraKtvRemote?.away();
+    if (window.BilikaraRemoteTransport?.mode !== "internet") state.finishManualReconnect?.(false);
     const nextPhase = remoteConnectionRecoveryPhase();
     closeEventStream();
     if (typeof setRemoteConnectionPhase === "function") {
@@ -3578,7 +3825,8 @@ function connectStateStream() {
     }
     const reconnectDelayMs = scheduleEventStreamReconnect();
     scheduleStateFallbackRefresh(reconnectDelayMs + stateFallbackRefreshMs);
-  });
+  }
+  source.addEventListener("error", streamLost);
 }
 
 async function searchGatchaCache(query, {offset = 0, limit = 18} = {}) {
@@ -3605,7 +3853,7 @@ async function searchCatalog(query, {offset = 0, limit = 80} = {}) {
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.larkSearchFailed"));
+    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
   }
   return {...payload.data, items: Array.isArray(payload.data?.items) ? payload.data.items : []};
 }
@@ -3638,7 +3886,7 @@ async function fetchD1Browse({ kind = "name", letter = "", query = "", tag = "",
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.larkSearchFailed"));
+    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
   }
   return payload.data || { kind, letter: normalizedLetter, query: normalizedQuery, tag: normalizedTag, tags: [], items: [] };
 }
@@ -3673,7 +3921,7 @@ async function fetchD1CategoryBrowse({ tags = [], query = "", offset = 0, limit 
   });
   const payload = await response.json();
   if (!response.ok || !payload.ok) {
-    throw new Error(localizedApiMessage(payload.error) || t("error.larkSearchFailed"));
+    throw new Error(localizedApiMessage(payload.error) || t("error.sharedSearchFailed"));
   }
   return payload.data || {
     tags: normalizedTags,
@@ -3851,7 +4099,9 @@ function syncGatchaTaskTerminalMessage() {
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
     const detail = task.last_error ? `${message} ${task.last_error}` : message;
-    setGatchaUidMessage(detail, status !== "success");
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
+      setGatchaUidMessage(detail, status !== "success");
+    }
   }
   // Each committed source becomes visible while the rest of the batch runs.
   if ((completed || changedSources.includes("uids")) && (state.followBrowseData || state.followBrowseLoading)) window.BilikaraSourceStatus?.queueReload("uids", () => !state.followBrowseLoading, () => {
@@ -3871,13 +4121,12 @@ function gatchaUidResultMessage(result, fallbackUid = "") {
   const cache = result?.cache || {};
   const addedCount = Number(cache.added_count || 0);
   const totalCount = Number(cache.total_count || 0);
-  const modeLabel = cache.mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+  const resultKey = cache.mode === "incremental" ? "gatcha.uidResultLatest" : "gatcha.uidResultAll";
   const ownerLabel = result?.name ? t("gatcha.ownerName", { name: result.name }) : `UID ${result?.uid || fallbackUid}`;
   const listAction = result?.added ? t("gatcha.addedToFollow") : t("gatcha.alreadyFollowed");
-  return t("gatcha.uidResult", {
+  return t(resultKey, {
     owner: ownerLabel,
     action: listAction,
-    mode: modeLabel,
     added: addedCount,
     total: totalCount,
   });
@@ -3889,13 +4138,13 @@ function hideSearchResults() {
   hideRemoteResultPager(elements.searchResults);
 }
 
-function hideLarkSearchResults() {
-  if (!elements.larkSearchResults) {
+function hideSharedSearchResults() {
+  if (!elements.sharedSearchResults) {
     return;
   }
-  elements.larkSearchResults.innerHTML = "";
-  elements.larkSearchResults.classList.add("hidden");
-  hideRemoteResultPager(elements.larkSearchResults);
+  elements.sharedSearchResults.innerHTML = "";
+  elements.sharedSearchResults.classList.add("hidden");
+  hideRemoteResultPager(elements.sharedSearchResults);
 }
 
 function searchResultOwnerName(item) {
@@ -4038,8 +4287,8 @@ function renderSearchResults(items) {
   renderSearchResultItems(elements.searchResults, items, t("search.empty"));
 }
 
-function renderLarkSearchResults(items) {
-  renderSearchResultItems(elements.larkSearchResults, items, t("search.larkNoResults"));
+function renderSharedSearchResults(items) {
+  renderSearchResultItems(elements.sharedSearchResults, items, t("search.sharedNoResults"));
 }
 
 function setSourcesFollowBrowseMessage(message, isError = false) {
@@ -4048,7 +4297,7 @@ function setSourcesFollowBrowseMessage(message, isError = false) {
 }
 
 function setFavlistBrowseMessage(message, isError = false) {
-  if (elements.favlistBrowseMessage) elements.favlistBrowseMessage.textContent = "";
+  if (elements.favlistBrowseMessage) elements.favlistBrowseMessage.textContent = elements.favlistBrowseMessage.dataset.sharingResult || "";
   if (isError && message) setAppMessage(message, true);
 }
 
@@ -4072,39 +4321,52 @@ function setSourceManagementLoadingMessage(target, message) {
 function appendSearchResultCoverFallback(cover, stateName) {
   const fallback = document.createElement("span");
   fallback.className = "search-result-cover-fallback";
-  fallback.textContent = "Bili";
+  fallback.dataset.i18n = "search.thumbnailFallback";
+  fallback.textContent = t("search.thumbnailFallback");
   cover.appendChild(fallback);
   cover.classList.add("is-empty");
   cover.classList.toggle("is-error", stateName === "error");
   cover.dataset.coverState = stateName;
 }
 
-function createSearchResultCover(item, { eagerCover = false } = {}) {
-  const coverUrl = searchResultCoverUrl(item);
-  const cover = document.createElement("div");
-  cover.className = "search-result-cover";
-  if (coverUrl) {
-    const image = document.createElement("img");
+function renderSearchResultCoverImage(cover, coverUrl, { eagerCover = false, prefetchedCover = null } = {}) {
+  if (!coverUrl) {
+    appendSearchResultCoverFallback(cover, "missing");
+    return;
+  }
+  if (prefetchedCover?.complete) {
+    if (prefetchedCover.naturalWidth) {
+      cover.appendChild(prefetchedCover);
+      cover.dataset.coverState = "loaded";
+    } else {
+      appendSearchResultCoverFallback(cover, "error");
+    }
+    return;
+  }
+  const image = prefetchedCover || document.createElement("img");
+  if (!prefetchedCover) {
     image.alt = "";
     image.loading = eagerCover ? "eager" : "lazy";
     image.decoding = "async";
     image.referrerPolicy = "no-referrer";
-    cover.dataset.coverState = "loading";
-    image.onload = () => {
-      cover.dataset.coverState = "loaded";
-    };
-    image.onerror = () => {
-      if (cover.dataset.coverState === "error") {
-        return;
-      }
-      image.remove();
-      appendSearchResultCoverFallback(cover, "error");
-    };
-    cover.appendChild(image);
-    image.src = coverUrl;
-  } else {
-    appendSearchResultCoverFallback(cover, "missing");
   }
+  cover.dataset.coverState = "loading";
+  image.onload = () => {
+    if (image.parentElement === cover) cover.dataset.coverState = "loaded";
+  };
+  image.onerror = () => {
+    if (image.parentElement !== cover) return;
+    image.remove();
+    appendSearchResultCoverFallback(cover, "error");
+  };
+  cover.appendChild(image);
+  if (!prefetchedCover) image.src = coverUrl;
+}
+
+function createSearchResultCover(item, { eagerCover = false } = {}) {
+  const cover = document.createElement("div");
+  cover.className = "search-result-cover";
+  renderSearchResultCoverImage(cover, searchResultCoverUrl(item), { eagerCover });
 
   const stats = document.createElement("div");
   stats.className = "search-result-cover-stats";
@@ -4174,7 +4436,7 @@ function createSearchResultRow(item, { eagerCover = false } = {}) {
 
 function remoteResultPaginationOptions(container, items, emptyText) {
   const owner = requestDetailOwnerForContainer(container);
-  let data = {}, load = null, loading = false, key = owner;
+  let data = {}, load = null, loading = false, key = owner, positionKey;
   if (owner === "uids" || owner === "favorites") {
     const favorites = owner === "favorites";
     data = (favorites ? state.favlistBrowseData : state.followBrowseData) || {};
@@ -4182,6 +4444,7 @@ function remoteResultPaginationOptions(container, items, emptyText) {
     const query = String(data.query || "");
     loading = favorites ? state.favlistBrowseLoading : state.followBrowseLoading;
     key = JSON.stringify([owner, selected, query, favorites ? state.favlistBrowseSeq : state.followBrowseSeq]);
+    positionKey = JSON.stringify([owner, selected, query]);
     load = page => favorites
       ? fetchGatchaFavlistBrowse(selected, query, page)
       : fetchGatchaBrowse(selected, query, page);
@@ -4212,9 +4475,9 @@ function remoteResultPaginationOptions(container, items, emptyText) {
   const limited = !load;
   const total = !limited && Number.isSafeInteger(data.matched_count) && data.matched_count >= 0
     ? data.matched_count : (limited || data.has_more === false ? items.length : null);
-  const readAhead = ["name", "artist", "categories", "shared"].includes(owner) ? 2 : 0;
+  const readAhead = load ? 2 : 0;
   const readSize = ["shared", "local"].includes(owner) ? 72 : undefined;
-  return { key, items, total, hasMore: Boolean(data.has_more), limited, load, loading, readAhead, readSize,
+  return { key, positionKey, items, total, hasMore: Boolean(data.has_more), limited, load, loading, readAhead, readSize,
     emptyText, language: state.language, prefetch: readAhead > 0 };
 }
 
@@ -4228,6 +4491,12 @@ function renderSearchResultItems(container, items, emptyText = "") {
   if (!pager) {
     pager = window.BilikaraResultPager.create(container, {
       translate: t,
+      retainPages:true,
+      onCommit:(items, target) => {
+        const owner = requestDetailOwnerForContainer(container);
+        target.querySelectorAll(".search-result-item").forEach((row, index) => applyRequestResultSelection(row, items[index], owner));
+        syncRemoteRequestPanelSizeTier();
+      },
       renderItems: (page, message, target = container) => renderSearchResultPage(target, page, message, requestDetailOwnerForContainer(container)),
       reportError: message => setAppMessage(message, true),
     });
@@ -4253,7 +4522,7 @@ function renderRemoteGridPages(container, items, key, renderPage, {loading = fal
     });
     remoteResultPagers.set(container, pager);
   }
-  pager.update({key, items:source.items, total:items.length, pageSize:12, limited:true, hasMore:false,
+  pager.update({key, items:source.items, total:items.length, pageSize:window.BilikaraResultPager.documentPageSize.compact, limited:true, hasMore:false,
     loading, emptyText, language:state.language});
 }
 
@@ -4309,23 +4578,22 @@ function renderSearchResultPage(container, items, emptyText = "", owner = reques
     return;
   }
   const normalizedItems = Array.isArray(items) ? items : [];
-  container.innerHTML = "";
   container.classList.remove("hidden");
   if (!normalizedItems.length) {
     const empty = document.createElement("div");
     empty.className = "search-empty";
     empty.textContent = emptyText || t("search.empty");
-    container.appendChild(empty);
+    container.replaceChildren(empty);
     syncRemoteRequestPanelSizeTier();
     return;
   }
-  normalizedItems.forEach((item, index) => {
+  container.replaceChildren(...normalizedItems.map((item, index) => {
     const row = createSearchResultRow(item, {
       eagerCover: index < expandedSearchEagerCoverCount,
     });
     applyRequestResultSelection(row, item, owner);
-    container.appendChild(row);
-  });
+    return row;
+  }));
   syncRemoteRequestPanelSizeTier();
 }
 
@@ -4366,21 +4634,22 @@ function syncBilikaraSearchView() {
   const hasSearched = canonicalBilikaraSearch.hasSearched;
   const loading = canonicalBilikaraSearch.loading;
 
-  if (elements.larkSearchQuery && elements.larkSearchQuery.value !== query) {
-    elements.larkSearchQuery.value = query;
+  if (elements.sharedSearchQuery && elements.sharedSearchQuery.value !== query) {
+    elements.sharedSearchQuery.value = query;
   }
   window.BilikaraBrowseSearch?.primary(elements.searchForm, {translate:t});
-  window.BilikaraBrowseSearch?.primary(elements.larkSearchForm, {translate:t});
+  window.BilikaraBrowseSearch?.primary(elements.sharedSearchForm, {translate:t});
 
-  setLarkSearchMessage(message, isError);
+  setSharedSearchMessage(message, isError);
 
-  if (elements.larkSearchResults) {
+  if (elements.sharedSearchResults) {
+    globalThis.BilikaraBrowseSearch?.wait(elements.sharedSearchResults, loading && !items.length);
     if ((loading && !items.length) || (!hasSearched && !items.length && !message)) {
-      elements.larkSearchResults.innerHTML = "";
-      elements.larkSearchResults.classList.add("hidden");
-      hideRemoteResultPager(elements.larkSearchResults);
+      elements.sharedSearchResults.innerHTML = "";
+      elements.sharedSearchResults.classList.add("hidden");
+      hideRemoteResultPager(elements.sharedSearchResults);
     } else {
-      renderLarkSearchResults(items);
+      renderSharedSearchResults(items);
     }
   }
   syncRemoteRequestPanelSizeTier();
@@ -4405,14 +4674,14 @@ async function executeCanonicalBilikaraSearch(queryStr) {
   canonicalBilikaraSearch.query = query;
   canonicalBilikaraSearch.submitted = query;
   canonicalBilikaraSearch.loading = true;
-  canonicalBilikaraSearch.message = t("search.larkSearching");
+  canonicalBilikaraSearch.message = t("search.sharedSearching");
   canonicalBilikaraSearch.isError = false;
   canonicalBilikaraSearch.hasSearched = true;
   syncBilikaraSearchView();
 
-  if (elements.larkSearchButton) {
-    elements.larkSearchButton.disabled = true;
-    elements.larkSearchButton.setAttribute("aria-busy", "true");
+  if (elements.sharedSearchButton) {
+    elements.sharedSearchButton.disabled = true;
+    elements.sharedSearchButton.setAttribute("aria-busy", "true");
   }
 
   try {
@@ -4433,7 +4702,7 @@ async function executeCanonicalBilikaraSearch(queryStr) {
 
     canonicalBilikaraSearch.data = data;
     canonicalBilikaraSearch.items = freshItems;
-    canonicalBilikaraSearch.message = freshItems.length ? "" : t("search.larkNoResults");
+    canonicalBilikaraSearch.message = freshItems.length ? "" : t("search.sharedNoResults");
     canonicalBilikaraSearch.isError = false;
   } catch (error) {
     if (canonicalBilikaraSearch.seq !== searchSeq) {
@@ -4442,13 +4711,13 @@ async function executeCanonicalBilikaraSearch(queryStr) {
     canonicalBilikaraSearch.items = [];
     canonicalBilikaraSearch.message = "";
     canonicalBilikaraSearch.isError = false;
-    setAppMessage(error.message || t("error.larkSearchFailed"), true);
+    setAppMessage(error.message || t("error.sharedSearchFailed"), true);
   } finally {
     if (canonicalBilikaraSearch.seq === searchSeq) {
       canonicalBilikaraSearch.loading = false;
-      if (elements.larkSearchButton) {
-        elements.larkSearchButton.disabled = false;
-        elements.larkSearchButton.removeAttribute("aria-busy");
+      if (elements.sharedSearchButton) {
+        elements.sharedSearchButton.disabled = false;
+        elements.sharedSearchButton.removeAttribute("aria-busy");
       }
       syncBilikaraSearchView();
     }
@@ -4496,7 +4765,7 @@ function categoryBrowseIdForName(name) {
 function categoryBrowseDefinitions() {
   const groups = [];
   const byKey = new Map();
-  categoryBrowseDefinitionsRaw.forEach((definition) => {
+  (window.BilikaraCatalogCategories?.categories || []).forEach((definition) => {
     const key = String(definition?.key || "").trim();
     const tags = (Array.isArray(definition?.tags) ? definition.tags : []).map((value) => String(value || "").trim()).filter(Boolean);
     if (!key || !tags.length) {
@@ -4652,7 +4921,7 @@ function renderD1BrowseView(kind = state.remoteDiscoverMode) {
   if (backButton) {
     backButton.textContent = t("common.back");
     backButton.classList.toggle("hidden", !mode.letter);
-    backButton.disabled = mode.loading;
+    backButton.disabled = false;
   }
 
   const tags = Array.isArray(mode.data?.tags) ? mode.data.tags : emptyD1Tags;
@@ -4698,7 +4967,7 @@ function renderD1BrowseView(kind = state.remoteDiscoverMode) {
   if (results) {
     if (mode.tag) {
       const scrollTop = results.scrollTop;
-      renderSearchResultItems(results, items, t(mode.loading ? "search.browseLoading" : "search.larkNoResults"));
+      renderSearchResultItems(results, items, t(mode.loading ? "search.browseItemsLoading" : "search.sharedNoResults"));
       results.scrollTop = scrollTop;
     } else {
       results.innerHTML = "";
@@ -4850,6 +5119,7 @@ function renderCategoryBrowseView() {
   }
   if (!selected) {
     hideRemoteResultPager(results);
+    window.BilikaraCatalogCategories?.revealStrip(tabs, null);
     window.BilikaraBrowseSearch?.reset(view.querySelector("[data-category-browse-search]"));
     syncRemoteRequestPanelSizeTier();
     return;
@@ -4866,9 +5136,9 @@ function renderCategoryBrowseView() {
     submitButton.toggleAttribute("aria-busy", state.categoryBrowseLoading);
   }
   if (tabs) {
+    window.BilikaraCatalogCategories?.holdStrip(tabs);
     tabs.innerHTML = "";
     const backButton = createCategoryBrowseBackCard();
-    backButton.disabled = state.categoryBrowseLoading;
     tabs.appendChild(backButton);
     categories.forEach((category) => {
       const tab = createCategoryBrowseCard(category, { compact: true });
@@ -4878,13 +5148,16 @@ function renderCategoryBrowseView() {
     });
   }
   if (results) {
-    renderSearchResultItems(results, state.categoryBrowseItems, t("search.larkNoResults"));
+    renderSearchResultItems(results, state.categoryBrowseItems,
+      t(state.categoryBrowseLoading ? "search.browseItemsLoading" : "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
     loading: state.categoryBrowseLoading, translate: t,
   });
+  // After the search bar has wrapped the strip, so the strip has its final width.
+  window.BilikaraCatalogCategories?.revealStrip(tabs, selected.id);
   syncRemoteRequestPanelSizeTier();
 }
 
@@ -4956,6 +5229,7 @@ function renderFavlistBrowse() {
     return;
   }
   const folders = Array.isArray(state.favlistBrowseData?.folders) ? state.favlistBrowseData.folders : [];
+  elements.sourcesFavlistPullForm?.classList.toggle("hidden", Boolean(state.favlistBrowseSelectedFolderId));
   const items = Array.isArray(state.favlistBrowseData?.items) ? state.favlistBrowseData.items : [];
   const hasMore = Boolean(state.favlistBrowseData?.has_more);
   const placeholders = window.BilikaraSourceStatus?.queuedSources?.(state.data?.gatcha, "favorites",
@@ -5112,7 +5386,7 @@ function requestDetailOwnerForContainer(container) {
   if (!container) {
     return "";
   }
-  if (container === elements.larkSearchResults || container.closest?.("#remote-search-shared-panel")) {
+  if (container === elements.sharedSearchResults || container.closest?.("#remote-search-shared-panel")) {
     return "shared";
   }
   if (container === elements.searchResults || container.closest?.("#remote-search-local-panel")) {
@@ -5138,7 +5412,7 @@ function requestDetailOwnerForContainer(container) {
 
 function requestDetailContainerForOwner(owner) {
   const containers = {
-    shared: elements.larkSearchResults,
+    shared: elements.sharedSearchResults,
     local: elements.searchResults,
     categories: elements.remoteDiscoverCategoriesPanel?.querySelector?.("[data-category-browse-results]"),
     name: elements.remoteDiscoverNamePanel?.querySelector?.("[data-d1-browse-results]"),
@@ -5260,6 +5534,7 @@ function initSearchDetailController() {
     requestButtonClass: "primary-button",
     nextButtonClass: "secondary-button",
     resolveReturnFocus: resolveRequestDetailReturnFocus,
+    modal: { id: "songDetail", register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed },
     onClose: () => {
       state.activeRequestDetailOwner = "";
     },
@@ -5311,24 +5586,17 @@ function followOwnerDisplayName(owner) {
 function scheduleFavlistBrowseReloadFromState(previousSnapshot, nextSnapshot) {
   const previousUpdatedAt = Number(previousSnapshot?.gatcha_favlist_updated_at || 0);
   const nextUpdatedAt = Number(nextSnapshot?.gatcha_favlist_updated_at || 0);
-  if (!state.favlistBrowseData || state.favlistBrowseLoading || !nextUpdatedAt || nextUpdatedAt <= previousUpdatedAt) {
+  if (!state.favlistBrowseData || !nextUpdatedAt || nextUpdatedAt <= previousUpdatedAt) {
     return;
   }
-  if (state.favlistBrowseReloadTimer) {
-    window.clearTimeout(state.favlistBrowseReloadTimer);
-  }
-  state.favlistBrowseReloadTimer = window.setTimeout(() => {
-    state.favlistBrowseReloadTimer = null;
-    if (!state.favlistBrowseData || state.favlistBrowseLoading) {
-      return;
-    }
+  window.BilikaraSourceStatus?.queueReload("favorites", () => !state.favlistBrowseLoading, () => {
     state.favlistBrowseRenderSignature = "";
     loadFavlistBrowse({
       folderId: state.favlistBrowseSelectedFolderId,
       query: String(elements.favlistSearchQuery?.value || "").trim(),
       keepQuery: true,
     });
-  }, 0);
+  });
 }
 
 function renderSourcesFollowBrowse() {
@@ -5337,6 +5605,7 @@ function renderSourcesFollowBrowse() {
   }
 
   const owners = Array.isArray(state.followBrowseData?.owners) ? state.followBrowseData.owners : [];
+  elements.sourcesFollowUidForm?.classList.toggle("hidden", Boolean(state.followBrowseSelectedUid));
   const items = Array.isArray(state.followBrowseData?.items) ? state.followBrowseData.items : [];
   const hasMore = Boolean(state.followBrowseData?.has_more);
   const placeholders = window.BilikaraSourceStatus?.queuedSources?.(state.data?.gatcha, "uids",
@@ -5374,7 +5643,7 @@ function renderSourcesFollowBrowse() {
     elements.sourcesAddFollowUidButton.textContent = sourceBusy
       ? t("gatcha.pulling")
       : state.gatchaUidSaving
-        ? t("gatcha.adding")
+        ? t("search.adding")
         : t("gatcha.add");
   }
   if (elements.sourcesFollowSearchQuery) {
@@ -5515,11 +5784,11 @@ async function addGatchaUidFromInput(input, { messageTarget = "sources-follow" }
   try {
     const preview = await previewGatchaUid(uid);
     const ownerName = preview?.name || `UID ${preview?.uid || uid}`;
-    const modeLabel = preview?.cache_mode === "incremental" ? t("gatcha.latestMode") : t("gatcha.allMode");
+    const confirmKey = preview?.cache_mode === "incremental" ? "gatcha.confirmPullLatest" : "gatcha.confirmPullAll";
     const followedPrefix = preview?.already_followed ? t("gatcha.alreadyFollowedPrefix") : "";
     setSourceManagementMessage(messageTarget, t("gatcha.detectedOwner", { prefix: followedPrefix, owner: ownerName }));
 
-    if (!window.confirm(t("gatcha.confirmPullOwner", { owner: ownerName, mode: modeLabel }))) {
+    if (!window.confirm(t(confirmKey, { owner: ownerName }))) {
       setSourceManagementMessage(messageTarget, t("remote.uidAddCancelled"));
       return;
     }
@@ -5572,32 +5841,70 @@ async function previewGatchaFavlistFromInput(input, { messageTarget = "sources-f
   }
 }
 
-async function handleGatchaDraw() {
+// The shared pixel dice is presentation only; without it, draws complete as before.
+let gatchaDiceController;
+let gatchaCoverCandidate;
+function gatchaDice() {
+  if (gatchaDiceController === undefined) {
+    gatchaDiceController = window.BilikaraGatchaDice?.create?.(document.getElementById("gatcha-dice")) || null;
+  }
+  return gatchaDiceController;
+}
+
+async function handleGatchaDraw(event = null) {
   if (state.gatchaDrawBusy || !gatchaLoggedIn()) return;
+  const control = event?.currentTarget === elements.gatchaRetryButton ? elements.gatchaRetryButton : elements.gatchaButton;
+  // Keyboard activation moves focus to the next action once the result is in.
+  const keyboardFocus = event?.detail === 0 && document.activeElement === control;
+  let drawn = false;
   state.gatchaDrawBusy = true;
+  // The busy button and the rolling die already show progress (AGENTS 5.7).
   renderGatchaView();
-  setGatchaMessage(t("gatcha.drawing"));
-  try {
+  const request = (async () => {
     const response = await fetch("/api/gatcha/candidate", { headers: clientHeaders() });
     const payload = await response.json();
     if (!response.ok || !payload.ok) {
       throw new Error(localizedApiMessage(payload.error) || t("gatcha.drawFailed"));
     }
+    window.BilikaraGatchaDice?.prefetchCover?.(payload.data, searchResultCoverUrl(payload.data));
+    return payload;
+  })();
+  const dice = gatchaDice();
+  try {
+    // One complete throw plays even for a fast response; a slow one loops.
+    if (dice) await dice.play(request, { onSlow: () => setGatchaMessage(t("gatcha.drawSlow")) });
+    const payload = await request;
 
     state.gatchaCandidate = payload.data;
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
+    drawn = true;
     renderGatchaView();
-    setGatchaMessage("");
+    setGatchaMessage(window.BilikaraCatalogCategories?.shrinkMessage?.(payload.data, t)
+      ?? (payload.data.catalog_stale ? t("gatcha.catalogStale") : ""));
   } catch (error) {
     setGatchaMessage(error.message, true);
   } finally {
     state.gatchaDrawBusy = false;
     renderGatchaView();
+    if (drawn) dice?.reveal(elements.gatchaResultView?.querySelector(".gatcha-result-copy"));
+    const next = drawn ? elements.gatchaConfirmButton
+      : (state.gatchaCandidate ? elements.gatchaRetryButton : elements.gatchaButton);
+    // Only take focus back if the user has not moved it elsewhere meanwhile.
+    const active = document.activeElement;
+    const focusIsLocal = !active || active === document.body || Boolean(control.closest(".gatcha-panel")?.contains(active));
+    if (keyboardFocus && focusIsLocal && next && !next.disabled) next.focus({ preventScroll: true });
   }
 }
 
 function setGatchaMessage(message, isError = false) {
   setAppMessage(message, isError);
+}
+
+// Accepting the candidate returns to the idle view and clears a failure dim.
+function clearGatchaCandidate() {
+  state.gatchaCandidate = null;
+  renderGatchaView();
+  gatchaDice()?.reset();
 }
 
 function setGatchaUidMessage(message, isError = false) {
@@ -5627,6 +5934,19 @@ function gatchaLoggedIn() {
   return Boolean(state.data?.bbdown?.login?.logged_in || state.data?.bbdown?.logged_in);
 }
 
+function renderGatchaCover(candidate) {
+  const cover = elements.gatchaCandidateCover;
+  if (!cover || candidate === gatchaCoverCandidate) return;
+  gatchaCoverCandidate = candidate;
+  cover.textContent = "";
+  cover.classList.remove("is-empty", "is-error");
+  delete cover.dataset.coverState;
+  if (!candidate) return;
+  const url = searchResultCoverUrl(candidate);
+  const prefetchedCover = window.BilikaraGatchaDice?.takeCoverPrefetch?.(candidate, url);
+  renderSearchResultCoverImage(cover, url, { eagerCover: true, prefetchedCover });
+}
+
 function renderGatchaView() {
   const loggedIn = gatchaLoggedIn();
   const notice = document.getElementById("gatcha-login-notice");
@@ -5635,19 +5955,26 @@ function renderGatchaView() {
   if (elements.gatchaCandidateTitle && state.gatchaCandidate?.title) {
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;
   }
+  renderGatchaCover(state.gatchaCandidate);
   syncGatchaMainContent(hasCandidate);
-  if (elements.gatchaConfirmButton && !elements.gatchaConfirmButton.disabled) {
+  gatchaDice()?.setResult(hasCandidate && !state.gatchaDrawBusy);
+  // A redraw keeps the previous candidate visible; it cannot be confirmed
+  // until the new draw settles (AGENTS 5.2). Its own submission keeps aria-busy.
+  if (elements.gatchaConfirmButton && !elements.gatchaConfirmButton.hasAttribute("aria-busy")) {
+    elements.gatchaConfirmButton.disabled = Boolean(state.gatchaDrawBusy);
     elements.gatchaConfirmButton.textContent = t("gatcha.confirm");
   }
   if (elements.gatchaButton) {
     elements.gatchaButton.disabled = !loggedIn || state.gatchaDrawBusy;
-    elements.gatchaButton.toggleAttribute("aria-busy", state.gatchaDrawBusy);
+    if (state.gatchaDrawBusy) elements.gatchaButton.setAttribute("aria-busy", "true");
+    else elements.gatchaButton.removeAttribute("aria-busy");
     elements.gatchaButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.title");
   }
   if (elements.gatchaRetryButton) {
     elements.gatchaRetryButton.disabled = !loggedIn || state.gatchaDrawBusy;
-    elements.gatchaRetryButton.toggleAttribute("aria-busy", state.gatchaDrawBusy);
-    elements.gatchaRetryButton.textContent = t("gatcha.retry");
+    if (state.gatchaDrawBusy) elements.gatchaRetryButton.setAttribute("aria-busy", "true");
+    else elements.gatchaRetryButton.removeAttribute("aria-busy");
+    elements.gatchaRetryButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.retry");
   }
 }
 
@@ -5682,6 +6009,254 @@ function renderSourceManagementControls() {
   renderSourcesFollowBrowse();
 }
 
+// Remote ear-monitor UI / R1 integration contract:
+// mount(root, {getSnapshot, t, onChange, deviceId, transportMode, getEventSource})
+// returns {update, setEnabled, setLeadMs, selectTrack, resume, heartbeat,
+// setConnected, destroy, getState}. R1 owns audio, preferences and SSE listeners;
+// getEventSource follows replacements without opening another connection.
+// onChange publishes {enabled, leadMs, selectedTrackId, tracks, status, keyShift, selectionFallback, backgroundBlocked}.
+// setEnabled/resume are invoked synchronously in the click stack to unlock audio.
+// deviceId is a local preference identity, never a page client ID or auth token.
+const remoteEarMonitorRoot = document.getElementById("remote-ear-monitor");
+let remoteEarMonitorController = null;
+let remoteEarMonitorBound = false;
+let remoteEarMonitorBusy = null;
+let remoteEarMonitorActionFailed = false;
+let remoteEarMonitorTracksSignature = "";
+let remoteEarMonitorModel = {
+  enabled: false, leadMs: 200, selectedTrackId: "", tracks: [], status: "off", keyShift: 0, selectionFallback: false, backgroundBlocked: false,
+};
+let remoteEarMonitorPreferenceDeviceId = "";
+const remoteEarMonitorIdentityKey = "bilikara.remote.ear-monitor-device.v1";
+const remoteEarMonitorPreferencePrefix = "bilikara.ear-monitor.v1.";
+const remoteEarMonitorCleanupScanLimit = 128;
+const remoteEarMonitorCleanupDeleteLimit = 32;
+
+function remoteEarMonitorDeviceId() {
+  if (window.BilikaraRemoteTransport?.mode !== "local") return "";
+  if (remoteEarMonitorPreferenceDeviceId) return remoteEarMonitorPreferenceDeviceId;
+  // LAN device credentials are HttpOnly; the readable identity is user/session
+  // scoped, not device scoped. Public Remote peer IDs are document scoped too.
+  // This one origin-local ID survives refresh, rename and room/session changes.
+  try {
+    const storage = window.localStorage;
+    let record;
+    try { record = JSON.parse(storage.getItem(remoteEarMonitorIdentityKey) || "null"); } catch { /* Create a new local preference identity. */ }
+    remoteEarMonitorPreferenceDeviceId = typeof record?.id === "string" && record.id.length > 0 && record.id.length <= 128
+      ? record.id : createClientId();
+    record = { id: remoteEarMonitorPreferenceDeviceId, cursor: Number.isSafeInteger(record?.cursor) ? record.cursor : -1 };
+    // Never remove old settings unless their replacement identity is durable.
+    storage.setItem(remoteEarMonitorIdentityKey, JSON.stringify(record));
+    const currentKey = remoteEarMonitorPreferencePrefix + encodeURIComponent(record.id);
+    const length = storage.length;
+    const start = record.cursor >= 0 ? Math.min(record.cursor, length - 1) : length - 1;
+    const scanned = Math.min(start + 1, remoteEarMonitorCleanupScanLimit);
+    const oldKeys = [];
+    const candidates = [];
+    for (let count = 0; count < scanned; count++) {
+      const key = storage.key(start - count);
+      if (!key?.startsWith(remoteEarMonitorPreferencePrefix) || key === currentKey) continue;
+      oldKeys.push(key);
+      const raw = storage.getItem(key);
+      try {
+        const value = raw?.length <= 2048 ? JSON.parse(raw) : null;
+        if (value && typeof value.enabled === "boolean" && Number.isFinite(value.leadMs)
+          && typeof value.selectedTrackId === "string") candidates.push(raw);
+      } catch { /* Malformed legacy preferences are only cleanup candidates. */ }
+    }
+    // Legacy keys carry no recency metadata. Copy a sole unambiguous record,
+    // without interpreting its policy; R1 validates settings when it mounts.
+    if (storage.getItem(currentKey) === null && start === length - 1 && scanned === length && candidates.length === 1) {
+      storage.setItem(currentKey, candidates[0]);
+    }
+    for (const key of oldKeys.slice(0, remoteEarMonitorCleanupDeleteLimit)) storage.removeItem(key);
+    // Scan backwards, retaining progress for the next page load. Deleting the
+    // inspected higher indices leaves the next lower index unchanged.
+    record.cursor = start - scanned;
+    storage.setItem(remoteEarMonitorIdentityKey, JSON.stringify(record));
+  } catch {
+    // Storage denial/quota must not prevent listening. Refresh persistence is
+    // unavailable then; retain a single ephemeral identity for this document.
+  }
+  if (!remoteEarMonitorPreferenceDeviceId) remoteEarMonitorPreferenceDeviceId = createClientId();
+  return remoteEarMonitorPreferenceDeviceId;
+}
+
+function remoteEarMonitorAvailable() {
+  return window.BilikaraRemoteTransport?.mode === "local"
+    && state.data?.capabilities?.ear_monitor === true;
+}
+
+function setRemoteEarMonitorConnected(connected) {
+  remoteEarMonitorController?.setConnected(connected);
+  // Reconnection may deliver the same revision on a new EventSource. Let R1
+  // follow that source even when the snapshot revision guard rejects a replay.
+  if (connected && state.data) remoteEarMonitorController?.update(state.data);
+}
+
+function syncRemoteEarMonitor(snapshot) {
+  if (!remoteEarMonitorRoot) return;
+  remoteEarMonitorRoot.hidden = !remoteEarMonitorAvailable();
+  if (!remoteEarMonitorController && remoteEarMonitorAvailable()) {
+    remoteEarMonitorController = window.BilikaraEarMonitor?.mount(remoteEarMonitorRoot, {
+      getSnapshot: () => state.data,
+      t,
+      onChange(model) {
+        remoteEarMonitorModel = model;
+        renderRemoteEarMonitor();
+      },
+      deviceId: remoteEarMonitorDeviceId(),
+      transportMode: window.BilikaraRemoteTransport?.mode,
+      getEventSource: () => state.eventSource,
+    });
+    if (remoteEarMonitorController) {
+      bindRemoteEarMonitor();
+      setRemoteEarMonitorConnected(state.remoteConnectionPhase === "connected");
+    }
+  }
+  // Also pass capability removal to an already mounted engine so it stops audio.
+  remoteEarMonitorController?.update(snapshot);
+  renderRemoteEarMonitor();
+}
+
+function renderRemoteEarMonitor() {
+  const root = remoteEarMonitorRoot;
+  if (!root || root.hidden) return;
+  const model = remoteEarMonitorModel;
+  const busy = remoteEarMonitorBusy;
+  const toggle = root.querySelector("#ear-monitor-toggle");
+  const resume = root.querySelector("#ear-monitor-resume");
+  const lead = root.querySelector("#ear-monitor-lead");
+  const select = root.querySelector("#ear-monitor-track");
+  const setText = (node, value) => {
+    if (node.textContent !== value) node.textContent = value;
+  };
+  toggle.checked = Boolean(model.enabled);
+  toggle.disabled = !remoteEarMonitorController || Boolean(busy && !(busy.starting && model.enabled));
+  const settings = root.querySelector("#ear-monitor-settings");
+  // Keep the device's values and nodes resident while the monitor is off.
+  // If the model turns off during editing, leave focus on the visible entry.
+  if (!model.enabled && settings.contains(document.activeElement) && !toggle.disabled) toggle.focus();
+  settings.hidden = !model.enabled;
+  resume.hidden = model.status !== "resume_required";
+  resume.disabled = Boolean(busy) || !remoteEarMonitorController;
+  resume.dataset.i18n = resume.hasAttribute("aria-busy") ? "earMonitor.resuming" : "earMonitor.resume";
+  setText(resume, t(resume.dataset.i18n));
+  lead.disabled = Boolean(busy) || !remoteEarMonitorController;
+  if (document.activeElement !== lead || busy) lead.value = String(model.leadMs);
+  root.querySelectorAll("[data-ear-lead-step]").forEach((button) => {
+    const delta = Number(button.dataset.earLeadStep);
+    button.disabled = Boolean(busy) || !remoteEarMonitorController
+      || Number(model.leadMs) + delta < -5000 || Number(model.leadMs) + delta > 5000;
+  });
+
+  const tracks = Array.isArray(model.tracks) ? model.tracks : [];
+  const signature = JSON.stringify([state.language, tracks]);
+  if (signature !== remoteEarMonitorTracksSignature) {
+    remoteEarMonitorTracksSignature = signature;
+    const options = tracks.map((track) => {
+      const option = document.createElement("option");
+      option.value = track.id;
+      option.textContent = track.label || t("earMonitor.track");
+      return option;
+    });
+    if (!options.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = t("earMonitor.noTracks");
+      options.push(option);
+    }
+    select.replaceChildren(...options);
+  }
+  select.value = model.selectedTrackId || "";
+  select.disabled = Boolean(busy) || !remoteEarMonitorController || !tracks.length;
+  const statusKeys = {
+    off: "earMonitor.off", aligned: "earMonitor.aligned", aligning: "earMonitor.aligning",
+    resume_required: "earMonitor.resumeRequired", preparing: "earMonitor.preparing",
+    no_tracks: "earMonitor.noTracks", output_unavailable: "earMonitor.outputUnavailable",
+    disconnected: "earMonitor.disconnected", unavailable: "earMonitor.unavailable",
+  };
+  setText(root.querySelector("#ear-monitor-status"), t(
+    remoteEarMonitorController ? statusKeys[model.status] || "earMonitor.unavailable" : "earMonitor.unavailable",
+  ));
+  const selectedTrack = tracks.find((track) => track.id === model.selectedTrackId);
+  const fallback = root.querySelector("#ear-monitor-fallback");
+  fallback.hidden = !model.enabled || selectedTrack?.delivery !== "original_fallback";
+  setText(fallback, t("earMonitor.fallback"));
+  const selectionFallback = root.querySelector("#ear-monitor-selection-fallback");
+  selectionFallback.hidden = !model.enabled || !model.selectionFallback || !selectedTrack;
+  setText(selectionFallback, t("earMonitor.selectionFallback", { track: selectedTrack?.label || t("earMonitor.track") }));
+  const backgroundNotice = root.querySelector("#ear-monitor-background-blocked");
+  backgroundNotice.hidden = !model.enabled || !model.backgroundBlocked;
+  setText(backgroundNotice, t("earMonitor.backgroundBlocked"));
+  const keyShift = Number(model.keyShift);
+  const keyShiftNotice = root.querySelector("#ear-monitor-key-shift");
+  keyShiftNotice.hidden = !model.enabled || !Number.isFinite(keyShift) || keyShift === 0;
+  setText(keyShiftNotice, t("earMonitor.keyShift", { key: keyShift > 0 ? `+${keyShift}` : keyShift }));
+  root.querySelector("#ear-monitor-notices").hidden = [fallback, selectionFallback, backgroundNotice, keyShiftNotice]
+    .every(notice => notice.hidden);
+  root.querySelector("#ear-monitor-error").hidden = !remoteEarMonitorActionFailed;
+}
+
+async function runRemoteEarMonitorAction(button, operation, { starting = false, stopping = false } = {}) {
+  const previous = remoteEarMonitorBusy;
+  // Off alone may supersede an accepted activation. The engine invalidates
+  // that generation synchronously, before a late play() can publish state.
+  if (previous && !(stopping && previous.starting)) return;
+  if (button.disabled || !remoteEarMonitorAvailable()) return;
+  previous?.button.removeAttribute("aria-busy");
+  const action = { button, starting };
+  remoteEarMonitorBusy = action;
+  remoteEarMonitorActionFailed = false;
+  button.setAttribute("aria-busy", "true");
+  try {
+    // Keep play() in the gesture stack and render the accepted state before waiting.
+    const result = operation();
+    renderRemoteEarMonitor();
+    await result;
+  } catch {
+    if (remoteEarMonitorBusy === action) remoteEarMonitorActionFailed = true;
+  } finally {
+    if (remoteEarMonitorBusy === action) {
+      remoteEarMonitorBusy = null;
+      button.removeAttribute("aria-busy");
+      renderRemoteEarMonitor();
+    }
+  }
+}
+
+function bindRemoteEarMonitor() {
+  if (remoteEarMonitorBound) return;
+  remoteEarMonitorBound = true;
+  const root = remoteEarMonitorRoot;
+  const toggle = root.querySelector("#ear-monitor-toggle");
+  toggle.addEventListener("change", () => {
+    const requested = toggle.checked;
+    toggle.checked = Boolean(remoteEarMonitorModel.enabled);
+    runRemoteEarMonitorAction(toggle, () => remoteEarMonitorController.setEnabled(requested), { starting: requested, stopping: !requested });
+  });
+  const resume = root.querySelector("#ear-monitor-resume");
+  resume.addEventListener("click", () => runRemoteEarMonitorAction(resume, () => remoteEarMonitorController.resume(), { starting: true }));
+  const select = root.querySelector("#ear-monitor-track");
+  select.addEventListener("change", () => {
+    const id = select.value;
+    runRemoteEarMonitorAction(select, () => remoteEarMonitorController.selectTrack(id));
+  });
+  const lead = root.querySelector("#ear-monitor-lead");
+  const changeLead = (button, value) => {
+    if (!Number.isFinite(value)) {
+      lead.value = String(remoteEarMonitorModel.leadMs);
+      return;
+    }
+    const ms = Math.max(-5000, Math.min(5000, Math.round(value)));
+    runRemoteEarMonitorAction(button, () => remoteEarMonitorController.setLeadMs(ms));
+  };
+  lead.addEventListener("change", () => changeLead(lead, lead.value.trim() ? Number(lead.value) : NaN));
+  root.querySelectorAll("[data-ear-lead-step]").forEach((button) => {
+    button.addEventListener("click", () => changeLead(button, Number(remoteEarMonitorModel.leadMs) + Number(button.dataset.earLeadStep)));
+  });
+}
+
 function render() {
   const data = state.data;
   if (!data) {
@@ -5689,6 +6264,9 @@ function render() {
   }
   const playbackMode = frontendPlaybackMode(data.playback_mode);
 
+  renderRemoteEarMonitor();
+  window.BilikaraMediaOutput?.sync(data,{host:false,t,request:apiPost,bindHelp:bindRemoteContextualInfo,onError:message=>setFormMessage(message,true),accept:snapshot=>{if(applyStateSnapshot(snapshot))render();}});
+  window.BilikaraKtvRemote?.room(data.ktv_room);
   renderRemoteIdentity();
   renderCurrentItem(data.current_item, playbackMode);
   renderCurrentRatingButton(data.current_item);
@@ -5702,6 +6280,7 @@ function render() {
   renderListHeader(data.playlist || [], data.history || []);
   renderQueue(Array.isArray(data.playlist) ? data.playlist : []);
   renderHistory(Array.isArray(data.history) ? data.history : []);
+  if (elements.historyExportDialog?.open) syncHistoryExportPreview();
   syncListView();
   syncRemoteRequestViewSelection();
   renderGatchaView();
@@ -6452,18 +7031,13 @@ function renderCurrentItem(current, playbackMode) {
     if (nowPlayingSignature !== state.currentNowPlayingSignature) {
       state.currentNowPlayingSignature = nowPlayingSignature;
       elements.currentTitle.textContent = title;
-      elements.currentRequester.textContent = requesterText;
-      elements.currentRequester.classList.toggle("hidden", !requesterText);
+      renderListRequester(elements.currentRequester, current.requester_name);
       renderOwnerBadgeLabel(elements.currentOwner, ownerText);
       elements.currentOwner.classList.toggle("hidden", !ownerText);
       syncPlaybackMetadataFieldVisibility();
       setPlaybackDockMarqueeText(elements.playbackDockTitle, elements.playbackDockTitleText, title);
-      setPlaybackDockMarqueeText(
-        elements.playbackDockRequester,
-        elements.playbackDockRequesterText,
-        requesterText,
-      );
-      elements.playbackDockRequester.classList.remove("hidden");
+      renderListRequester(elements.playbackDockRequesterText, current.requester_name);
+      elements.playbackDockRequester.classList.toggle("hidden", !requesterText);
       elements.playbackDock.setAttribute(
         "aria-label",
         t("remote.openPlaybackControls", { title }),
@@ -6495,17 +7069,16 @@ function renderCurrentItem(current, playbackMode) {
     state.playbackMetadataIdentity = "";
     closePlaybackMetadataPopover();
     clearCurrentPlaybackClock();
-    closePlaybackSheet({ immediate: true, restoreFocus: false });
     elements.currentTitle.textContent = t("remote.noCurrentSong");
-    elements.currentRequester.textContent = "";
-    elements.currentRequester.classList.add("hidden");
+    renderListRequester(elements.currentRequester, "");
     resetPlaybackDockMarquees();
+    setPlaybackDockMarqueeText(elements.playbackDockTitle, elements.playbackDockTitleText, t("remote.noCurrentSong"));
+    renderListRequester(elements.playbackDockRequesterText, "");
     elements.playbackDockRequester.classList.add("hidden");
-    elements.playbackDock.removeAttribute("aria-label");
-    elements.playbackDock.classList.add("hidden");
-    elements.playbackDock.setAttribute("aria-hidden", "true");
-    elements.playbackDock.setAttribute("aria-expanded", "false");
-    elements.remoteShell?.classList.remove("has-playback-dock");
+    elements.playbackDock.setAttribute("aria-label", t("remote.openPlaybackControls", { title: t("remote.noCurrentSong") }));
+    elements.playbackDock.classList.remove("hidden");
+    elements.playbackDock.setAttribute("aria-hidden", "false");
+    elements.remoteShell?.classList.add("has-playback-dock");
     syncPlaybackCoverImage(elements.playbackDockCoverImage, "", "__empty__");
     syncPlaybackCoverImage(elements.playbackSheetCoverImage, "", "__empty__");
     if (elements.currentOwner) {
@@ -6522,7 +7095,9 @@ function renderCurrentRatingButton(current) {
   const button = elements.openRatingButton;
   if (!button) return;
   if (button.classList.contains("hidden")) button.classList.remove("hidden");
-  if (button.disabled) button.disabled = false;
+  // Opening a rating is navigation; the dialog independently guards actual
+  // submission, including previous-song and view-only empty-session states.
+  button.disabled = false;
   const label = t("rating.rate");
   const title = t("rating.rateTitle");
   if (button.textContent !== label) button.textContent = label;
@@ -6590,7 +7165,7 @@ function partOptionsForItem(item) {
   if (!availableParts?.length) {
     return [];
   }
-  const cachedVariants = audioVariantsForItem(item);
+  const cachedVariants = [...audioVariantsForItem(item), ...(window.BilikaraPartSelector?.supplementVariants(state.data, item) || [])];
   const cachedVariantsById = new Map(
     cachedVariants.map((variant) => [String(variant.id || "").trim(), variant]),
   );
@@ -6598,6 +7173,7 @@ function partOptionsForItem(item) {
     const cachedVariant = cachedVariantForPartEntry(entry, cachedVariantsById, cachedVariants);
     return {
       ...entry,
+      bound: entry.bound || Boolean(cachedVariant),
       id: String(cachedVariant?.id || entry.id || "").trim(),
       audio_url: String(cachedVariant?.audio_url || ""),
       // LEGACY: cachedVariant.media_url used to point to a muxed MP4 variant.
@@ -6783,6 +7359,8 @@ if (typeof ResizeObserver === "function" && elements.audioVariantBar) {
 document.fonts?.ready?.then(syncAudioVariantLayout);
 
 function renderAudioVariantBar(currentItem, playbackMode) {
+  const variants = currentItem && playbackMode === "local" ? partOptionsForItem(currentItem) : [];
+  window.BilikaraPartSelector?.renderCastStatus(state.data?.media_output, variants.length > 1);
   if (playbackMode !== "local" || !currentItem) {
     state.audioVariantBarRenderSignature = "";
     setAudioVariantPopoverOpen(false);
@@ -6793,7 +7371,6 @@ function renderAudioVariantBar(currentItem, playbackMode) {
     return;
   }
 
-  const variants = partOptionsForItem(currentItem);
   if (variants.length <= 1) {
     state.audioVariantBarRenderSignature = "";
     setAudioVariantPopoverOpen(false);
@@ -6811,6 +7388,12 @@ function renderAudioVariantBar(currentItem, playbackMode) {
 
   const selectedVariant = selectedAudioVariantForItem(currentItem);
   const buttonsDisabled = audioVariantSwitchLocked();
+  const paintCache = () => window.BilikaraPartSelector?.paintProgress(
+    [elements.audioVariantBar, elements.audioVariantPopover], state.data, currentItem, buttonsDisabled,
+    (message, error = true) => setFormMessage(message, error),
+  );
+  paintCache();
+
   const signature = JSON.stringify({ itemId: currentItem.id, language: state.language,
     selected: selectedVariant?.id || "", buttonsDisabled,
     variants: variants.map(({ id, label, page, bound }) => ({ id, label, page, bound })),
@@ -6865,6 +7448,7 @@ function renderAudioVariantBar(currentItem, playbackMode) {
 
   elements.audioVariantPopover?.replaceChildren(list.cloneNode(true));
   elements.audioVariantBar.append(list, toggleButton);
+  paintCache();
   elements.audioVariantBar.classList.remove("hidden");
   syncAudioVariantLayout();
   setAudioVariantPopoverOpen(state.audioVariantBarExpanded);
@@ -6939,6 +7523,12 @@ function serverRemoteVolumePercent(playerSettings = state.data?.player_settings)
 }
 
 function currentRemoteVolumePercent(playerSettings = state.data?.player_settings) {
+  const output = state.data?.media_output;
+  const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.remoteLocalVolumePercent ?? level?.percent ?? null;
+  if (level) return level.percent;
+  if (control?.networkVolumeUnavailable(output)) return null;
   if (state.remoteLocalVolumePercent !== null && Date.now() < state.remoteSettingsEchoSuppressUntil) {
     return state.remoteLocalVolumePercent;
   }
@@ -6951,6 +7541,11 @@ function serverRemoteMuted(playerSettings = state.data?.player_settings) {
 }
 
 function currentRemoteMuted(playerSettings = state.data?.player_settings) {
+  const output = state.data?.media_output;
+  const control = globalThis.BilikaraVolumeControl;
+  const level = control?.receiverLevel(output);
+  if (control?.receiverMode(output)) return state.remoteLocalMuted ?? level?.muted ?? false;
+  if (control?.networkVolumeUnavailable(output)) return level?.muted ?? false;
   if (state.remoteLocalMuted !== null && Date.now() < state.remoteSettingsEchoSuppressUntil) {
     return state.remoteLocalMuted;
   }
@@ -7014,6 +7609,7 @@ function renderRemoteAvSyncControls(playbackMode, playerSettings) {
     const labelKey = locked
       ? hasLocal ? "player.unlockAvDelayAdjusted" : "player.unlockAvDelay"
       : hasLocal ? "player.lockAvDelayAdjusted" : "player.lockAvDelay";
+    elements.remoteAvDelayLockButton.dataset.i18nAriaLabel = labelKey;
     elements.remoteAvDelayLockButton.setAttribute("aria-label", t(labelKey));
     elements.remoteAvDelayLockButton.title = t(labelKey);
   }
@@ -7030,7 +7626,13 @@ function renderRemoteVolumeControls(playbackMode, playerSettings) {
   elements.remoteVolumePanel.classList.toggle("hidden", !isLocalMode);
   const volumePercent = currentRemoteVolumePercent(playerSettings);
   const isMuted = currentRemoteMuted(playerSettings);
-  globalThis.BilikaraVolumeControl?.render(elements.remoteVolumeSlider, elements.remoteVolumeValue, volumePercent);
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  const output = state.data?.media_output;
+  const unavailable = volumeControl?.networkVolumeUnavailable(output);
+  if (volumeControl?.renderAvailability(elements.remoteVolumeSlider, unavailable, output)) {
+    setFormMessage(t("mediaOutput.volumeReceiverFailed"), true);
+  }
+  volumeControl?.render(elements.remoteVolumeSlider, elements.remoteVolumeValue, volumePercent, output, t);
   const muteLabel = isMuted ? t("player.unmute") : t("player.mute");
   setRemoteIconVisibility(
     elements.remoteVolumeMuteButton,
@@ -7082,6 +7684,7 @@ function openBindingSheet(intent, payload) {
   renderBindingAccordion();
 
   state.bindingSheetOpen = true;
+  remoteModalOpened("binding");
   elements.bindingSheet.classList.remove("hidden");
   elements.bindingSheet.setAttribute("aria-hidden", "false");
   requestAnimationFrame(() => {
@@ -7105,6 +7708,7 @@ function closeBindingSheet() {
       return;
     }
     elements.bindingSheet.classList.add("hidden");
+    remoteModalClosed("binding");
     elements.bindingSheetVideoOptions.innerHTML = "";
     elements.bindingSheetAudioOptions.innerHTML = "";
     renderBindingAccordion();
@@ -7158,6 +7762,7 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
     elements.gatchaFavlistSheetOptions.appendChild(renderGatchaFavlistOption(folder));
   });
   state.gatchaFavlistSheetOpen = true;
+  remoteModalOpened("gatchaFavlist");
   elements.gatchaFavlistSheet.classList.remove("hidden");
   elements.gatchaFavlistSheet.setAttribute("aria-hidden", "false");
   requestAnimationFrame(() => {
@@ -7175,6 +7780,7 @@ function closeGatchaFavlistSheet() {
       return;
     }
     elements.gatchaFavlistSheet.classList.add("hidden");
+    remoteModalClosed("gatchaFavlist");
     elements.gatchaFavlistSheetOptions.innerHTML = "";
   }, 280);
 }
@@ -7189,14 +7795,8 @@ function poolConfigSetMessage(message, isError = false) {
 
 function updatePoolConfigWeightLabel() {
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
-  const favlistWeight = 100 - uidWeight;
   setRangeFillPercent(elements.poolConfigWeightSlider, uidWeight);
-  if (elements.poolConfigWeightLabel) {
-    elements.poolConfigWeightLabel.textContent = t("gatcha.poolWeightValue", {
-      uid: uidWeight,
-      favlist: favlistWeight,
-    });
-  }
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
 }
 
 function renderPoolConfigOption({ type, id, title, meta, checked }) {
@@ -7223,6 +7823,8 @@ function renderPoolConfigOption({ type, id, title, meta, checked }) {
 
 function renderPoolConfigSheet() {
   const data = state.poolConfigData || {};
+  window.BilikaraCatalogCategories?.renderScope(elements.poolConfigScope, data.scope,
+    state.poolConfigSaving || !Array.isArray(data.uid_options), t);
   const excludedUids = new Set((Array.isArray(data.excluded_uids) ? data.excluded_uids : []).map(String));
   const excludedFolders = new Set((Array.isArray(data.excluded_favlist_folders) ? data.excluded_favlist_folders : []).map(String));
   const uidWeight = Math.max(0, Math.min(100, Number(data.uid_weight ?? 50)));
@@ -7303,6 +7905,7 @@ function renderPoolConfigSheet() {
     }
     elements.poolConfigSheetSave.textContent = state.poolConfigSaving ? t("gatcha.poolSaving") : t("gatcha.poolSave");
   }
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
 }
 
 async function openPoolConfigSheet() {
@@ -7311,10 +7914,12 @@ async function openPoolConfigSheet() {
   }
   retireTransientPlaybackModalForModal();
   state.poolConfigSheetOpen = true;
+  remoteModalOpened("poolConfig");
   state.poolConfigSaving = false;
-  state.poolConfigData = state.data?.gatcha_pool_config || {};
+  state.poolConfigData = { ...state.data?.gatcha_pool_config };
   elements.poolConfigSheet.classList.remove("hidden");
   elements.poolConfigSheet.setAttribute("aria-hidden", "false");
+  window.BilikaraCatalogCategories?.resetScopeView(elements.poolConfigScope);
   renderPoolConfigSheet();
   poolConfigSetMessage(t("gatcha.poolLoading"));
   requestAnimationFrame(() => {
@@ -7339,6 +7944,7 @@ function closePoolConfigSheet() {
       return;
     }
     elements.poolConfigSheet?.classList.add("hidden");
+    remoteModalClosed("poolConfig");
     state.poolConfigData = null;
     poolConfigSetMessage("");
   }, 280);
@@ -7348,10 +7954,17 @@ function setPoolConfigChecked(name, checked) {
   document.querySelectorAll(`input[name="${name}"]`).forEach((input) => {
     input.checked = Boolean(checked);
   });
+  window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
 }
 
 function resetPoolConfigControls() {
+  if (window.BilikaraCatalogCategories?.resetCatalogScope(elements.poolConfigScope)) {
+    poolConfigSetMessage("");
+    return;
+  }
   if (state.poolConfigData) {
+    if (state.poolConfigData.scope) state.poolConfigData.scope = "pool";
+    if (elements.poolConfigScope) elements.poolConfigScope.value = "pool";
     state.poolConfigData.excluded_uids = [];
     state.poolConfigData.excluded_favlist_folders = [];
   }
@@ -7379,6 +7992,7 @@ async function submitPoolConfigSheet() {
   }
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
   const payload = {
+    ...(elements.poolConfigScope?.value ? { scope: elements.poolConfigScope.value } : {}),
     uid_weight: uidWeight,
     favlist_weight: 100 - uidWeight,
     excluded_uids: poolConfigExcludedValues("gatcha-pool-uid"),
@@ -7395,6 +8009,7 @@ async function submitPoolConfigSheet() {
     state.poolConfigData = await savePoolConfig(payload);
     if (state.data) {
       state.data.gatcha_pool_config = {
+        scope: state.poolConfigData.scope,
         uid_weight: state.poolConfigData.uid_weight,
         favlist_weight: state.poolConfigData.favlist_weight,
         excluded_uids: state.poolConfigData.excluded_uids || [],
@@ -7430,6 +8045,7 @@ function openReorderConfirmSheet(intent) {
   };
   state.reorderConfirmSaving = false;
   state.reorderConfirmSheetOpen = true;
+  remoteModalOpened("reorderConfirm");
   if (elements.reorderConfirmSheetText) {
     elements.reorderConfirmSheetText.textContent = t("remote.queueOrderMessage", {
       title,
@@ -7457,6 +8073,7 @@ function closeReorderConfirmSheet() {
       return;
     }
     elements.reorderConfirmSheet?.classList.add("hidden");
+    remoteModalClosed("reorderConfirm");
     if (elements.reorderConfirmSheetText) {
       elements.reorderConfirmSheetText.textContent = "";
     }
@@ -7527,10 +8144,11 @@ async function confirmGatchaFavlistSheet() {
   closeGatchaFavlistSheet();
   try {
     const result = await pullGatchaFavlist(intent.uid, folderIds, intent.folders || []);
-    setSourceManagementMessage(messageTarget, result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued") : t("favlist.pullResult", {
-      folders: result?.matched_folder_count || 0,
-      items: result?.item_count || 0,
-    }));
+    const message = result?.queued ? t(result.duplicate ? "gatcha.sourceAlreadyQueued" : "gatcha.sourceQueued")
+      : t("favlist.pullResult", {folders: result?.matched_folder_count || 0, items: result?.item_count || 0});
+    if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, message, result, t)) {
+      setSourceManagementMessage(messageTarget, message);
+    }
     if (state.favlistBrowseData) {
       state.favlistBrowseRenderSignature = "";
       await loadFavlistBrowse({
@@ -7589,6 +8207,7 @@ function renderBindingOption(inputType, name, entry, checked) {
   meta.dataset.durationSeconds = String(entry.duration || 0);
   meta.textContent = entry.duration > 0 ? t("player.durationSeconds", { seconds: entry.duration }) : t("player.durationUnknown");
   copy.append(title, meta);
+  if (name === "binding-audio-page") globalThis.BilikaraPartSelector?.bindingHint?.(copy, input, entry.audio_source);
 
   label.append(input, copy);
   return label;
@@ -7648,15 +8267,14 @@ async function confirmBindingSheet() {
     }
     applyStateSnapshot(result.data, { forceRender: true });
     closeBindingSheet();
-    if (["search", "lark", "shared", "local", "categories", "name", "artist", "uids", "favorites"].includes(source)) {
+    if (["search", "shared", "local", "categories", "name", "artist", "uids", "favorites"].includes(source)) {
       searchDetailController?.close({ immediate: true });
     }
     if (intent.clearInput) {
       elements.urlInput.value = "";
     }
     if (intent.source === "gatcha") {
-      state.gatchaCandidate = null;
-      renderGatchaView();
+      clearGatchaCandidate();
     }
     setAppMessage(intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail"));
   } catch (error) {
@@ -7732,7 +8350,14 @@ async function commitRemoteVolumeSettings(payload, requestSeq) {
     if (requestSeq !== state.remoteVolumeSaveSeq) {
       return;
     }
+    if (payload.expected_receiver_connection !== undefined) {
+      state.remoteLocalVolumePercent = null;
+      state.remoteLocalMuted = null;
+    }
     applyStateSnapshot(nextData);
+    if (payload.expected_receiver_connection !== undefined) {
+      renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
+    }
     return true;
   } catch (error) {
     if (requestSeq !== state.remoteVolumeSaveSeq) {
@@ -7748,14 +8373,18 @@ async function commitRemoteVolumeSettings(payload, requestSeq) {
 }
 
 async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options = {}) {
+  const volumeControl = globalThis.BilikaraVolumeControl;
+  const output = state.data?.media_output;
+  if (volumeControl?.networkVolumeUnavailable(output)) return false;
+  const receiver = volumeControl?.receiverMode(output);
   const payload = {};
   if (volumePercent !== undefined) {
     const boundedVolumePercent = boundedRemoteVolumePercent(volumePercent);
     if (boundedVolumePercent === null) {
       return;
     }
-    payload.volume_percent = boundedVolumePercent;
-    payload.expected_item_incarnation_id = state.data?.current_item?.item_incarnation_id || "";
+    payload.volume_percent = receiver ? Math.min(100, boundedVolumePercent) : boundedVolumePercent;
+    if (!receiver) payload.expected_item_incarnation_id = state.data?.current_item?.item_incarnation_id || "";
   }
   if (isMuted !== undefined) {
     payload.is_muted = Boolean(isMuted);
@@ -7764,6 +8393,12 @@ async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options 
     return;
   }
 
+  if (receiver) {
+    payload.expected_receiver_connection = volumeControl.receiverConnection(output);
+    if (state.remoteVolumeCommitTimer && payload.volume_percent === undefined && state.remoteLocalVolumePercent !== null) {
+      payload.volume_percent = state.remoteLocalVolumePercent;
+    }
+  }
   const requestSeq = markRemoteVolumeWrite(payload);
   renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   if (options.debounce) {
@@ -7924,7 +8559,21 @@ function renderPlayerControls(currentItem, playbackMode) {
   playbackRestartMenu?.refresh();
   if (!currentItem) {
     state.playerControlsRenderSignature = "__empty__";
-    elements.playerControlPanel.classList.add("hidden");
+    elements.playerControlPanel.classList.remove("hidden");
+    for (const button of elements.playerControlPanel.querySelectorAll("button[data-control-action]")) {
+      button.disabled = true;
+      button.removeAttribute("aria-busy");
+    }
+    const toggle = elements.playerControlPanel.querySelector('[data-control-action="toggle-play"]');
+    if (toggle) {
+      toggle.setAttribute("aria-pressed", "false");
+      toggle.setAttribute("aria-label", t("remote.play"));
+      toggle.setAttribute("title", t("remote.play"));
+      toggle.classList.add("is-paused"); toggle.classList.remove("is-playing");
+      toggle.querySelector('[data-player-icon="play"]')?.classList.remove("hidden");
+      toggle.querySelector('[data-player-icon="pause"]')?.classList.add("hidden");
+    }
+    if (elements.playbackSheetSeek) { elements.playbackSheetSeek.disabled = true; elements.playbackSheetSeek.removeAttribute("aria-busy"); }
     if (typeof clearRemoteIssueByPrefix === "function") {
       clearRemoteIssueByPrefix("player-control-unsupported");
       clearRemoteIssueByPrefix("player-control-cache-pending");
@@ -8039,6 +8688,7 @@ function renderListHeader(playlist, history) {
     return Number.isSafeInteger(limit?.total) && limit.total > shown && limit.shown === shown
       ? `${shown}/${limit.total}` : shown;
   };
+  const showStats = isHistoryView && state.data?.capabilities?.stats === true;
   const playlistCount = displayCount("playlist", playlist.length);
   const historyCount = displayCount("history", history.length);
   const signature = JSON.stringify({
@@ -8046,6 +8696,7 @@ function renderListHeader(playlist, history) {
     view: state.listView,
     playlistLength: playlistCount,
     historyLength: historyCount,
+    showStats,
   });
   if (signature === state.listHeaderRenderSignature) {
     return;
@@ -8065,7 +8716,9 @@ function renderListHeader(playlist, history) {
   elements.historyViewButton.classList.toggle("active", isHistoryView);
   elements.historyViewButton.setAttribute("aria-selected", String(isHistoryView));
   elements.resortPlaylistButton?.classList.toggle("hidden", isHistoryView);
-  elements.historyExportButton?.classList.toggle("hidden", !isHistoryView);
+  document.getElementById("history-stats-button")?.classList.toggle("hidden", !showStats);
+  elements.historyExportButton?.classList.toggle("hidden", !isHistoryView ||
+    /\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) || typeof window.BilikaraRemoteMode?.postMessage === "function");
   setTextContent(elements.queueViewButton, "list.title");
   setTextContent(elements.historyViewButton, "history.title");
 }
@@ -8130,9 +8783,7 @@ function renderQueue(playlist) {
     }
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
-    const requesterText = requesterBadgeText(item.requester_name);
-    requesterNode.textContent = requesterText;
-    requesterNode.classList.toggle("hidden", !requesterText);
+    renderListRequester(requesterNode, item.requester_name);
     syncQueueItemCacheStatus(node, item);
     elements.queueList.appendChild(node);
   });
@@ -8224,7 +8875,11 @@ function shouldShowRetryButton(item) {
     delete state.retryActivityById[itemId];
     return true;
   }
-  if (item.cache_status !== "downloading") {
+  const tracks = item.cache_download_tracks;
+  if (item.cache_status !== "downloading" || (
+    Array.isArray(tracks) && tracks.length > 0
+    && tracks.every(track => track?.phase === "validating" || track?.phase === "ready")
+  )) {
     delete state.retryActivityById[itemId];
     return false;
   }
@@ -8239,7 +8894,7 @@ function shouldShowRetryButton(item) {
     || lastActivity > Number(previous.lastActivity || 0)
     || cacheSizeBytes > Number(previous.cacheSizeBytes || 0)
     || cacheProgress > Number(previous.cacheProgress || 0)
-    || cacheMessage !== String(previous.cacheMessage || "");
+    || (!lastActivity && cacheMessage !== String(previous.cacheMessage || ""));
 
   const observedAt = hasFreshActivity ? now : Number(previous?.observedAt || 0);
 
@@ -8252,7 +8907,20 @@ function shouldShowRetryButton(item) {
   };
 
   if (observedAt <= 0) return false;
-  return now - observedAt >= 5; // stalledRetrySeconds = 5
+  const deadline = observedAt + 5;
+  if (now >= deadline) return true;
+  // An idle download produces no SSE progress frames. Wake once at the
+  // earliest pending deadline and recheck the latest accepted snapshot.
+  if (!state.retryButtonTimer || deadline < state.retryButtonDeadline) {
+    window.clearTimeout(state.retryButtonTimer);
+    state.retryButtonDeadline = deadline;
+    state.retryButtonTimer = window.setTimeout(() => {
+      state.retryButtonTimer = null;
+      syncCurrentCacheState(state.data?.current_item);
+      renderQueueCacheStatus(state.data?.playlist);
+    }, Math.ceil((deadline - now) * 1000));
+  }
+  return false;
 }
 
 function syncQueueItemRetryButton(node, item) {
@@ -8625,9 +9293,7 @@ function renderHistory(history) {
     applyStaticI18n(node);
     node.querySelector(".history-title").textContent = entry.display_title;
     const requesterNode = node.querySelector(".history-requester");
-    const requesterText = requesterBadgeText(entry.requester_name);
-    requesterNode.textContent = requesterText;
-    requesterNode.classList.toggle("hidden", !requesterText);
+    renderListRequester(requesterNode, entry.requester_name);
     node.querySelector(".history-time").textContent = formatHistoryTime(entry.requested_at);
     node.querySelector(".history-count").textContent = t("history.requestCount", { count: entry.request_count });
     node.querySelectorAll("button").forEach((button) => {
@@ -8638,9 +9304,12 @@ function renderHistory(history) {
       if (menu) {
         menu.classList.remove("hidden");
         menu.classList.add("no-animate");
+        menu.parentElement.querySelector('[data-action="toggle-menu"]')?.setAttribute("aria-expanded", "true");
       }
     }
     elements.historyList.appendChild(node);
+    const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
+    if (openMenu) window.BilikaraMediaList?.trackActions(openMenu, true);
   });
 }
 
@@ -8799,8 +9468,7 @@ async function addByUrl(url, position = "tail", source = "search") {
     }
     applyStateSnapshot(result.data, { forceRender: true });
     if (source === "gatcha") {
-      state.gatchaCandidate = null;
-      renderGatchaView();
+      clearGatchaCandidate();
     }
     setAppMessage(t("request.success"));
     return true;
@@ -8827,7 +9495,7 @@ async function addByUrl(url, position = "tail", source = "search") {
 
 async function confirmGatchaCandidate() {
   const button = elements.gatchaConfirmButton;
-  if (!button || button.disabled || state.submitting || !state.gatchaCandidate?.url) {
+  if (!button || button.disabled || state.submitting || state.gatchaDrawBusy || !state.gatchaCandidate?.url) {
     return false;
   }
 
@@ -8963,7 +9631,7 @@ async function sendPlayerNext() {
   renderPlayerControls(state.data?.current_item, frontendPlaybackMode(state.data?.playback_mode));
 }
 
-function disconnectClient() {
+function flushClientPendingRatings() {
   // Flush any pending auto-ratings before disconnecting so songs that
   // crossed the threshold but never got a deferred flush (e.g. the last
   // song in the session) still get their auto score=5 submitted.
@@ -8972,6 +9640,10 @@ function disconnectClient() {
   } catch (error) {
     console.warn("Failed to flush pending auto-ratings on disconnect:", error);
   }
+}
+
+function disconnectClient() {
+  flushClientPendingRatings();
   clearStateFallbackTimer();
   closeEventStream();
   if (window.BilikaraRemoteTransport?.mode === "internet") {
@@ -9108,6 +9780,8 @@ elements.favlistGrid?.addEventListener("click", async (event) => {
 });
 
 elements.favlistBrowseBack?.addEventListener("click", () => {
+  state.favlistBrowseSeq += 1;
+  state.favlistBrowseLoading = false;
   state.favlistBrowseSelectedFolderId = "";
   if (elements.favlistSearchQuery) {
     elements.favlistSearchQuery.value = "";
@@ -9218,6 +9892,7 @@ elements.remoteRequestDiscoverPanel?.addEventListener("click", async (event) => 
   const categoryBackButton = event.target.closest("[data-category-browse-back]");
   if (categoryBackButton && elements.remoteRequestDiscoverPanel.contains(categoryBackButton)) {
     state.categoryBrowseSeq += 1;
+    state.categoryBrowseLoading = false;
     state.categoryBrowseSelectedId = "";
     state.categoryBrowseQuery = "";
     state.categoryBrowseItems = [];
@@ -9332,17 +10007,17 @@ elements.remoteRequestDiscoverPanel?.addEventListener("click", async (event) => 
   }
 });
 
-elements.larkSearchQuery?.addEventListener("input", () => {
-  canonicalBilikaraSearch.query = String(elements.larkSearchQuery?.value || "");
+elements.sharedSearchQuery?.addEventListener("input", () => {
+  canonicalBilikaraSearch.query = String(elements.sharedSearchQuery?.value || "");
 });
 
-elements.larkSearchForm?.addEventListener("submit", async (event) => {
+elements.sharedSearchForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  await executeCanonicalBilikaraSearch(elements.larkSearchQuery?.value);
+  await executeCanonicalBilikaraSearch(elements.sharedSearchQuery?.value);
 });
 
-elements.larkSearchResults?.addEventListener("click", async (event) => {
-  if (openSearchResultDetail(event, elements.larkSearchResults, "shared")) {
+elements.sharedSearchResults?.addEventListener("click", async (event) => {
+  if (openSearchResultDetail(event, elements.sharedSearchResults, "shared")) {
     return;
   }
   const button = event.target.closest("button[data-url]");
@@ -9355,7 +10030,7 @@ elements.larkSearchResults?.addEventListener("click", async (event) => {
   button.setAttribute("aria-busy", "true");
   button.textContent = t("search.adding") || "添加中...";
   try {
-    await addByUrl(String(button.dataset.url || ""), "tail", "lark");
+    await addByUrl(String(button.dataset.url || ""), "tail", "shared");
   } finally {
     button.disabled = wasDisabled;
     button.removeAttribute("aria-busy");
@@ -9385,6 +10060,8 @@ elements.sourcesFollowGrid?.addEventListener("click", async (event) => {
 });
 
 elements.sourcesFollowBack?.addEventListener("click", () => {
+  state.followBrowseSeq += 1;
+  state.followBrowseLoading = false;
   state.followBrowseSelectedUid = "";
   if (elements.sourcesFollowSearchQuery) {
     elements.sourcesFollowSearchQuery.value = "";
@@ -9467,6 +10144,235 @@ elements.themeSwitch?.addEventListener("click", (event) => {
   applyTheme(button.dataset.theme);
 });
 
+// Android scopes this bridge to the scanned origin. The server platform
+// marker describes the machine hosting the page, not this Remote device.
+const modeExit = document.getElementById("remote-mode-exit");
+const modeBridge = window.BilikaraRemoteMode;
+if (modeExit && typeof modeBridge?.postMessage === "function" &&
+    document.documentElement.dataset.webviewMode !== "legacy" &&
+    !/(?:Chrome|Chromium)\/83\./.test(navigator.userAgent)) {
+  const notifyMode = action => modeBridge.postMessage(JSON.stringify({action}));
+  window.bilikaraRemoteBack = () => {
+    const focused = document.activeElement || document.body;
+    const dialog = focused.closest("dialog[open]") || document.querySelector("dialog[open]");
+    // A modal owns Back even if a sheet behind it also handles Escape.
+    if (dialog) {
+      if (dialog.querySelector(".info-trigger-wrap.is-visible") && closeRemoteContextualInfo()) return true;
+      if (dialog === elements.historyExportDialog) closeHistoryExportDialog();
+      else if (dialog.dispatchEvent(new Event("cancel", {cancelable:true}))) dialog.close();
+      return true;
+    }
+    // Registration has no dismiss action. Offer the native exit confirmation
+    // instead of trapping Back or abandoning an identity draft immediately.
+    if (remoteIdentityModalIsOpen() && !state.remoteIdentity.registered ||
+      document.querySelector(".internet-remote-join-overlay:not(.hidden)")) return "confirm-exit";
+    const escape = new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true});
+    if (!focused.dispatchEvent(escape)) return true;
+    if (state.openQueueMenuId || state.openHistoryMenuId) { closeOpenMenus(); return true; }
+    return false;
+  };
+  modeExit.addEventListener("click", () => notifyMode("exit-remote-mode"));
+  document.getElementById("remote-identity-mode-exit")
+    ?.addEventListener("click", () => notifyMode("exit-remote-mode"));
+  // The identity is fetched asynchronously; its render applies this flag.
+  state.remoteModeExitAvailable = true;
+  const showModeExit = () => {
+    modeExit.hidden = false;
+    try { notifyMode("hello"); } catch { modeExit.hidden = true; }
+  };
+  showModeExit();
+  window.addEventListener("pageshow", showModeExit);
+}
+
+elements.menuReconnect?.addEventListener("click", reconnectRemote);
+elements.issueReconnect?.addEventListener("click", reconnectRemote);
+const leaveRoomButton = document.getElementById("remote-menu-leave");
+if (window.BilikaraRemoteTransport?.leaveBrowserRoom && leaveRoomButton) {
+  leaveRoomButton.hidden = false;
+  leaveRoomButton.addEventListener("click", async () => {
+    if (leaveRoomButton.disabled) return;
+    leaveRoomButton.disabled = true;
+    leaveRoomButton.setAttribute("aria-busy", "true");
+    try {
+      await window.BilikaraRemoteTransport.leaveBrowserRoom();
+    } finally {
+      leaveRoomButton.disabled = false;
+      leaveRoomButton.removeAttribute("aria-busy");
+    }
+  });
+}
+const lanRescanButton = document.getElementById("remote-issue-rescan");
+// Browser room re-entry. A secure page (the public HTTPS room, localhost)
+// scans live with the shared camera decoder; plain-HTTP LAN pages cannot open
+// a camera, so the same sheet offers the system camera capture and the photo
+// library. The App hands rescanning to its Host, whose scanner is live.
+const rescanDialog = document.getElementById("remote-rescan-dialog");
+const rescanStatus = document.getElementById("remote-rescan-status");
+const rescanLive = () => window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === "function";
+// round: one opening of the sheet. ticket: the current camera/photo task.
+// idleKey: the message to restore when a task is cancelled (camera failure,
+// missing camera API, or nothing).
+let rescanScanner = null, rescanRound = 0, rescanTicket = 0, rescanCameraFailed = false, rescanOpener = null;
+let rescanIdleKey = "", rescanIdleError = false;
+function rescanMessage(key, isError = false) {
+  if (key) rescanStatus.dataset.i18n = key;
+  else delete rescanStatus.dataset.i18n;
+  rescanStatus.classList.toggle("is-error", Boolean(key && isError));
+  setTextContent(rescanStatus, key || "");
+  if (!key) rescanStatus.textContent = "";
+}
+function rescanError(error) {
+  if (!rescanDialog.open || error?.name === "AbortError") return;
+  const key = error?.copyKey || `ktv.error.${error?.code || "qr_read"}`;
+  if (["camera_permission", "camera_secure"].includes(error?.code)) {
+    rescanCameraFailed = true;
+    rescanIdleKey = key;
+    rescanIdleError = true;
+  }
+  rescanMessage(key, true);
+}
+// A photo decode owns both controls. Opening the camera owns only its own
+// control, so the library stays usable while a permission prompt is pending.
+async function rescanAcquire(control, work, pendingKey, exclusive = true) {
+  if (!control || control.disabled || !rescanDialog.open) return;
+  const ticket = ++rescanTicket;
+  if (exclusive) rescanScanner.setDisabled(true);
+  else control.disabled = true;
+  control.setAttribute("aria-busy", "true");
+  rescanMessage(pendingKey);
+  try {
+    await work();
+  } catch (error) {
+    if (ticket === rescanTicket) rescanError(error);
+  } finally {
+    if (ticket === rescanTicket || !rescanDialog.open) {
+      rescanScanner.setDisabled(false);
+      control.removeAttribute("aria-busy");
+    } else if (!exclusive) {
+      // A newer action (for example a photo) took over; release only this control.
+      control.removeAttribute("aria-busy");
+      if (!rescanScanner.gallery.hasAttribute("aria-busy")) control.disabled = false;
+    }
+  }
+}
+function startRescanCamera() {
+  const capture = rescanScanner.capture;
+  if (!rescanLive() || rescanCameraFailed) {
+    // No live camera here: the capture control opens the system camera.
+    rescanScanner.captureInput.value = "";
+    rescanScanner.captureInput.click();
+    return;
+  }
+  void rescanAcquire(capture, async () => {
+    await rescanScanner.camera();
+    if (rescanDialog.open && !rescanScanner.video.hidden) rescanMessage("remote.rescanAim");
+  }, "remote.rescanStarting", false);
+}
+function enterScannedRoom(raw, round) {
+  // A late decode from a closed or replaced sheet never navigates.
+  if (round !== rescanRound || !rescanDialog.open) return;
+  const result = window.BilikaraKtvScanner.classifyRemoteTarget(raw);
+  if (!result.target) throw Object.assign(new Error(), {copyKey:`remoteMode.${result.kind}`});
+  window.BilikaraRemoteTransport?.forgetRoom?.();
+  closeRescan();
+  // A new invitation on the same public path must start a new document.
+  if (new URL(result.target).pathname === location.pathname && new URL(result.target).origin === location.origin) {
+    history.replaceState(null, "", result.target);
+    location.reload();
+  } else location.assign(result.target);
+}
+function ensureRescanScanner() {
+  if (rescanScanner) return rescanScanner;
+  rescanScanner = window.BilikaraKtvScanner.surface({
+    root: document.getElementById("remote-rescan-view"), prefix: "remote-rescan", translate: t,
+    onDecode: raw => {
+      try { enterScannedRoom(raw, rescanRound); } catch (error) { rescanError(error); }
+    },
+    onError: rescanError,
+    onCamera: startRescanCamera,
+    onFile: (file, input) => void rescanAcquire(input === rescanScanner.captureInput ? rescanScanner.capture : rescanScanner.gallery,
+      () => rescanScanner.file(file), "remote.photoReading").finally(() => { input.value = ""; }),
+  });
+  return rescanScanner;
+}
+function rescanRemote(event) {
+  if (state.remoteModeExitAvailable && modeBridge) {
+    modeBridge.postMessage(JSON.stringify({action:"rescan-remote-mode"}));
+    return;
+  }
+  if (!rescanDialog || rescanDialog.open) return;
+  ensureRescanScanner();
+  rescanRound++;
+  rescanOpener = event?.target instanceof Element ? event.target
+    : document.querySelector(".internet-remote-join-overlay:not(.hidden) [data-browser-rescan]") || lanRescanButton;
+  rescanCameraFailed = false;
+  // Only a plain-HTTP page gets the LAN explanation; a secure page without a
+  // camera API says live scanning is unavailable in this browser.
+  document.getElementById("remote-rescan-info-wrap").hidden = window.isSecureContext;
+  rescanIdleKey = window.isSecureContext && !rescanLive() ? "remote.rescanUnavailable" : "";
+  rescanIdleError = false;
+  rescanMessage(rescanIdleKey);
+  setRemoteMenuOpen(false);
+  retireTransientPlaybackModalForModal();
+  rescanDialog.showModal();
+  remoteModalOpened("rescan");
+  document.getElementById("remote-rescan-close").focus({preventScroll:true});
+  if (rescanLive()) startRescanCamera();
+}
+function stopRescanCamera() {
+  rescanTicket++;
+  if (!rescanScanner) return;
+  rescanScanner.stop();
+  rescanScanner.setDisabled(false);
+  for (const control of [rescanScanner.capture, rescanScanner.gallery]) control.removeAttribute("aria-busy");
+}
+window.addEventListener("remote-rescan", rescanRemote);
+lanRescanButton?.addEventListener("click", rescanRemote);
+// Release the camera and finish this round before the dialog's asynchronous
+// close event; a later close event of an older round must not touch a new one.
+function closeRescan() {
+  stopRescanCamera();
+  if (!rescanDialog.open) return;
+  rescanRound++;
+  rescanDialog.close();
+}
+// The original room came back (Internet ready, or a LAN snapshot after a
+// failure): the recovered connection wins and a pending scan is abandoned.
+function closeRescanForRecovery() {
+  if (rescanDialog?.open) closeRescan();
+}
+document.getElementById("remote-rescan-close")?.addEventListener("click", closeRescan);
+rescanDialog?.addEventListener("cancel", event => {
+  event.preventDefault();
+  closeRescan();
+});
+rescanDialog?.addEventListener("close", () => {
+  if (rescanDialog.open) return;
+  stopRescanCamera();
+  rescanMessage("");
+  closeRemoteContextualInfo();
+  const opener = rescanOpener;
+  rescanOpener = null;
+  if (opener?.isConnected && opener.getClientRects().length && !opener.disabled && !opener.closest("[inert]")) {
+    opener.focus({preventScroll:true});
+  }
+  remoteModalClosed("rescan");
+});
+// The scan sheet joins the shared modal key dispatcher: it owns Tab and
+// Escape only while it is the most recently opened layer still open.
+registerRemoteModal("rescan", {rank: 9, native: true, isOpen: () => Boolean(rescanDialog?.open),
+  root: () => rescanDialog, initialFocus: () => document.getElementById("remote-rescan-close"),
+  escape: () => closeRescan()});
+// The camera never runs in the background; a sheet still open on return resumes it.
+// A photo decode cancelled by hiding restores the idle message, not "reading".
+function syncRescanVisibility() {
+  if (!rescanDialog?.open || !rescanScanner) return;
+  if (document.hidden) {
+    stopRescanCamera();
+    rescanMessage(rescanIdleKey, rescanIdleError);
+  } else if (rescanLive() && !rescanCameraFailed) startRescanCamera();
+}
+window.addEventListener("pagehide", () => { if (rescanDialog) closeRescan(); });
 elements.remoteMenuToggle?.addEventListener("click", () => {
   setRemoteMenuOpen(!state.remoteMenuOpen);
 });
@@ -9729,7 +10635,7 @@ document.addEventListener("click", (event) => {
       closeRemoteContextualInfo();
       setRemoteContextualInfoVisible(wrap, { pinned: true });
     }
-  } else if (!event.target.closest(".remote-contextual-info-region")) {
+  } else if (!event.target.closest(".remote-tooltip-bubble")) {
     closeRemoteContextualInfo();
   }
 
@@ -9753,6 +10659,7 @@ document.addEventListener("keydown", (event) => {
     if (state.remoteMenuOpen) {
       setRemoteMenuOpen(false, { restoreFocus: true });
       event.preventDefault();
+      event.stopImmediatePropagation();
     }
   }
 });
@@ -9762,7 +10669,10 @@ window.addEventListener("resize", positionAudioVariantPopover);
 window.addEventListener("resize", handlePlaybackSheetViewportChange);
 window.addEventListener("resize", schedulePlaybackDockMarquee);
 window.visualViewport?.addEventListener("resize", handlePlaybackSheetViewportChange);
-window.addEventListener("scroll", scheduleRemoteContextualTooltipPositionSync, true);
+window.addEventListener("blur", () => closeRemoteContextualInfo());
+window.addEventListener("scroll", event => {
+  if (!event.target.closest?.(".remote-tooltip-bubble")) closeRemoteContextualInfo();
+}, true);
 for (const scroller of [elements.playbackSheetBody, elements.playbackSheetPrimary, elements.playbackSheetSecondary]) {
   scroller?.addEventListener("scroll", () => {
     if (state.audioVariantBarExpanded && scroller.contains(elements.audioVariantBar)) {
@@ -9830,11 +10740,13 @@ elements.remoteAvOffsetInput?.addEventListener("keydown", async (event) => {
 globalThis.BilikaraVolumeControl?.bind({
   slider: elements.remoteVolumeSlider,
   value: elements.remoteVolumeValue,
+  mute: elements.remoteVolumeMuteButton,
   t,
   getValue: () => currentRemoteVolumePercent(),
   getAutomatic: () => state.data?.automatic_volume,
   bindInfo: (region) => bindRemoteContextualInfo(region),
   closeInfo: () => closeRemoteContextualInfo(),
+  modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed },
   onInput: (percent) => setRemoteVolumeSettings({
     volumePercent: percent,
     isMuted: currentRemoteMuted(),
@@ -9843,6 +10755,12 @@ globalThis.BilikaraVolumeControl?.bind({
     volumePercent: percent,
     isMuted: currentRemoteMuted(),
   }),
+  // Inline -/+: rapid presses merge into one write; a nonzero result unmutes
+  // and 0 keeps the mute state, matching the Host.
+  onStep: (percent) => setRemoteVolumeSettings({
+    volumePercent: percent,
+    isMuted: percent > 0 ? false : currentRemoteMuted(),
+  }, { debounce: true }),
 });
 
 elements.remoteVolumeMuteButton?.addEventListener("click", async () => {
@@ -10017,8 +10935,20 @@ elements.poolConfigSheetBackdrop?.addEventListener("click", () => {
   closePoolConfigSheet();
 });
 
+elements.poolConfigScope?.addEventListener("change", ({ currentTarget }) => {
+  if (state.poolConfigData) state.poolConfigData.scope = currentTarget.value;
+  window.BilikaraCatalogCategories.updatePoolVisibility(currentTarget, currentTarget.value);
+});
 elements.poolConfigWeightSlider?.addEventListener("input", () => {
   updatePoolConfigWeightLabel();
+});
+// Column heads count the selected sources as the user ticks them.
+[elements.poolConfigUidOptions, elements.poolConfigFavlistOptions].forEach((list) => {
+  list?.addEventListener("change", (event) => {
+    if (event.target?.matches?.('input[type="checkbox"]')) {
+      window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
+    }
+  });
 });
 
 elements.poolConfigSheetReset?.addEventListener("click", () => {
@@ -10083,6 +11013,7 @@ let restartControlSync = null;
 playbackRestartMenu = globalThis.BilikaraPlaybackRestart?.create({
   firstUse: globalThis.BilikaraPlaybackRestart.firstUseStore?.("remote") || null,
   canShowHint: () => playbackSheetIsOpen() && !anotherRemoteModalIsOpen() && !playbackSheetGesture?.active,
+  handleEscape: false, // The playback layer of the modal key dispatcher closes it.
   anchor: elements.playerControlPanel.querySelector('[data-control-action="next-track"]'),
   iconSource: elements.playerControlPanel.querySelector('[data-control-action="seek-relative"][data-delta="-15"]'),
   getContext: remoteRestartContext, label: t,
@@ -10116,44 +11047,17 @@ async function handleAudioVariantSelection(event) {
   if (button.dataset.itemId !== currentItem.id) {
     return;
   }
-
-  setAudioVariantPopoverOpen(false);
-
   if (button.dataset.bound !== "true") {
-    const page = Number(button.dataset.page || 0);
-    const requesterName = selectedRequesterName();
-    if (!page || state.submitting) {
-      return;
-    }
-    if (!requesterName) {
-      setFormMessage(t("session.requireRequester"), true);
-      return;
-    }
-    try {
-      state.submitting = true;
-      const result = await submitAddRequestWithDuplicateConfirm(
-        currentItem.original_url || currentItem.resolved_url,
-        "tail",
-        requesterName,
-        {
-          selectedVideoPage: page,
-          selectedAudioPages: [page],
-        },
-      );
-      if (result.cancelled) {
-        setFormMessage(t("remote.cancelledDuplicate"));
-        return;
-      }
-      applyStateSnapshot(result.data, { forceRender: true });
-      setFormMessage(t("player.partAddedToCache"));
-    } catch (error) {
-      setFormMessage(error.message, true);
-    } finally {
-      state.submitting = false;
-    }
+    await window.BilikaraPartSelector.cacheAudio({
+      item: currentItem, page: Number(button.dataset.page), snapshot: state.data,
+      post: apiPostExactStateCommand,
+      refresh: () => renderAudioVariantBar(state.data?.current_item, frontendPlaybackMode(state.data?.playback_mode)),
+      reportError: message => setFormMessage(message, true),
+    });
     return;
   }
 
+  setAudioVariantPopoverOpen(false);
   if (audioVariantSwitchLocked()) {
     return;
   }
@@ -10164,6 +11068,7 @@ async function handleAudioVariantSelection(event) {
     return;
   }
 
+  const remux = state.data?.media_output?.audio_track_switch === "remux";
   try {
     state.audioVariantSwitchInFlight = true;
     state.audioVariantSwitchUnlockAt = Date.now() + audioVariantSwitchDebounceMs;
@@ -10176,12 +11081,14 @@ async function handleAudioVariantSelection(event) {
     if (outcome.commandApplied) {
       const activeItem = state.data?.current_item;
       const activeVariant = activeItem ? selectedAudioVariantForItem(activeItem) : null;
-      setFormMessage(t("player.switchedPart", { part: activeVariant?.label || nextVariantId }));
+      if (!remux || activeVariant?.id === nextVariantId) {
+        setFormMessage(t("player.switchedPart", { part: activeVariant?.label || nextVariantId }));
+      }
     } else {
       state.audioVariantSwitchUnlockAt = 0;
     }
   } catch (error) {
-    setFormMessage(error.message, true);
+    setFormMessage(window.BilikaraPartSelector.selectionError(error), true);
   } finally {
     state.audioVariantSwitchInFlight = false;
     scheduleAudioVariantSwitchUnlock();
@@ -10333,12 +11240,24 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
   }
 });
 
+window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { headers: clientHeaders(), signal }),
+  modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed } });
+
+window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
+window.addEventListener("resize", positionDuplicateDialog);
+window.visualViewport?.addEventListener("resize", positionDuplicateDialog);
+window.visualViewport?.addEventListener("scroll", positionDuplicateDialog);
+window.addEventListener("pagehide", () => {
+  if (elements.duplicateDialog.open) elements.duplicateDialog.close("cancel");
+});
 elements.historyExportButton?.addEventListener("click", openHistoryExportDialog);
 elements.historyExportClose?.addEventListener("click", closeHistoryExportDialog);
+elements.historyExportSource?.addEventListener("change", syncHistoryExportPreview);
 elements.historyExportDialog?.addEventListener("close", () => {
   if (elements.historyExportDialog.open) return;
   unlockPlaybackSheetDocumentScroll();
   if (historyExportRestoreFocus) elements.historyExportButton?.focus({ preventScroll: true });
+  remoteModalClosed("historyExport");
 });
 elements.historyExportDialog?.addEventListener("click", (event) => {
   if (event.target !== elements.historyExportDialog) return;
@@ -10371,7 +11290,10 @@ elements.historyList.addEventListener("click", async (event) => {
       if (isHidden) {
         content.classList.remove("hidden");
         content.classList.remove("no-animate");
+        window.BilikaraMediaList?.trackActions(content, true);
         state.openHistoryMenuId = button.dataset.url;
+        button.setAttribute("aria-expanded", "true");
+        if (event.detail === 0) content.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
       }
     }
     return;
@@ -10391,65 +11313,17 @@ document.addEventListener("click", (event) => {
   }
 });
 
+// Modal layers (identity, confirmations, export, rating, binding and playback
+// sheets, scan, KTV) are dispatched in opening order by the modal key
+// dispatcher above. Only non-modal popups remain here.
 document.addEventListener("keydown", (event) => {
-  if (remoteIdentityModalIsOpen()) {
-    if (event.key === "Tab") {
-      trapFocusWithin(elements.remoteIdentityModal, event, elements.remoteIdentityInput);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      closeRemoteIdentityRename();
-    }
-    return;
-  }
-  if (elements.historyExportDialog?.open) {
-    if (event.key === "Tab") {
-      trapFocusWithin(elements.historyExportDialog, event, elements.historyExportClose);
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      closeHistoryExportDialog();
-    }
-    return;
-  }
-  if (event.key === "Tab") {
-    if (state.ratingPromptElement) {
-      trapFocusWithin(
-        state.ratingPromptElement,
-        event,
-        state.ratingPromptElement.querySelector(".rating-close"),
-      );
-      return;
-    }
-    if (state.bindingSheetOpen) {
-      trapFocusWithin(elements.bindingSheet, event, elements.bindingSheetClose);
-      return;
-    }
-    if (playbackSheetIsOpen()) {
-      trapFocusWithin(elements.playbackSheetPanel, event, elements.playbackSheetCollapse);
-    }
-    return;
-  }
-
   if (event.key !== "Escape") {
     return;
   }
-  if (state.ratingPromptElement) {
-    closeRatingPrompt({ submit: false });
-  } else if (state.audioVariantBarExpanded) {
+  if (state.audioVariantBarExpanded) {
     setAudioVariantPopoverOpen(false, { restoreFocus: true });
-  } else if (playbackSheetIsOpen()) {
-    closePlaybackSheet();
-  } else if (state.reorderConfirmSheetOpen) {
-    closeReorderConfirmSheet();
-  } else if (state.poolConfigSheetOpen) {
-    closePoolConfigSheet();
-  } else if (state.gatchaFavlistSheetOpen) {
-    closeGatchaFavlistSheet();
-  } else if (state.bindingSheetOpen) {
-    closeBindingSheet();
+  } else if (state.openQueueMenuId || state.openHistoryMenuId) {
+    closeOpenMenus({ restoreFocus: true });
   } else {
     return;
   }
@@ -10457,16 +11331,65 @@ document.addEventListener("keydown", (event) => {
   event.stopImmediatePropagation();
 });
 
+window.addEventListener("bilikara:requester-appearance", () => {
+  schedulePlaybackDockMarquee();
+  if (playbackSheetIsOpen()) schedulePlaybackSheetAdaptiveLayout({ force: true });
+});
+
+async function recoverLanForeground() {
+  if (window.BilikaraRemoteTransport?.mode === "internet" || document.hidden || !state.lanStreamStarted ||
+      state.foregroundProbe || state.finishManualReconnect) return;
+  const now = Date.now();
+  const healthy = () => state.eventStreamHealthy && state.eventSource?.readyState === 1;
+  if ((healthy() && now - state.eventStreamLastFrameAt < 3000) || now - state.lastLanForeground < 1000) return;
+  state.lastLanForeground = now;
+  state.foregroundProbe = true;
+  state.lanSnapshotReads?.forEach(controller => controller.abort());
+  clearStateFallbackTimer();
+  clearEventStreamReconnectTimer();
+  try {
+    await fetchState({ force: false });
+    const maxAge = state.data?.capabilities?.event_heartbeat ? nativeEventStreamDeadlineMs : 15_000;
+    if (healthy() && Date.now() - state.eventStreamLastFrameAt < maxAge) return;
+  } catch { /* The old stream can look open even after a failed probe. */ }
+  finally { state.foregroundProbe = false; }
+  if (state.disconnectSent || state.remoteSessionReentering || state.finishManualReconnect) return;
+  startLanRecoveryWindow();
+  window.BilikaraKtvRemote?.away();
+  state.eventStreamRetryMs = eventStreamInitialRetryMs;
+  connectStateStream();
+}
+
 document.addEventListener("visibilitychange", () => {
+  if (window.BilikaraRemoteTransport?.mode !== "internet") {
+    state.lanDisplaySuspended = document.hidden;
+    if (document.hidden) {
+      window.clearTimeout(state.foregroundWindow);
+      state.foregroundWindow = null;
+    } else renderRemoteConnectionStatus();
+  }
   if (document.hidden) {
     clearViewportScaleResetTimers();
     blurActiveEditableElement();
     return;
   }
+  void recoverLanForeground();
   scheduleViewportScaleReset();
 });
+document.addEventListener("visibilitychange", syncRescanVisibility);
 
-window.addEventListener("pageshow", () => {
+window.addEventListener("pageshow", event => {
+  if (event?.persisted) {
+    // Keeping a page in BFCache does not prove the transport survived. Preserve
+    // live connections, otherwise let the existing transport authenticate again.
+    // KTV restoration reads current permission only; it never resumes receiver I/O.
+    state.disconnectSent = false;
+    // Advance the KTV visibility sequence before the stream reconnects with it.
+    void window.BilikaraKtvRemote?.restorePage();
+    void fetchRemoteIdentity();
+    if (window.BilikaraRemoteTransport?.mode === "internet" && !state.eventSource) connectStateStream();
+  }
+  void recoverLanForeground();
   window.requestAnimationFrame(() => {
     blurActiveEditableElement();
   });
@@ -10474,8 +11397,12 @@ window.addEventListener("pageshow", () => {
 });
 
 window.addEventListener("focus", () => {
+  void recoverLanForeground();
   scheduleViewportScaleReset();
 });
+window.addEventListener("online", recoverLanForeground);
+window.addEventListener("remote-foreground", recoverLanForeground);
+document.addEventListener("resume", recoverLanForeground);
 
 if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", () => {
@@ -10488,8 +11415,14 @@ if (window.visualViewport) {
 
 window.addEventListener("pagehide", blurActiveEditableElement);
 window.addEventListener("pagehide", clearViewportScaleResetTimers);
-window.addEventListener("pagehide", disconnectClient);
-window.addEventListener("beforeunload", disconnectClient);
+window.addEventListener("pagehide", event => {
+  window.BilikaraKtvRemote?.suspendPage(event?.persisted !== false);
+  if(event?.persisted){
+    flushClientPendingRatings();
+    clearStateFallbackTimer();
+    clearEventStreamReconnectTimer();
+  }else disconnectClient();
+});
 
 function playbackSheetIsOpen() {
   return Boolean(
@@ -10526,7 +11459,9 @@ function syncRemoteShellInert() {
 
 function anotherRemoteModalIsOpen() {
   return Boolean(
-    elements.historyExportDialog?.open
+    elements.duplicateDialog?.open
+    || elements.historyExportDialog?.open
+    || elements.ktvRemoteDialog?.open
     || state.ratingPromptElement
     || remoteIdentityModalIsOpen()
     || state.bindingSheetOpen
@@ -10592,8 +11527,157 @@ function trapFocusWithin(root, event, preferredElement = null) {
   return false;
 }
 
+// One key dispatcher for every Remote modal layer. Each layer registers how
+// to tell it is open, its root, its first control and its Escape action, and
+// reports when it opens and closes. Tab and Escape go only to the layer that
+// opened last among those still open, never by focus position or class name.
+// Native dialogs opened with showModal() render in the top layer and make the
+// rest of the page inert, so every open native layer sits above every div
+// layer, even one that opened later (for example a late binding sheet behind
+// the scan dialog). Within each group the latest opening wins. A layer whose
+// opening was not reported (none today) sits below reported ones, ordered by
+// rank. The store lives on the function so layers that open while this script
+// is still loading are recorded before registration.
+// Layers with an exit animation stay open until it has finished and report
+// their closing only then. Those that define closing() (volume, playStats,
+// historyExport, identity, rating, songDetail and the four bottom sheets until
+// .hidden) absorb Tab and Escape while they are the top and leaving, so a
+// quick second press cannot reach the layer below. The playback sheet has no
+// closing(): it stays open through its gesture exit and another Escape only
+// settles the same close. duplicate, rescan and ktv close at once, and the
+// join gate has no exit. Every Remote <dialog> and aria-modal surface is
+// registered here (tests/remote_modal_inventory.test.mjs keeps the list).
+function remoteModalStore() {
+  return remoteModalStore.value || (remoteModalStore.value = {layers: new Map(), openedAt: new Map(), sequence: 0});
+}
+function registerRemoteModal(id, spec) {
+  remoteModalStore().layers.set(id, {id, rank: 0, native: false, lastFocus: null, ...spec});
+}
+function openRemoteModalLayers() {
+  const store = remoteModalStore();
+  const order = layer => store.openedAt.get(layer.id) ?? -1;
+  return [...store.layers.values()]
+    .filter(layer => layer.isOpen())
+    .sort((a, b) => (Number(a.native) - Number(b.native)) || (order(a) - order(b)) || (a.rank - b.rank));
+}
+// A div layer inside an ancestor made inert by another layer (for example a
+// binding sheet in #remote-shell under the rename dialog) cannot take focus,
+// so it does not take the keys either; it keeps its opening record and
+// becomes the top again when the covering layer closes. A layer's own inert
+// root while it is leaving does not count, and native dialogs keep priority.
+function remoteModalCovered(layer) {
+  if (layer.native) return false;
+  return Boolean(layer.root?.()?.parentElement?.closest("[inert]"));
+}
+function topRemoteModal() {
+  const layers = openRemoteModalLayers().filter(layer => !remoteModalCovered(layer));
+  return layers[layers.length - 1] || null;
+}
+function remoteModalOpened(id) {
+  const store = remoteModalStore();
+  store.openedAt.set(id, ++store.sequence);
+}
+function remoteModalClosed(id) {
+  const store = remoteModalStore(), layer = store.layers.get(id);
+  if (layer?.isOpen()) return;
+  store.openedAt.delete(id);
+  if (layer) layer.lastFocus = null;
+  // Return focus to the layer that is now on top, where it last was.
+  const next = topRemoteModal();
+  const root = next?.root?.();
+  if (!root || root.contains(document.activeElement)) return;
+  const usable = element => element?.isConnected && root.contains(element) && !element.disabled
+    && element.getClientRects().length && !element.closest("[hidden], .hidden, [inert]");
+  const target = usable(next.lastFocus) ? next.lastFocus : next.initialFocus?.();
+  target?.focus?.({ preventScroll: true });
+}
+document.addEventListener("focusin", event => {
+  for (const layer of openRemoteModalLayers()) {
+    if (layer.root?.()?.contains(event.target)) layer.lastFocus = event.target;
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Tab" && event.key !== "Escape") return;
+  const top = topRemoteModal();
+  if (!top) return;
+  if (top.closing?.()) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  if (event.key === "Tab") {
+    const root = top.root?.();
+    if (!root) return; // A layer without its own focus loop keeps native Tab.
+    event.stopImmediatePropagation();
+    trapFocusWithin(root, event, top.initialFocus?.());
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  // Transient annotations inside the top layer close before the layer itself.
+  if (closePlaybackMetadataPopover({ restoreFocus: true }) || closeRemoteContextualInfo()) return;
+  top.escape();
+}, true);
+// The bottom sheets drop their open flag when they start to slide out and add
+// .hidden when the slide ends; they count as open (and closing) until then.
+const sheetVisible = sheet => Boolean(sheet && !sheet.classList.contains("hidden"));
+registerRemoteModal("binding", {rank: 1, isOpen: () => sheetVisible(elements.bindingSheet),
+  closing: () => !state.bindingSheetOpen,
+  root: () => elements.bindingSheet, initialFocus: () => elements.bindingSheetClose, escape: () => closeBindingSheet()});
+registerRemoteModal("gatchaFavlist", {rank: 2, isOpen: () => sheetVisible(elements.gatchaFavlistSheet),
+  closing: () => !state.gatchaFavlistSheetOpen,
+  root: () => elements.gatchaFavlistSheet, initialFocus: () => elements.gatchaFavlistSheetClose,
+  escape: () => closeGatchaFavlistSheet()});
+registerRemoteModal("poolConfig", {rank: 3, isOpen: () => sheetVisible(elements.poolConfigSheet),
+  closing: () => !state.poolConfigSheetOpen,
+  root: () => elements.poolConfigSheet, initialFocus: () => elements.poolConfigSheetClose,
+  escape: () => closePoolConfigSheet()});
+registerRemoteModal("reorderConfirm", {rank: 4, isOpen: () => sheetVisible(elements.reorderConfirmSheet),
+  closing: () => !state.reorderConfirmSheetOpen,
+  root: () => elements.reorderConfirmSheet, initialFocus: () => elements.reorderConfirmSheetClose,
+  escape: () => closeReorderConfirmSheet()});
+// The replay menu and the audio variant popover live inside the playback sheet
+// and close before the sheet itself. The replay menu leaves Escape to this layer.
+registerRemoteModal("playback", {rank: 5, isOpen: () => playbackSheetIsOpen(),
+  root: () => elements.playbackSheetPanel, initialFocus: () => elements.playbackSheetCollapse,
+  escape: () => {
+    if (playbackRestartMenu?.isOpen()) playbackRestartMenu.close({ focus: true });
+    else if (state.audioVariantBarExpanded) setAudioVariantPopoverOpen(false, { restoreFocus: true });
+    else closePlaybackSheet();
+  }});
+// A closing rating card stays in the document until its exit animation ends.
+registerRemoteModal("rating", {rank: 6,
+  isOpen: () => Boolean(state.ratingPromptElement || state.ratingPromptClosingElement),
+  closing: () => !state.ratingPromptElement,
+  root: () => state.ratingPromptElement || state.ratingPromptClosingElement,
+  initialFocus: () => state.ratingPromptElement?.querySelector(".rating-close"),
+  escape: () => closeRatingPrompt({ submit: false })});
+registerRemoteModal("historyExport", {rank: 7, native: true, isOpen: () => Boolean(elements.historyExportDialog?.open),
+  closing: () => Boolean(elements.historyExportDialog?.classList.contains("closing")),
+  root: () => elements.historyExportDialog, initialFocus: () => elements.historyExportClose,
+  escape: () => closeHistoryExportDialog()});
+registerRemoteModal("duplicate", {rank: 10, native: true, isOpen: () => Boolean(elements.duplicateDialog?.open),
+  root: () => elements.duplicateDialog, initialFocus: () => elements.duplicateDialog?.querySelector("[autofocus]"),
+  escape: () => elements.duplicateDialog.close("cancel")});
+// Registration cannot be dismissed; Escape there only ends a rename.
+registerRemoteModal("identity", {rank: 11, isOpen: () => remoteIdentityModalIsOpen(),
+  closing: () => elements.remoteIdentityModal.classList.contains("closing"),
+  root: () => elements.remoteIdentityModal, initialFocus: () => elements.remoteIdentityInput,
+  escape: () => closeRemoteIdentityRename()});
+// The public room join gate (remote-transport-client.js) cannot be dismissed:
+// Tab stays inside it and Escape does nothing. The client reports its
+// showing and hiding; the overlay element is created on first use.
+const internetJoinOverlay = () => document.querySelector(".internet-remote-join-overlay");
+registerRemoteModal("internetJoin", {rank: 14,
+  isOpen: () => Boolean(internetJoinOverlay() && !internetJoinOverlay().classList.contains("hidden")),
+  root: () => internetJoinOverlay(), initialFocus: () => document.getElementById("internet-join-identity"),
+  escape: () => {}});
+// The volume editor (volume-control.js), the phone play statistics sheet
+// (play-stats.js) and the song detail (song-detail.js) register themselves
+// through the modal hooks passed to them above.
+
 function openPlaybackSheet({ animate = true } = {}) {
-  if (!state.data?.current_item || !elements.playbackSheet || anotherRemoteModalIsOpen()) {
+  if (!state.data || !elements.playbackSheet || anotherRemoteModalIsOpen()) {
     return false;
   }
   if (animate && playbackSheetGesture?.animateTo) return playbackSheetGesture.animateTo(true);
@@ -10606,6 +11690,7 @@ function openPlaybackSheet({ animate = true } = {}) {
     state.playbackSheetCloseTimer = null;
   }
   state.playbackSheetOpen = true;
+  remoteModalOpened("playback");
   elements.playbackSheet.classList.remove("hidden", "is-closing");
   elements.playbackSheet.removeAttribute("inert");
   elements.playbackSheet.setAttribute("aria-hidden", "false");
@@ -10648,6 +11733,7 @@ function closePlaybackSheet({ immediate = false, restoreFocus = true, animate = 
   setAudioVariantPopoverOpen(false);
   closePlaybackMetadataPopover();
   state.playbackSheetOpen = false;
+  remoteModalClosed("playback");
   state.playbackMetadataLayoutSignature = "";
   state.playbackMetadataLayoutPendingSignature = "";
   state.playbackMetadataLayoutViewportChange = false;
@@ -10681,7 +11767,6 @@ function closePlaybackSheet({ immediate = false, restoreFocus = true, animate = 
     if (
       restoreFocus
       && document.documentElement.dataset.remoteInputModality === "keyboard"
-      && state.data?.current_item
       && elements.playbackDock
       && !elements.playbackDock.classList.contains("hidden")
     ) {
@@ -10719,7 +11804,7 @@ function initPlaybackSheet() {
     header: elements.playbackSheetPanel?.querySelector(".playback-sheet-status-header"),
     body: elements.playbackSheetBody, collapse: elements.playbackSheetCollapse,
     isOpen: () => state.playbackSheetOpen,
-    canUse: () => Boolean(state.data?.current_item && !anotherRemoteModalIsOpen()),
+    canUse: () => Boolean(state.data && !anotherRemoteModalIsOpen()),
     getKey: () => remoteRestartContext().key,
     open: () => openPlaybackSheet({ animate: false }),
     close: options => closePlaybackSheet({ ...options, animate: false }),
@@ -10745,7 +11830,8 @@ function initPlaybackSheet() {
 async function startRemoteSession() {
   hydrateLocalPreferences();
   initPlaybackSheet();
-  await loadTranslations();
+  const [, catalogReady] = await Promise.all([loadTranslations(), window.BilikaraCatalogCategories?.load(fetch).then(() => true, () => false)]);
+  if (catalogReady === false) setAppMessage(t("gatcha.catalogUnavailable"), true);
   renderRemoteConnectionStatus();
   initSearchDetailController();
   syncRemoteRequestViewSelection();
@@ -10757,6 +11843,7 @@ async function startRemoteSession() {
   } catch (error) {
     setFormMessage(error.message, true);
   }
+  state.lanStreamStarted = true;
   connectStateStream();
 }
 
@@ -10770,6 +11857,9 @@ async function startRemoteSession() {
     && !element.closest('[hidden], .hidden') && element.getClientRects().length;
   function sync() {
     const open = [...document.querySelectorAll(selector)].some(visible);
+    const help = document.querySelector(".info-trigger-wrap.is-visible");
+    if (help && (!help.getClientRects().length || help.closest("[inert], .hidden, [hidden]")
+        || (document.querySelector("dialog[open]") && !help.closest("dialog[open]")))) closeRemoteContextualInfo();
     if (open === locked) return;
     locked = open;
     document.documentElement.classList.toggle('remote-modal-scroll-locked', locked);
@@ -10832,4 +11922,31 @@ async function startRemoteSession() {
   sync();
 })();
 
+// Remote's Request card is an isolated genuine sub-tab scope. Its standalone
+// Gatcha card and Queue are not adjacent leaves of that scope.
+if (window.BilikaraSubTabSwipe) {
+  const modes = (buttons, key) => [...buttons].map(button => ({id:button.dataset[key],
+    hidden:button.hidden||button.classList.contains('hidden')||button.getAttribute('aria-hidden')==='true',
+    disabled:button.disabled||button.getAttribute('aria-disabled')==='true'}));
+  const tree = () => [{id:'request',children:modes(elements.remoteRequestViewButtons,'remoteRequestView').map(node => {
+    const children = {search:modes(elements.remoteSearchModeButtons,'remoteSearchMode'),
+      discover:modes(elements.remoteDiscoverModeButtons,'remoteDiscoverMode'),
+      sources:modes(elements.remoteSourcesModeButtons,'remoteSourcesMode')}[node.id];
+    return children ? {...node,children} : node;
+  })}];
+  const current = () => {
+    const view = state.remoteRequestView;
+    const child = {search:state.remoteSearchMode,discover:state.remoteDiscoverMode,sources:state.remoteSourcesMode}[view];
+    return `request.${view}${child ? `.${child}` : ''}`;
+  };
+  const panel = () => [...elements.remoteRequestViewPanels].find(node => !node.hidden);
+  window.BilikaraSubTabSwipe.bind(document.querySelector('.request-panel'),{scope:()=>'request',tree,current,panel,
+    fixedZones:()=>[...document.querySelectorAll('.remote-request-tabs-viewport,.remote-request-secondary-home,[role="tablist"]')],
+    commit:([,view,child])=>{
+      if(view==='search') state.remoteSearchMode=child;
+      if(view==='discover') state.remoteDiscoverMode=child;
+      if(view==='sources') state.remoteSourcesMode=child;
+      activateRemoteRequestView(view);
+    }});
+}
 startRemoteSession();

@@ -1,51 +1,350 @@
-//! Publish the shared LAN address policy to Remote entry surfaces. Selection,
-//! including excluded cellular links, lives in `crate::networking`.
+//! Host network snapshots and change notifications. All collectors run outside AppState.
+use super::host_network_store::{HostNetworkFile, Port, Settings};
 use super::*;
+use crate::app_state::native_session::NativeSession;
+use serde::Serialize;
+use std::sync::{Mutex, OnceLock, Weak, mpsc};
+use std::time::Instant;
+use tokio::sync::watch;
+mod facts;
+#[cfg(test)]
+mod tests;
+use facts::{Fingerprint, Observation};
 
-// Interface enumeration is local I/O, never a probe of an Internet service.
-// Poll independently of browser requests so SSE clients and restored windows
-// see the same current address. The shared AppState remains the only authority.
-pub(super) fn start_monitor(context: &Arc<HostContext>) -> Result<(), ApiError> {
-    let port = context.port;
-    let bind_address = context.bind_address;
-    let stop = context.stop.clone();
-    let worker_context = context.clone();
-    context
-        .spawn("native-lan-monitor", move || {
-            while !stop.load(Ordering::Acquire) {
-                for _ in 0..25 {
-                    if stop.load(Ordering::Acquire) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(200));
-                }
-                if stop.load(Ordering::Acquire) {
-                    return;
-                }
-                *worker_context
-                    .allowed_hosts
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner()) =
-                    crate::networking::local_transport_addresses();
-                let addresses = bound_addresses(bind_address);
-                let urls = lan_urls(port, &addresses);
-                let unchanged =
-                    with_app(|app| Ok(app.native().remote_access["lan_urls"] == json!(urls)));
-                if !matches!(unchanged, Ok(false)) {
-                    continue;
-                }
-                // QR generation runs outside the AppState lock and only on change.
-                if let Ok(access) = remote_access(port, &addresses) {
-                    let _ = with_app(|app| {
-                        if !stop.load(Ordering::Acquire) {
-                            publish_access(app.native(), access);
-                        }
-                        Ok(())
-                    });
+const POLL: Duration = Duration::from_secs(5);
+const COALESCE: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshReason {
+    #[default]
+    Startup,
+    Manual,
+    Poll,
+    AndroidCallback,
+    WindowsNotify,
+    Switch,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct NetworkChange {
+    pub generation: u64,
+    pub lan_available: bool,
+    pub last_reason: RefreshReason,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub(super) wifi: network_switch::State,
+    change: NetworkChange,
+    pub(super) port: Port,
+    pub(super) preferences: HostNetworkFile,
+    fingerprint: Option<Fingerprint>,
+    facts: Value,
+}
+impl State {
+    pub(super) fn generation(&self) -> u64 {
+        self.change.generation
+    }
+    pub(crate) fn snapshot(&self) -> Value {
+        json!({
+            "generation": self.change.generation,
+            "lan_available": self.change.lan_available,
+            "last_reason": self.change.last_reason,
+            "port": self.port,
+            "settings": {"auto_switch_same_ssid": self.preferences.auto_switch_same_ssid},
+            "switch_capability": self.wifi.capability,
+            "same_ssid": self.wifi.same_ssid(Instant::now()),
+            "switch": self.wifi.progress(Instant::now())
+        })
+    }
+    pub(super) fn diagnostics(&self) -> Value {
+        json!({
+            "generation": self.change.generation,
+            "lan_available": self.change.lan_available,
+            "last_reason": self.change.last_reason,
+            "port_status": self.port.status,
+            "network_facts": self.facts,
+            "discovery_outcome": null,
+            "switch_result": self.wifi.last_result
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Control {
+    salt: String,
+    refresh: Mutex<()>,
+    settings: Mutex<()>,
+    ready: AtomicBool,
+    signal: OnceLock<MonitorSignal>,
+    changes: watch::Sender<NetworkChange>,
+}
+
+struct MonitorSignal {
+    sender: mpsc::SyncSender<RefreshReason>,
+    worker: Weak<()>,
+}
+
+impl HostContext {
+    pub(super) fn subscribe_network(&self) -> watch::Receiver<NetworkChange> {
+        self.network.changes.subscribe()
+    }
+}
+
+impl Control {
+    pub(super) fn new() -> Result<Self, ApiError> {
+        Ok(Self {
+            salt: token()?,
+            ..Self::default()
+        })
+    }
+    pub(super) fn wake(&self, reason: RefreshReason) {
+        if let Some(signal) = self.signal.get() {
+            let _ = signal.sender.try_send(reason);
+        }
+    }
+    fn check_ready(&self, stopped: bool) -> Result<(), ApiError> {
+        if self.ready.load(Ordering::Acquire)
+            && !stopped
+            && self
+                .signal
+                .get()
+                .is_some_and(|signal| signal.worker.strong_count() > 0)
+        {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
+    }
+    fn enter_refresh(
+        &self,
+        reason: RefreshReason,
+    ) -> Result<std::sync::MutexGuard<'_, ()>, ApiError> {
+        if reason == RefreshReason::Manual {
+            match self.refresh.try_lock() {
+                Ok(guard) => Ok(guard),
+                Err(std::sync::TryLockError::Poisoned(p)) => Ok(p.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => Err(ApiError::new(
+                    409,
+                    "network_refresh_busy",
+                    "网络刷新正在进行",
+                )),
+            }
+        } else {
+            Ok(self.refresh.lock().unwrap_or_else(|p| p.into_inner()))
+        }
+    }
+}
+
+fn unavailable() -> ApiError {
+    ApiError::new(503, "network_unavailable", "Host 网络监测不可用")
+}
+static ACTIVE: Mutex<Weak<HostContext>> = Mutex::new(Weak::new());
+
+/// Android adapter callback. All ConnectivityManager event kinds invalidate the same facts.
+pub fn network_changed(_kind: i32) {
+    signal_platform(RefreshReason::AndroidCallback);
+}
+/// Windows adapter callback. Never enumerate adapters or render QR on the callback thread.
+pub fn windows_network_changed() {
+    signal_platform(RefreshReason::WindowsNotify);
+}
+fn signal_platform(reason: RefreshReason) {
+    if let Some(ctx) = ACTIVE.lock().unwrap_or_else(|p| p.into_inner()).upgrade()
+        && ctx
+            .network
+            .check_ready(ctx.stop.load(Ordering::Acquire))
+            .is_ok()
+    {
+        ctx.network.wake(reason);
+    }
+}
+
+pub(super) fn ready(context: &Arc<HostContext>) {
+    let file = with_app(|app| {
+        let state = &mut app.native().network;
+        Ok(state
+            .preferences
+            .remember(state.port)
+            .then(|| state.preferences.clone()))
+    });
+    if let Ok(Some(file)) = file
+        && file.save(&context.directory).is_err()
+    {
+        eprintln!("[host-network] could not save listener preferences");
+    }
+    *ACTIVE.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(context);
+    context.network.ready.store(true, Ordering::Release);
+}
+
+// Fixed window from the first event: a callback storm cannot postpone refresh indefinitely.
+fn wait_reason(
+    rx: &mpsc::Receiver<RefreshReason>,
+    poll: Duration,
+    window: Duration,
+) -> Option<RefreshReason> {
+    match rx.recv_timeout(poll) {
+        Err(mpsc::RecvTimeoutError::Timeout) => Some(RefreshReason::Poll),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        Ok(first) => {
+            let end = Instant::now() + window;
+            while Instant::now() < end {
+                if rx
+                    .recv_timeout(end.saturating_duration_since(Instant::now()))
+                    .is_err()
+                {
+                    break;
                 }
             }
+            Some(first)
+        }
+    }
+}
+
+pub(super) fn start_monitor(context: &Arc<HostContext>) -> Result<(), ApiError> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let lifetime = Arc::new(());
+    context
+        .network
+        .signal
+        .set(MonitorSignal {
+            sender: tx,
+            worker: Arc::downgrade(&lifetime),
         })
-        .map_err(|_| ApiError::new(503, "network_monitor", "无法启动本地网络监测"))
+        .map_err(|_| unavailable())?;
+    let ctx = context.clone();
+    context
+        .spawn("native-lan-monitor", move || {
+            let _lifetime = lifetime;
+            #[cfg(windows)]
+            let _interface_events = ctx
+                .desktop
+                .then(crate::networking::windows_events::subscribe);
+            while !ctx.stop.load(Ordering::Acquire) {
+                let Some(reason) = wait_reason(&rx, POLL, COALESCE) else {
+                    break;
+                };
+                let _ = refresh_now(&ctx, reason);
+            }
+        })
+        .map_err(|_| unavailable())
+}
+
+#[derive(Serialize)]
+pub(super) struct NetworkSnapshot {
+    network: Value,
+    remote_access: Value,
+}
+
+pub(super) fn refresh_now(
+    context: &HostContext,
+    reason: RefreshReason,
+) -> Result<NetworkSnapshot, ApiError> {
+    if reason != RefreshReason::Startup {
+        context
+            .network
+            .check_ready(context.stop.load(Ordering::Acquire))?;
+    }
+    let _guard = context.network.enter_refresh(reason)?;
+    let seen = Observation::collect(context);
+    let capability = crate::network_platform::wifi()
+        .map(|p| p.capability())
+        .unwrap_or_default();
+    *context
+        .allowed_hosts
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = seen.fingerprint.addresses.clone();
+    let urls = lan_urls(context.port, &seen.fingerprint.lan);
+    let need_qr = with_app(|app| Ok(app.native().remote_access["lan_urls"] != json!(urls)))?;
+    let access = need_qr
+        .then(|| remote_access(context.port, urls))
+        .transpose()?;
+    let (snapshot, change) = with_app(|app| {
+        if context.stop.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        let session = app.native();
+        if session.network.wifi.expire(Instant::now())
+            || session.network.wifi.capability != capability
+        {
+            session.network.wifi.capability = capability;
+            session.revision += 1;
+        }
+        let changed = publish(session, seen, access, reason);
+        let snapshot = NetworkSnapshot {
+            network: session.network.snapshot(),
+            remote_access: session.host_remote_access(),
+        };
+        Ok((snapshot, changed.then_some(session.network.change)))
+    })?;
+    if let Some(change) = change {
+        context.network.changes.send_replace(change);
+    }
+    Ok(snapshot)
+}
+
+fn publish(
+    session: &mut NativeSession,
+    seen: Observation,
+    access: Option<Value>,
+    reason: RefreshReason,
+) -> bool {
+    let state = &mut session.network;
+    state.facts = seen.report;
+    let changed =
+        state.fingerprint.as_ref() != Some(&seen.fingerprint) || reason == RefreshReason::Manual;
+    if changed {
+        state.change.generation += 1;
+        state.change.lan_available = !seen.fingerprint.lan.is_empty();
+        state.change.last_reason = reason;
+        state.fingerprint = Some(seen.fingerprint);
+    }
+    if changed || access.is_some() {
+        session.revision += 1;
+    }
+    if let Some(access) = access {
+        session.remote_access = access;
+    }
+    changed
+}
+
+pub(super) fn settings(context: &HostContext, body: Value) -> Result<Value, ApiError> {
+    let requested: Settings = serde_json::from_value(body)
+        .map_err(|_| ApiError::new(400, "invalid", "Expected auto_switch_same_ssid boolean"))?;
+    let _guard = context
+        .network
+        .settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    context
+        .network
+        .check_ready(context.stop.load(Ordering::Acquire))?;
+    if requested.auto_switch_same_ssid
+        && with_app(|app| {
+            Ok(app.native().network.wifi.capability
+                == crate::network_platform::Capability::Unsupported)
+        })?
+    {
+        return Err(ApiError::new(
+            409,
+            "network_switch_unsupported",
+            "Wi-Fi switching unavailable",
+        ));
+    }
+    let mut file = with_app(|app| Ok(app.native().network.preferences.clone()))?;
+    if file.auto_switch_same_ssid != requested.auto_switch_same_ssid {
+        file.auto_switch_same_ssid = requested.auto_switch_same_ssid;
+        file.save(&context.directory)
+            .map_err(|e| ApiError::io("network_settings_write", "无法保存网络设置", e))?;
+        with_app(|app| {
+            let session = app.native();
+            session.network.preferences = file;
+            session.revision += 1;
+            Ok(())
+        })?;
+    }
+    Ok(json!({"settings": requested}))
 }
 
 fn lan_urls(port: u16, addresses: &[String]) -> Vec<String> {
@@ -54,66 +353,9 @@ fn lan_urls(port: u16, addresses: &[String]) -> Vec<String> {
         .map(|ip| format!("http://{ip}:{port}/remote"))
         .collect()
 }
-
-pub(super) fn remote_access(port: u16, addresses: &[String]) -> Result<Value, ApiError> {
-    let urls = lan_urls(port, addresses);
+fn remote_access(port: u16, urls: Vec<String>) -> Result<Value, ApiError> {
     let local = format!("http://127.0.0.1:{port}/remote");
     let preferred = urls.first().unwrap_or(&local);
     let qr = access_qr_image(preferred)?;
     Ok(json!({"local_url":local,"preferred_url":preferred,"lan_urls":urls,"qr_image":qr}))
-}
-
-fn publish_access(session: &mut crate::app_state::native_session::NativeSession, access: Value) {
-    if session.remote_access != access {
-        session.remote_access = access;
-        session.revision += 1;
-    }
-}
-
-pub(super) fn bound_addresses(bind: std::net::Ipv4Addr) -> Vec<String> {
-    if bind.is_unspecified() {
-        lan_addresses()
-    } else if bind.is_loopback() {
-        Vec::new()
-    } else {
-        vec![bind.to_string()]
-    }
-}
-
-pub(super) fn lan_addresses() -> Vec<String> {
-    crate::networking::local_lan_ipv4_addresses()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn network_switch_disconnect_and_reconnect_replace_access_and_revision() {
-        let mut session = crate::app_state::native_session::NativeSession::default();
-        let first = remote_access(8080, &["192.168.1.5".into()]).unwrap();
-        publish_access(&mut session, first.clone());
-        assert_eq!(session.revision, 1);
-        publish_access(&mut session, first.clone());
-        assert_eq!(session.revision, 1, "unchanged interfaces must not publish");
-        let switched = remote_access(8080, &["10.45.66.136".into()]).unwrap();
-        publish_access(&mut session, switched.clone());
-        assert_eq!(
-            session.remote_access["preferred_url"],
-            "http://10.45.66.136:8080/remote"
-        );
-        assert_ne!(session.remote_access["qr_image"], first["qr_image"]);
-        let disconnected = remote_access(8080, &[]).unwrap();
-        publish_access(&mut session, disconnected);
-        assert_eq!(session.remote_access["lan_urls"], json!([]));
-        assert_eq!(
-            session.remote_access["preferred_url"],
-            "http://127.0.0.1:8080/remote"
-        );
-        publish_access(&mut session, switched);
-        assert_eq!(session.revision, 4);
-        assert_eq!(
-            session.remote_access["preferred_url"],
-            "http://10.45.66.136:8080/remote"
-        );
-    }
 }

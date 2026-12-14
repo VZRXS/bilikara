@@ -24,7 +24,12 @@ function fixture() {
   class Socket extends EventTarget {
     static OPEN = 1;
     constructor() { super(); this.readyState = 1; this.frames = []; }
-    send(wire) { this.frames.push(JSON.parse(wire)); }
+    send(wire) {
+      const frame = JSON.parse(wire);
+      assert.deepEqual(Object.keys(frame).sort(), ['payload','to','type']);
+      assert.ok(['offer','answer','candidate','ice-restart','leave'].includes(frame.type), frame.type);
+      this.frames.push(frame);
+    }
     close() { this.readyState = 3; }
   }
   const sandbox = {
@@ -46,7 +51,10 @@ function fixture() {
     },
   };
   sandbox.window = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(readFileSync(new URL('../static/internet-remote-transport.js', import.meta.url), 'utf8'), context);
   const transport = {
+    errorCopyKey: sandbox.BilikaraInternetTransport.errorCopyKey,
     iceConfiguration: {iceServers:[]},
     createIceProvisioning() { return {reset(){},configuration(){return transport.iceConfiguration;},accept(payload){provisions.push(payload);}}; },
     createConnectionDiagnostics() { return {stage(){},fail(){},channels(){},snapshot(){return {};},capture:async()=>{},dispose(){}}; },
@@ -57,7 +65,6 @@ function fixture() {
     constantTimeTextEqual:(left,right)=>left===right,
   };
   sandbox.BilikaraInternetTransport = transport;
-  const context = vm.createContext(sandbox);
   const source = readFileSync(new URL('../static/internet-remote-host.js',import.meta.url),'utf8');
   vm.runInContext(source.replace(/\}\)\(\);\s*$/u,
     'render = () => {}; setStatus = (message,tone) => window.statuses.push({message,tone}); window.owner = {state,peers,createPeer,closePeer,handlePeerMessage,connectSignaling}; })();'),context);
@@ -67,6 +74,28 @@ function fixture() {
   owner.connectSignaling();
   return {owner,sandbox,transport,timers,statuses,requests,provisions,allocations,peerId:'P'.repeat(22)};
 }
+
+test('Remote-mode handoff waits for signaling DELETE and keeps credentials on failure for retry', async () => {
+  const f = fixture();
+  const room = f.owner.state.roomId;
+  let respond;
+  f.sandbox.fetch = (url, options) => {
+    assert.equal(url, 'https://rtc.kevinx96.icu/v1/rooms/' + room);
+    assert.equal(options.method, 'DELETE');
+    return new Promise(resolve => { respond = resolve; });
+  };
+  const closing = f.sandbox.BilikaraInternetRemoteHost.stop();
+  await assert.rejects(f.sandbox.BilikaraInternetRemoteHost.stop(), /room_busy/);
+  assert.equal(f.owner.state.roomId, room);
+  respond({ok:false,status:503});
+  await assert.rejects(closing, /room_delete_failed/);
+  assert.equal(f.owner.state.roomId, room);
+  assert.equal(f.owner.state.busy, false);
+  const retry = f.sandbox.BilikaraInternetRemoteHost.stop();
+  respond({ok:true,status:204});
+  await retry;
+  assert.equal(f.owner.state.roomId, '');
+});
 
 async function createOpened(f) {
   await f.owner.createPeer(f.peerId);
@@ -86,6 +115,15 @@ test('a queued failure from a retired Host peer cannot close its replacement',as
   assert.equal(replacement.pc.connectionState,'new');
 });
 
+test('a failed pong reports the translated transport error and closes its peer', async () => {
+  const f = fixture(), peer = await createOpened(f);
+  f.owner.state.messages = JSON.parse(readFileSync(new URL('../static/i18n.json', import.meta.url), 'utf8')).languages.ja;
+  f.transport.send = () => { throw new Error('DataChannel is not open'); };
+  peer.control.dispatchEvent(Object.assign(new Event('message'), {data: JSON.stringify({type: 'ping'})}));
+  assert.deepEqual({...f.statuses.at(-1)}, {message: 'Remote のメッセージが拒否されました：データチャネルが開いていません。', tone: 'bad'});
+  assert.equal(f.owner.peers.has(f.peerId), false);
+});
+
 test('retired admission is closed before replacement admission and cannot claim success',async()=>{
   const f=fixture(),old=await createOpened(f),oldEpoch='A'.repeat(22),newEpoch='B'.repeat(22);
   let release;
@@ -103,6 +141,17 @@ test('retired admission is closed before replacement admission and cannot claim 
     ['/api/internet-remote/peer/open',oldEpoch],['/api/internet-remote/peer/close',null],['/api/internet-remote/peer/open',newEpoch],
   ]);
   assert.equal(old.control.frames.some(frame=>frame.type==='auth.ok'),false);
+});
+
+test('Host recognizes its own public room through either document path',()=>{
+  const {owner,sandbox}=fixture();
+  const {ownsInvitation}=sandbox.BilikaraInternetRemoteHost;
+  for (const path of ['/remote','/remote.html']) {
+    const url=`https://rtc.kevinx96.icu${path}#room=${owner.state.roomId}&join=${'J'.repeat(43)}&expires=100`;
+    assert.equal(ownsInvitation(url),true);
+    assert.equal(ownsInvitation(url.replace('rtc.', 'another.')),false);
+    assert.equal(ownsInvitation(url.replace('room=R','room=X')),false);
+  }
 });
 
 test('Runtime admission failure is an explicit authentication outcome',async()=>{
@@ -149,6 +198,37 @@ test('Host accepts ICE provisioning only from its current service socket',()=>{
   deliver(current,{type:'ice.config',payload});
   assert.deepEqual(JSON.parse(JSON.stringify(f.provisions)),[payload]);
   assert.equal(retired.readyState,3,'replacement signaling closes the owned retired socket');
+});
+
+test('network generations replace open signaling without sending frames and coalesce within three seconds', () => {
+  const f = fixture(), sync = f.sandbox.BilikaraInternetRemoteHost.syncNetworkGeneration;
+  let now = 100;
+  f.sandbox.performance = {now:() => now};
+  const original = f.owner.state.socket;
+  sync(1);
+  sync(1);
+  assert.equal(f.owner.state.socket, original);
+  sync(2);
+  const next = f.owner.state.socket;
+  assert.notEqual(next, original);
+  assert.equal(original.readyState, 3);
+  assert.deepEqual(original.frames, []);
+  now += 100;
+  sync(3);
+  const stale = f.timers.at(-1);
+  now += 200;
+  sync(4);
+  const current = f.timers.at(-1);
+  assert.equal(current.ms, 2700);
+  assert.ok(stale.cleared);
+  stale.fn();
+  assert.equal(f.owner.state.socket, next);
+  now += current.ms;
+  current.fn();
+  assert.notEqual(f.owner.state.socket, next);
+  assert.deepEqual(next.frames, []);
+  sync(4);
+  assert.equal(f.timers.at(-1),current);
 });
 
 test('already queued retired timeout/open callbacks cannot affect a replacement',async()=>{

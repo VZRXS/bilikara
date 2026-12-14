@@ -67,7 +67,7 @@ impl Fixture {
     }
     fn populate(&self, source: &Path) {
         fs::create_dir_all(source.join("data/played_sessions")).unwrap();
-        fs::write(source.join("data/player_state.json"), br#"{"playback_mode":"local","player_settings":{"av_offset_ms":300,"volume_percent":64}}"#).unwrap();
+        fs::write(source.join("data/player_state.json"), br#"{"playback_mode":"local","player_settings":{"av_offset_ms":300,"volume_percent":64,"default_audio_track":"prefer_off_vocal"}}"#).unwrap();
         fs::write(
             source.join("data/session_users.json"),
             "{\"session_users\":[\"小林\",\"Alice\"]}",
@@ -339,6 +339,31 @@ fn native_host_and_import_tool_locks_exclude_concurrent_operations() {
     let guard = lock(&target).unwrap();
     assert!(NativeHostStorage::open(&target).is_err());
     drop(guard);
+    assert!(NativeHostStorage::open(&target).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn completed_import_releases_its_lock_with_an_inherited_descriptor_still_open() {
+    let f = Fixture::new();
+    let source = f.source();
+    f.populate(&source);
+    let target = f.target();
+    install(Some(&source), &target).unwrap();
+    let guard = lock(&target).unwrap();
+    // dup and fork retain the same open file description and its flock. A
+    // concurrent child can inherit it before close-on-exec takes effect.
+    let inherited = guard.0.try_clone().unwrap();
+    assert!(NativeHostStorage::open(&target).is_err());
+    drop(guard);
+    let (storage, _) = NativeHostStorage::open(&target).unwrap();
+    drop(inherited);
+    assert!(
+        install(Some(&source), &target)
+            .unwrap_err()
+            .contains("owns")
+    );
+    drop(storage);
     assert!(NativeHostStorage::open(&target).is_ok());
 }
 
@@ -861,6 +886,13 @@ fn native_source_is_copied_without_conversion_and_cleanup_keeps_complete_backups
             native.clone()
         };
         assert_eq!(native_tree(&retained, None).unwrap(), stamp);
+        for data in [&retained, &f.target()] {
+            let (_, seed) = NativeHostStorage::open(data).unwrap();
+            assert_eq!(
+                seed.unwrap().player_settings.default_audio_track,
+                bilikara_rust::DefaultAudioTrack::PreferOffVocal
+            );
+        }
         assert_eq!(
             fs::read(retained.join("cache/nested/audio.flac")).unwrap(),
             b"exact native cache bytes"

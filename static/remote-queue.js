@@ -8,27 +8,6 @@
     return;
   }
 
-  // Queue/history own bounded scroll regions; unlike request cards they do
-  // not use document scrolling. Reserve a gap only while they overflow.
-  if (typeof ResizeObserver === "function" && typeof MutationObserver === "function") {
-    for (const list of [elements.queueList, elements.historyList]) {
-      if (!list) continue;
-      let frame = 0;
-      const measure = () => {
-        frame = 0;
-        if (list.clientHeight > 0) list.classList.toggle("has-scroll-inset", list.scrollHeight > list.clientHeight + 1);
-      };
-      const schedule = () => { if (!frame) frame = requestAnimationFrame(measure); };
-      new ResizeObserver(schedule).observe(list);
-      new MutationObserver(records => {
-        if (records.some(record => record.target === list
-          || [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1))) schedule();
-      }).observe(list, { childList: true, subtree: true });
-      document.fonts?.ready.then(schedule);
-      schedule();
-    }
-  }
-
   state.dragItemId = "";
   state.dragTargetId = "";
   state.dragTargetAfter = false;
@@ -159,12 +138,13 @@
       }
       node.querySelector(".queue-title").textContent = item.display_title;
       const requesterNode = node.querySelector(".queue-requester");
-      const requesterText = typeof requesterBadgeText === "function"
-        ? requesterBadgeText(item.requester_name)
-        : String(item.requester_name || "").trim();
       if (requesterNode) {
-        requesterNode.textContent = requesterText;
-        requesterNode.classList.toggle("hidden", !requesterText);
+        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name);
+        else {
+          const name = String(item.requester_name || "").trim();
+          requesterNode.textContent = name;
+          requesterNode.classList.toggle("hidden", !name);
+        }
       }
       const noteNode = node.querySelector(".queue-note");
       const noteText = typeof queueNoteText === "function"
@@ -189,9 +169,12 @@
         if (menu) {
           menu.classList.remove("hidden");
           menu.classList.add("no-animate");
+          menu.parentElement.querySelector('[data-action="toggle-menu"]')?.setAttribute("aria-expanded", "true");
         }
       }
       elements.queueList.appendChild(node);
+      const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
+      if (openMenu) globalThis.BilikaraMediaList?.trackActions(openMenu, true);
     });
     syncQueueDragHandles();
   };
@@ -259,12 +242,20 @@
 
   function maybeAutoScrollQueue(clientY) {
     const rect = elements.queueList.getBoundingClientRect();
-    if (clientY < rect.top + dragScrollThresholdPx) {
-      elements.queueList.scrollTop -= dragScrollStepPx;
+    const dock = elements.playbackDock;
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(rect.bottom, window.innerHeight,
+      dock?.getClientRects().length ? dock.getBoundingClientRect().top : window.innerHeight);
+    const scroll = document.scrollingElement;
+    if (!scroll || bottom <= top) return;
+    // The document is the only scroll owner. A long list's own edges may be
+    // offscreen; drag near the visible edge above the dock instead.
+    if (clientY < top + dragScrollThresholdPx) {
+      scroll.scrollTop -= dragScrollStepPx;
       return;
     }
-    if (clientY > rect.bottom - dragScrollThresholdPx) {
-      elements.queueList.scrollTop += dragScrollStepPx;
+    if (clientY > bottom - dragScrollThresholdPx) {
+      scroll.scrollTop += dragScrollStepPx;
     }
   }
 
@@ -333,6 +324,10 @@
     const target = actionMap[action];
     if (!target) {
       return;
+    }
+
+    if (action !== "retry-cache" && state.data?.queue_mutation_version >= 1) {
+      target.payload.expected_queue_version = renderedQueueVersion || state.data.queue_version;
     }
 
     const actionKey = queueActionKey(action, itemId);
@@ -479,7 +474,10 @@
         if (isHidden) {
           content.classList.remove("hidden");
           content.classList.remove("no-animate");
+          globalThis.BilikaraMediaList?.trackActions(content, true);
           state.openQueueMenuId = button.dataset.id;
+          button.setAttribute("aria-expanded", "true");
+          if (event.detail === 0) content.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
         }
       }
       return;

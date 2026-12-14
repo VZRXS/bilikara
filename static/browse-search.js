@@ -10,7 +10,7 @@
   const busyIcon = '<svg class="browse-search-spinner" viewBox="0 0 24 24" aria-hidden="true">'
     + '<path d="M12 3a9 9 0 1 1-9 9"/></svg>';
 
-  function createField(input) {
+  function createField(input, form) {
     const field = document.createElement("div");
     field.className = "search-input-wrap";
     const clear = document.createElement("button");
@@ -19,6 +19,9 @@
     clear.innerHTML = closeIcon;
     input.before(field);
     field.append(input, clear);
+    // Keep a single owner on WebViews without :has(). Clear and submit
+    // are independent controls even when they are inside the search shell.
+    form.addEventListener("focusin", event => form.classList.toggle("has-focused-action", event.target !== input));
     let options;
     function render() {
       if (!options) return;
@@ -43,7 +46,7 @@
   function createPrimary(form) {
     const input = form.querySelector("input");
     const submit = form.querySelector('button[type="submit"]');
-    const field = createField(input);
+    const field = createField(input, form);
     let translate;
     form.classList.add("icon-search-form");
     form.setAttribute("role", "search");
@@ -81,10 +84,10 @@
     submit.removeAttribute("data-i18n");
     input.removeAttribute("data-i18n-placeholder");
     if (!input.id) input.id = `browse-search-query-${++nextId}`;
-    const field = createField(input);
+    const field = createField(input, form);
     input.setAttribute("enterkeyhint", "search");
     submit.setAttribute("aria-controls", input.id);
-    let options, key, opened = false, clearing = false, draft = input.value;
+    let options, key, opened = false, clearing = false, forwardingClear = false, draft = input.value;
 
     function render() {
       const { translate, loading, title, available = true } = options;
@@ -138,11 +141,26 @@
       cancel.focus({ preventScroll: true });
       // Reuse the existing request owner to restore unfiltered results.
       // A draft that was never submitted does not trigger a request.
-      if (clearing) form.requestSubmit(submit);
+      if (clearing) {
+        if (typeof form.requestSubmit === "function") form.requestSubmit(submit);
+        else {
+          // Safari before 16 has no requestSubmit. Native button activation
+          // retains validation, the submitter and the existing request owner.
+          // The folded form is inert, so release only this synchronous clear
+          // activation, then restore the current state (the owner may sync it).
+          forwardingClear = true;
+          form.inert = false;
+          try { submit.click(); }
+          finally {
+            forwardingClear = false;
+            form.inert = !opened;
+          }
+        }
+      }
     }
 
     form.addEventListener("click", event => {
-      if (opened || options.loading) return;
+      if (opened || options.loading || (forwardingClear && event.target === submit)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       open();
@@ -192,7 +210,58 @@
     };
   }
 
+  // First-page search wait shared by Host and Remote: card outlines in the
+  // results' own grid, after the result owner, which keeps its node.
+  const waits = new WeakMap();
+  function createWait() {
+    const node = document.createElement("div");
+    node.className = "search-results search-wait";
+    node.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 4; index += 1) {
+      const card = document.createElement("div");
+      card.className = "search-wait-card";
+      const cover = document.createElement("div");
+      cover.className = "search-wait-cover";
+      if (index === 0) {
+        const bars = document.createElement("span");
+        bars.className = "search-wait-bars";
+        for (let bar = 0; bar < 9; bar += 1) bars.appendChild(document.createElement("i"));
+        cover.appendChild(bars);
+      }
+      card.appendChild(cover);
+      for (let line = 0; line < 2; line += 1) {
+        const text = document.createElement("i");
+        text.className = "search-wait-line";
+        card.appendChild(text);
+      }
+      node.appendChild(card);
+    }
+    return node;
+  }
+
   root.BilikaraBrowseSearch = {
+    // Shows outlines while the first page is pending. Back, errors and
+    // cancellation end it through the same call; appended pages never use it.
+    wait(container, active) {
+      if (!container) return;
+      let node = waits.get(container);
+      if (!active) {
+        container.removeAttribute("data-search-waiting");
+        node?.remove();
+        return;
+      }
+      if (!node) {
+        node = createWait();
+        waits.set(container, node);
+      }
+      // A paged grid lives in the pager's viewport, which the pager hides while
+      // empty; the outlines sit beside that viewport instead. Insert once per
+      // wait: moving the node would restart its delayed reveal.
+      const viewport = container.parentElement;
+      const anchor = viewport?.classList.contains("result-page-viewport") ? viewport : container;
+      if (node.parentElement !== anchor.parentElement) anchor.after(node);
+      container.setAttribute("data-search-waiting", "");
+    },
     primary(form, options) {
       if (!form) return;
       if (!primaryControls.has(form)) primaryControls.set(form, createPrimary(form));

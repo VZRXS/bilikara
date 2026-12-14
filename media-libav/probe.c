@@ -115,6 +115,7 @@ static uint32_t media_type(enum AVMediaType t) {
 }
 
 static void scan_packets(AVFormatContext *s, Call *call, const BmScanRequest *q, BmScanResult *r);
+enum CopyMode { COPY_MP4, COPY_FLAC, COPY_DURL };
 static void remux_packets(AVFormatContext *s, Call *call, const BmRemuxRequest *q, BmRemuxResult *r, int flac);
 static int same_decoder_config(const AVCodecParameters *a, const AVCodecParameters *b);
 static void decode_audio(AVFormatContext *s, Call *call, const BmPcmRequest *q, BmPcmResult *r);
@@ -122,7 +123,7 @@ static void decode_audio(AVFormatContext *s, Call *call, const BmPcmRequest *q, 
 static uint32_t inspect(const BmRequest *q, BmResult **out,
                         const BmScanRequest *scan_request, BmScanResult *scan_result,
                         const BmRemuxRequest *remux_request, BmRemuxResult *remux_result,
-                        const AVCodecParameters *expected_config, int flac,
+                        const AVCodecParameters *expected_config, int mode,
                         const BmPcmRequest *pcm_request, BmPcmResult *pcm_result) {
     if (!out) return BM_INVALID_REQUEST;
     *out = NULL;
@@ -164,7 +165,7 @@ static uint32_t inspect(const BmRequest *q, BmResult **out,
     s->max_streams = BM_STREAMS;
     s->skip_estimate_duration_from_pts = 1;
     if ((ret = av_opt_set(s, "protocol_whitelist", "fd", 0)) < 0 ||
-        (ret = av_opt_set(s, "format_whitelist", "mov,flac", 0)) < 0 ||
+        (ret = av_opt_set(s, "format_whitelist", mode == COPY_DURL ? "mov,flv" : "mov,flac", 0)) < 0 ||
         (ret = av_dict_set_int(&options, "fd", q->fd, 0)) < 0 ||
         (ret = av_dict_set(&options, "protocol_whitelist", "fd", 0)) < 0) goto av_error;
     ret = avio_open2(&pb, "fd:", AVIO_FLAG_READ, &s->interrupt_callback, &options);
@@ -177,9 +178,9 @@ static uint32_t inspect(const BmRequest *q, BmResult **out,
     const AVInputFormat *format = NULL;
     ret = av_probe_input_buffer2(pb, &format, "", NULL, 0, 64 * 1024);
     if (ret < 0) goto av_error;
-    if (format != av_find_input_format("mov") && format != av_find_input_format("flac")) {
+    if (format != av_find_input_format("mov") && format != av_find_input_format(mode == COPY_DURL ? "flv" : "flac")) {
         /* Detection is only capability evidence, not validation of this file. */
-        fail(r, BM_UNSUPPORTED_FORMAT, "detected format is outside the MOV/FLAC preview"); goto done;
+        fail(r, BM_UNSUPPORTED_FORMAT, mode == COPY_DURL ? "expected MP4 or FLV" : "detected format is outside the MOV/FLAC preview"); goto done;
     }
     if (format == av_find_input_format("mov")) {
         if ((ret = av_dict_set(&options, "enable_drefs", "0", 0)) < 0 ||
@@ -199,7 +200,8 @@ static uint32_t inspect(const BmRequest *q, BmResult **out,
     if (interrupted(&call)) { fail(r, BM_CANCELLED, "cancelled during discovery"); goto done; }
     if (!s->nb_streams) { fail(r, BM_INVALID_MEDIA, "no streams discovered"); goto done; }
     if (s->nb_streams > BM_STREAMS) { fail(r, BM_CONTRACT, "preview stream limit exceeded"); goto done; }
-    if (!COPY(r->container, format == av_find_input_format("mov") ? "mov,mp4,m4a,3gp,3g2,mj2" : "flac")) {
+    if (!COPY(r->container, format == av_find_input_format("mov") ? "mov,mp4,m4a,3gp,3g2,mj2" :
+              mode == COPY_DURL ? "flv" : "flac")) {
         fail(r, BM_BACKEND_FAILURE, "container name exceeds bound"); goto done;
     }
     if (s->duration != AV_NOPTS_VALUE && s->duration >= 0) { r->present |= BM_DURATION; r->duration_us = s->duration; }
@@ -239,7 +241,7 @@ static uint32_t inspect(const BmRequest *q, BmResult **out,
         fail(r, BM_INVALID_MEDIA, "finalized decoder configuration differs"); goto done;
     }
     if (scan_request) scan_packets(s, &call, scan_request, scan_result);
-    if (remux_request) remux_packets(s, &call, remux_request, remux_result, flac);
+    if (remux_request) remux_packets(s, &call, remux_request, remux_result, mode);
     if (pcm_request) decode_audio(s, &call, pcm_request, pcm_result);
     goto done;
 av_error:
@@ -262,6 +264,10 @@ done:
 
 uint32_t bm_probe_metadata(const BmRequest *q, BmResult **out) {
     return inspect(q, out, NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL);
+}
+
+uint32_t bm_probe_durl_v1(const BmRequest *q, BmResult **out) {
+    return inspect(q, out, NULL, NULL, NULL, NULL, NULL, COPY_DURL, NULL, NULL);
 }
 
 void bm_release(BmResult *result) { free(result); }
@@ -376,3 +382,9 @@ void bm_scan_release_v1(BmScanResult *result) { free(result); }
 /* Uses the same discovery context, buffered packets, accounting and cleanup. */
 #include "remux.c"
 #include "pcm.c"
+#include "live_ts.c"
+#include "live_audio.c"
+#include "composite.c"
+
+#include "cast_mux.c"
+#include "ear_audio.c"

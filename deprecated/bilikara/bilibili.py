@@ -1,0 +1,2217 @@
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import threading
+import re
+import urllib.parse
+import urllib.request
+import re
+import hashlib
+import time
+from .config import BILIBILI_HEADERS, GATCHA_KEYWORDS
+from dataclasses import dataclass
+from .models import PlaylistItem
+from . import rust_backend, rust_runtime
+import bilikara.config as cfg  
+from .shared_catalog import append_catalog_entries_in_background
+
+BV_RE = re.compile(r"^(BV[0-9A-Za-z]+)$", re.IGNORECASE)
+AV_RE = re.compile(r"^(av\d+)$", re.IGNORECASE)
+SPACE_UID_RE = re.compile(
+    r"^(?:https?://)?space\.bilibili\.com/(?P<uid>\d+)(?:[/?#].*)?$",
+    re.IGNORECASE,
+)
+DURATION_TOLERANCE_SECONDS = 3
+WBI_MIXIN_TABLE = [
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+    33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
+    61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11,
+    36, 20, 34, 44, 52
+]
+_WBI_CACHE = {
+    "keys": None,
+    "last_update": 0
+}
+_GATCHA_PROFILE_CACHE: dict[str, tuple[float, dict]] = {}
+_GATCHA_PROFILE_CACHE_LOCK = threading.Lock()
+_GATCHA_CACHE_LOCK = threading.Lock()
+_GATCHA_UIDS_LOCK = threading.Lock()
+_GATCHA_REQUEST_LOCK = threading.Lock()
+_GATCHA_LAST_REQUEST_AT = 0.0
+_GATCHA_CACHE_FILE = cfg.DATA_DIR / "gatcha_cache.json"
+_GATCHA_UIDS_FILE = cfg.DATA_DIR / "gatcha_uids.json"
+_GATCHA_FAVLIST_FILE = cfg.DATA_DIR / "gatcha_favlist.json"
+_GATCHA_CACHE_TEMP_FILE = cfg.DATA_DIR / "gatcha_cache_temp.json"
+_GATCHA_UIDS_TEMP_FILE = cfg.DATA_DIR / "gatcha_uids_temp.json"
+_GATCHA_FAVLIST_TEMP_FILE = cfg.DATA_DIR / "gatcha_favlist_temp.json"
+_GATCHA_REBUILD_PROGRESS_FILE = cfg.DATA_DIR / "gatcha_rebuild_progress.json"
+_GATCHA_UIDS_SCHEMA_VERSION = 2
+_GATCHA_CACHE_SCHEMA_VERSION = 3
+_GATCHA_FAVLIST_SCHEMA_VERSION = 2
+_GATCHA_FAVLIST_LOCK = threading.Lock()
+_GATCHA_FAVLIST_REQUEST_LOCK = threading.Lock()
+_GATCHA_FAVLIST_LAST_REQUEST_AT = 0.0
+_GATCHA_FAVLIST_TITLE_KEYWORDS = ("🎤", "卡拉", "k")
+_GATCHA_POOL_CONFIG_FILE = cfg.DATA_DIR / "gatcha_pool_config.json"
+_GATCHA_POOL_CONFIG_LOCK = threading.RLock()
+GATCHA_RETRY_DELAY_SECONDS = 5
+GATCHA_FAVLIST_RETRY_DELAY_SECONDS = 3
+GATCHA_PROFILE_CACHE_TTL_SECONDS = 300
+GATCHA_TASK_BUSY_MESSAGE = "拉取任务执行中，请等待任务结束"
+MISSING_BILIBILI_COOKIE_MESSAGE = "请登录 Bilibili 账号或输入 Cookie"
+
+
+
+def _rust_gatcha_repository(operation: str, **fields: object) -> dict:
+    fields.setdefault("default_uids", _default_gatcha_uids())
+    try:
+        return rust_runtime.gatcha_repository_request(
+            operation,
+            uid_file=_GATCHA_UIDS_FILE,
+            cache_file=_GATCHA_CACHE_FILE,
+            favlist_file=_GATCHA_FAVLIST_FILE,
+            pool_config_file=_GATCHA_POOL_CONFIG_FILE,
+            **fields,
+        )
+    except rust_runtime.RustRuntimeUnavailableError:
+        raise
+    except rust_runtime.RustRuntimeServiceError as exc:
+        raise BilibiliError(str(exc)) from exc
+
+
+def _rust_gatcha_network(operation: str, **fields: object) -> dict:
+    headers = dict(BILIBILI_HEADERS or {})
+    return _rust_gatcha_repository(
+        operation,
+        cookie=effective_bilibili_cookie(),
+        user_agent=str(headers.get("User-Agent") or headers.get("user-agent") or "Mozilla/5.0"),
+        referer=str(headers.get("Referer") or headers.get("referer") or "https://www.bilibili.com/"),
+        timeout_ms=20_000,
+        **fields,
+    )
+
+
+def cookie_from_bbdown_data(data_path: Path | None = None) -> str:
+    """Existing downloader entry point; BBDown text/JSON policy belongs to Rust."""
+    data_path = data_path or (cfg.BB_DOWN_DIR / "BBDown.data")
+    return rust_runtime.desktop_login("read_cookie", data_path=str(data_path))["cookie"]
+
+
+def effective_bilibili_cookie() -> str:
+    return rust_runtime.desktop_login(
+        "read_cookie", data_path=str(cfg.BB_DOWN_DIR / "BBDown.data"),
+        configured_cookie=str(cfg.COOKIE or ""),
+    )["cookie"]
+
+
+def _normalize_gatcha_uid(raw_mid: object) -> str:
+    text = str(raw_mid or "").strip()
+    if not text:
+        raise BilibiliError("UID 不能为空")
+
+    if text.isdigit():
+        uid = text
+    else:
+        match = SPACE_UID_RE.match(text)
+        if not match:
+            lower_text = text.lower()
+            if BV_RE.match(text) or AV_RE.match(text) or "/video/" in lower_text:
+                raise BilibiliError("请输入 Bilibili UID 或 UP 主空间链接，不要输入 BV/av 视频号")
+            raise BilibiliError("请输入纯数字 UID 或 UP 主空间链接")
+        uid = match.group("uid")
+
+    uid = uid.lstrip("0") or "0"
+    if not uid.isdigit() or int(uid) <= 0:
+        raise BilibiliError("Bilibili UID 必须是正整数")
+    return uid
+
+
+def _normalize_gatcha_uid_list(raw_uids: object) -> list[str]:
+    if not isinstance(raw_uids, list):
+        return []
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw_mid in raw_uids:
+        try:
+            mid = _normalize_gatcha_uid(raw_mid)
+        except BilibiliError:
+            continue
+        if mid in seen:
+            continue
+        seen.add(mid)
+        normalized.append(mid)
+    return normalized
+
+
+def _default_gatcha_uids() -> list[str]:
+    return _normalize_gatcha_uid_list(getattr(cfg, "GATCHA_UIDS", []))
+
+
+def _read_json_file(path) -> object | None:
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _write_json_file(path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with temp_path.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    for attempt in range(6):
+        try:
+            temp_path.replace(path)
+            return
+        except PermissionError:
+            if attempt >= 5:
+                raise
+            time.sleep(0.08 * (attempt + 1))
+    temp_path.replace(path)
+
+
+def _save_gatcha_uid_payload(uid_payload: dict) -> None:
+    uid_payload["schema_version"] = _GATCHA_UIDS_SCHEMA_VERSION
+    _write_json_file(_GATCHA_UIDS_FILE, uid_payload)
+
+
+def _set_gatcha_task_status(
+    status: str,
+    *,
+    message: str = "",
+    error: str = "",
+    result: dict | None = None,
+    blocking: bool = True,
+) -> None:
+    rust_runtime.set_gatcha_task_status(
+        status,
+        message=message,
+        error=error,
+        result=result,
+        blocking=blocking,
+        busy_message=GATCHA_TASK_BUSY_MESSAGE,
+    )
+
+
+def gatcha_task_snapshot() -> dict:
+    return rust_runtime.gatcha_task_snapshot()
+
+
+def _normalize_gatcha_profile(raw_uid: object, raw_profile: object) -> dict | None:
+    try:
+        uid = _normalize_gatcha_uid(raw_uid)
+    except BilibiliError:
+        return None
+    if not isinstance(raw_profile, dict):
+        return None
+    name = str(raw_profile.get("name") or "").strip()
+    if not name:
+        return None
+    profile = {
+        "uid": uid,
+        "name": name,
+        "space_url": str(raw_profile.get("space_url") or f"https://space.bilibili.com/{uid}"),
+    }
+    avatar_url = str(
+        raw_profile.get("avatar_url")
+        or raw_profile.get("face")
+        or raw_profile.get("avatar")
+        or ""
+    ).strip()
+    if avatar_url:
+        profile["avatar_url"] = avatar_url
+    return profile
+
+
+def _normalize_gatcha_profiles(raw_profiles: object) -> dict[str, dict]:
+    profiles: dict[str, dict] = {}
+    if not isinstance(raw_profiles, dict):
+        return profiles
+    for raw_uid, raw_profile in raw_profiles.items():
+        profile = _normalize_gatcha_profile(raw_uid, raw_profile)
+        if profile is None:
+            continue
+        profiles[str(profile["uid"])] = profile
+    return profiles
+
+
+def _load_gatcha_uid_payload() -> dict:
+    if not _GATCHA_UIDS_FILE.exists():
+        payload = {
+            "schema_version": _GATCHA_UIDS_SCHEMA_VERSION,
+            "uids": _default_gatcha_uids(),
+            "profiles": {},
+            "updated_at": time.time(),
+        }
+        _save_gatcha_uid_payload(payload)
+        return payload
+
+    payload = _read_json_file(_GATCHA_UIDS_FILE)
+    if payload is None:
+        payload = {
+            "schema_version": _GATCHA_UIDS_SCHEMA_VERSION,
+            "uids": _default_gatcha_uids(),
+            "profiles": {},
+            "updated_at": time.time(),
+        }
+        _save_gatcha_uid_payload(payload)
+        return payload
+
+    if isinstance(payload, list):
+        normalized_payload = {
+            "schema_version": _GATCHA_UIDS_SCHEMA_VERSION,
+            "uids": _normalize_gatcha_uid_list(payload),
+            "profiles": {},
+            "updated_at": time.time(),
+        }
+        _save_gatcha_uid_payload(normalized_payload)
+        return normalized_payload
+
+    if not isinstance(payload, dict):
+        payload = {
+            "schema_version": _GATCHA_UIDS_SCHEMA_VERSION,
+            "uids": _default_gatcha_uids(),
+            "profiles": {},
+            "updated_at": time.time(),
+        }
+        _save_gatcha_uid_payload(payload)
+        return payload
+
+    profiles = _normalize_gatcha_profiles(payload.get("profiles"))
+
+    return {
+        "schema_version": _GATCHA_UIDS_SCHEMA_VERSION,
+        "uids": _normalize_gatcha_uid_list(payload.get("uids")),
+        "profiles": profiles,
+        "updated_at": float(payload.get("updated_at") or 0),
+    }
+
+
+def gatcha_uid_snapshot() -> dict:
+    return _rust_gatcha_repository(
+        "uid_snapshot",
+        default_uids=_default_gatcha_uids(),
+    )
+
+
+def _configured_gatcha_uids() -> list[str]:
+    return gatcha_uid_snapshot()["uids"]
+
+
+def gatcha_pool_config_snapshot() -> dict:
+    return _rust_gatcha_repository("pool_config_snapshot")
+
+
+def gatcha_pool_config_detail() -> dict:
+    config = gatcha_pool_config_snapshot()
+    try:
+        uid_options = browse_gatcha_cache().get("owners") or []
+    except Exception:  # noqa: BLE001
+        uid_options = []
+    try:
+        favlist_options = browse_gatcha_favlist().get("folders") or []
+    except Exception:  # noqa: BLE001
+        favlist_options = []
+    return {
+        **config,
+        "uid_options": uid_options if isinstance(uid_options, list) else [],
+        "favlist_folder_options": favlist_options if isinstance(favlist_options, list) else [],
+    }
+
+
+def update_gatcha_pool_config(
+    *,
+    uid_weight: int | None = None,
+    favlist_weight: int | None = None,
+    excluded_uids: list[str] | None = None,
+    excluded_favlist_folders: list[str] | None = None,
+) -> dict:
+    if excluded_uids is not None and not isinstance(excluded_uids, list):
+        raise ValueError("excluded_uids must be a list")
+    if excluded_favlist_folders is not None and not isinstance(excluded_favlist_folders, list):
+        raise ValueError("excluded_favlist_folders must be a list")
+    fields: dict[str, object] = {}
+    if uid_weight is not None:
+        fields["uid_weight"] = int(uid_weight)
+    if favlist_weight is not None:
+        fields["favlist_weight"] = int(favlist_weight)
+    if excluded_uids is not None:
+        fields["excluded_uids"] = list(excluded_uids)
+    if excluded_favlist_folders is not None:
+        fields["excluded_favlist_folders"] = list(excluded_favlist_folders)
+    return _rust_gatcha_repository("pool_config_update", **fields)
+
+
+@dataclass
+class VideoReference:
+    original_url: str
+    resolved_url: str
+    bvid: str = ""
+    aid: int = 0
+    page: int = 1
+
+
+@dataclass(frozen=True)
+class VideoPage:
+    page: int
+    cid: int
+    duration: int
+    part: str
+
+
+@dataclass(frozen=True)
+class AudioBindingDecision:
+    mode: str
+    selected_indices: tuple[int, ...]
+    automatic_video_index: int | None
+
+
+class BilibiliError(RuntimeError):
+    pass
+
+
+class ManualBindingRequiredError(BilibiliError):
+    def __init__(self, *, title: str, pages: list[VideoPage], preferred_page: int) -> None:
+        self.title = title
+        self.pages = list(pages)
+        self.preferred_page = preferred_page
+        super().__init__("该视频包含多个分P，请先选择视频和音频绑定关系")
+
+
+def _empty_gatcha_cache_payload() -> dict:
+    return {"schema_version": _GATCHA_CACHE_SCHEMA_VERSION, "uids": {}, "profiles": {}, "updated_at": 0}
+
+
+def _is_legacy_gatcha_cache_payload(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if not isinstance(payload.get("uids"), dict):
+        return False
+    if "profiles" not in payload:
+        return True
+    if not isinstance(payload.get("profiles"), dict):
+        return True
+    return False
+
+
+def _clear_legacy_gatcha_cache_file() -> None:
+    try:
+        _GATCHA_CACHE_FILE.unlink(missing_ok=True)
+    except OSError:
+        return
+
+
+def _load_gatcha_cache(*, reset_legacy: bool = False) -> dict:
+    if not _GATCHA_CACHE_FILE.exists():
+        return _empty_gatcha_cache_payload()
+    try:
+        with _GATCHA_CACHE_FILE.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return _empty_gatcha_cache_payload()
+
+    if not isinstance(payload, dict):
+        return _empty_gatcha_cache_payload()
+    if reset_legacy and _is_legacy_gatcha_cache_payload(payload):
+        _clear_legacy_gatcha_cache_file()
+        return _empty_gatcha_cache_payload()
+    uids = payload.get("uids")
+    if not isinstance(uids, dict):
+        uids = {}
+    profiles = _normalize_gatcha_profiles(payload.get("profiles"))
+    return {
+        "schema_version": _GATCHA_CACHE_SCHEMA_VERSION,
+        "uids": uids,
+        "profiles": profiles,
+        "updated_at": float(payload.get("updated_at") or 0),
+    }
+
+
+def _save_gatcha_cache(cache_payload: dict) -> None:
+    cache_payload["schema_version"] = _GATCHA_CACHE_SCHEMA_VERSION
+    _write_json_file(_GATCHA_CACHE_FILE, cache_payload)
+
+
+def _save_gatcha_cache_uid(cache_payload: dict, mid: str) -> None:
+    current_payload = _load_gatcha_cache(reset_legacy=False)
+    current_uids = current_payload.get("uids") if isinstance(current_payload, dict) else {}
+    if not isinstance(current_uids, dict):
+        current_uids = {}
+    payload_uids = cache_payload.get("uids") if isinstance(cache_payload, dict) else {}
+    if not isinstance(payload_uids, dict):
+        payload_uids = {}
+
+    current_profiles = current_payload.get("profiles") if isinstance(current_payload, dict) else {}
+    if not isinstance(current_profiles, dict):
+        current_profiles = {}
+    payload_profiles = cache_payload.get("profiles") if isinstance(cache_payload, dict) else {}
+    if not isinstance(payload_profiles, dict):
+        payload_profiles = {}
+
+    merged_uids = dict(current_uids)
+    normalized_mid = str(mid)
+    merged_uids[normalized_mid] = _dedupe_gatcha_entries(payload_uids.get(normalized_mid, []))
+
+    merged_profiles = {str(uid): dict(profile) for uid, profile in current_profiles.items() if isinstance(profile, dict)}
+    for uid, profile in payload_profiles.items():
+        uid_key = str(uid)
+        if uid_key == normalized_mid or uid_key not in merged_profiles:
+            merged_profiles[uid_key] = dict(profile) if isinstance(profile, dict) else profile
+
+    try:
+        updated_at = max(float(current_payload.get("updated_at") or 0), float(cache_payload.get("updated_at") or 0))
+    except (TypeError, ValueError):
+        updated_at = time.time()
+    _save_gatcha_cache(
+        {
+            "schema_version": _GATCHA_CACHE_SCHEMA_VERSION,
+            "uids": merged_uids,
+            "profiles": merged_profiles,
+            "updated_at": updated_at,
+        }
+    )
+
+
+def _empty_gatcha_favlist_payload() -> dict:
+    return {"schema_version": _GATCHA_FAVLIST_SCHEMA_VERSION, "uid": "", "uids": [], "folders": [], "items": [], "updated_at": 0}
+
+
+def _favlist_folder_uid(folder: dict, fallback_uid: str = "") -> str:
+    return str(folder.get("uid") or folder.get("mid") or fallback_uid or "").strip()
+
+
+def _favlist_folder_key(folder: dict, fallback_uid: str = "") -> tuple[str, str]:
+    return (_favlist_folder_uid(folder, fallback_uid), _gatcha_favlist_media_id(folder))
+
+
+def _favlist_browser_id(uid: str, folder_id: str) -> str:
+    normalized_uid = str(uid or "").strip()
+    normalized_folder_id = str(folder_id or "").strip()
+    return f"{normalized_uid}:{normalized_folder_id}" if normalized_uid else normalized_folder_id
+
+
+def _split_favlist_browser_id(value: str) -> tuple[str, str]:
+    text = str(value or "").strip()
+    if ":" not in text:
+        return "", text
+    uid, folder_id = text.split(":", 1)
+    return uid.strip(), folder_id.strip()
+
+
+def _load_gatcha_favlist() -> dict:
+    if not _GATCHA_FAVLIST_FILE.exists():
+        return _empty_gatcha_favlist_payload()
+    try:
+        with _GATCHA_FAVLIST_FILE.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return _empty_gatcha_favlist_payload()
+    if not isinstance(payload, dict):
+        return _empty_gatcha_favlist_payload()
+    folders = payload.get("folders")
+    if not isinstance(folders, list):
+        folders = []
+    legacy_uid = str(payload.get("uid") or "").strip()
+    normalized_folders: list[dict] = []
+    for folder in folders:
+        if not isinstance(folder, dict):
+            continue
+        normalized_folder = dict(folder)
+        folder_uid = _favlist_folder_uid(normalized_folder, legacy_uid)
+        if folder_uid:
+            normalized_folder["uid"] = folder_uid
+        normalized_folders.append(normalized_folder)
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        raw_items = []
+    normalized_items: list[dict] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        normalized_entry = dict(entry)
+        entry_uid = str(normalized_entry.get("fav_uid") or legacy_uid or "").strip()
+        if entry_uid:
+            normalized_entry["fav_uid"] = entry_uid
+        if not str(normalized_entry.get("source") or "").strip():
+            normalized_entry["source"] = "favlist"
+        if not str(normalized_entry.get("fav_folder_id") or "").strip():
+            matching_folders = [
+                folder
+                for folder in normalized_folders
+                if not entry_uid or _favlist_folder_uid(folder, legacy_uid) == entry_uid
+            ]
+            if len(matching_folders) == 1:
+                folder = matching_folders[0]
+                folder_id = _gatcha_favlist_media_id(folder)
+                if folder_id:
+                    normalized_entry["fav_folder_id"] = folder_id
+                folder_title = str(folder.get("title") or "").strip()
+                if folder_title and not str(normalized_entry.get("fav_folder_title") or "").strip():
+                    normalized_entry["fav_folder_title"] = folder_title
+        normalized_items.append(normalized_entry)
+    items = _dedupe_gatcha_entries(normalized_items)
+    uids = {
+        str(uid).strip()
+        for uid in (payload.get("uids") if isinstance(payload.get("uids"), list) else [])
+        if str(uid).strip()
+    }
+    uids.update(_favlist_folder_uid(folder, legacy_uid) for folder in normalized_folders)
+    uids.update(str(entry.get("fav_uid") or "").strip() for entry in items)
+    uids.discard("")
+    return {
+        "schema_version": _GATCHA_FAVLIST_SCHEMA_VERSION,
+        "uid": legacy_uid,
+        "uids": sorted(uids),
+        "folders": normalized_folders,
+        "items": items,
+        "updated_at": float(payload.get("updated_at") or 0),
+    }
+
+
+def _save_gatcha_favlist(payload: dict) -> None:
+    payload["schema_version"] = _GATCHA_FAVLIST_SCHEMA_VERSION
+    uids = {
+        str(uid).strip()
+        for uid in (payload.get("uids") if isinstance(payload.get("uids"), list) else [])
+        if str(uid).strip()
+    }
+    uids.update(_favlist_folder_uid(folder, payload.get("uid")) for folder in payload.get("folders") or [] if isinstance(folder, dict))
+    uids.update(str(entry.get("fav_uid") or "").strip() for entry in payload.get("items") or [] if isinstance(entry, dict))
+    uids.discard("")
+    payload["uids"] = sorted(uids)
+    _write_json_file(_GATCHA_FAVLIST_FILE, payload)
+
+
+def _load_gatcha_cache_temp() -> dict:
+    payload = _read_json_file(_GATCHA_CACHE_TEMP_FILE)
+    if not isinstance(payload, dict):
+        return _empty_gatcha_cache_payload()
+    uids = payload.get("uids")
+    profiles = payload.get("profiles")
+    return {
+        "schema_version": _GATCHA_CACHE_SCHEMA_VERSION,
+        "uids": uids if isinstance(uids, dict) else {},
+        "profiles": _normalize_gatcha_profiles(profiles),
+        "updated_at": float(payload.get("updated_at") or 0),
+    }
+
+
+def _save_gatcha_cache_temp(payload: dict) -> None:
+    payload["schema_version"] = _GATCHA_CACHE_SCHEMA_VERSION
+    _write_json_file(_GATCHA_CACHE_TEMP_FILE, payload)
+
+
+def _load_gatcha_uid_temp(configured_uids: list[str]) -> dict:
+    payload = _read_json_file(_GATCHA_UIDS_TEMP_FILE)
+    if not isinstance(payload, dict):
+        return {
+            "schema_version": _GATCHA_UIDS_SCHEMA_VERSION,
+            "uids": list(configured_uids),
+            "profiles": {},
+            "updated_at": 0,
+        }
+    uids = _normalize_gatcha_uid_list(payload.get("uids")) or list(configured_uids)
+    return {
+        "schema_version": _GATCHA_UIDS_SCHEMA_VERSION,
+        "uids": uids,
+        "profiles": _normalize_gatcha_profiles(payload.get("profiles")),
+        "updated_at": float(payload.get("updated_at") or 0),
+    }
+
+
+def _save_gatcha_uid_temp(payload: dict) -> None:
+    payload["schema_version"] = _GATCHA_UIDS_SCHEMA_VERSION
+    _write_json_file(_GATCHA_UIDS_TEMP_FILE, payload)
+
+
+def _load_gatcha_favlist_temp(current_favlist: dict) -> dict:
+    payload = _read_json_file(_GATCHA_FAVLIST_TEMP_FILE)
+    if not isinstance(payload, dict):
+        return {
+            "schema_version": _GATCHA_FAVLIST_SCHEMA_VERSION,
+            "uid": str(current_favlist.get("uid") or ""),
+            "uids": list(current_favlist.get("uids") or []),
+            "folders": list(current_favlist.get("folders") or []),
+            "items": [],
+            "updated_at": 0,
+        }
+    folders = payload.get("folders")
+    if not isinstance(folders, list):
+        folders = list(current_favlist.get("folders") or [])
+    return {
+        "schema_version": _GATCHA_FAVLIST_SCHEMA_VERSION,
+        "uid": str(payload.get("uid") or current_favlist.get("uid") or ""),
+        "uids": list(payload.get("uids") or current_favlist.get("uids") or []),
+        "folders": [dict(folder) for folder in folders if isinstance(folder, dict)],
+        "items": _dedupe_gatcha_entries(payload.get("items")),
+        "updated_at": float(payload.get("updated_at") or 0),
+    }
+
+
+def _save_gatcha_favlist_temp(payload: dict) -> None:
+    payload["schema_version"] = _GATCHA_FAVLIST_SCHEMA_VERSION
+    uids = {
+        str(uid).strip()
+        for uid in (payload.get("uids") if isinstance(payload.get("uids"), list) else [])
+        if str(uid).strip()
+    }
+    uids.update(_favlist_folder_uid(folder, payload.get("uid")) for folder in payload.get("folders") or [] if isinstance(folder, dict))
+    uids.update(str(entry.get("fav_uid") or "").strip() for entry in payload.get("items") or [] if isinstance(entry, dict))
+    uids.discard("")
+    payload["uids"] = sorted(uids)
+    _write_json_file(_GATCHA_FAVLIST_TEMP_FILE, payload)
+
+
+def _wait_for_gatcha_request_slot() -> None:
+    global _GATCHA_LAST_REQUEST_AT
+
+    with _GATCHA_REQUEST_LOCK:
+        now = time.monotonic()
+        elapsed = now - _GATCHA_LAST_REQUEST_AT
+        if elapsed < GATCHA_RETRY_DELAY_SECONDS:
+            time.sleep(GATCHA_RETRY_DELAY_SECONDS - elapsed)
+        _GATCHA_LAST_REQUEST_AT = time.monotonic()
+
+
+def _wait_for_gatcha_favlist_request_slot() -> None:
+    global _GATCHA_FAVLIST_LAST_REQUEST_AT
+
+    with _GATCHA_FAVLIST_REQUEST_LOCK:
+        now = time.monotonic()
+        elapsed = now - _GATCHA_FAVLIST_LAST_REQUEST_AT
+        if elapsed < GATCHA_FAVLIST_RETRY_DELAY_SECONDS:
+            time.sleep(GATCHA_FAVLIST_RETRY_DELAY_SECONDS - elapsed)
+        _GATCHA_FAVLIST_LAST_REQUEST_AT = time.monotonic()
+
+
+def _request_gatcha_favlist_json(url: str, error_label: str) -> dict:
+    while True:
+        _wait_for_gatcha_favlist_request_slot()
+        payload = request_json(url)
+        try:
+            code = int(payload.get("code") or 0)
+        except (TypeError, ValueError):
+            code = 0
+        if code == 0:
+            return payload
+        message = str(payload.get("message") or error_label)
+        if code in {412, -412} or "412" in message:
+            time.sleep(GATCHA_FAVLIST_RETRY_DELAY_SECONDS)
+            continue
+        raise BilibiliError(message)
+
+
+def _matches_gatcha_keywords(title: str) -> bool:
+    normalized_title = str(title or "")
+    if not GATCHA_KEYWORDS:
+        return True
+    return any(keyword and keyword in normalized_title for keyword in GATCHA_KEYWORDS)
+
+
+def _first_gatcha_text(source: dict, *keys: str) -> str:
+    for key in keys:
+        value = source.get(key)
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text
+    return ""
+
+
+def _gatcha_duration_text(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if math.isfinite(float(value)) and float(value) >= 0:
+            return str(int(float(value)))
+        return ""
+
+    text = str(value).strip()
+    if not text:
+        return ""
+    if ":" in text:
+        parts = text.split(":")
+        if parts and all(part.isdigit() for part in parts):
+            seconds = 0
+            for part in parts:
+                seconds = seconds * 60 + int(part)
+            return str(seconds)
+    try:
+        numeric = float(text)
+    except ValueError:
+        return text
+    if math.isfinite(numeric) and numeric >= 0:
+        return str(int(numeric))
+    return ""
+
+
+def _gatcha_video_extra_fields(source: dict) -> dict:
+    extras: dict[str, str] = {}
+    cover_url = _first_gatcha_text(source, "cover_url", "cover", "pic", "pic_url", "thumbnail")
+    if cover_url:
+        extras["cover_url"] = cover_url
+
+    played_count = _first_gatcha_text(source, "played_count", "play_count", "play", "view", "views")
+    if not played_count:
+        cnt_info = source.get("cnt_info") if isinstance(source.get("cnt_info"), dict) else {}
+        played_count = _first_gatcha_text(cnt_info, "play", "view", "played_count")
+    if not played_count:
+        stat = source.get("stat") if isinstance(source.get("stat"), dict) else {}
+        played_count = _first_gatcha_text(stat, "view", "play", "played_count")
+    if played_count:
+        extras["played_count"] = played_count
+
+    duration = source.get("duration")
+    if duration is None:
+        duration = source.get("length")
+    duration_text = _gatcha_duration_text(duration)
+    if duration_text:
+        extras["preserved_1"] = duration_text
+    return extras
+
+
+def _extract_gatcha_entries(mid: str, payload: dict) -> list[dict]:
+    vlist = payload.get("data", {}).get("list", {}).get("vlist", [])
+    entries: list[dict] = []
+    for video in vlist:
+        if not isinstance(video, dict):
+            continue
+        bvid = str(video.get("bvid") or "").strip()
+        title = str(video.get("title") or "").strip()
+        if not bvid or not title or not _matches_gatcha_keywords(title):
+            continue
+        owner_name = str(video.get("author") or video.get("owner_name") or "").strip()
+        entry = {
+            "mid": str(mid),
+            "bvid": bvid,
+            "title": title,
+            "url": f"https://www.bilibili.com/video/{bvid}",
+        }
+        if owner_name:
+            entry["owner_name"] = owner_name
+            entry["owner_url"] = f"https://space.bilibili.com/{mid}"
+        entry.update(_gatcha_video_extra_fields(video))
+        entries.append(entry)
+    return entries
+
+
+def _request_gatcha_page(mid: str, page_number: int, page_size: int = 50) -> dict:
+    try:
+        img_key, sub_key = get_cached_wbi_keys()
+    except Exception as exc:
+        raise BilibiliError(f"WBI keys failed: {exc}") from exc
+
+    params = {
+        "mid": str(mid),
+        "ps": max(1, int(page_size)),
+        "tid": 0,
+        "pn": max(1, int(page_number)),
+        "order": "pubdate",
+        "platform": "web",
+    }
+    signed_params = enc_wbi(params, img_key, sub_key)
+    query_string = urllib.parse.urlencode(signed_params)
+    url = f"https://api.bilibili.com/x/space/wbi/arc/search?{query_string}"
+    _wait_for_gatcha_request_slot()
+    # print(f"[debug] gatcha fetch cookie: {cfg.COOKIE}")
+
+    try:
+        payload = request_json(url)
+        code = int(payload.get("code") or 0)
+        if code == 412:
+            raise BilibiliError(str(payload.get("message") or "412 Precondition Failed"))
+        if code != 0:
+            raise BilibiliError(str(payload.get("message") or "API request failed"))
+        # print(f"[debug] gatcha fetch success: mid={mid}, page={page_number}")
+        return payload
+    except Exception as exc:  # noqa: BLE001
+        # print(f"[debug] gatcha fetch error: {exc}; cookie: {cfg.COOKIE}")
+        raise
+
+
+def _request_gatcha_uid_profile(mid: str) -> dict:
+    normalized_mid = str(mid).strip()
+    now = time.time()
+    with _GATCHA_PROFILE_CACHE_LOCK:
+        cached_at, cached_profile = _GATCHA_PROFILE_CACHE.get(normalized_mid, (0.0, {}))
+        if cached_profile and now - cached_at < GATCHA_PROFILE_CACHE_TTL_SECONDS:
+            return dict(cached_profile)
+
+    try:
+        img_key, sub_key = get_cached_wbi_keys()
+    except Exception as exc:
+        raise BilibiliError(f"WBI keys failed: {exc}") from exc
+
+    signed_params = enc_wbi({"mid": normalized_mid}, img_key, sub_key)
+    query_string = urllib.parse.urlencode(signed_params)
+    url = f"https://api.bilibili.com/x/space/wbi/acc/info?{query_string}"
+    _wait_for_gatcha_request_slot()
+    payload = request_json(url)
+    try:
+        code = int(payload.get("code") or 0)
+    except (TypeError, ValueError):
+        code = 0
+    if code != 0:
+        message = str(payload.get("message") or "UP 主信息获取失败")
+        raise BilibiliError(message)
+
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise BilibiliError("UP 主信息获取失败")
+    owner_mid = str(data.get("mid") or normalized_mid).strip()
+    owner_name = str(data.get("name") or "").strip()
+    if not owner_mid.isdigit() or int(owner_mid) <= 0 or not owner_name:
+        raise BilibiliError("没有找到这个 UID 对应的 UP 主")
+    profile = {
+        "uid": owner_mid.lstrip("0") or "0",
+        "name": owner_name,
+        "space_url": f"https://space.bilibili.com/{owner_mid}",
+    }
+    avatar_url = str(data.get("face") or "").strip()
+    if avatar_url:
+        profile["avatar_url"] = avatar_url
+    with _GATCHA_PROFILE_CACHE_LOCK:
+        _GATCHA_PROFILE_CACHE[normalized_mid] = (time.time(), dict(profile))
+        _GATCHA_PROFILE_CACHE[profile["uid"]] = (time.time(), dict(profile))
+    return profile
+
+
+def _persist_gatcha_uid_profile(profile: dict) -> dict | None:
+    normalized = _normalize_gatcha_profile(profile.get("uid"), profile)
+    if normalized is None:
+        return None
+
+    with _GATCHA_UIDS_LOCK:
+        uid_payload = _load_gatcha_uid_payload()
+        profiles = uid_payload.get("profiles")
+        if not isinstance(profiles, dict):
+            profiles = {}
+        uid = str(normalized["uid"])
+        if profiles.get(uid) == normalized:
+            return normalized
+        profiles[uid] = normalized
+        uid_payload["profiles"] = profiles
+        uid_payload["updated_at"] = time.time()
+        try:
+            _save_gatcha_uid_payload(uid_payload)
+        except OSError:
+            return normalized
+    return normalized
+
+
+def _resolve_gatcha_uid_profile(mid: str, known_profiles: dict | None = None) -> dict | None:
+    known = known_profiles.get(mid) if isinstance(known_profiles, dict) else None
+    normalized_known = _normalize_gatcha_profile(mid, known)
+    if normalized_known is not None:
+        return normalized_known
+
+    try:
+        profile = _request_gatcha_uid_profile(mid)
+    except Exception:
+        return None
+    return _persist_gatcha_uid_profile(profile)
+
+
+def _fetch_gatcha_videos_for_uid(
+    mid: str,
+    *,
+    on_progress: callable | None = None,
+    max_pages: int | None = None,
+) -> list[dict]:
+    page_size = 50
+    page_number = 1
+    all_entries: list[dict] = []
+    seen_bvids: set[str] = set()
+    page_limit = max(1, int(max_pages)) if max_pages is not None else None
+
+    while True:
+        retry_reported = False
+        while True:
+            try:
+                payload = _request_gatcha_page(mid, page_number, page_size)
+                break
+            except Exception as exc:  # noqa: BLE001
+                if not retry_reported:
+                    error = str(exc).replace("\r", " ").replace("\n", " ")[:300]
+                    print(
+                        f"[bilikara] gatcha page request failed; retrying mid={mid} page={page_number}: {error}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    retry_reported = True
+                time.sleep(GATCHA_RETRY_DELAY_SECONDS)
+        data = payload.get("data", {}) if isinstance(payload, dict) else {}
+        page_entries = _extract_gatcha_entries(str(mid), payload)
+        for entry in page_entries:
+            bvid = str(entry.get("bvid") or "").strip()
+            if not bvid or bvid in seen_bvids:
+                continue
+            seen_bvids.add(bvid)
+            all_entries.append(entry)
+        if on_progress is not None:
+            on_progress(list(all_entries))
+
+        if page_limit is not None and page_number >= page_limit:
+            break
+
+        vlist = data.get("list", {}).get("vlist", [])
+        if not isinstance(vlist, list) or len(vlist) < page_size:
+            break
+        page_number += 1
+
+    return all_entries
+
+
+def _dedupe_gatcha_entries(raw_entries: object) -> list[dict]:
+    if not isinstance(raw_entries, list):
+        return []
+    entries: list[dict] = []
+    seen_keys: set[str] = set()
+    for raw_entry in raw_entries:
+        if not isinstance(raw_entry, dict):
+            continue
+        bvid = str(raw_entry.get("bvid") or "").strip()
+        key = _gatcha_entry_dedupe_key(raw_entry)
+        if not bvid or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        entries.append(dict(raw_entry))
+    return entries
+
+
+def _gatcha_entry_dedupe_key(entry: dict) -> str:
+    bvid = str(entry.get("bvid") or "").strip()
+    fav_uid = str(entry.get("fav_uid") or "").strip()
+    fav_folder_id = str(entry.get("fav_folder_id") or "").strip()
+    return f"favlist:{fav_uid}:{fav_folder_id}:{bvid}" if fav_uid and fav_folder_id else bvid
+
+
+def _is_expired_gatcha_entry(entry: dict) -> bool:
+    return str(entry.get("title") or "").strip() == "已失效视频"
+
+
+def _matches_gatcha_favlist_title(title: str) -> bool:
+    normalized = str(title or "").strip().lower().replace("ｋ", "k").replace("Ｋ", "k")
+    return any(keyword.lower() in normalized for keyword in _GATCHA_FAVLIST_TITLE_KEYWORDS)
+
+
+def _selected_gatcha_favlist_folder_ids(raw_folder_ids: object) -> set[str] | None:
+    if raw_folder_ids is None:
+        return None
+    if not isinstance(raw_folder_ids, list):
+        raise BilibiliError("收藏夹选择格式不正确")
+    folder_ids: set[str] = set()
+    for value in raw_folder_ids:
+        folder_id = str(value or "").strip()
+        if folder_id and folder_id.isdigit():
+            folder_ids.add(folder_id)
+    if not folder_ids:
+        raise BilibiliError("请选择至少一个收藏夹")
+    return folder_ids
+
+
+def _is_public_gatcha_favlist_folder(folder: dict) -> bool:
+    try:
+        attr = int(folder.get("attr") or 0)
+    except (TypeError, ValueError):
+        attr = 0
+    return (attr & 1) == 0
+
+
+def _request_gatcha_favlist_folders(mid: str) -> list[dict]:
+    query = urllib.parse.urlencode({"up_mid": str(mid), "platform": "web"})
+    url = f"https://api.bilibili.com/x/v3/fav/folder/created/list-all?{query}"
+    payload = _request_gatcha_favlist_json(url, "收藏夹列表拉取失败")
+    data = payload.get("data")
+    folders = data.get("list") if isinstance(data, dict) else []
+    return [dict(folder) for folder in folders if isinstance(folder, dict)]
+
+
+def _gatcha_favlist_folder_summary(folder: dict) -> dict:
+    folder_id = _gatcha_favlist_media_id(folder)
+    try:
+        media_count = int(folder.get("media_count") or 0)
+    except (TypeError, ValueError):
+        media_count = 0
+    title = str(folder.get("title") or "").strip()
+    return {
+        "id": folder_id,
+        "fid": str(folder.get("fid") or ""),
+        "title": title,
+        "media_count": media_count,
+        "selected": _matches_gatcha_favlist_title(title),
+    }
+
+
+def _request_gatcha_favlist_page(media_id: str, page_number: int, page_size: int = 20) -> dict:
+    params = {
+        "media_id": str(media_id),
+        "platform": "web",
+        "pn": max(1, int(page_number)),
+        "ps": max(1, min(20, int(page_size))),
+        "order": "mtime",
+        "type": 0,
+    }
+    url = f"https://api.bilibili.com/x/v3/fav/resource/list?{urllib.parse.urlencode(params)}"
+    return _request_gatcha_favlist_json(url, "收藏夹内容拉取失败")
+
+
+def _gatcha_favlist_media_id(folder: dict) -> str:
+    for key in ("id", "media_id", "fid"):
+        value = str(folder.get(key) or "").strip()
+        if value and value.isdigit():
+            return value
+    return ""
+
+
+def _extract_gatcha_favlist_entries(uid: str, folder: dict, medias: object) -> list[dict]:
+    if not isinstance(medias, list):
+        return []
+    folder_id = _gatcha_favlist_media_id(folder)
+    folder_title = str(folder.get("title") or "").strip()
+    entries: list[dict] = []
+    for media in medias:
+        if not isinstance(media, dict):
+            continue
+        bvid = str(media.get("bvid") or "").strip()
+        title = str(media.get("title") or "").strip()
+        if not bvid or not title:
+            continue
+        upper = media.get("upper") if isinstance(media.get("upper"), dict) else {}
+        owner_mid = str(upper.get("mid") or media.get("upper_mid") or "").strip()
+        owner_name = str(upper.get("name") or media.get("upper_name") or "").strip()
+        entry = {
+            "mid": owner_mid,
+            "bvid": bvid,
+            "title": title,
+            "url": f"https://www.bilibili.com/video/{bvid}",
+            "fav_uid": str(uid),
+            "fav_folder_id": folder_id,
+            "fav_folder_title": folder_title,
+            "source": "favlist",
+        }
+        if owner_name:
+            entry["owner_name"] = owner_name
+        if owner_mid:
+            entry["owner_url"] = f"https://space.bilibili.com/{owner_mid}"
+        entry.update(_gatcha_video_extra_fields(media))
+        entries.append(entry)
+    return entries
+
+
+def _fetch_gatcha_favlist_entries_for_folder(uid: str, folder: dict, *, max_pages: int | None = None) -> list[dict]:
+    media_id = _gatcha_favlist_media_id(folder)
+    if not media_id:
+        return []
+    page_size = 20
+    page_number = 1
+    entries: list[dict] = []
+    page_limit = max(1, int(max_pages)) if max_pages is not None else None
+    while True:
+        payload = _request_gatcha_favlist_page(media_id, page_number, page_size)
+        data = payload.get("data") if isinstance(payload, dict) else {}
+        medias = data.get("medias") if isinstance(data, dict) else []
+        page_entries = _extract_gatcha_favlist_entries(uid, folder, medias)
+        entries.extend(page_entries)
+        info = data.get("info") if isinstance(data, dict) and isinstance(data.get("info"), dict) else {}
+        try:
+            media_count = int(info.get("media_count") or 0)
+        except (TypeError, ValueError):
+            media_count = 0
+        has_more = data.get("has_more") if isinstance(data, dict) else None
+        if not isinstance(medias, list) or not medias:
+            break
+        if page_limit is not None and page_number >= page_limit:
+            break
+        if media_count:
+            if page_number * page_size >= media_count:
+                break
+        else:
+            if len(medias) < page_size:
+                break
+            if isinstance(has_more, bool) and not has_more:
+                break
+        page_number += 1
+    return entries
+
+
+def _refresh_gatcha_favlist_unlocked(raw_mid: object, raw_folder_ids: object = None) -> dict:
+    mid = _normalize_gatcha_uid(raw_mid)
+    selected_folder_ids = _selected_gatcha_favlist_folder_ids(raw_folder_ids)
+    folders = _request_gatcha_favlist_folders(mid)
+    matched_folders: list[dict] = []
+    entries: list[dict] = []
+
+    for folder in folders:
+        title = str(folder.get("title") or "").strip()
+        if not title or not _is_public_gatcha_favlist_folder(folder):
+            continue
+        folder_id = _gatcha_favlist_media_id(folder)
+        if selected_folder_ids is None:
+            if not _matches_gatcha_favlist_title(title):
+                continue
+        elif folder_id not in selected_folder_ids:
+            continue
+        matched_folder = _gatcha_favlist_folder_summary(folder)
+        matched_folder.pop("selected", None)
+        matched_folder["uid"] = mid
+        matched_folders.append(matched_folder)
+        entries.extend(_fetch_gatcha_favlist_entries_for_folder(mid, folder))
+
+    deduped_entries = _dedupe_gatcha_entries(entries)
+    with _GATCHA_FAVLIST_LOCK:
+        current_payload = _load_gatcha_favlist()
+        incoming_folder_ids = {
+            _gatcha_favlist_media_id(folder)
+            for folder in matched_folders
+            if _gatcha_favlist_media_id(folder)
+        }
+        incoming_folder_keys = {(mid, folder_id) for folder_id in incoming_folder_ids}
+        merged_folders_by_key: dict[tuple[str, str], dict] = {}
+        for folder in current_payload.get("folders") or []:
+            if not isinstance(folder, dict):
+                continue
+            key = _favlist_folder_key(folder, current_payload.get("uid"))
+            if not key[1] or key in incoming_folder_keys:
+                continue
+            merged_folders_by_key[key] = dict(folder)
+        for folder in matched_folders:
+            key = _favlist_folder_key(folder, mid)
+            if key[1]:
+                merged_folders_by_key[key] = dict(folder)
+
+        preserved_items = []
+        for entry in current_payload.get("items") or []:
+            if not isinstance(entry, dict):
+                continue
+            entry_uid = str(entry.get("fav_uid") or current_payload.get("uid") or "").strip()
+            entry_folder_id = str(entry.get("fav_folder_id") or "").strip()
+            if (entry_uid, entry_folder_id) in incoming_folder_keys:
+                continue
+            preserved_items.append(dict(entry))
+        merged_entries = _dedupe_gatcha_entries(preserved_items + deduped_entries)
+        payload = {
+            "schema_version": _GATCHA_FAVLIST_SCHEMA_VERSION,
+            "uid": mid,
+            "uids": sorted({*(current_payload.get("uids") or []), mid}),
+            "folders": list(merged_folders_by_key.values()),
+            "items": merged_entries,
+            "updated_at": time.time(),
+        }
+        _save_gatcha_favlist(payload)
+        _merge_favlist_into_rebuild_temp(payload)
+    return {
+        "uid": mid,
+        "folder_count": len(folders),
+        "matched_folder_count": len(matched_folders),
+        "item_count": len(deduped_entries),
+        "updated_at": payload["updated_at"],
+    }
+
+
+def _refresh_existing_gatcha_favlist_cache() -> dict | None:
+    if not _GATCHA_FAVLIST_FILE.exists():
+        return None
+    with _GATCHA_FAVLIST_LOCK:
+        payload = _load_gatcha_favlist()
+
+    folders = payload.get("folders") if isinstance(payload, dict) else []
+    if not isinstance(folders, list) or not folders:
+        return None
+
+    fresh_entries: list[dict] = []
+    refreshed_folders = 0
+    for folder in folders:
+        if not isinstance(folder, dict):
+            continue
+        uid = _favlist_folder_uid(folder, payload.get("uid"))
+        if not _gatcha_favlist_media_id(folder):
+            continue
+        if not uid:
+            continue
+        entries = _fetch_gatcha_favlist_entries_for_folder(uid, folder, max_pages=1)
+        refreshed_folders += 1
+        fresh_entries.extend(entries)
+
+    if not refreshed_folders:
+        return None
+
+    merged_entries, added_count = _merge_incremental_gatcha_entries(payload.get("items"), fresh_entries)
+    payload["items"] = merged_entries
+    payload["updated_at"] = time.time()
+    with _GATCHA_FAVLIST_LOCK:
+        _save_gatcha_favlist(payload)
+    return {
+        "uid": ",".join(payload.get("uids") or []),
+        "mode": "incremental",
+        "folder_count": refreshed_folders,
+        "added_count": added_count,
+        "total_count": len(merged_entries),
+    }
+
+
+def _merge_incremental_gatcha_entries(existing_entries: object, fresh_entries: object) -> tuple[list[dict], int]:
+    existing = _dedupe_gatcha_entries(existing_entries)
+    existing_by_key = {_gatcha_entry_dedupe_key(entry): entry for entry in existing}
+    new_entries: list[dict] = []
+    for fresh_entry in _dedupe_gatcha_entries(fresh_entries):
+        key = _gatcha_entry_dedupe_key(fresh_entry)
+        if not key:
+            continue
+        if key in existing_by_key:
+            existing_by_key[key].update(_merge_gatcha_entry_data(existing_by_key[key], fresh_entry))
+            continue
+        new_entries.append(fresh_entry)
+    return new_entries + existing, len(new_entries)
+
+
+def _merge_gatcha_entry_data(existing_entry: dict, fresh_entry: dict) -> dict:
+    merged = dict(existing_entry)
+    for key in (
+        "mid",
+        "title",
+        "url",
+        "owner_name",
+        "owner_url",
+        "cover_url",
+        "preserved_1",
+        "preserved_2",
+        "preserved_3",
+        "preserved_4",
+        "preserved_5",
+    ):
+        current = str(merged.get(key) or "").strip()
+        incoming = str(fresh_entry.get(key) or "").strip()
+        if not current and incoming:
+            merged[key] = incoming
+
+    played_count = str(fresh_entry.get("played_count") or "").strip()
+    if played_count:
+        merged["played_count"] = played_count
+    return merged
+
+
+def _refresh_gatcha_uid_cache(cache_payload: dict, mid: str, *, force_full: bool = False) -> dict:
+    if not isinstance(cache_payload.get("uids"), dict):
+        cache_payload["uids"] = {}
+
+    existing_entries = _dedupe_gatcha_entries(cache_payload["uids"].get(mid, []))
+    if existing_entries and not force_full:
+        fresh_entries = _fetch_gatcha_videos_for_uid(mid, max_pages=1)
+        merged_entries, added_count = _merge_incremental_gatcha_entries(existing_entries, fresh_entries)
+        cache_payload["uids"][mid] = merged_entries
+        cache_payload["updated_at"] = time.time()
+        with _GATCHA_CACHE_LOCK:
+            _save_gatcha_cache_uid(cache_payload, mid)
+        return {
+            "uid": mid,
+            "mode": "incremental",
+            "added_count": added_count,
+            "total_count": len(merged_entries),
+        }
+
+    cache_payload["uids"][mid] = []
+    cache_payload["updated_at"] = time.time()
+    with _GATCHA_CACHE_LOCK:
+        _save_gatcha_cache_uid(cache_payload, mid)
+
+    def _save_mid_progress(entries: list[dict]) -> None:
+        cache_payload["uids"][mid] = _dedupe_gatcha_entries(entries)
+        cache_payload["updated_at"] = time.time()
+        with _GATCHA_CACHE_LOCK:
+            _save_gatcha_cache_uid(cache_payload, mid)
+
+    fetched_entries = _fetch_gatcha_videos_for_uid(mid, on_progress=_save_mid_progress)
+    cache_payload["uids"][mid] = _dedupe_gatcha_entries(fetched_entries)
+    cache_payload["updated_at"] = time.time()
+    with _GATCHA_CACHE_LOCK:
+        _save_gatcha_cache_uid(cache_payload, mid)
+    return {
+        "uid": mid,
+        "mode": "full",
+        "added_count": len(cache_payload["uids"][mid]),
+        "total_count": len(cache_payload["uids"][mid]),
+    }
+
+
+def _gatcha_rebuild_temp_active() -> bool:
+    return (
+        _GATCHA_CACHE_TEMP_FILE.exists()
+        or _GATCHA_UIDS_TEMP_FILE.exists()
+        or _GATCHA_FAVLIST_TEMP_FILE.exists()
+        or _GATCHA_REBUILD_PROGRESS_FILE.exists()
+    )
+
+
+def _merge_added_uid_into_rebuild_temp(mid: str, profile: dict, entries: list[dict]) -> None:
+    if not _gatcha_rebuild_temp_active():
+        return
+    normalized_mid = str(mid or "").strip()
+    if not normalized_mid:
+        return
+
+    uid_temp = _load_gatcha_uid_temp(_normalize_gatcha_uid_list(_load_gatcha_uid_payload().get("uids")))
+    temp_uids = _normalize_gatcha_uid_list(uid_temp.get("uids"))
+    if normalized_mid not in temp_uids:
+        temp_uids.append(normalized_mid)
+    uid_temp["uids"] = temp_uids
+    profiles = uid_temp.get("profiles") if isinstance(uid_temp.get("profiles"), dict) else {}
+    normalized_profile = _normalize_gatcha_profile(normalized_mid, profile)
+    if normalized_profile is not None:
+        profiles[normalized_mid] = normalized_profile
+    uid_temp["profiles"] = profiles
+    uid_temp["updated_at"] = time.time()
+    _save_gatcha_uid_temp(uid_temp)
+
+    cache_temp = _load_gatcha_cache_temp()
+    cache_uids = cache_temp.get("uids") if isinstance(cache_temp.get("uids"), dict) else {}
+    existing_entries = cache_uids.get(normalized_mid, [])
+    merged_entries, _ = _merge_incremental_gatcha_entries(existing_entries, entries)
+    cache_uids[normalized_mid] = merged_entries
+    cache_temp["uids"] = cache_uids
+    cache_profiles = cache_temp.get("profiles") if isinstance(cache_temp.get("profiles"), dict) else {}
+    if normalized_profile is not None:
+        cache_profiles[normalized_mid] = normalized_profile
+    cache_temp["profiles"] = cache_profiles
+    cache_temp["updated_at"] = time.time()
+    _save_gatcha_cache_temp(cache_temp)
+
+
+def _merge_favlist_into_rebuild_temp(payload: dict) -> None:
+    if not _gatcha_rebuild_temp_active() or not isinstance(payload, dict):
+        return
+    favlist_temp = _load_gatcha_favlist_temp(payload)
+    incoming_folders = payload.get("folders") if isinstance(payload.get("folders"), list) else []
+    if incoming_folders:
+        by_id = {
+            _favlist_folder_key(folder, favlist_temp.get("uid")): dict(folder)
+            for folder in favlist_temp.get("folders", [])
+            if isinstance(folder, dict) and _favlist_folder_key(folder, favlist_temp.get("uid"))[1]
+        }
+        for folder in incoming_folders:
+            if not isinstance(folder, dict):
+                continue
+            key = _favlist_folder_key(folder, payload.get("uid") or favlist_temp.get("uid"))
+            if key[1]:
+                by_id[key] = dict(folder)
+        favlist_temp["folders"] = list(by_id.values())
+    if payload.get("uid"):
+        favlist_temp["uid"] = str(payload.get("uid") or "")
+    uids = {str(uid).strip() for uid in favlist_temp.get("uids") or [] if str(uid).strip()}
+    uids.update(str(uid).strip() for uid in payload.get("uids") or [] if str(uid).strip())
+    if payload.get("uid"):
+        uids.add(str(payload.get("uid") or "").strip())
+    favlist_temp["uids"] = sorted(uid for uid in uids if uid)
+    merged_entries, _ = _merge_incremental_gatcha_entries(favlist_temp.get("items"), payload.get("items"))
+    favlist_temp["items"] = merged_entries
+    favlist_temp["updated_at"] = time.time()
+    _save_gatcha_favlist_temp(favlist_temp)
+
+
+# Distinguish omission from an explicit boolean without changing this no-op's
+# historical behavior. Only supplying both spellings is an error.
+_CATALOG_UPLOAD_ARGUMENT_UNSET = object()
+
+
+def refresh_gatcha_cache_in_background(
+    *,
+    on_start: callable | None = None,
+    on_done: callable | None = None,
+    use_global_lock: bool = True,
+    upload_default_uids_to_shared_catalog: bool | object = _CATALOG_UPLOAD_ARGUMENT_UNSET,
+    upload_default_uids_to_lark: bool | object = _CATALOG_UPLOAD_ARGUMENT_UNSET,
+    startup_schema_rebuild: bool = False,
+    _owner: int = 0,
+) -> bool:
+    """Start the shared Rust task; callbacks only notify existing observers.
+
+    upload_default_uids_to_shared_catalog is a retained no-op keyword; the old
+    upload_default_uids_to_lark spelling remains a compatibility alias. Use
+    only one spelling. Neither controls uploads: Rust indexes only this
+    refresh's eligible new rows, including when both keywords are omitted.
+    """
+    if (
+        upload_default_uids_to_shared_catalog is not _CATALOG_UPLOAD_ARGUMENT_UNSET
+        and upload_default_uids_to_lark is not _CATALOG_UPLOAD_ARGUMENT_UNSET
+    ):
+        raise TypeError(
+            "Specify only one of upload_default_uids_to_shared_catalog and "
+            "upload_default_uids_to_lark (compatibility alias)"
+        )
+
+    from . import gatcha_refresh
+    from .shared_catalog import catalog_append_configuration
+
+    headers = dict(BILIBILI_HEADERS or {})
+    refresh = {
+        "repository": {
+            "schema_version": 1,
+            "paths": {
+                "uid_file": str(_GATCHA_UIDS_FILE.resolve()),
+                "cache_file": str(_GATCHA_CACHE_FILE.resolve()),
+                "favlist_file": str(_GATCHA_FAVLIST_FILE.resolve()),
+                "pool_config_file": str(_GATCHA_POOL_CONFIG_FILE.resolve()),
+            },
+            "default_uids": _default_gatcha_uids(),
+            "operation": "refresh_all",
+            "cookie": effective_bilibili_cookie(),
+            "user_agent": str(headers.get("User-Agent") or headers.get("user-agent") or "Mozilla/5.0"),
+            "referer": str(headers.get("Referer") or headers.get("referer") or "https://www.bilibili.com/"),
+            "timeout_ms": 20_000,
+            "keywords": list(GATCHA_KEYWORDS),
+        },
+        "catalog": catalog_append_configuration(),
+    }
+    if startup_schema_rebuild:
+        refresh["rebuild"] = {
+            "uid_temp": str(_GATCHA_UIDS_TEMP_FILE.resolve()),
+            "cache_temp": str(_GATCHA_CACHE_TEMP_FILE.resolve()),
+            "favlist_temp": str(_GATCHA_FAVLIST_TEMP_FILE.resolve()),
+            "progress": str(_GATCHA_REBUILD_PROGRESS_FILE.resolve()),
+        }
+    try:
+        return gatcha_refresh.start({
+            "refresh": refresh,
+            "owner": _owner,
+            "use_global_lock": use_global_lock,
+            "blocking": use_global_lock or not startup_schema_rebuild,
+        }, on_start=on_start, on_done=on_done)
+    except rust_runtime.RustRuntimeServiceError as exc:
+        raise BilibiliError(str(exc)) from exc
+
+
+def preview_gatcha_uid(raw_mid: object) -> dict:
+    if not effective_bilibili_cookie():
+        raise BilibiliError(MISSING_BILIBILI_COOKIE_MESSAGE)
+    return _rust_gatcha_network("preview_uid", uid=_normalize_gatcha_uid(raw_mid))
+
+
+def remove_gatcha_source(source: str, source_id: str, *, on_done: callable | None = None) -> dict:
+    """Transport only: shared Rust validates and removes local source records."""
+    if not rust_runtime.try_begin_gatcha_refresh(busy_message=GATCHA_TASK_BUSY_MESSAGE, exclusive=True):
+        raise BilibiliError(GATCHA_TASK_BUSY_MESSAGE)
+    try:
+        result = _rust_gatcha_repository("remove_source", source=source, id=source_id)
+        _set_gatcha_task_status(status="partial" if result.get("cleanup_pending") else "success", result=result)
+        return result
+    finally:
+        rust_runtime.release_gatcha_refresh()
+        if on_done is not None:
+            on_done()
+
+
+def edit_gatcha_sources(source: object, expected_version: object, edit: object, *, on_done: callable | None = None) -> dict:
+    """Thin source-Host adapter; Rust owns validation, versioning and persistence."""
+    if isinstance(edit, dict) and edit.get("action") == "move":
+        task = gatcha_task_snapshot()
+        if task.get("busy") or task.get("background_busy"):
+            raise BilibiliError(GATCHA_TASK_BUSY_MESSAGE)
+        preview = _rust_gatcha_repository("preview_source_edit", source=source, expected_version=expected_version, edit=edit)
+        if preview.get("changed") is False:
+            return preview
+    if not rust_runtime.try_begin_gatcha_refresh(busy_message=GATCHA_TASK_BUSY_MESSAGE, exclusive=True):
+        raise BilibiliError(GATCHA_TASK_BUSY_MESSAGE)
+    try:
+        result = _rust_gatcha_repository("edit_sources", source=source, expected_version=expected_version, edit=edit)
+        _set_gatcha_task_status(status="partial" if result.get("cleanup_pending") else "success", result=result)
+        return result
+    finally:
+        rust_runtime.release_gatcha_refresh()
+        if on_done is not None:
+            on_done()
+
+
+def add_gatcha_uid(
+    raw_mid: object,
+    *,
+    on_start: callable | None = None,
+    on_done: callable | None = None,
+) -> dict:
+    if not rust_runtime.try_begin_gatcha_refresh(busy_message=GATCHA_TASK_BUSY_MESSAGE):
+        raise BilibiliError(GATCHA_TASK_BUSY_MESSAGE)
+    entries: list[dict] = []
+    try:
+        if on_start is not None:
+            on_start()
+        result = _rust_gatcha_network(
+            "add_uid",
+            uid=_normalize_gatcha_uid(raw_mid),
+            keywords=list(GATCHA_KEYWORDS),
+        )
+        raw_entries = result.pop("entries", [])
+        if isinstance(raw_entries, list):
+            entries = [entry for entry in raw_entries if isinstance(entry, dict)]
+    finally:
+        rust_runtime.release_gatcha_refresh()
+        if on_done is not None:
+            on_done()
+    if entries:
+        _append_catalog_entries_async(entries)
+    return result
+
+
+def refresh_gatcha_cache() -> dict:
+    if not effective_bilibili_cookie():
+        raise BilibiliError(MISSING_BILIBILI_COOKIE_MESSAGE)
+    return _rust_gatcha_network("refresh_all", keywords=list(GATCHA_KEYWORDS))
+
+
+def preview_gatcha_favlist(raw_mid: object) -> dict:
+    return _rust_gatcha_network(
+        "preview_favlist",
+        uid=_normalize_gatcha_uid(raw_mid),
+        folder_keywords=list(_GATCHA_FAVLIST_TITLE_KEYWORDS),
+    )
+
+
+def refresh_gatcha_favlist(
+    raw_mid: object,
+    raw_folder_ids: object = None,
+    *,
+    on_start: callable | None = None,
+    on_done: callable | None = None,
+) -> dict:
+    if not rust_runtime.try_begin_gatcha_refresh(busy_message=GATCHA_TASK_BUSY_MESSAGE):
+        raise BilibiliError(GATCHA_TASK_BUSY_MESSAGE)
+    entries: list[dict] = []
+    try:
+        if on_start is not None:
+            on_start()
+        folder_ids = None
+        if raw_folder_ids is not None:
+            folder_ids = sorted(_selected_gatcha_favlist_folder_ids(raw_folder_ids) or set())
+        result = _rust_gatcha_network(
+            "refresh_favlist",
+            uid=_normalize_gatcha_uid(raw_mid),
+            folder_ids=folder_ids,
+            folder_keywords=list(_GATCHA_FAVLIST_TITLE_KEYWORDS),
+        )
+        raw_entries = result.pop("entries", [])
+        if isinstance(raw_entries, list):
+            entries = [entry for entry in raw_entries if isinstance(entry, dict)]
+    finally:
+        rust_runtime.release_gatcha_refresh()
+        if on_done is not None:
+            on_done()
+    if entries:
+        _append_catalog_entries_async(entries)
+    return result
+
+
+def _local_gatcha_candidates() -> list[dict]:
+    with _GATCHA_CACHE_LOCK:
+        cache_payload = _load_gatcha_cache()
+
+    candidates: list[dict] = []
+    uid_payload = cache_payload.get("uids") or {}
+    for raw_mid in _configured_gatcha_uids():
+        entries = uid_payload.get(str(raw_mid), [])
+        if not isinstance(entries, list):
+            continue
+        candidates.extend(entry for entry in entries if isinstance(entry, dict))
+    return candidates
+
+
+def _local_gatcha_favlist_candidates() -> list[dict]:
+    with _GATCHA_FAVLIST_LOCK:
+        payload = _load_gatcha_favlist()
+    items = payload.get("items") if isinstance(payload, dict) else []
+    return [entry for entry in _dedupe_gatcha_entries(items) if isinstance(entry, dict)]
+
+
+def _local_gatcha_candidates_by_uid() -> dict[str, list[dict]]:
+    with _GATCHA_CACHE_LOCK:
+        cache_payload = _load_gatcha_cache()
+
+    grouped_candidates: dict[str, list[dict]] = {}
+    uid_payload = cache_payload.get("uids") or {}
+    for raw_mid in _configured_gatcha_uids():
+        mid = str(raw_mid).strip()
+        if not mid:
+            continue
+        entries = uid_payload.get(mid, [])
+        if not isinstance(entries, list):
+            continue
+        valid_entries = [entry for entry in entries if isinstance(entry, dict)]
+        if valid_entries:
+            grouped_candidates[mid] = valid_entries
+    return grouped_candidates
+
+
+def _gatcha_cache_payload_entries(cache_payload: dict, *, exclude_uids: set[str] | None = None) -> list[dict]:
+    uid_entries = cache_payload.get("uids") if isinstance(cache_payload, dict) else {}
+    if not isinstance(uid_entries, dict):
+        return []
+    profiles = cache_payload.get("profiles") if isinstance(cache_payload, dict) else {}
+    if not isinstance(profiles, dict):
+        profiles = {}
+    excluded = {str(uid).strip() for uid in (exclude_uids or set()) if str(uid).strip()}
+    entries: list[dict] = []
+    for mid, raw_entries in uid_entries.items():
+        if str(mid).strip() in excluded:
+            continue
+        if not isinstance(raw_entries, list):
+            continue
+        profile = profiles.get(str(mid)) if isinstance(profiles.get(str(mid)), dict) else {}
+        for entry in raw_entries:
+            if not isinstance(entry, dict):
+                continue
+            payload = dict(entry)
+            payload.setdefault("mid", str(mid))
+            if profile:
+                payload.setdefault("owner_name", str(profile.get("name") or ""))
+                payload.setdefault("owner_url", str(profile.get("space_url") or ""))
+            entries.append(payload)
+    return entries
+
+
+def _append_catalog_entries_async(entries: list[dict]) -> None:
+    try:
+        append_catalog_entries_in_background(entries)
+    except Exception:
+        pass
+
+
+def search_gatcha_cache(query: str, *, limit: int = 30) -> list[dict]:
+    result = _rust_gatcha_repository(
+        "search",
+        query=str(query or ""),
+        limit=max(1, int(limit)),
+    )
+    items = result.get("items")
+    return _annotate_gatcha_owner_avatars(list(items)) if isinstance(items, list) else []
+
+
+def _gatcha_entry_payload(entry: dict) -> dict:
+    payload = {
+        "mid": str(entry.get("mid") or ""),
+        "bvid": str(entry.get("bvid") or ""),
+        "title": str(entry.get("title") or ""),
+        "url": str(entry.get("url") or ""),
+        "owner_name": str(entry.get("owner_name") or entry.get("author") or ""),
+        "owner_url": str(entry.get("owner_url") or ""),
+    }
+    for key in ("source", "fav_uid", "fav_folder_title", "cover_url", "played_count", "preserved_1"):
+        value = str(entry.get(key) or "").strip()
+        if value:
+            payload[key] = value
+    return payload
+
+
+def _cached_gatcha_profile_indexes() -> tuple[dict[str, dict], dict[str, dict]]:
+    with _GATCHA_UIDS_LOCK:
+        uid_payload = _load_gatcha_uid_payload()
+    with _GATCHA_CACHE_LOCK:
+        cache_payload = _load_gatcha_cache()
+
+    profiles_by_uid: dict[str, dict] = {}
+    for payload in (cache_payload, uid_payload):
+        profiles = payload.get("profiles") if isinstance(payload, dict) else {}
+        if not isinstance(profiles, dict):
+            continue
+        for raw_uid, raw_profile in profiles.items():
+            if not isinstance(raw_profile, dict):
+                continue
+            uid = str(raw_profile.get("uid") or raw_uid or "").strip()
+            if not uid:
+                continue
+            merged = dict(profiles_by_uid.get(uid) or {})
+            merged.update({key: value for key, value in raw_profile.items() if str(value or "").strip()})
+            profiles_by_uid[uid] = merged
+
+    profiles_by_name: dict[str, dict] = {}
+    duplicate_names: set[str] = set()
+    for profile in profiles_by_uid.values():
+        name_key = str(profile.get("name") or "").strip().casefold()
+        if not name_key:
+            continue
+        if name_key in profiles_by_name:
+            duplicate_names.add(name_key)
+            continue
+        profiles_by_name[name_key] = profile
+    for name_key in duplicate_names:
+        profiles_by_name.pop(name_key, None)
+    return profiles_by_uid, profiles_by_name
+
+
+def _annotate_gatcha_owner_avatars(items: list[dict]) -> list[dict]:
+    profiles_by_uid, profiles_by_name = _cached_gatcha_profile_indexes()
+    annotated: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        next_item = dict(item)
+        if str(next_item.get("owner_avatar_url") or next_item.get("avatar_url") or "").strip():
+            annotated.append(next_item)
+            continue
+
+        owner_name = str(next_item.get("owner_name") or next_item.get("author") or "").strip()
+        owner_name_key = owner_name.casefold()
+        profile = profiles_by_name.get(owner_name_key) if owner_name_key else None
+        if profile is None:
+            owner_uid = str(next_item.get("owner_mid") or next_item.get("mid") or "").strip()
+            uid_profile = profiles_by_uid.get(owner_uid)
+            uid_profile_name = str((uid_profile or {}).get("name") or "").strip().casefold()
+            if uid_profile is not None and (not owner_name_key or uid_profile_name == owner_name_key):
+                profile = uid_profile
+        avatar_url = str((profile or {}).get("avatar_url") or "").strip()
+        if avatar_url:
+            next_item["owner_avatar_url"] = avatar_url
+        annotated.append(next_item)
+    return annotated
+
+
+def annotate_gatcha_local_status(items: list[dict]) -> list[dict]:
+    if not isinstance(items, list):
+        return []
+
+    followed_by_bvid: dict[str, dict] = {}
+    for entry in _local_gatcha_candidates():
+        if not isinstance(entry, dict):
+            continue
+        bvid = str(entry.get("bvid") or "").strip()
+        if bvid:
+            followed_by_bvid.setdefault(bvid, entry)
+
+    favorited_by_bvid: dict[str, dict] = {}
+    for entry in _local_gatcha_favlist_candidates():
+        if not isinstance(entry, dict):
+            continue
+        bvid = str(entry.get("bvid") or "").strip()
+        if bvid:
+            favorited_by_bvid.setdefault(bvid, entry)
+
+    annotated: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        next_item = dict(item)
+        bvid = str(next_item.get("bvid") or "").strip()
+        if bvid in favorited_by_bvid:
+            local_entry = favorited_by_bvid[bvid]
+            next_item["local_source"] = "favlist"
+            next_item.setdefault("fav_uid", str(local_entry.get("fav_uid") or ""))
+            next_item.setdefault("fav_folder_title", str(local_entry.get("fav_folder_title") or ""))
+        elif bvid in followed_by_bvid:
+            local_entry = followed_by_bvid[bvid]
+            next_item["local_source"] = "follow"
+            next_item.setdefault("mid", str(local_entry.get("mid") or ""))
+        annotated.append(next_item)
+    return _annotate_gatcha_owner_avatars(annotated)
+
+
+def _profile_from_cached_entries(mid: str, entries: list[dict]) -> dict:
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        owner_name = str(entry.get("owner_name") or entry.get("author") or "").strip()
+        if owner_name:
+            return {
+                "uid": mid,
+                "name": owner_name,
+                "space_url": str(entry.get("owner_url") or f"https://space.bilibili.com/{mid}"),
+            }
+    return {
+        "uid": mid,
+        "name": f"UID {mid}",
+        "space_url": f"https://space.bilibili.com/{mid}",
+    }
+
+
+def gatcha_favlist_updated_at() -> float:
+    result = _rust_gatcha_repository("favlist_updated_at")
+    return float(result.get("updated_at") or 0)
+
+
+def browse_gatcha_cache(
+    uid: str = "",
+    query: str = "",
+    *,
+    offset: int = 0,
+    limit: int = 10_000,
+) -> dict:
+    return _rust_gatcha_repository(
+        "browse_uid",
+        uid=str(uid or ""),
+        query=str(query or ""),
+        offset=max(0, int(offset)),
+        limit=max(1, min(10_000, int(limit))),
+    )
+
+
+def browse_gatcha_favlist(
+    folder_id: str = "",
+    query: str = "",
+    *,
+    offset: int = 0,
+    limit: int = 10_000,
+) -> dict:
+    return _rust_gatcha_repository(
+        "browse_favlist",
+        folder_id=str(folder_id or ""),
+        query=str(query or ""),
+        offset=max(0, int(offset)),
+        limit=max(1, min(10_000, int(limit))),
+    )
+
+
+def _py_request_json(url: str) -> dict:
+    headers = dict(BILIBILI_HEADERS)
+    headers.pop("Cookie", None)
+    cookie = effective_bilibili_cookie()
+    if cookie:
+        headers["Cookie"] = cookie
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def request_json(url: str) -> dict:
+    headers = dict(BILIBILI_HEADERS)
+    headers.pop("Cookie", None)
+    cookie = effective_bilibili_cookie()
+    if cookie:
+        headers["Cookie"] = cookie
+    try:
+        payload = rust_runtime.json_http_request(
+            "GET",
+            url,
+            headers={str(name): str(value) for name, value in headers.items()},
+            timeout=15,
+        )
+    except rust_runtime.RustRuntimeUnavailableError:
+        return _py_request_json(url)
+    except rust_runtime.RustRuntimeServiceError as exc:
+        raise BilibiliError(str(exc)) from exc
+    if not isinstance(payload, dict):
+        raise BilibiliError("B 站接口响应格式异常")
+    return payload
+
+
+def _video_service(operation: str, raw_input: str, **options: object) -> dict:
+    headers = dict(BILIBILI_HEADERS or {})
+    try:
+        return rust_runtime.video_service_request(
+            operation, raw_input,
+            cookie=effective_bilibili_cookie(),
+            user_agent=str(headers.get("User-Agent") or ""),
+            referer=str(headers.get("Referer") or ""),
+            **options,
+        )
+    except rust_runtime.RustRuntimeServiceError as exc:
+        error = exc.response.get("error") or {}
+        binding = error.get("binding")
+        if exc.kind == "manual_binding_required" and isinstance(binding, dict):
+            raise ManualBindingRequiredError(
+                title=binding["title"],
+                pages=[VideoPage(**page) for page in binding["pages"]],
+                preferred_page=binding["preferred_page"],
+            ) from exc
+        raise BilibiliError(str(exc)) from exc
+
+
+def resolve_video_reference(raw_input: str) -> VideoReference:
+    """Compatibility DTO adapter; input resolution executes only in Rust."""
+    return VideoReference(**_video_service("reference", raw_input))
+
+
+def _py_cluster_spread(cluster: list[VideoPage]) -> int:
+    if not cluster:
+        return 10**9
+    durations = [page.duration for page in cluster]
+    return max(durations) - min(durations)
+
+
+def _py_cluster_representative_duration(cluster: list[VideoPage]) -> float:
+    if not cluster:
+        return 0.0
+    return sum(page.duration for page in cluster) / len(cluster)
+
+
+def _py_preferred_or_first_page(pages: list[VideoPage], preferred_page: int) -> VideoPage:
+    for page in pages:
+        if page.page == preferred_page:
+            return page
+    return pages[0]
+
+
+def _py_is_better_cluster(candidate: list[VideoPage], current: list[VideoPage], preferred_page: int) -> bool:
+    if len(candidate) != len(current):
+        return len(candidate) > len(current)
+
+    candidate_duration = _py_cluster_representative_duration(candidate)
+    current_duration = _py_cluster_representative_duration(current)
+    if candidate_duration != current_duration:
+        return candidate_duration > current_duration
+
+    candidate_has_preferred = any(page.page == preferred_page for page in candidate)
+    current_has_preferred = any(page.page == preferred_page for page in current)
+    if candidate_has_preferred != current_has_preferred:
+        return candidate_has_preferred
+
+    candidate_spread = _py_cluster_spread(candidate)
+    current_spread = _py_cluster_spread(current)
+    if candidate_spread != current_spread:
+        return candidate_spread < current_spread
+
+    return [page.page for page in candidate] < [page.page for page in current]
+
+
+def _py_select_matching_pages(
+    pages: list[VideoPage],
+    *,
+    preferred_page: int,
+    tolerance_seconds: int = DURATION_TOLERANCE_SECONDS,
+) -> list[VideoPage]:
+    if len(pages) <= 1:
+        return list(pages)
+
+    sorted_pages = sorted(pages, key=lambda item: (item.duration, item.page))
+    best_cluster: list[VideoPage] = []
+    left = 0
+
+    for right, current in enumerate(sorted_pages):
+        while current.duration - sorted_pages[left].duration > tolerance_seconds:
+            left += 1
+        candidate = sorted_pages[left : right + 1]
+        if _py_is_better_cluster(candidate, best_cluster, preferred_page):
+            best_cluster = list(candidate)
+
+    if len(best_cluster) <= 1:
+        return best_cluster or [_py_preferred_or_first_page(pages, preferred_page)]
+    return sorted(best_cluster, key=lambda item: item.page)
+
+
+def select_matching_pages(
+    pages: list[VideoPage],
+    *,
+    preferred_page: int,
+    tolerance_seconds: int = DURATION_TOLERANCE_SECONDS,
+) -> list[VideoPage]:
+    descriptors = []
+    for idx, page in enumerate(pages):
+        if not isinstance(page, VideoPage):
+            return rust_backend.python_fallback(
+                "select_media_pages",
+                lambda: _py_select_matching_pages(
+                    pages,
+                    preferred_page=preferred_page,
+                    tolerance_seconds=tolerance_seconds,
+                ),
+            )
+        descriptors.append({
+            "original_index": idx,
+            "page": int(page.page),
+            "cid": int(page.cid),
+            "duration": int(page.duration),
+            "part": str(page.part or ""),
+        })
+
+    request: dict[str, object] = {
+        "schema_version": 1,
+        "preferred_page": int(preferred_page),
+        "tolerance_seconds": int(tolerance_seconds),
+        "pages": descriptors,
+    }
+
+    completed, response = rust_backend.try_select_media_pages(request)
+    if completed and response is not None:
+        status = response.get("status")
+        if status == "selected":
+            selected_indices = response.get("selected_indices")
+            if isinstance(selected_indices, list):
+                result = []
+                for idx in selected_indices:
+                    if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(pages):
+                        result.append(pages[idx])
+                    else:
+                        return rust_backend.python_fallback(
+                            "select_media_pages",
+                            lambda: _py_select_matching_pages(
+                                pages,
+                                preferred_page=preferred_page,
+                                tolerance_seconds=tolerance_seconds,
+                            ),
+                        )
+                return result
+        elif status == "no_match":
+            return []
+
+    return rust_backend.python_fallback(
+        "select_media_pages",
+        lambda: _py_select_matching_pages(
+            pages,
+            preferred_page=preferred_page,
+            tolerance_seconds=tolerance_seconds,
+        ),
+    )
+
+
+def decide_audio_binding(
+    pages: list[VideoPage],
+    tolerance_seconds: int = DURATION_TOLERANCE_SECONDS,
+) -> AudioBindingDecision | None:
+    descriptors: list[dict[str, object]] = []
+    try:
+        for original_index, page in enumerate(pages):
+            if not isinstance(page, VideoPage):
+                raise TypeError("pages must contain VideoPage values")
+            descriptors.append(
+                {
+                    "original_index": original_index,
+                    "page": int(page.page),
+                    "duration": int(page.duration),
+                    "part": str(page.part or ""),
+                }
+            )
+        request: dict[str, object] = {
+            "schema_version": 1,
+            "tolerance_seconds": int(tolerance_seconds),
+            "pages": descriptors,
+        }
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise rust_backend.PlaybackCapabilityError(
+            "decide_audio_binding", "invalid request"
+        ) from exc
+
+    def decode_native(response: object) -> AudioBindingDecision | None:
+        if not isinstance(response, dict):
+            raise ValueError("invalid audio-binding response")
+        if response.get("status") == "no_match":
+            return None
+        return AudioBindingDecision(
+            mode=str(response["mode"]),
+            selected_indices=tuple(response["selected_indices"]),
+            automatic_video_index=response.get("automatic_video_index"),
+        )
+
+    return rust_backend.require_playback_capability(
+        "decide_audio_binding",
+        lambda: rust_backend.try_decide_audio_binding(request),
+        decode=decode_native,
+    )
+
+
+def fetch_owner_info(raw_input: str) -> tuple[int, str, str]:
+    result = _video_service("owner", raw_input)
+    return result["owner_mid"], result["owner_name"], result["owner_url"]
+
+
+def fetch_video_item(
+    raw_input: str,
+    *,
+    default_audio_track: str = "default",
+    selected_video_page: int | None = None,
+    selected_audio_pages: list[int] | None = None,
+) -> PlaylistItem:
+    return PlaylistItem.from_dict(_video_service(
+        "item", raw_input,
+        default_audio_track=default_audio_track,
+        selected_video_page=selected_video_page,
+        selected_audio_pages=selected_audio_pages,
+    ))
+
+
+def get_mixin_key(orig: str) -> str:
+    return ''.join([orig[i] for i in WBI_MIXIN_TABLE])[:32]
+
+def enc_wbi(params: dict, img_key: str, sub_key: str) -> dict:
+    mixin_key = get_mixin_key(img_key + sub_key)
+    curr_time = int(time.time())
+    params['wts'] = curr_time  
+    params = dict(sorted(params.items()))
+    params = {
+        k: ''.join([c for c in str(v) if c not in "!'()*"])
+        for k, v in params.items()
+    }
+    query = urllib.parse.urlencode(params)
+    w_rid = hashlib.md5((query + mixin_key).encode()).hexdigest()
+    params['w_rid'] = w_rid
+    return params
+
+def get_wbi_keys() -> tuple[str, str]:
+    nav_url = "https://api.bilibili.com/x/web-interface/nav"
+    try:
+        resp = request_json(nav_url)
+    except Exception as e:
+        raise BilibiliError(f"请求 nav 接口网络异常: {e}")
+
+    if resp.get("code") != 0:
+        msg = resp.get("message", "未知错误")
+        code = resp.get("code", "unknown")
+        raise BilibiliError(f"B 站接口返回错误: [{code}] {msg}")
+    
+    data = resp.get("data", {})
+    wbi_img = data.get("wbi_img")
+    
+    if not wbi_img:
+        raise BilibiliError("接口未返回 WBI 密钥信息，请检查 COOKIE 是否有效或 IP 是否被风控")
+    
+    img_url = wbi_img.get("img_url")
+    sub_url = wbi_img.get("sub_url")
+    
+    if not img_url or not sub_url:
+        raise BilibiliError("WBI 密钥 URL 格式不正确")
+
+    img_key = img_url.split("/")[-1].split(".")[0]
+    sub_key = sub_url.split("/")[-1].split(".")[0]
+    return img_key, sub_key
+def get_cached_wbi_keys():
+    curr_time = time.time()
+    if _WBI_CACHE["keys"] and (curr_time - _WBI_CACHE["last_update"] < 600):
+        return _WBI_CACHE["keys"]
+    
+    keys = get_wbi_keys()
+    _WBI_CACHE["keys"] = keys
+    _WBI_CACHE["last_update"] = curr_time
+    return keys
+
+def fetch_dash_playurl(
+    bvid: str,
+    cid: int,
+    *,
+    avid: int = 0,
+    qn: int = 127,
+    fnval: int = 4048,
+) -> dict:
+    """Resolve DASH through the shared Rust service; retain the Host API name.
+
+    Rust owns HTTP, WBI and response parsing. DownKyi callers keep their own
+    existing selection and external-download path, independent of Native media.
+    """
+    try:
+        return rust_runtime.fetch_bilibili_dash_playurl(
+            bvid=bvid,
+            cid=cid,
+            avid=avid,
+            qn=qn,
+            fnval=fnval,
+            cookie=effective_bilibili_cookie(),
+            user_agent=str(BILIBILI_HEADERS.get("User-Agent") or ""),
+            referer=str(BILIBILI_HEADERS.get("Referer") or ""),
+            timeout_ms=15_000,
+        )
+    except rust_runtime.RustRuntimeServiceError as exc:
+        details = exc.response.get("error")
+        details = details if isinstance(details, dict) else {}
+        api_code = details.get("api_code")
+        message = str(exc)
+        if exc.kind == "authentication" and api_code is not None:
+            message = f"Bilibili login/Cookie is invalid or expired (API {api_code})"
+        error = BilibiliError(message)
+        error.kind = exc.kind
+        error.api_code = api_code
+        error.status_code = details.get("status_code")
+        raise error from exc
+
+
+def fetch_gatcha_candidate() -> dict | None:
+    return _rust_gatcha_repository(
+        "candidate",
+        cookie_available=bool(effective_bilibili_cookie()),
+    )

@@ -6,12 +6,20 @@ use std::collections::VecDeque;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerControlInput {
+    #[serde(default)]
+    pub expected_queue_version: Option<String>,
     pub action: String,
     pub playback_generation: u64,
     pub item_id: String,
     #[serde(default)]
     pub delta_seconds: f64,
     pub target_seconds: Option<f64>,
+    /// Resulting play intent of an absolute seek, applied atomically by the
+    /// Host player. Issued by local handback restoration (Cast and native
+    /// output) so the restored position never settles through an
+    /// unintended pause before a separate play command arrives.
+    #[serde(default)]
+    pub play_intent: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -59,6 +67,18 @@ impl AppState {
             .data
             .as_ref()
             .ok_or_else(|| rejected("uninitialized", "AppState is unavailable"))?;
+        if control.action == "next-track"
+            && control
+                .expected_queue_version
+                .as_ref()
+                .is_some_and(|v| v != &data.queue_version())
+        {
+            return Err(rejected_with_details(
+                "queue_changed",
+                "队列已更新，请刷新后重试",
+                json!({"snapshot":data.snapshot().ok()}),
+            ));
+        }
         if control.playback_generation != data.playback_generation
             || data.current_item.as_ref().map(|item| item.id.as_str()) != Some(&control.item_id)
         {
@@ -85,6 +105,9 @@ impl AppState {
         {
             return Err(rejected("invalid_player_control", "跳转范围无效"));
         }
+        if control.play_intent.is_some() && control.action != "seek-absolute" {
+            return Err(rejected("invalid_player_control", "无效的播放操作"));
+        }
         let queue = &mut self.player_controls;
         if queue.commands.len() >= 16 {
             return Err(rejected("player_busy", "播放器仍在处理操作，请稍后再试"));
@@ -97,6 +120,17 @@ impl AppState {
         let command = json!({"seq":sequence,"action":control.action,
             "playback_generation":control.playback_generation,"item_id":control.item_id,
             "delta_seconds":control.delta_seconds,"target_seconds":control.target_seconds,"issued_at":now});
+        let mut command = command;
+        if let Some(play_intent) = control.play_intent {
+            command["play_intent"] = json!(play_intent);
+        }
+        if control.action == "next-track" {
+            command["expected_queue_version"] = json!(
+                control
+                    .expected_queue_version
+                    .unwrap_or_else(|| data.queue_version())
+            );
+        }
         queue.sequence = sequence;
         queue.commands.push_back(command.clone());
         queue.revision = queue.revision.saturating_add(1);

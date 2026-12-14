@@ -1,12 +1,12 @@
 // Real Linux Tauri/WebKit/WM acceptance, on a relocated test-owned product.
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { root, executableOnPath, runNative } from './desktop_construction_support.mjs';
+import { root, executableOnPath, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { CapturedProcess } from './macos_smoke_process.mjs';
 import { HttpClient, isolatedEnvironment, waitFor } from './native_host_support.mjs';
 
@@ -24,7 +24,7 @@ export async function verifyLauncher(output) {
   const tools = Object.fromEntries(['Xvfb', 'openbox', 'scrot', 'xdotool'].map(name => {
     const binary = executableOnPath(name); assert.ok(binary, `required native test prerequisite missing: ${name}`); return [name, binary];
   }));
-  const temporary = mkdtempSync(path.join(root, '.tmp/desktop launcher 中文 & '));
+  const temporary = workspaceTempDirectory('desktop launcher 中文 & ');
   let display, wm, app;
   // Retire our detached native groups before the outer orchestration deadline.
   const deadline = setTimeout(() => {
@@ -40,7 +40,9 @@ export async function verifyLauncher(output) {
     const installed = path.join(temporary, 'Installed product 空 & $name');
     cpSync(source, installed, { recursive: true, dereference: false, verbatimSymlinks: true });
     const executable = path.join(installed, path.basename(selected));
-    const images = [path.basename(selected), '_internal/bilikara-desktop-host', '_internal/bilikara-updater', '_internal/vendor/BBDown'].map(file => {
+    // DEPRECATED (v0.9): BBDown is no longer packaged ('_internal/vendor/BBDown').
+    assert.equal(existsSync(path.join(source, '_internal/vendor/BBDown')), false, 'deprecated BBDown must not be packaged');
+    const images = [path.basename(selected), '_internal/bilikara-desktop-host', '_internal/bilikara-updater'].map(file => {
       const original = path.join(source, file), copied = path.join(installed, file);
       assert.deepEqual(readFileSync(copied), readFileSync(original), 'relocation preserves compiled executable bytes');
       return { original, copied, sha256: createHash('sha256').update(readFileSync(original)).digest('hex') };

@@ -11,7 +11,7 @@ import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
 import { HttpClient, RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
 let executable;
-before(async () => {executable = await buildNativeAlpha();});
+before(async () => {executable = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();});
 const item = {bvid: 'BV1xx411c7mD', title: '歌曲, "日本語"\n🎶', mid: 42, owner_name: 'fixture', preserved_1: 3.5, tag_1: '动画'};
 
 async function catalogFixture(home, handler) {

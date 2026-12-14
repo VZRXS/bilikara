@@ -1,0 +1,261 @@
+// Phone karaoke-stats deck: only explicit controls and swipes page on
+// the real native alpha Host (Android phone layout) and the LAN Remote at
+// phone widths. Touches go through Chromium's input pipeline (CDP), so native
+// horizontal scrolling and click generation behave as on a touch device.
+import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import test, {before} from 'node:test';
+import {chromium} from 'playwright';
+import {root} from './desktop_construction_support.mjs';
+import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
+import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+
+const skip = process.platform !== 'linux' && !process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY
+  && 'Linux browser presentation; set BILIKARA_TEST_NATIVE_ALPHA_BINARY elsewhere';
+let alpha;
+before(async () => {
+  if (skip) return;
+  alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+}, {timeout: 300000});
+
+const SONG = {bvid: 'BV1234567890', title: 'Fixture song', cover_url: ''};
+// The native summary shape (rust-runtime app_state/play_stats.rs), six cards.
+const summary = range => ({ok: true, data: {scope: 'device', range, generated_at: 1765400000, from: 1765000000, to: 1765400000,
+  timezone: 'Asia/Tokyo', utc_offset_minutes: 540, counting: {threshold_only: true, merge_pages: true, day_boundary_local: '05:00'},
+  totals: {plays: 15, distinct_songs: 15, sessions: 3, distinct_singers: 2, unnamed_plays: 0},
+  top_songs: [{rank: 1, ...SONG, owner_name: 'Owner', count: 2, last_played_at: 1765300000, top_singer: 'Singer'}],
+  top_tags: [{rank: 1, tag: 'J-POP', count: 4, distinct_songs: 3, cover_bvids: [SONG.bvid], share: 0.5}],
+  tag_coverage: 1, tag_unavailable: false,
+  night_owl: {singer: 'Night', latest_local_time: '02:10', latest_at: 1765300000, night_minutes: 130, song: SONG, late_night_count: 2},
+  karaoke_king: [{rank: 1, singer: 'King', count: 7, distinct_songs: 5, favorite_song: {...SONG, count: 3}, share: 0.6}]}});
+const CARDS = ['intro', 'song', 'tag', 'night', 'king', 'summary'];
+
+async function open(t, kind, width, {reducedMotion = 'no-preference'} = {}) {
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-stats-swipe-'));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); } finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true}); } }
+  });
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  await host.api('/api/session-users/add', {name: 'Singer'});
+  browser = await chromium.launch({headless: true});
+  const context = await browser.newContext({viewport: {width, height: 844}, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion});
+  if (kind === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
+  await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route('**/api/stats/summary?*', route => route.fulfill({json: summary(new URL(route.request().url()).searchParams.get('range'))}));
+  await page.goto(host.base + (kind === 'remote' ? '/remote' : ''));
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.session_user_entries?.length === 1);
+  if (kind === 'remote') {
+    await page.waitForFunction(() => !state.remoteIdentityChecking);
+    await page.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Singer', claim: true})));
+    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+    await page.locator('#history-view-button').click();
+  } else {
+    await page.locator('[data-android-page="queue"]').click();
+    await page.locator('[data-android-workspace="history"]').click();
+  }
+  await page.locator('#history-stats-button').click();
+  await page.locator('#play-stats .deck .sc.is-active').waitFor();
+  await page.locator('#play-stats .sc--intro.is-active').evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+  const cdp = await context.newCDPSession(page);
+  return {page, cdp};
+}
+
+const read = page => page.evaluate(() => {
+  const deck = document.querySelector('#play-stats .deck');
+  return {active: deck.querySelector('.sc.is-active')?.dataset.card,
+    count: document.querySelector('#play-stats .sr-only[aria-live]').textContent,
+    hint: Boolean(document.querySelector('#play-stats .deck-hint.is-visible')),
+    snapped: getComputedStyle(deck).scrollSnapType,
+    scroll: deck.scrollLeft, max: deck.scrollWidth - deck.clientWidth,
+    range: document.querySelector('#play-stats [data-range="all"]').getAttribute('aria-pressed')};
+});
+
+// Wait until a card is selected and its (possibly smooth) scroll has settled.
+const landed = async (page, card) => {
+  try {
+    await page.waitForFunction(card => {
+      const deck = document.querySelector('#play-stats .deck'), current = deck.querySelector('.sc.is-active');
+      return current?.dataset.card === card && Math.abs(deck.scrollLeft - (current.offsetLeft - deck.children[0].offsetLeft)) < 1;
+    }, card, {timeout: 5000});
+  } catch (error) {
+    console.log('landed timeout', JSON.stringify({card, ...(await read(page))}));
+    throw error;
+  }
+};
+
+async function touch(page, cdp, points, delay = 16) {
+  await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [points[0]]});
+  for (const point of points.slice(1)) {
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [point]});
+    await page.waitForTimeout(delay);
+  }
+  await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+}
+const line = (from, to, steps) => Array.from({length: steps + 1}, (_, i) => ({x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps}));
+
+async function geometry(page) {
+  const box = await page.locator('#play-stats .sc.is-active').boundingBox();
+  return {box, y: box.y + box.height * 0.45};
+}
+
+
+// A tap at a fraction of the visible card's width, at 45% of its height.
+async function tapAt(page, fraction) {
+  const box = await page.evaluate(() => {
+    const deck = document.querySelector('#play-stats .deck');
+    const step = deck.children[1].offsetLeft - deck.children[0].offsetLeft;
+    const r = deck.children[Math.round(deck.scrollLeft / step)].getBoundingClientRect();
+    return {x: r.x, y: r.y, width: r.width, height: r.height};
+  });
+  await page.touchscreen.tap(box.x + box.width * fraction, box.y + box.height * 0.45);
+}
+
+// A pen press at `from`, optionally moved to `to` before lifting.
+async function pen(cdp, from, to = from) {
+  const event = (type, point, extra) => cdp.send('Input.dispatchMouseEvent', {type, x: point.x, y: point.y, pointerType: 'pen', ...extra});
+  await event('mouseMoved', from);
+  await event('mousePressed', from, {button: 'left', buttons: 1, clickCount: 1});
+  if (to !== from) await event('mouseMoved', to, {button: 'left', buttons: 1});
+  await event('mouseReleased', to, {button: 'left', buttons: 0, clickCount: 1});
+}
+
+for (const kind of ['host', 'remote']) {
+  for (const width of [360, 390, 412]) {
+    test(`${kind} ${width}px stats cards leave both sides available for reading`, {skip, timeout: 120000}, async t => {
+      const {page, cdp} = await open(t, kind, width);
+      const first = await page.locator('#play-stats .sc--intro').elementHandle();
+      await page.locator('#play-stats .deck-hint.is-visible').waitFor();
+      // The left third of the first card has nowhere to go.
+      await tapAt(page, 0.15);
+      await page.waitForTimeout(400);
+      let state = await read(page);
+      assert.deepEqual([state.active, state.count, state.scroll], ['intro', '1 / 6', 0], 'the first card stays put');
+      await tapAt(page, 0.8);
+      await page.waitForTimeout(350);
+      assert.equal((await read(page)).active,'intro');
+      const progress = page.locator('#play-stats .progress button');
+      await progress.nth(1).tap();
+      await landed(page, 'song');
+      state = await read(page);
+      assert.deepEqual([state.count, state.hint], ['2 / 6', false]);
+      for (const x of [0.2,0.45,0.8]) {
+        await tapAt(page, x);
+        await page.waitForTimeout(350);
+        assert.equal((await read(page)).active, 'song');
+      }
+      // A horizontal swipe pages natively once, never adding a tap page.
+      const box = await page.locator('#play-stats .sc.is-active').boundingBox();
+      const y = box.y + box.height * 0.45;
+      await touch(page, cdp, line({x: box.x + box.width * 0.8, y}, {x: box.x + box.width * 0.2, y}, 12));
+      await landed(page, 'tag');
+      await page.waitForTimeout(300);
+      assert.equal((await read(page)).active, 'tag', 'one swipe, one card');
+      // A long press and a vertical drag never page.
+      await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x: box.x + box.width * 0.8, y}]});
+      await page.waitForTimeout(700);
+      await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+      await touch(page, cdp, line({x: box.x + box.width * 0.8, y: y + 120}, {x: box.x + box.width * 0.8, y: y - 120}, 12));
+      await page.waitForTimeout(500);
+      assert.equal((await read(page)).active, 'tag', 'long press and vertical drag stay');
+      // A tap made while text is selected only clears the selection; once it
+      // is gone, taps page again.
+      const selected = await page.evaluate(() => {
+        // A static heading: count-up numbers rewrite their text and drop ranges.
+        // Native platform pages suppress selection (ui-surfaces.css); a browser
+        // Remote without that marker keeps it, so the card opts back in here;
+        // a tap elsewhere in its text then clears the selection before click.
+        const inner = document.querySelector('#play-stats .sc.is-active .sc-inner');
+        for (const el of [inner, ...inner.querySelectorAll('*')]) {
+          el.style.userSelect = 'text';
+          el.style.webkitUserSelect = 'text';
+        }
+        const heading = inner.querySelector(':is(.sc-eb, .sc-h)');
+        const range = document.createRange();
+        range.selectNodeContents(heading);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        return {text: String(getSelection()), heading: heading.outerHTML.slice(0, 120)};
+      });
+      assert.ok(selected.text.trim(), `the card text is selected ${JSON.stringify(selected)}`);
+      await tapAt(page, 0.8);
+      await page.waitForTimeout(400);
+      state = await read(page);
+      assert.deepEqual([state.active, state.count], ['tag', '3 / 6'], 'clearing a selection does not page');
+      assert.equal(await page.evaluate(() => String(getSelection())), '', 'the tap cleared the selection');
+      await progress.nth(1).tap();
+      await landed(page, 'song');
+      assert.equal(await first.evaluate(el => el.isConnected && el.matches('#play-stats .deck > .sc--intro')), true,
+        'progress paging keeps the card nodes');
+      // English widens the replay button into the back third (the layout the
+      // review measured); the language change repaints the deck.
+      await page.evaluate(() => setLanguage('en'));
+      // The last card stays put; its replay button keeps its own action.
+      await page.locator('#play-stats .deck').focus();
+      await page.keyboard.press('End');
+      await landed(page, 'summary');
+      await tapAt(page, 0.85);
+      await page.waitForTimeout(400);
+      state = await read(page);
+      assert.deepEqual([state.active, state.count], ['summary', '6 / 6'], 'the last card stays put');
+      assert.ok(Math.abs(state.scroll - state.max) < 1);
+      // A pen press that starts on the replay button and slips off it is not a
+      // page tap, even when its click lands on the card's back third.
+      const replay = page.locator('#play-stats .sc.is-active [data-act="replay"]');
+      const edge = await replay.evaluate(el => {
+        const button = el.getBoundingClientRect(), card = el.closest('.sc').getBoundingClientRect();
+        return {left: button.left, y: button.top + button.height / 2, third: card.left + card.width / 3};
+      });
+      assert.ok(edge.left - 3 < edge.third, `the slip ends in the back third ${JSON.stringify(edge)}`);
+      await pen(cdp, {x: edge.left + 2, y: edge.y}, {x: edge.left - 3, y: edge.y});
+      await page.waitForTimeout(400);
+      state = await read(page);
+      assert.deepEqual([state.active, state.count], ['summary', '6 / 6'], 'a press that starts on a control does not page');
+      await replay.tap();
+      await landed(page, 'intro');
+      state = await read(page);
+      assert.deepEqual([state.count, state.range], ['1 / 6', 'true'], 'replay ran; the range stays on all history');
+      // A pen tap also leaves the card in place.
+      const intro = await page.locator('#play-stats .sc.is-active').boundingBox();
+      await pen(cdp, {x: intro.x + intro.width * 0.8, y: intro.y + intro.height * 0.45});
+      await page.waitForTimeout(350);
+      assert.equal((await read(page)).active,'intro');
+      await progress.nth(1).tap();
+      await landed(page,'song');
+      // Keyboard paging still works after taps.
+      await page.locator('#play-stats .deck').focus();
+      await page.keyboard.press('ArrowLeft');
+      await landed(page, 'intro');
+      assert.equal(await page.locator('#play-stats [data-range="30d"]').getAttribute('aria-pressed'), 'false');
+      const card = await page.locator('#play-stats .sc.is-active').boundingBox();
+      await page.mouse.click(card.x + card.width * 0.8, card.y + card.height * 0.45);
+      await page.waitForTimeout(400);
+      assert.equal((await read(page)).active, 'intro', 'a mouse click does not page');
+      assert.equal(await page.locator('#play-stats .deck > :not(.sc)').count(), 0,
+        'tap paging adds no zones or focus targets to the deck');
+    });
+  }
+
+  test(`${kind} stats progress paging is immediate with reduced motion`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, kind, 360, {reducedMotion: 'reduce'});
+    await tapAt(page, 0.8);
+    assert.equal((await read(page)).active,'intro');
+    await page.locator('#play-stats .progress button').nth(1).tap();
+    await landed(page, 'song');
+    await tapAt(page, 0.1);
+    assert.equal((await read(page)).active,'song');
+    await page.keyboard.press('Home');
+    await landed(page, 'intro');
+  });
+}
+
+test('the six-card fixture renders the expected deck order', {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, 'remote', 390);
+  assert.deepEqual(await page.locator('#play-stats .deck > .sc').evaluateAll(cards => cards.map(card => card.dataset.card)), CARDS);
+});

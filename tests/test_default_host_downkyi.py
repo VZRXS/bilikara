@@ -314,7 +314,7 @@ class DefaultHostDownKyiTest(DownKyiFixture, unittest.TestCase):
         self.mode("always_fail")
         item = self.add(pages=(1,))
         self.manager.sync_with_playlist()
-        self.wait_for(lambda: "次失败" in self.store.get_item(item.id).cache_message)
+        self.wait_for(lambda: "（重试中，轨道尝试 1/10）" in self.store.get_item(item.id).cache_message)
         count = len(self.receipts())
         self.manager.shutdown()
         self.assertEqual(len(self.receipts()), count)
@@ -627,7 +627,8 @@ class NativeDesktopDownKyiTest(unittest.TestCase):
                 base = ready["baseUrl"]
                 def api(path, body=None):
                     request = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
-                        headers={"Content-Type": "application/json", "Origin": base})
+                        headers={"Content-Type": "application/json", "Origin": base,
+                                 "X-Bilikara-Client": "desktop-downkyi-test"})
                     try:
                         with client.open(request, timeout=10) as result: return json.load(result)["data"]
                     except urllib.error.HTTPError as error:
@@ -694,9 +695,14 @@ class NativeDesktopDownKyiTest(unittest.TestCase):
                 item = current()
                 previous = len(list(control.glob("*.started")))
                 (control / "mode").write_text("invalid", encoding="utf-8")
-                # Automatic preference replacement keeps the readable program
-                # when the new media fails validation.
+                # Hi-Res is captured on the next attempt. A decoder restriction
+                # triggers automatic replacement of already readable media.
                 api("/api/cache-policy", {"download_source": "downkyi", "audio_hires": True})
+                self.assertEqual(current()["artifact_set_id"], item["artifact_set_id"])
+                self.assertEqual(len(list(control.glob("*.started"))), previous)
+                api("/api/client/media-capabilities", {
+                    "hevc_supported": False, "avc_supported": True, "max_avc_quality_index": 4,
+                })
                 until(lambda: len(list(control.glob("*.started"))) > previous)
                 until(all_reaped)
                 # Ten validation attempts include nine real three-second waits.

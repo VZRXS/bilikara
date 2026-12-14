@@ -154,42 +154,55 @@ fn load_pending(
         fetch,
     )?)?;
     let mut seen = HashSet::new();
-    let candidates: Vec<_> = snapshot
+    let mut keys: Vec<_> = snapshot
         .iter()
-        .filter_map(|r| {
-            pending(r, &request.review_keywords)
-                .map(|item| (r["bvid"].as_str().unwrap_or_default().to_owned(), item))
+        .filter_map(|row| {
+            let item = pending(row, &request.review_keywords)?;
+            let key = row["bvid"].as_str()?;
+            (!key.is_empty() && key.chars().count() <= 128 && seen.insert(text(&item["bvid"])))
+                .then(|| key.to_owned())
         })
-        .filter(|(_, item)| seen.insert(text(&item["bvid"])))
         .collect();
-    let keys: Vec<_> = candidates
-        .iter()
-        .take(number(limit, 20, 1, 20) as usize)
-        .map(|(key, _)| key.clone())
-        .collect();
-    let mut items = Vec::new();
-    if !keys.is_empty() {
-        let detail = records(review_request(
-            request,
-            secret,
-            "/admin/review/records",
-            json!({"keys": keys}),
-            fetch,
-        )?)?;
-        let mut by_key: HashMap<_, _> = detail
-            .into_iter()
-            .map(|row| (row["bvid"].as_str().unwrap_or_default().to_owned(), row))
-            .collect();
-        for key in keys {
-            // Concurrent approvals/deletions must not reappear in the page.
-            if let Some(row) = by_key.remove(&key)
-                && let Some(item) = pending(&row, &request.review_keywords)
-            {
-                items.push(item);
-            }
-        }
+    let rest = keys.split_off(keys.len().min(number(limit, 20, 1, 20) as usize));
+    let items = if keys.is_empty() {
+        Vec::new()
+    } else {
+        review_records(request, secret, &keys, fetch)?
+    };
+    Ok(
+        json!({"total_pending":items.len()+rest.len(), "items":items, "remaining_keys":rest, "export_count":snapshot.len()}),
+    )
+}
+
+fn review_records(
+    request: &CatalogRequest,
+    secret: &str,
+    keys: &[String],
+    fetch: &impl Fn(&CloudflareServiceRequest) -> Result<Value, CloudflareServiceError>,
+) -> Result<Vec<Value>, CatalogError> {
+    if keys.is_empty()
+        || keys.len() > 20
+        || keys
+            .iter()
+            .any(|key| key.is_empty() || key.chars().count() > 128)
+    {
+        return Err(CatalogError::invalid("1 to 20 record keys are required"));
     }
-    Ok(json!({"items": items, "total_pending": candidates.len(), "export_count": snapshot.len()}))
+    let detail = records(review_request(
+        request,
+        secret,
+        "/admin/review/records",
+        json!({"keys":keys}),
+        fetch,
+    )?)?;
+    let mut by_key: HashMap<_, _> = detail
+        .into_iter()
+        .filter_map(|row| Some((row["bvid"].as_str()?.to_owned(), row)))
+        .collect();
+    Ok(keys
+        .iter()
+        .filter_map(|key| pending(&by_key.remove(key)?, &request.review_keywords))
+        .collect())
 }
 fn append(
     request: &CatalogRequest,
@@ -256,6 +269,7 @@ pub(super) fn execute(
         CatalogOperation::EnqueueAppend { entries } => fetch(&cloud_request(
             request,
             CloudflareOperation::EnqueueAppend {
+                authorization: Default::default(),
                 entries: entries.clone(),
             },
             20_000,
@@ -266,7 +280,11 @@ pub(super) fn execute(
             e
         }),
         CatalogOperation::Mutate { action, params } => mutate(request, action, params, fetch),
+        CatalogOperation::ReviewRecords { secret, keys } => {
+            Ok(json!({"items":review_records(request, secret, keys, fetch)?}))
+        }
         CatalogOperation::ApproveReview {
+            refresh,
             secret,
             bvids,
             limit,
@@ -300,6 +318,13 @@ pub(super) fn execute(
                         .is_some_and(|bv| requested.iter().any(|b| b == bv) && unique.insert(bv))
                 }) {
                     return Err(CatalogError::response());
+                }
+                if *refresh == Some(false) {
+                    let updated = response["updated"]
+                        .as_u64()
+                        .unwrap_or(approved.len() as u64)
+                        .min(approved.len() as u64);
+                    return Ok(json!({"approved_bvids": approved, "updated":updated}));
                 }
                 // A refresh failure must not misreport a committed approval as
                 // failed, or encourage a destructive/repeated fallback write.

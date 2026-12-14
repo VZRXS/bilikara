@@ -3,7 +3,7 @@
 Rust 入口是 `LibavMetadataProbe::copy_remux_mp4(&CopyRemuxRequest, &AtomicBool)`，
 实现位于 `rust-runtime/src/experimental_libav/remux.rs`。`media-libav/remux.c`
 作为 `probe.c` 的私有实现单元复用 discovery、fd 限制、packet accounting 和释放规则。
-只有 developer driver 的 `compare --copy-remux audio|video` 显式调用它。
+开发工具和运行时规范化共用封装实现。
 
 固定 profile：`mp4_single_h264_or_aac_faststart_v1`。输入必须是受信任、稳定、
 本地 regular file、自包含 MP4-family，有 `ftyp`、`moov`、`mdat`，且**总共恰好一个**
@@ -11,6 +11,23 @@ Rust 入口是 `LibavMetadataProbe::copy_remux_mp4(&CopyRemuxRequest, &AtomicBoo
 fragmented AAC 输入输出为普通 MP4；本 profile 不输出 fragments。
 FLAC-in-MP4、raw FLAC、其他 codec/container、加密和动态 decoder configuration
 不属于本 profile。没有转码、encoder、DSP、混音、分离音视频合并或应用 A/V 对齐。
+
+## Bilibili 整段文件提取
+
+独立的 `CopyProfile::Durl` 通过 `bm_probe_durl_v1`、`bm_copy_durl_v1` 复用已协商的
+metadata 和 remux 结构。只在此模式接受 FLV 或 MP4，按目标类型取唯一 AAC 音频
+或 H.264 视频。保留原时间戳、完整解码参数、包计数和负载字节，并复核输出时间边界。
+沿用本地只读 fd、拒绝子资源、取消、私有暂存和无覆盖发布规则。普通规范化仍要求
+单轨输入。提取后由原缓存路径再次规范化，整组发布，失败不跳过任何已选音轨。
+Android 和 iOS 共享移动端解复用器清单。旧组件缺少接口时返回 `durl_unavailable`。
+
+用本机构建的 companion 运行离线混合分 P 测试。测试环境需有能生成 H.264 和 AAC
+的 ffmpeg，仅用于生成输入样片。
+
+```sh
+BILIKARA_TEST_LIBAV_COMPANION=/absolute/path/libbilikara_media_libav.so \
+  cargo test --manifest-path rust-runtime/Cargo.toml --locked --lib durl_two_page_cache -- --ignored
+```
 
 ## 运行
 

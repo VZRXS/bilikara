@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
 const {once} = require("node:events");
+const {releaseAll} = require("./release_all.cjs");
 const {createInterface} = require("node:readline");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -111,8 +112,10 @@ async function openHost(ready) {
   let host=await openHost(ready);let initial=await okay("/api/state");
   assert.equal(initial.current_item.id,"current");
   // The independent scheduler can report the unavailable imported source before
-  // the browser's first snapshot; neither state has a completed artifact.
-  assert.ok(['pending','failed'].includes(initial.current_item.cache_status));assert.match(initial.current_item.cache_message,/unavailable/);
+  // the browser's first snapshot; neither state has a completed artifact. A
+  // disabled imported policy projects its unavailable reason onto every item, so
+  // compare with that projection rather than the deprecation wording.
+  assert.ok(['pending','failed'].includes(initial.current_item.cache_status));assert.ok(initial.current_item.cache_message);assert.equal(initial.current_item.cache_message,initial.cache_policy.unavailable_reason);
   assert.equal(initial.current_item.video_media_url,"");assert.equal(initial.current_item.video_relative_path,"");assert.deepEqual(initial.playlist.map(v=>v.id),["queued","remove-me"]);
   assert.deepEqual(initial.session_users,["Alice","Bob"]);assert.equal(initial.history.length,1);assert.equal(initial.session_played.length,1);
   assert.equal(initial.bbdown.logged_in,true);assert.equal(initial.cache_policy.download_source,"bbdown");assert.equal(initial.cache_policy.enabled,false);
@@ -185,4 +188,4 @@ async function openHost(ready) {
     await fs.cp(path.join(directory,"logs"),path.join(evidence,"failure-cache-logs"),{recursive:true}).catch(()=>{});
     const fixtureRoot=process.env.BILIKARA_BBDOWN_FIXTURE_ROOT;
     if(fixtureRoot)for(const file of await fs.readdir(fixtureRoot))if(file.endsWith(".started"))await fs.copyFile(path.join(fixtureRoot,file),path.join(evidence,file));
-  }if(page)await capture("failure.png",page).catch(()=>{});process.exitCode=1;}).finally(async()=>{if(browser)await browser.close();if(server?.exitCode===null){server.kill("SIGTERM");await once(server,"exit");}if(proxy)proxy.close();if(temporary)await fs.rm(temporary,{recursive:true,force:true});});
+  }if(page)await capture("failure.png",page).catch(()=>{});process.exitCode=1;}).finally(()=>releaseAll([()=>browser?.close(),async()=>{if(server?.exitCode===null){server.kill("SIGTERM");await once(server,"exit");}},()=>proxy?.close(),()=>temporary&&fs.rm(temporary,{recursive:true,force:true})]));

@@ -62,7 +62,7 @@ test('external source calls Cargo at checkout root and preserves caller cwd/argu
 });
 test('independent rebuild kit selects its own copied root without the application', async () => {
   assertRecord(await invoke(kit, path.join(kit, 'media-libav/xtask.sh')), 0);
-  for (const name of ['rust-runtime', 'rust', 'bilikara']) assert.equal(existsSync(path.join(kit, name)), false);
+  for (const name of ['rust-runtime', 'rust', 'bilikara', 'deprecated']) assert.equal(existsSync(path.join(kit, name)), false);
 });
 test('Cargo failure preserves user toolchain override, stderr, status and outer cwd', async () => {
   for (const repo of [root, kit]) assertRecord(await invoke(repo, path.join(repo, 'media-libav/xtask.sh'), 29), 29);

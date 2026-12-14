@@ -1,11 +1,48 @@
-import { readSourceText as readFileSync } from './frontend_contract_support.mjs';
+import { publicRemoteProjectionSource, readSourceText as readFileSync } from './frontend_contract_support.mjs';
 // Existing frontend checks transferred to node:test; no Python execution.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import path from 'node:path';
+import vm from 'node:vm';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
+test('public remux enables a completed supplemental track only for its item incarnation', () => {
+  const client = readFileSync(path.join(ROOT, 'static/remote-transport-client.js'), 'utf8');
+  const scope = vm.createContext({window: {}, state: {}, identitySessionId: () => '', t: key => key});
+  vm.runInContext(publicRemoteProjectionSource(client), scope);
+  vm.runInContext(readFileSync(path.join(ROOT, 'static/part-selector.js'), 'utf8'), scope);
+  const variant = {id: 'p2', page: 2, label: 'Second'};
+  const wire = {
+    current_item: {id: 'song', item_incarnation_id: 'current', cache_status: 'ready'},
+    media_output: {target: 'purek', audio_track_switch: 'remux'},
+    audio_supplements: {song: {item_incarnation_id: 'current', ready: {audio_variants: [variant]}}},
+  };
+  const button = {dataset: {itemId: 'song', bound: 'true', variantId: 'p2', page: '2'},
+    querySelector: () => ({}), removeAttribute() {}, setAttribute() {}};
+  function disabled() {
+    const local = scope.localState(wire);
+    assert.equal(local.current_item.audio_variants[0].label, '主音轨');
+    scope.window.BilikaraPartSelector.paintProgress([{querySelectorAll: () => [button]}], local, local.current_item);
+    return button.disabled;
+  }
+  assert.equal(disabled(), false, 'ready P2 should be selectable in remux mode');
+  wire.audio_supplements.song.item_incarnation_id = 'previous';
+  assert.equal(disabled(), true);
+  assert.equal(Object.hasOwn(variant, 'audio_url'), false);
+});
 import { contains, hasContent, splitOnce, sourceIndex, firstMatch, iterableValues, concatenate, countOccurrences } from './frontend_contract_support.mjs';
+test('audio supplement transport executes typed page handling without falling back to full retry',async()=>{
+  const source=readFileSync(path.join(ROOT,'static/remote-transport-client.js'),'utf8');
+  const marker='method === "POST" && url.pathname === "/api/cache/audio") {';
+  const start=sourceIndex(source,marker)+marker.length,end=sourceIndex(source,'      } else if',start);
+  const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+  const send=new AsyncFunction('body','request','expectedRevision','let response;'+source.slice(start,end)+';return response;');
+  const calls=[];const request=async(kind,body)=>{calls.push({kind,body});return {accepted:true};};
+  await send({item_id:'song',expected_item_incarnation_id:'incarnation',page:2},request,()=>12);
+  assert.deepEqual(calls,[{kind:'cache.retry',body:{audio_page:2,force:false,item_id:'song',expected_item_incarnation_id:'incarnation',expected_revision:12}}]);
+  for(const page of [undefined,null,0,-1,1.5,true,'2',4294967296])await assert.rejects(()=>send({page},request,()=>12),/Invalid audio page/);
+  assert.equal(calls.length,1);
+});
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const InternetRemoteFrontendTest = {
 async setUpClass() {
@@ -18,7 +55,7 @@ this.remote_transport = readFileSync(path.join(path.join(ROOT, "static"), "remot
 this.remote_css = readFileSync(path.join(path.join(ROOT, "static"), "remote.css"), "utf8");
 this.remote_js = readFileSync(path.join(path.join(ROOT, "static"), "remote.js"), "utf8");
 this.asset_sync = readFileSync(path.join(path.join(ROOT, "scripts"), "sync_internet_remote_assets.ps1"), "utf8");
-this.server_source = readFileSync(path.join(path.join(ROOT, "bilikara"), "server.py"), "utf8");
+this.server_source = readFileSync(path.join(path.join(ROOT, "deprecated", "bilikara"), "server.py"), "utf8");
 },
 async test_host_exposes_local_and_internet_modes_without_replacing_local_remote() {
 assert.ok(contains("id=\"internet-remote-local-content\"", this.host_html));
@@ -94,7 +131,7 @@ assert.deepEqual(countOccurrences(this.host_html, "data-i18n=\"internetRemote.pu
 languages = JSON.parse(readFileSync(path.join(path.join(ROOT, "static"), "i18n.json"), "utf8"))["languages"];
 assert.deepEqual(languages["zh"]["internetRemote.publicScanTitle"], "扫码后输入房间密码");
 assert.deepEqual(languages["en"]["internetRemote.publicScanTitle"], "Scan, then enter password");
-assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QRを読み取り、パスワードを入力");
+assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QR を読み取り、パスワードを入力");
 },
 async test_public_and_local_qr_use_complete_images_with_one_shared_quiet_zone() {
 let local_qr_rule, qr_rule, rule;
@@ -178,8 +215,8 @@ assert.deepEqual(languages["en"]["remote.openInBrowser"], "Open Remote");
 assert.deepEqual(languages["en"]["internetRemote.localScanTitle"], "Scan to connect");
 assert.deepEqual(languages["en"]["internetRemote.publicScanTitle"], "Scan, then enter password");
 assert.deepEqual(languages["ja"]["remote.openInBrowser"], "Remote を開く");
-assert.deepEqual(languages["ja"]["internetRemote.localScanTitle"], "QRを読み取って接続");
-assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QRを読み取り、パスワードを入力");
+assert.deepEqual(languages["ja"]["internetRemote.localScanTitle"], "QR を読み取って接続");
+assert.deepEqual(languages["ja"]["internetRemote.publicScanTitle"], "QR を読み取り、パスワードを入力");
 render_start = sourceIndex(this.host_app_js, "function renderRemoteAccess");
 render_end = sourceIndex(this.host_app_js, "function renderRemoteQr", render_start);
 render = this.host_app_js.slice(render_start, render_end);
@@ -684,11 +721,13 @@ assert.ok(contains("elements.stop.addEventListener(\"click\"", this.host_js));
 },
 async test_search_covers_are_requested_without_a_referrer() {
 let end, source, start;
-start = sourceIndex(this.remote_js, "function createSearchResultCover");
-end = sourceIndex(this.remote_js, "function createSearchResultRow", start);
+start = sourceIndex(this.remote_js, "function renderSearchResultCoverImage");
+end = sourceIndex(this.remote_js, "function createSearchResultCover", start);
 source = this.remote_js.slice(start, end);
 assert.ok(contains("image.referrerPolicy = \"no-referrer\"", source));
 assert.ok(sourceIndex(source, "image.referrerPolicy = \"no-referrer\"") < sourceIndex(source, "image.src = coverUrl"));
+const coverFactory = this.remote_js.slice(end, sourceIndex(this.remote_js, "function createSearchResultRow", end));
+assert.ok(contains("renderSearchResultCoverImage(cover, searchResultCoverUrl(item)", coverFactory));
 },
 async test_application_rejections_do_not_disconnect_the_peer() {
 let end, source, start;
@@ -819,9 +858,13 @@ const {state, localState, createStateSource, scheduleReconnect, disconnect, hand
   assert.equal(local.bbdown.logged_in, false);
   assert.equal(local.capabilities.source_queue, false);
   assert.equal(local.capabilities.source_queue_titles, false);
-  data.capabilities = {source_queue: true, source_queue_titles: true, event_heartbeat: true};
+  assert.equal(local.capabilities.stats, false);
+  data.capabilities = {stats: false};
+  assert.equal(localState(data).capabilities.stats, false);
+  data.capabilities = {stats: true, source_queue: true, source_queue_titles: true, event_heartbeat: true};
   data.gatcha = {background_busy: true, source_queue: {pending: [{uid: "123"}]}};
   local = localState(data);
+  assert.equal(local.capabilities.stats, true);
   assert.equal(local.capabilities.source_queue, true);
   assert.equal(local.capabilities.source_queue_titles, true);
   assert.equal(local.capabilities.event_heartbeat, undefined);
@@ -912,7 +955,7 @@ assert.ok(contains("window.BilikaraRemoteTransport.disconnect()", source));
 },
 async test_worker_asset_sync_uses_the_product_remote_dependencies() {
 let asset;
-for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "remote.html", "remote.css", "remote.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css"])) {
+for (const asset of iterableValues(["accent-palette.css", "export-download.js", "export-guard.js", "remote.html", "remote.css", "remote.js", "media-list.js", "result-pagination.css", "result-pagination.js", "browse-search.js", "search-result-media.css", "search-result-media.js", "remote-queue.css", "remote-queue.js", "song-detail.css", "song-detail.js", "i18n.json", "internet-remote-transport.js", "remote-transport-client.js", "qrcode-generator.js", "qrcode-generator.LICENSE", "remote-access.css", "gatcha-dice.js", "gatcha-dice.css"])) {
 {
 assert.ok(contains(("\"" + String(asset) + "\""), this.asset_sync));
 }

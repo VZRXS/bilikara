@@ -80,8 +80,9 @@ again and uses standard mode automatically when it qualifies.
 
 On Chromium 83–90, the same authored CSS is compiled using pinned Lightning CSS,
 including selector/inset/focus/overflow syntax. Scoped runtime adapters supply
-flex spacing and aspect ratios. CSS transitions/animations are immediate in this
-mode; JavaScript Web Animations retain real finish/cancel completion. The pinned
+flex spacing and aspect ratios. Panel CSS transitions/animations are immediate in
+this mode; the current-song title retains shared scrolling and respects reduced
+motion. JavaScript Web Animations retain real finish/cancel completion. The pinned
 Signalsmith wrapper has a generated syntax-compatible module with identical
 embedded DSP/WASM bytes. No `eval`, runtime compiler, provider installation or
 second UI is used. After shared CSS changes run `npm run prepare:webview83`;
@@ -164,3 +165,27 @@ clears each timer, including response-body handling. Timeout failures still
 surface through the existing error/recovery path. This removes that API
 dependency, not older-engine syntax, missing input/layout features or bridge
 requirements. The LAN QR comes from Host state, not the public-room POST.
+
+### ANDROID-OEM-ADMISSION
+
+Provider package name/version, UA-advertised Chromium hint and measured API/CSS
+support are separate facts. In particular Huawei provider 14.0.2.319 is not
+Chromium 14. Native admission uses the pure JVM HostWebViewAdmission policy:
+bridge, secure context, loaded startup entry/resources and complete required
+feature checks. Unknown/custom UAs retain an actionable unknown hint and can
+explicitly try the conservative 83 profile only after those checks; a known
+pre-83 hint is rejected. Full standard capability checks take precedence over
+provider/UA numbering. No implicit fallback, UA spoofing or authentication bypass.
+
+The startup JavaScript registers its legacy entry/resource readiness before
+performing capability admission and requesting native diagnostics on failure.
+Native onCreate opens early only for unconditional bridge/known syntax-floor
+failures; it no longer probes a partially loaded page based on OEM package
+numbers. Reopening diagnostics refreshes measured actions. This avoids a timer
+or a permanently hidden legacy action from an earlier incomplete document.
+
+Tests cover the exact Huawei facts, missing APIs/bridge/entry/resources/security,
+unknown/mismatched hints, standard mode, Chromium/WebKit feature fixtures, actual
+Chromium 83 shared authenticated Host and actual Chromium 74 startup diagnostics.
+Historic Linux Chromium is engine evidence, not Huawei OEM WebView, camera,
+physical cache publication or Android playback/scanner acceptance.

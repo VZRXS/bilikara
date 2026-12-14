@@ -11,6 +11,29 @@ fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+// R1 T8: cast samples ship as package resources, never in the embedded frontend.
+#[test]
+#[cfg(feature = "custom-protocol")]
+fn desktop_shell_embedded_assets_exclude_native_cast_samples() {
+    // Exercise the actual context compiled into the shell, including compressed
+    // assets; searching raw executable bytes would miss compressed payloads.
+    let context = context();
+    assert!(context.assets().get(&"index.html".into()).is_some());
+    assert!(context.assets().get(&"cast-self-test.js".into()).is_some());
+    assert!(
+        context
+            .assets()
+            .get(&"cast-samples/sample-b.ts".into())
+            .is_none()
+    );
+    assert!(
+        context
+            .assets()
+            .get(&"cast-samples/SOURCE.md".into())
+            .is_none()
+    );
+}
+
 pub(crate) fn run() {
     if std::env::args().skip(1).any(|arg| arg == "--import-legacy") {
         crate::desktop_import::run(context());
@@ -49,7 +72,23 @@ pub(crate) fn run() {
         context
     };
     let startup_log_for_setup = startup_log.clone();
-    let run_result = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder
+        .manage(crate::native_media::NativeMedia::default())
+        .on_page_load(|webview, payload| {
+            // A reloaded or navigated Host document cannot leave its program
+            // playing under the next one.
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+            {
+                use tauri::Manager;
+                let app = webview.app_handle();
+                app.state::<crate::native_media::NativeMedia>()
+                    .retire_document(app);
+            }
+        });
+    let run_result = builder
         .manage(presentation::PresentationState::default())
         .manage(crate::bilibili_login::LoginWindows::default())
         .manage(window_lifecycle::ApplicationLifecycleState::default())
@@ -70,8 +109,10 @@ pub(crate) fn run() {
             backend_process::start_desktop_update,
             backend_process::cancel_desktop_update,
             platform::open_external_web_url,
+            platform::open_location_settings,
             crate::bilibili_login::open_bilibili_login,
             backend_download::save_backend_download,
+            crate::performance_environment::performance_environment,
             presentation::get_presentation_displays,
             presentation::get_presentation_session,
             presentation::show_presentation_display_identifiers,
@@ -86,6 +127,13 @@ pub(crate) fn run() {
             presentation::request_presentation_output_state,
             presentation::record_presentation_video_geometry,
             presentation::deactivate_local_presentation,
+            presentation::set_network_presentation,
+            crate::native_media::get_media_engine_status,
+            crate::native_media::set_media_engine_preference,
+            crate::native_media::media_engine_command,
+            crate::native_media::set_media_engine_surface,
+            crate::native_media::get_media_engine_snapshot,
+            crate::desktop_local_bridge::apple_native_media_request,
         ])
         .setup(move |app| {
             let startup_log = startup_log_for_setup.clone();

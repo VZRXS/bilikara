@@ -154,6 +154,7 @@ pub enum PresentationMode {
     #[default]
     SingleScreen,
     LocalDualScreen,
+    NetworkRenderer,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -178,6 +179,7 @@ pub enum PlaybackAuthorityIdentity {
 pub enum MediaRendererOwner {
     #[default]
     Host,
+    NetworkRenderer,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -390,6 +392,40 @@ impl PresentationState {
         Ok(self.lock_runtime()?.session.clone())
     }
 
+    // Only the trusted Host mirrors AppState ownership here. A physical output
+    // must finish its existing recovery transaction before network ownership.
+    fn set_network_renderer(
+        &self,
+        active: bool,
+        expected_generation: u64,
+    ) -> Result<PresentationSession, String> {
+        let mut runtime = self.lock_runtime()?;
+        if runtime.session.generation != expected_generation
+            || runtime.native_lifecycle_owner.is_some()
+            || runtime.activation_attempt_generation.is_some()
+            || runtime.shutting_down
+        {
+            return Err("presentation transition is stale or busy".into());
+        }
+        if active {
+            if runtime.session.mode == PresentationMode::NetworkRenderer {
+                return Ok(runtime.session.clone());
+            }
+            if runtime.session.phase != PresentationPhase::Inactive {
+                return Err("physical presentation must finish recovery first".into());
+            }
+            let generation = next_sequence(runtime.session.generation, "presentation generation")?;
+            reset_runtime_to_inactive(&mut runtime, generation, None);
+            runtime.session.mode = PresentationMode::NetworkRenderer;
+            runtime.session.phase = PresentationPhase::Active;
+            runtime.session.media_renderer_owner = MediaRendererOwner::NetworkRenderer;
+        } else if runtime.session.mode == PresentationMode::NetworkRenderer {
+            let generation = next_sequence(runtime.session.generation, "presentation generation")?;
+            reset_runtime_to_inactive(&mut runtime, generation, None);
+        }
+        Ok(runtime.session.clone())
+    }
+
     fn begin_activation(
         &self,
         selected_display_id: String,
@@ -572,6 +608,9 @@ impl PresentationState {
         reason: PresentationRecoveryReason,
     ) -> Result<RecoveryClaim, String> {
         let mut runtime = self.lock_runtime()?;
+        if runtime.session.mode == PresentationMode::NetworkRenderer {
+            return Err("network playback must be released by AppState first".into());
+        }
         if let Some(expected_generation) = expected_generation
             && runtime.session.generation != expected_generation
         {
@@ -726,6 +765,7 @@ impl PresentationState {
         validate_controller_command(&request.command)?;
         let mut runtime = self.lock_runtime()?;
         if runtime.session.generation != request.generation
+            || runtime.session.mode != PresentationMode::LocalDualScreen
             || runtime.session.phase != PresentationPhase::Active
         {
             return Err("controller command generation is stale".to_string());
@@ -770,6 +810,7 @@ impl PresentationState {
     ) -> Result<(PresentationSession, Option<ControllerCommandEnvelope>), String> {
         let mut runtime = self.lock_runtime()?;
         if runtime.session.generation != generation
+            || runtime.session.mode != PresentationMode::LocalDualScreen
             || runtime.session.phase != PresentationPhase::Active
         {
             return Err("controller command generation is stale".to_string());
@@ -808,6 +849,7 @@ impl PresentationState {
         validate_playback_state(&candidate)?;
         let mut runtime = self.lock_runtime()?;
         if runtime.session.generation != generation
+            || runtime.session.mode != PresentationMode::LocalDualScreen
             || !matches!(
                 runtime.session.phase,
                 PresentationPhase::Activating | PresentationPhase::Active
@@ -1088,7 +1130,7 @@ fn validate_playback_state(candidate: &ControllerPlaybackState) -> Result<(), St
 }
 
 #[cfg(target_os = "windows")]
-fn wide_string(value: &[u16]) -> String {
+pub(crate) fn wide_string(value: &[u16]) -> String {
     let length = value
         .iter()
         .position(|character| *character == 0)
@@ -1097,9 +1139,7 @@ fn wide_string(value: &[u16]) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_display_metadata() -> Result<HashMap<String, Vec<NativeDisplayMetadata>>, String> {
-    let mut metadata: HashMap<String, Vec<NativeDisplayMetadata>> = HashMap::new();
-    let mut source_path_counts: HashMap<String, usize> = HashMap::new();
+pub(crate) fn windows_active_paths() -> Result<Vec<DISPLAYCONFIG_PATH_INFO>, String> {
     for _ in 0..3 {
         let mut path_count = 0;
         let mut mode_count = 0;
@@ -1133,92 +1173,100 @@ fn windows_display_metadata() -> Result<HashMap<String, Vec<NativeDisplayMetadat
                 "Windows display metadata query failed with code {query_result}"
             ));
         }
-        let active_paths = paths.iter().take(path_count as usize).collect::<Vec<_>>();
-        let mut raw_source_path_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
-        for path in &active_paths {
-            let source_key = (
-                path.sourceInfo.adapterId.HighPart,
-                path.sourceInfo.adapterId.LowPart,
-                path.sourceInfo.id,
-            );
-            *raw_source_path_counts.entry(source_key).or_default() += 1;
-        }
-        for path in active_paths {
-            let raw_source_key = (
-                path.sourceInfo.adapterId.HighPart,
-                path.sourceInfo.adapterId.LowPart,
-                path.sourceInfo.id,
-            );
-            let active_path_count = raw_source_path_counts
-                .get(&raw_source_key)
-                .copied()
-                .unwrap_or_default();
-            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-            source.header.size = std::mem::size_of_val(&source) as u32;
-            source.header.adapterId = path.sourceInfo.adapterId;
-            source.header.id = path.sourceInfo.id;
-            // SAFETY: source begins with a fully initialized DISPLAYCONFIG header.
-            if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 {
-                continue;
-            }
-            let source_name = wide_string(&source.viewGdiDeviceName);
-            if source_name.is_empty() {
-                continue;
-            }
-            let source_key = source_name.to_ascii_lowercase();
-            source_path_counts
-                .entry(source_key.clone())
-                .and_modify(|count| *count = (*count).max(active_path_count))
-                .or_insert(active_path_count);
-            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-            target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
-            target.header.size = std::mem::size_of_val(&target) as u32;
-            target.header.adapterId = path.targetInfo.adapterId;
-            target.header.id = path.targetInfo.id;
-            // SAFETY: target follows the same initialized packet contract.
-            if unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } != 0 {
-                continue;
-            }
-            let device_path = wide_string(&target.monitorDevicePath);
-            if device_path.is_empty() {
-                continue;
-            }
-            let friendly_name = wide_string(&target.monitorFriendlyDeviceName);
-            metadata
-                .entry(source_key)
-                .or_default()
-                .push(NativeDisplayMetadata {
-                    id: format!("windows-device-path:{}", device_path.to_ascii_lowercase()),
-                    name: friendly_name,
-                    built_in: matches!(
-                        path.targetInfo.outputTechnology,
-                        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
-                            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
-                            | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
-                    ),
-                    mirrored: false,
-                    identity_stable: true,
-                });
-        }
-        for (source_key, entries) in &mut metadata {
-            entries.sort_by(|left, right| left.id.cmp(&right.id));
-            entries.dedup_by(|left, right| left.id == right.id);
-            let mirrored = display_source_is_mirrored(
-                source_path_counts
-                    .get(source_key)
-                    .copied()
-                    .unwrap_or_default(),
-                entries.len(),
-            );
-            for entry in entries {
-                entry.mirrored = mirrored;
-                entry.identity_stable = !mirrored;
-            }
-        }
-        return Ok(metadata);
+        paths.truncate(path_count as usize);
+        return Ok(paths);
     }
-    Err("Windows display topology changed during discovery".to_string())
+    Err("Windows display topology changed during discovery".into())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_display_metadata() -> Result<HashMap<String, Vec<NativeDisplayMetadata>>, String> {
+    let mut metadata: HashMap<String, Vec<NativeDisplayMetadata>> = HashMap::new();
+    let mut source_path_counts: HashMap<String, usize> = HashMap::new();
+    let active_paths = windows_active_paths()?;
+    let mut raw_source_path_counts: HashMap<(i32, u32, u32), usize> = HashMap::new();
+    for path in &active_paths {
+        let source_key = (
+            path.sourceInfo.adapterId.HighPart,
+            path.sourceInfo.adapterId.LowPart,
+            path.sourceInfo.id,
+        );
+        *raw_source_path_counts.entry(source_key).or_default() += 1;
+    }
+    for path in active_paths {
+        let raw_source_key = (
+            path.sourceInfo.adapterId.HighPart,
+            path.sourceInfo.adapterId.LowPart,
+            path.sourceInfo.id,
+        );
+        let active_path_count = raw_source_path_counts
+            .get(&raw_source_key)
+            .copied()
+            .unwrap_or_default();
+        let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+        source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        source.header.size = std::mem::size_of_val(&source) as u32;
+        source.header.adapterId = path.sourceInfo.adapterId;
+        source.header.id = path.sourceInfo.id;
+        // SAFETY: source begins with a fully initialized DISPLAYCONFIG header.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 {
+            continue;
+        }
+        let source_name = wide_string(&source.viewGdiDeviceName);
+        if source_name.is_empty() {
+            continue;
+        }
+        let source_key = source_name.to_ascii_lowercase();
+        source_path_counts
+            .entry(source_key.clone())
+            .and_modify(|count| *count = (*count).max(active_path_count))
+            .or_insert(active_path_count);
+        let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+        target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+        target.header.size = std::mem::size_of_val(&target) as u32;
+        target.header.adapterId = path.targetInfo.adapterId;
+        target.header.id = path.targetInfo.id;
+        // SAFETY: target follows the same initialized packet contract.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } != 0 {
+            continue;
+        }
+        let device_path = wide_string(&target.monitorDevicePath);
+        if device_path.is_empty() {
+            continue;
+        }
+        let friendly_name = wide_string(&target.monitorFriendlyDeviceName);
+        metadata
+            .entry(source_key)
+            .or_default()
+            .push(NativeDisplayMetadata {
+                id: format!("windows-device-path:{}", device_path.to_ascii_lowercase()),
+                name: friendly_name,
+                built_in: matches!(
+                    path.targetInfo.outputTechnology,
+                    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                        | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                        | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+                ),
+                mirrored: false,
+                identity_stable: true,
+            });
+    }
+    for (source_key, entries) in &mut metadata {
+        entries.sort_by(|left, right| left.id.cmp(&right.id));
+        entries.dedup_by(|left, right| left.id == right.id);
+        let mirrored = display_source_is_mirrored(
+            source_path_counts
+                .get(source_key)
+                .copied()
+                .unwrap_or_default(),
+            entries.len(),
+        );
+        for entry in entries {
+            entry.mirrored = mirrored;
+            entry.identity_stable = !mirrored;
+        }
+    }
+    Ok(metadata)
 }
 
 #[cfg(target_os = "macos")]
@@ -1914,12 +1962,12 @@ fn capture_host_placement(window: &tauri::WebviewWindow) -> Result<HostWindowPla
     })
 }
 
-fn run_activation_window_mutation(
+fn run_activation_window_mutation<E: std::fmt::Display>(
     app: &tauri::AppHandle,
     state: &PresentationState,
     generation: u64,
     action: &str,
-    operation: impl FnOnce() -> tauri::Result<()>,
+    operation: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), String> {
     trace_presentation(
         app,
@@ -2166,6 +2214,12 @@ fn create_controller_window(
     #[cfg(windows)]
     let builder =
         builder.additional_browser_args(crate::desktop_storage::WINDOWS_WEBVIEW_BROWSER_ARGS);
+    // Linux composites native video beneath the Audience stage (see
+    // native_media) and Windows places its native surface window beneath it;
+    // both need an alpha-capable window. The page stays opaque black unless a
+    // native stage is shown (controller.css).
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder.transparent(true);
     builder
         .on_navigation(move |candidate| {
             crate::backend_process::window_origin_authorized(
@@ -2183,24 +2237,89 @@ fn create_controller_window(
         .map_err(|error| error.to_string())
 }
 
+#[cfg(target_os = "macos")]
+fn place_macos_output_frame(
+    controller: &tauri::WebviewWindow,
+    selected_display_id: &str,
+) -> Result<(), String> {
+    use objc2::{MainThreadMarker, msg_send};
+    use objc2_app_kit::{NSMainMenuWindowLevel, NSScreen, NSWindow, NSWindowCollectionBehavior};
+    use objc2_foundation::NSString;
+
+    let marker = MainThreadMarker::new()
+        .ok_or("macOS output placement must run on the AppKit main thread")?;
+    let pointer = controller.ns_window().map_err(|error| error.to_string())?;
+    // SAFETY: Tauri owns this live NSWindow and this operation runs on its main thread.
+    let native = unsafe { pointer.cast::<NSWindow>().as_ref() }
+        .ok_or("the macOS output window is unavailable")?;
+    let key = NSString::from_str("NSScreenNumber");
+    for screen in NSScreen::screens(marker).iter() {
+        let description = screen.deviceDescription();
+        let Some(value) = description.objectForKey(&key) else {
+            continue;
+        };
+        // SAFETY: NSScreenNumber is documented as an NSNumber-compatible value.
+        let display_id: usize = unsafe { msg_send![&*value, unsignedIntegerValue] };
+        if selected_display_id != format!("macos-uuid:{}", macos_display_uuid(display_id as u32)?) {
+            continue;
+        }
+        // Cover this display with the owned borderless audience window. Native
+        // fullscreen creates a Space and may move it back to the active display;
+        // do not ask AppKit to choose a display again after this placement.
+        // All options belong to this disposable window, never NSApplication.
+        native.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        native.setHidesOnDeactivate(false);
+        native.setLevel(NSMainMenuWindowLevel + 1);
+        // NSScreen frames are AppKit points, including negative origins and
+        // mixed Retina scales; do not convert via the window's previous scale.
+        let frame = screen.frame();
+        native.setFrame_display(frame, false);
+        // A hidden/offscreen NSWindow may have no screen. Order the already
+        // placed audience window without taking key focus before querying its
+        // screen. Ordering must not transfer key focus away from the Host.
+        native.orderFront(None);
+        if native
+            .screen()
+            .is_none_or(|current| current.frame() != frame)
+        {
+            return Err("the macOS output window did not move to the selected display".into());
+        }
+        return Ok(());
+    }
+    Err("the selected macOS output display is unavailable".into())
+}
+
 fn place_controller_for_activation(
     app: &tauri::AppHandle,
     controller: &tauri::WebviewWindow,
-    target: &tauri::window::Monitor,
+    target: &PresentationDisplayRecord,
     state: &PresentationState,
     generation: u64,
 ) -> Result<(), String> {
-    let position = *target.position();
-    let size = *target.size();
-    run_activation_window_mutation(app, state, generation, "resize output window", || {
-        controller.set_size(size)
+    #[cfg(target_os = "macos")]
+    run_activation_window_mutation(app, state, generation, "place macOS output window", || {
+        place_macos_output_frame(controller, &target.display.id)
     })?;
-    run_activation_window_mutation(app, state, generation, "position output window", || {
-        controller.set_position(position)
-    })?;
-    run_activation_window_mutation(app, state, generation, "fullscreen output window", || {
-        controller.set_fullscreen(true)
-    })
+    #[cfg(not(target_os = "macos"))]
+    {
+        let position = *target.monitor.position();
+        let size = *target.monitor.size();
+        run_activation_window_mutation(app, state, generation, "resize output window", || {
+            controller.set_size(size)
+        })?;
+        run_activation_window_mutation(app, state, generation, "position output window", || {
+            controller.set_position(position)
+        })?;
+        run_activation_window_mutation(app, state, generation, "fullscreen output window", || {
+            controller.set_fullscreen(true)
+        })?;
+    }
+    Ok(())
 }
 
 pub(crate) fn authorize_window(
@@ -2768,7 +2887,7 @@ pub(crate) fn activate_local_presentation(
         .and_then(|controller| {
             let lifecycle_app = app.clone();
             let host = window.clone();
-            let target_monitor = target.monitor.clone();
+            let target_display = target.clone();
             let host_target_monitor = host_target.map(|record| record.monitor);
             let selected_display_id = target.display.id.clone();
             let placement = placement.clone();
@@ -2779,7 +2898,7 @@ pub(crate) fn activate_local_presentation(
                 place_controller_for_activation(
                     &lifecycle_app,
                     &controller,
-                    &target_monitor,
+                    &target_display,
                     &state,
                     activating.generation,
                 )?;
@@ -3223,6 +3342,21 @@ pub(crate) fn deactivate_local_presentation(
     begin_recovery_transaction(&app, &state, generation, PresentationRecoveryReason::User)
 }
 
+#[tauri::command]
+pub(crate) fn set_network_presentation(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, crate::backend_process::BackendProcess>,
+    state: tauri::State<'_, PresentationState>,
+    active: bool,
+    generation: u64,
+) -> Result<PresentationSession, String> {
+    authorize_window(&window, &backend, &["main"])?;
+    let session = state.set_network_renderer(active, generation)?;
+    emit_state(&app, &session)?;
+    Ok(session)
+}
+
 pub(crate) fn handle_controller_destroyed(app: &tauri::AppHandle) {
     let state = app.state::<PresentationState>();
     if state.is_shutting_down() {
@@ -3249,15 +3383,18 @@ pub(crate) fn handle_controller_destroyed(app: &tauri::AppHandle) {
         "controller_destroyed",
         format!("phase={:?}", session.phase),
     );
-    if matches!(
-        session.phase,
-        PresentationPhase::Activating | PresentationPhase::Active
-    ) && let Err(error) = begin_recovery_transaction(
-        app,
-        &state,
-        session.generation,
-        PresentationRecoveryReason::ControllerClosed,
-    ) {
+    if session.mode == PresentationMode::LocalDualScreen
+        && matches!(
+            session.phase,
+            PresentationPhase::Activating | PresentationPhase::Active
+        )
+        && let Err(error) = begin_recovery_transaction(
+            app,
+            &state,
+            session.generation,
+            PresentationRecoveryReason::ControllerClosed,
+        )
+    {
         eprintln!("Failed to recover after Controller closed: {error}");
     }
 }
@@ -3632,6 +3769,102 @@ mod tests {
         assert_eq!(session.media_renderer_owner, MediaRendererOwner::Host);
         assert!(session.host_ready);
         assert!(!session.controller_ready);
+    }
+
+    #[test]
+    fn network_renderer_is_generation_bound_and_excludes_physical_activation() {
+        let state = PresentationState::default();
+        let network = state.set_network_renderer(true, 0).unwrap();
+        assert_eq!(network.mode, PresentationMode::NetworkRenderer);
+        assert_eq!(
+            network.media_renderer_owner,
+            MediaRendererOwner::NetworkRenderer
+        );
+        assert_eq!(network.playback_authority, PlaybackAuthorityIdentity::Host);
+        assert!(network.selected_output_display_id.is_none());
+        assert!(
+            state
+                .begin_activation("screen".into(), "host".into(), host_placement(), false)
+                .is_err()
+        );
+        assert!(state.set_network_renderer(false, 0).is_err());
+        assert!(
+            state
+                .begin_recovery(Some(network.generation), PresentationRecoveryReason::User)
+                .is_err()
+        );
+        assert_eq!(state.snapshot().unwrap(), network);
+        let idle = state
+            .set_network_renderer(false, network.generation)
+            .unwrap();
+        assert_eq!(idle.mode, PresentationMode::SingleScreen);
+        assert_eq!(idle.media_renderer_owner, MediaRendererOwner::Host);
+        assert!(
+            state
+                .begin_activation("screen".into(), "host".into(), host_placement(), false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn network_renderer_rejects_physical_controller_transport_without_mutation() {
+        let state = PresentationState::default();
+        let network = state.set_network_renderer(true, 0).unwrap();
+        assert_eq!(
+            state
+                .enqueue_command(ControllerCommandRequest {
+                    generation: network.generation,
+                    sequence: 1,
+                    command: ControllerCommand::Play,
+                })
+                .unwrap_err(),
+            "controller command generation is stale"
+        );
+        assert_eq!(
+            state
+                .acknowledge_command(network.generation, 1)
+                .unwrap_err(),
+            "controller command generation is stale"
+        );
+        let candidate = ControllerPlaybackState {
+            revision: 1,
+            playback_generation: Some(41),
+            item_identity: Some("song".into()),
+            title: "Song".into(),
+            paused: false,
+            current_time_seconds: 1.0,
+            duration_seconds: Some(120.0),
+            volume_percent: 80,
+            muted: false,
+            can_skip: true,
+        };
+        assert!(
+            state
+                .publish_playback_state(network.generation, candidate)
+                .is_err()
+        );
+        assert_eq!(state.snapshot().unwrap(), network);
+        let runtime = state.lock_runtime().unwrap();
+        assert!(runtime.pending_commands.is_empty());
+        assert!(runtime.playback_state.is_none());
+    }
+
+    #[test]
+    fn network_renderer_waits_for_physical_recovery_to_finish() {
+        let (state, generation) = active_state();
+        assert!(state.set_network_renderer(true, generation).is_err());
+        let recovery = state
+            .begin_recovery(Some(generation), PresentationRecoveryReason::User)
+            .unwrap();
+        assert!(
+            state
+                .set_network_renderer(true, recovery.session.generation)
+                .is_err()
+        );
+        let idle = state
+            .force_complete_recovery(recovery.session.generation)
+            .unwrap();
+        assert!(state.set_network_renderer(true, idle.generation).is_ok());
     }
 
     #[test]

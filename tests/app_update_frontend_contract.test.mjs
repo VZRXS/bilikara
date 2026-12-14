@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import path from 'node:path';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
-import { contains, hasContent, sourceIndex, iterableValues, concatenate, countOccurrences } from './frontend_contract_support.mjs';
+import { contains, hasContent, sourceIndex, iterableValues, concatenate, countOccurrences, markupSummary } from './frontend_contract_support.mjs';
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const AppUpdateFrontendTest = {
 async setUpClass() {
@@ -47,7 +47,19 @@ assert.ok(contains("id=\"update-version-badge\"", this.html));
 assert.ok(contains("id=\"app-update-status\"", this.html));
 assert.ok(contains("class=\"service-status-wrap\"", this.html));
 assert.ok(!contains("class=\"service-status-ring\"", this.html));
-assert.ok(contains("class=\"cache-preview-field cache-update-upper-field\"", this.html));
+const workspaces = [...this.html.matchAll(/<section\b[^>]*data-host-workspace-panel="([^"]+)"[^>]*>/g)];
+const settingsIndex = workspaces.findIndex(match => match[1] === "settings");
+assert.ok(settingsIndex >= 0, "update preferences retain their Settings workspace");
+const settingsMarkup = this.html.slice(workspaces[settingsIndex].index, workspaces[settingsIndex + 1]?.index);
+const settingsLabels = [...settingsMarkup.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g)].map(match => markupSummary(match[0]).elements);
+for (const id of ["update-preview-checkbox", "update-automatic-checkbox"]) {
+  const labels = settingsLabels.filter(elements => elements[0][1].for === id);
+  assert.equal(labels.length, 1, id + " has one labelled Settings control");
+  const elements = labels[0];
+  assert.ok(elements[0][1].class.split(/\s+/).includes("cache-preview-field"), "both update preferences consume the shared switch owner");
+  assert.equal(elements.filter(([tag, attrs]) => tag === "input" && attrs.id === id && attrs.type === "checkbox").length, 1);
+  assert.equal(elements.filter(([tag, attrs]) => tag === "span" && attrs.class === "cache-preview-switch" && attrs["aria-hidden"] === "true").length, 1);
+}
 assert.ok(sourceIndex(this.html, "for=\"update-preview-checkbox\"") < sourceIndex(this.html, "for=\"update-automatic-checkbox\""));
 assert.ok(!contains(".service-status-ring.has-update", this.css));
 assert.ok(contains(".work-rail-update-dot", this.css));
@@ -123,9 +135,10 @@ const stored = new Map();
 const storageKeys = {
   playerVolume: "volume", playerMuted: "muted",
   updateAutomatic: "automatic", updatePreview: "preview", theme: "theme",
+  playbackAmbience: "ambience",
 };
 const state = {
-  localPlayerVolume: 1, localPlayerMuted: false, theme: "light",
+  localPlayerVolume: 1, localPlayerMuted: false, theme: "light", playbackAmbience: false,
   updateAutomaticEnabled: true, updatePreviewEnabled: false,
   updateAutomaticAttemptedChannels: new Set(), startupUpdateCheckScheduled: false,
   updateCheckRequestInFlight: false, manualUpdateCheck: null,
@@ -140,6 +153,7 @@ function readLocalBoolean(key, fallback) { return stored.has(key) ? stored.get(k
 function readLocalString(key, fallback) { return stored.has(key) ? stored.get(key) : fallback; }
 function normalizeTheme(value) { return value === "dark" ? "dark" : "light"; }
 function applyTheme(value) { state.theme = value; }
+function applyPlaybackAmbience(value, options) { state.playbackAmbience = value; state.playbackAmbiencePersisted = options?.persist !== false; }
 function appUpdateStatus() { return state.data.app_update; }
 function isAppUpdateBusy(update = appUpdateStatus()) { return ["checking", "downloading", "installing", "restarting"].includes(update.state); }
 function isEligibleCurrentChannelUpdate() { return false; }
@@ -158,7 +172,7 @@ async function apiPost(path, payload) { posts.push({ path, payload }); return { 
 
 (async () => {
   hydrateLocalPreferences();
-  const defaults = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled };
+  const defaults = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled, ambience: state.playbackAmbience, ambienceWritten: state.playbackAmbiencePersisted };
   scheduleStartupAppUpdateCheck();
   await Promise.resolve();
   scheduleStartupAppUpdateCheck();
@@ -169,8 +183,9 @@ async function apiPost(path, payload) { posts.push({ path, payload }); return { 
   state.updatePreviewEnabled = false;
   stored.set("automatic", "false");
   stored.set("preview", "true");
+  stored.set("ambience", "true");
   hydrateLocalPreferences();
-  const persisted = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled };
+  const persisted = { automatic: state.updateAutomaticEnabled, preview: state.updatePreviewEnabled, ambience: state.playbackAmbience, ambienceWritten: state.playbackAmbiencePersisted };
   state.startupUpdateCheckScheduled = false;
   scheduleStartupAppUpdateCheck();
   await Promise.resolve();
@@ -179,8 +194,8 @@ async function apiPost(path, payload) { posts.push({ path, payload }); return { 
 })().catch((error) => { process.stderr.write(String(error)); process.exit(1); });
 `);
 result = (await this.run_node(script));
-assert.deepEqual(result["defaults"], {["automatic"]: true, ["preview"]: false});
-assert.deepEqual(result["persisted"], {["automatic"]: false, ["preview"]: true});
+assert.deepEqual(result["defaults"], {["automatic"]: true, ["preview"]: false, ["ambience"]: false, ["ambienceWritten"]: false});
+assert.deepEqual(result["persisted"], {["automatic"]: false, ["preview"]: true, ["ambience"]: true, ["ambienceWritten"]: false});
 assert.deepEqual(result["enabledPosts"], [{["path"]: "/api/app/update/check", ["payload"]: {["include_preview"]: false}}]);
 assert.deepEqual(result["disabledPostCount"], 0);
 assert.deepEqual(result["messages"], []);
@@ -250,6 +265,8 @@ function indicatorState() {
     row: elements.appUpdateRow.classList.contains("has-update"),
     badge: !elements.updateVersionBadge.classList.contains("hidden"),
     button: elements.updateCheckButton.textContent,
+    primary: elements.updateCheckButton.classList.contains("action-primary"),
+    neutral: elements.updateCheckButton.classList.contains("cache-retry-current-button"),
     status: elements.appUpdateStatus.textContent,
   };
 }
@@ -263,6 +280,7 @@ function indicatorState() {
     failed: { state: "failed", operation: "check", include_preview: false, updated_at: 5, error: "offline" },
     installable: { state: "available", include_preview: false, updated_at: 6, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.8.1", auto_update_supported: true, release_url: "https://example.test/v0.8.1" },
     viewOnly: { state: "available", include_preview: false, updated_at: 7, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.8.2", auto_update_supported: false, release_url: "https://example.test/v0.8.2" },
+    viewOnlyIos: { state: "available", include_preview: false, updated_at: 7.5, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.9.1", auto_update_supported: false, manual_download_only: true, release_url: "https://github.com/VZRXS/bilikara/releases/tag/v0.9.1" },
     stalePreview: { state: "available", include_preview: true, updated_at: 8, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.9.0-preview.1", auto_update_supported: true },
   })) {
     state.data.app_update = update;
@@ -291,7 +309,19 @@ function indicatorState() {
   state.updatePreviewEnabled = true;
   await checkAppUpdate({});
 
-  process.stdout.write(JSON.stringify({ states, posts, confirms, opened, messages, messagesBeforeActions }));
+  state.updatePreviewEnabled = false;
+  state.data.app_update = { state: "available", include_preview: false, updated_at: 12, update_action: "normal_upgrade", eligible_update: true, latest_version: "v0.9.1", auto_update_supported: false, manual_download_only: true, release_url: "https://github.com/VZRXS/bilikara/releases/tag/v0.9.1" };
+  const nativeOpened=[];let finishOpening;
+  globalThis.BilikaraHostUpdates={manualRelease:true,openRelease:url=>{nativeOpened.push(url);return new Promise(resolve=>{finishOpening=resolve;});}};
+  const opening=checkAppUpdate({});
+  await checkAppUpdate({});
+  const nativeBusy=elements.updateCheckButton.disabled&&elements.updateCheckButton.attributes['aria-busy']==='true';
+  finishOpening({opened:true});await opening;
+  globalThis.BilikaraHostUpdates.openRelease=async()=>{throw Error('native refusal');};
+  await checkAppUpdate({});
+  const nativeFailure=messages.at(-1);
+
+  process.stdout.write(JSON.stringify({ states, posts, confirms, opened, messages, messagesBeforeActions, nativeOpened, nativeBusy, nativeFailure }));
 })().catch((error) => { process.stderr.write(String(error)); process.exit(1); });
 `);
 result = (await this.run_node(script));
@@ -300,6 +330,8 @@ for (const name of iterableValues(["unknown", "checking", "current", "failed", "
 assert.ok(!hasContent(result["states"][name]["settings"]));
 assert.ok(!hasContent(result["states"][name]["row"]));
 assert.ok(!hasContent(result["states"][name]["badge"]));
+assert.equal(result["states"][name]["primary"], false);
+assert.equal(result["states"][name]["neutral"], true);
 }
 }
 for (const name of iterableValues(["installable", "viewOnly"])) {
@@ -307,11 +339,15 @@ for (const name of iterableValues(["installable", "viewOnly"])) {
 assert.ok(hasContent(result["states"][name]["settings"]));
 assert.ok(!hasContent(result["states"][name]["row"]));
 assert.ok(hasContent(result["states"][name]["badge"]));
+assert.equal(result["states"][name]["primary"], true);
+assert.equal(result["states"][name]["neutral"], false);
 }
 }
 assert.deepEqual(result["states"]["installable"]["button"], "service.update:");
 assert.deepEqual(result["states"]["installable"]["status"], "");
 assert.deepEqual(result["states"]["viewOnly"]["button"], "service.viewVersion:v0.8.2");
+assert.deepEqual(result["states"]["viewOnlyIos"]["button"], "service.openReleasePage:");
+assert.deepEqual(result["states"]["viewOnlyIos"]["status"], "service.iosUpdateManualHint:");
 assert.ok(!hasContent(result["states"]["automaticOff"]["settings"]));
 assert.ok(!hasContent(result["states"]["automaticOff"]["badge"]));
 assert.deepEqual(result["states"]["automaticOff"]["button"], "service.checkUpdate:");
@@ -323,6 +359,9 @@ assert.deepEqual(Array.from(Array.from(iterableValues(result["posts"]))).map((po
 assert.deepEqual(result["confirms"].length, 1);
 assert.deepEqual(result["confirms"][0]["type"], "install-app-update");
 assert.deepEqual(result["opened"], ["https://example.test/v0.8.2"]);
+assert.deepEqual(result["nativeOpened"], ["https://github.com/VZRXS/bilikara/releases/tag/v0.9.1"]);
+assert.equal(result["nativeBusy"], true);
+assert.deepEqual(result["nativeFailure"], {message:"mobile.externalLinkUnavailable:", isError:true});
 }
 };
 test("AppUpdateFrontendTest.test_shared_update_actions_keep_platform_installers_separate", async () => { const instance = Object.create(AppUpdateFrontendTest); await instance.setUpClass(); await instance.test_shared_update_actions_keep_platform_installers_separate(); });

@@ -25,6 +25,8 @@ const MEDIUM_802_3: i32 = 14;
 
 /// One adapter as reported by GetAdaptersAddresses and GetIfEntry2.
 struct Adapter {
+    #[cfg(all(windows, feature = "native-host"))]
+    id: Option<windows_sys::core::GUID>,
     name: String,
     description: String,
     if_type: u32,
@@ -169,6 +171,8 @@ fn read(
     // SAFETY: `row` is zero-initialised apart from the adapter LUID it names.
     let found = unsafe { GetIfEntry2(&mut row) } == NO_ERROR;
     Adapter {
+        #[cfg(all(windows, feature = "native-host"))]
+        id: found.then_some(row.InterfaceGuid),
         // SAFETY: IP Helper strings are NUL-terminated UTF-16 in the live list.
         name: unsafe { wide(adapter.FriendlyName) },
         description: unsafe { wide(adapter.Description) },
@@ -181,6 +185,14 @@ fn read(
         physical_medium: found.then_some(row.PhysicalMediumType),
         addresses,
     }
+}
+
+#[cfg(all(windows, feature = "native-host"))]
+pub(crate) fn adapter_id(address: Ipv4Addr) -> Option<windows_sys::core::GUID> {
+    adapters()
+        .into_iter()
+        .find(|adapter| adapter.oper_up && adapter.addresses.contains(&address))
+        .and_then(|adapter| adapter.id)
 }
 
 /// # Safety
@@ -215,6 +227,37 @@ fn ipv4(address: &windows_sys::Win32::Networking::WinSock::SOCKET_ADDRESS) -> Op
         .then(|| Ipv4Addr::from(unsafe { sockaddr.sin_addr.S_un.S_addr }.to_ne_bytes()))
 }
 
+#[cfg(all(windows, feature = "native-host"))]
+pub(crate) fn windows_version() -> Option<(u32, u32, u32)> {
+    #[repr(C)]
+    struct Version {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(version: *mut Version) -> i32;
+    }
+    let mut version = Version {
+        size: std::mem::size_of::<Version>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        service_pack: [0; 128],
+    };
+    // SAFETY: matches OSVERSIONINFOW; the system fills this writable structure.
+    if unsafe { RtlGetVersion(&mut version) } == 0 {
+        Some((version.major, version.minor, version.build))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +270,8 @@ mod tests {
         hardware: bool,
     ) -> Adapter {
         Adapter {
+            #[cfg(all(windows, feature = "native-host"))]
+            id: None,
             name: name.to_owned(),
             description: description.to_owned(),
             if_type,

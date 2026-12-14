@@ -50,7 +50,7 @@ const [exe,directory,video,audio,executablePath]=process.argv.slice(2);
     await page.locator('[data-request-view="quick"]').click();
     await page.locator("#url-input").fill("saved layout search draft");
     const metrics=[];
-    for(const [width,height,layout] of [[412,250,"portrait"],[844,390,"landscape"],[1024,768,"landscape"],[1280,800,"landscape"],[800,1280,"landscape"],[600,960,"portrait"],[412,850,"portrait"]]) {
+    for(const [width,height,layout] of [[412,250,"portrait"],[844,390,"portrait"],[1024,768,"landscape"],[1280,800,"landscape"],[800,1280,"portrait"],[600,960,"portrait"],[412,850,"portrait"]]) {
       await page.setViewportSize({width,height});
       await page.waitForFunction(mode=>document.documentElement.dataset.hostLayout===mode,layout);
       assert.equal(await dock.isVisible(),layout==="portrait");

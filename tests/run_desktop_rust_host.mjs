@@ -1,11 +1,11 @@
 // Real current Host/browser/media orchestration; no external forwarding.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { root, runNative } from './desktop_construction_support.mjs';
+import { root, runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
 import { isolatedEnvironment } from './native_host_support.mjs';
 import { localCertificate } from './local_tls_certificate.mjs';
@@ -22,7 +22,7 @@ export async function runDesktopBrowser(evidence, options = [], environment = pr
   assert.ok(library.length>=64 && library.subarray(0,4).toString('hex')==='7f454c46' && library[4]===2 && library[5]===1 && library.readUInt16LE(16)===3,'BILIKARA_TEST_LIBAV_COMPANION must be an actual native shared ELF');
   assert.equal(library.readUInt16LE(18),process.arch==='arm64'?183:62,'BILIKARA_TEST_LIBAV_COMPANION has incompatible native architecture');
   const executable = await buildNativeHost(), alpha = shared ? await buildNativeAlpha() : undefined;
-  const home = mkdtempSync(path.join(root, '.tmp/native browser media 中文 & ')); let fixture;
+  const home = workspaceTempDirectory('native browser media 中文 & '); let fixture;
   const gates = new Map(), stages = [], counts = {}, mediaRequests = [], failures = []; let noDash = false, loginCodes = [0];
   const gate = async (name, seconds) => {
     const state = gates.get(name); if (!state) return; state.started = true;
@@ -102,6 +102,7 @@ export async function runDesktopBrowser(evidence, options = [], environment = pr
     const playwright = createRequire(import.meta.url)('playwright');
     const env={...isolatedEnvironment(home),...fixture.environment,PATH:environment.PATH,NO_PROXY:'127.0.0.1,localhost',no_proxy:'127.0.0.1,localhost',BILIKARA_TEST_NATIVE_HOST:executable,BILIKARA_TEST_NATIVE_ALPHA:alpha,
       BILIKARA_VERSION:'0.8.0',BILIKARA_CATALOG_SHEETS_URL:'http://127.0.0.1:1/disabled.csv',DESKTOP_FIXTURE_CONTROL:fixture.base,
+      BILIKARA_IOS_PLAYBACK_EVIDENCE:environment.BILIKARA_IOS_PLAYBACK_EVIDENCE,
       BILIKARA_TEST_APPLICATION_PATH:path.join(home,'empty-path'),BILIKARA_TEST_BROWSER_DATA_DIR:path.join(home,'native-data'),
       BILIKARA_BROWSER_EXECUTABLE:environment.BILIKARA_BROWSER_EXECUTABLE||playwright[shared?(environment.BILIKARA_TEST_BROWSER||'firefox'):'webkit'].executablePath(),
       BILIKARA_TEST_BROWSER:shared?(environment.BILIKARA_TEST_BROWSER||'firefox'):undefined,BILIKARA_TEST_ACTIVE_PITCH:environment.BILIKARA_TEST_ACTIVE_PITCH};

@@ -4,11 +4,57 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { globSync } from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { root, runNative } from './desktop_construction_support.mjs';
 const ROOT = root;
 import { contains, hasContent, iterableValues, concatenate, markupSummary, subtract } from './frontend_contract_support.mjs';
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const STATIC = path.join(ROOT, "static");
+test('both clients format full and incremental UID pulls as complete localized sentences', () => {
+  const {languages} = JSON.parse(readFileSync(path.join(STATIC, 'i18n.json'), 'utf8'));
+  for (const file of ['app.js','remote.js']) {
+    const source = readFileSync(path.join(STATIC, file), 'utf8');
+    const start = source.indexOf('function gatchaUidResultMessage(');
+    const format = source.slice(start, source.indexOf('\n}', start) + 2);
+    for (const [language, words] of Object.entries(languages)) {
+      const scope = vm.createContext({t:(key, params={}) => words[key].replace(/\{(\w+)\}/g, (_,name) => String(params[name]))});
+      vm.runInContext(format, scope);
+      for (const mode of ['full','incremental']) for (const added of [true,false]) {
+        const result = scope.gatchaUidResultMessage({name:'Sora', added, cache:{mode,added_count:2,total_count:7}});
+        assert.match(result,/Sora/);
+        assert.match(result,/2.*7/);
+        assert.doesNotMatch(result,/[{}]/);
+        if (language === 'ja') assert.ok(result.includes(mode === 'full' ? 'すべての動画' : '最新の動画'));
+        if (language === 'en') {
+          assert.ok(result.includes(mode === 'full' ? 'all videos' : 'the latest videos'));
+          assert.doesNotMatch(result,/\b(All|Latest|Added)\b/);
+        }
+        if (language === 'zh') assert.ok(result.includes(mode === 'full' ? '所有稿件' : '最新稿件'));
+      }
+    }
+  }
+});
+
+test('a delayed bundled startup catalog localizes the latest failure and preserves safe detail', async () => {
+  const script = readFileSync(path.join(STATIC, 'startup-i18n.js'), 'utf8');
+  const catalog = JSON.parse(readFileSync(path.join(STATIC, 'i18n.json'), 'utf8'));
+  for (const [platform, language] of [['android','ja'],['ios','en']]) {
+    const config = JSON.parse(readFileSync(path.join(ROOT,'src-tauri',`tauri.${platform}.conf.json`),'utf8'));
+    assert.match(config.app.security.csp, /connect-src [^;]*'self'/);
+    let resolveFetch;
+    const window = {}, status = {dataset:{i18n:`startup.${platform}.checking`}};
+    const document = {documentElement:{},getElementById:() => status,querySelectorAll:() => [status]};
+    vm.runInNewContext(script,{window,document,localStorage:{getItem:() => null},navigator:{languages:[language]},
+      fetch:url => {assert.equal(url,'/i18n.json');return new Promise(resolve => {resolveFetch=resolve;});}});
+    const key = platform === 'ios' ? 'startup.ios.cache_storage' : 'startup.android.timeout';
+    window.BilikaraStartupCopy.show(key, catalog.languages.zh[key], true, ' (code=test)');
+    resolveFetch({ok:true,json:async () => catalog});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(document.documentElement.lang,language);
+    assert.equal(status.textContent,catalog.languages[language]['startup.failed'].replace('{message}',catalog.languages[language][key]+' (code=test)'));
+  }
+});
+
 const CopyI18nTest = {
 async setUpClass() {
 this.languages = JSON.parse(readFileSync(path.join(STATIC, "i18n.json"), "utf8"))["languages"];
@@ -77,7 +123,7 @@ const source = fs.readFileSync("static/remote-transport-client.js", "utf8").repl
 const notices = [];
 const sandbox = {
   CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
-  dispatchEvent: event => notices.push(event.detail),
+  dispatchEvent: event => { if (event.type === "remote-connection-message") notices.push(event.detail); },
   fetch: () => {}, location: {hash: "#room=synthetic", origin: "https://example.test"},
   localStorage: {getItem: () => "", setItem: () => {}, removeItem: () => {}}, URLSearchParams,
   TextEncoder, crypto: require("node:crypto").webcrypto, btoa, Event,

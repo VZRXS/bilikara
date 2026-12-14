@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark-theme counterparts of the shared Web secondary control role. -->
+    <color name="bilikara_secondary_fill">#1FFFFFFF</color>
+    <color name="bilikara_secondary_text">#FFF6F1EB</color>
+</resources>

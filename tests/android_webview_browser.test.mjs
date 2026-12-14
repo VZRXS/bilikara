@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { before } from 'node:test';
 import { chromium } from 'playwright';
-import { root } from './desktop_construction_support.mjs';
+import { root, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
 import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
 
@@ -13,18 +13,24 @@ const executablePath = process.env.BILIKARA_TEST_WEBVIEW_CHROMIUM;
 const legacyMode = process.env.BILIKARA_TEST_WEBVIEW_MODE === "legacy";
 const evidence = process.env.BILIKARA_TEST_SCREENSHOT_DIR;
 let binary;
-before(async () => { binary = await buildNativeAlpha(); }, { timeout: 300000 });
+before(async () => { binary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, { timeout: 300000 });
 
 for (const missingTimeout of [true, false]) test(`Host startup, LAN QR, fixture public room and recovery in ${legacyMode ? "legacy" : "latest"} (timeout API ${missingTimeout ? 'absent' : 'unchanged'})`, {
   timeout: 90000,
 }, async t => {
-  const home = mkdtempSync(path.join(root, '.tmp/webview-compat-'));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const host = await RunningHost.start(binary, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
-  t.after(() => host.close());
+  const home = workspaceTempDirectory('webview-compat-');
+  let host, browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      try { await host?.close(); }
+      finally { rmSync(home, { recursive: true, force: true, maxRetries: 5 }); }
+    }
+  });
+  host = await RunningHost.start(binary, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
   await host.api('/api/session-users/add', { name: 'Fixture singer' });
-  const browser = await chromium.launch({ headless: true, executablePath, args: ['--disable-background-networking'] });
-  t.after(() => browser.close());
+  browser = await chromium.launch({ headless: true, executablePath, args: ['--disable-background-networking'] });
   const context = await browser.newContext({ viewport: { width: 700, height: 800 } });
   await context.addCookies([...host.cookies].map(([name, value]) => ({ name, value, url: host.base })));
   await context.addInitScript(({ missingTimeout, legacyMode }) => {
@@ -45,7 +51,9 @@ for (const missingTimeout of [true, false]) test(`Host startup, LAN QR, fixture 
     const active = new Set(), originalSet = window.setTimeout, originalClear = window.clearTimeout;
     window.setTimeout = function (fn, ms, ...args) {
       let id; id = originalSet(() => { active.delete(id); fn(...args); }, ms);
-      if ([10000, 15000].includes(ms)) active.add(id);
+      // Request deadlines only. The ear-monitor Host clock re-arms its 15 s
+      // idle keep-warm timer indefinitely while enabled; it is not a deadline.
+      if ([10000, 15000].includes(ms) && !String(new Error().stack).includes('/host-observation-clock.js:')) active.add(id);
       return id;
     };
     window.clearTimeout = function (id) { active.delete(id); return originalClear(id); };
@@ -127,8 +135,8 @@ for (const missingTimeout of [true, false]) test(`Host startup, LAN QR, fixture 
   await page.evaluate(() => fetchState());
   await page.waitForFunction(() => state.remoteAccessFailure === null && issue117Deadlines.size === 0);
   await page.keyboard.press('Escape');
-  await page.locator('#work-rail-request').click();
-  await page.waitForFunction(() => state.activeHostWorkspace === 'request');
+  await page.locator('[data-android-page="request"]').click();
+  await page.waitForFunction(() => document.documentElement.dataset.hostPage === 'request' && state.activeHostWorkspace === 'request');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('[data-android-page="queue"]').click();
   await page.waitForFunction(() => document.documentElement.dataset.hostPage === 'queue');

@@ -10,6 +10,7 @@ use crate::status_service::{GachaTaskStatus, GachaTaskUpdate};
 use std::time::Instant;
 mod source_queue;
 pub(crate) use source_queue::SourceQueue;
+pub(super) use source_queue::enqueue_restored;
 #[cfg(test)]
 mod concurrency_tests;
 
@@ -164,15 +165,21 @@ pub(super) fn query_number(
 }
 
 fn saved_pool(directory: &Path, key: &str) -> Result<Value, ApiError> {
-    let saved = with_app(|app| Ok(app.native_pool_config(key, &Value::Null)))?;
-    if !saved.is_null() {
-        return Ok(saved);
+    let mut saved = with_app(|app| Ok(app.native_pool_config(key, &Value::Null)))?;
+    if saved.is_null() {
+        let config = execute(directory, GatchaOperation::PoolConfigSnapshot)?;
+        saved = with_app(|app| {
+            app.native_migrate_pool_default(config)?;
+            Ok(app.native_pool_config(key, &Value::Null))
+        })?;
     }
-    let config = execute(directory, GatchaOperation::PoolConfigSnapshot)?;
-    with_app(|app| {
-        app.native_migrate_pool_default(config)?;
-        Ok(app.native_pool_config(key, &Value::Null))
-    })
+    if !saved["scope"]
+        .as_str()
+        .is_some_and(crate::shared_catalog::gatcha::valid_scope)
+    {
+        saved["scope"] = json!("pool");
+    }
+    Ok(saved)
 }
 
 fn pool(directory: &Path, key: &str) -> Result<Value, ApiError> {
@@ -240,10 +247,18 @@ pub(super) fn read(
             offset,
             limit,
         },
-        "/api/gatcha/candidate" => GatchaOperation::Candidate {
-            cookie_available: with_app(|app| Ok(!app.native().cookie.is_empty()))?,
-            pool_config: Some(saved_pool(&context.directory, &key)?),
-        },
+        "/api/gatcha/candidate" => {
+            let config = saved_pool(&context.directory, &key)?;
+            let scope = config["scope"].as_str().unwrap_or("pool");
+            if scope != "pool" {
+                return crate::shared_catalog::gatcha::draw(scope)
+                    .map_err(|e| ApiError::new(e.status_code, &e.kind, e.message));
+            }
+            GatchaOperation::Candidate {
+                cookie_available: with_app(|app| Ok(!app.native().cookie.is_empty()))?,
+                pool_config: Some(config),
+            }
+        }
         _ => return Err(ApiError::new(404, "not_found", "未知曲库操作")),
     };
     let mut value = execute(&context.directory, operation)?;
@@ -319,6 +334,7 @@ struct TaskLease {
     ticket: Option<crate::gatcha_refresh::RefreshTicket>,
     configured: bool,
     stop: Option<Arc<AtomicBool>>,
+    sync_generation: Option<u64>,
 }
 
 fn partial_refresh(value: &Value) -> bool {
@@ -404,6 +420,11 @@ impl TaskLease {
             if let Some(identity) = identity {
                 app.native_requester(identity, "")?;
             }
+            let sync_generation = app
+                .sync_store()
+                .ok()
+                .filter(|s| s.enabled())
+                .map(|s| s.generation);
             let session = app.native();
             if pending {
                 trigger = session.pending_library_refresh;
@@ -422,7 +443,8 @@ impl TaskLease {
                     "缓存格式维护正在等待拉取结束",
                 ));
             }
-            let lease = Self::start(session, automatic, trigger, configured, allow_guest)?;
+            let mut lease = Self::start(session, automatic, trigger, configured, allow_guest)?;
+            lease.sync_generation = sync_generation;
             if configured {
                 session.library_refresh_parallel &= parallel_safe;
             }
@@ -506,6 +528,7 @@ impl TaskLease {
             ticket,
             configured,
             stop: None,
+            sync_generation: None,
         })
     }
 
@@ -804,7 +827,7 @@ fn refresh(
             operation,
         },
         rebuild: rebuild.filter(|_| lease.automatic),
-        catalog: Some(catalog_append::completion()),
+        catalog: Some(catalog_append::completion(&context.directory)),
     };
     let stop = context.stop.clone();
     context
@@ -973,6 +996,16 @@ pub(super) fn write(
             .as_object_mut()
             .ok_or_else(|| ApiError::invalid("卡池设置无效"))?
             .remove("requester_name");
+        let scope = value.as_object_mut().unwrap().remove("scope");
+        let scope = scope
+            .as_ref()
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| crate::shared_catalog::gatcha::valid_scope(s))
+                    .ok_or_else(|| ApiError::invalid("无效的抽取范围"))
+            })
+            .transpose()?;
         value["operation"] = json!("pool_config_update");
         let operation: GatchaOperation =
             serde_json::from_value(value).map_err(|_| ApiError::invalid("卡池设置无效"))?;
@@ -988,6 +1021,9 @@ pub(super) fn write(
         let legacy = saved_pool(&context.directory, &key)?;
         with_app(|app| {
             let mut config = app.native_pool_config(&key, &legacy);
+            if let Some(scope) = scope {
+                config["scope"] = json!(scope);
+            }
             if let Some(value) = uid_weight {
                 config["uid_weight"] = json!(value);
             }
@@ -1081,15 +1117,30 @@ pub(super) fn write(
     // Restore preview.1's post-write moderation append, stripping candidates
     // before HTTP/Remote. Keep the credential-fenced lease through publication.
     if let Ok(value) = &mut result
-        && let Err(error) = control.commit(|| {
-            catalog_append::source_result(value);
-            Ok(())
-        })
+        && let Err(error) = catalog_append::source_result(
+            &context.directory,
+            value,
+            path == "/api/gatcha/favlist",
+            &control,
+        )
     {
         result = Err(ApiError::new(409, &error.kind, error.message));
     }
     if control.check().is_ok() {
         publish_favorites_timestamp(&context.directory);
+    }
+    if let Ok(value) = &result {
+        with_app(|app| {
+            if lease.sync_generation.is_some_and(|g| {
+                app.sync_store()
+                    .is_ok_and(|s| s.generation == g && s.enabled())
+            }) && !lease.stopped()
+                && lease.owns(app.native(), lease.ticket.as_ref().expect("source ticket"))
+            {
+                user_sync::imported(app, value, path == "/api/gatcha/favlist")?;
+            }
+            Ok(())
+        })?;
     }
     lease.finish(&result)?;
     result

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { root } from './desktop_construction_support.mjs';
+import { workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { runTransportBrowser } from './run_native_transport.mjs';
 
 test('actual native HTTP/RTC browser consumes controls and preserves timeout/reconnect semantics', {
   skip: process.platform !== 'linux' && 'Linux Chromium and local verified TLS; no foreign GUI qualification', timeout: 200000,
 }, async t => {
-  const evidence = mkdtempSync(path.join(root, '.tmp/native transport browser 中文 $() & '));
+  const evidence = workspaceTempDirectory('native transport browser 中文 $() & ');
   t.after(() => rmSync(evidence, {recursive: true, force: true}));
   const result = await runTransportBrowser(evidence);
   assert.deepEqual(result.checks.map(row => [row.name, row.passed]), [

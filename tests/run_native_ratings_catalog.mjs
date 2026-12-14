@@ -1,10 +1,10 @@
 // Current native Host + existing rendered browser contracts, local TLS only.
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { root, runNative } from './desktop_construction_support.mjs';
+import { runNative, workspaceTempDirectory } from './desktop_construction_support.mjs';
 import { buildNativeHost } from './native_runtime_artifacts.mjs';
 import { isolatedEnvironment } from './native_host_support.mjs';
 import { localCertificate } from './local_tls_certificate.mjs';
@@ -47,7 +47,7 @@ export async function ratingFixture(home) {
 export async function runRatings(evidence, environment = process.env) {
   assert.equal(process.platform, 'linux', 'local native TLS browser fixture requires Linux SSL_CERT_FILE');
   const executable = await buildNativeHost();
-  const home = mkdtempSync(path.join(root, '.tmp/ratings browser 中文 & ')); let fixture;
+  const home = workspaceTempDirectory('ratings browser 中文 & '); let fixture;
   mkdirSync(evidence,{recursive:true});
   try {
     fixture=await ratingFixture(home);

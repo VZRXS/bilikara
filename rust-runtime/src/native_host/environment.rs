@@ -59,25 +59,45 @@ fn cache_items(raw: Option<&str>) -> usize {
 static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
 pub(super) fn configure_port(explicit: Option<String>) -> Result<(), String> {
-    let raw = explicit.or_else(|| {
-        if std::env::var_os("BILIKARA_DESKTOP_PID").is_some() {
-            None
-        } else {
-            std::env::var("BILIKARA_PORT")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        }
-    });
-    let port = raw
-        .map(|raw| raw.trim().parse::<u16>())
-        .transpose()
-        .map_err(|_| "BILIKARA_PORT / --port must be 0–65535")?
-        .unwrap_or(0);
+    let port = launch_port(explicit.as_deref())?;
     PORT.set(port)
         .map_err(|_| "Desktop port already configured".to_owned())
 }
 
-pub(super) fn listeners(desktop: bool) -> Result<(Vec<TcpListener>, std::net::Ipv4Addr), ApiError> {
+fn launch_port(cli: Option<&str>) -> Result<u16, String> {
+    configured_port(
+        cli,
+        std::env::var("BILIKARA_PORT").ok().as_deref(),
+        std::env::var_os("BILIKARA_DESKTOP_PID").is_some(),
+    )
+}
+
+fn configured_port(
+    cli: Option<&str>,
+    env: Option<&str>,
+    shell_managed: bool,
+) -> Result<u16, String> {
+    // The shell inherits the user's environment. Only its CLI arguments are intentional overrides.
+    for value in [cli, env.filter(|_| !shell_managed)]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let port: u16 = value
+            .parse()
+            .map_err(|_| "BILIKARA_PORT / --port must be 0–65535")?;
+        if port != 0 {
+            return Ok(port);
+        }
+    }
+    Ok(0)
+}
+
+pub(super) fn listeners(
+    desktop: bool,
+    saved: Option<u16>,
+) -> Result<(Vec<TcpListener>, std::net::Ipv4Addr, Port), ApiError> {
     let raw = if desktop {
         std::env::var("BILIKARA_HOST").unwrap_or_default()
     } else {
@@ -102,19 +122,59 @@ pub(super) fn listeners(desktop: bool) -> Result<(Vec<TcpListener>, std::net::Ip
                 .ok_or_else(|| ApiError::invalid("BILIKARA_HOST 必须指向本机 IPv4 地址"))?
         }
     };
-    bind_listeners(
-        bind,
-        if desktop {
-            PORT.get().copied().unwrap_or(0)
-        } else {
-            0
-        },
-    )
-    .map(|listeners| (listeners, bind))
+    let explicit = match PORT.get() {
+        Some(port) => *port,
+        None => launch_port(None).map_err(ApiError::invalid)?,
+    };
+    let (listeners, port) = select_port(bind, explicit, saved)?;
+    Ok((listeners, bind, port))
+}
+
+use super::host_network_store::{Port, PortStatus};
+
+fn select_port(
+    bind: std::net::Ipv4Addr,
+    explicit: u16,
+    saved: Option<u16>,
+) -> Result<(Vec<TcpListener>, Port), ApiError> {
+    let saved = saved.filter(|p| *p != 0);
+    if explicit != 0 {
+        return Ok((
+            bind_listeners(bind, explicit)?,
+            Port::new(explicit, PortStatus::Explicit, None),
+        ));
+    }
+    if let Some(port) = saved
+        && let Ok(listeners) = bind_listeners(bind, port)
+    {
+        return Ok((listeners, Port::new(port, PortStatus::Persisted, None)));
+    }
+    let mut chosen = None;
+    for _ in 0..8 {
+        let Ok(random) = getrandom::u32() else { break };
+        if let Ok(listeners) = bind_listeners(bind, 20_000 + (random % 10_000) as u16) {
+            chosen = Some(listeners);
+            break;
+        }
+    }
+    let listeners = match chosen {
+        Some(listeners) => listeners,
+        None => bind_listeners(bind, 0)?,
+    };
+    let port = listeners[0]
+        .local_addr()
+        .map_err(|e| ApiError::io("listen", "无法确定 Host 端口", e))?
+        .port();
+    let status = if saved.is_some() {
+        PortStatus::Fallback
+    } else {
+        PortStatus::New
+    };
+    Ok((listeners, Port::new(port, status, saved)))
 }
 
 fn bind_listeners(bind: std::net::Ipv4Addr, port: u16) -> Result<Vec<TcpListener>, ApiError> {
-    let error = |_| ApiError::new(503, "listen", "无法开启 BILIKARA_HOST 指定的本地服务");
+    let error = |e| ApiError::io("listen", "无法开启 BILIKARA_HOST 指定的本地服务", e);
     let listener = TcpListener::bind((bind, port)).map_err(error)?;
     let port = listener.local_addr().map_err(error)?.port();
     let mut listeners = vec![listener];
@@ -133,6 +193,112 @@ fn bind_listeners(bind: std::net::Ipv4Addr, port: u16) -> Result<Vec<TcpListener
 mod tests {
     use super::*;
     #[test]
+    fn listener_preferences_survive_restart_contention_and_an_explicit_override() {
+        use super::super::host_network_store::HostNetworkFile;
+        use std::{fs, net::Ipv4Addr};
+        let directory = std::env::temp_dir().join(format!("host-network-{}", token().unwrap()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("host-network.json");
+        let bind = Ipv4Addr::LOCALHOST;
+        for broken in ["{broken", r#"{"port":0}"#, r#"{"port":70000}"#] {
+            fs::write(&path, broken).unwrap();
+            assert!(HostNetworkFile::load(&directory).port.is_none());
+        }
+        let mut preferences = HostNetworkFile::load(&directory);
+        let (initial, new) = select_port(bind, 0, preferences.port).unwrap();
+        assert_eq!(new.status, PortStatus::New);
+        assert!((20_000..=29_999).contains(&new.value));
+        assert!(new.previous.is_none());
+        assert!(preferences.remember(new));
+        preferences.save(&directory).unwrap();
+        drop(initial);
+
+        let mut reopened = HostNetworkFile::load(&directory);
+        let (held, persisted) = select_port(bind, 0, reopened.port).unwrap();
+        assert_eq!(persisted.status, PortStatus::Persisted);
+        assert_eq!(persisted.value, new.value);
+        assert!(persisted.previous.is_none());
+        assert!(!reopened.remember(persisted));
+        assert!(select_port(bind, persisted.value, None).is_err());
+
+        let (replacement, fallback) = select_port(bind, 0, reopened.port).unwrap();
+        assert_eq!(fallback.status, PortStatus::Fallback);
+        assert_ne!(fallback.value, new.value);
+        assert_eq!(fallback.previous, Some(new.value));
+        assert!(reopened.remember(fallback));
+        reopened.save(&directory).unwrap();
+        assert_eq!(HostNetworkFile::load(&directory).port, Some(fallback.value));
+        drop(held);
+        let (_override, explicit) = select_port(bind, new.value, reopened.port).unwrap();
+        assert_eq!(explicit.status, PortStatus::Explicit);
+        assert!(explicit.previous.is_none());
+        assert!(!reopened.remember(explicit));
+        assert_eq!(reopened.port, Some(fallback.value));
+        drop(replacement);
+
+        fs::write(
+            &path,
+            r#"{"port":24680,"auto_switch_same_ssid":true,"future":1}"#,
+        )
+        .unwrap();
+        let future = HostNetworkFile::load(&directory);
+        assert_eq!(future.port, Some(24680));
+        assert!(future.auto_switch_same_ssid);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn nonzero_cli_then_environment_then_automatic() {
+        assert_eq!(
+            configured_port(Some("23456"), Some("23457"), false).unwrap(),
+            23456
+        );
+        assert_eq!(
+            configured_port(Some("0"), Some("23457"), false).unwrap(),
+            23457
+        );
+        assert_eq!(configured_port(None, Some("0"), false).unwrap(), 0);
+        assert_eq!(configured_port(None, None, false).unwrap(), 0);
+        assert!(configured_port(Some("65536"), None, false).is_err());
+    }
+
+    #[test]
+    fn only_automatic_launches_fall_back_when_the_saved_port_is_busy() {
+        use std::net::Ipv4Addr;
+        let bind = Ipv4Addr::LOCALHOST;
+        let held = TcpListener::bind((bind, 0)).unwrap();
+        let occupied = held.local_addr().unwrap().port();
+        let text = occupied.to_string();
+        for (managed, cli, env) in [
+            (true, None, Some(text.as_str())),
+            (true, Some("0"), Some("invalid-inherited-port")),
+            (false, None, None),
+        ] {
+            let requested = configured_port(cli, env, managed).unwrap();
+            let (listeners, port) = select_port(bind, requested, Some(occupied)).unwrap();
+            assert_eq!(port.status, PortStatus::Fallback);
+            assert_eq!(port.previous, Some(occupied));
+            assert_ne!(port.value, occupied);
+            assert_eq!(listeners[0].local_addr().unwrap().port(), port.value);
+        }
+        for (managed, cli, env) in [
+            (false, None, Some(text.as_str())),
+            (
+                false,
+                Some(text.as_str()),
+                Some("invalid-lower-priority-port"),
+            ),
+            (true, Some(text.as_str()), Some("invalid-inherited-port")),
+        ] {
+            let requested = configured_port(cli, env, managed).unwrap();
+            assert_eq!(requested, occupied);
+            assert_eq!(
+                select_port(bind, requested, None).unwrap_err().code,
+                "listen"
+            );
+        }
+    }
+    #[test]
     fn legacy_defaults_and_separators() {
         assert_eq!(
             urls("https://a.test/x; https://b.test\nhttps://a.test/x, file:///bad"),
@@ -149,8 +315,18 @@ mod tests {
     }
     #[test]
     fn explicit_interface_keeps_loopback_companion_on_same_port() {
-        let listeners = bind_listeners(std::net::Ipv4Addr::new(127, 0, 0, 2), 0).unwrap();
+        // Linux routes all of 127/8 to lo; macOS does not implicitly configure
+        // 127.0.0.2. Exercise a real assigned interface on each native runner.
+        let address = crate::networking::local_transport_addresses()
+            .into_iter()
+            .find_map(|address| match address {
+                std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+                _ => None,
+            })
+            .expect("this native listener test requires an assigned non-loopback IPv4 interface");
+        let listeners = bind_listeners(address, 0).unwrap();
         assert_eq!(listeners.len(), 2);
+        assert_eq!(listeners[0].local_addr().unwrap().ip(), address);
         assert_eq!(
             listeners[0].local_addr().unwrap().port(),
             listeners[1].local_addr().unwrap().port()
@@ -159,5 +335,12 @@ mod tests {
             listeners[1].local_addr().unwrap().ip(),
             std::net::Ipv4Addr::LOCALHOST
         );
+        for listener in listeners {
+            std::net::TcpStream::connect_timeout(
+                &listener.local_addr().unwrap(),
+                Duration::from_secs(2),
+            )
+            .expect("both the assigned interface and loopback must accept connections");
+        }
     }
 }
