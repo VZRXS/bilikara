@@ -2248,6 +2248,22 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   --requester-ink: hsl(var(--requester-hue), 63%, var(--requester-identity-ink-lightness));
   --requester-fill: hsl(var(--requester-hue), 38%, var(--requester-identity-fill-lightness));
 }
+/* Session-user tags use the same identity pair as requester pills, so one
+   person keeps one hue in Session Users, the queue and history. Multicolor
+   off keeps the session palette. Selection borders, drop marks, drag
+   opacity and the select-mode checkbox slot keep their own paint. */
+:root[data-requester-colors="identity"] .session-user-badge[data-requester-tone] {
+  background: var(--requester-fill);
+  color: var(--requester-ink);
+}
+:root[data-requester-colors="identity"] .session-user-badge[data-requester-tone] .session-user-order-number {
+  background: var(--requester-ink);
+  color: var(--requester-fill);
+}
+:root[data-requester-colors="identity"] .session-user-stage[data-edit-mode="select"] .session-user-badge[data-requester-tone] .session-user-order-number,
+:root[data-requester-colors="identity"] .session-user-drag-image[data-edit-mode="select"] .session-user-badge[data-requester-tone] .session-user-order-number {
+  background: transparent;
+}
 :root[data-requester-style="badge"] .requester-context {
   position: absolute;
   width: 1px;

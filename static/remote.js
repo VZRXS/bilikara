@@ -594,10 +594,10 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
-function renderListRequester(node, name) {
+function renderListRequester(node, name, userId) {
   if (!node) return;
   if (window.BilikaraMediaList) {
-    window.BilikaraMediaList.renderRequester(node, name, t);
+    window.BilikaraMediaList.renderRequester(node, name, t, userId);
   } else {
     const label = requesterBadgeText(name);
     node.textContent = label;
@@ -2360,7 +2360,7 @@ function syncPlaybackDockMarquees() {
       container.classList.add("is-scrolling");
       globalThis.BilikaraTextMarquee?.configure(container, textNode, availableWidth, naturalWidth);
       if (key === "requester") {
-        renderListRequester(container.querySelector(":scope > .text-marquee-copy"), state.data?.current_item?.requester_name);
+        renderListRequester(container.querySelector(":scope > .text-marquee-copy"), state.data?.current_item?.requester_name, state.data?.current_item?.requester_user_id);
       }
     } else {
       globalThis.BilikaraTextMarquee?.reset(container, textNode);
@@ -6270,6 +6270,8 @@ function render() {
   if (!data) {
     return;
   }
+  // Requester tones follow members in the order they joined this session.
+  window.BilikaraMediaList?.setMembers(data.session_user_entries);
   const playbackMode = frontendPlaybackMode(data.playback_mode);
 
   renderRemoteEarMonitor();
@@ -7040,12 +7042,12 @@ function renderCurrentItem(current, playbackMode) {
     if (nowPlayingSignature !== state.currentNowPlayingSignature) {
       state.currentNowPlayingSignature = nowPlayingSignature;
       elements.currentTitle.textContent = title;
-      renderListRequester(elements.currentRequester, current.requester_name);
+      renderListRequester(elements.currentRequester, current.requester_name, current.requester_user_id);
       renderOwnerBadgeLabel(elements.currentOwner, ownerText);
       elements.currentOwner.classList.toggle("hidden", !ownerText);
       syncPlaybackMetadataFieldVisibility();
       setPlaybackDockMarqueeText(elements.playbackDockTitle, elements.playbackDockTitleText, title);
-      renderListRequester(elements.playbackDockRequesterText, current.requester_name);
+      renderListRequester(elements.playbackDockRequesterText, current.requester_name, current.requester_user_id);
       elements.playbackDockRequester.classList.toggle("hidden", !requesterText);
       elements.playbackDock.setAttribute(
         "aria-label",
@@ -7055,6 +7057,12 @@ function renderCurrentItem(current, playbackMode) {
       syncPlaybackCoverImage(elements.playbackSheetCoverImage, coverUrl, playbackIdentity);
       elements.currentMeta.textContent = ""; // 不显示 log 避免高度抖动
       schedulePlaybackDockMarquee();
+    }
+    // The same song can change owner (a departed owner becomes null) without
+    // changing its label; refresh only the requester tone, marquee copy included.
+    for (const node of [elements.currentRequester, elements.playbackDockRequesterText,
+      elements.playbackDockRequester?.querySelector?.(":scope > .text-marquee-copy")]) {
+      if (node) renderListRequester(node, current.requester_name, current.requester_user_id);
     }
 
     elements.playbackDock.classList.remove("hidden");
@@ -8792,7 +8800,7 @@ function renderQueue(playlist) {
     }
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
-    renderListRequester(requesterNode, item.requester_name);
+    renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
     syncQueueItemCacheStatus(node, item);
     elements.queueList.appendChild(node);
   });

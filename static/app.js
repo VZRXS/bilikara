@@ -1202,9 +1202,9 @@ function requesterBadgeText(requesterName) {
   return normalized ? t("request.requesterBadge", { name: normalized }) : "";
 }
 
-function renderListRequester(node, name) {
+function renderListRequester(node, name, userId) {
   if (window.BilikaraMediaList) {
-    window.BilikaraMediaList.renderRequester(node, name, t);
+    window.BilikaraMediaList.renderRequester(node, name, t, userId);
   } else {
     const label = requesterBadgeText(name);
     setTextContent(node, label);
@@ -11138,6 +11138,8 @@ function render() {
   if (!data) {
     return;
   }
+  // Requester tones follow members in the order they joined this session.
+  window.BilikaraMediaList?.setMembers(data.session_user_entries);
   // Runtime preferences and LAN invitations do not depend on the restored
   // session. Keep them visible while Rust waits for the Host's choice, without
   // mounting its player or rendering the unresolved queue/roster.
@@ -13134,7 +13136,7 @@ function renderQueueCurrent(currentItem) {
     setTextContent(elements.queueCurrentTag, currentState.label);
     setTextContent(elements.queueCurrentTitle, currentItem.display_title);
     setElementTitle(elements.queueCurrentTitle, ownerTooltipForEntry(currentItem));
-    renderListRequester(elements.queueCurrentRequester, currentItem.requester_name);
+    renderListRequester(elements.queueCurrentRequester, currentItem.requester_name, currentItem.requester_user_id);
     syncSongCover(elements.queueCurrent.querySelector(".queue-current-cover"), currentItem.cover_url);
     setTextContent(elements.queueCurrentCacheDetail, cacheDetailText);
     setClassToggle(elements.queueCurrentCacheDetail, "hidden", !cacheDetailText);
@@ -19485,12 +19487,15 @@ function renderStageContext(currentItem, playlist) {
   const next = playlist[0] || null;
   const nextRequester = String(next?.requester_name || "").trim();
   const nextText = next ? [next.display_title, nextRequester].filter(Boolean).join(" · ") : "";
+  // The same label can name another member (or a departed one) on the next
+  // song, so the tone follows the current item's member ID before the text
+  // cache below can return early.
+  window.BilikaraMediaList?.applyNameTone(elements.stageContextSinger, singer, currentItem?.requester_user_id);
   const signature = JSON.stringify([Boolean(currentItem), singer, nextText, state.language]);
   if (signature === state.stageContextRenderSignature) return;
   state.stageContextRenderSignature = signature;
   setTextContent(elements.stageContextSinger, singer);
   setClassToggle(elements.stageContextSinger, "hidden", !singer);
-  window.BilikaraMediaList?.applyNameTone(elements.stageContextSinger, singer);
   setTextContent(elements.stageContextNextText, nextText);
   elements.stageContextNext.hidden = !nextText;
   setElementTitle(elements.stageContextNext, nextText);
@@ -19582,7 +19587,6 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
       setTextContent(titleNode, item.display_title);
       setElementTitle(node, "");
       setElementTitle(titleNode, ownerTooltip);
-      renderListRequester(requesterNode, item.requester_name);
       syncSongCover(node.querySelector(".song-cover"), item.cover_url);
       node.querySelectorAll("button").forEach((button) => {
         if (button.dataset.id !== item.id) {
@@ -19590,6 +19594,9 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
         }
       });
     }
+    // The label may stay while its member changes (a departed owner becomes
+    // null); an unchanged label only refreshes the tone.
+    renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
 
     const badgeDelay = badgeAnimationDelay(item.id);
     const dynamicSignature = JSON.stringify({

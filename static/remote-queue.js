@@ -103,6 +103,15 @@
       playlist: playlist.map(queueRenderSignatureForItem),
     });
     if (signature === state.queueRenderSignature) {
+      // The same label may now name another member, or a departed one; keep
+      // the rows and buttons and refresh only the requester tone.
+      if (typeof renderListRequester === "function") {
+        const rows = new Map([...elements.queueList.children].map((node) => [node.dataset.id, node]));
+        for (const item of playlist) {
+          const requesterNode = rows.get(item.id)?.querySelector(".queue-requester");
+          if (requesterNode) renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
+        }
+      }
       renderQueueCacheStatus(playlist);
       elements.queueList.querySelectorAll("button[data-action]").forEach((button) => {
         syncQueueActionBusy(button);
@@ -139,7 +148,9 @@
       node.querySelector(".queue-title").textContent = item.display_title;
       const requesterNode = node.querySelector(".queue-requester");
       if (requesterNode) {
-        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name);
+        // Pass the member ID as given: null (owner left) and an omitted field
+        // (older Host) resolve differently.
+        if (typeof renderListRequester === "function") renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
         else {
           const name = String(item.requester_name || "").trim();
           requesterNode.textContent = name;

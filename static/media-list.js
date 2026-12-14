@@ -29,8 +29,19 @@
     try { localStorage.setItem(key, value); } catch { /* The open page retains the choice. */ }
   }
 
-  // History and public Remote carry the recorded requester's label. Using the
-  // same name key on every surface avoids tint changes when a song moves there.
+  // Session members take tones in the order they joined the session: the Host
+  // records a stable join_order per member ID, so a colour survives renames,
+  // roster reordering, refreshes and restarts, and every client agrees. The
+  // tones are ordered so early joiners differ most (the first two by 163deg of
+  // hue, adjacent joiners by at least 63deg); a ninth member starts over.
+  const JOIN_TONES = ["0", "5", "2", "3", "6", "4", "1", "7"];
+  const memberKey = name => name.normalize("NFC").trim();
+  let members = { byId: new Map(), byName: new Map(), signature: "" };
+  // Each toned node remembers whom it names, so a roster change can re-tone it.
+  const toneSources = new WeakMap();
+
+  // Requesters outside the roster (and records of former members) keep a tone
+  // derived from their recorded label, the same on every surface.
   function toneForName(name) {
     let hash = 0;
     for (const char of name.normalize("NFC")) {
@@ -39,28 +50,70 @@
     return String(hash % 8);
   }
 
-  function applyNameTone(node, value) {
+  // Current and queued items name their member by ID; the Host sends null once
+  // that member has left or the owner is unknown, and such an item never lends
+  // a later namesake's tone. History (and a Host without requester IDs) omits
+  // the field and carries only the request-time label, which still matches a
+  // current member's name, so a finished song keeps its singer's tone.
+  function toneFor(name, userId) {
+    const order = typeof userId === "string" && userId ? members.byId.get(userId)
+      : userId === undefined ? members.byName.get(memberKey(name)) : undefined;
+    return order === undefined ? toneForName(name) : JOIN_TONES[order % JOIN_TONES.length];
+  }
+
+  function applyNameTone(node, value, userId) {
     if (!node) return;
     const name = String(value || "").trim();
-    if (name) node.dataset.requesterTone = toneForName(name);
-    else delete node.dataset.requesterTone;
+    // Keep null (owner gone) distinct from an omitted ID (history, older Host).
+    const id = typeof userId === "string" || userId === null ? userId : undefined;
+    if (name) {
+      toneSources.set(node, { name, id });
+      const tone = toneFor(name, id);
+      if (node.dataset.requesterTone !== tone) node.dataset.requesterTone = tone;
+    } else {
+      toneSources.delete(node);
+      delete node.dataset.requesterTone;
+    }
+  }
+
+  // Every snapshot carries the roster; only a changed roster re-tones the
+  // nodes already on screen.
+  function setMembers(entries) {
+    const byId = new Map(), byName = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const order = entry?.join_order;
+      if (typeof entry?.id !== "string" || !Number.isInteger(order) || order < 0) continue;
+      byId.set(entry.id, order);
+      if (typeof entry.name === "string") byName.set(memberKey(entry.name), order);
+    }
+    const signature = JSON.stringify([[...byId], [...byName]]);
+    if (signature === members.signature) return;
+    members = { byId, byName, signature };
+    for (const node of document.querySelectorAll("[data-requester-tone]")) {
+      const source = toneSources.get(node);
+      if (source) applyNameTone(node, source.name, source.id);
+    }
   }
 
   const rendered = new WeakMap();
 
-  function renderRequester(node, requesterName, translate) {
+  function renderRequester(node, requesterName, translate, requesterUserId) {
     if (!node) return;
     const name = String(requesterName || "").trim();
     const pattern = translate("request.requesterBadge", { name: "\uFFFC" });
     const label = pattern.includes("\uFFFC") ? pattern : "Requester \uFFFC";
     const prior = rendered.get(node);
-    if (prior?.name === name && prior.label === label) return;
+    if (prior?.name === name && prior.label === label) {
+      // The label is unchanged; the member it names may not be.
+      if (name) applyNameTone(node, name, requesterUserId);
+      return;
+    }
     rendered.set(node, { name, label });
     node.classList.toggle("hidden", !name);
     if (!name) {
       node.replaceChildren();
       node.removeAttribute("title");
-      delete node.dataset.requesterTone;
+      applyNameTone(node, "");
       return;
     }
 
@@ -74,7 +127,7 @@
     after.textContent = label.slice(marker + 1);
     value.textContent = name;
     node.title = label.replace("\uFFFC", () => name);
-    applyNameTone(node, name);
+    applyNameTone(node, name, requesterUserId);
     node.replaceChildren(before, value, after);
   }
 
@@ -186,5 +239,5 @@
   for (const template of document.querySelectorAll("#playlist-item-template, #queue-item-template, #history-item-template")) {
     for (const button of template.content.querySelectorAll("[data-trash-icon]")) button.innerHTML = trashIcon;
   }
-  window.BilikaraMediaList = Object.freeze({ renderRequester, applyNameTone, trackActions, trashIcon });
+  window.BilikaraMediaList = Object.freeze({ renderRequester, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
 })();

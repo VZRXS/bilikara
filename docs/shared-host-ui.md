@@ -266,9 +266,14 @@ reconnections reuse that sheet; a missing item cannot submit playback commands.
   face; its neutral repository icon/label group follows the wordmark's visual
   center with a small upward optical correction, including the icon-only state. Shared action
   tokens own button colors rather than a desktop-only paired-button override.
-- `media-list.js` derives one stable tone (0–7) from a requester's normalized
-  display name. Queue, now-playing, history, roster and stage names share that
-  palette on Host and Remote. Appearance offers multicolor (default) or theme
+- `media-list.js` gives each session member one tone (0–7) by the Host's
+  `join_order` for the member's stable ID, so it survives renames, roster
+  reordering, refreshes and restarts; the sequence puts the most distinct hues
+  first and cycles after eight members. Queue and current items follow their
+  `requester_user_id`; history and legacy labels match a current member's
+  normalized name; other requesters, and items of a member who has left, keep a
+  tone derived from the recorded name. Queue, now-playing, history, roster and
+  stage names share that palette on Host and local/public Remote. Appearance offers multicolor (default) or theme
   color and badge (default) or text inside one named requester settings block,
   with two compact internal rows and no nested card. Badges hide only the visible requester
   prefix; text keeps the context and makes the name semibold. These are viewer

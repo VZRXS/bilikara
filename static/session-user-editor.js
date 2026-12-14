@@ -178,7 +178,10 @@
           badge.dataset.index = String(index);
           badge.querySelector(".session-user-number").textContent = String(index + 1);
           badge.querySelector(".session-user-name").textContent = user.name;
-          globalThis.BilikaraMediaList?.applyNameTone(badge.querySelector(".session-user-name"), user.name);
+          // The whole tag carries the requester identity tone, like queue and
+          // history pills; drag previews clone it with the badge.
+          globalThis.BilikaraMediaList?.applyNameTone(badge, user.name, user.id);
+          globalThis.BilikaraMediaList?.applyNameTone(badge.querySelector(".session-user-name"), user.name, user.id);
           const position = this.list.children[index];
           if (position !== badge) this.list.insertBefore(badge, position || null);
         }
