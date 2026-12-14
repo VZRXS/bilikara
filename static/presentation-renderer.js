@@ -172,6 +172,11 @@
     image.setAttribute("aria-hidden", "true");
     image.referrerPolicy = "no-referrer";
     image.loading = "lazy";
+    image.onerror = () => {
+      if (!image.complete || image.naturalWidth) return;
+      image.hidden = true;
+      if (image.classList.contains("player-delay-cover")) image.parentElement?.classList.remove("has-cover");
+    };
     image.hidden = true;
     return image;
   }
@@ -183,15 +188,16 @@
       if (source) image.setAttribute("src", source);
       else image.removeAttribute("src");
     }
-    setHidden(image, !source);
+    const visible = Boolean(source) && !(image.complete && image.naturalWidth === 0);
+    setHidden(image, !visible);
+    return visible;
   }
 
   function createQueueRow(row) {
     const item = createElement("div", "player-delay-list-row");
     const indexNode = createBadge("player-delay-list-index");
     const cover = createCover();
-    setCover(cover, row?.cover);
-    item.classList.toggle("has-cover", Boolean(row?.cover));
+    item.classList.toggle("has-cover", setCover(cover, row?.cover));
     const title = createElement("p", "player-delay-song-title");
     title.textContent = String(row?.title ?? "");
     const requester = createElement("p", "player-delay-requester");
@@ -220,8 +226,8 @@
     setText(overlay.querySelector("[data-delay-next-requester]"), model?.requester);
     setText(overlay.querySelector("[data-delay-next-duration]"), model?.duration);
     setCacheState(overlay.querySelector(".player-delay-now-row"), model?.cacheStatus);
-    setCover(overlay.querySelector(".player-delay-now-row > .player-delay-cover"), model?.cover);
-    overlay.querySelector(".player-delay-now-row")?.classList.toggle("has-cover", Boolean(model?.cover));
+    const hasCover = setCover(overlay.querySelector(".player-delay-now-row > .player-delay-cover"), model?.cover);
+    overlay.querySelector(".player-delay-now-row")?.classList.toggle("has-cover", hasCover);
     setCover(overlay.querySelector(".player-delay-backdrop"), model?.cover);
     const primaryBadge = overlay.querySelector(".player-delay-play-icon");
     if (primaryBadge) {

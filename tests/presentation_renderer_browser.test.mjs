@@ -46,3 +46,35 @@ for(const engine of [chromium,webkit])test(`${engine.name()} presentation countd
   assert.deepEqual(result.changed,{title:'Updated',heading:'Changed',cache:'failed',number:'2'});
   assert.equal(result.sameNodes,true);assert.equal(result.audienceGlyph,true);
 });
+
+for (const engine of [chromium, webkit]) test(`${engine.name()} a pending song cannot display the previous cover`, async t => {
+  const browser = await engine.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<style>svg,img {width:40px;height:30px}</style><main></main>');
+  await page.addScriptTag({path: path.join(root, 'static/presentation-renderer.js')});
+  await page.route('https://fixture.invalid/first.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="red"/></svg>',
+  }));
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  await page.route('https://fixture.invalid/second.jpg', async route => {
+    await pending;
+    await route.fulfill({status: 404});
+  });
+  await page.evaluate(() => {
+    window.showCover = cover => BilikaraPresentationRenderer.renderScene(document.querySelector('main'), {overlay: {visible: true, cover}});
+    window.covers = () => [...document.querySelectorAll('img.player-delay-cover, img.player-delay-backdrop')];
+    showCover('https://fixture.invalid/first.svg');
+  });
+  await page.waitForFunction(() => covers().length === 2 && covers().every(image => image.naturalWidth === 40));
+  const previous = await page.evaluate(async () => {
+    showCover('https://fixture.invalid/second.jpg');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return covers().map(image => !image.hidden && image.naturalWidth > 0 && getComputedStyle(image).visibility === 'visible');
+  });
+  finish();
+  assert.deepEqual(previous, [false, false]);
+  await page.waitForFunction(() => !document.querySelector('.has-cover, img:not([hidden])'));
+});

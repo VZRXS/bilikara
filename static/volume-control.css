@@ -67,7 +67,7 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
 }
 
 .volume-control.is-boosted .volume-value-button { color: var(--accent); text-shadow: 0 0 12px var(--accent-soft); }
-.volume-value-button:focus-visible { outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); }
+.volume-value-button:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 
 .volume-adjust-popover {
   position: fixed;
@@ -135,7 +135,9 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
 }
 .volume-adjust-fields input::-webkit-inner-spin-button,
 .volume-adjust-fields input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-#host-volume-info, #remote-volume-info,
+/* Whitespace between the two conditional spans is markup, not help text.
+   The translated children keep their own intentional line breaks. */
+#host-volume-info, #remote-volume-info { white-space: normal; }
 #host-automatic-volume-help, #remote-automatic-volume-help { white-space: pre-line; }
 .volume-adjust-popover [data-volume-reset] { width: 100%; min-width: 0; }
 .volume-adjust-error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--red); }
@@ -144,9 +146,12 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
 .volume-adjust-popover [hidden] { display: none; }
 
 .automatic-volume-section { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
-.automatic-volume-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 6px; align-items: center; min-height: 32px; font-size: 13px; }
-.is-remote-volume .automatic-volume-row { min-height: 18px; align-items: end; }
-.automatic-volume-toggle { margin-left: auto; }
+.automatic-volume-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 6px; align-items: center; min-height: 32px; font-size: 13px; }
+.automatic-volume-row > :is(.info-trigger-wrap, .cache-advanced-info) { display: inline-flex; align-items: center; }
+.is-remote-volume .automatic-volume-section { padding-top: 2px; }
+.is-remote-volume .automatic-volume-row { grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr); }
+.automatic-volume-row :is([data-auto-label], [data-auto-status]) { overflow-wrap: anywhere; }
+.automatic-volume-toggle { margin-left: auto; align-items: center; }
 .automatic-volume-status { grid-column: 1 / -1; }
 .is-remote-volume .automatic-volume-status { grid-column: 3; grid-row: 1; text-align: right; }
 .is-remote-volume .automatic-volume-status { line-height: 1.2; }

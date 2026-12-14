@@ -179,6 +179,22 @@ test('Remote volume -/+ stop at 100% while a DLNA receiver owns the volume', {sk
 
 test('Remote volume editor stays anchored across 100% and back on touch', {skip, timeout:90000}, async t => {
   const {page,host} = await open(t);
+  const help = page.locator('[aria-describedby="remote-volume-info"]');
+  await help.tap();
+  const bubble = page.locator('#remote-volume-info');
+  await bubble.waitFor();
+  const padding = await bubble.evaluate(node => {
+    const style = getComputedStyle(node);
+    const first = node.querySelector('[data-volume-default-help]').getBoundingClientRect();
+    return {
+      top: first.top - node.getBoundingClientRect().top - parseFloat(style.borderTopWidth),
+      padding: style.padding,
+      line: parseFloat(style.lineHeight),
+    };
+  });
+  assert.equal(padding.padding, '10px 14px');
+  assert.ok(Math.abs(padding.top - 10) < padding.line / 2, JSON.stringify(padding));
+  await help.tap();
   await setServerVolume(page, host, 80);
   await page.locator('#remote-volume-value').tap();
   const panel = page.locator('.volume-adjust-popover[open]');
