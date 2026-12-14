@@ -215,6 +215,141 @@ fn rewritten_track_is_private_and_only_learned_on_start() {
     disconnect(&host);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SameRead {
+    Single,
+    Show,
+    Recheck,
+    Seek,
+}
+
+fn stale_on_resume(read: SameRead) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::with_duration(120);
+    if read == SameRead::Seek {
+        let renderer = receiver.renderer();
+        let key = renderer_key(&renderer);
+        with_app(|app| {
+            app.native().cast.renderers.push(renderer);
+            Ok(())
+        })
+        .unwrap();
+        host.post("/api/cast/command", json!({"command":"cast.set_device_mode","device_key":key,"mode":"file","revision":host.snapshot()["revision"]})).unwrap();
+    }
+    connect(&host, &receiver, read == SameRead::Show);
+    if read == SameRead::Seek {
+        receiver.state.lock().unwrap().position = 12;
+        host.wait(|s| s["cast"]["position"].as_f64().is_some_and(|p| p >= 12.0));
+    }
+    // X is both the initial foreign song and the fixture's single
+    // stale TrackURI reply immediately after our next SetURI.
+    let x = "http://fixture.invalid/previous";
+    receiver.state.lock().unwrap().track_uri = Some(x.into());
+    let held = host.wait(|s| {
+        s["media_output"]["room_handoff"]["state"] == "foreign"
+            && s["media_output"]["room_handoff"]["can_resume"] == true
+    });
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.track_uri = None;
+        r.stale_once = true;
+        match read {
+            SameRead::Recheck => {
+                // First poll sees Y. Only the 300 ms recheck sees Same.
+                r.track_uri = Some("http://other.invalid/y".into());
+                r.echo_once_after = Some(1);
+            }
+            SameRead::Seek => r.echo_once_after = Some(0),
+            _ => {}
+        }
+    }
+    host.post("/api/cast/resume", held["cast"]["handoff_binding"].clone())
+        .unwrap();
+    host.wait(|s| {
+        let r = receiver.state.lock().unwrap();
+        s["media_output"]["room_handoff"]["state"] == "active"
+            && !r.stale_once
+            && r.echo_once_after.is_none()
+    });
+    let before = match read {
+        SameRead::Single | SameRead::Show => {
+            {
+                let mut r = receiver.state.lock().unwrap();
+                r.track_uri = Some(r.uri.clone().unwrap());
+            }
+            host.wait(|_| track_report(&host)["uri_relation"] == "same")
+        }
+        SameRead::Recheck => {
+            assert_eq!(
+                track_report(&host)["handoff"]["ownership_transition"],
+                "stale_sample"
+            );
+            host.snapshot()
+        }
+        SameRead::Seek => {
+            let r = receiver.state.lock().unwrap();
+            let play = r.actions.iter().rposition(|a| a == "Play").unwrap();
+            let sequence = r.actions[play + 1..]
+                .iter()
+                .map(String::as_str)
+                .filter(|a| matches!(*a, "GetPositionInfo" | "Seek"))
+                .take(3)
+                .collect::<Vec<_>>();
+            assert_eq!(sequence, ["GetPositionInfo", "Seek", "GetPositionInfo"]);
+            drop(r);
+            host.snapshot()
+        }
+    };
+    let commands = writes(&receiver);
+    let stats = with_app(|app| Ok(app.stats_events().len())).unwrap();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.track_uri = Some(x.into());
+        r.duration = 120;
+        r.position = 120;
+        r.state = "STOPPED";
+    }
+    let after = host.wait(|s| {
+        s["media_output"]["room_handoff"]["state"] == "foreign"
+            || track_report(&host)["uri_relation"] == "alias"
+            || s["playback_generation"] != before["playback_generation"]
+    });
+    assert_eq!(track_report(&host)["uri_relation"], "different");
+    assert_eq!(after["media_output"]["room_handoff"]["state"], "foreign");
+    assert_eq!(after["playback_generation"], before["playback_generation"]);
+    assert_eq!(after["session_history"], before["session_history"]);
+    assert_eq!(with_app(|app| Ok(app.stats_events().len())).unwrap(), stats);
+    assert_eq!(writes(&receiver), commands);
+    disconnect(&host);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
+fn stale_once_on_resume_single() {
+    stale_on_resume(SameRead::Single)
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
+fn stale_once_on_resume_show() {
+    stale_on_resume(SameRead::Show)
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
+fn stale_once_on_resume_recheck() {
+    stale_on_resume(SameRead::Recheck)
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
+fn stale_once_on_resume_seek() {
+    stale_on_resume(SameRead::Seek)
+}
+
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION"]
 fn terminal_during_position_backoff_checks_foreign_track() {

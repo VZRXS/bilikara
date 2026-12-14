@@ -1372,6 +1372,26 @@ impl Track {
         };
         Self { uri, alias }
     }
+
+    /// The first post-Play address may still describe the previous song.
+    /// A canonical match retires that provisional alias for this SetURI,
+    /// even if the timestamp is unusable or this was only a recheck.
+    async fn position(
+        &mut self,
+        client: &ControlClient,
+        cancel: &CancellationToken,
+    ) -> (
+        Operation<crate::dlna::dlna_policy::PositionInfo>,
+        TrackRelation,
+    ) {
+        let reading = client
+            .position_for(&self.uri, self.alias.as_ref(), cancel)
+            .await;
+        if reading.1 == TrackRelation::Same {
+            self.alias = None;
+        }
+        reading
+    }
 }
 
 struct Output {
@@ -1629,7 +1649,7 @@ async fn observe_track(
     generation: u64,
     relation: TrackRelation,
     client: &ControlClient,
-    track: &Track,
+    track: &mut Track,
     cancel: &CancellationToken,
 ) -> bool {
     let retry = with_app(|app| {
@@ -1661,7 +1681,7 @@ async fn observe_track(
         _=cancel.cancelled()=>false,
         result=async{
             tokio::time::sleep(Duration::from_millis(300)).await;
-            tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(&track.uri,track.alias.as_ref(),cancel)).await
+            tokio::time::timeout(MONITOR_TIMEOUT,track.position(client,cancel)).await
         }=>matches!(result,Ok((_,TrackRelation::Same | TrackRelation::Alias)))
     };
     if verified {
@@ -2368,10 +2388,10 @@ async fn play_session(
                         biased;
                         _ = cancel.cancelled() => break,
                         _ = command_pending(id) => { next_poll = Instant::now(); continue; },
-                        result = tokio::time::timeout(MONITOR_TIMEOUT, client.position_for(&out.track.uri, out.track.alias.as_ref(), cancel)) => result,
+                        result = tokio::time::timeout(MONITOR_TIMEOUT, out.track.position(&client, cancel)) => result,
                     };
                     let relation = result.as_ref().map(|(_, relation)| *relation).unwrap_or_default();
-                    if !observe_track(id, out.generation, relation, &client, &out.track, cancel).await {
+                    if !observe_track(id, out.generation, relation, &client, &mut out.track, cancel).await {
                         out.end_progress = EndProgress::default();
                         continue;
                     }
@@ -3347,9 +3367,9 @@ async fn play_show(
                         biased;
                         _=cancel.cancelled()=>return Err(error("cancelled")),
                         _=command_pending(id)=>{next_poll=Instant::now();continue;},
-                        result=tokio::time::timeout(MONITOR_TIMEOUT,client.position_for(&r.track.uri,r.track.alias.as_ref(),cancel))=>result.map(|(_,relation)|relation).unwrap_or_default()
+                        result=tokio::time::timeout(MONITOR_TIMEOUT,r.track.position(client,cancel))=>result.map(|(_,relation)|relation).unwrap_or_default()
                     };
-                    if !observe_track(id,r.generation,relation,client,&r.track,cancel).await{continue;}
+                    if !observe_track(id,r.generation,relation,client,&mut r.track,cancel).await{continue;}
                 }
                 monitor = candidate;
                 network_diagnostics::observe(
@@ -4234,7 +4254,7 @@ pub(super) fn seek_applied(at: f64, offset: f64, played: f64) -> bool {
 /// (each SOAP call has its own timeout; a call may end past a deadline).
 async fn seek_started_file(
     client: &ControlClient,
-    track: &Track,
+    track: &mut Track,
     trace: &SessionTrace,
     connection: u64,
     output_id: u64,
@@ -4286,11 +4306,8 @@ async fn seek_started_file(
         let mut seen = None;
         while Instant::now() < verify_by {
             pause(Duration::from_millis(500)).await?;
-            let Ok((op, relation)) = tokio::time::timeout(
-                MONITOR_TIMEOUT,
-                client.position_for(&track.uri, track.alias.as_ref(), cancel),
-            )
-            .await
+            let Ok((op, relation)) =
+                tokio::time::timeout(MONITOR_TIMEOUT, track.position(client, cancel)).await
             else {
                 continue;
             };
@@ -4794,7 +4811,7 @@ async fn start_output_once(
             )
             .await,
     );
-    let track = Track::after_start(client, published.uri, &started, cancel).await;
+    let mut track = Track::after_start(client, published.uri, &started, cancel).await;
     // A receiver that reads the live URI only as short ranged windows never
     // starts playback. Auto retries with file delivery; a manual choice reports it.
     // The receiver plays during the check: its duration counts toward the
@@ -4861,7 +4878,7 @@ async fn start_output_once(
         update(id, |s| begin_seek_check(s, file_origin));
         match seek_started_file(
             client,
-            &track,
+            &mut track,
             trace,
             connection,
             output_id,
@@ -5287,7 +5304,6 @@ async fn play_replacement_file(
                 file: media.length.map(|size| FileMetadata { size, duration: Duration::from_secs_f64((out.duration-file_origin).max(0.0)) }),
                 capabilities: CapabilityQuery::Known(known),
             }, resources.cancel, Some((resources.endpoint, generation, policy))).await)?;
-            let alias = resources.client.starting_alias(&media.uri,&start,resources.cancel).await;
             let mut resumed = position;
             if position > file_origin {
                 let mut seek = soap(resources.client.seek(Duration::from_secs_f64(position-file_origin), resources.cancel)).await;
@@ -5303,10 +5319,16 @@ async fn play_replacement_file(
                     record(resources.trace, resources.connection, Some(out.id), seek)?;
                 }
             }
-            if out.paused {
+            // Keep Play → Seek → Pause contiguous on track switch and rollback.
+            // Probing first would prolong playback from the file origin.
+            let alias = if out.paused {
                 record(resources.trace, resources.connection, Some(out.id), soap(resources.client.pause(resources.cancel)).await)?;
-            }
-            Ok::<_, ApiError>((resumed,alias))
+                // A paused receiver cannot prove PLAYING in this start window.
+                None
+            } else {
+                resources.client.starting_alias(&media.uri, &start, resources.cancel).await
+            };
+            Ok::<_, ApiError>((resumed, alias))
         } => result?,
     };
     out.generation = generation;

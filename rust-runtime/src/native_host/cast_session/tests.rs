@@ -106,7 +106,11 @@ struct ReceiverState {
     uri: Option<String>,
     reported_uri: Option<String>,
     track_uri: Option<String>,
+    rewrite_on_next_set: Option<String>,
     stale_once: bool,
+    // After the optional stale reply, echo the actual SetURI exactly once
+    // after this many ordinary GetPositionInfo replies.
+    echo_once_after: Option<usize>,
     gated: bool,
     gate_confirmation: bool,
     releases: usize,
@@ -176,7 +180,9 @@ impl Receiver {
             uri: None,
             reported_uri: None,
             track_uri: None,
+            rewrite_on_next_set: None,
             stale_once: false,
+            echo_once_after: None,
             gated: false,
             gate_confirmation: false,
             releases: 0,
@@ -326,6 +332,9 @@ impl Receiver {
                         }
                         "SetAVTransportURI" => {
                             state.uri = field(&raw, "CurrentURI").map(|s| s.replace("&amp;", "&"));
+                            if let Some(uri) = state.rewrite_on_next_set.take() {
+                                state.track_uri = Some(uri);
+                            }
                             state.position = 0;
                             String::new()
                         }
@@ -506,7 +515,13 @@ impl Receiver {
                         "GetPositionInfo" => {
                             let uri = if std::mem::take(&mut state.stale_once) {
                                 Some("http://fixture.invalid/previous")
+                            } else if state.echo_once_after == Some(0) {
+                                state.echo_once_after = None;
+                                state.uri.as_deref()
                             } else {
+                                if let Some(remaining) = state.echo_once_after.as_mut() {
+                                    *remaining -= 1;
+                                }
                                 state.track_uri.as_deref()
                             };
                             format!(
@@ -3514,6 +3529,110 @@ fn l0_file_track_two_missed_deliveries_restore_original_body_and_selection() {
         assert_eq!(uris.len(), 3);
         assert_eq!(uris[0], uris[1]);
         assert_ne!(uris[1], uris[2]);
+    });
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
+fn l0_file_track_retry_seeks_and_pauses_without_intervening_queries() {
+    with_l0_file_tracks(|host, receiver, before| {
+        pause_before_track_switch(host);
+        host.post("/api/cast/command", json!({"action":"seek-absolute","playback_generation":before["playback_generation"],"target_seconds":5})).unwrap();
+        host.wait(|s| s["cast"]["busy"] == false && s["cast"]["position"] == 5.0);
+        let mark = {
+            let mut r = receiver.state.lock().unwrap();
+            r.skip_pulls = 1;
+            r.actions.len()
+        };
+        select_file_part(host, before, "alternate").unwrap();
+        let switched = host.wait(|s| {
+            s["current_item"]["selected_audio_variant_id"] == "alternate"
+                && s["cast"]["busy"] == false
+        });
+        assert_eq!(switched["media_output"]["status"], "paused");
+        assert_eq!(switched["cast"]["position"], 5.0);
+        let r = receiver.state.lock().unwrap();
+        assert_eq!(r.state, "PAUSED_PLAYBACK");
+        assert_eq!(r.position, 5);
+        let calls = &r.actions[mark..];
+        let start = calls.iter().position(|a| a == "GetProtocolInfo").unwrap();
+        let pause = calls.iter().position(|a| a == "Pause").unwrap();
+        assert_eq!(
+            &calls[start..=pause],
+            [
+                "GetProtocolInfo",
+                "Stop",
+                "GetTransportInfo",
+                "SetAVTransportURI",
+                "Play",
+                "Stop",
+                "GetTransportInfo",
+                "SetAVTransportURI",
+                "Play",
+                "Seek",
+                "Pause"
+            ]
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; actual file mux and HTTP endpoint"]
+fn l0_file_track_playing_seeks_before_learning_rewritten_uri() {
+    with_l0_file_tracks(|host, receiver, before| {
+        host.post("/api/cast/command", json!({"action":"seek-absolute","playback_generation":before["playback_generation"],"target_seconds":5})).unwrap();
+        host.wait(|s| {
+            s["cast"]["busy"] == false && s["cast"]["position"].as_f64().is_some_and(|p| p >= 5.0)
+        });
+        let mark = {
+            let mut r = receiver.state.lock().unwrap();
+            r.rewrite_on_next_set = Some("http://rewritten.invalid/new-track".into());
+            r.actions.len()
+        };
+        select_file_part(host, before, "alternate").unwrap();
+        let switched = host.wait(|s| {
+            s["current_item"]["selected_audio_variant_id"] == "alternate"
+                && s["cast"]["busy"] == false
+        });
+        assert_eq!(switched["media_output"]["status"], "streaming");
+        {
+            let r = receiver.state.lock().unwrap();
+            let calls = &r.actions[mark..];
+            let start = calls.iter().position(|a| a == "GetProtocolInfo").unwrap();
+            let read = calls
+                .iter()
+                .enumerate()
+                .skip(start)
+                .find(|(_, a)| *a == "GetPositionInfo")
+                .unwrap()
+                .0;
+            assert_eq!(
+                &calls[start..=read],
+                [
+                    "GetProtocolInfo",
+                    "Stop",
+                    "GetTransportInfo",
+                    "SetAVTransportURI",
+                    "Play",
+                    "Seek",
+                    "GetTransportInfo",
+                    "GetPositionInfo"
+                ]
+            );
+        }
+        host.wait(|_| {
+            api::dispatch(
+                &host.context,
+                &host.identity,
+                true,
+                &Method::GET,
+                "/api/cast/report",
+                "",
+                json!({}),
+            )
+            .unwrap()["diagnostics"]["cast"]["session_evidence"]["uri_relation"]
+                == "alias"
+        });
     });
 }
 
