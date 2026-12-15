@@ -692,6 +692,110 @@ fn mode(host: &Host, key: &str, mode: &str) {
     host.post("/api/cast/command", json!({"command":"cast.set_device_mode", "device_key":key, "mode":mode, "revision":host.snapshot()["revision"]})).unwrap();
 }
 
+// A successful first GET and a healthy SOAP control plane must not hide
+// the loss of the media connection. Only the first reader cuts out.
+fn playing_without_consumption(level: &str) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let file = level == "L0";
+    let _without_l1 = file.then(WithoutL1::new);
+    let host = Host::with_duration(30);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    let key = discover(&host, &receiver);
+    mode(&host, &key, if file { "file" } else { "live" });
+    if level == "L2" {
+        host.post("/api/cast/command",json!({"command":"cast.set_device_picture","device_key":key,"revision":host.snapshot()["revision"],"picture":"composited"})).unwrap();
+    }
+    receiver.state.lock().unwrap().cut_pull = file;
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    let first = host.wait(|s| {
+        s["cast"]["phase"] == "active"
+            && s["media_output"]["pipeline_level"] == level
+            && s["cast"]["receiver_state"] == "playing"
+            && receiver.state.lock().unwrap().bytes > 0
+    });
+    if first["cast"]["is_paused"] == true {
+        host.command("play");
+    }
+    receiver.state.lock().unwrap().position = 4;
+    let playing = host.wait(|s| s["cast"]["position"].as_f64().is_some_and(|p| p >= 2.0));
+    let position = playing["cast"]["position"].as_f64().unwrap();
+    if !file {
+        receiver.state.lock().unwrap().cut_pull = true;
+    }
+    host.wait(|_| !receiver.state.lock().unwrap().cut_pull);
+    let (bytes, actions) = {
+        let r = receiver.state.lock().unwrap();
+        assert_eq!(r.state, "PLAYING");
+        (r.bytes, r.actions.len())
+    };
+    let cut = Instant::now();
+    let lost = host.wait(|s| {
+        assert!(
+            cut.elapsed() < Duration::from_secs(12),
+            "{level} did not detect a dead reader"
+        );
+        s["cast"]["auto_reconnect"]["attempt"].as_u64().is_some()
+    });
+    let detected = cut.elapsed();
+    assert_eq!(lost["cast"]["error_code"], "cast_receiver_stalled");
+    let resumed = host.wait(|s| {
+        s["cast"]["phase"] == "active"
+            && s["media_output"]["pipeline_level"] == level
+            && s["cast"]["receiver_state"] == "playing"
+            && receiver.state.lock().unwrap().bytes > bytes
+    });
+    let restored = resumed["cast"]["position"].as_f64().unwrap();
+    eprintln!(
+        "watchdog {level}: detected {detected:?}, resumed {:?}, position {position} -> {restored}",
+        cut.elapsed()
+    );
+    assert_eq!(first["playback_generation"], resumed["playback_generation"]);
+    // Allow a keyframe of preroll and one poll interval, not the idle window.
+    assert!(
+        (position - 1.0..=position + 3.0).contains(&restored),
+        "{level} lost its resume point: {position} -> {}",
+        resumed["cast"]["position"]
+    );
+    {
+        let r = receiver.state.lock().unwrap();
+        let commands: Vec<_> = r.actions[actions..]
+            .iter()
+            .map(String::as_str)
+            .filter(|a| matches!(*a, "Stop" | "SetAVTransportURI" | "Play"))
+            .collect();
+        assert!(
+            commands
+                .windows(3)
+                .any(|a| a == ["Stop", "SetAVTransportURI", "Play"]),
+            "{commands:?}"
+        );
+    }
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real HTTP and SOAP"]
+fn playing_without_consumption_recovers_l0_file() {
+    playing_without_consumption("L0");
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real HTTP and SOAP"]
+fn playing_without_consumption_recovers_l1_live() {
+    playing_without_consumption("L1");
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real HTTP and SOAP"]
+fn playing_without_consumption_recovers_l2_show() {
+    playing_without_consumption("L2");
+}
+
 #[test]
 fn reconnecting_a_retained_purek_room_registers_again_after_release() {
     let _serial = GLOBAL_APP_TEST_LOCK

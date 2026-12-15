@@ -250,6 +250,17 @@ impl Shared {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    /// Only moving video needs continuous consumption. The HTTP reader is
+    /// downstream of the generator, which can already be sending a card
+    /// while the receiver is still showing the previous song.
+    pub fn sending_song(&self) -> bool {
+        self.records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .back()
+            .is_some_and(|record| record.moving)
+    }
+
     /// Estimated position of `item` on the receiver (seconds), or None
     /// before it is on screen.
     pub fn on_air(&self, item: &str) -> Option<f64> {
@@ -1384,6 +1395,7 @@ mod tests {
     fn on_air_maps_the_receiver_clock_to_the_shown_program() {
         let shared = Shared::default();
         assert_eq!(shared.on_air("a"), None, "nothing before the start");
+        assert!(!shared.sending_song());
         let lag = (LEAD + RECEIVER_BUFFER).as_micros() as i64;
         let _ = shared
             .began
@@ -1402,6 +1414,7 @@ mod tests {
             origin_us: 35_000_000,
             moving: false,
         });
+        assert!(!shared.sending_song(), "paused still");
         let held = shared.on_air("a").unwrap();
         assert!((held - 35.0).abs() < 0.01, "{held}");
         shared.record(Record {
@@ -1410,6 +1423,7 @@ mod tests {
             origin_us: 0,
             moving: true,
         });
+        assert!(shared.sending_song());
         let b = shared.on_air("b").unwrap();
         assert!((0.9..1.5).contains(&b), "{b}");
         assert_eq!(shared.on_air("a"), None, "a is no longer on air");
@@ -1421,5 +1435,12 @@ mod tests {
             moving: true,
         });
         assert_eq!(shared.on_air("c"), None);
+        shared.record(Record {
+            session_us: 70_000_000,
+            item: None,
+            origin_us: 0,
+            moving: false,
+        });
+        assert!(!shared.sending_song(), "intermission card");
     }
 }

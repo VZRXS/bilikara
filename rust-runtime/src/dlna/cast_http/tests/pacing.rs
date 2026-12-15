@@ -21,13 +21,23 @@ fn live_reconnect_bridges_only_two_seconds_of_the_current_generation() {
             media.readers.attach(media.cancel.clone())
         };
         reader.writing();
+        assert_eq!(endpoint.last_reader_write(1), None);
         reader.written(188);
+        let write = endpoint.last_reader_write(1).unwrap();
+        reader.writing();
+        assert_eq!(endpoint.last_reader_write(1), Some(write));
         assert_eq!(observer.sample(1).unwrap().readers, 1);
         drop(reader);
         assert_eq!(observer.sample(1).unwrap().readers, 0);
         assert!(observer.sample(2).is_none());
         sleep(Duration::from_millis(2050)).await;
         assert!(observer.sample(1).is_none());
+        assert_eq!(endpoint.last_reader_write(1), Some(write));
+        endpoint
+            .publish_live(2, live(LiveOptions::default()), TsMime::Mp2t)
+            .unwrap();
+        assert_eq!(endpoint.last_reader_write(1), None);
+        assert_eq!(endpoint.last_reader_write(2), None);
         endpoint.shutdown().await;
     });
 }

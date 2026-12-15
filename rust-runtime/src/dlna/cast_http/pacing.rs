@@ -25,6 +25,25 @@ pub(super) struct Readers {
     last_write: Arc<Mutex<Option<Instant>>>,
 }
 
+impl CastEndpoint {
+    /// The active generation's last successful body write. HEAD, failed GETs
+    /// and file tail probes never attach a reader. Keep the timestamp after
+    /// the last reader leaves, including between successive Range requests.
+    pub(crate) fn last_reader_write(&self, generation: u64) -> Option<Instant> {
+        let current = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let media = current.media.as_ref().filter(|m| m.id == generation)?;
+        *media
+            .readers
+            .last_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 impl Readers {
     #[cfg(test)]
     pub(super) fn age_last_write_for_test(&self, age: Duration) {

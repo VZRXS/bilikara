@@ -1394,7 +1394,79 @@ impl Track {
     }
 }
 
+// Transport PLAYING alone is not proof that the receiver is still reading.
+// Keep this local to one published URI. A new song in a continuous show
+// also gets its own window and resume point.
+#[derive(Default)]
+struct ConsumptionWatch {
+    anchor: Option<(u64, Instant, f64)>,
+}
+
+impl ConsumptionWatch {
+    fn reset(&mut self) {
+        self.anchor = None;
+    }
+
+    fn stalled_at(
+        &mut self,
+        program: u64,
+        now: Instant,
+        written: Option<Instant>,
+        position: f64,
+    ) -> Option<f64> {
+        const IDLE: Duration = Duration::from_secs(8);
+        let anchor = self.anchor.get_or_insert((program, now, position));
+        if anchor.0 != program {
+            *anchor = (program, now, position);
+        } else if let Some(at) = written.filter(|at| *at > anchor.1) {
+            *anchor = (program, at, position);
+        }
+        (now.saturating_duration_since(anchor.1) >= IDLE).then_some(anchor.2)
+    }
+
+    fn stalled(
+        &mut self,
+        id: u64,
+        endpoint: &CastEndpoint,
+        generation: u64,
+        playing: bool,
+    ) -> Result<bool, ApiError> {
+        if !playing {
+            self.reset();
+            return Ok(false);
+        }
+        // Both no reader and a connected socket stuck in write() leave this
+        // timestamp unchanged. A fresh connection alone cannot reset it.
+        let written = endpoint.last_reader_write(generation);
+        with_app(|app| {
+            let s = &app.native().cast;
+            let program = s.playback_generation;
+            let position = s.position;
+            if s.operation != id
+                || s.generation != generation
+                || !s.output_enabled
+                || !s.owns_playback
+                || s.paused
+                || s.room_held()
+                || s.cancel.is_cancelled()
+                || s.control.is_some()
+                || !app.native_cast_program_matches(program)
+            {
+                self.reset();
+                return Ok(false);
+            }
+            if let Some(position) = self.stalled_at(program, Instant::now(), written, position) {
+                // Do not include the sender's extrapolation during starvation.
+                app.native().cast.position = position;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    }
+}
+
 struct Output {
+    consumption: ConsumptionWatch,
     track: Track,
     id: u64,
     generation: u64,
@@ -2173,6 +2245,9 @@ async fn play_session(
                 update(id, |s| s.file_regenerating = regenerating);
             }
             if let Some(control) = control {
+                if !matches!(control, Control::Probe) {
+                    out.consumption.reset();
+                }
                 match control {
                     Control::FileTrack { playback_generation, variant } => {
                         failure_stage = "control";
@@ -2402,6 +2477,7 @@ async fn play_session(
                     let relation = result.as_ref().map(|(_, relation)| *relation).unwrap_or_default();
                     if !observe_track(id, out.generation, relation, &client, &mut out.track, cancel).await {
                         out.end_progress = EndProgress::default();
+                        out.consumption.reset();
                         continue;
                     }
                     Some(result.map(|(op, _)| op))
@@ -2694,7 +2770,17 @@ async fn play_session(
                     && error.code != "stale_player" {
                     return Err(error);
                 }
+                // A ranged file can play from a receiver buffer between GETs.
+                // Only actual measured progress proves that, never our clock.
                 let delivery = endpoint.diagnostics();
+                let watch = sample.state == Some(TransportState::Playing)
+                    && delivery.generation == Some(out.generation) && !delivery.delivery_complete
+                    && !out.intentional_stop && !out.paused
+                    && transport_observed_at >= out.seek_settles
+                    && !(mode == Mode::File && measured_progress == Some(true));
+                if out.consumption.stalled(id, &endpoint, out.generation, watch)? {
+                    return Err(error("cast_receiver_stalled"));
+                }
                 if delivery.generation == Some(out.generation) && !delivery.first_get_written
                     && out.began.elapsed() > Duration::from_secs(10) {
                     update(id, |s| {
@@ -2993,6 +3079,7 @@ async fn play_show(
     attempted_output: &mut bool,
 ) -> Result<ShowExit, ApiError> {
     struct Running {
+        consumption: ConsumptionWatch,
         show: show::Show,
         output: u64,
         generation: u64,
@@ -3222,6 +3309,7 @@ async fn play_show(
                 let encoder = show.encoder;
                 let fallback = show.fallback;
                 running = Some(Running {
+                    consumption: ConsumptionWatch::default(),
                     show,
                     output,
                     generation,
@@ -3280,6 +3368,9 @@ async fn play_show(
             // Host controls retarget the generator; the receiver keeps playing.
             let control = with_app(|app| Ok(app.native().cast.control.take()))?;
             if let Some(control) = control {
+                if !matches!(control, Control::Probe) {
+                    r.consumption.reset();
+                }
                 match control {
                     Control::Probe => {
                         query_capabilities(client, id, trace, connection, Some(r.output), cancel)
@@ -3381,7 +3472,10 @@ async fn play_show(
                         _=command_pending(id)=>{next_poll=Instant::now();continue;},
                         result=tokio::time::timeout(MONITOR_TIMEOUT,r.track.position(client,cancel))=>result.map(|(_,relation)|relation).unwrap_or_default()
                     };
-                    if !observe_track(id,r.generation,relation,client,&mut r.track,cancel).await{continue;}
+                    if !observe_track(id,r.generation,relation,client,&mut r.track,cancel).await{
+                        r.consumption.reset();
+                        continue;
+                    }
                 }
                 monitor = candidate;
                 network_diagnostics::observe(
@@ -3439,6 +3533,11 @@ async fn play_show(
                         }
                         _ => {}
                     }
+                }
+                let watch = sample.state == Some(TransportState::Playing) && r.show.shared.sending_song();
+                if r.consumption.stalled(id, endpoint, r.generation, watch)? {
+                    trace.receiver_end(r.output, diagnostics::ReceiverEnd::Stalled);
+                    return Err(error("cast_receiver_stalled"));
                 }
                 // The receiver never played the live stream: pure media.
                 if !r.seen_playing && r.began.elapsed() > Duration::from_secs(20) && !delivered {
@@ -5097,6 +5196,7 @@ async fn start_output_once(
         position_usable: false,
         clock_running: true,
         intentional_stop: false,
+        consumption: ConsumptionWatch::default(),
     })
 }
 
@@ -5344,6 +5444,7 @@ async fn play_replacement_file(
         } => result?,
     };
     out.generation = generation;
+    out.consumption.reset();
     out.track = Track {
         uri: media.uri,
         alias,
@@ -5591,6 +5692,25 @@ fn presentation_elapsed(start: crate::experimental_libav::cast_mux::CastStart, d
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn consumption_requires_eight_seconds_without_new_body_on_the_same_program() {
+        let mut watch = ConsumptionWatch::default();
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert_eq!(watch.stalled_at(1, now, None, 4.0), None);
+        assert_eq!(watch.stalled_at(1, at(7999), None, 12.0), None);
+        assert_eq!(watch.stalled_at(1, at(8000), None, 12.0), Some(4.0));
+        // Any amount of media resets the window. The sender clock alone
+        // must not push recovery eight seconds ahead of that point.
+        let written = Some(at(9000));
+        assert_eq!(watch.stalled_at(1, at(9500), written, 5.0), None);
+        assert_eq!(watch.stalled_at(1, at(16999), written, 12.0), None);
+        assert_eq!(watch.stalled_at(1, at(17000), written, 13.0), Some(5.0));
+        assert_eq!(watch.stalled_at(2, at(18000), written, 0.0), None);
+        watch.reset();
+        assert_eq!(watch.stalled_at(2, at(60000), written, 1.0), None);
+    }
+
     #[test]
     fn idle_program_refresh_keeps_a_queued_room_probe() {
         let mut state = State {

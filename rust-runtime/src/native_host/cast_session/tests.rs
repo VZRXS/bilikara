@@ -71,6 +71,8 @@ struct ReceiverState {
     hang_on: Option<&'static str>,
     no_pull: bool,
     skip_pulls: usize,
+    // Keep answering PLAYING even after the first body reader leaves.
+    cut_pull: bool,
     clients: usize,
     different_peer: bool,
     synchronize_pulls: bool,
@@ -150,6 +152,7 @@ impl Receiver {
             hang_on: None,
             no_pull: false,
             skip_pulls: 0,
+            cut_pull: false,
             clients: 1,
             different_peer: false,
             synchronize_pulls: false,
@@ -380,6 +383,7 @@ impl Receiver {
                                         let (ready, received) = std::sync::mpsc::channel();
                                         let (release, read) = std::sync::mpsc::channel();
                                         let tail_first = state.read_tail_first && state.file_uri;
+                                        let prefix = state.cut_pull && state.file_uri;
                                         pulls.push(thread::spawn(move || {
                                             if tail_first {
                                                 // An IJK-style receiver reads the end of a file
@@ -423,7 +427,12 @@ impl Receiver {
                                                     .tail_reads
                                                     .push(read.unwrap_or((0, 0)));
                                             }
-                                            let response = client.get(uri).send();
+                                            let request = client.get(uri);
+                                            let response = if prefix {
+                                                request.header("Range", "bytes=0-8191").send()
+                                            } else {
+                                                request.send()
+                                            };
                                             if synchronize {
                                                 // A successful response header is the endpoint's
                                                 // acknowledgement of this GET, not merely an attempt.
@@ -449,7 +458,11 @@ impl Receiver {
                                                     if n == 0 {
                                                         break;
                                                     }
-                                                    shared.lock().unwrap().bytes += n as u64;
+                                                    let mut state = shared.lock().unwrap();
+                                                    state.bytes += n as u64;
+                                                    if std::mem::take(&mut state.cut_pull) {
+                                                        break;
+                                                    }
                                                 }
                                             }
                                         }));
