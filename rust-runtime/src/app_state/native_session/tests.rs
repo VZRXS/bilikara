@@ -1,7 +1,6 @@
 use super::*;
 
-#[test]
-fn pacing_follows_only_the_committed_unready_head_and_live_reservation() {
+fn pacing_fixture() -> (AppState, Vec<u64>, std::time::Instant) {
     let (mut app, _) = setup();
     let (snapshot, _) = ready(&mut app);
     let mut song = snapshot.current_item.unwrap();
@@ -54,6 +53,53 @@ fn pacing_follows_only_the_committed_unready_head_and_live_reservation() {
     cast.position = 90.;
     cast.paused = false;
     app.native().pacing.observed = Some((current.playback_generation, now));
+    (app, tokens, now)
+}
+
+#[test]
+fn pacing_commit_revokes_obsolete_authorization_before_the_next_tick() {
+    for change in ["generation", "yield", "off", "incarnation", "remove"] {
+        let (mut app, tokens, now) = pacing_fixture();
+        let gate = app.native().pacing.gate.clone();
+        gate.authorize(tokens[0]);
+        apply_native_action(&mut app, |_| Ok(())).unwrap();
+        assert_eq!(gate.authorized(), tokens[0]);
+        apply_native_action(&mut app, |state| {
+            match change {
+                "generation" => state.native().cast.playback_generation += 1,
+                "yield" => {
+                    state.native().cast.park_for_pacing_test();
+                    // Isolate room ownership from the independent pause guard.
+                    state.native().cast.paused = false;
+                    assert!(state.native().cast.room_held());
+                }
+                "off" => state.native().cast.output_enabled = false,
+                "incarnation" => state.data.as_mut().unwrap().playlist[0]
+                    .item_incarnation_id
+                    .push('x'),
+                "remove" => {
+                    state.native_execute(AppStateRequest::RemoveItem {
+                        reset_av_delay: false,
+                        expected_queue_version: None,
+                        schema_version: 1,
+                        item_id: "second".into(),
+                        now: 11.0,
+                    })?;
+                }
+                _ => unreachable!(),
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(gate.authorized(), 0, "{change}");
+        let expected = (change == "remove").then_some(tokens[1]);
+        assert_eq!(app.pacing_next(now).map(|n| n.token), expected, "{change}");
+    }
+}
+
+#[test]
+fn pacing_follows_only_the_committed_unready_head_and_live_reservation() {
+    let (mut app, tokens, now) = pacing_fixture();
     let next = app.pacing_next(now).unwrap();
     assert_eq!(next.remaining_ms, 30_000);
     assert_eq!(next.token, tokens[0]);

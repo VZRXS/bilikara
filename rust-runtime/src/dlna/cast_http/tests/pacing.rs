@@ -7,6 +7,32 @@ const SIZE: usize = 34 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(20);
 
 #[test]
+fn live_reconnect_bridges_only_two_seconds_of_the_current_generation() {
+    run(async {
+        let endpoint = endpoint().await;
+        let observer = endpoint.observer();
+        endpoint
+            .publish_live(1, live(LiveOptions::default()), TsMime::Mp2t)
+            .unwrap();
+        let reader = {
+            let mut current = endpoint.shared.current.lock().unwrap();
+            let media = Arc::get_mut(current.media.as_mut().unwrap()).unwrap();
+            media.published = Instant::now() - Duration::from_secs(3);
+            media.readers.attach(media.cancel.clone())
+        };
+        reader.writing();
+        reader.written(188);
+        assert_eq!(observer.sample(1).unwrap().readers, 1);
+        drop(reader);
+        assert_eq!(observer.sample(1).unwrap().readers, 0);
+        assert!(observer.sample(2).is_none());
+        sleep(Duration::from_millis(2050)).await;
+        assert!(observer.sample(1).is_none());
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
 fn cache_download_yields_to_live_until_next_song_is_due() {
     run(async {
         timeout(Duration::from_secs(35), shared_link())

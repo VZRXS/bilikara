@@ -158,6 +158,22 @@ impl Record {
 }
 
 pub(crate) fn run(gate: Arc<Gate>, stop: &AtomicBool) {
+    supervise(&gate, || sample_loop(&gate, stop));
+}
+
+fn supervise(gate: &Gate, task: impl FnOnce()) {
+    struct Reset<'a>(&'a Gate);
+    impl Drop for Reset<'_> {
+        fn drop(&mut self) {
+            self.0.authorize(0);
+            self.0.publish(Policy::default(), 0);
+        }
+    }
+    let _reset = Reset(gate);
+    task();
+}
+
+fn sample_loop(gate: &Gate, stop: &AtomicBool) {
     let began = Instant::now();
     let mut last = 0;
     let mut previous = Stats::default();
@@ -222,6 +238,28 @@ pub(crate) fn run(gate: Arc<Gate>, stop: &AtomicBool) {
         }
         std::thread::sleep(Duration::from_millis(200).saturating_sub(now.elapsed()));
     }
-    gate.authorize(0);
-    gate.publish(Policy::default(), 0);
+}
+
+#[test]
+fn controller_panic_releases_downloads_immediately() {
+    let gate = Arc::new(Gate::default());
+    let track = gate.track(11);
+    let worker = gate.clone();
+    let failed = std::thread::spawn(move || {
+        supervise(&worker, || {
+            worker.authorize(99);
+            worker.publish(
+                Policy::default().step(Input {
+                    stream: Some((3, 2)),
+                    health: Health::Danger,
+                    ..Default::default()
+                }),
+                0,
+            );
+            panic!("simulated controller failure");
+        });
+    });
+    assert!(failed.join().is_err());
+    assert_eq!(track.read_budget(65536, || Ok(())).unwrap(), (65536, None));
+    assert_eq!(gate.authorized(), 0);
 }

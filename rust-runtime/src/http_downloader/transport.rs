@@ -17,6 +17,7 @@ pub(super) struct Client<'a> {
     idle_timeout: Option<Duration>,
     // Native cache's 30-minute budget covers one track attempt, including
     // all candidates, mirror variants, ranges and their retry backoff.
+    // Only time blocked by the shared pacing gate is excluded.
     deadline: Option<Instant>,
 }
 
@@ -40,17 +41,20 @@ impl<'a> Client<'a> {
             })?;
         let http = {
             let _entered = runtime.enter();
-            crate::http_client::async_builder()
+            let mut builder = crate::http_client::async_builder()
                 .redirect(redirects)
-                .connect_timeout(Duration::from_millis(request.connect_timeout_ms))
-                .timeout(Duration::from_millis(request.request_timeout_ms))
-                .build()
-                .map_err(|_| {
-                    DownloadError::new(
-                        DownloadErrorKind::Network,
-                        "failed to initialize HTTP client",
-                    )
-                })?
+                .connect_timeout(Duration::from_millis(request.connect_timeout_ms));
+            // reqwest's wall timer also runs while the body is deliberately
+            // not polled. Paced cache reads use wait()'s active and idle clocks.
+            if idle_timeout.is_none() || !matches!(_purpose, TransferPurpose::Cache(Some(_))) {
+                builder = builder.timeout(Duration::from_millis(request.request_timeout_ms));
+            }
+            builder.build().map_err(|_| {
+                DownloadError::new(
+                    DownloadErrorKind::Network,
+                    "failed to initialize HTTP client",
+                )
+            })?
         };
         Ok(Self {
             #[cfg(feature = "native-host")]
@@ -85,8 +89,14 @@ impl<'a> Client<'a> {
     }
 
     pub(super) fn expired(&self) -> bool {
-        self.deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+        let now = Instant::now();
+        self.deadline.is_some_and(|deadline| {
+            now >= deadline
+                && self
+                    .pacing
+                    .as_ref()
+                    .is_none_or(|track| now.duration_since(deadline) >= track.local_wait(now))
+        })
     }
 
     fn wait<T, F: Future<Output = Result<T, reqwest::Error>>>(
@@ -193,7 +203,7 @@ impl Read for Response<'_> {
             let began = Instant::now();
             let budget = track.read_budget(output.len(), || self.client.admit())?;
             // Local backpressure is not CDN silence. Preserve any previous
-            // network idle time, cancellation checks and the absolute deadline.
+            // network idle time, cancellation checks and the active deadline.
             self.last_data += began.elapsed();
             budget
         } else {

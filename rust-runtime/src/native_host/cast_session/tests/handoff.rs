@@ -1,5 +1,12 @@
 use super::*;
 
+impl State {
+    pub(crate) fn park_for_pacing_test(&mut self) {
+        self.begin_hold(false);
+        self.parked();
+    }
+}
+
 #[test]
 fn only_current_active_room_can_yield_and_held_room_rejects_late_advances() {
     let _serial = GLOBAL_APP_TEST_LOCK

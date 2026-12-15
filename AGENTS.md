@@ -173,6 +173,11 @@ interpret a backend EOS observation as authority to select Next or write history
 The shared cast session (`rust-runtime/src/native_host/cast_session/`, state in
 `native_session.cast`) is the only authority for receiver discovery, connection,
 Pure K registration, delivery, control, diagnostics and the store self-test.
+Rust AppState keeps cast download pacing in `native_session` without persisting
+it and allows only the committed waiting head's necessary download to bypass
+an active budget when the next song is due. Downloads are uncapped when
+there is no outbound cast stream, the controller thread stops, or the budget
+has not been refreshed for 2 seconds.
 `media_output`, `player_control_command`, `purek`, `ktv_assistance` and
 `diagnostics.purek` are read-only projections of it with next's field names and
 vocabulary; never store or recompute them elsewhere. Host management uses

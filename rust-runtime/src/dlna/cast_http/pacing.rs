@@ -21,12 +21,14 @@ pub(crate) struct Observation {
 #[derive(Default)]
 pub(super) struct Readers {
     streams: Mutex<Vec<Weak<Reader>>>,
+    last_write: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Readers {
     pub(super) fn attach(&self, cancel: CancellationToken) -> Arc<Reader> {
         let reader = Arc::new(Reader {
             cancel,
+            last_write: self.last_write.clone(),
             state: Mutex::default(),
         });
         let mut list = self.streams.lock().unwrap_or_else(|e| e.into_inner());
@@ -39,6 +41,7 @@ impl Readers {
 pub(super) struct Reader {
     cancel: CancellationToken,
     state: Mutex<Progress>,
+    last_write: Arc<Mutex<Option<Instant>>>,
 }
 
 #[derive(Default)]
@@ -77,6 +80,8 @@ impl Reader {
         }
         p.last = Some(now);
         p.bytes += size as u64;
+        drop(p);
+        *self.last_write.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
     }
     pub(super) fn complete(&self, mark: (i64, i64), jump: bool) {
         let mut p = self.lock();
@@ -200,7 +205,15 @@ impl Observer {
                 }
             }
         }
-        if readers == 0 && media.published.elapsed() >= Duration::from_secs(2) {
+        if readers == 0
+            && media.published.elapsed() >= Duration::from_secs(2)
+            && media
+                .readers
+                .last_write
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+        {
             return None;
         }
         Some(Observation {

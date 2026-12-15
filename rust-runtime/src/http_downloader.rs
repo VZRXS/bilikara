@@ -20,7 +20,7 @@ const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
 const MULTIPART_SEGMENT_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_MULTIPART_WORKERS: usize = 16;
-const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
+pub(crate) const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
 const SEGMENT_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 const PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(250);
 const BILIBILI_UPOS_MIRROR_HOST: &str = "upos-sz-mirrorcoso1.bilivideo.com";
@@ -1536,6 +1536,131 @@ mod tests {
             assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
             fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn pacing_does_not_hide_a_stalled_body() {
+        use bilikara_rust::download_pacing::{Input, Policy};
+        let (base, ranges, _, stop, server) =
+            serve_range_file(Some((FirstRangeStall::Body(0), usize::MAX)));
+        let root = test_dir("paced-stall");
+        let mut input = request(root.join("media"), vec![candidate(base)]);
+        input.request_timeout_ms = 15_000;
+        let gate = Arc::new(crate::download_pacing::Gate::default());
+        let policy = Policy::default().step(Input {
+            stream: Some((1, 1)),
+            ..Default::default()
+        });
+        gate.publish(policy, 0);
+        let mut retries = 0;
+        let result = download_with_redirects(
+            &input,
+            TransferPurpose::Cache(Some(gate.track(8))),
+            media_redirects(),
+            &AtomicBool::new(false),
+            Some(Duration::from_millis(500)),
+            &mut |_, retry| {
+                gate.publish(policy, 0);
+                if retry.is_some_and(|r| r.contains("segment 1 idle")) {
+                    retries += 1;
+                }
+                true
+            },
+        );
+        stop.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err().kind, DownloadErrorKind::Network);
+        assert_eq!(retries, SEGMENT_BACKOFF.len());
+        assert_eq!(
+            ranges.lock().unwrap().iter().filter(|r| r.0 == 0).count(),
+            3
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn pacing_long_multipart_excludes_wait_without_unthrottling() {
+        use bilikara_rust::download_pacing::{Input, Policy};
+        // Use the 5 MiB + 17 byte fixture with zero injected stalls.
+        let (base, ranges, _, stop, server) = serve_range_file(Some((FirstRangeStall::Headers, 0)));
+        let root = test_dir("paced-long");
+        let dst = root.join("media");
+        let mut input = request(dst.clone(), vec![candidate(base)]);
+        input.request_timeout_ms = 2000;
+        let gate = Arc::new(crate::download_pacing::Gate::default());
+        let policy = Policy::default().step(Input {
+            stream: Some((1, 1)),
+            ..Default::default()
+        });
+        assert_eq!(policy.kbps, 8000);
+        assert!(policy.urgent.is_none());
+        gate.publish(policy, 0);
+        let started = Instant::now();
+        let download = download_to_path_cancellable(
+            &input,
+            &AtomicBool::new(false),
+            Some(gate.track(8)),
+            |_, retry| {
+                assert!(retry.is_none());
+                gate.publish(policy, started.elapsed().as_millis() as u64);
+                true
+            },
+        );
+        stop.send(()).unwrap();
+        server.join().unwrap();
+        let bytes = fs::read(&dst);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(download.unwrap().bytes_written, IDLE_FIXTURE_BYTES as u64);
+        assert!(started.elapsed() >= Duration::from_secs(5));
+        assert_eq!(ranges.lock().unwrap().len(), 2);
+        assert_eq!(bytes.unwrap(), vec![b'x'; IDLE_FIXTURE_BYTES]);
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn pacing_admits_one_range_then_unblocks_the_same_transfer_when_cast_ends() {
+        use bilikara_rust::download_pacing::{Input, Policy};
+        let (base, ranges, maximum, stop, server) = serve_range_file(None);
+        let root = test_dir("paced");
+        let dst = root.join("media");
+        let gate = Arc::new(crate::download_pacing::Gate::default());
+        let track = gate.track(8);
+        gate.publish(
+            Policy::default().step(Input {
+                stream: Some((1, 1)),
+                ..Default::default()
+            }),
+            0,
+        );
+        let mut observed = None;
+        let download = download_to_path_cancellable(
+            &request(dst.clone(), vec![candidate(format!("{base}/media"))]),
+            &AtomicBool::new(false),
+            Some(track),
+            |progress, _| {
+                if observed.is_none() && progress.downloaded_bytes > 0 {
+                    observed = Some((ranges.lock().unwrap().len(), gate.stats(Some(8)).0));
+                    gate.publish(Policy::default(), 0);
+                }
+                true
+            },
+        );
+        stop.send(()).unwrap();
+        server.join().unwrap();
+        let result = download.unwrap();
+        let (issued, stats) = observed.unwrap();
+        assert_eq!(issued, 1);
+        assert_eq!(stats.active, 1);
+        assert!(stats.waiting > 0);
+        assert_eq!(result.bytes_written, TEST_MULTIPART_BYTES as u64);
+        assert_eq!(ranges.lock().unwrap().len(), 9);
+        assert!(maximum.load(AtomicOrdering::SeqCst) > 1);
+        assert_eq!(gate.stats(Some(8)).0.active, 0);
+        assert!(!gate.stats(Some(8)).1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
