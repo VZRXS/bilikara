@@ -447,7 +447,11 @@ RelTime。只有同代两次有效采样显示位置前进，且连续写出的�
 Android 和 Windows 在投屏出口读取当前 Wi-Fi 频段和发送链路速率。网络监测线程
 每秒采样，网络事件也触发刷新。切换出口、采样失败或样本满 3 秒就按默认上限处理。
 5 GHz 或 6 GHz 且发送链路速率至少 400 Mbps 时，普通和加急上限同为发送速率的
-四分之一，最高 384 Mbps。加急继承当前预算并逐步爬升，投屏健康退避和暂停仍优先。
+四分之一，最高 384 Mbps。加急先按默认链路的加急规则起步，健康时再逐步爬升，
+投屏健康退避和暂停仍优先。Windows 在打开 WLAN 句柄前先匹配无线网卡。
+Windows 11 24H2 起只查询[实时连接质量](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/ne-wlanapi-wlan_intf_opcode)，
+不在限速采样中使用会[显示定位图标](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes)的
+当前连接或 BSS 列表接口。早于 24H2、系统版本未知、接口不可用或多链路时回落到默认上限。
 2.4 GHz、低速、未知和有线出口使用默认上限。诊断样本只补充 `band`、`tx_link_mbps`、
 `ceiling_bps` 和 `urgent_ceiling_bps`，实际执行速率另见预算字段。
 

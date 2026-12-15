@@ -13,6 +13,46 @@ use windows_sys::Win32::NetworkManagement::Ndis::{NDIS_OBJECT_HEADER, NDIS_OBJEC
 use windows_sys::Win32::NetworkManagement::WiFi::*;
 use windows_sys::core::GUID;
 
+// Windows SDK 10.0.26100 wlanapi.h. windows-sys 0.61 stops at opcode 18.
+// Unlike current_connection and WlanGetNetworkBssList, this opcode never
+// requests identifiers or location. Do not retry via the old API on failure.
+const REALTIME_QUALITY: WLAN_INTF_OPCODE = 19;
+
+#[repr(C)]
+struct LinkInfo {
+    id: u8,
+    frequency: u32,
+    bandwidth: u32,
+    rssi: i32,
+    rates: WLAN_RATE_SET,
+}
+
+#[repr(C)]
+struct ConnectionQuality {
+    phy: DOT11_PHY_TYPE,
+    quality: u32,
+    rx_kbps: u32,
+    tx_kbps: u32,
+    mlo: i32,
+    links: u32,
+    first: LinkInfo,
+}
+
+fn pacing_opcode(build: Option<u32>) -> Option<WLAN_INTF_OPCODE> {
+    (build? >= 26100).then_some(REALTIME_QUALITY)
+}
+
+fn realtime_link(tx_kbps: u32, frequency: u32, links: u32, mlo: i32) -> Option<(u32, u32)> {
+    // SDK member name says MHz, Microsoft Learn documents kHz.
+    let mhz = if frequency >= 1_000_000 {
+        frequency / 1000
+    } else {
+        frequency
+    };
+    let tx = tx_kbps / 1000;
+    (links == 1 && mlo == 0 && band(mhz).is_some() && tx > 0).then_some((mhz, tx))
+}
+
 fn status(code: u32) -> Result<(), SwitchError> {
     match code {
         0 => Ok(()),
@@ -124,6 +164,32 @@ impl Client {
         status(unsafe { WlanOpenHandle(2, null(), &mut version, &mut handle) })?;
         Ok(Self { handle, sink: None })
     }
+    pub(super) fn pacing_link(&self, interface: GUID) -> Option<(u32, u32)> {
+        let opcode = pacing_opcode(crate::networking::windows_version().map(|v| v.2))?;
+        let mut raw = null_mut();
+        let mut size = 0;
+        // SAFETY: The output pointer and length are valid for the call.
+        status(unsafe {
+            WlanQueryInterface(
+                self.handle,
+                &interface,
+                opcode,
+                null(),
+                &mut size,
+                &mut raw,
+                null_mut(),
+            )
+        })
+        .ok()?;
+        let buffer = Buffer::owned(raw.cast::<ConnectionQuality>()).ok()?;
+        if (size as usize) < size_of::<ConnectionQuality>() {
+            return None;
+        }
+        // SAFETY: fixed SDK header and first link fit in this WLAN allocation.
+        // No trailing links or identifiers are accessed.
+        let q = unsafe { buffer.0.as_ref() };
+        realtime_link(q.tx_kbps, q.first.frequency, q.links, q.mlo)
+    }
     pub fn connected(&self) -> Result<Link, SwitchError> {
         let mut raw = null_mut();
         // SAFETY: raw receives the WLAN-allocated interface list.
@@ -201,7 +267,6 @@ impl Client {
             profile,
             bssid: a.dot11Bssid,
             secure: data.wlanSecurityAttributes.bSecurityEnabled != 0,
-            tx_kbps: a.ulTxRate,
         })
     }
     fn notifications(

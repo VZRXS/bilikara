@@ -17,7 +17,7 @@ pub(crate) mod windows_events;
 #[cfg(all(windows, feature = "native-host"))]
 pub(crate) mod windows_wlan;
 #[cfg(all(windows, feature = "native-host"))]
-pub(crate) use windows::{adapter_id, windows_version};
+pub(crate) use windows::{adapter_id, pacing_wifi_adapter, windows_version};
 
 #[cfg(feature = "native-host")]
 pub(crate) use policy::lan_interface_address;

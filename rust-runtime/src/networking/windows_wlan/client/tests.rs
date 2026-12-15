@@ -3,6 +3,37 @@ use super::*;
 const ORIGINAL: [u8; 6] = [2, 3, 4, 5, 6, 7];
 const TARGET: [u8; 6] = [2, 3, 4, 5, 6, 8];
 
+#[test]
+fn pacing_does_not_query_location_sensitive_opcodes_on_24h2() {
+    assert_eq!(pacing_opcode(Some(22631)), None);
+    assert_eq!(pacing_opcode(Some(26100)), Some(19));
+    assert_eq!(pacing_opcode(Some(28000)), Some(19));
+    assert_eq!(pacing_opcode(None), None);
+}
+
+#[test]
+fn pacing_realtime_link_accepts_only_an_unambiguous_radio() {
+    // SDK 10.0.26100 wlanapi.h, fixed header + first link.
+    assert_eq!(std::mem::offset_of!(ConnectionQuality, first), 24);
+    assert_eq!(std::mem::offset_of!(LinkInfo, frequency), 4);
+    assert_eq!(size_of::<ConnectionQuality>(), 296);
+    for frequency in [5240, 5_240_000] {
+        assert_eq!(
+            realtime_link(1_253_000, frequency, 1, 0),
+            Some((5240, 1253))
+        );
+    }
+    assert_eq!(realtime_link(206_000, 2462000, 1, 0), Some((2462, 206)));
+    for (tx, freq, count, mlo) in [
+        (0, 5240, 1, 0),
+        (500_000, 0, 1, 0),
+        (500_000, 5240, 2, 0),
+        (500_000, 5240, 1, 1),
+    ] {
+        assert_eq!(realtime_link(tx, freq, count, mlo), None);
+    }
+}
+
 fn link() -> Link {
     Link {
         interface: GUID::from_u128(42),
@@ -10,7 +41,6 @@ fn link() -> Link {
         profile: vec![70, 0],
         bssid: ORIGINAL,
         secure: true,
-        tx_kbps: 206_000,
     }
 }
 

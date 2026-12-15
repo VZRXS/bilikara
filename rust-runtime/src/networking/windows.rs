@@ -39,6 +39,11 @@ struct Adapter {
 }
 
 impl Adapter {
+    #[cfg(all(windows, feature = "native-host"))]
+    fn pacing_eligible(&self, address: Ipv4Addr) -> bool {
+        self.oper_up && self.addresses.contains(&address) && self.kind() == "wifi"
+    }
+
     fn kind(&self) -> &'static str {
         let labels = format!("{} {}", self.name, self.description).to_lowercase();
         let medium = self.physical_medium;
@@ -188,6 +193,14 @@ fn read(
 }
 
 #[cfg(all(windows, feature = "native-host"))]
+pub(crate) fn pacing_wifi_adapter(address: Ipv4Addr) -> Option<windows_sys::core::GUID> {
+    adapters()
+        .into_iter()
+        .find(|a| a.pacing_eligible(address))
+        .and_then(|a| a.id)
+}
+
+#[cfg(all(windows, feature = "native-host"))]
 pub(crate) fn adapter_id(address: Ipv4Addr) -> Option<windows_sys::core::GUID> {
     adapters()
         .into_iter()
@@ -291,6 +304,20 @@ mod tests {
             value.metric = metric;
         }
         value
+    }
+
+    #[cfg(all(windows, feature = "native-host"))]
+    #[test]
+    fn pacing_skips_wlan_handles_on_wired_routes() {
+        let ip = Ipv4Addr::new(10, 0, 0, 3);
+        let mut a = with(adapter("LAN", "", 6, 14, true), &[ip.octets()], None);
+        assert!(!a.pacing_eligible(ip));
+        a.if_type = 71;
+        a.physical_medium = Some(9);
+        assert!(a.pacing_eligible(ip));
+        assert!(!a.pacing_eligible(Ipv4Addr::LOCALHOST));
+        a.oper_up = false;
+        assert!(!a.pacing_eligible(ip));
     }
 
     #[test]
