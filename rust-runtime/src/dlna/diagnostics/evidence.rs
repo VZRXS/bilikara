@@ -126,6 +126,14 @@ pub(super) struct SessionEvidence {
     pub(super) problem_marks: VecDeque<super::playback::ProblemMark>,
 }
 
+impl SessionEvidence {
+    pub(super) fn detach_http(&mut self) {
+        for endpoint in &mut self.http {
+            endpoint.facts = endpoint.facts.detached();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct TimedPoll {
     at_ms: u64,

@@ -114,6 +114,9 @@ fn push<T>(tail: &mut VecDeque<T>, value: T) -> u64 {
 }
 
 impl HttpEvidence {
+    pub(crate) fn detached(&self) -> Self {
+        Self(Arc::new(Mutex::new(self.lock().clone())))
+    }
     fn lock(&self) -> std::sync::MutexGuard<'_, Records> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }

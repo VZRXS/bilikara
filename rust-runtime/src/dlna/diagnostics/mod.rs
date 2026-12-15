@@ -122,6 +122,7 @@ struct Connection {
     matched_after_device_key: Option<String>,
 }
 
+#[derive(Clone)]
 struct State {
     sequence: u64,
     events: Vec<Event>,
@@ -167,6 +168,18 @@ pub struct SessionTrace {
     state: Mutex<State>,
 }
 
+/// Owned bounded facts. Only immutable session metadata is read at render time.
+pub(crate) struct ReportSnapshot {
+    trace: std::sync::Arc<SessionTrace>,
+    elapsed: Duration,
+    state: Box<State>,
+}
+impl ReportSnapshot {
+    pub(crate) fn render(self) -> Report {
+        self.trace.render(self.elapsed, *self.state)
+    }
+}
+
 /// Immutable, already redacted export. Private fields prevent callers injecting
 /// arbitrary JSON/text before packaging. Receiver IDs correlate within one Host run.
 #[derive(Clone, Debug, Serialize)]
@@ -201,6 +214,11 @@ pub(crate) fn init_receiver_key() {
 
 fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(all(test, feature = "native-host"))]
+thread_local! {
+    pub(crate) static REPORT_LOCK_PROBE: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
 }
 
 impl SessionTrace {
@@ -876,10 +894,36 @@ impl SessionTrace {
     pub fn report(&self) -> Report {
         self.report_at(self.elapsed())
     }
+    pub(crate) fn report_snapshot(self: &std::sync::Arc<Self>) -> ReportSnapshot {
+        let elapsed = self.elapsed();
+        let mut state = Box::new(self.lock().clone());
+        // Do not nest the writer mutex under the trace mutex.
+        state.evidence.detach_http();
+        ReportSnapshot {
+            trace: self.clone(),
+            elapsed,
+            state,
+        }
+    }
     fn report_at(&self, elapsed: Duration) -> Report {
-        let s = self.lock();
+        let state = self.lock().clone();
+        self.render(elapsed, state)
+    }
+
+    fn render(&self, elapsed: Duration, mut s: State) -> Report {
+        #[cfg(all(test, feature = "native-host"))]
+        REPORT_LOCK_PROBE.with(|probe| {
+            if probe.get().is_some() {
+                let trace_free = self.state.try_lock().is_ok();
+                let app_free = matches!(
+                    crate::app_state::native_session::try_with_app(|_| Ok(())),
+                    Ok(Ok(()))
+                );
+                probe.set(Some((app_free, trace_free)));
+            }
+        });
         let now = s.finished.as_ref().map_or(ms(elapsed), |f| f.0);
-        let mut events = s.events.clone();
+        let mut events = std::mem::take(&mut s.events);
         events.sort_by_key(|e| (e.at_ms, e.sequence));
         let devices: Vec<_> = s.devices.values().map(|d| json!({"device":d,
             "stages":events.iter().filter(|e| e.device_key.as_ref() == Some(&d.device_key)).collect::<Vec<_>>()})).collect();

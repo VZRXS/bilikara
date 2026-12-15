@@ -542,6 +542,30 @@ pub(crate) mod ear_monitor_tests {
     }
 }
 
+pub(crate) struct DiagnosticSnapshot {
+    pub events: Value,
+    cast: Option<crate::dlna::diagnostics::ReportSnapshot>,
+    self_test: Option<crate::dlna::diagnostics::ReportSnapshot>,
+}
+
+impl DiagnosticSnapshot {
+    pub(crate) fn render(
+        mut self,
+        inline: bool,
+    ) -> (Value, Option<crate::dlna::diagnostics::Report>) {
+        let report = self.cast.map(|s| s.render());
+        if inline && let Some(r) = &report {
+            self.events["purek"] = r.diagnostics().clone();
+            self.events["cast"] = r.diagnostics()["cast"].clone();
+        }
+        if let Some(snapshot) = self.self_test {
+            self.events["cast_self_test"] =
+                snapshot.render().diagnostics()["cast_self_test"].clone();
+        }
+        (self.events, report)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct NativeSession {
     pub pacing: pacing::Controller,
@@ -2427,27 +2451,13 @@ impl AppState {
         log.push_back(safe);
     }
 
+    #[cfg(test)]
     pub(crate) fn native_diagnostics(&self) -> Value {
-        self.native_diagnostics_with_cast().0
+        self.native_diagnostic_snapshot().render(true).0
     }
 
-    /// Runtime diagnostics and the cast report they were derived from; the
-    /// report is generated once for both (and for the archive attachment).
-    pub(crate) fn native_diagnostics_with_cast(
-        &self,
-    ) -> (Value, Option<crate::dlna::diagnostics::Report>) {
-        let cast_report = self
-            .native_session
-            .cast
-            .trace
-            .as_ref()
-            .map(|trace| trace.report());
-        let purek = cast_report
-            .as_ref()
-            .map_or(Value::Null, |report| report.diagnostics().clone());
-        let cast = cast_report
-            .as_ref()
-            .map(|report| report.diagnostics()["cast"].clone());
+    pub(crate) fn native_diagnostic_snapshot(&self) -> DiagnosticSnapshot {
+        let cast = &self.native_session.cast;
         let mut events = json!({"backend":"rust","queue_departures":self.data.as_ref().map(|data| &data.queue_departures),"events":self.native_session.diagnostics,
         "playback_delivery": {
             "head": self.player_control_head(),
@@ -2458,9 +2468,9 @@ impl AppState {
         "bilibili_login":self.native_session.login_diagnostics,
         "library_refresh":self.native_session.library_diagnostics,
         "ratings":self.native_session.ratings.events,
-        "purek":purek,
-        "cast":cast,
-        "cast_self_test":self.native_session.cast.self_test.trace.as_ref().map(|t|t.report().diagnostics()["cast_self_test"].clone()),
+        "purek":null,
+        "cast":null,
+        "cast_self_test":null,
         "gatcha_task":self.native_session.login.gacha_snapshot(),
         "ear_monitor":{
             "timing":self.native_session.ear_timing.snapshot(),
@@ -2475,7 +2485,15 @@ impl AppState {
         if let Some(report) = self.cast_session_ends_report() {
             events["cast_session_ends"] = report.value();
         }
-        (events, cast_report)
+        DiagnosticSnapshot {
+            events,
+            cast: cast.trace.as_ref().map(|trace| trace.report_snapshot()),
+            self_test: cast
+                .self_test
+                .trace
+                .as_ref()
+                .map(|trace| trace.report_snapshot()),
+        }
     }
 
     pub(crate) fn native_remote_connection_diagnostic(&mut self, body: &Value, now: f64) {

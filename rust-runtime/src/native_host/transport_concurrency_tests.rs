@@ -354,6 +354,44 @@ fn prepared_diagnostics_require_loopback_host_cookie_for_both_routes() {
 }
 
 #[test]
+fn diagnostics_render_leaves_the_cast_and_app_locks_free() {
+    use crate::dlna::diagnostics::{Platform, REPORT_LOCK_PROBE, SessionTrace, TargetKind};
+    let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+    let trace =
+        Arc::new(SessionTrace::new(Platform::Windows, TargetKind::Generic, "0.9.0", "11").unwrap());
+    app.native().cast.trace = Some(trace);
+    let previous = with_app(|current| Ok(std::mem::replace(current, app))).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let mut context = http_context(9123, Arc::new(|_| None));
+        Arc::get_mut(&mut context).unwrap().directory = std::env::temp_dir().join(token().unwrap());
+        REPORT_LOCK_PROBE.set(Some((false, false)));
+        let (mut request, report) = diagnostics::capture(&context, &host, &json!({})).unwrap();
+        let available = REPORT_LOCK_PROBE.take();
+        request.connectivity_override = Some(json!({}));
+        let archive = diagnostics::assemble(&request, report.as_ref()).unwrap();
+        assert!(archive.files.contains_key("diagnostics.cast.json"));
+        assert_eq!(
+            available,
+            Some((true, true)),
+            "AppState and trace during report rendering"
+        );
+    });
+    REPORT_LOCK_PROBE.set(None);
+    with_app(|current| {
+        *current = previous;
+        Ok(())
+    })
+    .unwrap();
+    drop(_owned);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}
+
+#[test]
 fn contributor_key_is_host_private_and_only_presence_reaches_diagnostics() {
     use base64::Engine;
     let _lock = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK

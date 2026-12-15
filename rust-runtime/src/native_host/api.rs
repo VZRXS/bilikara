@@ -209,11 +209,14 @@ pub(super) fn dispatch(
         if path.starts_with("/api/gatcha/") {
             return library::read(context, identity, path, query);
         }
+        if path == "/api/diagnostics/native" && host {
+            let snapshot = with_app(|app| Ok(app.native_diagnostic_snapshot()))?;
+            return Ok(snapshot.render(true).0);
+        }
         return with_app(|app| match path {
             "/api/state" => app.native_snapshot(host),
             "/api/remote/past-names" => Ok(app.remote_past_names()),
             "/api/remote-identity" => app.native_identity(identity),
-            "/api/diagnostics/native" if host => Ok(app.native_diagnostics()),
             _ => Err(unavailable()),
         });
     }

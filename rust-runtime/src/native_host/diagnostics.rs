@@ -489,38 +489,36 @@ pub(super) fn capture(
     if let Some(waiter) = with_app(|app| Ok(app.cast_session_ends_waiter()))? {
         waiter.wait();
     }
-    let (snapshot, native, events, cache_policy, cast_report, installed_version, session_ends) =
+    let (snapshot, native, diagnostics, cache_policy, installed_version, session_ends) =
         with_app(|app| {
             app.native_authorize(identity, true)?;
-            // One report under the same lock; the archive writes it once as
-            // diagnostics.cast.json instead of three copies in runtime-state.
-            let (mut events, cast_report) = app.native_diagnostics_with_cast();
-            // Typed summaries enter the artifact after redaction (their key
-            // contains `session`, which the generic redaction hides).
-            if let Some(fields) = events.as_object_mut() {
-                fields.remove("cast_session_ends");
-            }
-            let session_ends = app.cast_session_ends_report();
-            exported_cast_references(&mut events, cast_report.as_ref());
-            events["pool_contributor_configured"] =
-                json!(contributor_key::configured(&context.directory).unwrap_or(false));
-            events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
-            events["network"] = app.native().network.diagnostics();
-            events["network"]["discovery_outcome"] = json!(app.native().cast.discovery_outcome);
+            let mut diagnostics = app.native_diagnostic_snapshot();
+            diagnostics.events["network"] = app.native().network.diagnostics();
+            diagnostics.events["network"]["discovery_outcome"] =
+                json!(app.native().cast.discovery_outcome);
             let snapshot = app.native_core_snapshot()?;
             let native = session::snapshot(app.native(), snapshot.current_item.as_ref());
             Ok((
                 snapshot,
                 native,
-                events,
+                diagnostics,
                 app.native()
                     .cache_policy
                     .snapshot_with(context.desktop && context.bbdown.is_some(), aria2_available),
-                cast_report,
                 app.native().installed_app_version(),
-                session_ends,
+                app.cast_session_ends_report(),
             ))
         })?;
+    // Sort, serialize and format captured facts after releasing both locks.
+    // The archive includes one cast report and references, not inline copies.
+    let (mut events, cast_report) = diagnostics.render(false);
+    if let Some(fields) = events.as_object_mut() {
+        fields.remove("cast_session_ends");
+    }
+    exported_cast_references(&mut events, cast_report.as_ref());
+    events["pool_contributor_configured"] =
+        json!(contributor_key::configured(&context.directory).unwrap_or(false));
+    events["ear_monitor"] = ear_monitor(&events["ear_monitor"]);
     // Never include the login checkpoint, access URLs, tokens, or raw HTTP headers.
     let items = snapshot
         .current_item
