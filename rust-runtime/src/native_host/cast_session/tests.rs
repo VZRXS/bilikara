@@ -8,6 +8,106 @@ use std::{
     time::Instant,
 };
 
+#[test]
+#[ignore = "requires the same-build cast companion"]
+fn pacing_l1_worker_counts_the_rebuilt_file_origin_once() {
+    use crate::dlna::cast_http::{CastEndpoint, Observation};
+    use bilikara_rust::download_pacing::Health;
+
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().read_tail_first = true;
+    host.connect_file(receiver.renderer());
+    let first = host.wait(|s| {
+        s["media_output"]["status"] == "streaming"
+            && !receiver.state.lock().unwrap().tail_reads.is_empty()
+    });
+    let generation = first["cast"]["generation"].as_u64().unwrap();
+    receiver.state.lock().unwrap().position = 8;
+    host.wait(|s| s["cast"]["position"] == 8.0);
+    // A tail-reading receiver gets a new file cut at a later keyframe.
+    host.post("/api/player/key-shift", json!({"key_shift":2}))
+        .unwrap();
+    host.wait(|s| {
+        s["cast"]["generation"].as_u64().unwrap() > generation
+            && s["cast"]["busy"] == false
+            && s["media_output"]["pipeline_level"] == "L1"
+            && s["media_output"]["status"] == "streaming"
+    });
+    let origin = with_app(|app| Ok(app.native().cast.file_origin)).unwrap();
+    assert!((4.0..=14.0).contains(&origin), "cut origin {origin}");
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.duration = 100;
+        r.position = 12;
+    }
+    host.wait(|s| {
+        s["cast"]["position"] == origin + 12.0
+            && with_app(|app| {
+                Ok(app
+                    .native()
+                    .cast
+                    .fresh_file_sample(Instant::now())
+                    .is_some())
+            })
+            .unwrap()
+    });
+    receiver.state.lock().unwrap().position = 14;
+    host.wait(|s| {
+        s["cast"]["position"] == origin + 14.0
+            && with_app(|app| Ok(app.native().cast.file_playback_progressing(Instant::now())))
+                .unwrap()
+                == Some(true)
+    });
+
+    // Loopback is exempt from download pacing. Supply only the endpoint
+    // admission and HTTP statistics; keep the worker's actual SOAP samples.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let endpoint = rt.block_on(CastEndpoint::bind_pipeline()).unwrap();
+    let (thin, buffered) = with_app(|app| {
+        let session = app.native();
+        let key = (session.cast.operation, session.cast.generation);
+        let previous = session.pacing.endpoint.replace((
+            key.0,
+            endpoint.observer(),
+            std::net::Ipv4Addr::new(192, 168, 0, 2),
+        ));
+        let observe = |end| {
+            session.pacing_observation(
+                key,
+                Some(Observation {
+                    kind: "file",
+                    file_bytes: Some(100_000_000),
+                    file_range: Some((0, end)),
+                    health: Health::FileStall,
+                    readers: 1,
+                    pending_ms: 800,
+                    ..Default::default()
+                }),
+            )
+        };
+        let result = (observe(30_000_000), observe(35_000_000));
+        session.pacing.endpoint = previous;
+        Ok(result)
+    })
+    .unwrap();
+    rt.block_on(endpoint.shutdown());
+    let thin = thin.unwrap();
+    assert_eq!(thin.lead_ms, Some(16_000), "L1 cut origin {origin}");
+    assert_eq!(thin.health, Health::FileStall);
+    assert_eq!(thin.delivery().pending_ms, 800);
+    let buffered = buffered.unwrap();
+    assert_eq!(buffered.lead_ms, Some(21_000));
+    assert_eq!(buffered.health, Health::Healthy);
+}
+
 #[tokio::test]
 async fn pacing_buffered_file_uses_only_fresh_receiver_progress() {
     use crate::app_state::native_session::NativeSession;

@@ -1397,6 +1397,14 @@ impl Track {
     }
 }
 
+// Both readings come from one validated SOAP poll. An unavailable
+// RelTime can be zero even when the source position is positive.
+#[derive(Clone, Copy)]
+struct ReceiverClockSample {
+    source: f64,
+    relative: f64,
+}
+
 // PLAYING can outlive a dead decoder. Start a fresh window for each
 // published URI, program, or return from pause/control/room ownership.
 #[derive(Default)]
@@ -1469,7 +1477,7 @@ impl ConsumptionWatch {
         generation: u64,
         playing: bool,
         monitor_http: bool,
-        measured: Option<f64>,
+        measured: Option<ReceiverClockSample>,
     ) -> Result<bool, ApiError> {
         let reader = endpoint.reader_activity(generation).filter(|_| playing);
         with_app(|app| {
@@ -1496,7 +1504,10 @@ impl ConsumptionWatch {
             if s.mode == Mode::File {
                 // Pacing needs the first observation to recognize the very
                 // first advance, even before the freeze test is armed.
-                s.observe_file_position(now, measured.filter(|at| *at > 0.0));
+                s.observe_file_position(
+                    now,
+                    measured.filter(|p| p.relative > 0.0).map(|p| p.source),
+                );
                 // A missing or stale comparison starts a new window. Even a
                 // backwards jump must then stay fixed for the entire timeout.
                 if s.file_playback_progressing(now) != Some(false) {
@@ -1505,7 +1516,12 @@ impl ConsumptionWatch {
             }
             // Existing recovery owns the resume point. Never rewind the
             // authoritative position to the time of the last HTTP write.
-            Ok(self.stalled_at(program, now, monitor_http.then_some(reader), measured))
+            Ok(self.stalled_at(
+                program,
+                now,
+                monitor_http.then_some(reader),
+                measured.map(|p| p.relative),
+            ))
         })
     }
 }
@@ -2896,8 +2912,8 @@ async fn play_session(
                     && delivery.generation == Some(out.generation) && delivery.first_get_written
                     && !out.intentional_stop && !out.paused
                     && transport_observed_at >= out.seek_settles;
-                // Compare valid RelTime observations without a source offset.
-                let measured = measured_now.and(out.last_position);
+                let measured = measured_now.zip(out.last_position)
+                    .map(|(source, relative)| ReceiverClockSample { source, relative });
                 let monitor_http = mode == Mode::Live && !delivery.delivery_complete;
                 if out.consumption.stalled(id, &endpoint, out.generation, watch, monitor_http, measured)? {
                     return Err(error("cast_receiver_stalled"));

@@ -268,8 +268,8 @@ impl State {
         })
     }
 
-    // Observe the receiver's raw positive RelTime from eligible PLAYING
-    // polls, without adding a source offset or sampling the Host clock.
+    // Store the source position (file origin + positive receiver RelTime)
+    // from eligible PLAYING polls, never the extrapolated Host clock.
     fn observe_file_position(&mut self, now: std::time::Instant, measured: Option<f64>) {
         self.file_sample = measured.map(|position| FileSample {
             key: self.file_sample_key(),
@@ -281,7 +281,7 @@ impl State {
         });
     }
 
-    /// Two fresh file RelTime samples, independent of HTTP activity.
+    /// Two fresh source positions for the same file, independent of HTTP activity.
     /// True means forward progress, false means unchanged or backwards.
     /// None means inactive, interrupted, missing or stale (three poll periods).
     /// A single false sample is not evidence enough to reconnect.
@@ -301,6 +301,8 @@ impl State {
         self.fresh_file_sample(now)?.advancing
     }
 
+    /// Convert source duration and position to the delivered file's timeline
+    /// once, so they can be compared with its contiguous HTTP byte range.
     pub(crate) fn file_delivery_clock(&self, now: std::time::Instant) -> Option<(f64, f64)> {
         if self.file_playback_progressing(now) != Some(true) {
             return None;
