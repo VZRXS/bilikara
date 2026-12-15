@@ -874,7 +874,10 @@ impl Generator {
     /// Generates one segment onto the session clock.
     fn segment(&mut self, segment: &Segment) -> Outcome {
         let view = self.view.clone().expect("view");
-        view.set_card(segment.card.clone());
+        view.begin_segment(
+            segment.card.clone(),
+            segment.until_us.map(|until| until - self.offset_us),
+        );
         // Leases on the cached files last for the segment.
         let input = match &segment.item {
             Some(item) => match media::inputs_for(
@@ -970,10 +973,7 @@ impl Generator {
         };
         let card_until = segment.until_us;
         let waiting = matches!(segment.card, Some(Card::Waiting { .. }));
-        let mut shown_seconds = match &segment.card {
-            Some(Card::Next { seconds, .. }) => Some(*seconds),
-            _ => None,
-        };
+
         let deadline = std::cell::Cell::new(false);
         let result = {
             let view_ref = &view;
@@ -983,15 +983,9 @@ impl Generator {
                 if stop.load(Ordering::Acquire) || stream.cancellation().load(Ordering::Acquire) {
                     return Err(ProbeError::Cancelled);
                 }
-                if let Some((generation, rgba)) = view_ref
-                    .refresh(overlay_generation)
-                    .map_err(ProbeError::BackendFailure)?
-                {
-                    platform
-                        .set_overlay(&rgba)
-                        .map_err(ProbeError::BackendFailure)?;
-                    overlay_generation = generation;
-                }
+                overlay_generation = view_ref
+                    .publish(platform.as_mut(), overlay_generation)
+                    .map_err(ProbeError::BackendFailure)?;
                 let cancelled = &stop;
                 Ok(platform
                     .next(cancelled)
@@ -1116,25 +1110,7 @@ impl Generator {
                                 (due - began.elapsed().min(due)).min(Duration::from_millis(10)),
                             );
                         }
-                        if let (Some(shown), Some(until)) = (&mut shown_seconds, card_until) {
-                            let seconds = countdown_seconds(until, session_us);
-                            if *shown != seconds
-                                && let Some(Card::Next {
-                                    title,
-                                    requester,
-                                    later,
-                                    ..
-                                }) = &segment.card
-                            {
-                                *shown = seconds;
-                                view_ref.set_card(Some(Card::Next {
-                                    title: title.clone(),
-                                    requester: requester.clone(),
-                                    seconds,
-                                    later: later.clone(),
-                                }));
-                            }
-                        }
+
                         let mut bytes = bytes.to_vec();
                         let mut next = clock;
                         let shift = splice::ticks(offset_us) - splice::ticks(first);
@@ -1356,6 +1332,140 @@ mod tests {
             })
             .err(),
             Some("cancelled")
+        );
+    }
+
+    // Test-only decoder, independent of OverlaySource::read. Count actual
+    // pictures so two reads per slot cannot silently double the countdown rate.
+    fn decoded_countdown_changes(ts: Vec<u8>, references: &[Vec<u8>]) -> Vec<(usize, usize)> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut decoder = Command::new(
+            std::env::var_os("BILIKARA_TEST_FIXTURE_FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
+        )
+        .args([
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-f",
+            "mpegts",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:v:0",
+            "-vsync",
+            "0",
+            "-vf",
+            "crop=320:20:0:76",
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("test fixture FFmpeg");
+        let mut input = decoder.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || input.write_all(&ts));
+        let output = decoder.wait_with_output().unwrap();
+        writer.join().unwrap().unwrap();
+        assert!(output.status.success());
+        const SIZE: usize = 320 * 20;
+        assert_eq!(output.stdout.len(), 90 * SIZE);
+        let mut changes = Vec::new();
+        let mut last = None;
+        for (index, pixels) in output.stdout.chunks_exact(SIZE).enumerate() {
+            // MPEG-2 is lossy. Match the decoded line to the nearest
+            // separately rasterized number by squared luma error.
+            let number = (1..=3)
+                .min_by_key(|n| {
+                    pixels
+                        .iter()
+                        .zip(&references[n - 1])
+                        .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
+                        .sum::<u64>()
+                })
+                .unwrap();
+            if last.replace(number) != Some(number) {
+                changes.push((index, number));
+            }
+        }
+        changes
+    }
+
+    #[test]
+    #[ignore = "requires the same-build cast companion and fixture FFmpeg"]
+    fn countdown_blank_uses_three_overlays_for_ninety_libav_frames() {
+        let probe = media::probe().unwrap();
+        let hub = Arc::new(overlay::Hub::default());
+        // Repeat the glyph so compression at 320x180 cannot hide a change.
+        hub.set(overlay::Model {
+            labels: Some(overlay::Labels {
+                countdown: "{n} ".repeat(8),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let view = overlay::View::new(hub, Arc::new(|_| None), 320, 180);
+        let card = |seconds| {
+            Some(Card::Next {
+                title: Some("Next".into()),
+                requester: String::new(),
+                seconds,
+                later: vec![],
+            })
+        };
+        let references = (1..=3)
+            .map(|n| {
+                view.set_card(card(n));
+                let rgba = view.refresh(0).unwrap().unwrap().1;
+                rgba[76 * 320 * 4..96 * 320 * 4]
+                    .chunks_exact(4)
+                    .map(|p| {
+                        ((30 * u32::from(p[0]) + 59 * u32::from(p[1]) + 11 * u32::from(p[2])) / 100)
+                            as u8
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        view.begin_segment(card(3), Some(3_000_000));
+        let mut ts = Vec::new();
+        let report = probe
+            .render_composited_ts_with_events(
+                None,
+                &[],
+                0,
+                &AtomicBool::new(false),
+                &mut |event| {
+                    if let Event::Data { bytes, .. } = event {
+                        ts.extend_from_slice(bytes);
+                    }
+                    true
+                },
+                &mut || Ok(neutral_control()),
+                Composite {
+                    video: CompositeVideo::Transcode {
+                        codec: TranscodeCodec::Mpeg2,
+                        width: 320,
+                        height: 180,
+                    },
+                    source: CompositeSource::Blank,
+                    fps: FPS,
+                    bit_rate: 600_000,
+                    end_us: 3_000_000,
+                    overlay: Some(&view),
+                },
+            )
+            .unwrap();
+        assert_eq!(report.frames, 90);
+        assert_eq!(report.overlays, 3);
+        assert_eq!(report.video_packets, 90);
+        assert_eq!(
+            decoded_countdown_changes(ts, &references),
+            [(0, 3), (30, 2), (60, 1)]
         );
     }
 

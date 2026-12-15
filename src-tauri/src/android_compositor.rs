@@ -1,7 +1,7 @@
 //! JNI bridge to HostCastCompositor (composited cast, L2 external video).
 //! Retains only the packaged class and the JVM; each stream is a Kotlin
 //! session id that Drop closes.
-use bilikara_runtime::cast_compositor::{self, Compositor, Request, Stream, Unit};
+use bilikara_runtime::cast_compositor::{self, Compositor, Countdown, Request, Stream, Unit};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue},
@@ -147,9 +147,27 @@ impl Stream for AndroidStream {
             })
             .unwrap_or_default()
     }
-    fn set_overlay(&mut self, rgba: &[u8]) -> Result<(), String> {
+    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String> {
         self.bridge.call(|env, class| {
             let array = env.byte_array_from_slice(rgba)?;
+            if let Some(card) = countdown {
+                let bands = env.byte_array_from_slice(&card.bands)?;
+                return env
+                    .call_static_method(
+                        class,
+                        "setCountdown",
+                        "(J[BJII[B)V",
+                        &[
+                            JValue::Long(self.id),
+                            JValue::Object(&array),
+                            JValue::Long(card.next_us),
+                            JValue::Int(card.top as i32),
+                            JValue::Int(card.rows as i32),
+                            JValue::Object(&bands),
+                        ],
+                    )?
+                    .v();
+            }
             env.call_static_method(
                 class,
                 "setOverlay",

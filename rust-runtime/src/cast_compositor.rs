@@ -59,6 +59,28 @@ pub struct Request {
     pub bit_rate: u32,
 }
 
+/// A blank card's first image is the ordinary overlay. Subsequent
+/// one-second changes replace only these full-width rows, in order.
+/// Times are source PTS in microseconds, never encoder output times.
+#[derive(Clone)]
+pub struct Countdown {
+    pub next_us: i64,
+    pub top: u32,
+    pub rows: u32,
+    pub bands: Vec<u8>,
+}
+
+impl Countdown {
+    pub(crate) fn band_index(&self, pts_us: i64, width: u32) -> Option<usize> {
+        if pts_us < self.next_us {
+            return None;
+        }
+        let bytes = self.rows as usize * width as usize * 4;
+        let index = ((pts_us - self.next_us) / 1_000_000) as usize;
+        Some(index.min(self.bands.len() / bytes - 1))
+    }
+}
+
 pub trait Stream: Send {
     /// Blocks until the next unit; `None` ends the program. Waits observe
     /// `cancelled` at least every 250 ms and then fail.
@@ -69,7 +91,9 @@ pub trait Stream: Send {
     }
     /// Premultiplied RGBA at the output size; applies to frames encoded
     /// after this call. An all-transparent image clears the overlay.
-    fn set_overlay(&mut self, rgba: &[u8]) -> Result<(), String>;
+    /// For blank streams install the first overlay and any countdown
+    /// together before drawing frame zero. Replacements keep the same PTS.
+    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String>;
 }
 
 /// Implementations must not call AppState synchronously.

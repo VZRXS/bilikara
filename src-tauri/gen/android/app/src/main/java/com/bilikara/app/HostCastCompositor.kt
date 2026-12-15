@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -59,7 +60,9 @@ object HostCastCompositor {
     val id = ids.getAndIncrement()
     val session = Session(path, source, startUs, endUs, width, height, fpsNum, fpsDen, bitRate)
     sessions[id] = session
-    session.start()
+    // Rust publishes a blank card and its complete schedule before next().
+    // Never let the GL thread draw frame zero before that publication.
+    if (source != SOURCE_BLANK) session.start()
     return id
   }
 
@@ -77,6 +80,25 @@ object HostCastCompositor {
   fun setOverlay(id: Long, rgba: ByteArray) {
     sessions[id]?.overlay(rgba)
   }
+
+  @JvmStatic @Keep
+  fun setCountdown(id: Long, rgba: ByteArray, nextUs: Long, top: Int, rows: Int, bands: ByteArray) {
+    sessions[id]?.overlay(rgba, Countdown(nextUs, top, rows, bands))
+  }
+
+  internal class Countdown(
+    val nextUs: Long, val top: Int, val rows: Int, val bands: ByteArray,
+  ) {
+    // The first image already includes the initial number. Keep the final
+    // band until the muxer stops the segment, including audio drain.
+    fun indexAt(pts: Long, width: Int): Int {
+      if (pts < nextUs) return -1
+      val last = bands.size / (width * rows * 4) - 1
+      return min((pts - nextUs) / 1_000_000L, last.toLong()).toInt()
+    }
+  }
+
+  private class Overlay(val rgba: ByteArray, val countdown: Countdown?)
 
   @JvmStatic @Keep
   fun encoderName(id: Long): String = sessions[id]?.encoderName ?: ""
@@ -102,22 +124,32 @@ object HostCastCompositor {
     private val outputFps = maxOf(1, (fpsNum.toDouble() / fpsDen).roundToInt())
     @Volatile private var failure: Throwable? = null
     @Volatile private var closed = false
-    @Volatile private var pendingOverlay: ByteArray? = null
+    private val pendingOverlay = AtomicReference<Overlay?>(null)
     @Volatile var encoderName = ""
     private val thread = Thread({ run() }, "cast-compositor")
 
     fun start() = thread.start()
 
     fun take(timeoutMs: Int): ByteArray? {
+      if (source == SOURCE_BLANK && thread.state == Thread.State.NEW) {
+        synchronized(this) {
+          if (!closed && thread.state == Thread.State.NEW) thread.start()
+        }
+      }
       queue.poll()?.let { return it }
       failure?.let { throw IllegalStateException(it.message ?: it.javaClass.simpleName, it) }
       return queue.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
         ?: failure?.let { throw IllegalStateException(it.message ?: it.javaClass.simpleName, it) }
     }
 
-    fun overlay(rgba: ByteArray) {
+    fun overlay(rgba: ByteArray, countdown: Countdown? = null) {
       require(rgba.size == width * height * 4) { "overlay size" }
-      pendingOverlay = rgba
+      if (countdown != null) {
+        require(source == SOURCE_BLANK && countdown.nextUs > 0)
+        require(countdown.rows in 1..height && countdown.top in 0..(height - countdown.rows))
+        require(countdown.bands.isNotEmpty() && countdown.bands.size % (countdown.rows * width * 4) == 0)
+      }
+      pendingOverlay.set(Overlay(rgba, countdown))
     }
 
     fun close() {
@@ -216,7 +248,7 @@ object HostCastCompositor {
             if (!ready.tryAcquire(2_500, TimeUnit.MILLISECONDS)) error("decoder frame timeout")
             texture.updateTexImage()
             texture.getTransformMatrix(matrix)
-            pendingOverlay?.let { gl.overlay(it); pendingOverlay = null }
+            pendingOverlay.getAndSet(null)?.let { gl.overlay(it.rgba) }
             gl.draw(matrix, sourceWidth, sourceHeight)
             gl.present(pts * 1_000)
             nextSlot = pts + slotUs
@@ -295,6 +327,8 @@ object HostCastCompositor {
       val info = MediaCodec.BufferInfo()
       var config: ByteArray? = null
       var frame = 0L
+      var countdown: Countdown? = null
+      var band = -1
       while (!closed) {
         // Exact grid times (no accumulated rounding of the slot).
         val pts = originUs + frame * 1_000_000L * fpsDen / fpsNum
@@ -307,7 +341,18 @@ object HostCastCompositor {
           }
         }
         config = (drain(encoder, info, config, 0) ?: return).config
-        pendingOverlay?.let { gl.overlay(it); pendingOverlay = null }
+        pendingOverlay.getAndSet(null)?.let {
+          gl.overlay(it.rgba)
+          countdown = it.countdown
+          band = -1
+        }
+        countdown?.let {
+          val selected = it.indexAt(pts, width)
+          if (selected >= 0 && selected != band) {
+            gl.countdown(it, selected)
+            band = selected
+          }
+        }
         if (video != null) gl.draw(video.first, video.second.first, video.second.second) else gl.drawBlank()
         gl.present(pts * 1_000)
         frame++
@@ -494,6 +539,14 @@ object HostCastCompositor {
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
       GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
         GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(rgba))
+    }
+
+    fun countdown(card: Countdown, index: Int) {
+      val size = width * card.rows * 4
+      val data = ByteBuffer.wrap(card.bands, index * size, size).slice()
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
+      GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, card.top, width, card.rows,
+        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, data)
     }
 
     fun draw(transform: FloatArray, sourceWidth: Int, sourceHeight: Int) {

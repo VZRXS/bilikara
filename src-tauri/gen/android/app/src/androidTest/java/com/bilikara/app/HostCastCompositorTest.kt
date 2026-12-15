@@ -119,6 +119,32 @@ class HostCastCompositorTest {
     return units
   }
 
+  @Test fun countdownSelectsByFramePtsEvenWithDelayedOutput() {
+    val rows = 8
+    val bands = ByteArray(2 * rows * width * 4)
+    val countdown = HostCastCompositor.Countdown(1_000_000L, 60, rows, bands)
+    val delayed = java.util.ArrayDeque<Pair<Long, Int>>()
+    for (frame in 0..126) {
+      if (frame <= 90) {
+        val pts = frame * 1_000_000L / 30
+        delayed.addLast(pts to countdown.indexAt(pts, width))
+      }
+      if (frame >= 36) {
+        val (pts, band) = delayed.removeFirst()
+        assertEquals("frame at $pts", when {
+          pts < 1_000_000 -> -1
+          pts < 2_000_000 -> 0
+          else -> 1
+        }, band)
+      }
+    }
+    assertTrue(delayed.isEmpty())
+    val partial = HostCastCompositor.Countdown(400_000L, 60, rows, ByteArray(rows * width * 4))
+    assertEquals(-1, partial.indexAt(399_999L, width))
+    assertEquals(0, partial.indexAt(400_000L, width))
+    assertEquals(0, partial.indexAt(1_400_000L, width))
+  }
+
   @Test fun holdsAndBlanksOnTheFrameGrid() {
     // Pause: the first frame at or after 1.5 s (1.5 s exactly at 30 fps),
     // repeated for half a second on the 30 fps grid.

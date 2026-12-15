@@ -6,6 +6,7 @@
 //! not its pixels or animations. A continuous cast also draws full-frame
 //! cards (next song, waiting, paused, failed) chosen by its producer, with
 //! labels the Host localizes.
+use crate::cast_compositor::{Countdown, Stream};
 use crate::experimental_libav::{ProbeError, live_audio::OverlaySource};
 use crate::native_host::{ApiError, AssetSource};
 use cosmic_text::{
@@ -242,6 +243,9 @@ pub(crate) struct View {
     state: Mutex<ViewState>,
 }
 struct ViewState {
+    next_us: Option<i64>,
+    countdown: Option<Countdown>,
+    slot: i64,
     shown: Option<Frame>,
     generation: u64,
     rgba: Vec<u8>,
@@ -266,6 +270,9 @@ impl View {
             card: Mutex::new(None),
             // Generation 0 is the empty overlay both sides start with.
             state: Mutex::new(ViewState {
+                next_us: None,
+                countdown: None,
+                slot: 0,
                 shown: Some(Frame {
                     labels: hub.labels(),
                     ..Frame::default()
@@ -275,6 +282,28 @@ impl View {
             }),
         }
     }
+    /// Retargets restart the blank frame grid at zero, but never move
+    /// the session deadline. The first displayed second can be partial.
+    pub(super) fn begin_segment(&self, card: Option<Card>, remaining_us: Option<i64>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.slot = 0;
+        state.next_us = match (&card, remaining_us) {
+            (
+                Some(Card::Next {
+                    title: Some(_),
+                    seconds,
+                    ..
+                }),
+                Some(remaining),
+            ) if *seconds > 1 => Some(remaining - i64::from(seconds - 1) * 1_000_000),
+            _ => None,
+        };
+        if state.countdown.take().is_some() || state.next_us.is_some() {
+            state.shown = None;
+        }
+        self.set_card(card);
+    }
+
     /// Replaces the producer's card; drawn under the Host's notices.
     pub(crate) fn set_card(&self, card: Option<Card>) {
         *self.card.lock().unwrap_or_else(|e| e.into_inner()) = card;
@@ -290,11 +319,27 @@ impl View {
         let frame = self.frame();
         if state.shown.as_ref() != Some(&frame) {
             state.rgba = render(&frame, &self.assets, self.width, self.height)?;
+            state.countdown = state
+                .next_us
+                .map(|next_us| {
+                    render_countdown(&frame, &self.assets, self.width, self.height, next_us)
+                })
+                .transpose()?;
             state.shown = Some(frame);
             state.generation += 1;
         }
         Ok(())
     }
+    pub(super) fn publish(&self, stream: &mut dyn Stream, known: u64) -> Result<u64, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.update(&mut state)?;
+        if state.generation != known {
+            stream.set_overlay(&state.rgba, state.countdown.as_ref())?;
+        }
+        Ok(state.generation)
+    }
+
+    #[cfg(test)]
     /// The current image when it changed since `known`: (generation, RGBA).
     pub(crate) fn refresh(&self, known: u64) -> Result<Option<(u64, Vec<u8>)>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -316,7 +361,34 @@ impl OverlaySource for View {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.update(&mut state)
             .map_err(ProbeError::BackendFailure)?;
-        if *generation != state.generation {
+        // composite.c calls overlay exactly once per BLANK slot, before
+        // avcodec_send_frame. An EAGAIN retries the same prepared picture
+        // without another read. Match l2_slot_time's nearest rounding.
+        let state = &mut *state;
+        if let Some(schedule) = &state.countdown {
+            let (num, den) = super::show::FPS;
+            let time = |slot: i64| {
+                (slot * 1_000_000 * i64::from(den) + i64::from(num / 2)) / i64::from(num)
+            };
+            let pts = time(state.slot);
+            let band = schedule.band_index(pts, width);
+            let changed =
+                state.slot > 0 && band != schedule.band_index(time(state.slot - 1), width);
+            if changed {
+                state.generation += 1;
+            }
+            if *generation != state.generation {
+                rgba.copy_from_slice(&state.rgba);
+                if let Some(band) = band {
+                    let offset = schedule.top as usize * width as usize * 4;
+                    let bytes = schedule.rows as usize * width as usize * 4;
+                    rgba[offset..offset + bytes]
+                        .copy_from_slice(&schedule.bands[band * bytes..(band + 1) * bytes]);
+                }
+                *generation = state.generation;
+            }
+            state.slot += 1;
+        } else if *generation != state.generation {
             rgba.copy_from_slice(&state.rgba);
             *generation = state.generation;
         }
@@ -395,6 +467,7 @@ pub(crate) fn prewarm(assets: AssetSource) {
 }
 
 struct Canvas {
+    top: i32,
     width: i32,
     height: i32,
     rgba: Vec<u8>,
@@ -405,8 +478,13 @@ impl Canvas {
         if x < 0 || y < 0 || x >= self.width || y >= self.height || alpha == 0 {
             return;
         }
-        let at = ((y * self.width + x) * 4) as usize;
-        let p = &mut self.rgba[at..at + 4];
+        if y < self.top {
+            return;
+        }
+        let at = (((y - self.top) * self.width + x) * 4) as usize;
+        let Some(p) = self.rgba.get_mut(at..at + 4) else {
+            return;
+        };
         let keep = 255 - alpha;
         for c in 0..3 {
             p[c] = ((u32::from(rgb[c]) * alpha + u32::from(p[c]) * keep + 127) / 255) as u8;
@@ -524,6 +602,57 @@ fn fill(canvas: &mut Canvas, rgb: [u8; 3]) {
     }
 }
 
+fn draw_countdown(fonts: &mut Fonts, canvas: &mut Canvas, labels: &Labels, seconds: u32, s: f32) {
+    let margin = 120. * s;
+    let count = text(
+        fonts,
+        &labels.countdown.replace("{n}", &seconds.to_string()),
+        40. * s,
+        700,
+        canvas.width as f32 - 2. * margin,
+    );
+    draw(fonts, canvas, &count, margin, 480. * s, VALUE);
+}
+
+// Only the countdown line changes once per second. Storing these rows
+// instead of up to 30 full 1080p frames also bounds the JNI copy. Redraw
+// overlapping feedback on top, just as on the first (full) image.
+fn render_countdown(
+    frame: &Frame,
+    assets: &AssetSource,
+    width: u32,
+    height: u32,
+    next_us: i64,
+) -> Result<Countdown, String> {
+    let Some(Card::Next { seconds, .. }) = &frame.card else {
+        return Err("missing countdown card".into());
+    };
+    let s = height as f32 / 1080.;
+    let top = (464. * s).floor() as u32;
+    let rows = (560. * s).ceil() as u32 - top;
+    let bytes = rows as usize * width as usize * 4;
+    let mut canvas = Canvas {
+        top: top as i32,
+        width: width as i32,
+        height: height as i32,
+        rgba: vec![0; bytes],
+    };
+    let mut bands = Vec::with_capacity(bytes * (*seconds - 1) as usize);
+    let mut fonts = fonts(assets)?.lock().unwrap_or_else(|e| e.into_inner());
+    for n in (1..*seconds).rev() {
+        fill(&mut canvas, BACKDROP);
+        draw_countdown(&mut fonts, &mut canvas, &frame.labels, n, s);
+        draw_feedback(&mut fonts, &mut canvas, &frame.model.feedback, s);
+        bands.extend_from_slice(&canvas.rgba);
+    }
+    Ok(Countdown {
+        next_us,
+        top,
+        rows,
+        bands,
+    })
+}
+
 /// Full-frame cards at 1080p coordinates, scaled by `s`.
 fn draw_card(fonts: &mut Fonts, canvas: &mut Canvas, card: &Card, labels: &Labels, s: f32) {
     let width = canvas.width as f32;
@@ -578,14 +707,7 @@ fn draw_card(fonts: &mut Fonts, canvas: &mut Canvas, card: &Card, labels: &Label
                 );
                 draw(fonts, canvas, &who, margin, 400. * s, MUTED);
             }
-            let count = text(
-                fonts,
-                &labels.countdown.replace("{n}", &seconds.to_string()),
-                40. * s,
-                700,
-                line,
-            );
-            draw(fonts, canvas, &count, margin, 480. * s, VALUE);
+            draw_countdown(fonts, canvas, labels, *seconds, s);
             if !later.is_empty() {
                 let head = text(fonts, &labels.later, 30. * s, 600, line);
                 draw(fonts, canvas, &head, margin, 640. * s, MUTED);
@@ -665,6 +787,7 @@ fn draw_card(fonts: &mut Fonts, canvas: &mut Canvas, card: &Card, labels: &Label
 fn render(frame: &Frame, assets: &AssetSource, width: u32, height: u32) -> Result<Vec<u8>, String> {
     let model = &frame.model;
     let mut canvas = Canvas {
+        top: 0,
         width: width as i32,
         height: height as i32,
         rgba: vec![0; width as usize * height as usize * 4],
@@ -754,6 +877,126 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn countdown_pixels_follow_draw_pts_through_36_frames_of_encoder_delay() {
+        use crate::cast_compositor::Unit;
+        use std::collections::VecDeque;
+        const W: u32 = 320;
+        const H: u32 = 180;
+        // Simulate a GL producer 1.2 seconds ahead of its output. Identify
+        // each number by the complete rendered picture, not the model.
+        struct Delayed {
+            expected: Vec<Vec<u8>>,
+            first: Vec<u8>,
+            schedule: Option<Countdown>,
+            drawn: i64,
+            queue: VecDeque<Unit>,
+        }
+        impl Stream for Delayed {
+            fn set_overlay(&mut self, rgba: &[u8], card: Option<&Countdown>) -> Result<(), String> {
+                self.first = rgba.to_vec();
+                self.schedule = card.cloned();
+                Ok(())
+            }
+
+            fn next(&mut self, _: &std::sync::atomic::AtomicBool) -> Result<Option<Unit>, String> {
+                while self.queue.len() <= 36 && self.drawn < 91 {
+                    let pts = self.drawn * 1_000_000 / 30;
+                    let mut pixels = self.first.clone();
+                    if let Some(card) = &self.schedule
+                        && let Some(index) = card.band_index(pts, W)
+                    {
+                        let size = (W * card.rows * 4) as usize;
+                        let start = (W * card.top * 4) as usize;
+                        pixels[start..start + size]
+                            .copy_from_slice(&card.bands[index * size..(index + 1) * size]);
+                    }
+                    let number = self
+                        .expected
+                        .iter()
+                        .position(|image| image == &pixels)
+                        .expect("valid countdown image")
+                        + 1;
+                    self.queue.push_back(Unit {
+                        pts_us: pts,
+                        dts_us: pts,
+                        key: self.drawn == 0,
+                        data: vec![number as u8],
+                    });
+                    self.drawn += 1;
+                }
+                Ok(self.queue.pop_front())
+            }
+        }
+        let hub = Arc::new(Hub::default());
+        hub.set(Model {
+            feedback: vec![Feedback {
+                label: "音量".into(),
+                value: "80%".into(),
+                expires_at_ms: 5000,
+                ..Feedback::default()
+            }],
+            ..Model::default()
+        });
+        let view = View::with_clock(hub, Arc::new(|_| None), W, H, Box::new(|| 100));
+        let card = |seconds| {
+            Some(Card::Next {
+                title: Some("新曲".into()),
+                requester: "A".into(),
+                seconds,
+                later: vec!["B".into()],
+            })
+        };
+        let expected: Vec<_> = (1..=3)
+            .map(|n| {
+                view.set_card(card(n));
+                view.refresh(0).unwrap().unwrap().1
+            })
+            .collect();
+        assert!(expected[0] != expected[1] && expected[1] != expected[2]);
+        let mut encoder = Delayed {
+            expected,
+            first: vec![],
+            schedule: None,
+            drawn: 0,
+            queue: VecDeque::new(),
+        };
+        view.begin_segment(card(3), Some(3_000_000));
+        let mut known = 0;
+        let mut generation = 0;
+        let mut rgba = vec![0; (W * H * 4) as usize];
+        let mut counts = [0; 3];
+        for frame in 0..91 {
+            known = view.publish(&mut encoder, known).unwrap();
+            let unit = encoder.next(&false.into()).unwrap().unwrap();
+            let pts = frame * 1_000_000 / 30;
+            assert_eq!(unit.pts_us, pts);
+            let number = match pts {
+                ..1_000_000 => 3,
+                1_000_000..2_000_000 => 2,
+                _ => 1,
+            };
+            assert_eq!(unit.data, [number as u8], "external frame {frame}");
+            view.read(&mut generation, &mut rgba, W, H).unwrap();
+            assert!(rgba == encoder.expected[number - 1], "libav frame {frame}");
+            counts[3 - number] += 1;
+        }
+        assert_eq!(counts, [30, 30, 31]); // includes the drain frame at 3 s
+        // A retarget with just 1.4 s left starts at 2 and changes at 400 ms.
+        view.begin_segment(card(2), Some(1_400_000));
+        generation = 0;
+        for frame in 0..=12 {
+            view.read(&mut generation, &mut rgba, W, H).unwrap();
+            assert!(
+                rgba == encoder.expected[usize::from(frame < 12)],
+                "retarget frame {frame}"
+            );
+        }
+        view.begin_segment(card(1), Some(250_000));
+        view.read(&mut generation, &mut rgba, W, H).unwrap();
+        assert!(rgba == encoder.expected[0]);
+    }
+
+    #[test]
     fn bundled_font_loads_from_the_mobile_asset_resolver() {
         let assets: AssetSource = Arc::new(|name| {
             assert_eq!(name, "fonts/SourceHanSans-VF.ttf");
@@ -832,6 +1075,7 @@ mod tests {
                         // Render a narrow crop of the real right edge. Check
                         // glyph pixels (brighter than the dark panel) too.
                         let mut canvas = Canvas {
+                            top: 0,
                             width: 400,
                             height: height as i32,
                             rgba: vec![0; 400 * height as usize * 4],
