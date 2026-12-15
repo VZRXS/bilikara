@@ -12,6 +12,8 @@ pub(crate) struct Observation {
     pub written_bps: Option<u64>,
     pub need_bps: Option<u64>,
     pub file_bytes: Option<u64>,
+    pub file_range: Option<(u64, u64)>,
+    pub file_progressing: bool,
     pub lead_ms: Option<i64>,
     pub lag_ms: u64,
     pub pending_ms: u64,
@@ -23,6 +25,31 @@ pub(crate) struct Observation {
 pub(super) struct Readers {
     streams: Mutex<Vec<Weak<Reader>>>,
     last_write: Arc<Mutex<Option<Instant>>>,
+    file: Arc<Mutex<FileWindow>>,
+}
+
+/// Only the newest request can extend its contiguous interval. An old
+/// reader finishing after a Seek must not restore pre-Seek credit.
+#[derive(Default)]
+struct FileWindow {
+    serial: u64,
+    span: Option<(u64, u64)>,
+}
+
+impl FileWindow {
+    fn begin(&mut self, offset: Option<u64>) -> u64 {
+        self.serial = self.serial.wrapping_add(1);
+        self.span = offset.map(|at| match self.span {
+            Some((start, end)) if end == at => (start, end),
+            _ => (at, at),
+        });
+        self.serial
+    }
+}
+
+struct FileWriter {
+    window: Arc<Mutex<FileWindow>>,
+    serial: u64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -32,6 +59,22 @@ pub(crate) struct ReaderActivity {
 }
 
 impl CastEndpoint {
+    pub(crate) fn reset_file_pacing(&self, generation: u64) {
+        let current = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(media) = current.media.as_ref().filter(|m| m.id == generation) {
+            media
+                .readers
+                .file
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .begin(None);
+        }
+    }
+
     /// HEAD, rejected GETs and tail probes never attach. Keep the last
     /// successful write even after a reader leaves, including between ranges.
     pub(crate) fn reader_activity(&self, generation: u64) -> Option<ReaderActivity> {
@@ -60,8 +103,20 @@ impl Readers {
         *self.last_write.lock().unwrap() = Some(Instant::now() - age);
     }
     pub(super) fn attach(&self, cancel: CancellationToken) -> Arc<Reader> {
+        self.attach_at(cancel, None)
+    }
+
+    pub(super) fn attach_at(&self, cancel: CancellationToken, offset: Option<u64>) -> Arc<Reader> {
         let reader = Arc::new(Reader {
             cancel,
+            file: offset.map(|at| FileWriter {
+                serial: self
+                    .file
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .begin(Some(at)),
+                window: self.file.clone(),
+            }),
             last_write: self.last_write.clone(),
             state: Mutex::default(),
         });
@@ -74,6 +129,7 @@ impl Readers {
 
 pub(super) struct Reader {
     cancel: CancellationToken,
+    file: Option<FileWriter>,
     state: Mutex<Progress>,
     last_write: Arc<Mutex<Option<Instant>>>,
 }
@@ -116,6 +172,14 @@ impl Reader {
         p.bytes += size as u64;
         drop(p);
         *self.last_write.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+        if let Some(file) = &self.file {
+            let mut window = file.window.lock().unwrap_or_else(|e| e.into_inner());
+            if window.serial == file.serial
+                && let Some((_, end)) = &mut window.span
+            {
+                *end = end.saturating_add(size as u64);
+            }
+        }
     }
     pub(super) fn complete(&self, mark: (i64, i64), jump: bool) {
         let mut p = self.lock();
@@ -212,6 +276,20 @@ impl Reader {
 }
 
 #[test]
+fn pacing_late_reader_cannot_recredit_a_replaced_file_range() {
+    let readers = Readers::default();
+    let old = readers.attach_at(CancellationToken::new(), Some(0));
+    old.written(500);
+    let new = readers.attach_at(CancellationToken::new(), Some(200));
+    new.written(30);
+    old.written(500);
+    assert_eq!(readers.file.lock().unwrap().span, Some((200, 230)));
+    readers.file.lock().unwrap().begin(None);
+    new.written(70);
+    assert_eq!(readers.file.lock().unwrap().span, None);
+}
+
+#[test]
 fn pacing_pending_file_write_survives_the_five_second_threshold() {
     let reader = Readers::default().attach(CancellationToken::new());
     reader.lock().writing = Some(Instant::now() - Duration::from_secs(6));
@@ -263,7 +341,10 @@ impl Observer {
                 }
             }
         }
-        if readers == 0
+        // A file can play from a previous Range for minutes. Preserve
+        // its size even without a reader so the session can use RelTime.
+        if clock.is_some()
+            && readers == 0
             && media.published.elapsed() >= Duration::from_secs(2)
             && media
                 .readers
@@ -277,6 +358,17 @@ impl Observer {
         Some(Observation {
             readers,
             kind,
+            file_range: if clock.is_none() {
+                media
+                    .readers
+                    .file
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .span
+                    .filter(|(a, b)| a < b)
+            } else {
+                None
+            },
             file_bytes: match &media.body {
                 Body::File(f) => Some(f.length),
                 Body::Live(_) => None,

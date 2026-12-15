@@ -25,6 +25,25 @@ pub struct Sample {
     pub progressing: bool,
 }
 
+/// Estimate buffered time only when the receiver position is inside one
+/// continuous span actually written for this file. Positions are relative
+/// to the published file (a growing L1 file can start after source zero).
+pub fn file_lead_ms(length: u64, span: (u64, u64), duration: f64, position: f64) -> Option<i64> {
+    let (start, end) = span;
+    if !duration.is_finite()
+        || duration <= 0.
+        || !position.is_finite()
+        || position < 0.
+        || start >= end
+        || end > length
+    {
+        return None;
+    }
+    let seconds = |byte: u64| duration * (byte as f64 / length as f64);
+    let lead = seconds(end) - position;
+    (position >= seconds(start) && lead >= 0.).then_some((lead * 1000.).floor() as i64)
+}
+
 impl Sample {
     pub fn health(self) -> Health {
         let ratio = self.ratio_permille;
@@ -288,7 +307,9 @@ impl Policy {
                 .max(p.normal_before_priority);
             let fast = limits.urgent_kbps > URGENT_KBPS;
             if !held {
-                p.urgent_kbps = if fast { p.kbps } else { fallback };
+                // Fast routes start at the same bounded priority rate, then
+                // earn the remainder of the PHY ceiling through healthy samples.
+                p.urgent_kbps = fallback;
                 p.reduced = None;
                 p.healthy = None;
             }
@@ -536,6 +557,33 @@ mod tests {
             assert_eq!(step(p, 11200, None).kbps, 48000);
         }
     }
+    #[test]
+    fn wifi_link_fast_priority_starts_from_fallback_and_ramps() {
+        let mut input = due(0);
+        input.link = Some((5240, 1253));
+        input.delivery.need_bps = Some(12_000_000);
+        let ordinary = Policy {
+            kbps: 8000,
+            stream: input.stream,
+            ..Default::default()
+        };
+        let urgent = ordinary.step(input);
+        assert_eq!(urgent.urgent_kbps, 24000);
+        assert_eq!(
+            urgent
+                .step(Input {
+                    now_ms: 1000,
+                    ..input
+                })
+                .urgent_kbps,
+            36000
+        );
+        input.delivery.need_bps = None;
+        assert_eq!(ordinary.step(input).urgent_kbps, 16000);
+        input.delivery.need_bps = Some(70_000_000);
+        assert_eq!(ordinary.step(input).urgent_kbps, 64000);
+    }
+
     #[test]
     fn wifi_link_fast_path_still_backs_off_and_revokes_priority() {
         let link = Some((5240, 1253));

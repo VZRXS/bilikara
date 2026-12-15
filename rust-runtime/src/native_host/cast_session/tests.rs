@@ -8,6 +8,106 @@ use std::{
     time::Instant,
 };
 
+#[tokio::test]
+async fn pacing_buffered_file_uses_only_fresh_receiver_progress() {
+    use crate::app_state::native_session::NativeSession;
+    use crate::dlna::cast_http::{CastEndpoint, Observation};
+    use bilikara_rust::download_pacing::{Health, Input, Next, Policy};
+
+    let endpoint = CastEndpoint::bind_pipeline().await.unwrap();
+    let mut session = NativeSession::default();
+    session.pacing.endpoint = Some((
+        7,
+        endpoint.observer(),
+        std::net::Ipv4Addr::new(192, 168, 0, 2),
+    ));
+    let cast = &mut session.cast;
+    cast.mode = Mode::File;
+    cast.operation = 7;
+    cast.generation = 3;
+    cast.phase = Phase::Active;
+    cast.output_enabled = true;
+    cast.owns_playback = true;
+    cast.duration = 100.0;
+
+    let range = std::cell::Cell::new(Some((0, 52_500_000)));
+    let observe = |session: &NativeSession, pending_ms| {
+        let sample = Observation {
+            kind: "file",
+            file_bytes: Some(125_000_000),
+            file_range: range.get(),
+            health: if pending_ms >= 500 {
+                Health::FileStall
+            } else {
+                Health::Unknown
+            },
+            readers: usize::from(pending_ms > 0),
+            pending_ms,
+            ..Default::default()
+        };
+        let obs = session.pacing_observation((7, 3), Some(sample)).unwrap();
+        assert_eq!((obs.readers, obs.pending_ms), (sample.readers, pending_ms));
+        let p = Policy::default().step(Input {
+            stream: Some((7, 3)),
+            health: obs.health,
+            delivery: obs.delivery(),
+            next: Some(Next {
+                token: 42,
+                playback: 3,
+                remaining_ms: 29_000,
+            }),
+            downloading: true,
+            ..Default::default()
+        });
+        (obs, p)
+    };
+    let now = Instant::now();
+    for (age, value) in [(10, 12.), (8, 14.), (2, 20.)] {
+        session
+            .cast
+            .observe_file_position(now - Duration::from_secs(age), Some(value));
+        assert_eq!(observe(&session, 0).1.kbps, 4000);
+    }
+    session.cast.observe_file_position(now, Some(22.));
+    for pending in [0, 6100] {
+        let (obs, policy) = observe(&session, pending);
+        assert_eq!(obs.health, Health::Healthy);
+        assert!(!policy.paused);
+        assert_eq!(policy.urgent.unwrap().token, 42);
+        assert_eq!(policy.urgent_kbps, 20_000);
+    }
+    // 100 s, 125 MB, receiver at 22 s. Missing, thin or disjoint
+    // coverage must not turn an actual FileStall into healthy playback.
+    for span in [None, Some((0, 52_498_750)), Some((35_000_000, 125_000_000))] {
+        range.set(span);
+        let (obs, p) = observe(&session, 800);
+        assert_eq!(obs.health, Health::FileStall);
+        assert_eq!(obs.delivery().pending_ms, 800);
+        assert!(p.urgent.is_none());
+        assert!(observe(&session, 6100).1.paused);
+        assert_eq!(observe(&session, 0).1.kbps, 4000);
+    }
+    // L1 starts at source time 20. A quarter of its 80s file is
+    // delivered (20s); the receiver has already played two seconds.
+    session.cast.file_origin = 20.;
+    range.set(Some((0, 31_250_000)));
+    assert_eq!(observe(&session, 800).0.health, Health::FileStall);
+    range.set(Some((0, 34_375_000)));
+    assert_eq!(observe(&session, 800).0.health, Health::Healthy);
+    session.cast.phase = Phase::Recovering;
+    assert_eq!(observe(&session, 0).1.kbps, 4000);
+    session.cast.phase = Phase::Active;
+    session.cast.playback_generation += 1;
+    assert_eq!(observe(&session, 0).1.kbps, 4000);
+    session.cast.observe_file_position(now, Some(23.));
+    session.cast.observe_file_position(now, Some(23.));
+    assert_eq!(observe(&session, 0).1.kbps, 4000);
+    assert!(observe(&session, 6100).1.paused);
+    session.cast.observe_file_position(now, None);
+    assert_eq!(observe(&session, 0).1.kbps, 4000);
+    endpoint.shutdown().await;
+}
+
 #[test]
 fn receivers_needing_scan_authorization_are_projected_without_names_or_connect_targets() {
     let mut state = State::default();

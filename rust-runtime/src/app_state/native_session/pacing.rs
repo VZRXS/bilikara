@@ -148,11 +148,24 @@ impl super::NativeSession {
             });
         }
         if let Some(mut obs) = sample {
-            if let Some(length) = obs.file_bytes
-                && cast.duration.is_finite()
-                && cast.duration > 0.0
-            {
-                obs.need_bps = Some((length as f64 * 8.0 / cast.duration) as u64);
+            if let Some(length) = obs.file_bytes {
+                if cast.duration.is_finite() && cast.duration > 0.0 {
+                    obs.need_bps = Some((length as f64 * 8.0 / cast.duration) as u64);
+                }
+                // Progress alone does not distinguish a full prefetch from
+                // a receiver about to starve after startup or Seek.
+                obs.lead_ms = obs
+                    .file_range
+                    .zip(cast.file_delivery_clock(Instant::now()))
+                    .and_then(|(span, (duration, position))| {
+                        bilikara_rust::download_pacing::file_lead_ms(
+                            length, span, duration, position,
+                        )
+                    });
+                obs.file_progressing = obs.lead_ms.is_some_and(|lead| lead >= 20_000);
+                if obs.file_progressing {
+                    obs.health = Health::Healthy;
+                }
             }
             return Some(obs);
         }
@@ -160,6 +173,22 @@ impl super::NativeSession {
             kind: "gap",
             ..Default::default()
         })
+    }
+}
+
+impl Observation {
+    pub(crate) fn delivery(self) -> Delivery {
+        Delivery {
+            gap: (self.readers == 0 && !self.file_progressing) || self.kind == "recovering",
+            // Keep the actual socket delay on the diagnostic observation.
+            pending_ms: if self.file_progressing {
+                0
+            } else {
+                self.pending_ms
+            },
+            lag_ms: self.lag_ms,
+            need_bps: self.need_bps,
+        }
     }
 }
 
@@ -243,7 +272,7 @@ impl Record {
                 "paused"
             } else if !policy.limited() {
                 "off"
-            } else if o.readers == 0 || o.kind == "recovering" {
+            } else if o.delivery().gap {
                 "recovering"
             } else if policy.urgent.is_some() {
                 "urgent"
@@ -341,12 +370,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
                 .and_then(|sample| sample.current(s.pacing_route(), now));
             let policy = s.pacing.step(Input {
                 link,
-                delivery: Delivery {
-                    gap: obs.readers == 0 || obs.kind == "recovering",
-                    pending_ms: obs.pending_ms,
-                    lag_ms: obs.lag_ms,
-                    need_bps: obs.need_bps,
-                },
+                delivery: obs.delivery(),
                 now_ms: ms,
                 stream: stream.map(|_| (cast.operation, cast.generation)),
                 health: obs.health,
@@ -365,7 +389,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
             policy.limited(),
             policy.urgent.is_some(),
             policy.paused,
-            observation.readers == 0 || observation.kind == "recovering",
+            observation.delivery().gap,
             stats.pacing_enabled,
         );
         if state != mode || ms.saturating_sub(last) >= 1000 {

@@ -2387,6 +2387,7 @@ async fn play_session(
                     // A growing L1 file starts at its keyframe origin: seek the
                     // receiver within it; an earlier target rebuilds (below).
                     Control::Seek(position) if mode == Mode::File && position >= out.receiver_origin => {
+                        endpoint.reset_file_pacing(out.generation);
                         match record(
                             trace,
                             connection,
@@ -4476,9 +4477,8 @@ pub(super) fn seek_applied(at: f64, offset: f64, played: f64) -> bool {
 async fn seek_started_file(
     client: &ControlClient,
     track: &mut Track,
-    trace: &SessionTrace,
-    connection: u64,
-    output_id: u64,
+    (trace, connection, output_id): (&SessionTrace, u64, u64),
+    (endpoint, generation): (&CastEndpoint, u64),
     offset: f64,
     cancel: &CancellationToken,
 ) -> Result<(SeekOutcome, u8), ApiError> {
@@ -4506,6 +4506,7 @@ async fn seek_started_file(
     let mut attempts = 0u8;
     loop {
         attempts += 1;
+        endpoint.reset_file_pacing(generation);
         let sent = record(
             trace,
             connection,
@@ -5108,9 +5109,8 @@ async fn start_output_once(
         match seek_started_file(
             client,
             &mut track,
-            trace,
-            connection,
-            output_id,
+            (trace, connection, output_id),
+            (endpoint, generation),
             target - file_origin,
             cancel,
         )
@@ -5241,6 +5241,7 @@ async fn start_output_once(
             }
         }
         s.duration = duration;
+        s.file_origin = file_origin;
         s.position = clock_origin;
         s.handback_position = None;
         s.file_regenerating = false;
@@ -5537,6 +5538,7 @@ async fn play_replacement_file(
             }, resources.cancel, Some((resources.endpoint, generation, policy))).await)?;
             let mut resumed = position;
             if position > file_origin {
+                resources.endpoint.reset_file_pacing(generation);
                 let mut seek = soap(resources.client.seek(Duration::from_secs_f64(position-file_origin), resources.cancel)).await;
                 if seek.result.as_ref().is_err_and(|e| matches!(e.upnp_code, Some(401 | 710 | 711))) {
                     // The new URI is already playing. A receiver without REL_TIME
@@ -5582,6 +5584,7 @@ async fn play_replacement_file(
     out.seek_settles = out.began + Duration::from_secs(4);
     out.receiver_origin = file_origin;
     update(resources.id, |state| {
+        state.file_origin = file_origin;
         state.position = position;
         state.delivered = true;
     });

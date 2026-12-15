@@ -1067,7 +1067,10 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
             return Ok(());
         }
         if !tail_probe {
-            writer.reader = Some(media.readers.attach(client.cancel.clone()));
+            writer.reader = Some(match &media.body {
+                Body::File(_) => media.readers.attach_at(client.cancel.clone(), Some(offset)),
+                Body::Live(_) => media.readers.attach(client.cancel.clone()),
+            });
         }
         match &media.body {
             Body::File(file) => {

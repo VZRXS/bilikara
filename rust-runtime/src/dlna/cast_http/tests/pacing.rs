@@ -80,6 +80,42 @@ fn pacing_live_stalled_writer_with_a_healthy_lead_keeps_its_budget() {
 }
 
 #[test]
+fn pacing_file_range_tracks_written_bytes_only_and_resets_on_seek() {
+    run(async {
+        let temp = Temp::new();
+        let endpoint = endpoint().await;
+        let media = million_byte_file(&endpoint, &temp, 1);
+        let observer = endpoint.observer();
+        let range = || observer.sample(1).unwrap().file_range;
+        let read = |first: u32, last: u32| {
+            let ep = &endpoint;
+            let uri = &media.uri;
+            async move {
+                let reply =
+                    request(ep, "GET", uri, &format!("Range: bytes={first}-{last}\r\n")).await;
+                assert_eq!(reply.status, 206);
+                assert_eq!(reply.body().await, million_bytes(first..last + 1));
+            }
+        };
+        read(0, 65_535).await;
+        assert_eq!(range(), Some((0, 65_536)));
+        read(990_000, 999_999).await;
+        assert_eq!(range(), Some((0, 65_536)), "tail probe");
+        read(65_536, 199_999).await;
+        assert_eq!(range(), Some((0, 200_000)));
+        read(500_000, 699_999).await;
+        assert_eq!(range(), Some((500_000, 700_000)), "hole after a seek");
+        endpoint.reset_file_pacing(2);
+        assert_eq!(range(), Some((500_000, 700_000)));
+        endpoint.reset_file_pacing(1);
+        assert_eq!(range(), None);
+        read(100_000, 119_999).await;
+        assert_eq!(range(), Some((100_000, 120_000)));
+        endpoint.shutdown().await;
+    })
+}
+
+#[test]
 fn pacing_file_keeps_budget_across_a_64_second_range_gap() {
     run(async {
         use crate::app_state::native_session::NativeSession;
@@ -124,12 +160,17 @@ fn pacing_file_keeps_budget_across_a_64_second_range_gap() {
                 .readers
                 .age_last_write_for_test(Duration::from_secs(64));
         }
-        assert!(observer.sample(1).is_none());
-        let obs = session
-            .pacing_observation((7, 1), observer.sample(1))
-            .unwrap();
+        // Retain the file's demand even after a long prefetch gap. Without
+        // positive receiver progress it must still count as a gap.
+        let sample = observer
+            .sample(1)
+            .expect("published file, no active reader");
+        assert_eq!(sample.file_bytes, Some(1_000_000));
+        assert!(observer.sample(2).is_none());
+        let obs = session.pacing_observation((7, 1), Some(sample)).unwrap();
         assert_eq!(obs.readers, 0);
-        assert_eq!(obs.kind, "gap");
+        assert_eq!(obs.need_bps, Some(4_000_000));
+        assert!(obs.delivery().gap);
         session.cast.output_enabled = false;
         assert!(session.pacing_observation((7, 1), None).is_none());
         endpoint.shutdown().await;

@@ -115,6 +115,7 @@ pub(super) struct FileSample {
 #[derive(Default)]
 pub(crate) struct State {
     pub(super) file_sample: Option<FileSample>,
+    pub(super) file_origin: f64,
     pub(super) handoff: handoff::Handoff,
     /// Last recovery identifier issued (Reconnect::id).
     pub(super) recovery_seq: u64,
@@ -298,6 +299,16 @@ impl State {
             return None;
         }
         self.fresh_file_sample(now)?.advancing
+    }
+
+    pub(crate) fn file_delivery_clock(&self, now: std::time::Instant) -> Option<(f64, f64)> {
+        if self.file_playback_progressing(now) != Some(true) {
+            return None;
+        }
+        Some((
+            self.duration - self.file_origin,
+            self.fresh_file_sample(now)?.position - self.file_origin,
+        ))
     }
 
     fn configure_delivery(&mut self, device: &crate::app_state::cast::Device) {
