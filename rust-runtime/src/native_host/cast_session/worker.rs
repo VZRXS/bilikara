@@ -1403,6 +1403,8 @@ impl Track {
 struct ConsumptionWatch {
     program: u64,
     started: Option<Instant>,
+    previous_rel_time: Option<f64>,
+    clock_advanced: bool,
     clock: Option<(f64, Instant)>,
     idle: Option<Instant>,
 }
@@ -1425,12 +1427,20 @@ impl ConsumptionWatch {
             self.reset();
             self.program = program;
         }
+        // A TV can report zero during startup and then a constant positive
+        // placeholder. Only two positive RelTime samples can prove progress.
+        let measured = measured.filter(|at| *at > 0.0);
+        self.clock_advanced |= self
+            .previous_rel_time
+            .zip(measured)
+            .is_some_and(|(old, at)| at > old);
+        self.previous_rel_time = measured;
         if now.saturating_duration_since(*self.started.get_or_insert(now)) < STARTUP {
             return false;
         }
         // Use fresh receiver observations, never the extrapolated display
         // clock. A frozen decoder may still be accepting new HTTP data.
-        match (self.clock, measured) {
+        match (self.clock, measured.filter(|_| self.clock_advanced)) {
             (Some((old, since)), Some(at)) if at == old => {
                 if now.saturating_duration_since(since) >= IDLE {
                     return true;
@@ -1484,7 +1494,9 @@ impl ConsumptionWatch {
             };
             let now = Instant::now();
             if s.mode == Mode::File {
-                s.observe_file_position(now, measured);
+                // Pacing needs the first observation to recognize the very
+                // first advance, even before the freeze test is armed.
+                s.observe_file_position(now, measured.filter(|at| *at > 0.0));
                 // A missing or stale comparison starts a new window. Even a
                 // backwards jump must then stay fixed for the entire timeout.
                 if s.file_playback_progressing(now) != Some(false) {
@@ -2737,7 +2749,7 @@ async fn play_session(
                 // unreachable receiver. Use the actual keyframe clock for live.
                 // Keep the last observed file position while valid positive
                 // RelTime samples repeat. Do not run ahead of a stuck TV.
-                let file_clock = mode == Mode::File && measured_now.is_some()
+                let file_clock = mode == Mode::File && out.consumption.clock_advanced && measured_now.is_some()
                     && out.last_position.is_some_and(|t| t > 0.0);
                 if !transport_failed && out.clock_running && !out.paused && !out.position_usable && !file_clock {
                     update(id, |s| s.position = bounded_position(out.start + out.began.elapsed().as_secs_f64(), s.duration));
@@ -2884,8 +2896,8 @@ async fn play_session(
                     && delivery.generation == Some(out.generation) && delivery.first_get_written
                     && !out.intentional_stop && !out.paused
                     && transport_observed_at >= out.seek_settles;
-                // Zero may mean unavailable even for a positive source origin.
-                let measured = measured_now.filter(|_| out.last_position.is_some_and(|t| t > 0.0));
+                // Compare valid RelTime observations without a source offset.
+                let measured = measured_now.and(out.last_position);
                 let monitor_http = mode == Mode::Live && !delivery.delivery_complete;
                 if out.consumption.stalled(id, &endpoint, out.generation, watch, monitor_http, measured)? {
                     return Err(error("cast_receiver_stalled"));
@@ -5920,10 +5932,63 @@ mod tests {
                 written: Some(at),
             };
             assert_eq!(
-                watch.stalled_at(1, at, Some(reader), Some(18.0)),
+                watch.stalled_at(
+                    1,
+                    at,
+                    Some(reader),
+                    Some(if second == 0 { 16.0 } else { 18.0 })
+                ),
                 second == 12
             );
         }
+    }
+
+    #[test]
+    fn zero_then_constant_rel_time_does_not_arm_freeze_detection() {
+        for live in [false, true] {
+            let mut watch = ConsumptionWatch::default();
+            let start = Instant::now();
+            let mut sample = |second, pos| {
+                let at = start + Duration::from_secs(second);
+                let reader = live.then_some(ReaderActivity {
+                    attached: true,
+                    written: Some(at),
+                });
+                watch.stalled_at(1, at, reader, Some(pos))
+            };
+            assert!(!sample(0, 0.0));
+            for second in (2..=16).step_by(2) {
+                assert!(!sample(second, 4.0), "zero then placeholder at {second}s");
+            }
+            // Real progress between two positive values enables the check.
+            assert!(!sample(18, 5.0));
+            assert!(!sample(27, 5.0));
+            assert!(sample(28, 5.0));
+        }
+    }
+
+    #[test]
+    fn constant_rel_time_never_arms_a_new_uri_or_program() {
+        let mut watch = ConsumptionWatch::default();
+        let start = Instant::now();
+        let mut sample = |program, second, position| {
+            watch.stalled_at(
+                program,
+                start + Duration::from_secs(second),
+                None,
+                Some(position),
+            )
+        };
+        assert!(!sample(1, 0, 4.0));
+        assert!(!sample(1, 2, 4.0));
+        assert!(!sample(1, 16, 4.0));
+        assert!(!sample(1, 18, 5.0));
+        assert!(sample(1, 28, 5.0));
+        assert!(!sample(2, 30, 6.0));
+        assert!(!sample(2, 32, 6.0));
+        assert!(!sample(2, 46, 6.0));
+        watch.reset();
+        assert!(!watch.clock_advanced);
     }
 
     #[test]

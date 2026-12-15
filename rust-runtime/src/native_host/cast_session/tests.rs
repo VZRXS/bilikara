@@ -173,6 +173,7 @@ struct ReceiverState {
     skip_pulls: usize,
     // Keep answering PLAYING even after the first body reader leaves.
     cut_pull: bool,
+    fixed_rel_time: Option<u64>,
     clients: usize,
     different_peer: bool,
     synchronize_pulls: bool,
@@ -253,6 +254,7 @@ impl Receiver {
             no_pull: false,
             skip_pulls: 0,
             cut_pull: false,
+            fixed_rel_time: None,
             clients: 1,
             different_peer: false,
             synchronize_pulls: false,
@@ -438,7 +440,7 @@ impl Receiver {
                             if let Some(uri) = state.rewrite_on_next_set.take() {
                                 state.track_uri = Some(uri);
                             }
-                            state.position = 0;
+                            state.position = state.fixed_rel_time.unwrap_or(0);
                             String::new()
                         }
                         "Play" => {

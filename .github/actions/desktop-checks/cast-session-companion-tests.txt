@@ -37,6 +37,8 @@ native_host::cast_session::tests::receiver_failures_recover_to_local_and_unsuppo
 native_host::cast_session::tests::receiver_lifecycle_pause_seek_next_natural_end_disconnect_and_cancellation
 native_host::cast_session::tests::receiver_that_drops_seek_is_rebuilt_from_the_keyframe
 native_host::cast_session::tests::round1::automatic_live_retries_current_and_remembers_file_until_disconnect
+native_host::cast_session::tests::round1::constant_rel_time_does_not_interrupt_buffered_file
+native_host::cast_session::tests::round1::constant_rel_time_does_not_interrupt_live_reads
 native_host::cast_session::tests::round1::corrupt_preferences_do_not_block_cast_and_emit_safe_diagnostic
 native_host::cast_session::tests::round1::destructive_session_changes_exit_with_explicit_reason_and_clear_queue_retains_cast
 native_host::cast_session::tests::round1::file_reopen_seeks_only_on_confirmed_rewind_once

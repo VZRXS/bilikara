@@ -268,8 +268,8 @@ impl State {
         })
     }
 
-    // Only a positive, valid RelTime from an eligible PLAYING poll is passed
-    // here, translated to the source timeline. Never sample the Host clock.
+    // Observe the receiver's raw positive RelTime from eligible PLAYING
+    // polls, without adding a source offset or sampling the Host clock.
     fn observe_file_position(&mut self, now: std::time::Instant, measured: Option<f64>) {
         self.file_sample = measured.map(|position| FileSample {
             key: self.file_sample_key(),

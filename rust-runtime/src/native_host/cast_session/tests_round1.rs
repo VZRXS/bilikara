@@ -692,6 +692,66 @@ fn mode(host: &Host, key: &str, mode: &str) {
     host.post("/api/cast/command", json!({"command":"cast.set_device_mode", "device_key":key, "mode":mode, "revision":host.snapshot()["revision"]})).unwrap();
 }
 
+fn constant_rel_time_while_playing(delivery: &str) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    let key = discover(&host, &receiver);
+    mode(&host, &key, delivery);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.duration = 30;
+        r.fixed_rel_time = Some(4);
+    }
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    let first = host.wait(|s| {
+        s["cast"]["phase"] == "active"
+            && s["cast"]["receiver_state"] == "playing"
+            && receiver.state.lock().unwrap().bytes > 0
+    });
+    if first["cast"]["is_paused"] == true {
+        host.command("play");
+    }
+    let (uri, bytes) = {
+        let r = receiver.state.lock().unwrap();
+        (r.uri.clone(), r.bytes)
+    };
+    for _ in 0..16 {
+        thread::sleep(Duration::from_secs(1));
+        let snap = host.snapshot();
+        assert_eq!(
+            snap["cast"]["phase"], "active",
+            "constant RelTime is not a stalled clock"
+        );
+        assert_eq!(first["cast"]["generation"], snap["cast"]["generation"]);
+        let r = receiver.state.lock().unwrap();
+        assert_eq!(r.state, "PLAYING");
+        assert_eq!(r.position, 4);
+        assert_eq!(r.uri, uri);
+    }
+    if delivery == "live" {
+        assert!(receiver.state.lock().unwrap().bytes > bytes);
+    }
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
+}
+
+#[test]
+#[ignore = "requires the same-build cast companion"]
+fn constant_rel_time_does_not_interrupt_buffered_file() {
+    constant_rel_time_while_playing("file");
+}
+
+#[test]
+#[ignore = "requires the same-build cast companion"]
+fn constant_rel_time_does_not_interrupt_live_reads() {
+    constant_rel_time_while_playing("live");
+}
+
 // A successful first GET and a healthy SOAP control plane must not hide
 // the loss of the media connection. Only the first reader cuts out.
 fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
@@ -739,6 +799,10 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
                 s["cast"]["position"] == second as f64
             });
         }
+        host.wait(|_| {
+            with_app(|app| Ok(app.native().cast.file_playback_progressing(Instant::now()))).unwrap()
+                == Some(true)
+        });
         receiver.state.lock().unwrap().no_position = true;
         for _ in 0..30 {
             thread::sleep(Duration::from_secs(1));
@@ -750,6 +814,10 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
             assert_eq!(receiver.state.lock().unwrap().uri, uri);
         }
         receiver.state.lock().unwrap().no_position = false;
+    } else if file {
+        let first_second = if incident { 16 } else { 1 };
+        receiver.state.lock().unwrap().position = first_second;
+        host.wait(|s| s["cast"]["position"] == first_second as f64);
     }
     {
         let mut r = receiver.state.lock().unwrap();
