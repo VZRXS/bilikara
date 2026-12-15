@@ -1,6 +1,6 @@
 //! The native session owns this execution handle. There is one bucket for the
 //! whole Host, including transfers which were already running at cast start.
-use bilikara_rust::download_pacing::{Policy, URGENT_KBPS};
+use bilikara_rust::download_pacing::Policy;
 use std::{
     collections::{HashMap, VecDeque},
     io,
@@ -12,6 +12,7 @@ use std::{
 pub(crate) struct Gate {
     authorized: std::sync::atomic::AtomicU64,
     enabled: std::sync::atomic::AtomicBool,
+    busy: std::sync::atomic::AtomicBool,
     state: Mutex<Bucket>,
     wake: Condvar,
 }
@@ -57,7 +58,7 @@ impl Bucket {
     }
     fn rate(&self, urgent: bool) -> u128 {
         if urgent {
-            self.policy.urgent.map_or(0, |_| URGENT_KBPS as u128)
+            u128::from(self.policy.urgent_kbps)
         } else {
             self.policy.kbps as u128
         }
@@ -66,7 +67,7 @@ impl Bucket {
         let age = self
             .updated
             .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
-        let unrestricted = self.policy.kbps == 0 || age >= Duration::from_secs(2);
+        let unrestricted = !self.policy.limited() || age >= Duration::from_secs(2);
         let urgent = age < Duration::from_secs(1)
             && self
                 .policy
@@ -124,6 +125,7 @@ impl Drop for Track {
                 state.tracks.remove(&self.token);
             }
         }
+        self.gate.sync_activity(&state);
     }
 }
 
@@ -131,6 +133,7 @@ impl Drop for Track {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Stats {
     pub downloading: bool,
+    pub quiet: bool,
     pub active: usize,
     pub waiting: usize,
     pub granted: u64,
@@ -144,7 +147,10 @@ impl Gate {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn track(self: &Arc<Self>, token: u64) -> Arc<Track> {
-        *self.lock().tracks.entry(token).or_default() += 1;
+        let mut state = self.lock();
+        *state.tracks.entry(token).or_default() += 1;
+        self.sync_activity(&state);
+        drop(state);
         Arc::new(Track {
             gate: self.clone(),
             token,
@@ -159,12 +165,30 @@ impl Gate {
     pub fn authorized(&self) -> u64 {
         self.authorized.load(std::sync::atomic::Ordering::Acquire)
     }
+    // Writers serialize under the bucket lock. Cast recovery reads this
+    // under AppState without taking a second lock. A child process that is
+    // already running cannot be paused by the native byte gate.
+    fn sync_activity(&self, state: &Bucket) {
+        let paused = state.policy.paused
+            && state
+                .updated
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        self.busy.store(
+            state.external != 0 || (!state.tracks.is_empty() && !paused),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+    #[cfg(feature = "native-host")]
+    pub fn downloads_quiet(&self) -> bool {
+        !self.busy.load(std::sync::atomic::Ordering::Acquire)
+    }
     #[cfg(feature = "native-host")]
     pub fn stats(&self, token: Option<u64>) -> (Stats, bool) {
         let s = self.lock();
         (
             Stats {
                 downloading: !s.tracks.is_empty(),
+                quiet: self.downloads_quiet(),
                 active: s.slots,
                 external: s.external,
                 waiting: s.pending.iter().map(VecDeque::len).sum(),
@@ -180,10 +204,14 @@ impl Gate {
         let mut state = self.lock();
         let now = Instant::now();
         state.replenish(now);
-        if policy.kbps != state.policy.kbps
-            || policy.urgent.map(|n| n.token) != state.policy.urgent.map(|n| n.token)
+        let changed = policy.urgent.map(|n| n.token) != state.policy.urgent.map(|n| n.token);
+        if changed
+            || policy.kbps != state.policy.kbps
+            || policy.urgent_kbps != state.policy.urgent_kbps
         {
             state.revision = state.revision.wrapping_add(1);
+        }
+        if changed {
             state.credit[1] = 0;
         }
         if policy.kbps < state.policy.kbps {
@@ -191,8 +219,9 @@ impl Gate {
         }
         state.policy = policy;
         self.enabled
-            .store(policy.kbps != 0, std::sync::atomic::Ordering::Release);
+            .store(policy.limited(), std::sync::atomic::Ordering::Release);
         state.updated = Some(now);
+        self.sync_activity(&state);
         state.block_until = now.checked_add(Duration::from_millis(
             policy.block_requests_until.saturating_sub(ms),
         ));
@@ -217,7 +246,8 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let mut state = self.track.gate.lock();
         if self.external {
-            state.external -= 1
+            state.external -= 1;
+            self.track.gate.sync_activity(&state);
         } else {
             state.slots -= 1;
             if self.urgent {
@@ -249,6 +279,7 @@ impl Track {
         let mut s = gate.lock();
         let index = kind as usize;
         let start = Instant::now();
+        let mut watchdog_start = start;
         let id = s.sequence;
         s.sequence = s.sequence.wrapping_add(1);
         s.pending[index].push_back(id);
@@ -262,7 +293,13 @@ impl Track {
             let (unlimited, urgent) =
                 s.admission((gate.authorized() == self.token).then_some(self.token), now);
             let mut wait = Duration::from_millis(50);
-            if unlimited || urgent || s.pending[index].front() == Some(&id) {
+            if s.policy.paused && unlimited {
+                // A stale policy fails open, including the quiet signal.
+                gate.sync_activity(&s);
+            }
+            if s.policy.paused && !unlimited {
+                watchdog_start = now;
+            } else if unlimited || urgent || s.pending[index].front() == Some(&id) {
                 match kind {
                     Permit::Request
                         if unlimited
@@ -277,6 +314,7 @@ impl Track {
                     }
                     Permit::External if unlimited || urgent || s.external == 0 => {
                         s.external += 1;
+                        gate.sync_activity(&s);
                         break Ok(0);
                     }
                     Permit::Read if unlimited => break Ok(requested),
@@ -304,8 +342,11 @@ impl Track {
                 // Queued ranges can legitimately wait for a slow transfer
                 // to release a slot. Only actual byte progress buys time.
                 let progress = match kind {
-                    Permit::Request => s.last_progress.unwrap_or(start).max(start),
-                    _ => start,
+                    Permit::Request => s
+                        .last_progress
+                        .unwrap_or(watchdog_start)
+                        .max(watchdog_start),
+                    _ => watchdog_start,
                 };
                 if now.saturating_duration_since(progress)
                     >= crate::http_downloader::MEDIA_IDLE_TIMEOUT
@@ -392,6 +433,44 @@ mod tests {
     use super::*;
     use bilikara_rust::download_pacing::{Input, Next};
     #[test]
+    fn pacing_pause_blocks_reads_and_requests_but_not_cancellation() {
+        let gate = Arc::new(Gate::default());
+        assert!(gate.downloads_quiet());
+        let track = gate.track(17);
+        assert!(!gate.downloads_quiet());
+        let external = track.request(true, || Ok(())).unwrap();
+        let mut policy = Policy::default();
+        policy.paused = true;
+        gate.publish(policy, 0);
+        assert!(!gate.downloads_quiet());
+        drop(external);
+        assert!(gate.downloads_quiet());
+        assert!(gate.stats(None).0.downloading);
+        for kind in [Permit::Read, Permit::Request, Permit::External] {
+            let mut calls = 0;
+            let result = track.acquire(kind, 65536, || {
+                calls += 1;
+                if calls >= 2 {
+                    Err(io::ErrorKind::Interrupted.into())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        }
+        let policy = Policy::default().step(Input {
+            stream: Some((1, 2)),
+            ..Default::default()
+        });
+        gate.publish(policy, 200);
+        assert!(!gate.downloads_quiet());
+        assert!(track.read_budget(65536, || Ok(())).unwrap().1.is_some());
+        gate.publish(Policy::default(), 400);
+        assert_eq!(track.read_budget(65536, || Ok(())).unwrap(), (65536, None));
+        drop(track);
+        assert!(gate.downloads_quiet());
+    }
+    #[test]
     fn pacing_one_shared_slot_cancel_and_wake_on_cast_end() {
         let gate = Arc::new(Gate::default());
         let a = gate.track(1);
@@ -477,10 +556,57 @@ mod tests {
     }
 
     #[test]
+    fn pacing_pause_expires_and_urgent_lane_revokes_on_a_single_block() {
+        use bilikara_rust::download_pacing::{Delivery, Health};
+        let mut controller = crate::app_state::native_session::pacing::Controller::default();
+        let gate = controller.gate.clone();
+        let track = gate.track(21);
+        let input = |now_ms, pending_ms| Input {
+            now_ms,
+            stream: Some((7, 3)),
+            health: Health::Healthy,
+            downloading: true,
+            next: Some(Next {
+                token: 21,
+                playback: 5,
+                remaining_ms: 15_000,
+            }),
+            delivery: Delivery {
+                pending_ms,
+                need_bps: Some(4_000_000),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        gate.publish(controller.step(input(0, 0)), 0);
+        assert_eq!(gate.authorized(), 21);
+        assert_eq!(gate.lock().rate(true), 8000);
+        assert_eq!(
+            track.read_budget(16384, || Ok(())).unwrap().1.unwrap().lane,
+            1
+        );
+        gate.publish(controller.step(input(200, 1)), 200);
+        assert_eq!(gate.authorized(), 0);
+        assert_eq!(
+            track.read_budget(16384, || Ok(())).unwrap().1.unwrap().lane,
+            0
+        );
+        gate.publish(controller.step(input(5200, 5000)), 5200);
+        assert!(gate.downloads_quiet());
+        gate.lock().updated = Some(Instant::now() - Duration::from_secs(2));
+        assert_eq!(track.read_budget(65536, || Ok(())).unwrap(), (65536, None));
+        assert!(!gate.downloads_quiet());
+    }
+
+    #[test]
     fn pacing_urgent_tracks_share_one_peak_limit() {
         let gate = Arc::new(Gate::default());
         let tracks = [gate.track(21), gate.track(21)];
         let policy = Policy::default().step(Input {
+            delivery: bilikara_rust::download_pacing::Delivery {
+                need_bps: Some(40_000_000),
+                ..Default::default()
+            },
             stream: Some((1, 2)),
             next: Some(Next {
                 playback: 1,

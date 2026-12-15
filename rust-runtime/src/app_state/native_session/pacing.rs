@@ -5,7 +5,7 @@ use crate::{
     dlna::cast_http::{Observation, Observer},
     download_pacing::{Gate, Stats},
 };
-use bilikara_rust::download_pacing::{Health, Input, Next, Policy};
+use bilikara_rust::download_pacing::{Delivery, Health, Input, Next, Policy};
 use std::{
     sync::{
         Arc,
@@ -77,6 +77,47 @@ impl AppState {
     }
 }
 
+impl super::NativeSession {
+    pub(crate) fn pacing_observation(
+        &self,
+        key: (u64, u64),
+        observation: Option<Observation>,
+    ) -> Option<Observation> {
+        use crate::native_host::cast_session::Phase;
+        let cast = &self.cast;
+        // Only an admitted non-loopback endpoint protects this operation.
+        // Retry temporarily releases ownership; explicit Disconnect changes
+        // the operation even though its phase can also be Recovering.
+        if cast.room_held() || self.pacing.endpoint.as_ref()?.0 != cast.operation {
+            return None;
+        }
+        let retry = cast.reconnect.is_some()
+            || cast.phase == Phase::WaitingNetwork
+            || (cast.phase == Phase::Recovering && cast.output_enabled);
+        let sample =
+            observation.filter(|_| key == (cast.operation, cast.generation) && cast.output_enabled);
+        if retry {
+            return Some(Observation {
+                kind: "recovering",
+                ..sample.unwrap_or_default()
+            });
+        }
+        if let Some(mut obs) = sample {
+            if let Some(length) = obs.file_bytes
+                && cast.duration.is_finite()
+                && cast.duration > 0.0
+            {
+                obs.need_bps = Some((length as f64 * 8.0 / cast.duration) as u64);
+            }
+            return Some(obs);
+        }
+        (cast.output_enabled && cast.owns_playback).then_some(Observation {
+            kind: "gap",
+            ..Default::default()
+        })
+    }
+}
+
 impl Controller {
     pub(crate) fn step(&mut self, input: Input) -> Policy {
         self.policy = self.policy.step(input);
@@ -110,6 +151,7 @@ pub(crate) struct Record {
     paced_wait_ms: u64,
     head_waiting: bool,
     urgent_active: bool,
+    downloads_quiet: bool,
 }
 
 impl Record {
@@ -124,9 +166,13 @@ impl Record {
         let rate = |n: u64, last: u64| n.saturating_sub(last).saturating_mul(8000) / elapsed.max(1);
         Self {
             at_ms: 0,
-            output: if policy.kbps == 0 { "off" } else { o.kind },
-            phase: if policy.kbps == 0 {
+            output: if policy.limited() { o.kind } else { "off" },
+            phase: if policy.paused {
+                "paused"
+            } else if !policy.limited() {
                 "off"
+            } else if o.readers == 0 || o.kind == "recovering" {
+                "recovering"
             } else if policy.urgent.is_some() {
                 "urgent"
             } else if o.health >= Health::FileStall {
@@ -143,9 +189,7 @@ impl Record {
             },
             budget_bps: u64::from(policy.kbps) * 1000,
             head_eta_ms: policy.eta_ms,
-            urgent_budget_bps: policy
-                .urgent
-                .map(|_| u64::from(bilikara_rust::download_pacing::URGENT_KBPS) * 1000),
+            urgent_budget_bps: policy.urgent.map(|_| u64::from(policy.urgent_kbps) * 1000),
             media_write_bps: o.written_bps,
             media_need_bps: o.need_bps,
             sent_lead_ms: o.lead_ms,
@@ -160,6 +204,7 @@ impl Record {
             paced_wait_ms: stats.waited_ms.saturating_sub(prev.waited_ms),
             head_waiting: waiting,
             urgent_active: policy.urgent.is_some(),
+            downloads_quiet: stats.quiet,
         }
     }
 }
@@ -184,7 +229,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
     let began = Instant::now();
     let mut last = 0;
     let mut previous = Stats::default();
-    let mut mode = (false, false);
+    let mut mode = (false, false, false, false);
     while !stop.load(Ordering::Acquire) {
         let now = Instant::now();
         let ms = began.elapsed().as_millis() as u64;
@@ -203,8 +248,8 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
             break;
         };
         let observation = meter.and_then(|o| o.sample(key.1));
-        let (stats, running) = gate.stats(head.map(|h| h.token));
-        let Ok((policy, trace)) = with_app(|app| {
+        let (mut stats, running) = gate.stats(head.map(|h| h.token));
+        let Ok((policy, trace, observation)) = with_app(|app| {
             let next = app
                 .pacing_next(now)
                 .filter(|n| running && Some(n.token) == head.map(|h| h.token));
@@ -212,30 +257,41 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
                 .and_then(|_| app.data.as_ref()?.playlist.first())
                 .map(|h| (h.cache_download_current_bytes, h.cache_download_total_bytes));
             let s = app.native();
+            let stream = s.pacing_observation(key, observation);
             let cast = &s.cast;
-            let stream = observation.filter(|_| {
-                key == (cast.operation, cast.generation) && cast.output_enabled && !cast.room_held()
-            });
+            let obs = stream.unwrap_or_default();
             let policy = s.pacing.step(Input {
+                delivery: Delivery {
+                    gap: obs.readers == 0 || obs.kind == "recovering",
+                    pending_ms: obs.pending_ms,
+                    lag_ms: obs.lag_ms,
+                    need_bps: obs.need_bps,
+                },
                 now_ms: ms,
-                stream: stream.map(|_| key),
-                health: stream.unwrap_or_default().health,
+                stream: stream.map(|_| (cast.operation, cast.generation)),
+                health: obs.health,
                 downloading: stats.downloading,
                 next,
                 progress,
             });
-            Ok((policy, cast.trace.clone()))
+            Ok((policy, cast.trace.clone(), obs))
         }) else {
             break;
         };
         gate.publish(policy, ms);
-        let state = (policy.kbps != 0, policy.urgent.is_some());
+        stats.quiet = gate.downloads_quiet();
+        let state = (
+            policy.limited(),
+            policy.urgent.is_some(),
+            policy.paused,
+            observation.readers == 0 || observation.kind == "recovering",
+        );
         if state != mode || ms.saturating_sub(last) >= 1000 {
             if (state.0 || mode.0)
                 && let Some(trace) = trace
             {
                 trace.record_pacing(Record::make(
-                    observation.unwrap_or_default(),
+                    observation,
                     policy,
                     stats,
                     previous,

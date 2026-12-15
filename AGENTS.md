@@ -175,10 +175,11 @@ The shared cast session (`rust-runtime/src/native_host/cast_session/`, state in
 Pure K registration, delivery, control, diagnostics and the store self-test.
 Rust AppState keeps cast download pacing in `native_session` without persisting
 it and gives only the committed waiting head's necessary native downloads
-a shared 64 Mbps priority budget when due or at risk of missing the start.
-Downloads are uncapped when
-there is no outbound cast stream, the controller thread stops, or the budget
-has not been refreshed for 2 seconds.
+a shared priority budget capped at twice the media rate and at 64 Mbps when
+due or at risk of missing the start. Keep protection through reader gaps and
+same-session recovery. Severe stalls pause native reads and new requests.
+Ending the output, controller exit or a budget stale for 2 seconds releases
+both throttling and pauses.
 `media_output`, `player_control_command`, `purek`, `ktv_assistance` and
 `diagnostics.purek` are read-only projections of it with next's field names and
 vocabulary; never store or recompute them elsewhere. Host management uses

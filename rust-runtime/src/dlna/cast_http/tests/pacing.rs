@@ -66,6 +66,112 @@ fn pacing_live_stalled_writer_with_a_healthy_lead_keeps_its_budget() {
 }
 
 #[test]
+fn pacing_file_keeps_budget_across_a_64_second_range_gap() {
+    run(async {
+        use crate::app_state::native_session::NativeSession;
+        let temp = Temp::new();
+        let endpoint = endpoint().await;
+        let _file = million_byte_file(&endpoint, &temp, 1);
+        let mut session = NativeSession::default();
+        session.cast.operation = 7;
+        session.cast.generation = 1;
+        session.cast.duration = 2.;
+        session.cast.output_enabled = true;
+        session.cast.owns_playback = true;
+        session.cast.phase = crate::native_host::cast_session::Phase::Active;
+        let observer = endpoint.observer();
+        // Even with a local file reader, no registered non-loopback DLNA
+        // endpoint means no authority to constrain cache bandwidth.
+        assert!(
+            session
+                .pacing_observation((7, 1), observer.sample(1))
+                .is_none()
+        );
+        session.pacing.endpoint = Some((7, observer.clone()));
+        assert_eq!(
+            session
+                .pacing_observation((7, 1), observer.sample(1))
+                .unwrap()
+                .need_bps,
+            Some(4_000_000)
+        );
+        {
+            let mut current = endpoint.shared.current.lock().unwrap();
+            let media = Arc::get_mut(current.media.as_mut().unwrap()).unwrap();
+            media.published = Instant::now() - Duration::from_secs(65);
+            let reader = media.readers.attach(media.cancel.clone());
+            reader.written(188);
+        }
+        // Simulate the observed break without sleeping in real time.
+        {
+            let current = endpoint.shared.current.lock().unwrap();
+            let media = current.media.as_ref().unwrap();
+            media
+                .readers
+                .age_last_write_for_test(Duration::from_secs(64));
+        }
+        assert!(observer.sample(1).is_none());
+        let obs = session
+            .pacing_observation((7, 1), observer.sample(1))
+            .unwrap();
+        assert_eq!(obs.readers, 0);
+        assert_eq!(obs.kind, "gap");
+        session.cast.output_enabled = false;
+        assert!(session.pacing_observation((7, 1), None).is_none());
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
+fn pacing_disconnected_reader_is_limited_through_recovery_until_disconnect() {
+    run(async {
+        use crate::app_state::native_session::NativeSession;
+        use crate::native_host::cast_session::Phase;
+        use bilikara_rust::download_pacing::{Delivery, Input, Policy};
+        let endpoint = endpoint().await;
+        let mut session = NativeSession::default();
+        session.pacing.endpoint = Some((7, endpoint.observer()));
+        session.cast.operation = 7;
+        session.cast.generation = 1;
+        session.cast.output_enabled = true;
+        session.cast.owns_playback = true;
+        let gate = session.pacing.gate.clone();
+        let track = gate.track(3);
+        for (phase, enabled) in [
+            (Phase::Active, true),
+            (Phase::Recovering, true),
+            (Phase::WaitingNetwork, false),
+        ] {
+            session.cast.phase = phase;
+            session.cast.output_enabled = enabled;
+            session.cast.owns_playback = enabled;
+            let obs = session
+                .pacing_observation((7, 1), None)
+                .expect("same cast, long reader gap");
+            let policy = session.pacing.step(Input {
+                stream: Some((7, 1)),
+                delivery: Delivery {
+                    gap: obs.readers == 0,
+                    ..Default::default()
+                },
+                downloading: true,
+                ..Default::default()
+            });
+            assert_eq!(policy.kbps, 4000);
+            gate.publish(policy, 0);
+            assert!(!gate.downloads_quiet());
+            assert!(track.read_budget(65536, || Ok(())).unwrap().1.is_some());
+        }
+        session.cast.operation += 1;
+        session.cast.phase = Phase::Recovering;
+        assert!(session.pacing_observation((8, 1), None).is_none());
+        gate.publish(Policy::default(), 0);
+        assert_eq!(track.read_budget(65536, || Ok(())).unwrap(), (65536, None));
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
 fn cache_download_yields_to_live_until_next_song_is_due() {
     run(async {
         timeout(Duration::from_secs(35), shared_link())
@@ -115,10 +221,16 @@ async fn shared_link() {
     let track = gate.track(42);
     let advance = |controller: &mut crate::app_state::native_session::pacing::Controller,
                    tick: u64| {
-        use bilikara_rust::download_pacing::{Input, Next};
+        use bilikara_rust::download_pacing::{Delivery, Input, Next};
         let obs = meter.sample(1).expect("live media still serving");
         let now_ms = tick * 20;
         let policy = controller.step(Input {
+            delivery: Delivery {
+                need_bps: obs.need_bps,
+                pending_ms: obs.pending_ms,
+                lag_ms: obs.lag_ms,
+                gap: obs.readers == 0,
+            },
             now_ms,
             stream: Some((1, 1)),
             health: obs.health,
@@ -131,6 +243,13 @@ async fn shared_link() {
             }),
         });
         gate.publish(policy, now_ms);
+        if tick == 400 {
+            assert_eq!(
+                gate.authorized(),
+                42,
+                "head did not enter priority: {policy:?}"
+            );
+        }
     };
     advance(&mut controller, 0);
     let task = tokio::task::spawn_blocking(move || {
@@ -158,15 +277,21 @@ async fn shared_link() {
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut at_due = 0;
     let mut after_due = 0;
+    let mut units = 0;
     for tick in 1..=600 {
         ticks.tick().await;
-        stream
-            .push(CastEvent::Data {
-                bytes: &unit,
-                time_us: tick * 20_000,
-                key: true,
-            })
-            .unwrap();
+        // After four seconds of just-in-time production, refill a three
+        // second lead within the live producer's five-second burst.
+        for _ in 0..if tick == 200 { 151 } else { 1 } {
+            units += 1;
+            stream
+                .push(CastEvent::Data {
+                    bytes: &unit,
+                    time_us: units * 20_000,
+                    key: true,
+                })
+                .unwrap();
+        }
         // The same next song crosses 30 seconds at tick 400. No restart.
         if tick % 10 == 0 {
             advance(&mut controller, tick as u64);
@@ -190,11 +315,6 @@ async fn shared_link() {
                 Err(e) => panic!("{e}"),
             }
         }
-        // Full speed may starve the TV. Add spare airtime in that phase to
-        // measure the override independently of the congestion regression.
-        if tick >= 400 {
-            free = QUOTA;
-        }
         while free > 0 {
             match tv.try_read(&mut buf[..free]) {
                 Ok(0) => panic!("receiver closed early"),
@@ -208,6 +328,7 @@ async fn shared_link() {
         }
     }
     stream.finish(true);
+    gate.publish(Default::default(), 0);
     while sent < SIZE {
         let n = QUOTA.min(SIZE - sent);
         cdn.write_all(&data[..n]).await.unwrap();
@@ -229,11 +350,16 @@ async fn shared_link() {
         jumps, 0,
         "cache traffic starved live delivery, bytes before deadline: {at_due}"
     );
-    assert_eq!(received, 600 * unit.len());
+    assert_eq!(received, 750 * unit.len());
     assert!(at_due < SIZE / 2, "background transfer took the whole link");
+    let target = 150 * unit.len() * 2;
+    let priority = after_due - at_due;
+    eprintln!(
+        "before priority: {at_due} bytes, priority: {priority} bytes in 3 s, target {target}"
+    );
     assert!(
-        after_due - at_due >= 150 * QUOTA * 9 / 10,
-        "next song still throttled"
+        (target * 9 / 10..=target * 11 / 10).contains(&priority),
+        "priority must use twice the media rate, within socket buffering tolerance"
     );
     assert_eq!(sent, SIZE);
     let file = std::fs::read(dst).unwrap();

@@ -11,6 +11,7 @@ pub(crate) struct Observation {
     pub health: Health,
     pub written_bps: Option<u64>,
     pub need_bps: Option<u64>,
+    pub file_bytes: Option<u64>,
     pub lead_ms: Option<i64>,
     pub lag_ms: u64,
     pub pending_ms: u64,
@@ -25,6 +26,10 @@ pub(super) struct Readers {
 }
 
 impl Readers {
+    #[cfg(test)]
+    pub(super) fn age_last_write_for_test(&self, age: Duration) {
+        *self.last_write.lock().unwrap() = Some(Instant::now() - age);
+    }
     pub(super) fn attach(&self, cancel: CancellationToken) -> Arc<Reader> {
         let reader = Arc::new(Reader {
             cancel,
@@ -104,10 +109,9 @@ impl Reader {
         let pending_ms = pending.as_millis() as u64;
         let file = clock.is_none();
         if file
-            && (pending_ms >= 5000
-                || (p.writing.is_none()
-                    && p.last
-                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))))
+            && p.writing.is_none()
+            && p.last
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
         {
             p.history.clear();
             return None;
@@ -157,7 +161,9 @@ impl Reader {
             sample.progressing = point.bytes > old.bytes;
             sample.waiting_ms = point.waited.saturating_sub(old.waited).as_millis() as u64;
             if let Some((then, current)) = old.lead_ms.zip(lead_ms) {
-                sample.lead_loss_ms = (then - current).max(0) as u64;
+                sample.lead_loss_ms = ((then - current).max(0) as u64)
+                    .saturating_mul(1_000_000)
+                    .div_ceil(elapsed.max(1));
             }
             // Compare the same bytes over wall time and over their actual
             // media span. VBR, CBR and changes in TS padding need no preset.
@@ -174,6 +180,13 @@ impl Reader {
         out.health = sample.health();
         Some(out)
     }
+}
+
+#[test]
+fn pacing_pending_file_write_survives_the_five_second_threshold() {
+    let reader = Readers::default().attach(CancellationToken::new());
+    reader.lock().writing = Some(Instant::now() - Duration::from_secs(6));
+    assert!(reader.sample(None).unwrap().pending_ms >= 5000);
 }
 
 impl Observer {
@@ -201,10 +214,18 @@ impl Observer {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let mut worst = None;
+        let mut pending_ms = 0;
+        let mut lag_ms = 0;
+        let mut need_bps = None;
         let mut readers = 0;
         for reader in list.iter().filter_map(Weak::upgrade) {
             if let Some(value) = reader.sample(clock) {
                 readers += 1;
+                pending_ms = pending_ms.max(value.pending_ms);
+                lag_ms = lag_ms.max(value.lag_ms);
+                if let Some(bps) = value.need_bps.filter(|v| *v > 0) {
+                    need_bps = Some(bps.min(need_bps.unwrap_or(bps)));
+                }
                 if worst
                     .as_ref()
                     .is_none_or(|other: &Observation| value.health >= other.health)
@@ -227,6 +248,13 @@ impl Observer {
         Some(Observation {
             readers,
             kind,
+            file_bytes: match &media.body {
+                Body::File(f) => Some(f.length),
+                Body::Live(_) => None,
+            },
+            lag_ms,
+            pending_ms,
+            need_bps,
             ..worst.unwrap_or_default()
         })
     }
