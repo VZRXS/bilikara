@@ -221,11 +221,24 @@ pub(super) fn start_monitor(context: &Arc<HostContext>) -> Result<(), ApiError> 
             let _interface_events = ctx
                 .desktop
                 .then(crate::networking::windows_events::subscribe);
+            let mut next_refresh = Instant::now() + POLL;
             while !ctx.stop.load(Ordering::Acquire) {
-                let Some(reason) = wait_reason(&rx, POLL, COALESCE) else {
+                let wait = next_refresh
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1));
+                let Some(reason) = wait_reason(&rx, wait, COALESCE) else {
                     break;
                 };
-                let _ = refresh_now(&ctx, reason);
+                if ctx.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                crate::app_state::native_session::pacing::refresh_link();
+                // The private PHY sample doesn't advance the network generation
+                // or cause additional QR and network snapshot refreshes.
+                if reason != RefreshReason::Poll || Instant::now() >= next_refresh {
+                    let _ = refresh_now(&ctx, reason);
+                    next_refresh = Instant::now() + POLL;
+                }
             }
         })
         .map_err(|_| unavailable())

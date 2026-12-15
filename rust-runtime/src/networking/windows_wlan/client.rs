@@ -201,6 +201,7 @@ impl Client {
             profile,
             bssid: a.dot11Bssid,
             secure: data.wlanSecurityAttributes.bSecurityEnabled != 0,
+            tx_kbps: a.ulTxRate,
         })
     }
     fn notifications(

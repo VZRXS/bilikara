@@ -618,7 +618,7 @@ mod tests {
         });
     }
     #[test]
-    fn pacing_pause_expires_and_urgent_lane_revokes_on_a_single_block() {
+    fn pacing_pause_expires_and_only_an_actual_stall_revokes_the_lane() {
         use bilikara_rust::download_pacing::{Delivery, Health};
         let mut controller = crate::app_state::native_session::pacing::Controller::default();
         let gate = controller.gate.clone();
@@ -642,12 +642,20 @@ mod tests {
         };
         gate.publish(controller.step(input(0, 0)), 0);
         assert_eq!(gate.authorized(), 21);
-        assert_eq!(gate.lock().rate(true), 8000);
+        assert_eq!(gate.lock().rate(true), 16000);
         assert_eq!(
             track.read_budget(16384, || Ok(())).unwrap().1.unwrap().lane,
             1
         );
-        gate.publish(controller.step(input(200, 1)), 200);
+        gate.publish(controller.step(input(200, 919)), 200);
+        assert_eq!(gate.authorized(), 21);
+        gate.publish(
+            controller.step(Input {
+                health: Health::FileStall,
+                ..input(400, 500)
+            }),
+            400,
+        );
         assert_eq!(gate.authorized(), 0);
         assert_eq!(
             track.read_budget(16384, || Ok(())).unwrap().1.unwrap().lane,
@@ -660,6 +668,47 @@ mod tests {
         assert!(!gate.downloads_quiet());
     }
 
+    #[test]
+    fn wifi_link_bucket_can_supply_a_287_mbps_download_on_fast_wifi() {
+        use bilikara_rust::download_pacing::Health;
+        let fulfilled = |link| {
+            let policy = (0..12).fold(Policy::default(), |p, t| {
+                p.step(Input {
+                    stream: Some((7, 1)),
+                    health: Health::Healthy,
+                    downloading: true,
+                    now_ms: t * 1000,
+                    link,
+                    ..Default::default()
+                })
+            });
+            let now = Instant::now();
+            let mut bucket = Bucket {
+                policy,
+                last: Some(now),
+                ..Default::default()
+            };
+            let mut bytes = 0;
+            for ms in 1..=1000 {
+                bucket.replenish(now + Duration::from_millis(ms));
+                // 287 Mbps offered by the CDN. Charge in at most 16 KiB chunks.
+                let mut demand = 35875;
+                while demand > 0 {
+                    let take = demand.min(16384).min(bucket.credit[0] / BYTE);
+                    if take == 0 {
+                        break;
+                    }
+                    bucket.credit[0] -= take * BYTE;
+                    bytes += take;
+                    demand -= take;
+                }
+            }
+            bytes
+        };
+        assert_eq!(fulfilled(None), 6_000_000);
+        assert_eq!(fulfilled(Some((2462, 206))), 6_000_000);
+        assert_eq!(fulfilled(Some((5240, 1253))), 35_875_000);
+    }
     #[test]
     fn pacing_urgent_tracks_share_one_peak_limit() {
         let gate = Arc::new(Gate::default());

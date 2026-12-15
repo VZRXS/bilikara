@@ -109,6 +109,11 @@ impl SwitchError {
     }
 }
 pub trait WifiPlatform: Send + Sync {
+    /// Frequency (MHz), transmit speed (Mbps) for the cast source address.
+    /// Never scan or request permission from this periodic observation.
+    fn pacing_link(&self, _local: std::net::Ipv4Addr) -> Option<(u32, u32)> {
+        None
+    }
     fn observation(&self) -> Option<crate::cast_platform::WifiObservation> {
         None
     }

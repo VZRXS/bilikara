@@ -176,8 +176,10 @@ Pure K registration, delivery, control, diagnostics and the store self-test.
 Rust AppState persists the default-on, Host-only DLNA download pacing switch
 with player settings. Runtime budgets in `native_session` are ephemeral.
 When enabled, only the committed waiting head's necessary native downloads get
-a shared priority budget capped at twice the media rate and at 64 Mbps when
-due or at risk of missing the start. Keep protection through reader gaps and
+a shared priority budget when due or at risk of missing the start. The default cap preserves the previous
+ordinary budget or twice the media rate up to 64 Mbps, whichever is higher. On a verified fast Wi-Fi
+cast route both ceilings scale with the transmit rate, still subject to
+delivery health and backoff. Keep protection through reader gaps and
 same-session recovery. Severe stalls pause native reads and new requests.
 Ending the output, controller exit or a budget stale for 2 seconds releases
 both throttling and pauses.

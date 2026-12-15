@@ -44,7 +44,7 @@ impl Sample {
             // Only the media watermark establishes pressure on a live stream.
             return match self.lead_ms {
                 _ if self.lag_ms > 0 || self.jump => Health::Danger,
-                Some(lead) if lead < 1500 && self.lead_loss_ms > 0 => Health::Congested,
+                Some(lead) if lead < 1500 && self.lead_loss_ms >= 150 => Health::Congested,
                 Some(lead) if lead < 1000 && self.low_for_ms >= 2000 => Health::Congested,
                 _ if self.lead_loss_ms > 300 => Health::Unknown,
                 Some(lead) if lead >= 1500 => Health::Healthy,
@@ -83,6 +83,8 @@ pub struct Delivery {
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Input {
+    /// Frequency in MHz and current transmit PHY rate in Mbps on the cast route.
+    pub link: Option<(u32, u32)>,
     pub delivery: Delivery,
     pub now_ms: u64,
     pub stream: Option<(u64, u64)>,
@@ -105,11 +107,43 @@ pub struct Policy {
     pub eta_ms: Option<u64>,
     pub paused: bool,
     pub urgent_kbps: u32,
+    normal_before_priority: u32,
     priority_after: u64,
     recovering: bool,
 }
 
 pub const URGENT_KBPS: u32 = 64_000;
+
+/// The PHY rate is a ceiling hint, never evidence that the receiver is healthy.
+/// Both directions share airtime with Wi-Fi overhead and sometimes a second hop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkLimits {
+    pub band: &'static str,
+    pub tx_link_mbps: Option<u32>,
+    pub normal_kbps: u32,
+    pub urgent_kbps: u32,
+}
+impl LinkLimits {
+    pub fn for_link(link: Option<(u32, u32)>) -> Self {
+        let (mhz, tx) = link.unwrap_or_default();
+        let band = match mhz {
+            2400..=2500 => "2.4GHz",
+            4900..=5924 => "5GHz",
+            5925..=7125 => "6GHz",
+            _ => "unknown",
+        };
+        let tx_link_mbps = (1..=100_000).contains(&tx).then_some(tx);
+        let fast = tx_link_mbps
+            .filter(|v| *v >= 400 && matches!(band, "5GHz" | "6GHz"))
+            .map(|v| (v * 250).min(384_000));
+        Self {
+            band,
+            tx_link_mbps,
+            normal_kbps: fast.unwrap_or(48_000),
+            urgent_kbps: fast.unwrap_or(URGENT_KBPS),
+        }
+    }
+}
 
 const RECOVERY_KBPS: u32 = 4000;
 
@@ -173,18 +207,31 @@ impl Policy {
         } else {
             self
         };
+        let limits = LinkLimits::for_link(input.link);
+        p.kbps = p.kbps.min(limits.normal_kbps);
+        p.normal_before_priority = p.normal_before_priority.min(limits.normal_kbps);
         let delivery = input.delivery;
         let severe = delivery.pending_ms >= 5000 || delivery.lag_ms > 2000;
-        // A single blocked send withdraws priority, but does not by itself
-        // halve the regular live budget while the media watermark is healthy.
-        let blocked = delivery.pending_ms > 0 || delivery.lag_ms > 0;
+        // Normal live flow control can block a send for almost a second.
+        // Use the delivery-specific health signal, not a pending socket alone.
+        let blocked =
+            delivery.lag_ms > 0 || matches!(input.health, Health::Danger | Health::FileStall);
         let pressure = input.health >= Health::FileStall;
-        if severe || delivery.gap || (blocked && p.urgent.is_some()) {
+        if severe || delivery.gap {
             return Self {
                 stream: input.stream,
                 paused: severe,
                 recovering: true,
                 kbps: if severe { 0 } else { RECOVERY_KBPS },
+                priority_after: now.saturating_add(2000),
+                ..Self::default()
+            };
+        }
+        if blocked && p.urgent.is_some() {
+            return Self {
+                stream: input.stream,
+                kbps: p.normal_before_priority,
+                reduced: Some(now),
                 priority_after: now.saturating_add(2000),
                 ..Self::default()
             };
@@ -202,7 +249,7 @@ impl Policy {
         p.recovering = false;
         let held = input.next.is_some_and(|next| p.holds(next));
         if !held && p.urgent.take().is_some() {
-            p.kbps = 16000;
+            p.kbps = p.normal_before_priority;
             p.urgent_kbps = 0;
             p.reduced = None;
             p.window = None;
@@ -229,13 +276,19 @@ impl Policy {
         {
             // Latch to this attempt: measuring the boosted rate must not
             // immediately revoke the boost. A seek backwards exits the latch.
-            let ceiling = delivery
+            if !held {
+                p.normal_before_priority = p.kbps;
+            }
+            let fallback = delivery
                 .need_bps
                 .filter(|bps| *bps > 0)
-                .map_or(RECOVERY_KBPS, |bps| {
+                .map_or(16000, |bps| {
                     (bps / 500).clamp(1, u64::from(URGENT_KBPS)) as u32
-                });
+                })
+                .max(p.normal_before_priority);
+            let fast = limits.urgent_kbps > URGENT_KBPS;
             if !held {
+                p.urgent_kbps = if fast { p.kbps } else { fallback };
                 p.reduced = None;
                 p.healthy = None;
             }
@@ -250,9 +303,19 @@ impl Policy {
                 && now.saturating_sub(*p.healthy.get_or_insert(now)) >= 2000
             {
                 p.reduced = None;
+                p.healthy = Some(now);
             }
+            if fast
+                && input.health == Health::Healthy
+                && p.reduced.is_none()
+                && now.saturating_sub(*p.healthy.get_or_insert(now)) >= 1000
+            {
+                p.urgent_kbps = (p.urgent_kbps * 3 / 2).max(8000);
+                p.healthy = Some(now);
+            }
+            let ceiling = if fast { limits.urgent_kbps } else { fallback };
             return Self {
-                urgent_kbps: if p.reduced.is_some() {
+                urgent_kbps: if p.reduced.is_some() || fast {
                     p.urgent_kbps.min(ceiling)
                 } else {
                     ceiling
@@ -301,7 +364,7 @@ impl Policy {
                         p.healthy = Some(now);
                     }
                 } else if now.saturating_sub(since) >= 1000 {
-                    p.kbps = (p.kbps * 3 / 2).min(48000);
+                    p.kbps = (p.kbps * 3 / 2).min(limits.normal_kbps);
                     p.healthy = Some(now);
                 }
             }
@@ -348,11 +411,11 @@ mod tests {
     }
 
     #[test]
-    fn recovery_priority_halves_on_jump_and_ignores_paced_eta() {
+    fn recovery_priority_halves_on_congestion_and_ignores_paced_eta() {
         let mut input = due(0);
         input.delivery.need_bps = Some(40_000_000);
         let p = Policy::default().step(input);
-        input.health = Health::Danger;
+        input.health = Health::Congested;
         input.now_ms = 200;
         let p = p.step(input);
         assert_eq!(p.urgent_kbps, 32000);
@@ -400,7 +463,7 @@ mod tests {
         assert_eq!(
             Sample {
                 lead_ms: Some(1499),
-                lead_loss_ms: 1,
+                lead_loss_ms: 150,
                 ..sample
             }
             .health(),
@@ -421,24 +484,132 @@ mod tests {
         assert_eq!(p.step(active(2800)).kbps, 8000);
     }
     #[test]
-    fn recovery_caps_urgent_at_twice_media_demand() {
+    fn wifi_link_priority_preserves_budget_across_receiver_flow_control() {
+        let ordinary = (0..=3).fold(Policy::default(), |p, t| p.step(active(t * 1000)));
+        let priority = ordinary.step(due(3200));
+        assert_eq!(priority.urgent_kbps, 48000);
+        let mut next = due(3400);
+        next.delivery.pending_ms = 919;
+        assert_eq!(priority.step(next).urgent_kbps, 48000);
+        for health in [Health::Danger, Health::FileStall] {
+            let revoked = priority.step(Input { health, ..next });
+            assert!(revoked.urgent.is_none());
+            assert_eq!(revoked.kbps, 48000);
+        }
+        next.delivery.lag_ms = 1;
+        assert_eq!(priority.step(next).kbps, 48000);
+        let mut unknown = due(0);
+        unknown.delivery.need_bps = None;
+        assert_eq!(Policy::default().step(unknown).urgent_kbps, 16000);
+    }
+    #[test]
+    fn wifi_link_low_watermark_ignores_frame_jitter() {
+        let health = |lead_loss_ms| {
+            Sample {
+                lead_ms: Some(1499),
+                lead_loss_ms,
+                ..Default::default()
+            }
+            .health()
+        };
+        for loss in [1, 40, 149] {
+            assert_eq!(health(loss), Health::Unknown);
+        }
+        assert_eq!(health(150), Health::Congested);
+    }
+    #[test]
+    fn wifi_link_caps_and_roaming_are_live_not_latched() {
+        let step = |p: Policy, t, link| p.step(Input { link, ..active(t) });
+        for (link, expected) in [
+            (None, 48000),
+            (Some((2462, 206)), 48000),
+            (Some((2462, 1253)), 48000),
+            (Some((5240, 206)), 48000),
+            (Some((5240, 0)), 48000),
+            (Some((0, 1253)), 48000),
+            (Some((5240, 1253)), 313250),
+            (Some((6115, 2593)), 384000),
+        ] {
+            let p = (0..12).fold(Policy::default(), |p, t| step(p, t * 1000, link));
+            assert_eq!(p.kbps, expected, "{link:?}");
+            assert_eq!(step(p, 11200, Some((2462, 206))).kbps, 48000);
+            assert_eq!(step(p, 11200, None).kbps, 48000);
+        }
+    }
+    #[test]
+    fn wifi_link_fast_path_still_backs_off_and_revokes_priority() {
+        let link = Some((5240, 1253));
+        let fast = |t| Input { link, ..active(t) };
+        let p = (0..12).fold(Policy::default(), |p, t| p.step(fast(t * 1000)));
+        let slow = p.step(Input {
+            health: Health::Danger,
+            ..fast(11200)
+        });
+        assert_eq!(slow.kbps, 156625);
+        assert_eq!(slow.step(fast(11400)).kbps, 156625);
+        let due = |t| Input { link, ..due(t) };
+        let urgent = p.step(due(11200));
+        assert_eq!(urgent.urgent_kbps, 313250);
+        assert_eq!(
+            urgent
+                .step(Input {
+                    link: None,
+                    ..due(11400)
+                })
+                .urgent_kbps,
+            48000
+        );
+        assert_eq!(
+            urgent
+                .step(Input {
+                    health: Health::Congested,
+                    ..due(11400)
+                })
+                .urgent_kbps,
+            156625
+        );
+        let mut wait = due(11400);
+        wait.delivery.pending_ms = 919;
+        assert_eq!(urgent.step(wait).urgent_kbps, 313250);
+        wait.health = Health::Danger;
+        let withdrawn = urgent.step(wait);
+        assert!(withdrawn.urgent.is_none());
+        assert_eq!(withdrawn.kbps, 313250);
+        wait.delivery.pending_ms = 5000;
+        assert!(urgent.step(wait).paused);
+        let first = Policy::default().step(due(0));
+        assert_eq!(first.urgent_kbps, 16000);
+        assert_eq!(
+            (1..12)
+                .fold(first, |p, t| p.step(due(t * 1000)))
+                .urgent_kbps,
+            313250
+        );
+    }
+    #[test]
+    fn recovery_caps_urgent_at_twice_media_demand_or_prior_budget() {
         let mut input = due(0);
-        assert_eq!(Policy::default().step(input).urgent_kbps, 7000);
+        assert_eq!(Policy::default().step(input).urgent_kbps, 16000);
+        input.delivery.need_bps = Some(12_000_000);
+        assert_eq!(Policy::default().step(input).urgent_kbps, 24000);
         input.delivery.need_bps = Some(55_000_000);
         assert_eq!(Policy::default().step(input).urgent_kbps, 64000);
     }
 
     #[test]
-    fn recovery_withdraws_urgent_on_first_pending_or_lag() {
+    fn recovery_withdraws_urgent_on_file_stall_or_live_lag() {
         let priority = Policy::default().step(due(0));
         assert!(priority.urgent.is_some());
-        for (pending_ms, lag_ms) in [(1, 0), (0, 1)] {
+        for (pending_ms, lag_ms) in [(500, 0), (0, 1)] {
             let mut input = due(200);
+            if pending_ms >= 500 {
+                input.health = Health::FileStall;
+            }
             input.delivery.pending_ms = pending_ms;
             input.delivery.lag_ms = lag_ms;
             let blocked = priority.step(input);
             assert!(blocked.urgent.is_none());
-            assert!(blocked.kbps > 0 && blocked.kbps <= 4000);
+            assert_eq!(blocked.kbps, 16000);
             assert!(blocked.step(due(400)).urgent.is_none());
             assert!(blocked.step(due(2400)).urgent.is_some());
         }

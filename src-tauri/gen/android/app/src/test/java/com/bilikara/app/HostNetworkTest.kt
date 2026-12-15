@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HostNetworkTest {
+  @Test fun pacingLinkOnlyReturnsFrequencyAndTransmitRateWithoutRequestingPermissions() {
+    assertArrayEquals(longArrayOf(5240, 1253), pacingLinkResult(35) { 5240 to 1253 })
+    assertArrayEquals(longArrayOf(2462, 206), pacingLinkResult(29) { 2462 to 206 })
+    assertEquals(0, pacingLinkResult(35) { null }.size)
+    assertEquals(0, pacingLinkResult(35) { 5240 to -1 }.size)
+    assertEquals(0, pacingLinkResult(35) { throw SecurityException() }.size)
+    var calls = 0
+    assertEquals(0, pacingLinkResult(28) { calls++; 5240 to 1253 }.size)
+    assertEquals(0, calls)
+  }
+
   @Test fun settingsActionAndReplyFollowSystemVersion() {
     val actions = mutableListOf<String>()
     assertEquals("wifi_settings", openHostWifiSettings(28) { actions.add(it) })

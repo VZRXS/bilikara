@@ -87,7 +87,7 @@ fn pacing_file_keeps_budget_across_a_64_second_range_gap() {
                 .pacing_observation((7, 1), observer.sample(1))
                 .is_none()
         );
-        session.pacing.endpoint = Some((7, observer.clone()));
+        session.pacing.endpoint = Some((7, observer.clone(), Ipv4Addr::new(192, 168, 10, 12)));
         assert_eq!(
             session
                 .pacing_observation((7, 1), observer.sample(1))
@@ -130,7 +130,7 @@ fn pacing_disconnected_reader_is_limited_through_recovery_until_disconnect() {
         use bilikara_rust::download_pacing::{Delivery, Input, Policy};
         let endpoint = endpoint().await;
         let mut session = NativeSession::default();
-        session.pacing.endpoint = Some((7, endpoint.observer()));
+        session.pacing.endpoint = Some((7, endpoint.observer(), Ipv4Addr::new(192, 168, 10, 12)));
         session.cast.operation = 7;
         session.cast.generation = 1;
         session.cast.output_enabled = true;
@@ -225,6 +225,7 @@ async fn shared_link() {
         let obs = meter.sample(1).expect("live media still serving");
         let now_ms = tick * 20;
         let policy = controller.step(Input {
+            link: None,
             delivery: Delivery {
                 need_bps: obs.need_bps,
                 pending_ms: obs.pending_ms,
@@ -250,8 +251,9 @@ async fn shared_link() {
                 "head did not enter priority: {policy:?}"
             );
         }
+        policy.kbps as usize
     };
-    advance(&mut controller, 0);
+    let mut ordinary = advance(&mut controller, 0);
     let task = tokio::task::spawn_blocking(move || {
         download_to_path_cancellable(&request, &AtomicBool::new(false), Some(track), |_, _| true)
             .unwrap()
@@ -273,8 +275,12 @@ async fn shared_link() {
     let data = vec![0x59; QUOTA];
     let mut buf = vec![0; QUOTA];
     let unit = packet(256, 1, true).repeat(112); // 8.42 Mbps, one key unit per tick
+    // The media timestamps, quota and due time use a fixed 20 ms timeline.
+    // Delay reschedules relative to each late wake (400 ticks took 12.52 s
+    // on Windows); catch up to the original schedule instead.
+    let started = Instant::now();
     let mut ticks = tokio::time::interval(TICK);
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
     let mut at_due = 0;
     let mut after_due = 0;
     let mut units = 0;
@@ -292,9 +298,20 @@ async fn shared_link() {
                 })
                 .unwrap();
         }
+        if tick == 400 {
+            let elapsed = started.elapsed().as_millis();
+            eprintln!("shared link tick 400 at {elapsed} ms");
+            assert!(
+                (7800..=8800).contains(&elapsed),
+                "fixture clock drift: {elapsed} ms"
+            );
+        }
         // The same next song crosses 30 seconds at tick 400. No restart.
         if tick % 10 == 0 {
-            advance(&mut controller, tick as u64);
+            let budget = advance(&mut controller, tick as u64);
+            if tick < 400 {
+                ordinary = budget;
+            }
         }
         if tick == 400 {
             at_due = sent;
@@ -352,14 +369,14 @@ async fn shared_link() {
     );
     assert_eq!(received, 750 * unit.len());
     assert!(at_due < SIZE / 2, "background transfer took the whole link");
-    let target = 150 * unit.len() * 2;
+    let target = (150 * unit.len() * 2).max(ordinary * 3000 / 8);
     let priority = after_due - at_due;
     eprintln!(
         "before priority: {at_due} bytes, priority: {priority} bytes in 3 s, target {target}"
     );
     assert!(
         (target * 9 / 10..=target * 11 / 10).contains(&priority),
-        "priority must use twice the media rate, within socket buffering tolerance"
+        "priority must use the higher of twice the media rate and the prior budget"
     );
     assert_eq!(sent, SIZE);
     let file = std::fs::read(dst).unwrap();

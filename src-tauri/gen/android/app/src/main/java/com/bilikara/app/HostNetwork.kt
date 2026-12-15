@@ -62,6 +62,13 @@ internal fun scanResult(status: Long, rows: List<WifiAccessPoint>, current: Int,
   return result
 }
 
+internal fun pacingLinkResult(sdk: Int, read: () -> Pair<Int, Int>?): LongArray {
+  if (sdk < 29) return longArrayOf()
+  val (frequency, tx) = try { read() } catch (_: SecurityException) { null } ?: return longArrayOf()
+  if (frequency <= 0 || tx <= 0) return longArrayOf()
+  return longArrayOf(frequency.toLong(), tx.toLong())
+}
+
 /** Process-owned JNI adapter. Only created in the Host process. */
 internal class HostNetwork(private val context: Context) {
   private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -96,6 +103,25 @@ internal class HostNetwork(private val context: Context) {
       ssid?.let { WifiAccessPoint(it, address, result.frequency, result.level, result.timestamp / 1000) }
     }
     return currentSsidRows(info.ssid, points, SystemClock.elapsedRealtime())
+  }
+
+  // Route-bound, two numbers only. No network identifiers, scan or permission prompt.
+  @Suppress("DEPRECATION")
+  fun pacingLink(local: Long): LongArray = pacingLinkResult(Build.VERSION.SDK_INT) {
+    if (Build.VERSION.SDK_INT < 29) return@pacingLinkResult null
+    for (network in connectivity.allNetworks) {
+      val caps = connectivity.getNetworkCapabilities(network) ?: continue
+      if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+          caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+      val links = connectivity.getLinkProperties(network) ?: continue
+      if (links.linkAddresses.none { row ->
+          val bytes = row.address.address
+          bytes.size == 4 && bytes.fold(0L) { ip, byte -> (ip shl 8) or (byte.toLong() and 255L) } == local
+        }) continue
+      val info = if (Build.VERSION.SDK_INT >= 31) caps.transportInfo as? WifiInfo else connection()
+      if (info != null) return@pacingLinkResult info.frequency to info.txLinkSpeedMbps
+    }
+    null
   }
 
   // Private JNI tuple. Only Rust's session-salted hash leaves the process.

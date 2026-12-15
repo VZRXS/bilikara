@@ -5,7 +5,8 @@ use crate::{
     dlna::cast_http::{Observation, Observer},
     download_pacing::{Gate, Stats},
 };
-use bilikara_rust::download_pacing::{Delivery, Health, Input, Next, Policy};
+use bilikara_rust::download_pacing::{Delivery, Health, Input, LinkLimits, Next, Policy};
+use std::net::Ipv4Addr;
 use std::{
     sync::{
         Arc,
@@ -17,9 +18,44 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Controller {
     pub gate: Arc<Gate>,
-    pub endpoint: Option<(u64, Observer)>,
+    pub endpoint: Option<(u64, Observer, Ipv4Addr)>,
+    wifi: Option<WifiSample>,
     pub observed: Option<(u64, Instant)>,
     policy: Policy,
+}
+
+#[derive(Clone, Copy)]
+struct WifiSample {
+    route: (u64, Ipv4Addr),
+    at: Instant,
+    link: (u32, u32),
+}
+
+impl WifiSample {
+    fn current(self, route: Option<(u64, Ipv4Addr)>, now: Instant) -> Option<(u32, u32)> {
+        (Some(self.route) == route
+            && now.saturating_duration_since(self.at) < Duration::from_secs(3))
+        .then_some(self.link)
+    }
+}
+
+// Reuse the LAN monitor; a slow OS query must not stall the 200 ms byte gate.
+pub(crate) fn refresh_link() {
+    let Some(platform) = crate::network_platform::wifi() else {
+        return;
+    };
+    let Ok(Some(route)) = with_app(|app| Ok(app.native().pacing_route())) else {
+        return;
+    };
+    let at = Instant::now();
+    let link = platform.pacing_link(route.1);
+    let _ = with_app(|app| {
+        let session = app.native();
+        if session.pacing_route() == Some(route) {
+            session.pacing.wifi = link.map(|link| WifiSample { route, at, link });
+        }
+        Ok(())
+    });
 }
 
 impl AppState {
@@ -78,6 +114,14 @@ impl AppState {
 }
 
 impl super::NativeSession {
+    fn pacing_route(&self) -> Option<(u64, Ipv4Addr)> {
+        let (op, _, local) = self.pacing.endpoint.as_ref()?;
+        (*op == self.cast.operation
+            && self.cast.output_enabled
+            && !self.cast.room_held()
+            && self.pacing.gate.pacing_enabled())
+        .then_some((*op, *local))
+    }
     pub(crate) fn pacing_observation(
         &self,
         key: (u64, u64),
@@ -134,6 +178,10 @@ pub(crate) struct Record {
     output: &'static str,
     phase: &'static str,
     health: &'static str,
+    band: &'static str,
+    tx_link_mbps: Option<u32>,
+    ceiling_bps: u64,
+    urgent_ceiling_bps: u64,
     budget_bps: u64,
     head_eta_ms: Option<u64>,
     urgent_budget_bps: Option<u64>,
@@ -163,6 +211,7 @@ impl Record {
         prev: Stats,
         elapsed: u64,
         waiting: bool,
+        limits: LinkLimits,
     ) -> Self {
         let rate = |n: u64, last: u64| n.saturating_sub(last).saturating_mul(8000) / elapsed.max(1);
         let policy = if stats.pacing_enabled {
@@ -173,6 +222,10 @@ impl Record {
         Self {
             at_ms: 0,
             cast_download_pacing_enabled: stats.pacing_enabled,
+            band: limits.band,
+            tx_link_mbps: limits.tx_link_mbps,
+            ceiling_bps: u64::from(limits.normal_kbps) * 1000,
+            urgent_ceiling_bps: u64::from(limits.urgent_kbps) * 1000,
             output: if policy.limited() { o.kind } else { "off" },
             phase: if policy.paused {
                 "paused"
@@ -248,15 +301,17 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
                 .pacing
                 .endpoint
                 .as_ref()
-                .filter(|(op, _)| *op == cast.operation && cast.output_enabled && !cast.room_held())
-                .map(|(_, meter)| meter.clone());
+                .filter(|(op, _, _)| {
+                    *op == cast.operation && cast.output_enabled && !cast.room_held()
+                })
+                .map(|(_, meter, _)| meter.clone());
             Ok(((cast.operation, cast.generation), observer, head))
         }) else {
             break;
         };
         let observation = meter.and_then(|o| o.sample(key.1));
         let (mut stats, running) = gate.stats(head.map(|h| h.token));
-        let Ok((policy, trace, observation)) = with_app(|app| {
+        let Ok((policy, trace, observation, limits)) = with_app(|app| {
             let next = app
                 .pacing_next(now)
                 .filter(|n| running && Some(n.token) == head.map(|h| h.token));
@@ -267,7 +322,12 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
             let stream = s.pacing_observation(key, observation);
             let cast = &s.cast;
             let obs = stream.unwrap_or_default();
+            let link = s
+                .pacing
+                .wifi
+                .and_then(|sample| sample.current(s.pacing_route(), now));
             let policy = s.pacing.step(Input {
+                link,
                 delivery: Delivery {
                     gap: obs.readers == 0 || obs.kind == "recovering",
                     pending_ms: obs.pending_ms,
@@ -281,7 +341,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
                 next,
                 progress,
             });
-            Ok((policy, cast.trace.clone(), obs))
+            Ok((policy, cast.trace.clone(), obs, LinkLimits::for_link(link)))
         }) else {
             break;
         };
@@ -306,6 +366,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
                     previous,
                     ms.saturating_sub(last),
                     head.is_some() && !running,
+                    limits,
                 ));
             }
             previous = stats;
@@ -313,6 +374,45 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
             mode = state;
         }
         std::thread::sleep(Duration::from_millis(200).saturating_sub(now.elapsed()));
+    }
+}
+
+#[test]
+fn wifi_link_is_route_scoped_fresh_and_anonymous() {
+    let at = Instant::now();
+    let route = (3, Ipv4Addr::new(192, 168, 10, 12));
+    let sample = WifiSample {
+        route,
+        at,
+        link: (5240, 1253),
+    };
+    assert_eq!(sample.current(Some(route), at), Some(sample.link));
+    assert_eq!(sample.current(Some((4, route.1)), at), None);
+    assert_eq!(sample.current(Some((3, Ipv4Addr::LOCALHOST)), at), None);
+    assert_eq!(
+        sample.current(Some(route), at + Duration::from_secs(3)),
+        None
+    );
+    for (link, band, tx, cap) in [
+        (Some(sample.link), "5GHz", Some(1253), 313_250_000),
+        (Some((2462, 206)), "2.4GHz", Some(206), 48_000_000),
+        (None, "unknown", None, 48_000_000),
+    ] {
+        let record = Record::make(
+            Observation::default(),
+            Policy::default(),
+            Stats::default(),
+            Stats::default(),
+            1000,
+            false,
+            LinkLimits::for_link(link),
+        );
+        let value = serde_json::json!(record);
+        assert_eq!(value["band"], band);
+        assert_eq!(value["tx_link_mbps"], serde_json::json!(tx));
+        assert_eq!(value["ceiling_bps"], cap);
+        assert!(!value.to_string().contains("ssid"));
+        assert!(!value.to_string().contains(&route.1.to_string()));
     }
 }
 

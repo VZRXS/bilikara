@@ -1816,7 +1816,7 @@ async fn play_session(
         with_app(|app| {
             let session = app.native();
             if session.cast.operation == id {
-                session.pacing.endpoint = Some((id, endpoint.observer()));
+                session.pacing.endpoint = Some((id, endpoint.observer(), renderer.local_address));
             }
             Ok(())
         })?;

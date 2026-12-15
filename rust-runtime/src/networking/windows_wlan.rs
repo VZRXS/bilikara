@@ -19,6 +19,7 @@ struct Link {
     profile: Vec<u16>,
     bssid: [u8; 6],
     secure: bool,
+    tx_kbps: u32,
 }
 impl Link {
     fn native_ssid(&self) -> DOT11_SSID {
@@ -137,6 +138,21 @@ fn capability(error: SwitchError) -> Capability {
     }
 }
 impl WifiPlatform for WindowsWifi {
+    fn pacing_link(&self, local: std::net::Ipv4Addr) -> Option<(u32, u32)> {
+        let id = crate::networking::adapter_id(local)?;
+        let client = Client::open().ok()?;
+        // The existing client checks access before querying the association.
+        // Only inspect cached BSS observations, never request an active scan.
+        let link = client.link(id).ok()?;
+        let mhz = client
+            .bss(&link)
+            .ok()?
+            .into_iter()
+            .find(|r| r.bssid == link.bssid)?
+            .frequency;
+        let tx = link.tx_kbps / 1000;
+        (tx > 0).then_some((mhz, tx))
+    }
     fn capability(&self) -> Capability {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).capability
     }

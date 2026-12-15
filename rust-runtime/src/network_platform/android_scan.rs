@@ -3,6 +3,14 @@ use super::{Band, Scan, ScanSource, ScanStatus, physical_ap_count, valid_bssid};
 use crate::cast_platform::WifiObservation;
 use std::time::{Duration, Instant};
 
+pub fn pacing_link(values: &[i64]) -> Option<(u32, u32)> {
+    let &[freq, tx] = values else {
+        return None;
+    };
+    band(freq)?;
+    (tx > 0).then_some((freq as u32, u32::try_from(tx).ok()?))
+}
+
 fn band(mhz: i64) -> Option<Band> {
     match mhz {
         2400..=2500 => Some(Band::Ghz24),
@@ -86,6 +94,20 @@ pub fn scan_result(values: &[i64], now: Instant) -> Scan {
 mod tests {
     use super::*;
 
+    #[test]
+    fn wifi_link_jni_tuple_never_accepts_scan_rows_or_invalid_rates() {
+        assert_eq!(pacing_link(&[5240, 1253]), Some((5240, 1253)));
+        for values in [
+            &[][..],
+            &[5240],
+            &[5240, 0],
+            &[5240, -1],
+            &[i64::MAX, 200],
+            &[5240, 1253, 1],
+        ] {
+            assert_eq!(pacing_link(values), None);
+        }
+    }
     fn scan_values(code: i64, rows: &[[i64; 4]]) -> Vec<i64> {
         let mut values = vec![code, 2412];
         values.extend_from_slice(rows.as_flattened());

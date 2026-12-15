@@ -27,6 +27,7 @@ object HostCastPlatform {
   private lateinit var network: HostNetwork
   @JvmStatic @Keep external fun nativeNetworkChanged(kind: Int)
   @JvmStatic @Keep fun wifiObservation(): LongArray = network.observation()
+  @JvmStatic @Keep fun wifiPacingLink(local: Long): LongArray = network.pacingLink(local)
   @JvmStatic @Keep fun detectSameSsid(timeoutMs: Long): LongArray = network.detect(timeoutMs)
   private var activity = WeakReference<Activity>(null)
   @Volatile private var activityState = "initializing"

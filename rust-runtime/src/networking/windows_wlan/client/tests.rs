@@ -10,6 +10,7 @@ fn link() -> Link {
         profile: vec![70, 0],
         bssid: ORIGINAL,
         secure: true,
+        tx_kbps: 206_000,
     }
 }
 

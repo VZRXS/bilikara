@@ -111,6 +111,11 @@ impl CastPlatform for AndroidCast {
 }
 
 impl WifiPlatform for AndroidCast {
+    fn pacing_link(&self, local: std::net::Ipv4Addr) -> Option<(u32, u32)> {
+        android_scan::pacing_link(
+            &self.wifi_values("wifiPacingLink", Some(i64::from(u32::from(local)))),
+        )
+    }
     fn detect(&self, deadline: Instant) -> Scan {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let timeout = remaining.as_millis().min(8000) as i64;
