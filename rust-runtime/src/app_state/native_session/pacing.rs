@@ -22,6 +22,7 @@ pub(crate) struct Controller {
     wifi: Option<WifiSample>,
     pub observed: Option<(u64, Instant)>,
     policy: Policy,
+    download_active: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -163,6 +164,17 @@ impl super::NativeSession {
 }
 
 impl Controller {
+    // A low budget or a gap between Range requests is not a pause.
+    pub(crate) fn observe_download(
+        &mut self,
+        cast: &crate::native_host::cast_session::State,
+        quiet: bool,
+    ) {
+        if std::mem::replace(&mut self.download_active, !quiet) && quiet {
+            cast.download_released();
+        }
+    }
+
     pub(crate) fn step(&mut self, input: Input) -> Policy {
         self.policy = self.policy.step(input);
         self.gate
@@ -321,6 +333,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
             let s = app.native();
             let stream = s.pacing_observation(key, observation);
             let cast = &s.cast;
+            s.pacing.observe_download(cast, stats.quiet);
             let obs = stream.unwrap_or_default();
             let link = s
                 .pacing

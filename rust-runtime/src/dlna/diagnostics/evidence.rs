@@ -77,6 +77,8 @@ pub(crate) struct TransportPoll {
     pub receiver_position_s: Option<f64>,
     pub state: Option<&'static str>,
     pub position_advanced: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_reopen: Option<&'static str>,
     pub position_duration_ratio: Option<f64>,
     pub elapsed_ms: u64,
     pub transport_error: Option<&'static str>,

@@ -21,23 +21,27 @@ fn live_reconnect_bridges_only_two_seconds_of_the_current_generation() {
             media.readers.attach(media.cancel.clone())
         };
         reader.writing();
-        assert_eq!(endpoint.last_reader_write(1), None);
+        let initial = endpoint.reader_activity(1).unwrap();
+        assert!(initial.attached);
+        assert_eq!(initial.written, None);
         reader.written(188);
-        let write = endpoint.last_reader_write(1).unwrap();
+        let write = endpoint.reader_activity(1).unwrap().written.unwrap();
         reader.writing();
-        assert_eq!(endpoint.last_reader_write(1), Some(write));
+        assert_eq!(endpoint.reader_activity(1).unwrap().written, Some(write));
         assert_eq!(observer.sample(1).unwrap().readers, 1);
         drop(reader);
         assert_eq!(observer.sample(1).unwrap().readers, 0);
         assert!(observer.sample(2).is_none());
         sleep(Duration::from_millis(2050)).await;
         assert!(observer.sample(1).is_none());
-        assert_eq!(endpoint.last_reader_write(1), Some(write));
+        let idle = endpoint.reader_activity(1).unwrap();
+        assert!(!idle.attached);
+        assert_eq!(idle.written, Some(write));
         endpoint
             .publish_live(2, live(LiveOptions::default()), TsMime::Mp2t)
             .unwrap();
-        assert_eq!(endpoint.last_reader_write(1), None);
-        assert_eq!(endpoint.last_reader_write(2), None);
+        assert!(endpoint.reader_activity(1).is_none());
+        assert_eq!(endpoint.reader_activity(2).unwrap().written, None);
         endpoint.shutdown().await;
     });
 }

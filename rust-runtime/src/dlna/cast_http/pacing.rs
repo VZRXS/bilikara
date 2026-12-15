@@ -25,22 +25,32 @@ pub(super) struct Readers {
     last_write: Arc<Mutex<Option<Instant>>>,
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct ReaderActivity {
+    pub attached: bool,
+    pub written: Option<Instant>,
+}
+
 impl CastEndpoint {
-    /// The active generation's last successful body write. HEAD, failed GETs
-    /// and file tail probes never attach a reader. Keep the timestamp after
-    /// the last reader leaves, including between successive Range requests.
-    pub(crate) fn last_reader_write(&self, generation: u64) -> Option<Instant> {
+    /// HEAD, rejected GETs and tail probes never attach. Keep the last
+    /// successful write even after a reader leaves, including between ranges.
+    pub(crate) fn reader_activity(&self, generation: u64) -> Option<ReaderActivity> {
         let current = self
             .shared
             .current
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let media = current.media.as_ref().filter(|m| m.id == generation)?;
-        *media
-            .readers
-            .last_write
+        let readers = &media.readers;
+        let attached = readers
+            .streams
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(Weak::upgrade)
+            .any(|r| !r.cancel.is_cancelled());
+        let written = *readers.last_write.lock().unwrap_or_else(|e| e.into_inner());
+        Some(ReaderActivity { attached, written })
     }
 }
 

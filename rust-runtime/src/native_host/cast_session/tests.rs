@@ -1572,6 +1572,30 @@ fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
             .await
             .unwrap()
     });
+    let gate = with_app(|app| Ok(app.native().pacing.gate.clone())).unwrap();
+    let sample = || {
+        let stats = gate.stats(None).0;
+        with_app(|app| {
+            let session = app.native();
+            session.pacing.observe_download(&session.cast, stats.quiet);
+            Ok(())
+        })
+        .unwrap();
+    };
+    rt.block_on(async {
+        let tick = Duration::from_millis(50);
+        sample();
+        for token in [1, 2] {
+            let transfer = gate.track(token);
+            sample();
+            assert!(tokio::time::timeout(tick, wake.notified()).await.is_err());
+            drop(transfer);
+            sample();
+            tokio::time::timeout(tick, wake.notified()).await.unwrap();
+            sample();
+            assert!(tokio::time::timeout(tick, wake.notified()).await.is_err());
+        }
+    });
     with_app(|app| {
         let state = &mut app.native().cast;
         state.worker_started = false;

@@ -105,8 +105,16 @@ pub(crate) enum Control {
     Probe,
 }
 
+pub(super) struct FileSample {
+    key: (u64, u64, u64),
+    at: std::time::Instant,
+    position: f64,
+    advancing: Option<bool>,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    pub(super) file_sample: Option<FileSample>,
     pub(super) handoff: handoff::Handoff,
     /// Last recovery identifier issued (Reconnect::id).
     pub(super) recovery_seq: u64,
@@ -248,6 +256,50 @@ pub struct FileApplied {
     pub key_shift: i32,
 }
 impl State {
+    fn file_sample_key(&self) -> (u64, u64, u64) {
+        (self.operation, self.generation, self.playback_generation)
+    }
+
+    fn fresh_file_sample(&self, now: std::time::Instant) -> Option<&FileSample> {
+        self.file_sample.as_ref().filter(|sample| {
+            sample.key == self.file_sample_key()
+                && now.saturating_duration_since(sample.at) < Duration::from_secs(6)
+        })
+    }
+
+    // Only a positive, valid RelTime from an eligible PLAYING poll is passed
+    // here, translated to the source timeline. Never sample the Host clock.
+    fn observe_file_position(&mut self, now: std::time::Instant, measured: Option<f64>) {
+        self.file_sample = measured.map(|position| FileSample {
+            key: self.file_sample_key(),
+            at: now,
+            position,
+            advancing: self
+                .fresh_file_sample(now)
+                .map(|old| position > old.position),
+        });
+    }
+
+    /// Two fresh file RelTime samples, independent of HTTP activity.
+    /// True means forward progress, false means unchanged or backwards.
+    /// None means inactive, interrupted, missing or stale (three poll periods).
+    /// A single false sample is not evidence enough to reconnect.
+    pub(crate) fn file_playback_progressing(&self, now: std::time::Instant) -> Option<bool> {
+        if self.mode != Mode::File
+            || self.phase != Phase::Active
+            || !self.output_enabled
+            || !self.owns_playback
+            || self.paused
+            || self.room_held()
+            || self.control_busy
+            || self.control.is_some()
+            || self.cancel.is_cancelled()
+        {
+            return None;
+        }
+        self.fresh_file_sample(now)?.advancing
+    }
+
     fn configure_delivery(&mut self, device: &crate::app_state::cast::Device) {
         self.requested_mode = device.mode;
         self.learned_live = device.learned_mode.map(|m| m == LearnedMode::Live);
@@ -534,6 +586,16 @@ impl State {
         }
         self.recovery_seq += 1;
         self.recovery_seq
+    }
+
+    pub(crate) fn download_released(&self) {
+        if self.phase == Phase::WaitingNetwork
+            && let Some(wait) = self.reconnect.as_ref().and_then(|r| r.wait.as_ref())
+        {
+            // Same coalescing wake as retry-now. No new attempt budget,
+            // deadline or permit for a future recovery.
+            wait.wake.notify_one();
+        }
     }
 
     pub(crate) fn recovery(&self) -> Option<Value> {

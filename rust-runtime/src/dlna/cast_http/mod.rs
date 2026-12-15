@@ -16,7 +16,7 @@ mod late_get;
 pub(crate) use late_get::{LateGet, RetiredEndpoint};
 mod live;
 mod pacing;
-pub(crate) use pacing::{Observation, Observer};
+pub(crate) use pacing::{Observation, Observer, ReaderActivity};
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -323,6 +323,7 @@ struct Generation {
     /// GETs answered (file generations) and body bytes written so far,
     /// counted while each response is still being written.
     file_gets: AtomicU32,
+    reopened_from_start: AtomicBool,
     body_bytes: AtomicU64,
 }
 impl Generation {
@@ -745,6 +746,7 @@ impl CastEndpoint {
             live: LiveConsumption::default(),
             published: std::time::Instant::now(),
             file_gets: AtomicU32::new(0),
+            reopened_from_start: AtomicBool::new(false),
             body_bytes: AtomicU64::new(0),
         });
         let output = PublishedMedia {
@@ -765,6 +767,19 @@ impl CastEndpoint {
     /// Whether this receiver has read the tail of a file in this session.
     pub fn reads_file_tail(&self) -> bool {
         self.shared.tail_reads.load(Ordering::Acquire)
+    }
+
+    /// Consume a repeated substantial GET from byte zero for this file.
+    pub(crate) fn take_file_reopen(&self, generation: u64) -> bool {
+        self.shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media
+            .as_ref()
+            .is_some_and(|media| {
+                media.id == generation && media.reopened_from_start.swap(false, Ordering::AcqRel)
+            })
     }
 
     /// Live read pattern of the published generation, if it is that live one.
@@ -1012,7 +1027,14 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
     if !head && matches!(status, 200 | 206) {
         shared.diag.accepted_get(media.id);
         if matches!(media.body, Body::File(_)) {
-            media.file_gets.fetch_add(1, Ordering::AcqRel);
+            let previous = media.file_gets.fetch_add(1, Ordering::AcqRel);
+            if previous > 0
+                && offset == 0
+                && length.is_some_and(|n| n >= 65536)
+                && media.body_bytes.load(Ordering::Acquire) > 0
+            {
+                media.reopened_from_start.store(true, Ordering::Release);
+            }
         }
     }
     if head || matches!(media.body, Body::File(_)) {

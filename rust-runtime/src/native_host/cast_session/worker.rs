@@ -3,7 +3,9 @@ use crate::app_state::cast::session_ends;
 use crate::app_state::{AppStateRequest, PlaylistItem};
 use crate::dlna::{
     ErrorCode, Operation,
-    cast_http::{CastEndpoint, HttpStageResult, LiveConsumptionFacts, ServerIdentity, TsMime},
+    cast_http::{
+        CastEndpoint, HttpStageResult, LiveConsumptionFacts, ReaderActivity, ServerIdentity, TsMime,
+    },
     control::{
         CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
         StartRequest, TransportMonitor,
@@ -75,6 +77,7 @@ fn transport_read(
             .or_else(|| timed_out.then_some("timeout")),
         position_error: None,
         position_advanced: None,
+        file_reopen: None,
         position_duration_ratio: None,
         seen_playing: seen_playing || state == Some(TransportState::Playing),
         intentional_stop,
@@ -1394,34 +1397,59 @@ impl Track {
     }
 }
 
-// Transport PLAYING alone is not proof that the receiver is still reading.
-// Keep this local to one published URI. A new song in a continuous show
-// also gets its own window and resume point.
+// PLAYING can outlive a dead decoder. Start a fresh window for each
+// published URI, program, or return from pause/control/room ownership.
 #[derive(Default)]
 struct ConsumptionWatch {
-    anchor: Option<(u64, Instant, f64)>,
+    program: u64,
+    started: Option<Instant>,
+    clock: Option<(f64, Instant)>,
+    idle: Option<Instant>,
 }
 
 impl ConsumptionWatch {
     fn reset(&mut self) {
-        self.anchor = None;
+        *self = Self::default();
     }
 
     fn stalled_at(
         &mut self,
         program: u64,
         now: Instant,
-        written: Option<Instant>,
-        position: f64,
-    ) -> Option<f64> {
-        const IDLE: Duration = Duration::from_secs(8);
-        let anchor = self.anchor.get_or_insert((program, now, position));
-        if anchor.0 != program {
-            *anchor = (program, now, position);
-        } else if let Some(at) = written.filter(|at| *at > anchor.1) {
-            *anchor = (program, at, position);
+        live: Option<ReaderActivity>,
+        measured: Option<f64>,
+    ) -> bool {
+        const STARTUP: Duration = Duration::from_secs(2);
+        const IDLE: Duration = Duration::from_secs(10);
+        if self.program != program {
+            self.reset();
+            self.program = program;
         }
-        (now.saturating_duration_since(anchor.1) >= IDLE).then_some(anchor.2)
+        if now.saturating_duration_since(*self.started.get_or_insert(now)) < STARTUP {
+            return false;
+        }
+        // Use fresh receiver observations, never the extrapolated display
+        // clock. A frozen decoder may still be accepting new HTTP data.
+        match (self.clock, measured) {
+            (Some((old, since)), Some(at)) if at == old => {
+                if now.saturating_duration_since(since) >= IDLE {
+                    return true;
+                }
+            }
+            (_, Some(at)) => self.clock = Some((at, now)),
+            (_, None) => self.clock = None,
+        }
+        // File receivers can play a buffered range for over a minute. A
+        // missing clock and quiet HTTP are inconclusive, even together.
+        let Some(reader) = live.filter(|r| !r.attached) else {
+            self.idle = None;
+            return false;
+        };
+        let since = self.idle.get_or_insert(now);
+        if let Some(last) = reader.written {
+            *since = (*since).max(last);
+        }
+        now.saturating_duration_since(*since) >= IDLE
     }
 
     fn stalled(
@@ -1430,42 +1458,81 @@ impl ConsumptionWatch {
         endpoint: &CastEndpoint,
         generation: u64,
         playing: bool,
+        monitor_http: bool,
+        measured: Option<f64>,
     ) -> Result<bool, ApiError> {
-        if !playing {
-            self.reset();
-            return Ok(false);
-        }
-        // Both no reader and a connected socket stuck in write() leave this
-        // timestamp unchanged. A fresh connection alone cannot reset it.
-        let written = endpoint.last_reader_write(generation);
+        let reader = endpoint.reader_activity(generation).filter(|_| playing);
         with_app(|app| {
             let s = &app.native().cast;
             let program = s.playback_generation;
-            let position = s.position;
-            if s.operation != id
-                || s.generation != generation
-                || !s.output_enabled
-                || !s.owns_playback
-                || s.paused
-                || s.room_held()
-                || s.cancel.is_cancelled()
-                || s.control.is_some()
-                || !app.native_cast_program_matches(program)
-            {
+            if s.operation != id || s.generation != generation {
                 self.reset();
                 return Ok(false);
             }
-            if let Some(position) = self.stalled_at(program, Instant::now(), written, position) {
-                // Do not include the sender's extrapolation during starvation.
-                app.native().cast.position = position;
-                return Ok(true);
+            let eligible = s.output_enabled
+                && s.owns_playback
+                && !s.paused
+                && !s.room_held()
+                && !s.cancel.is_cancelled()
+                && s.control.is_none()
+                && app.native_cast_program_matches(program);
+            let s = &mut app.native().cast;
+            let Some(reader) = reader.filter(|_| eligible) else {
+                self.reset();
+                s.file_sample = None;
+                return Ok(false);
+            };
+            let now = Instant::now();
+            if s.mode == Mode::File {
+                s.observe_file_position(now, measured);
+                // A missing or stale comparison starts a new window. Even a
+                // backwards jump must then stay fixed for the entire timeout.
+                if s.file_playback_progressing(now) != Some(false) {
+                    self.clock = None;
+                }
             }
-            Ok(false)
+            // Existing recovery owns the resume point. Never rewind the
+            // authoritative position to the time of the last HTTP write.
+            Ok(self.stalled_at(program, now, monitor_http.then_some(reader), measured))
         })
     }
 }
 
+// A repeated GET can be an ordinary header probe. Require a matching
+// TrackURI and a real RelTime regression to the opening seconds as well.
+#[derive(Default)]
+struct FileReopen {
+    pending: Option<(Instant, f64)>,
+    attempted: bool,
+}
+
+impl FileReopen {
+    fn observe(
+        &mut self,
+        reopened: bool,
+        previous: Option<f64>,
+        current: Option<f64>,
+        now: Instant,
+    ) -> Option<f64> {
+        if self.attempted {
+            return None;
+        }
+        if reopened && let Some(target) = previous.filter(|p| *p >= 15.0) {
+            self.pending = Some((now, target));
+        }
+        let (since, target) = self.pending?;
+        if now.saturating_duration_since(since) > Duration::from_secs(6) {
+            self.pending = None;
+            return None;
+        }
+        let at = current.filter(|t| *t > 0.0)?;
+        self.pending = None;
+        (at <= 5.0).then_some(target)
+    }
+}
+
 struct Output {
+    reopen: FileReopen,
     consumption: ConsumptionWatch,
     track: Track,
     id: u64,
@@ -2247,6 +2314,8 @@ async fn play_session(
             if let Some(control) = control {
                 if !matches!(control, Control::Probe) {
                     out.consumption.reset();
+                    update(id, |s| s.file_sample = None);
+                    out.reopen.pending = None;
                 }
                 match control {
                     Control::FileTrack { playback_generation, variant } => {
@@ -2465,6 +2534,7 @@ async fn play_session(
                 // Back off routine clock reads, never the ownership check
                 // on a possible end of song.
                 let terminal = matches!(sample.state, Some(TransportState::Stopped | TransportState::NoMedia));
+                let mut verified = false;
                 let position_read = if !transport_failed && !out.intentional_stop
                     && (terminal || position_retry_at.is_none_or(|at| Instant::now() >= at))
                 {
@@ -2475,7 +2545,11 @@ async fn play_session(
                         result = tokio::time::timeout(MONITOR_TIMEOUT, out.track.position(&client, cancel)) => result,
                     };
                     let relation = result.as_ref().map(|(_, relation)| *relation).unwrap_or_default();
+                    verified = matches!(relation, TrackRelation::Same | TrackRelation::Alias);
                     if !observe_track(id, out.generation, relation, &client, &mut out.track, cancel).await {
+                        out.reopen.pending = None;
+                        endpoint.take_file_reopen(out.generation);
+                        update(id, |s| s.file_sample = None);
                         out.end_progress = EndProgress::default();
                         out.consumption.reset();
                         continue;
@@ -2503,6 +2577,7 @@ async fn play_session(
                 let mut measured_progress = None;
                 let mut position_failed = false;
                 let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
+                let previous = out.receiver_position.map(|p| p - out.receiver_origin);
                 let mut measured_now = None;
                 let mut terminal_reset = true;
                 if let Some(result) = position_read {
@@ -2624,13 +2699,46 @@ async fn play_session(
                 } else if !terminal {
                     out.end_progress.observe(sample.state, measured_now, Instant::now());
                 }
+                if mode == Mode::File {
+                    let reopened = endpoint.take_file_reopen(out.generation);
+                    let playing = sample.state == Some(TransportState::Playing)
+                        && !out.paused && !out.intentional_stop && transport_observed_at >= out.seek_settles;
+                    if playing && reopened && previous.is_some_and(|p| p >= 15.0) {
+                        poll.file_reopen = Some("from_zero");
+                    }
+                    if !playing || !verified {
+                        out.reopen.pending = None;
+                    } else if let Some(relative) = out.reopen.observe(reopened, previous,
+                        measured_now.map(|p| p - out.receiver_origin), transport_observed_at)
+                    {
+                        let target = out.receiver_origin + relative;
+                        let queued = update(id, |s| {
+                            if s.generation != out.generation || s.playback_generation != out.playback_generation
+                                || !s.output_enabled || s.room_held() || s.paused || s.control.is_some()
+                                || s.cancel.is_cancelled() || s.seek_unreliable {
+                                return false;
+                            }
+                            s.control = Some(Control::Seek(target));
+                            s.control_busy = true;
+                            true
+                        });
+                        if queued == Some(true) {
+                            out.reopen.attempted = true;
+                            poll.file_reopen = Some("seek_queued");
+                        }
+                    }
+                }
                 poll.receiver_duration_s = out.receiver_duration;
                 poll.host_duration_s = (out.duration > 0.0).then_some(out.duration);
                 poll.elapsed_ms = poll_started.elapsed().as_millis() as u64;
                 trace.transport_poll(poll.clone());
                 // A healthy transport with missing/constant position is not an
                 // unreachable receiver. Use the actual keyframe clock for live.
-                if !transport_failed && out.clock_running && !out.paused && !out.position_usable {
+                // Keep the last observed file position while valid positive
+                // RelTime samples repeat. Do not run ahead of a stuck TV.
+                let file_clock = mode == Mode::File && measured_now.is_some()
+                    && out.last_position.is_some_and(|t| t > 0.0);
+                if !transport_failed && out.clock_running && !out.paused && !out.position_usable && !file_clock {
                     update(id, |s| s.position = bounded_position(out.start + out.began.elapsed().as_secs_f64(), s.duration));
                 }
                 if transport_failed || (sample.decision == MonitorDecision::Disabled && position_failed) {
@@ -2770,15 +2878,15 @@ async fn play_session(
                     && error.code != "stale_player" {
                     return Err(error);
                 }
-                // A ranged file can play from a receiver buffer between GETs.
-                // Only actual measured progress proves that, never our clock.
                 let delivery = endpoint.diagnostics();
                 let watch = sample.state == Some(TransportState::Playing)
-                    && delivery.generation == Some(out.generation) && !delivery.delivery_complete
+                    && delivery.generation == Some(out.generation) && delivery.first_get_written
                     && !out.intentional_stop && !out.paused
-                    && transport_observed_at >= out.seek_settles
-                    && !(mode == Mode::File && measured_progress == Some(true));
-                if out.consumption.stalled(id, &endpoint, out.generation, watch)? {
+                    && transport_observed_at >= out.seek_settles;
+                // Zero may mean unavailable even for a positive source origin.
+                let measured = measured_now.filter(|_| out.last_position.is_some_and(|t| t > 0.0));
+                let monitor_http = mode == Mode::Live && !delivery.delivery_complete;
+                if out.consumption.stalled(id, &endpoint, out.generation, watch, monitor_http, measured)? {
                     return Err(error("cast_receiver_stalled"));
                 }
                 if delivery.generation == Some(out.generation) && !delivery.first_get_written
@@ -3534,8 +3642,10 @@ async fn play_show(
                         _ => {}
                     }
                 }
-                let watch = sample.state == Some(TransportState::Playing) && r.show.shared.sending_song();
-                if r.consumption.stalled(id, endpoint, r.generation, watch)? {
+                let watch = sample.state == Some(TransportState::Playing) && r.show.shared.sending_song()
+                    && endpoint.diagnostics().first_get_written;
+                // Continuous URI RelTime cannot identify a song position.
+                if r.consumption.stalled(id, endpoint, r.generation, watch, true, None)? {
                     trace.receiver_end(r.output, diagnostics::ReceiverEnd::Stalled);
                     return Err(error("cast_receiver_stalled"));
                 }
@@ -4618,7 +4728,17 @@ async fn start_output_once(
         s.generation
     })
     .ok_or_else(|| error("cancelled"))?;
-    let seek_unreliable = with_app(|app| Ok(app.native().cast.seek_unreliable))?;
+    let (seek_unreliable, keyframe_recovery) = with_app(|app| {
+        let cast = &app.native().cast;
+        // After a playback stall, use the normal checked SOAP Seek for
+        // seekable copies. Keep the keyframe fallback for dropped Seeks
+        // and other reconnects. Growing renders keep their own origin.
+        let keyframe = cast
+            .reconnect
+            .as_ref()
+            .is_some_and(|r| r.cause != "cast_receiver_stalled" || cast.seek_unreliable);
+        Ok((cast.seek_unreliable, keyframe))
+    })?;
     // A receiver known to drop Seek gets a file that already starts at the
     // compensated target (measured before preparation); no Seek follows.
     let rebuild_at = rebuild_at.or_else(|| {
@@ -4741,9 +4861,7 @@ async fn start_output_once(
                 item.clone(),
                 wanted,
                 rebuild_at.or(keyframe_start_at).unwrap_or(position),
-                rebuild_at.is_some()
-                    || keyframe_start_at.is_some()
-                    || with_app(|app| Ok(app.native().cast.reconnect.is_some()))?,
+                rebuild_at.is_some() || keyframe_start_at.is_some() || keyframe_recovery,
                 tail_reader,
                 render_stop.clone(),
             )
@@ -5196,6 +5314,7 @@ async fn start_output_once(
         position_usable: false,
         clock_running: true,
         intentional_stop: false,
+        reopen: FileReopen::default(),
         consumption: ConsumptionWatch::default(),
     })
 }
@@ -5444,6 +5563,7 @@ async fn play_replacement_file(
         } => result?,
     };
     out.generation = generation;
+    out.reopen = FileReopen::default();
     out.consumption.reset();
     out.track = Track {
         uri: media.uri,
@@ -5693,22 +5813,131 @@ fn presentation_elapsed(start: crate::experimental_libav::cast_mux::CastStart, d
 mod tests {
     use super::*;
     #[test]
-    fn consumption_requires_eight_seconds_without_new_body_on_the_same_program() {
+    fn file_progress_uses_fresh_matching_receiver_samples_only() {
+        let mut s = State {
+            phase: Phase::Active,
+            mode: Mode::File,
+            owns_playback: true,
+            output_enabled: true,
+            ..State::default()
+        };
+        let start = Instant::now();
+        let at = |sec| start + Duration::from_secs(sec);
+        assert_eq!(s.file_playback_progressing(start), None);
+        s.observe_file_position(start, Some(15.0));
+        assert_eq!(s.file_playback_progressing(start), None);
+        s.observe_file_position(at(2), Some(17.0));
+        assert_eq!(s.file_playback_progressing(at(3)), Some(true));
+        s.position = 42.0;
+        s.observe_file_position(at(4), Some(17.0));
+        assert_eq!(s.file_playback_progressing(at(4)), Some(false));
+        s.observe_file_position(at(6), Some(1.0));
+        assert_eq!(s.file_playback_progressing(at(6)), Some(false));
+        s.observe_file_position(at(8), None);
+        assert_eq!(s.file_playback_progressing(at(8)), None);
+        s.observe_file_position(at(10), Some(5.0));
+        assert_eq!(s.file_playback_progressing(at(10)), None);
+        s.observe_file_position(at(12), Some(7.0));
+        assert_eq!(s.file_playback_progressing(at(18)), None);
+        s.observe_file_position(at(20), Some(8.0));
+        assert_eq!(s.file_playback_progressing(at(20)), None);
+        s.observe_file_position(at(22), Some(9.0));
+        assert_eq!(s.file_playback_progressing(at(22)), Some(true));
+        s.paused = true;
+        assert_eq!(s.file_playback_progressing(at(22)), None);
+        s.paused = false;
+        s.generation += 1;
+        assert_eq!(s.file_playback_progressing(at(22)), None);
+        s.observe_file_position(at(24), Some(10.0));
+        assert_eq!(s.file_playback_progressing(at(24)), None);
+        s.observe_file_position(at(26), Some(11.0));
+        s.mode = Mode::Live;
+        assert_eq!(s.file_playback_progressing(at(26)), None);
+    }
+
+    #[test]
+    fn consumption_requires_startup_then_ten_seconds_without_reader_and_body() {
         let mut watch = ConsumptionWatch::default();
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
-        assert_eq!(watch.stalled_at(1, now, None, 4.0), None);
-        assert_eq!(watch.stalled_at(1, at(7999), None, 12.0), None);
-        assert_eq!(watch.stalled_at(1, at(8000), None, 12.0), Some(4.0));
-        // Any amount of media resets the window. The sender clock alone
-        // must not push recovery eight seconds ahead of that point.
-        let written = Some(at(9000));
-        assert_eq!(watch.stalled_at(1, at(9500), written, 5.0), None);
-        assert_eq!(watch.stalled_at(1, at(16999), written, 12.0), None);
-        assert_eq!(watch.stalled_at(1, at(17000), written, 13.0), Some(5.0));
-        assert_eq!(watch.stalled_at(2, at(18000), written, 0.0), None);
+        let idle = ReaderActivity::default();
+        let connected = ReaderActivity {
+            attached: true,
+            written: None,
+        };
+        let mut check = |ms, reader| watch.stalled_at(1, at(ms), Some(reader), None);
+        assert!(!check(0, idle));
+        assert!(!check(1999, idle));
+        assert!(!check(2000, idle));
+        assert!(!check(11999, idle));
+        assert!(check(12000, idle));
+        assert!(!check(15000, connected));
+        assert!(!check(26000, connected));
+        assert!(!check(27000, idle));
+        let recent = ReaderActivity {
+            attached: false,
+            written: Some(at(28000)),
+        };
+        assert!(!check(28500, recent));
+        assert!(!check(37999, recent));
+        assert!(check(38000, recent));
+        assert!(!watch.stalled_at(2, at(39000), Some(recent), None));
         watch.reset();
-        assert_eq!(watch.stalled_at(2, at(60000), written, 1.0), None);
+        assert!(!watch.stalled_at(2, at(60000), Some(recent), None));
+    }
+
+    #[test]
+    fn file_prefetch_needs_a_frozen_clock_not_silence_or_an_unavailable_clock() {
+        let mut watch = ConsumptionWatch::default();
+        let now = Instant::now();
+        let mut file = |ms, pos| watch.stalled_at(1, now + Duration::from_millis(ms), None, pos);
+        // A TV may play 64 seconds without a new GET. Even a missing
+        // position cannot disprove that it is still playing its buffer.
+        for second in (0..=64).step_by(2) {
+            assert!(!file(second * 1000, Some(second as f64 + 1.0)));
+        }
+        for second in (66..=156).step_by(2) {
+            assert!(!file(second * 1000, None));
+        }
+        assert!(!file(158000, Some(18.0)));
+        assert!(!file(167000, None));
+        assert!(!file(168000, Some(18.0)));
+        assert!(!file(177999, Some(18.0)));
+        assert!(file(178000, Some(18.0)));
+    }
+
+    #[test]
+    fn frozen_clock_is_independent_of_live_http_writes() {
+        let mut watch = ConsumptionWatch::default();
+        let now = Instant::now();
+        for second in (0..=12).step_by(2) {
+            let at = now + Duration::from_secs(second);
+            let reader = ReaderActivity {
+                attached: true,
+                written: Some(at),
+            };
+            assert_eq!(
+                watch.stalled_at(1, at, Some(reader), Some(18.0)),
+                second == 12
+            );
+        }
+    }
+
+    #[test]
+    fn file_reopen_needs_a_recent_confirmed_rewind_and_does_not_loop() {
+        let now = Instant::now();
+        let mut reopen = FileReopen::default();
+        assert_eq!(reopen.observe(true, Some(6.0), Some(1.0), now), None);
+        assert_eq!(reopen.observe(true, Some(18.0), Some(19.0), now), None);
+        assert_eq!(reopen.observe(false, Some(19.0), Some(1.0), now), None);
+        assert_eq!(reopen.observe(true, Some(19.0), Some(0.0), now), None);
+        assert_eq!(
+            reopen.observe(false, None, Some(1.0), now + Duration::from_secs(7)),
+            None
+        );
+        assert_eq!(reopen.observe(true, Some(19.0), Some(2.0), now), Some(19.0));
+        reopen.attempted = true;
+        assert_eq!(reopen.observe(true, Some(19.0), Some(2.0), now), None);
     }
 
     #[test]

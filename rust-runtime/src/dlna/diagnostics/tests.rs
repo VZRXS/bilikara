@@ -97,6 +97,7 @@ fn playback_evidence_is_bounded_and_survives_output_rotation_and_reconnect() {
             receiver_position_s: Some(i as f64),
             end_duration_source: Some(EndDurationSource::HostOnly),
             position_advanced: Some(true),
+            file_reopen: None,
             position_duration_ratio: None,
             elapsed_ms: 1,
             transport_error: None,

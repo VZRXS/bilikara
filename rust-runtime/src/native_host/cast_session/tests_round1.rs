@@ -694,13 +694,12 @@ fn mode(host: &Host, key: &str, mode: &str) {
 
 // A successful first GET and a healthy SOAP control plane must not hide
 // the loss of the media connection. Only the first reader cuts out.
-fn playing_without_consumption(level: &str) {
+fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let file = level == "L0";
-    let _without_l1 = file.then(WithoutL1::new);
-    let host = Host::with_duration(30);
+    let _without_l1 = (level == "L0").then(WithoutL1::new);
+    let host = Host::with_duration(if file { 505 } else { 30 });
     host.use_long_media();
     let receiver = Receiver::new();
     let key = discover(&host, &receiver);
@@ -708,7 +707,7 @@ fn playing_without_consumption(level: &str) {
     if level == "L2" {
         host.post("/api/cast/command",json!({"command":"cast.set_device_picture","device_key":key,"revision":host.snapshot()["revision"],"picture":"composited"})).unwrap();
     }
-    receiver.state.lock().unwrap().cut_pull = file;
+    receiver.state.lock().unwrap().cut_pull = file && prefix_only;
     host.post("/api/cast/connect", json!({"device_key":key}))
         .unwrap();
     let first = host.wait(|s| {
@@ -720,8 +719,48 @@ fn playing_without_consumption(level: &str) {
     if first["cast"]["is_paused"] == true {
         host.command("play");
     }
-    receiver.state.lock().unwrap().position = 4;
-    let playing = host.wait(|s| s["cast"]["position"].as_f64().is_some_and(|p| p >= 2.0));
+    // The L1 file incident stayed at 18/505 even after HTTP went quiet.
+    // A complete download isolates the clock arm from the missing-reader arm.
+    let incident = file && level == "L1";
+    if incident && prefix_only {
+        let uri = receiver.state.lock().unwrap().uri.clone();
+        for second in (2..=16).step_by(2) {
+            {
+                let mut r = receiver.state.lock().unwrap();
+                r.duration = 505;
+                r.position = second;
+            }
+            host.wait(|s| {
+                assert_eq!(
+                    s["cast"]["phase"], "active",
+                    "interrupted buffered playback"
+                );
+                assert_eq!(receiver.state.lock().unwrap().uri, uri);
+                s["cast"]["position"] == second as f64
+            });
+        }
+        receiver.state.lock().unwrap().no_position = true;
+        for _ in 0..30 {
+            thread::sleep(Duration::from_secs(1));
+            assert_eq!(
+                host.snapshot()["cast"]["phase"],
+                "active",
+                "missing RelTime during prefetch"
+            );
+            assert_eq!(receiver.state.lock().unwrap().uri, uri);
+        }
+        receiver.state.lock().unwrap().no_position = false;
+    }
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.duration = if incident { 505 } else { 30 };
+        r.position = if incident { 18 } else { 4 };
+    }
+    let playing = host.wait(|s| {
+        s["cast"]["position"]
+            .as_f64()
+            .is_some_and(|p| if incident { p == 18.0 } else { p >= 2.0 })
+    });
     let position = playing["cast"]["position"].as_f64().unwrap();
     if !file {
         receiver.state.lock().unwrap().cut_pull = true;
@@ -733,15 +772,30 @@ fn playing_without_consumption(level: &str) {
         (r.bytes, r.actions.len())
     };
     let cut = Instant::now();
+    let last_host = std::cell::Cell::new(position);
     let lost = host.wait(|s| {
         assert!(
-            cut.elapsed() < Duration::from_secs(12),
+            cut.elapsed() < Duration::from_secs(15),
             "{level} did not detect a dead reader"
         );
+        if s["cast"]["phase"] == "active" {
+            last_host.set(s["cast"]["position"].as_f64().unwrap());
+        }
         s["cast"]["auto_reconnect"]["attempt"].as_u64().is_some()
     });
     let detected = cut.elapsed();
+    let target = lost["cast"]["resume"]["position"].as_f64().unwrap();
+    assert!(
+        (last_host.get() - 0.1..=last_host.get() + 2.5).contains(&target),
+        "resume {target} did not follow Host {}",
+        last_host.get()
+    );
     assert_eq!(lost["cast"]["error_code"], "cast_receiver_stalled");
+    assert_eq!(lost["media_output"]["recovery"]["phase"], "recovering");
+    assert_eq!(lost["cast"]["auto_reconnect"]["attempt"], 1);
+    if incident {
+        assert_eq!(lost["cast"]["resume"]["position"], 18.0);
+    }
     let resumed = host.wait(|s| {
         s["cast"]["phase"] == "active"
             && s["media_output"]["pipeline_level"] == level
@@ -750,18 +804,23 @@ fn playing_without_consumption(level: &str) {
     });
     let restored = resumed["cast"]["position"].as_f64().unwrap();
     eprintln!(
-        "watchdog {level}: detected {detected:?}, resumed {:?}, position {position} -> {restored}",
-        cut.elapsed()
+        "watchdog {level}: detected {detected:?}, resumed {:?}, host {} -> {target} -> {restored}",
+        cut.elapsed(),
+        last_host.get()
     );
     assert_eq!(first["playback_generation"], resumed["playback_generation"]);
     // Allow a keyframe of preroll and one poll interval, not the idle window.
     assert!(
-        (position - 1.0..=position + 3.0).contains(&restored),
-        "{level} lost its resume point: {position} -> {}",
+        (target - 1.0..=target + 3.0).contains(&restored),
+        "{level} lost its resume point: {target} -> {}",
         resumed["cast"]["position"]
     );
     {
         let r = receiver.state.lock().unwrap();
+        if incident {
+            assert!(r.actions[actions..].iter().any(|a| a == "Seek"));
+            assert_eq!(r.position, 18);
+        }
         let commands: Vec<_> = r.actions[actions..]
             .iter()
             .map(String::as_str)
@@ -781,19 +840,88 @@ fn playing_without_consumption(level: &str) {
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real HTTP and SOAP"]
 fn playing_without_consumption_recovers_l0_file() {
-    playing_without_consumption("L0");
+    playing_without_consumption("L0", true, true);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real HTTP and SOAP"]
+fn playing_without_consumption_recovers_l1_file() {
+    playing_without_consumption("L1", true, true);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; TV frozen after prefetch"]
+fn playing_without_consumption_recovers_l1_file_after_prefetch() {
+    playing_without_consumption("L1", true, false);
 }
 
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real HTTP and SOAP"]
 fn playing_without_consumption_recovers_l1_live() {
-    playing_without_consumption("L1");
+    playing_without_consumption("L1", false, false);
 }
 
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real HTTP and SOAP"]
 fn playing_without_consumption_recovers_l2_show() {
-    playing_without_consumption("L2");
+    playing_without_consumption("L2", false, false);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real file reopen and Seek"]
+fn file_reopen_seeks_only_on_confirmed_rewind_once() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    host.connect_file(receiver.renderer());
+    host.wait(|s| {
+        s["cast"]["receiver_state"] == "playing" && receiver.state.lock().unwrap().bytes > 0
+    });
+    let uri = {
+        let mut r = receiver.state.lock().unwrap();
+        r.position = 18;
+        r.duration = 30;
+        r.track_uri = r.uri.clone();
+        r.uri.clone().unwrap()
+    };
+    host.wait(|s| s["cast"]["position"] == 18.0);
+    let reopen = || {
+        let response = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap()
+            .get(&uri)
+            .header("Range", "bytes=0-65535")
+            .send()
+            .unwrap();
+        assert_eq!(response.bytes().unwrap().len(), 65536);
+    };
+    let seeks = || {
+        receiver
+            .state
+            .lock()
+            .unwrap()
+            .actions
+            .iter()
+            .filter(|a| *a == "Seek")
+            .count()
+    };
+    let before = seeks();
+    reopen();
+    receiver.state.lock().unwrap().position = 19;
+    host.wait(|s| s["cast"]["position"] == 19.0);
+    assert_eq!(seeks(), before, "header reread alone must not seek");
+    reopen();
+    receiver.state.lock().unwrap().position = 2;
+    host.wait(|_| seeks() == before + 1);
+    assert_eq!(receiver.state.lock().unwrap().position, 19);
+    assert_eq!(receiver.state.lock().unwrap().uri.as_ref(), Some(&uri));
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
 }
 
 #[test]
