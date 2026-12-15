@@ -533,6 +533,8 @@ pub(crate) fn project_remote_state(snapshot: &AppSnapshot) -> RemoteStateV1 {
         session_users_version: snapshot.session_users_version.clone(),
         session_user_edit_version: snapshot.session_user_edit_version,
         player_settings: RemotePlayerSettingsV1 {
+            cast_download_pacing_enabled: snapshot.player_settings.cast_download_pacing_enabled,
+            cast_download_pacing_version: snapshot.player_settings.cast_download_pacing_version,
             effective_av_delay_ms: snapshot.player_settings.av_offset_ms,
             av_delay_locked: snapshot.player_settings.av_delay.locked,
             av_delay_lock_button_enabled: snapshot.player_settings.av_delay.lock_button_enabled,
@@ -978,6 +980,16 @@ mod tests {
         assert_eq!(projected.history[0].display_title, "Song");
         assert_eq!(projected.history[0].requester_name, "Alice");
         assert_eq!(projected.history[0].request_count, 3);
+    }
+
+    #[test]
+    fn pacing_public_remote_gets_only_the_setting_projection() {
+        let mut snapshot = empty_snapshot();
+        snapshot.player_settings.cast_download_pacing_enabled = false;
+        snapshot.player_settings.cast_download_pacing_version = 4;
+        let settings = project_remote_state(&snapshot).player_settings;
+        assert!(!settings.cast_download_pacing_enabled);
+        assert_eq!(settings.cast_download_pacing_version, 4);
     }
 
     #[test]

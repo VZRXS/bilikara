@@ -744,6 +744,11 @@ pub(super) fn dispatch(
                 }
                 return app.native_snapshot(host);
             }
+            "/api/player/cast-download-pacing" => {
+                command["command"] = json!("set_cast_download_pacing");
+                command["enabled"] = body["enabled"].clone();
+                command["expected_version"] = body["expected_version"].clone();
+            }
             "/api/player/advance-delay" => {
                 command["command"] = json!("set_song_advance_delay");
                 command["delay_seconds"] = body["delay_seconds"].clone();

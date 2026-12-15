@@ -13,6 +13,8 @@ pub(crate) struct Gate {
     authorized: std::sync::atomic::AtomicU64,
     enabled: std::sync::atomic::AtomicBool,
     busy: std::sync::atomic::AtomicBool,
+    tracked: std::sync::atomic::AtomicBool,
+    disabled: std::sync::atomic::AtomicBool,
     state: Mutex<Bucket>,
     wake: Condvar,
 }
@@ -134,6 +136,7 @@ impl Drop for Track {
 pub(crate) struct Stats {
     pub downloading: bool,
     pub quiet: bool,
+    pub pacing_enabled: bool,
     pub active: usize,
     pub waiting: usize,
     pub granted: u64,
@@ -173,14 +176,36 @@ impl Gate {
             && state
                 .updated
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        self.tracked.store(
+            !state.tracks.is_empty(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.busy.store(
             state.external != 0 || (!state.tracks.is_empty() && !paused),
             std::sync::atomic::Ordering::Release,
         );
     }
+    // This switch is independent of asynchronous samples. Even a publish
+    // already in flight at commit cannot reinstate a disabled limit.
+    #[cfg(feature = "native-host")]
+    pub fn set_enabled(&self, enabled: bool) {
+        if self.pacing_enabled() != enabled {
+            self.disabled
+                .store(!enabled, std::sync::atomic::Ordering::Release);
+            self.wake.notify_all();
+        }
+    }
+    pub fn pacing_enabled(&self) -> bool {
+        !self.disabled.load(std::sync::atomic::Ordering::Acquire)
+    }
     #[cfg(feature = "native-host")]
     pub fn downloads_quiet(&self) -> bool {
-        !self.busy.load(std::sync::atomic::Ordering::Acquire)
+        let busy = if self.pacing_enabled() {
+            &self.busy
+        } else {
+            &self.tracked
+        };
+        !busy.load(std::sync::atomic::Ordering::Acquire)
     }
     #[cfg(feature = "native-host")]
     pub fn stats(&self, token: Option<u64>) -> (Stats, bool) {
@@ -189,6 +214,7 @@ impl Gate {
             Stats {
                 downloading: !s.tracks.is_empty(),
                 quiet: self.downloads_quiet(),
+                pacing_enabled: self.pacing_enabled(),
                 active: s.slots,
                 external: s.external,
                 waiting: s.pending.iter().map(VecDeque::len).sum(),
@@ -290,8 +316,11 @@ impl Track {
                 break Err(e);
             }
             let now = Instant::now();
-            let (unlimited, urgent) =
-                s.admission((gate.authorized() == self.token).then_some(self.token), now);
+            let (unlimited, urgent) = if gate.pacing_enabled() {
+                s.admission((gate.authorized() == self.token).then_some(self.token), now)
+            } else {
+                (true, false)
+            };
             let mut wait = Duration::from_millis(50);
             if s.policy.paused && unlimited {
                 // A stale policy fails open, including the quiet signal.
@@ -407,7 +436,9 @@ impl Track {
         stop: impl FnMut() -> io::Result<()>,
     ) -> io::Result<(usize, Option<Grant>)> {
         // Outside casting there is no per-chunk lock or token accounting.
-        if !self.gate.enabled.load(std::sync::atomic::Ordering::Acquire) {
+        if !self.gate.enabled.load(std::sync::atomic::Ordering::Acquire)
+            || !self.gate.pacing_enabled()
+        {
             return Ok((limit, None));
         }
         self.acquire(Permit::Read, limit, stop)
@@ -555,6 +586,37 @@ mod tests {
         assert!(a.read_budget(65536, || Ok(())).unwrap().0 <= 16384);
     }
 
+    #[test]
+    fn pacing_switch_wakes_paused_transfers_without_a_sampler_tick() {
+        let gate = Arc::new(Gate::default());
+        let track = gate.track(8);
+        let mut policy = Policy::default();
+        policy.paused = true;
+        gate.publish(policy, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                tx.send(track.read_budget(65536, || Ok(())).unwrap())
+                    .unwrap()
+            });
+            let start = Instant::now();
+            while gate.stats(None).0.waiting == 0 {
+                assert!(start.elapsed() < Duration::from_secs(1));
+                std::thread::yield_now();
+            }
+            gate.set_enabled(false);
+            assert_eq!(
+                rx.recv_timeout(Duration::from_millis(200)).unwrap(),
+                (65536, None)
+            );
+            assert!(!gate.downloads_quiet());
+            let a = track.request(true, || Ok(())).unwrap();
+            let b = track.request(true, || Ok(())).unwrap();
+            drop((a, b));
+            gate.set_enabled(true);
+            assert!(gate.downloads_quiet());
+        });
+    }
     #[test]
     fn pacing_pause_expires_and_urgent_lane_revokes_on_a_single_block() {
         use bilikara_rust::download_pacing::{Delivery, Health};

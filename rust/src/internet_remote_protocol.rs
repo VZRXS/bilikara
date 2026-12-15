@@ -1691,6 +1691,10 @@ pub struct RemoteHistoryEntryV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemotePlayerSettingsV1 {
+    #[serde(default = "default_cast_download_pacing")]
+    pub cast_download_pacing_enabled: bool,
+    #[serde(default)]
+    pub cast_download_pacing_version: u64,
     pub effective_av_delay_ms: i32,
     pub av_delay_locked: bool,
     #[serde(default)]
@@ -1700,6 +1704,10 @@ pub struct RemotePlayerSettingsV1 {
     pub volume_percent: u16,
     pub is_muted: bool,
     pub key_shift: i8,
+}
+
+fn default_cast_download_pacing() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2746,6 +2754,8 @@ mod tests {
             session_user_edit_version: 0,
             session_users: vec!["Guest".into()],
             player_settings: RemotePlayerSettingsV1 {
+                cast_download_pacing_enabled: true,
+                cast_download_pacing_version: 0,
                 effective_av_delay_ms: 0,
                 av_delay_locked: false,
                 av_delay_lock_button_enabled: false,

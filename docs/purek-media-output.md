@@ -422,7 +422,13 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
 
 ## 投屏期间的缓存带宽
 
-Host 在对外发送文件或直播时，给原生媒体缓存的所有音视频轨和分片共用一个下载预算。
+只在对外 DLNA 投屏（纯 K 和家用电视的 L0、L1、L2）期间，原生媒体缓存的所有
+音视频轨和分片共用下载预算。双屏、观众屏、Remote 和耳返本身不触发限速。
+Host 通过 `POST /api/player/cast-download-pacing` 提交布尔值 `enabled` 和
+`expected_version`。版本过期返回 409。Remote 只能读取快照里的
+`player_settings.cast_download_pacing_enabled` 和 `cast_download_pacing_version`。
+旧数据按启用、版本 0 读取。设置随检查点保存。关闭后原生下载和新请求立即放行，
+重新开启后恢复当前预算。诊断包的播放器设置和投屏限速样本都记录开关状态。
 仅连接房间、回环预览、本机双屏、让出给房台时不启用。每 200 ms 根据正文写阻塞和
 已完整写出的媒体时间调整。无读者、文件续读间隙、同一会话恢复或等待网络时，
 即使最后一次写出已超过 2 秒，也继续按 4 Mbps 保护，直到恢复供流或结束输出。

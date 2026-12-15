@@ -354,6 +354,76 @@ fn prepared_diagnostics_require_loopback_host_cookie_for_both_routes() {
 }
 
 #[test]
+fn pacing_setting_host_only_versioned_and_immediate() {
+    use bilikara_rust::download_pacing::{Input, Policy};
+    let owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+    let phone = Identity {
+        token: app.native_join_remote("", "remote".into()).unwrap(),
+        loopback: false,
+        client: "tab".into(),
+    };
+    assert!(!app.native_authorize(&phone, false).unwrap());
+    let gate = app.native().pacing.gate.clone();
+    let track = gate.track(7);
+    assert!(app.native_ear_enabled().unwrap());
+    assert!(app.native().pacing_observation((0, 0), None).is_none());
+    assert_eq!(track.read_budget(65536, || Ok(())).unwrap(), (65536, None));
+    let previous = with_app(|current| Ok(std::mem::replace(current, app))).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let context = http_context(9123, Arc::new(|_| None));
+        let change = |identity: &Identity, enabled: bool, version: u64| {
+            api::dispatch(
+                &context,
+                identity,
+                identity.loopback,
+                &Method::POST,
+                "/api/player/cast-download-pacing",
+                "",
+                json!({"enabled":enabled,"expected_version":version}),
+            )
+        };
+        assert_eq!(change(&phone, false, 0).unwrap_err().status, 403);
+        let live = Policy::default().step(Input {
+            stream: Some((7, 4)),
+            ..Default::default()
+        });
+        gate.publish(live, 0);
+        assert!(track.read_budget(65536, || Ok(())).unwrap().1.is_some());
+        let off = change(&host, false, 0).unwrap();
+        assert_eq!(off["player_settings"]["cast_download_pacing_version"], 1);
+        assert_eq!(
+            off["player_settings"]["cast_download_pacing_enabled"],
+            false
+        );
+        gate.publish(live, 200);
+        assert_eq!(track.read_budget(65536, || Ok(())).unwrap(), (65536, None));
+        assert_eq!(change(&host, true, 0).unwrap_err().status, 409);
+        let remote = with_app(|state| state.native_snapshot(false)).unwrap();
+        assert_eq!(
+            remote["player_settings"]["cast_download_pacing_enabled"],
+            false
+        );
+        assert_eq!(
+            change(&host, true, 1).unwrap()["player_settings"]["cast_download_pacing_version"],
+            2
+        );
+        assert!(track.read_budget(65536, || Ok(())).unwrap().1.is_some());
+    });
+    with_app(|current| {
+        *current = previous;
+        Ok(())
+    })
+    .unwrap();
+    drop(owned);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e)
+    }
+}
+
+#[test]
 fn diagnostics_render_leaves_the_cast_and_app_locks_free() {
     use crate::dlna::diagnostics::{Platform, REPORT_LOCK_PROBE, SessionTrace, TargetKind};
     let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
@@ -373,6 +443,15 @@ fn diagnostics_render_leaves_the_cast_and_app_locks_free() {
         request.connectivity_override = Some(json!({}));
         let archive = diagnostics::assemble(&request, report.as_ref()).unwrap();
         assert!(archive.files.contains_key("diagnostics.cast.json"));
+        use base64::Engine;
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(&archive.files["runtime-state.json"])
+            .unwrap();
+        let runtime: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            runtime["player_settings"]["cast_download_pacing_enabled"],
+            true
+        );
         assert_eq!(
             available,
             Some((true, true)),

@@ -284,15 +284,19 @@ pub struct BackupSeed {
     pub updated_at: f64,
 }
 
-fn ear_monitor_default_enabled() -> bool {
+fn default_enabled() -> bool {
     true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PlayerSettingsSeed {
-    #[serde(default = "ear_monitor_default_enabled")]
+    #[serde(default = "default_enabled")]
     pub ear_monitor_enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub cast_download_pacing_enabled: bool,
+    #[serde(default)]
+    pub cast_download_pacing_version: u64,
     #[serde(default)]
     pub global_av_delay_ms: i32,
     #[serde(default)]
@@ -315,6 +319,8 @@ impl Default for PlayerSettingsSeed {
     fn default() -> Self {
         Self {
             ear_monitor_enabled: true,
+            cast_download_pacing_enabled: true,
+            cast_download_pacing_version: 0,
             global_av_delay_ms: 0,
             local_av_delay_ms: 0,
             av_delay_locked: false,
@@ -637,6 +643,12 @@ pub enum AppStateRequest {
         key_shift: i32,
         now: f64,
     },
+    SetCastDownloadPacing {
+        schema_version: u32,
+        enabled: bool,
+        expected_version: u64,
+        now: f64,
+    },
     SetEarMonitorEnabled {
         schema_version: u32,
         enabled: bool,
@@ -916,6 +928,7 @@ impl AppStateRequest {
             | Self::SetSongAdvanceDelay { schema_version, .. }
             | Self::SetDefaultAudioTrack { schema_version, .. }
             | Self::SetKeyShift { schema_version, .. }
+            | Self::SetCastDownloadPacing { schema_version, .. }
             | Self::SetEarMonitorEnabled { schema_version, .. }
             | Self::SetAudioVariant { schema_version, .. }
             | Self::AddSessionUser { schema_version, .. }
@@ -978,6 +991,7 @@ impl AppStateRequest {
             | Self::SetSongAdvanceDelay { now, .. }
             | Self::SetDefaultAudioTrack { now, .. }
             | Self::SetKeyShift { now, .. }
+            | Self::SetCastDownloadPacing { now, .. }
             | Self::SetEarMonitorEnabled { now, .. }
             | Self::SetAudioVariant { now, .. }
             | Self::AddSessionUser { now, .. }
@@ -1035,6 +1049,8 @@ pub struct AvDelaySnapshot {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PlayerSettingsSnapshot {
     pub(crate) ear_monitor_enabled: bool,
+    pub(crate) cast_download_pacing_enabled: bool,
+    pub(crate) cast_download_pacing_version: u64,
     pub(crate) av_offset_ms: i32,
     pub(crate) av_delay: AvDelaySnapshot,
     pub(crate) volume_percent: i32,
@@ -2349,6 +2365,8 @@ impl AppStateData {
             playback_mode: self.playback_mode.clone(),
             player_settings: PlayerSettingsSnapshot {
                 ear_monitor_enabled: self.player_settings.ear_monitor_enabled,
+                cast_download_pacing_enabled: self.player_settings.cast_download_pacing_enabled,
+                cast_download_pacing_version: self.player_settings.cast_download_pacing_version,
                 av_offset_ms: av_delay.effective_delay_ms,
                 av_delay,
                 volume_percent: self.player_settings.volume_percent,
@@ -3763,6 +3781,28 @@ fn apply_mutation(
                 json!({"value": default_audio_track}),
                 false,
             ))
+        }
+        AppStateRequest::SetCastDownloadPacing {
+            enabled,
+            expected_version,
+            ..
+        } => {
+            let settings = &mut data.player_settings;
+            if expected_version != settings.cast_download_pacing_version {
+                return Err(rejected(
+                    "cast_download_pacing_changed",
+                    "投屏下载设置已更新，请刷新后重试",
+                ));
+            }
+            if enabled == settings.cast_download_pacing_enabled {
+                return Ok(MutationResult::unchanged(json!({"enabled":enabled})));
+            }
+            settings.cast_download_pacing_version = expected_version
+                .checked_add(1)
+                .filter(|version| *version <= 9_007_199_254_740_991)
+                .ok_or_else(|| rejected("cast_download_pacing_version", "设置版本超出范围"))?;
+            settings.cast_download_pacing_enabled = enabled;
+            Ok(MutationResult::changed(json!({"enabled":enabled}), true))
         }
         AppStateRequest::SetEarMonitorEnabled { enabled, .. } => {
             if data.player_settings.ear_monitor_enabled == enabled {
@@ -6906,6 +6946,34 @@ mod tests {
 
     #[test]
     #[cfg(feature = "native-host")]
+    fn pacing_setting_legacy_defaults_and_reopen() {
+        let legacy: PlayerSettingsSeed = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(json!(legacy)["cast_download_pacing_enabled"], true);
+        let directory = std::env::temp_dir().join(crate::native_host::token().unwrap());
+        let mut app = AppState::default();
+        let before = success(app.initialize_native(&directory, seed()))
+            .snapshot
+            .unwrap();
+        assert_eq!(
+            json!(before.player_settings)["cast_download_pacing_enabled"],
+            true
+        );
+        let command=serde_json::from_value(json!({"command":"set_cast_download_pacing","schema_version":1,"enabled":false,"expected_version":0,"now":20.0})).unwrap();
+        let after = success(app.execute(command)).snapshot.unwrap();
+        assert_eq!(after.playback_generation, before.playback_generation);
+        success(app.execute(AppStateRequest::Shutdown { schema_version: 1 }));
+        let reopened = success(app.initialize_native(&directory, seed()))
+            .snapshot
+            .unwrap();
+        let settings = json!(reopened.player_settings);
+        assert_eq!(settings["cast_download_pacing_enabled"], false);
+        assert_eq!(settings["cast_download_pacing_version"], 1);
+        success(app.execute(AppStateRequest::Shutdown { schema_version: 1 }));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
     fn ear_monitor_permission_persists_defaults_and_preserves_playback_generation() {
         let legacy: PlayerSettingsSeed = serde_json::from_value(json!({})).unwrap();
         assert!(legacy.ear_monitor_enabled);
@@ -8236,6 +8304,8 @@ mod tests {
         initial.session_played = vec![played("current", "Alice")];
         initial.player_settings = PlayerSettingsSeed {
             ear_monitor_enabled: true,
+            cast_download_pacing_enabled: true,
+            cast_download_pacing_version: 0,
             global_av_delay_ms: 120,
             local_av_delay_ms: -20,
             av_delay_locked: true,
@@ -9293,6 +9363,8 @@ mod tests {
         initial.playback_mode = "online".to_owned();
         initial.player_settings = PlayerSettingsSeed {
             ear_monitor_enabled: true,
+            cast_download_pacing_enabled: true,
+            cast_download_pacing_version: 0,
             global_av_delay_ms: 125,
             local_av_delay_ms: -25,
             av_delay_locked: true,

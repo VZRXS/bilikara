@@ -853,6 +853,11 @@ const {state, localState, createStateSource, scheduleReconnect, disconnect, hand
     av_delay_locked: false, av_delay_lock_button_enabled: false, av_delay_has_local_adjustment: false},
     current_item: {id: "fixture", display_title: "Song", cache_status: "downloading"}, bilibili_logged_in: false};
   let local = localState(data);
+  assert.equal(local.player_settings.cast_download_pacing_enabled, true);
+  data.player_settings.cast_download_pacing_enabled = false;
+  data.player_settings.cast_download_pacing_version = 4;
+  assert.equal(localState(data).player_settings.cast_download_pacing_enabled, false);
+  assert.equal(localState(data).player_settings.cast_download_pacing_version, 4);
   assert.equal(local.player_settings.av_delay.has_local_adjustment, false);
   assert.equal(local.player_settings.av_delay.lock_button_enabled, false);
   assert.equal(local.bbdown.logged_in, false);

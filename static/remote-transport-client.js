@@ -1195,6 +1195,8 @@
       media_output: remoteState.media_output || null,
       ktv_room: remoteState.ktv_room || null,
       player_settings: {
+        cast_download_pacing_enabled: remoteState.player_settings?.cast_download_pacing_enabled !== false,
+        cast_download_pacing_version: Number(remoteState.player_settings?.cast_download_pacing_version ?? 0),
         av_offset_ms: Number(remoteState.player_settings?.effective_av_delay_ms || 0),
         av_delay: {
           effective_delay_ms: Number(remoteState.player_settings?.effective_av_delay_ms || 0),

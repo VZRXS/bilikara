@@ -152,6 +152,7 @@ pub(crate) struct Record {
     head_waiting: bool,
     urgent_active: bool,
     downloads_quiet: bool,
+    cast_download_pacing_enabled: bool,
 }
 
 impl Record {
@@ -164,8 +165,14 @@ impl Record {
         waiting: bool,
     ) -> Self {
         let rate = |n: u64, last: u64| n.saturating_sub(last).saturating_mul(8000) / elapsed.max(1);
+        let policy = if stats.pacing_enabled {
+            policy
+        } else {
+            Policy::default()
+        };
         Self {
             at_ms: 0,
+            cast_download_pacing_enabled: stats.pacing_enabled,
             output: if policy.limited() { o.kind } else { "off" },
             phase: if policy.paused {
                 "paused"
@@ -229,7 +236,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
     let began = Instant::now();
     let mut last = 0;
     let mut previous = Stats::default();
-    let mut mode = (false, false, false, false);
+    let mut mode = (false, false, false, false, true);
     while !stop.load(Ordering::Acquire) {
         let now = Instant::now();
         let ms = began.elapsed().as_millis() as u64;
@@ -280,11 +287,13 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
         };
         gate.publish(policy, ms);
         stats.quiet = gate.downloads_quiet();
+        stats.pacing_enabled = gate.pacing_enabled();
         let state = (
             policy.limited(),
             policy.urgent.is_some(),
             policy.paused,
             observation.readers == 0 || observation.kind == "recovering",
+            stats.pacing_enabled,
         );
         if state != mode || ms.saturating_sub(last) >= 1000 {
             if (state.0 || mode.0)

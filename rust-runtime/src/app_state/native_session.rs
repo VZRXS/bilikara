@@ -801,6 +801,13 @@ fn apply_native_action<T>(
     let before = state.native_session.revision;
     let result = action(state);
     state.revoke_stale_pacing();
+    if let Some(data) = &state.data {
+        state
+            .native_session
+            .pacing
+            .gate
+            .set_enabled(data.player_settings.cast_download_pacing_enabled);
+    }
     if state.native_session.revision != before {
         state_changes().notify_waiters();
     }
@@ -1381,6 +1388,8 @@ impl AppState {
             cache_ready: item.cache_status == "ready",
             settings: PlayerSettingsSnapshot {
                 ear_monitor_enabled: data.player_settings.ear_monitor_enabled,
+                cast_download_pacing_enabled: data.player_settings.cast_download_pacing_enabled,
+                cast_download_pacing_version: data.player_settings.cast_download_pacing_version,
                 av_offset_ms: av_delay.effective_delay_ms,
                 av_delay,
                 volume_percent: data.player_settings.volume_percent,
