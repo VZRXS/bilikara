@@ -1,5 +1,6 @@
 //! Persisted device choices. Addresses, credentials and active sessions never belong here.
 use super::*;
+pub(super) mod pacing;
 #[cfg(feature = "native-host")]
 pub(crate) mod session_ends;
 pub(super) mod storage;

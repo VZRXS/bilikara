@@ -293,10 +293,11 @@ fn default_enabled() -> bool {
 pub struct PlayerSettingsSeed {
     #[serde(default = "default_enabled")]
     pub ear_monitor_enabled: bool,
-    #[serde(default = "default_enabled")]
-    pub cast_download_pacing_enabled: bool,
-    #[serde(default)]
-    pub cast_download_pacing_version: u64,
+    // Legacy input only. Consumed before AppState publishes or saves a seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cast_download_pacing_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cast_download_pacing_version: Option<u64>,
     #[serde(default)]
     pub global_av_delay_ms: i32,
     #[serde(default)]
@@ -319,8 +320,8 @@ impl Default for PlayerSettingsSeed {
     fn default() -> Self {
         Self {
             ear_monitor_enabled: true,
-            cast_download_pacing_enabled: true,
-            cast_download_pacing_version: 0,
+            cast_download_pacing_enabled: None,
+            cast_download_pacing_version: None,
             global_av_delay_ms: 0,
             local_av_delay_ms: 0,
             av_delay_locked: false,
@@ -1208,6 +1209,7 @@ impl AppStateResponse {
 struct AppStateData {
     user_sync: user_sync::Store,
     cast: cast::Preferences,
+    cast_pacing: cast::pacing::Preference,
     queue_departures: Vec<QueueDeparture>,
     stable_cycle_cursor: Option<StableCycleCursor>,
     audio_supplements: HashMap<String, audio_supplement::AudioSupplement>,
@@ -1255,6 +1257,7 @@ pub struct AppState {
     cast_session_ends: Option<cast::session_ends::Store>,
     native_storage: Option<NativeHostStorage>,
     cast_storage: Option<cast::storage::Storage>,
+    cast_pacing_storage: Option<cast::pacing::Storage>,
     cast_startup_dirty: bool,
     /// Owners retired by Shutdown. Under the process-wide lock they are kept
     /// (`defer_retired`) and dropped once that lock is released; a directly
@@ -1319,6 +1322,7 @@ impl Default for AppState {
             analysis_verification: None,
             native_storage: None,
             cast_storage: None,
+            cast_pacing_storage: None,
             cast_startup_dirty: false,
             retired_native: Vec::new(),
             defer_retired: false,
@@ -2167,6 +2171,7 @@ impl AppStateData {
         let mut data = Self {
             user_sync: seed.user_sync,
             cast: Default::default(),
+            cast_pacing: Default::default(),
             queue_departures: seed.queue_departures,
             stable_cycle_cursor: seed.stable_cycle_cursor,
             automatic_volume: seed.automatic_volume,
@@ -2365,8 +2370,8 @@ impl AppStateData {
             playback_mode: self.playback_mode.clone(),
             player_settings: PlayerSettingsSnapshot {
                 ear_monitor_enabled: self.player_settings.ear_monitor_enabled,
-                cast_download_pacing_enabled: self.player_settings.cast_download_pacing_enabled,
-                cast_download_pacing_version: self.player_settings.cast_download_pacing_version,
+                cast_download_pacing_enabled: self.cast_pacing.enabled,
+                cast_download_pacing_version: self.cast_pacing.version,
                 av_offset_ms: av_delay.effective_delay_ms,
                 av_delay,
                 volume_percent: self.player_settings.volume_percent,
@@ -3787,22 +3792,24 @@ fn apply_mutation(
             expected_version,
             ..
         } => {
-            let settings = &mut data.player_settings;
-            if expected_version != settings.cast_download_pacing_version {
+            let settings = &mut data.cast_pacing;
+            if expected_version != settings.version {
                 return Err(rejected(
                     "cast_download_pacing_changed",
                     "投屏下载设置已更新，请刷新后重试",
                 ));
             }
-            if enabled == settings.cast_download_pacing_enabled {
+            if enabled == settings.enabled {
                 return Ok(MutationResult::unchanged(json!({"enabled":enabled})));
             }
-            settings.cast_download_pacing_version = expected_version
+            settings.version = expected_version
                 .checked_add(1)
                 .filter(|version| *version <= 9_007_199_254_740_991)
                 .ok_or_else(|| rejected("cast_download_pacing_version", "设置版本超出范围"))?;
-            settings.cast_download_pacing_enabled = enabled;
-            Ok(MutationResult::changed(json!({"enabled":enabled}), true))
+            settings.enabled = enabled;
+            let mut result = MutationResult::changed(json!({"enabled":enabled}), false);
+            result.effects = PersistenceEffects::default();
+            Ok(result)
         }
         AppStateRequest::SetEarMonitorEnabled { enabled, .. } => {
             if data.player_settings.ear_monitor_enabled == enabled {
@@ -5690,6 +5697,12 @@ impl AppState {
                 );
                 match AppStateData::from_seed(*state, &namespace, &mut next_item_incarnation_id) {
                     Ok(mut data) => {
+                        let legacy =
+                            cast::pacing::Preference::take_legacy(&mut data.player_settings);
+                        data.cast_pacing = match &mut self.cast_pacing_storage {
+                            Some(storage) => storage.load(legacy),
+                            None => legacy.unwrap_or_default(),
+                        };
                         if let Some(before) = self.data.as_ref() {
                             let timestamp = data.updated_at;
                             queue_diagnostics::record(
@@ -6051,6 +6064,7 @@ impl AppState {
                     drop(retired);
                 }
                 self.cast_storage = None;
+                self.cast_pacing_storage = None;
                 self.cast_startup_dirty = false;
                 self.native_startup_pending = false;
                 self.internet_remote_peers.clear();
@@ -6948,7 +6962,8 @@ mod tests {
     #[cfg(feature = "native-host")]
     fn pacing_setting_legacy_defaults_and_reopen() {
         let legacy: PlayerSettingsSeed = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(json!(legacy)["cast_download_pacing_enabled"], true);
+        assert!(!json!(legacy).to_string().contains("cast"));
+        assert!(cast::pacing::Preference::default().enabled);
         let directory = std::env::temp_dir().join(crate::native_host::token().unwrap());
         let mut app = AppState::default();
         let before = success(app.initialize_native(&directory, seed()))
@@ -8304,8 +8319,8 @@ mod tests {
         initial.session_played = vec![played("current", "Alice")];
         initial.player_settings = PlayerSettingsSeed {
             ear_monitor_enabled: true,
-            cast_download_pacing_enabled: true,
-            cast_download_pacing_version: 0,
+            cast_download_pacing_enabled: None,
+            cast_download_pacing_version: None,
             global_av_delay_ms: 120,
             local_av_delay_ms: -20,
             av_delay_locked: true,
@@ -9363,8 +9378,8 @@ mod tests {
         initial.playback_mode = "online".to_owned();
         initial.player_settings = PlayerSettingsSeed {
             ear_monitor_enabled: true,
-            cast_download_pacing_enabled: true,
-            cast_download_pacing_version: 0,
+            cast_download_pacing_enabled: None,
+            cast_download_pacing_version: None,
             global_av_delay_ms: 125,
             local_av_delay_ms: -25,
             av_delay_locked: true,

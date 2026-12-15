@@ -173,8 +173,11 @@ interpret a backend EOS observation as authority to select Next or write history
 The shared cast session (`rust-runtime/src/native_host/cast_session/`, state in
 `native_session.cast`) is the only authority for receiver discovery, connection,
 Pure K registration, delivery, control, diagnostics and the store self-test.
-Rust AppState persists the default-on, Host-only DLNA download pacing switch
-with player settings. Runtime budgets in `native_session` are ephemeral.
+Rust AppState projects the default-on, Host-only DLNA download pacing switch
+in player settings. Persist its value and revision separately in
+`cast-download-pacing.json` beside the checkpoint, under the same Ready and
+corruption-protection boundary as device preferences. Runtime budgets in
+`native_session` are ephemeral.
 When enabled, only the committed waiting head's necessary native downloads get
 a shared priority budget when due or at risk of missing the start. The default cap preserves the previous
 ordinary budget or twice the media rate up to 64 Mbps, whichever is higher. On a verified fast Wi-Fi

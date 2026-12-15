@@ -35,6 +35,15 @@ slow/disconnected streams still time out. This does not grant Host management or
 media access: those still require the private loopback Host session. Public-room
 passwords and signaling are separate and unchanged.
 
+The Host-wide DLNA download pacing preference and revision live in
+`cast-download-pacing.json` beside the checkpoint. Startup defers writes until
+Ready. If this file is absent, startup migrates any legacy checkpoint values.
+The Ready commit publishes the legacy preference before clearing its checkpoint
+fields. A failed write retains the fields for retry. If both copies exist,
+the separate file takes precedence.
+A missing preference or corrupt file defaults to enabled at revision zero.
+A corrupt file is preserved and cannot prevent startup.
+
 The native Host stores its listener preference in `host-network.json` beside
 `host-state.json`. Version 1 stores `schema_version`, `port` and
 `auto_switch_same_ssid` (default false). Native directory imports carry this file

@@ -88,6 +88,18 @@ impl AppStateData {
         restart_seed(&mut seed);
         seed
     }
+
+    fn save_native_checkpoint(
+        &self,
+        storage: &mut NativeHostStorage,
+        pacing: Option<&mut cast::pacing::Storage>,
+    ) -> Result<(), NativeStorageError> {
+        let mut checkpoint = self.native_checkpoint();
+        if let Some(store) = pacing {
+            store.migrate(&mut checkpoint.player_settings);
+        }
+        storage.save(checkpoint)
+    }
 }
 
 impl AppState {
@@ -120,10 +132,15 @@ impl AppState {
                     "Native startup has no persistence owner",
                 );
             };
-            if let Err(error) = storage.save(data.native_checkpoint()) {
+            if let Err(error) =
+                data.save_native_checkpoint(storage, self.cast_pacing_storage.as_mut())
+            {
                 return storage_error_response(error);
             }
             self.native_startup_pending = false;
+            if let Some(store) = &mut self.cast_pacing_storage {
+                store.ready(data.cast_pacing);
+            }
             #[cfg(feature = "native-host")]
             if let Some(store) = self.cast_session_ends.as_ref() {
                 store.set_ready();
@@ -186,9 +203,11 @@ impl AppState {
         #[cfg(feature = "native-host")]
         super::native_session::bound_saved_remote_state(&mut seed);
         self.native_storage = Some(storage);
+        self.cast_pacing_storage = Some(cast::pacing::Storage::new(directory));
         let response = self.initialize_once(seed);
         if response.error().is_some() {
             self.native_storage = None;
+            self.cast_pacing_storage = None;
         } else if let Some(data) = self.data.as_mut() {
             // Process-local decision, never persisted as an already answered
             // prompt. Reloading a WebView/re-entering initialization is not a
@@ -211,13 +230,28 @@ impl AppState {
     }
 
     pub(super) fn persist_native(&mut self, next: &AppStateData) -> Result<(), NativeStorageError> {
+        // The dedicated toggle command changes only this Host preference.
+        // Publish before committing memory, without touching the checkpoint.
+        if let Some(store) = &mut self.cast_pacing_storage
+            && self
+                .data
+                .as_ref()
+                .is_some_and(|old| old.cast_pacing != next.cast_pacing)
+        {
+            return store.change(next.cast_pacing, self.native_startup_pending);
+        }
         if self.native_startup_pending {
             // Startup workers can update AppState before Ready. The final
             // startup commit saves their latest authoritative checkpoint once.
             return Ok(());
         }
         if let Some(storage) = self.native_storage.as_mut() {
-            storage.save(next.native_checkpoint())?;
+            next.save_native_checkpoint(storage, self.cast_pacing_storage.as_mut())?;
+            // Direct initialization has no pending Ready phase. Also retry
+            // a deferred optional write after a transient startup IO error.
+            if let Some(store) = &mut self.cast_pacing_storage {
+                store.ready(next.cast_pacing);
+            }
         }
         Ok(())
     }
@@ -926,6 +960,216 @@ mod tests {
             "bvid": "BV1z84y1p7oS", "aid": 1, "cid": 2, "title": "Test song", "part_title": "P1",
             "display_title": "Test song - P1", "cover_url": "", "embed_url": "", "requester_name": "Alice"
         })).unwrap()
+    }
+
+    #[cfg(feature = "native-host")]
+    mod pacing {
+        use super::*;
+
+        const FILE: &str = "cast-download-pacing.json";
+
+        fn command(enabled: bool, expected_version: u64) -> AppStateRequest {
+            AppStateRequest::SetCastDownloadPacing {
+                schema_version: 1,
+                enabled,
+                expected_version,
+                now: 20.0,
+            }
+        }
+
+        fn assert_pacing(response: AppStateResponse, enabled: bool, version: u64) {
+            let settings = snapshot(response).player_settings;
+            assert_eq!(settings.cast_download_pacing_enabled, enabled);
+            assert_eq!(settings.cast_download_pacing_version, version);
+        }
+
+        fn legacy(directory: &TestDirectory, enabled: bool, version: u64) -> Vec<u8> {
+            let mut app = AppState::default();
+            let mut initial = seed();
+            initial.session_played.push(played());
+            snapshot(app.initialize_native(&directory.0, initial));
+            drop(app);
+            let mut checkpoint: Value = serde_json::from_slice(&directory.bytes()).unwrap();
+            assert!(checkpoint["records"]["session_played"].is_array());
+            let settings = &mut checkpoint["state"]["player_settings"];
+            settings["cast_download_pacing_enabled"] = json!(enabled);
+            settings["cast_download_pacing_version"] = json!(version);
+            let bytes = serde_json::to_vec(&checkpoint).unwrap();
+            fs::write(directory.0.join("host-state.json"), &bytes).unwrap();
+            bytes
+        }
+
+        #[test]
+        fn pacing_legacy_checkpoint_migrates_only_on_ready_and_reopens() {
+            let dir = TestDirectory::new();
+            let original = legacy(&dir, false, 7);
+            let path = dir.0.join(FILE);
+            let mut app = AppState::default();
+            assert_pacing(app.initialize_native_startup(&dir.0, seed()), false, 7);
+            assert_eq!(dir.bytes(), original);
+            assert!(!path.exists());
+            app.execute(AppStateRequest::Shutdown { schema_version: 1 });
+            assert_eq!(dir.bytes(), original);
+            assert!(!path.exists());
+            assert_pacing(app.initialize_native_startup(&dir.0, seed()), false, 7);
+            assert_pacing(app.commit_native_startup(), false, 7);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+                json!({"schema_version":1,"enabled":false,"version":7})
+            );
+            assert!(!String::from_utf8_lossy(&dir.bytes()).contains("cast"));
+            assert_eq!(saved(&dir).session_played, vec![played()]);
+            drop(app);
+            let mut reopened = AppState::default();
+            assert_pacing(reopened.initialize_native(&dir.0, seed()), false, 7);
+            let clean = dir.bytes();
+            assert_pacing(reopened.execute(command(true, 7)), true, 8);
+            assert_eq!(clean, dir.bytes());
+            drop(reopened);
+            fs::write(dir.0.join("host-state.json"), original).unwrap();
+            let mut app = AppState::default();
+            assert_pacing(app.initialize_native(&dir.0, seed()), true, 8);
+            assert!(!String::from_utf8_lossy(&dir.bytes()).contains("cast"));
+        }
+
+        #[test]
+        fn pacing_failed_migration_reopens_with_legacy_value_and_retries() {
+            for deferred in [true, false] {
+                let dir = TestDirectory::new();
+                legacy(&dir, false, 7);
+                let path = dir.0.join(FILE);
+                let pending = path.with_extension("pending");
+                fs::create_dir(&pending).unwrap();
+                let mut app = AppState::default();
+                if deferred {
+                    assert_pacing(app.initialize_native_startup(&dir.0, seed()), false, 7);
+                    assert_pacing(app.commit_native_startup(), false, 7);
+                } else {
+                    assert_pacing(app.initialize_native(&dir.0, seed()), false, 7);
+                }
+                assert!(!path.exists());
+                drop(app);
+
+                fs::remove_dir(pending).unwrap();
+                let mut reopened = AppState::default();
+                assert_pacing(reopened.initialize_native_startup(&dir.0, seed()), false, 7);
+                let settings = saved(&dir).player_settings;
+                assert_eq!(settings.cast_download_pacing_enabled, Some(false));
+                assert_eq!(settings.cast_download_pacing_version, Some(7));
+                assert!(!path.exists());
+                assert_pacing(reopened.commit_native_startup(), false, 7);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(),
+                    json!({"schema_version":1,"enabled":false,"version":7})
+                );
+                assert!(!String::from_utf8_lossy(&dir.bytes()).contains("cast"));
+                assert_eq!(saved(&dir).session_played, vec![played()]);
+            }
+        }
+
+        #[test]
+        fn pacing_migration_publishes_before_checkpoint_cleanup() {
+            let dir = TestDirectory::new();
+            let original = legacy(&dir, false, 7);
+            let mut app = AppState::default();
+            assert_pacing(app.initialize_native_startup(&dir.0, seed()), false, 7);
+            // Only the old durable value may survive a failed Ready commit.
+            assert_pacing(app.execute(command(true, 7)), true, 8);
+            assert!(!dir.0.join(FILE).exists());
+            let pending = dir.0.join("host-state.pending");
+            fs::create_dir(&pending).unwrap();
+            assert!(app.commit_native_startup().error().is_some());
+            assert_eq!(dir.bytes(), original);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(dir.0.join(FILE)).unwrap()).unwrap(),
+                json!({"schema_version":1,"enabled":false,"version":7})
+            );
+            drop(app);
+            fs::remove_dir(pending).unwrap();
+            let mut reopened = AppState::default();
+            assert_pacing(reopened.initialize_native(&dir.0, seed()), false, 7);
+            assert!(!String::from_utf8_lossy(&dir.bytes()).contains("cast"));
+        }
+
+        #[test]
+        fn pacing_import_retains_legacy_preference_until_host_migration() {
+            let dir = TestDirectory::new();
+            let mut imported = seed();
+            imported.player_settings.cast_download_pacing_enabled = Some(false);
+            imported.player_settings.cast_download_pacing_version = Some(7);
+            let (mut storage, _) = NativeHostStorage::open(&dir.0).unwrap();
+            storage.save(prepare_import(imported).unwrap()).unwrap();
+            drop(storage);
+            assert!(!dir.0.join(FILE).exists());
+            let mut app = AppState::default();
+            assert_pacing(app.initialize_native(&dir.0, seed()), false, 7);
+            assert!(dir.0.join(FILE).is_file());
+            assert!(!String::from_utf8_lossy(&dir.bytes()).contains("cast"));
+        }
+
+        #[test]
+        fn pacing_pending_change_is_deferred_and_checkpoint_never_contains_it() {
+            let dir = TestDirectory::new();
+            let path = dir.0.join(FILE);
+            let mut app = AppState::default();
+            assert_pacing(app.initialize_native_startup(&dir.0, seed()), true, 0);
+            assert_pacing(app.execute(command(false, 0)), false, 1);
+            assert!(!path.exists());
+            assert!(!dir.0.join("host-state.json").exists());
+            assert_pacing(app.commit_native_startup(), false, 1);
+            assert!(path.is_file());
+            assert!(!String::from_utf8_lossy(&dir.bytes()).contains("cast"));
+            drop(app);
+            let mut app = AppState::default();
+            assert_pacing(app.initialize_native(&dir.0, seed()), false, 1);
+            assert!(app.execute(command(true, 0)).error().is_some());
+            assert_pacing(app.execute(command(true, 1)), true, 2);
+        }
+
+        #[test]
+        fn pacing_failed_write_keeps_live_value_version_and_checkpoint() {
+            let dir = TestDirectory::new();
+            let mut app = AppState::default();
+            assert_pacing(app.initialize_native(&dir.0, seed()), true, 0);
+            let clean = dir.bytes();
+            let pending = dir.0.join(FILE).with_extension("pending");
+            fs::create_dir(&pending).unwrap();
+            assert!(app.execute(command(false, 0)).error().is_some());
+            assert_pacing(
+                app.execute(AppStateRequest::Snapshot { schema_version: 1 }),
+                true,
+                0,
+            );
+            assert_eq!(clean, dir.bytes());
+            fs::remove_dir(pending).unwrap();
+            assert_pacing(app.execute(command(false, 0)), false, 1);
+            assert_eq!(clean, dir.bytes());
+        }
+
+        #[test]
+        fn pacing_corrupt_optional_preference_is_protected_not_fatal() {
+            for broken in [
+                b"{bad".as_slice(),
+                br#"{"schema_version":1,"enabled":false,"version":9007199254740992}"#,
+            ] {
+                let dir = TestDirectory::new();
+                let original = legacy(&dir, false, 3);
+                let path = dir.0.join(FILE);
+                fs::write(&path, broken).unwrap();
+                let mut app = AppState::default();
+                assert_pacing(app.initialize_native_startup(&dir.0, seed()), true, 0);
+                assert_eq!(original, dir.bytes());
+                assert_pacing(app.commit_native_startup(), true, 0);
+                assert!(app.execute(command(false, 0)).error().is_some());
+                assert_pacing(
+                    app.execute(AppStateRequest::Snapshot { schema_version: 1 }),
+                    true,
+                    0,
+                );
+                assert_eq!(fs::read(path).unwrap(), broken);
+                assert!(!String::from_utf8_lossy(&dir.bytes()).contains("cast"));
+            }
+        }
     }
 
     fn snapshot(response: AppStateResponse) -> AppSnapshot {

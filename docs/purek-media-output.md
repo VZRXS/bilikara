@@ -427,7 +427,12 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
 Host 通过 `POST /api/player/cast-download-pacing` 提交布尔值 `enabled` 和
 `expected_version`。版本过期返回 409。Remote 只能读取快照里的
 `player_settings.cast_download_pacing_enabled` 和 `cast_download_pacing_version`。
-旧数据按启用、版本 0 读取。设置随检查点保存。关闭后原生下载和新请求立即放行，
+开关属于整台 Host，独立保存在检查点旁的 `cast-download-pacing.json`，不随设备或
+播放队列切换。Ready 前不写盘。首次从旧测试版升级且独立文件缺失时，从
+`host-state.json` 迁移开关和版本。Ready 提交时先写独立文件，成功后才清除检查点
+里的旧字段，写入失败则保留旧字段供后续重试。两份同时存在时以独立文件为准。
+没有偏好或文件损坏时默认开启、版本 0。保留损坏文件，写入失败不发布更改。
+关闭后原生下载和新请求立即放行，
 重新开启后恢复当前预算。诊断包的播放器设置和投屏限速样本都记录开关状态。
 仅连接房间、回环预览、本机双屏、让出给房台时不启用。每 200 ms 根据正文写阻塞和
 已完整写出的媒体时间调整。文件预读期间按消费看门狗的同一判据检查接收端

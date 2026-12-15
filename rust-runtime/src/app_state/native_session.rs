@@ -806,7 +806,7 @@ fn apply_native_action<T>(
             .native_session
             .pacing
             .gate
-            .set_enabled(data.player_settings.cast_download_pacing_enabled);
+            .set_enabled(data.cast_pacing.enabled);
     }
     if state.native_session.revision != before {
         state_changes().notify_waiters();
@@ -1388,8 +1388,8 @@ impl AppState {
             cache_ready: item.cache_status == "ready",
             settings: PlayerSettingsSnapshot {
                 ear_monitor_enabled: data.player_settings.ear_monitor_enabled,
-                cast_download_pacing_enabled: data.player_settings.cast_download_pacing_enabled,
-                cast_download_pacing_version: data.player_settings.cast_download_pacing_version,
+                cast_download_pacing_enabled: data.cast_pacing.enabled,
+                cast_download_pacing_version: data.cast_pacing.version,
                 av_offset_ms: av_delay.effective_delay_ms,
                 av_delay,
                 volume_percent: data.player_settings.volume_percent,

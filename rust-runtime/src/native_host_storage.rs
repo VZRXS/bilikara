@@ -17,7 +17,6 @@ pub(crate) fn regular_sidecar(path: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(feature = "native-host")]
 pub(crate) fn publish_sidecar(directory: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let pending = path.with_extension("pending");
     regular_sidecar(path)?;
@@ -75,7 +74,7 @@ impl NativeStorageError {
         }
     }
 
-    fn io(operation: &str, error: io::Error) -> Self {
+    pub(crate) fn io(operation: &str, error: io::Error) -> Self {
         // Return actionable error classes, not platform paths or saved contents.
         let mut failure = Self::new(
             "native_storage_io",
@@ -602,6 +601,8 @@ impl NativeHostStorage {
     }
 
     pub(crate) fn save(&mut self, mut state: AppStateSeed) -> Result<(), NativeStorageError> {
+        // Keep legacy preferences on import or failed migration. AppState
+        // omits them once the separate file has been published.
         // Progress, revision and playback-lifetime churn are not durable changes.
         // Ignore the projection timestamp when the restart-safe state is equal.
         if let Some(previous) = &self.last_state {
