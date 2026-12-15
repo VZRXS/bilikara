@@ -1,174 +1,79 @@
-// Pure K "yield to the room / resume bilikara" (115's interface). The Host is
-// real; the Rust handoff is not delivered yet, so media_output.room_handoff,
-// cast.handoff_binding and POST /api/cast/yield|resume are served by a mock
-// that follows the agreed contract: the reply only accepts the request (with
-// its operation_id) and the state arrives in a later snapshot. Bindings use
-// Rust's six fields and rotate on every snapshot.
+// Pure K "yield to the room / resume bilikara" against the real Rust Host.
+// Every room_handoff, handoff_binding and /api/cast/yield|resume result comes
+// from the native Host and its cast worker; the test only steers an
+// independent KTV receiver (foreign media, unanswered checks). Frontend-only
+// orderings that Rust cannot produce on demand (a reply racing its snapshot,
+// no progress for 15 s, stale/busy/403 mapping) are covered separately in
+// purek_yield_ui_frontend_browser.test.mjs.
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
-import path from 'node:path';
-import test, {before} from 'node:test';
+import test, {after, before} from 'node:test';
 import {chromium} from 'playwright';
-import {root, runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
-import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {waitFor} from './native_host_support.mjs';
 import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {connectRoom, handoffState, mediaFixtures, receiver, skip, startHost, waitHandoff} from './purek_yield_real_support.mjs';
 
-const skip = process.platform !== 'linux' && !process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY
-  && 'Linux Chromium fixtures, or an explicit BILIKARA_TEST_NATIVE_ALPHA_BINARY';
-const BINDING_FIELDS = ['connection_id', 'operation_id', 'room_generation', 'playback_generation', 'output_generation', 'revision'];
-const ZH = {
-  yield: '让给房台', resume: '继续 bilikara', rescan: '重新扫码',
-  yielding: '正在让给房台…', yielded: '已让给房台', foreign: '检测到其他媒体，已暂停', resuming: '正在继续 bilikara…',
-  errors: {
-    purek_authorization: '房台授权已失效，请断开后重新扫码。',
-    purek_identity_changed: '房台已换成其他设备，无法继续。请断开后重新连接。',
-    purek_network: '连不上房台，请检查网络后再试。',
-    cast_no_media: '没有可以继续播放的歌曲。',
-    cast_resume_failed: '没能继续 bilikara，播放保持暂停。',
-  },
-  requests: {
-    cast_handoff_stale: '房台状态已变化，已刷新，请重试。',
-    stale_failed: '房台状态已变化，但没能刷新，请稍后重试。',
-    cast_handoff_busy: '上一个操作还在进行，请稍候。',
-    cast_yielded: '已让给房台，请先点「继续 bilikara」。',
-    forbidden: '只有 Host 能执行这个操作。',
-    unconfirmed: '暂时没能确认房台的状态，请稍后再看。',
-  },
-};
+const ZH = {yield: '让给房台', resume: '继续 bilikara', yielded: '已让给房台', foreign: '检测到其他媒体，已暂停', resuming: '正在继续 bilikara…'};
+// Playback and cast writes; a Disconnect must be the only one it sends.
+const CONTROL_PATHS = ['/api/player/output', '/api/player/control', '/api/player/next', '/api/player/key-shift', '/api/player/av-delay-action',
+  '/api/player/restart', '/api/player/audio-variant', '/api/cast/disconnect'];
 const LOCALES = {
   en: {yield: 'Yield to receiver', resume: 'Resume bilikara', yielded: 'Yielded to the receiver', foreign: 'Other media detected; paused'},
   ja: {yield: '受信機に譲る', resume: 'bilikara を再開', yielded: '受信機に譲りました', foreign: 'ほかのメディアを検出したため、一時停止しました'},
 };
-// Playback writes that must not leave a held page.
-const CONTROL_PATHS = ['/api/player/output', '/api/player/control', '/api/player/next', '/api/player/key-shift', '/api/player/av-delay-action',
-  '/api/player/restart', '/api/player/audio-variant', '/api/cast/disconnect'];
 let alpha, media;
 before(async () => {
+  if (skip) return;
   alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
-  mkdirSync(path.join(root, '.tmp'), {recursive: true});
-  media = mkdtempSync(path.join(root, '.tmp/purek-yield-media-'));
-  for (const [file, args] of [['video.mp4', ['-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=15:d=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-pix_fmt', 'yuv420p']],
-    ['audio.m4a', ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=60', '-c:a', 'aac']]]) {
-    const result = await runNative('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args, path.join(media, file)], process.env, 30000);
-    assert.equal(result.status, 0, result.stderr);
-  }
+  media = await mediaFixtures();
 }, {timeout: 300000});
-test.after(() => media && rmSync(media, {recursive: true, force: true}));
+after(() => media?.remove());
 
-async function open(t, role, {phone = false, clock = false} = {}) {
-  const home = mkdtempSync(path.join(root, '.tmp/purek yield 中文 '));
-  let host, browser;
-  t.after(async () => {
-    try { await browser?.close(); }
-    finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true}); } }
-  });
-  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static'), path.join(media, 'video.mp4'), path.join(media, 'audio.m4a'), '3'],
-    isolatedEnvironment(home), true);
-  browser = await chromium.launch({headless: true, args: ['--autoplay-policy=no-user-gesture-required']});
+// A real browser page; snapshots arrive through the real event stream.
+async function open(t, host, role, {phone = false} = {}) {
+  const browser = await chromium.launch({headless: true, args: ['--autoplay-policy=no-user-gesture-required']});
+  t.after(() => browser.close());
   const viewport = role === 'remote' ? {width: 390, height: 844} : phone ? {width: 360, height: 740} : {width: 1280, height: 800};
   const context = await browser.newContext({reducedMotion: 'reduce', viewport, hasTouch: phone});
   if (role === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
-  // Like Rust, a reply names the connection's current operation; it does not
-  // advance per request.
-  const mock = {posts: [], gate: null, controlGate: null, fail: null, others: [], operation: 40, replied: 0};
-  const ref = {};
+  // Network record of every playback or cast write that leaves the page.
+  const posts = [];
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== host.base) return route.abort();
-    if (role === 'remote' && url.pathname === '/api/events') return route.abort();
-    if (/^\/api\/(catalog\/|d1\/)/.test(url.pathname)) return route.fulfill({json: {ok: true, data: {items: [], categories: [], total: 0}}});
-    if (['/api/cast/yield', '/api/cast/resume'].includes(url.pathname)) {
-      mock.posts.push({path: url.pathname, body: route.request().postDataJSON()});
-      if (mock.gate) await mock.gate;
-      if (mock.fail) {
-        const {status, code} = mock.fail; mock.fail = null;
-        return route.fulfill({status, json: {ok: false, code, error: code}}).catch(() => {});
-      }
-      await route.fulfill({json: {ok: true, data: {accepted: true, operation_id: mock.operation}}}).catch(() => {});
-      mock.replied++;
-      return;
-    }
-    if (route.request().method() === 'POST' && CONTROL_PATHS.includes(url.pathname)) {
-      mock.others.push({path: url.pathname, body: route.request().postDataJSON()});
-      if (mock.controlGate) await mock.controlGate;
-      if (url.pathname === '/api/cast/disconnect') return route.fulfill({json: {ok: true, data: {accepted: true, operation_id: mock.operation}}});
-      return route.fulfill({status: 409, json: {ok: false, code: 'cast_yielded', error: 'cast_yielded'}});
-    }
+    if (route.request().method() === 'POST' && /^\/api\/(player|cast)\//.test(url.pathname) && url.pathname !== '/api/player/status')
+      posts.push({path: url.pathname, body: route.request().postDataJSON()});
     if (role === 'host' && !phone && ['/', '/index.html'].includes(url.pathname)) {
       const response = await route.fetch();
       return route.fulfill({response, body: (await response.text()).replace('data-host-platform="android"', 'data-host-platform="desktop"')});
     }
     return route.continue();
   });
-  const page = await context.newPage(), errors = [];
-  ref.page = page;
-  if (clock) await page.clock.install();
-  page.on('pageerror', error => errors.push(error.message));
-  await page.goto(host.base + (role === 'remote' ? '/remote' : ''));
-  await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.current_item);
-  if (role === 'remote') {
-    await page.waitForFunction(() => !state.remoteIdentityChecking);
-    await page.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Alice', claim: true})));
-    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
-    await page.evaluate(() => { closeEventStream(); connectStateStream = () => {}; clearTimeout(state.remoteConnectionOfflineTimer); setRemoteConnectionPhase('connected'); });
-  }
-  await page.evaluate(() => {
-    state.eventSource?.close(); window.refetched = 0; window.refetchFails = false; window.refetchPublishes = false;
-    // Like the real fetchState: throws when unreachable, returns false when the
-    // snapshot is not accepted, and true after accepting a newer one.
-    fetchState = async () => {
-      window.refetched++;
-      if (window.refetchFails) throw new Error('offline');
-      if (!window.refetchPublishes) return false;
-      publish(window.lastHandoff, {...window.lastOptions, bump: 1});
-      return true;
-    };
-    setLanguage('zh');
-  });
-  // A connected Pure K room with output on; `handoff` undefined omits the field.
-  await page.evaluate(role => {
-    window.bindingRevision = 100;
-    // Like Rust, the binding revision moves with the handoff (acceptance and
-    // each result), not with unrelated snapshots; `bump` models frames that
-    // were skipped (for example an unseen resuming frame).
-    window.publish = (handoff, {connection_id = 'conn-1', room_generation = 3, bump} = {}) => {
-      const mark = JSON.stringify([handoff?.state ?? null, handoff?.error_code ?? null, connection_id, room_generation]);
-      window.bindingRevision += bump ?? (mark === window.lastMark ? 0 : 1);
-      window.lastMark = mark; window.lastHandoff = handoff; window.lastOptions = {connection_id, room_generation};
-      const next = structuredClone(state.data);
-      next.state_revision = Number(next.state_revision || 0) + 1;
-      next.media_output = {schema_version: 1, target: 'purek', requested_target: 'purek', status: handoff && handoff.state !== 'active' ? 'paused' : 'streaming',
-        authorized: true, available: true, can_manage: role === 'host', qualified: true, offset_mode: 'splice', position: 3, duration: 60,
-        busy: false, desired_playing: !handoff || handoff.state === 'active', measured_adjust_latency_ms: null, pipeline_level: 'L1', delivery_mode: 'live'};
-      if (handoff) next.media_output.room_handoff = {can_yield: false, can_resume: false, error_code: null, ...handoff};
-      if (role === 'host') {
-        next.purek = {...(next.purek || {}), connected: true, room_name: 'Fixture room', connection_type: 'purek', busy: false};
-        next.cast = {...(next.cast || {}), phase: 'active', connected: true, owns_playback: true, busy: false, error_code: null,
-          handoff_binding: {connection_id, operation_id: 40, room_generation,
-            playback_generation: next.playback_generation || 1, output_generation: 2, revision: window.bindingRevision}};
-      }
-      state.data = next;
-      render();
-    };
-  }, role);
+  const view = await context.newPage(), errors = [];
+  view.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  return {host, page, mock};
+  await view.goto(host.base + (role === 'remote' ? '/remote' : ''));
+  await view.waitForFunction(() => typeof state !== 'undefined' && state.data?.current_item);
+  if (role === 'remote') {
+    await view.waitForFunction(() => !state.remoteIdentityChecking);
+    await view.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Alice', claim: true})));
+    await view.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+  }
+  await view.evaluate(() => setLanguage('zh'));
+  return {view, posts};
 }
-
-const card = page => page.locator('[data-media-output="settings"]');
-const room = page => page.locator('[data-media-output="room"]');
-const binding = page => page.evaluate(() => structuredClone(state.data.cast.handoff_binding));
-const outputBusy = page => page.evaluate(() => BilikaraMediaOutput.busy());
-// The action itself has finished (transitional states may still be busy).
-const settled = page => page.waitForFunction(() => !BilikaraMediaOutput.busy());
+const card = view => view.locator('[data-media-output="settings"]');
+const room = view => view.locator('[data-media-output="room"]');
+const until = (view, predicate, label, argument) => view.waitForFunction(predicate, argument, {timeout: 30000})
+  .catch(error => { throw new Error(`${label}: ${error.message}`); });
+const statusIs = (view, root, text) => until(view, ([root, text]) => document.querySelector(`[data-media-output="${root}"] .media-output-handoff-status`)?.textContent === text,
+  `${root} shows ${text}`, [root, text]);
 // A stable state: the action finished and no output group keeps a busy mark.
-const busyFree = page => page.waitForFunction(() => !BilikaraMediaOutput.busy() && !document.querySelector('[data-media-output] [aria-busy="true"]'));
-const replied = async (mock, count) => { for (let i = 0; i < 400 && mock.replied < count; i++) await new Promise(resolve => setTimeout(resolve, 25)); assert.ok(mock.replied >= count, 'accepted'); };
-async function labelsRestored(page) {
+const busyFree = view => view.waitForFunction(() => !BilikaraMediaOutput.busy() && !document.querySelector('[data-media-output] [aria-busy="true"]'));
+async function labelsRestored(view) {
   for (const root of ['settings', 'room']) {
-    const labels = await page.evaluate(root => [...document.querySelectorAll(`[data-media-output="${root}"] .media-output-yield, [data-media-output="${root}"] .media-output-resume`)]
+    const labels = await view.evaluate(root => [...document.querySelectorAll(`[data-media-output="${root}"] .media-output-yield, [data-media-output="${root}"] .media-output-resume`)]
       .map(node => [node.classList.contains('media-output-yield') ? 'yield' : 'resume', node.textContent, node.getAttribute('aria-busy')]), root);
     for (const [kind, label, busy] of labels) {
       assert.equal(busy, null, `${root} ${kind} keeps no busy mark`);
@@ -176,368 +81,283 @@ async function labelsRestored(page) {
     }
   }
 }
-const toastIs = (page, message) => page.waitForFunction(message => document.getElementById('app-toast').textContent === message, message);
-async function tools(page) {
-  await openHostDeviceTools(page);
-  await page.locator('#purek-settings').scrollIntoViewIfNeeded();
+const playbackControls = view => view.evaluate(() => [elements.presentationHostPlay, elements.presentationHostBack, elements.presentationHostForward,
+  elements.presentationHostProgress, elements.presentationHostNext, elements.nextButton].map(node => node.disabled));
+const dspControls = view => view.evaluate(() => [...elements.keyShiftPanel.querySelectorAll('input,button:not(.cache-advanced-info-button)'),
+  elements.avOffsetInput, ...elements.avSyncPanel.querySelectorAll('button[data-step]')].map(node => node.disabled));
+const handoffPosts = posts => posts.filter(post => ['/api/cast/yield', '/api/cast/resume'].includes(post.path));
+const controlPaths = posts => posts.filter(post => CONTROL_PATHS.includes(post.path)).map(post => post.path);
+// While held, Host pitch and delay are disabled and direct calls send nothing.
+async function parametersHeld(view, posts, label) {
+  assert.ok((await dspControls(view)).every(Boolean), `${label}: delay and key shift are disabled`);
+  const before = posts.length;
+  await view.evaluate(() => { void setLocalPlayerKeyShift(2); void dispatchAvDelayAction({type: 'adjust', delta_ms: 50}); });
+  await view.waitForTimeout(300);
+  assert.deepEqual(posts.slice(before), [], `${label}: no parameter write leaves the Host`);
 }
+// Click Disconnect and require exactly one disconnect, Rust idle and no handoff.
+async function disconnects(view, host, posts, button) {
+  const before = posts.length;
+  assert.equal(await button.innerText(), await view.evaluate(() => t('purek.disconnect')));
+  await button.click();
+  await waitFor(async () => { const s = await host.api('/api/state'); return s.cast.phase === 'idle' && !s.cast.busy && !s.media_output.room_handoff; }, 'Rust disconnects the held room', 20000);
+  assert.deepEqual(controlPaths(posts.slice(before)), ['/api/cast/disconnect'], 'Disconnect sends exactly one disconnect');
+  assert.equal(await handoffState(host), undefined, 'no handoff without a room');
+}
+const binding = view => view.evaluate(() => structuredClone(state.data.cast.handoff_binding));
 
-test('PUREK-YIELD Host yields explicitly with a busy guard, and only a later snapshot changes the state', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'host');
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await tools(page);
-  const group = card(page), yieldButton = group.locator('.media-output-yield'), resume = group.locator('.media-output-resume');
+test('PUREK-YIELD real Host: yield, held controls, read-only Remote, then resume', {skip, timeout: 240000}, async t => {
+  const tv = await receiver(t), host = await startHost(t, alpha, media);
+  t.after(() => tv.verify());
+  const {view, posts} = await open(t, host, 'host');
+  // Without a room the field is absent and the group is unchanged.
+  await openHostDeviceTools(view);
+  assert.equal(await handoffState(host), undefined);
+  assert.equal(await card(view).locator('.media-output-handoff').isVisible(), false);
+  const remote = await open(t, host, 'remote');
+
+  await connectRoom(host, tv);
+  await until(view, () => state.data.media_output?.room_handoff?.state === 'active' && state.data.media_output.room_handoff.can_yield, 'Host sees an active room');
+  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
+  const group = card(view), yieldButton = group.locator('.media-output-yield'), resume = group.locator('.media-output-resume');
   assert.equal(await yieldButton.isVisible(), true, 'an explicit Yield action lives in the Host cast group');
   assert.equal(await yieldButton.innerText(), ZH.yield);
-  assert.equal(await resume.isVisible(), false);
-  // The DLNA switch is a separate control and keeps its own meaning.
-  assert.equal(await group.locator('.media-output-toggle').isEnabled(), true);
   assert.equal(await group.locator('.media-output-toggle').isChecked(), true);
+  assert.equal(await group.locator('.media-output-toggle').isEnabled(), true);
   assert.equal(await yieldButton.evaluate(n => n.closest('label')), null, 'Yield is never part of the DLNA label');
-
-  let release; mock.gate = new Promise(resolve => { release = resolve; });
-  const sent = await binding(page);
-  assert.deepEqual(Object.keys(sent).sort(), [...BINDING_FIELDS].sort());
-  await yieldButton.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-yield')?.getAttribute('aria-busy') === 'true');
-  assert.equal(await yieldButton.isDisabled(), true, 'disabled immediately');
-  // Both Host entries share the guard.
-  assert.equal(await room(page).locator('.media-output-yield').evaluate(n => n.disabled), true, 'the dialog entry is blocked too');
-  await yieldButton.click({force: true}); await yieldButton.dispatchEvent('click');
-  await room(page).locator('.media-output-yield').dispatchEvent('click');
-  assert.equal(mock.posts.length, 1, 'duplicate activation is rejected while pending');
-  assert.deepEqual(mock.posts[0], {path: '/api/cast/yield', body: sent}, 'the binding is passed through unchanged');
-  release(); mock.gate = null;
-  // accepted:true alone does not change the state or end the operation.
-  await page.waitForTimeout(300);
-  assert.equal(await yieldButton.getAttribute('aria-busy'), 'true', 'still waiting for the next snapshot');
-  assert.notEqual(await group.locator('.media-output-handoff-status').innerText().catch(() => ''), ZH.yielded);
-
-  await page.evaluate(() => publish({state: 'yielding'}));
-  assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.yielding);
-  for (const control of [yieldButton, resume]) {
-    if (await control.isVisible()) {
-      assert.equal(await control.isDisabled(), true);
-      assert.equal(await control.getAttribute('aria-busy'), 'true', 'yielding is a busy state');
-    }
-  }
-  assert.equal(await group.locator('.media-output-toggle').isDisabled(), true);
-
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-  assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.yielded);
-  assert.equal(await yieldButton.isVisible(), false);
-  assert.equal(await resume.isVisible(), true);
-  assert.equal(await resume.isEnabled(), true);
-  assert.equal(await resume.innerText(), ZH.resume);
-  assert.equal(await group.locator('.media-output-toggle').isDisabled(), true, 'the DLNA switch is disabled while yielded');
-  assert.equal(await group.locator('.media-output-retry').isVisible() && await group.locator('.media-output-retry').isEnabled(), false);
-  // Ordinary playback controls are disabled.
-  assert.equal(await page.evaluate(() => [elements.presentationHostPlay, elements.presentationHostBack, elements.presentationHostForward,
-    elements.presentationHostProgress, elements.presentationHostNext, elements.nextButton].every(node => node.disabled)), true);
-  await page.evaluate(() => requestNextTrack().catch(() => {}));
-  assert.deepEqual(mock.others, [], 'no playback command is sent while yielded');
-
-  // Protective pause has its own wording and offers both choices: confirm the
-  // yield, or take playback back. It never reads as already yielded.
-  await page.evaluate(() => publish({state: 'foreign', can_yield: true, can_resume: true}));
-  const foreign = await group.locator('.media-output-handoff-status').innerText();
-  assert.equal(foreign, ZH.foreign);
-  assert.notEqual(foreign, ZH.yielded);
-  assert.equal(await yieldButton.isVisible(), true, 'foreign offers Yield');
-  assert.equal(await yieldButton.isEnabled(), true);
-  assert.equal(await resume.isVisible(), true, 'foreign offers Resume');
-  assert.equal(await resume.isEnabled(), true);
-  assert.equal(await group.locator('.media-output-toggle').isDisabled(), true);
-  assert.equal(mock.posts.length, 1, 'foreign never yields by itself');
-  // Each choice follows its own capability.
-  await page.evaluate(() => publish({state: 'foreign', can_yield: false, can_resume: true}));
-  assert.equal(await yieldButton.isDisabled(), true);
-  assert.equal(await resume.isEnabled(), true);
-  await page.evaluate(() => publish({state: 'foreign', can_yield: true, can_resume: false}));
-  assert.equal(await yieldButton.isEnabled(), true);
-  assert.equal(await resume.isDisabled(), true);
-  // Confirming the yield from foreign posts the current binding and waits.
-  const foreignBinding = await binding(page);
-  await yieldButton.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-yield')?.getAttribute('aria-busy') === 'true');
-  assert.deepEqual(mock.posts.at(-1), {path: '/api/cast/yield', body: foreignBinding});
-  assert.notDeepEqual(foreignBinding, sent, 'each request carries its own binding');
-  await page.waitForTimeout(200);
-  assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.foreign, 'the wording waits for Rust');
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-  assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.yielded);
-  // Resume directly from foreign.
-  await page.evaluate(() => publish({state: 'foreign', can_yield: true, can_resume: true}));
-  await busyFree(page);
-  const resumeBinding = await binding(page);
-  await resume.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-resume')?.getAttribute('aria-busy') === 'true');
-  assert.deepEqual(mock.posts.at(-1), {path: '/api/cast/resume', body: resumeBinding});
-  await page.evaluate(() => publish({state: 'resuming'}));
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-
-  // Back to active re-enables the ordinary controls.
-  await busyFree(page);
-  assert.equal(await yieldButton.isEnabled(), true);
-  assert.equal(await group.locator('.media-output-toggle').isEnabled(), true);
-  assert.equal(await page.evaluate(() => elements.nextButton.disabled || elements.presentationHostNext.disabled), false);
-});
-
-test('PUREK-YIELD Host binds the wait to its request: early, unrelated, other-room and missing snapshots', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'host', {clock: true});
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await tools(page);
-  const yieldButton = card(page).locator('.media-output-yield');
-  // 1. The progress snapshot arrives before the accepted reply.
-  let release; mock.gate = new Promise(resolve => { release = resolve; });
-  await yieldButton.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-yield')?.getAttribute('aria-busy') === 'true');
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-  release(); mock.gate = null;
-  await page.waitForFunction(() => !BilikaraMediaOutput.busy(), null, {timeout: 2000});
-  await busyFree(page);
-  assert.equal(await card(page).locator('.media-output-resume').isEnabled(), true, 'no wait after an early snapshot');
-
-  // 2. An unrelated update in the same state does not end the wait.
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await yieldButton.click();
-  await replied(mock, 2);
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await page.waitForTimeout(200);
-  assert.equal(await outputBusy(page), true, 'a same-state update is not progress');
-  assert.equal(await yieldButton.getAttribute('aria-busy'), 'true');
-  await page.evaluate(() => publish({state: 'yielding'}));
-  await settled(page);
-  assert.equal(await yieldButton.getAttribute('aria-busy'), 'true', 'yielding itself stays busy');
-
-  // 3. Another room takes over: the wait ends without claiming success.
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await yieldButton.click();
-  await replied(mock, 3);
-  await page.evaluate(() => publish({state: 'active', can_yield: true}, {connection_id: 'conn-2', room_generation: 4}));
-  await busyFree(page);
-  await labelsRestored(page);
-  assert.equal(await yieldButton.isEnabled(), true);
-
-  // 4. A second resume ends in the same failure. Rust moves the binding
-  // revision through resuming and back, and the page may see only the end.
-  const resume = card(page).locator('.media-output-resume');
-  for (const [from, early] of [['yielded', false], ['yielded', true], ['foreign', false]]) {
-    const failed = {state: from, can_yield: from === 'foreign', can_resume: true, error_code: 'purek_network'};
-    await page.evaluate(failed => publish(failed, {connection_id: 'conn-2', room_generation: 4}), failed);
-    await busyFree(page);
-    let release; if (early) mock.gate = new Promise(resolve => { release = resolve; });
-    const count = mock.replied;
-    await resume.click();
-    await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-resume')?.getAttribute('aria-busy') === 'true');
-    if (early) {
-      // The repeated failure arrives before the accepted reply.
-      await page.evaluate(failed => publish(failed, {connection_id: 'conn-2', room_generation: 4, bump: 2}), failed);
-      release(); mock.gate = null;
-      await replied(mock, count + 1);
-    } else {
-      await replied(mock, count + 1);
-      await page.evaluate(failed => publish(failed, {connection_id: 'conn-2', room_generation: 4, bump: 2}), failed);
-    }
-    await page.waitForFunction(() => !BilikaraMediaOutput.busy(), null, {timeout: 2000});
-    await busyFree(page);
-    assert.equal(await card(page).locator('.media-output-handoff-error').innerText(), ZH.errors.purek_network, `${from}${early ? ' early' : ''} keeps the specific error`);
-    assert.notEqual(await page.locator('#app-toast').textContent(), ZH.requests.unconfirmed);
-    assert.equal(await resume.isEnabled(), true);
-  }
-  await page.evaluate(() => publish({state: 'active', can_yield: true}, {connection_id: 'conn-2', room_generation: 4}));
-  await busyFree(page);
-
-  // 4. No snapshot at all: refresh once, then say it could not be confirmed.
-  const posts = mock.posts.length, refreshed = await page.evaluate(() => window.refetched), count = mock.replied;
-  await yieldButton.click();
-  await replied(mock, count + 1);
-  await page.clock.runFor(16000);
-  await toastIs(page, ZH.requests.unconfirmed);
-  await busyFree(page);
-  await labelsRestored(page);
-  assert.ok(await page.evaluate(() => window.refetched) > refreshed, 'rereads the state before giving up');
-  assert.equal(mock.posts.length, posts + 1, 'never resubmits the old binding');
-  assert.equal(await yieldButton.isEnabled(), true);
-});
-
-test('PUREK-YIELD keyboard focus follows the handoff action that replaces it', {skip, timeout: 180000}, async t => {
-  const {page} = await open(t, 'host');
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await tools(page);
-  const group = card(page);
-  await group.locator('.media-output-yield').focus();
-  await page.keyboard.press('Enter');
-  await page.evaluate(() => publish({state: 'yielding'}));
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-  await busyFree(page);
-  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('media-output-resume')
-    && document.activeElement.closest('[data-media-output]').dataset.mediaOutput), 'settings');
-  await page.keyboard.press('Enter');
-  await page.evaluate(() => publish({state: 'resuming'}));
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await busyFree(page);
-  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('media-output-yield')), true);
-  // A deliberate move elsewhere is never pulled back.
-  await page.locator('#purek-open').focus();
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-  assert.equal(await page.evaluate(() => document.activeElement?.id), 'purek-open');
-});
-
-test('PUREK-YIELD Host resume shows the busy state, resume failures and the rescan entry', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'host');
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-  await tools(page);
-  const group = card(page), resume = group.locator('.media-output-resume');
-  const sent = await binding(page);
-  await resume.click();
-  await page.waitForTimeout(200);
-  assert.deepEqual(mock.posts.at(-1), {path: '/api/cast/resume', body: sent});
-  assert.equal(await resume.getAttribute('aria-busy'), 'true', 'waits for the next snapshot after acceptance');
-  await page.evaluate(() => publish({state: 'resuming'}));
-  assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.resuming);
-  assert.equal(await resume.isDisabled(), true);
-  assert.equal(await resume.getAttribute('aria-busy'), 'true', 'resuming is a busy state');
-
-  for (const [code, message] of Object.entries(ZH.errors)) {
-    await page.evaluate(code => publish({state: 'yielded', can_resume: true, error_code: code}), code);
-    const error = group.locator('.media-output-handoff-error');
-    assert.equal(await error.isVisible(), true, `${code} is visible, not hidden in the help bubble`);
-    assert.equal(await error.innerText(), message);
-    assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.yielded, 'playback stays paused');
-    const rescan = group.locator('.media-output-rescan');
-    assert.equal(await rescan.isVisible(), code === 'purek_authorization', `${code} rescan entry`);
-  }
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true, error_code: 'purek_authorization'}));
-  await group.locator('.media-output-rescan').click();
-  await page.locator('#purek-modal').waitFor({state: 'visible'});
-  assert.equal(await page.locator('#purek-modal').isVisible(), true, 'rescan opens the device management dialog');
-});
-
-test('PUREK-YIELD Host maps request errors and reports the refresh result', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'host');
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await tools(page);
-  const yieldButton = card(page).locator('.media-output-yield');
-  const toast = page.locator('#app-toast');
-  // stale: «refreshed» only once a newer binding was actually accepted; an
-  // unreachable state or an unaccepted snapshot says it could not refresh.
-  for (const [status, code, message, refresh] of [[409, 'cast_handoff_stale', ZH.requests.cast_handoff_stale, 'publishes'],
-    [409, 'cast_handoff_stale', ZH.requests.stale_failed, 'fails'], [409, 'cast_handoff_stale', ZH.requests.stale_failed, 'unaccepted'],
-    [409, 'cast_handoff_busy', ZH.requests.cast_handoff_busy], [409, 'cast_yielded', ZH.requests.cast_yielded], [403, 'forbidden', ZH.requests.forbidden]]) {
-    const before = await page.evaluate(() => window.refetched);
-    await page.evaluate(refresh => { window.refetchFails = refresh === 'fails'; window.refetchPublishes = refresh === 'publishes'; }, refresh || '');
-    // A fresh toast per attempt, so an earlier identical message cannot pass.
-    await page.evaluate(() => { document.getElementById('app-toast').textContent = ''; });
-    mock.fail = {status, code};
-    await yieldButton.click();
-    await toastIs(page, message);
-    assert.equal(await toast.innerText(), message, code);
-    await busyFree(page);
-    await labelsRestored(page);
-    assert.equal(await yieldButton.isEnabled(), true, `${code} restores the action`);
-    assert.equal(await page.evaluate(() => window.refetched) > before, code === 'cast_handoff_stale', `${code} refresh`);
-  }
-  // Resume can refuse at once when the program is no longer ready.
-  await page.evaluate(() => { window.refetchFails = false; window.refetchPublishes = false; publish({state: 'yielded', can_resume: true}); });
-  mock.fail = {status: 409, code: 'cast_no_media'};
-  await card(page).locator('.media-output-resume').click();
-  await toastIs(page, ZH.errors.cast_no_media);
-  await busyFree(page);
-  await labelsRestored(page);
-});
-
-test('PUREK-YIELD localized Host labels', {skip, timeout: 180000}, async t => {
-  const {page} = await open(t, 'host');
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  await openHostDeviceTools(page);
-  const group = card(page);
+  assert.ok((await dspControls(view)).some(disabled => !disabled), 'baseline: L1 delay and key shift are adjustable while active');
   for (const [language, text] of Object.entries(LOCALES)) {
-    await page.evaluate(language => setLanguage(language), language);
-    await page.evaluate(() => publish({state: 'active', can_yield: true}));
-    assert.equal(await group.locator('.media-output-yield').innerText(), text.yield, language);
-    await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-    assert.equal(await group.locator('.media-output-resume').innerText(), text.resume, language);
+    await view.evaluate(language => setLanguage(language), language);
+    assert.equal(await yieldButton.innerText(), text.yield, `${language} active`);
+  }
+  await view.evaluate(() => setLanguage('zh'));
+  await until(remote.view, () => state.data.media_output?.room_handoff?.state === 'active', 'Remote sees the room');
+  assert.deepEqual(await remote.view.evaluate(() => state.data.media_output.room_handoff), {state: 'active', can_yield: false, can_resume: false, error_code: null},
+    'Remote receives a read-only projection');
+
+  // Yield: the binding is the Host snapshot's, unchanged; both entries share the guard.
+  const sent = await binding(view);
+  assert.deepEqual(sent, (await host.api('/api/state')).cast.handoff_binding);
+  await yieldButton.click();
+  assert.equal(await yieldButton.isDisabled(), true, 'disabled immediately');
+  await yieldButton.dispatchEvent('click');
+  await room(view).locator('.media-output-yield').dispatchEvent('click');
+  await waitHandoff(host, h => h.state === 'yielded', 'Rust parks the room as yielded');
+  assert.deepEqual(handoffPosts(posts), [{path: '/api/cast/yield', body: sent}], 'one POST with the unchanged binding');
+  await statusIs(view, 'settings', ZH.yielded);
+  await busyFree(view);
+  await labelsRestored(view);
+  assert.equal(await yieldButton.isVisible(), false);
+  assert.equal(await resume.isEnabled(), true);
+  assert.equal(await group.locator('.media-output-toggle').isDisabled(), true, 'the DLNA switch is disabled while yielded');
+  assert.ok((await playbackControls(view)).every(Boolean), 'ordinary playback controls are disabled');
+  assert.ok((await dspControls(view)).every(Boolean), 'delay and key shift are held too');
+  const before = posts.length;
+  await view.evaluate(() => { void requestNextTrack().catch(() => {}); void setLocalPlayerKeyShift(2); void dispatchAvDelayAction({type: 'adjust', delta_ms: 50}); });
+  await view.waitForTimeout(300);
+  assert.deepEqual(posts.slice(before), [], 'no playback command leaves a held Host');
+  // Disconnect stays reachable.
+  assert.equal(await view.locator('#purek-open').isEnabled(), true);
+  assert.equal(await view.locator('#purek-open').innerText(), await view.evaluate(() => t('purek.disconnect')));
+
+  // Remote: the state only, no handoff action and no playback control.
+  await statusIs(remote.view, 'remote', ZH.yielded);
+  assert.equal(await remote.view.locator('[data-media-output="remote"] .media-output-yield, [data-media-output="remote"] .media-output-resume').count(), 0);
+  assert.ok(await remote.view.evaluate(() => [...document.querySelectorAll('#player-control-panel button[data-control-action], #playback-sheet-seek, #remote-key-shift-panel button:not(.remote-info-button), #remote-av-sync-panel button[data-av-step]')]
+    .every(node => node.disabled)), 'Remote offers no playback, delay or key-shift control');
+  assert.deepEqual(remote.posts, []);
+
+  // Localized labels from the real snapshot.
+  for (const [language, text] of Object.entries(LOCALES)) {
+    await view.evaluate(language => setLanguage(language), language);
+    assert.equal(await resume.innerText(), text.resume, language);
     assert.equal(await group.locator('.media-output-handoff-status').innerText(), text.yielded, language);
-    await page.evaluate(() => publish({state: 'foreign', can_yield: true, can_resume: true}));
-    assert.equal(await group.locator('.media-output-handoff-status').innerText(), text.foreign, language);
-    assert.equal(await group.locator('.media-output-yield').innerText(), text.yield, language);
   }
-});
+  await view.evaluate(() => setLanguage('zh'));
 
-test('PUREK-YIELD absent handoff field leaves the group unchanged', {skip, timeout: 180000}, async t => {
-  const {page} = await open(t, 'host');
-  await page.evaluate(() => publish(undefined));
-  await openHostDeviceTools(page);
-  const group = card(page);
-  assert.equal(await group.locator('.media-output-handoff').isVisible(), false);
-  assert.equal(await group.locator('.media-output-yield').isVisible(), false);
+  // Resume: hold the room's answers so the real resuming state can be seen,
+  // then Rust restarts the program on the receiver and returns to active.
+  const resumeBinding = await binding(view);
+  assert.notDeepEqual(resumeBinding, sent, 'the yield advanced the binding');
+  let openRoom; tv.gate = new Promise(resolve => { openRoom = resolve; });
+  const actionsBefore = tv.actions.length;
+  await resume.click();
+  await waitHandoff(host, h => h.state === 'resuming', 'Rust is resuming');
+  await statusIs(view, 'settings', ZH.resuming);
+  await until(view, () => !BilikaraMediaOutput.busy() && document.querySelector('[data-media-output="settings"] .media-output-resume')?.getAttribute('aria-busy') === 'true',
+    'resuming itself stays busy after the request settles');
+  assert.equal(await resume.isDisabled(), true);
+  assert.ok((await playbackControls(view)).every(Boolean), 'resuming: playback controls stay disabled');
+  await parametersHeld(view, posts, 'resuming');
+  tv.gate = null; openRoom();
+  await waitHandoff(host, h => h.state === 'active' && h.can_yield, 'Rust resumes bilikara', 40000);
+  assert.deepEqual(handoffPosts(posts).at(-1), {path: '/api/cast/resume', body: resumeBinding});
+  // The receiver really starts again: a new URI and Play after the resume.
+  const after = tv.actions.slice(actionsBefore), setUri = after.indexOf('SetAVTransportURI');
+  assert.ok(setUri >= 0 && after.indexOf('Play', setUri) > setUri, `new SetAVTransportURI then Play after Resume (${after.join(',')})`);
+  await waitFor(() => tv.transport === 'PLAYING' && tv.foreign === null, 'the receiver ends up playing bilikara, with no foreign media');
+  await until(view, () => state.data.media_output.room_handoff?.state === 'active', 'Host back to active');
+  await busyFree(view);
+  await labelsRestored(view);
+  assert.equal(await yieldButton.isEnabled(), true);
   assert.equal(await group.locator('.media-output-toggle').isEnabled(), true);
+  assert.equal(await view.evaluate(() => elements.nextButton.disabled), false);
+  await until(remote.view, () => document.querySelector('[data-media-output="remote"] .media-output-handoff')?.hidden === true, 'Remote clears the state');
 });
 
-test('PUREK-YIELD Host delay and key shift are held with playback, and desktop Disconnect still works', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'host');
-  const dsp = () => page.evaluate(() => [...elements.keyShiftPanel.querySelectorAll('input,button:not(.cache-advanced-info-button)'),
-    elements.avOffsetInput, ...elements.avSyncPanel.querySelectorAll('button[data-step]')].map(node => node.disabled));
-  await page.evaluate(() => publish({state: 'active', can_yield: true}));
-  assert.ok((await dsp()).some(disabled => !disabled), 'baseline: L1 delay and key shift are adjustable');
-  for (const handoff of [{state: 'yielded', can_resume: true}, {state: 'foreign', can_yield: true, can_resume: true}, {state: 'resuming'}]) {
-    await page.evaluate(handoff => publish(handoff), handoff);
-    assert.ok((await dsp()).every(Boolean), `${handoff.state} holds delay and key shift`);
-    await page.evaluate(() => { void setLocalPlayerKeyShift(2); void dispatchAvDelayAction({type: 'adjust', delta_ms: 50}); });
-    await page.waitForTimeout(200);
-    assert.deepEqual(mock.others, [], `${handoff.state} sends no playback parameter`);
+test('PUREK-YIELD real Host: foreign media pauses with both choices; a failed resume stays paused; yield from foreign', {skip, timeout: 240000}, async t => {
+  const tv = await receiver(t), host = await startHost(t, alpha, media);
+  t.after(() => tv.verify());
+  const {view, posts} = await open(t, host, 'host');
+  await openHostDeviceTools(view);
+  await connectRoom(host, tv);
+  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
+  const group = card(view), yieldButton = group.locator('.media-output-yield'), resume = group.locator('.media-output-resume');
+  const remote = await open(t, host, 'remote');
+
+  // The room starts its own media: a protective pause, never a yield.
+  tv.playForeign();
+  await waitHandoff(host, h => h.state === 'foreign', 'Rust detects foreign media', 30000);
+  await statusIs(view, 'settings', ZH.foreign);
+  await busyFree(view);
+  const real = await handoffState(host);
+  assert.equal(real.can_yield, true);
+  assert.equal(await yieldButton.isVisible(), true, 'foreign offers Yield');
+  assert.equal(await resume.isVisible(), true, 'foreign offers Resume');
+  assert.equal(await yieldButton.isEnabled(), true);
+  assert.equal(await resume.isEnabled(), real.can_resume);
+  assert.equal(await group.locator('.media-output-toggle').isDisabled(), true);
+  assert.deepEqual(handoffPosts(posts), [], 'foreign never yields by itself');
+  assert.ok((await playbackControls(view)).every(Boolean), 'foreign: playback controls are disabled');
+  await parametersHeld(view, posts, 'foreign');
+  await statusIs(remote.view, 'remote', ZH.foreign);
+  for (const [language, text] of Object.entries(LOCALES)) {
+    await view.evaluate(language => setLanguage(language), language);
+    assert.equal(await group.locator('.media-output-handoff-status').innerText(), text.foreign, language);
+    assert.equal(await yieldButton.innerText(), text.yield, language);
   }
-  // Disconnect stays an explicit, working action.
-  await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
-  await tools(page);
-  const disconnect = page.locator('#purek-open');
-  assert.equal(await disconnect.innerText(), await page.evaluate(() => t('purek.disconnect')));
-  await disconnect.click();
-  await page.waitForTimeout(200);
-  assert.deepEqual(mock.others.map(call => call.path), ['/api/cast/disconnect']);
+  await view.evaluate(() => setLanguage('zh'));
+
+  // Resume while the receiver does not answer: Rust reports the failure and
+  // playback stays paused; the action settles without a stale busy mark.
+  await waitHandoff(host, h => h.can_resume, 'resume available');
+  await until(view, () => !document.querySelector('[data-media-output="settings"] .media-output-resume')?.disabled, 'Resume enabled');
+  tv.refuse = true;
+  await resume.click();
+  const failed = await waitHandoff(host, h => h.error_code && h.state !== 'resuming', 'Rust reports the failed resume', 40000);
+  assert.equal(failed.error_code, 'purek_network');
+  assert.equal(failed.state, 'foreign', 'a failed resume keeps the protective pause');
+  await until(view, () => document.querySelector('[data-media-output="settings"] .media-output-handoff-error')?.textContent === t('cast.handoff.error.purek_network'), 'failure reason');
+  await busyFree(view);
+  await labelsRestored(view);
+  assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.foreign, 'playback stays paused');
+  tv.refuse = false;
+
+  // Confirming the yield turns the protective pause into a yield.
+  await waitHandoff(host, h => h.can_yield, 'yield available');
+  const sent = await binding(view);
+  await yieldButton.click();
+  await waitHandoff(host, h => h.state === 'yielded', 'Rust records the explicit yield');
+  assert.deepEqual(handoffPosts(posts).at(-1), {path: '/api/cast/yield', body: sent});
+  await statusIs(view, 'settings', ZH.yielded);
+  await statusIs(remote.view, 'remote', ZH.yielded);
+  await busyFree(view);
+  await labelsRestored(view);
+  // Desktop Disconnect (its quick action) still works while held.
+  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
+  await disconnects(view, host, posts, view.locator('#purek-open'));
 });
 
-test('PUREK-YIELD Host drops queued delay and key-shift writes once the room holds playback', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'host');
-  for (const resumeBeforeRelease of [false, true]) {
-    mock.others.length = 0;
-    await page.evaluate(() => publish({state: 'active', can_yield: true}));
-    let release; mock.controlGate = new Promise(resolve => { release = resolve; });
-    // The first write is in flight; the next two wait in the shared queue.
-    await page.evaluate(() => { void setLocalPlayerKeyShift(1); });
-    for (let i = 0; i < 200 && !mock.others.length; i++) await new Promise(resolve => setTimeout(resolve, 25));
-    assert.deepEqual(mock.others.map(call => call.path), ['/api/player/key-shift']);
-    await page.evaluate(() => { void setLocalPlayerKeyShift(2); void dispatchAvDelayAction({type: 'adjust', delta_ms: 50}); });
-    await page.waitForTimeout(100);
-    await page.evaluate(() => publish({state: 'foreign', can_yield: true, can_resume: true}));
-    if (resumeBeforeRelease) await page.evaluate(() => publish({state: 'active', can_yield: true}));
-    release(); mock.controlGate = null;
-    await page.waitForTimeout(500);
-    assert.deepEqual(mock.others.map(call => call.path), ['/api/player/key-shift'], `${resumeBeforeRelease ? 'after resume' : 'while held'}: queued writes never leave`);
-    const leftovers = await page.evaluate(() => ({pending: state.pendingPlayerKeyShift, queue: state.playerSettingsWrites.length,
-      busy: [...elements.keyShiftPanel.querySelectorAll('[aria-busy="true"]'), ...elements.avSyncPanel.querySelectorAll('[aria-busy="true"]')].length,
-      saving: Boolean(state.avOffsetSaving), input: elements.keyShiftInput.value}));
-    assert.deepEqual(leftovers, {pending: null, queue: 0, busy: 0, saving: false, input: '0'}, 'waiters, optimistic pitch and busy marks are released');
+test('PUREK-YIELD real Host: keyboard focus follows the replacing action', {skip, timeout: 240000}, async t => {
+  const tv = await receiver(t), host = await startHost(t, alpha, media);
+  t.after(() => tv.verify());
+  const {view} = await open(t, host, 'host');
+  await openHostDeviceTools(view);
+  await connectRoom(host, tv);
+  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
+  const group = card(view);
+  await until(view, () => state.data.media_output?.room_handoff?.can_yield, 'yieldable');
+  await group.locator('.media-output-yield').focus();
+  await view.keyboard.press('Enter');
+  await waitHandoff(host, h => h.state === 'yielded' && h.can_resume, 'yielded');
+  await until(view, () => document.activeElement?.classList.contains('media-output-resume')
+    && document.activeElement.closest('[data-media-output]').dataset.mediaOutput === 'settings', 'focus moves to Resume');
+  await view.keyboard.press('Enter');
+  await waitHandoff(host, h => h.state === 'active' && h.can_yield, 'active', 40000);
+  await until(view, () => document.activeElement?.classList.contains('media-output-yield'), 'focus moves back to Yield');
+  // A deliberate move elsewhere is never pulled back.
+  await view.locator('#purek-open').focus();
+  await group.locator('.media-output-yield').evaluate(node => node.click());
+  await waitHandoff(host, h => h.state === 'yielded', 'yielded again');
+  await busyFree(view);
+  assert.equal(await view.evaluate(() => document.activeElement?.id), 'purek-open');
+});
+
+test('PUREK-YIELD real Host: queued delay and key-shift writes never leave once the room holds playback', {skip, timeout: 300000}, async t => {
+  const tv = await receiver(t), host = await startHost(t, alpha, media);
+  t.after(() => tv.verify());
+  const {view, posts} = await open(t, host, 'host');
+  await openHostDeviceTools(view);
+  await connectRoom(host, tv);
+  await until(view, () => state.data.media_output?.room_handoff?.state === 'active', 'active');
+  const writes = from => posts.slice(from).filter(post => ['/api/player/key-shift', '/api/player/av-delay-action'].includes(post.path)).map(post => post.path);
+  // Hold the first write in the browser so the next two wait in the shared queue.
+  // A page route runs before the context's recorder, so it records the write itself.
+  let gate = null;
+  await view.route('**/api/player/key-shift', async route => { posts.push({path: '/api/player/key-shift', body: route.request().postDataJSON()}); await gate; await route.continue(); });
+  const resumeNow = async () => {
+    await waitHandoff(host, h => h.can_resume, 'resume available');
+    await until(view, () => !document.querySelector('[data-media-output="settings"] .media-output-resume')?.disabled, 'Resume enabled');
+    await view.locator('[data-media-output="settings"] .media-output-resume').evaluate(node => node.click());
+    await waitHandoff(host, h => h.state === 'active', 'resumed', 40000);
+    await until(view, () => state.data.media_output?.room_handoff?.state === 'active', 'page back to active');
+  };
+  for (const releaseAfterResume of [false, true]) {
+    const label = releaseAfterResume ? 'released after Resume' : 'released while held';
+    const from = posts.length;
+    let release; gate = new Promise(resolve => { release = resolve; });
+    await view.evaluate(() => { void setLocalPlayerKeyShift(Number(state.data.player_settings?.key_shift || 0) + 1); });
+    await waitFor(() => writes(from).length === 1, `${label}: first write in flight`);
+    await view.evaluate(() => { void setLocalPlayerKeyShift(5); void dispatchAvDelayAction({type: 'adjust', delta_ms: 50}); });
+    await until(view, () => state.playerSettingsWrites.length === 2, `${label}: two writes queued`);
+    // The room starts its own media while the writes wait.
+    tv.playForeign();
+    await until(view, () => state.data.media_output?.room_handoff?.state === 'foreign', `${label}: foreign observed by the page`);
+    if (releaseAfterResume) await resumeNow();
+    release();
+    await until(view, () => !state.playerSettingsWriteActive && !state.playerSettingsWrites.length && !state.avOffsetSaving, `${label}: queue drained`);
+    assert.deepEqual(writes(from), ['/api/player/key-shift'], `${label}: writes queued before the hold never leave`);
+    // The page rolls back to the Host's own key shift: nothing optimistic remains.
+    const authoritative = (await host.api('/api/state')).player_settings.key_shift;
+    const leftovers = await view.evaluate(() => ({pending: state.pendingPlayerKeyShift, input: elements.keyShiftInput.value, page: state.data.player_settings.key_shift,
+      busy: [...elements.keyShiftPanel.querySelectorAll('[aria-busy="true"]'), ...elements.avSyncPanel.querySelectorAll('[aria-busy="true"]')].length}));
+    assert.deepEqual(leftovers, {pending: null, input: String(authoritative), page: authoritative, busy: 0}, `${label}: waiters, optimistic pitch and busy marks are released`);
+    if (!releaseAfterResume) {
+      // Rust refused the in-flight write during the hold, so nothing changed.
+      assert.equal(authoritative, 0, 'the held Host kept its key shift');
+      await resumeNow();
+    }
   }
 });
 
-test('PUREK-YIELD phone management dialog: 44px handoff targets in three languages, and Disconnect', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'host', {phone: true});
-  await page.evaluate(() => publish({state: 'foreign', can_yield: true, can_resume: true}));
-  await openHostDeviceTools(page);
-  // My keeps the settings entry at the touch size too.
-  for (const node of await card(page).locator('.media-output-handoff-actions > button:visible').all())
+test('PUREK-YIELD real Host phone: 44px handoff targets in the management dialog, and Disconnect', {skip, timeout: 240000}, async t => {
+  const tv = await receiver(t), host = await startHost(t, alpha, media);
+  t.after(() => tv.verify());
+  const {view, posts} = await open(t, host, 'host', {phone: true});
+  await connectRoom(host, tv);
+  tv.playForeign();
+  await waitHandoff(host, h => h.state === 'foreign' && h.can_yield && h.can_resume, 'foreign with both choices', 30000);
+  await openHostDeviceTools(view);
+  await until(view, () => state.data.media_output?.room_handoff?.can_resume, 'page has both choices');
+  for (const node of await card(view).locator('.media-output-handoff-actions > button:visible').all())
     assert.equal(Math.round((await node.boundingBox()).height), 44, 'My handoff action');
-  await page.locator('#purek-open').click();
-  await page.locator('#purek-modal').waitFor({state: 'visible'});
-  const group = room(page);
+  await view.locator('#purek-open').click();
+  await view.locator('#purek-modal').waitFor({state: 'visible'});
   for (const language of ['zh', 'en', 'ja']) {
-    await page.evaluate(language => setLanguage(language), language);
-    await page.evaluate(() => publish({state: 'foreign', can_yield: true, can_resume: true}));
-    await group.locator('.media-output-yield').scrollIntoViewIfNeeded();
-    const boxes = await group.locator('.media-output-handoff-actions > button:visible').evaluateAll(nodes => nodes.map(node => {
-      const r = node.getBoundingClientRect(), card = node.closest('.purek-card') || document.documentElement, c = card.getBoundingClientRect();
+    await view.evaluate(language => setLanguage(language), language);
+    await room(view).locator('.media-output-yield').scrollIntoViewIfNeeded();
+    const boxes = await room(view).locator('.media-output-handoff-actions > button:visible').evaluateAll(nodes => nodes.map(node => {
+      const r = node.getBoundingClientRect(), c = (node.closest('.purek-card') || document.documentElement).getBoundingClientRect();
       return {height: r.height, inside: r.left >= c.left - 0.5 && r.right <= c.right + 0.5, label: node.textContent};
     }));
     assert.equal(boxes.length, 2, `${language} both choices`);
@@ -546,49 +366,7 @@ test('PUREK-YIELD phone management dialog: 44px handoff targets in three languag
       assert.equal(box.inside, true, `${language} ${box.label} stays inside the dialog`);
     }
   }
-  await page.evaluate(() => setLanguage('zh'));
-  const disconnect = page.locator('#purek-submit');
-  assert.equal(await disconnect.innerText(), await page.evaluate(() => t('purek.disconnect')));
-  await disconnect.click();
-  await page.waitForTimeout(200);
-  assert.deepEqual(mock.others.map(call => call.path), ['/api/cast/disconnect']);
-});
-
-test('PUREK-YIELD Remote shows the state read-only and offers no playback, delay or key-shift control while held', {skip, timeout: 180000}, async t => {
-  const {page, mock} = await open(t, 'remote');
-  const group = page.locator('[data-media-output="remote"]');
-  const next = page.locator('#player-control-panel [data-control-action="next-track"]');
-  const dsp = () => page.evaluate(() => [...document.querySelectorAll('#remote-key-shift-panel button:not(.remote-info-button), #remote-key-shift-input, #remote-av-sync-panel button[data-av-step], #remote-av-offset-input')]
-    .map(node => node.disabled));
-  await page.evaluate(() => publish({state: 'active'}));
-  assert.equal(await next.isEnabled(), true, 'baseline: Next is available while bilikara plays');
-  assert.ok((await dsp()).some(disabled => !disabled), 'baseline: delay and key shift are adjustable');
-  for (const [handoff, label] of [[{state: 'yielded'}, ZH.yielded], [{state: 'foreign'}, ZH.foreign]]) {
-    await page.evaluate(handoff => publish(handoff), handoff);
-    assert.equal(await group.locator('.media-output-handoff-status').textContent(), label);
-    assert.equal(await group.locator('.media-output-handoff').evaluate(n => n.hidden), false);
-    assert.equal(await group.locator('.media-output-yield, .media-output-resume, .media-output-rescan').count(), 0, 'Remote has no handoff actions');
-    assert.equal(await page.evaluate(() => [...document.querySelectorAll('#player-control-panel button[data-control-action], #playback-sheet-seek')]
-      .every(node => node.disabled)), true, 'no playback control is available');
-    assert.ok((await dsp()).every(Boolean), `${handoff.state} holds delay and key shift`);
-    // Late or keyboard-driven writes are refused before they reach the Host.
-    await page.evaluate(() => { void setRemoteKeyShift(3); void dispatchRemoteAvDelayAction({type: 'adjust', delta_ms: 50}); void sendPlayerNext(); });
-  }
-  // Busy states show nothing extra on Remote, and do not offer controls either.
-  await page.evaluate(() => publish({state: 'resuming'}));
-  assert.equal(await next.isDisabled(), true);
-  await page.waitForTimeout(200);
-  assert.deepEqual(mock.posts, []);
-  assert.deepEqual(mock.others, [], 'no playback, delay or key-shift request left the Remote');
-  await page.evaluate(() => publish({state: 'active'}));
-  assert.equal(await group.locator('.media-output-handoff').evaluate(n => n.hidden), true);
-  assert.equal(await next.isEnabled(), true);
-  assert.ok((await dsp()).some(disabled => !disabled));
-  // A write that races the hold gets Rust's 409 cast_yielded: say why.
-  for (const control of ['#remote-key-shift-inc-button', '#remote-av-sync-panel button[data-av-step]']) {
-    await page.evaluate(() => { document.getElementById('remote-toast-message').textContent = ''; });
-    await page.locator(control).first().dispatchEvent('click');
-    await page.waitForFunction(message => document.getElementById('remote-toast-message').textContent === message, ZH.requests.cast_yielded);
-  }
-  assert.deepEqual(mock.others.map(call => call.path), ['/api/player/key-shift', '/api/player/av-delay-action']);
+  await view.evaluate(() => setLanguage('zh'));
+  // The dialog's Disconnect.
+  await disconnects(view, host, posts, view.locator('#purek-submit'));
 });

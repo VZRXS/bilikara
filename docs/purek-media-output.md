@@ -908,9 +908,9 @@ cargo test --manifest-path rust/Cargo.toml --locked dlna_policy
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib dlna::
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib native_host::cast_session -- --test-threads=1
 cargo clippy --manifest-path rust-runtime/Cargo.toml --features native-host --all-targets --locked -- -D warnings
-npm run test:purek
+BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:purek
 npm run test:media-output
-npm run test:cast-ui
+BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-ui
 cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- libav-companion --prefix /absolute/prefix --out /absolute/owned-companion --test
 BILIKARA_TEST_CAST_COMPANION=/absolute/owned-companion/libbilikara_media_libav_test.so cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib native_host::cast_session -- --ignored --test-threads=1
 BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:purek-output
@@ -997,7 +997,7 @@ HTTP 端点、会话、自检和诊断以 R1 为准；界面合同、Remote 协�
 
 | next 门禁 | 移植后断言 |
 | --- | --- |
-| `test:purek`（`purek_room`、`ktv_scanner`、`ktv_assistance`、`ktv_assistance_browser`） | `purek_room` 改调 `/api/cast/*` 并断言 R1 的放宽规则（大小写、端口、片段、100.64/10）、公网 IPv4 拒绝和只比 UDN，错误为对应的 `cast_purek_*` 分类；`ktv_assistance` 只把 state/probe/disconnect 的传输改为 `/api/state` 与 `/api/cast/*`，身份、邀请、授权、隐私断言不变；`ktv_scanner` 原样 |
+| `test:purek`（`purek_room`、`ktv_scanner`、`ktv_assistance`、`ktv_assistance_browser`；另含让给房台的 `purek_yield_ui_browser`、`purek_yield_ui_frontend_browser`，见表后说明） | `purek_room` 改调 `/api/cast/*` 并断言 R1 的放宽规则（大小写、端口、片段、100.64/10）、公网 IPv4 拒绝和只比 UDN，错误为对应的 `cast_purek_*` 分类；`ktv_assistance` 只把 state/probe/disconnect 的传输改为 `/api/state` 与 `/api/cast/*`，身份、邀请、授权、隐私断言不变；`ktv_scanner` 原样 |
 | `test:purek-output`（`purek_output`、`purek_monitor`） | 不因来源与描述地址不同而拒绝（公网来源仍 403）、不 409（第五个 GET 关闭最旧的）、停读 3／10 秒可继续、15 秒无进展才断开；文件模式 HEAD 长度、Range 206/416；直播忽略 Range、从关键帧加入；监测改为 R1 规则（UPnP 错误不断开，真实断线 8 秒静默 + 4 秒恢复）；完整运行 T4 的真实 companion 用例 |
 | `test:purek-controller`（`purek_controller`、`purek_compatibility`） | R1 的起播、文件模式 Pause／Play／Seek 保持 URI、下一首、自然结束、断开恢复；14 种能力声明逐项实际试播，查询结果不阻止试播，`qualified`／`supports_*` 仍为 false；SetURI 被拒时清理会话并恢复本地 |
 | `test:purek-l1`（`purek_l1`、`native_output_browser`） | 独立 L1 原样保留；另经 T4 直播供流（`cast_l1_receiver.mjs`），断言调整不换 URI、换轨推进播放代次、频率和增益实际变化、迟加入读者从关键帧开始 |
@@ -1007,3 +1007,12 @@ HTTP 端点、会话、自检和诊断以 R1 为准；界面合同、Remote 协�
 | `test:android-libav`（`android_libav`、`android_cast_samples`）、`android_media_check` | 新增或扩展：真实 NDK 构建、六库 ELF、外部源码包、样片哈希与 Gradle 开关 |
 | Rust `dlna::`、`native_host::cast_session`（含 ignored） | 新增；`purek/tests.rs` 中 B8 的 XML 测试移到 `dlna_policy_xml_tests`，QR 解码与 Node 启动夹具保留原名 |
 | R2 `cast_android_browser` | 不再适用（Android 卡片未移植），由 next 移动端输出组测试覆盖 |
+
+让给房台 / 继续 bilikara 的界面测试分两份。`purek_yield_ui_browser` 用实际 Rust Host、实际 L1 companion
+和独立的 KTV 接收端夹具（监听真实私网地址），由 Rust 产生 `room_handoff`、`handoff_binding` 和
+`/api/cast/yield|resume` 的结果。测试只操纵接收端：在 GetPositionInfo 的 TrackURI 里报告别的媒体来触发 foreign
+（Rust 依据 TrackURI 判断，GetMediaInfo 的 CurrentURI 保持不变）；断开连接、不应答任何请求，使接回检查失败为
+`purek_network`（不覆盖等待到超时的分支）；暂扣应答以观察真实的 resuming。接收端只监听所选私网地址、只接受本机请求，
+也只拉取本次 Host 的媒体地址。缺少 companion 时失败，不跳过。`purek_yield_ui_frontend_browser` 只覆盖 Rust 无法按需复现的前端时序与映射
+（回包先于或晚于快照、15 秒无进展、stale/busy/403、各接回错误码文案、Remote 写入与让出竞争），这些用例拦截交接字段，
+但使用 Rust 的六字段绑定和回包形状。两份都在 `test:purek`，因此进入 CI 的 shared 组。
