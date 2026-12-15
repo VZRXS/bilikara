@@ -134,6 +134,23 @@ static int live_write(void *opaque, const uint8_t *bytes, int size) {
     return size;
 }
 
+/* Keep the muxer's CBR clock (including PCR between pictures), but do not
+ * send its rate padding over HTTP. The live ring is paced by media time,
+ * not byte count. Forward whole runs without copying or consuming a key
+ * boundary on an all-null chunk. AVIO still consumed the original size. */
+static int live_l2_write(void *opaque, const uint8_t *bytes, int size) {
+    if (size <= 0 || size > 188 * 128 || size % 188) return AVERROR(EINVAL);
+    int start = 0;
+    for (int i = 0; i < size; i += 188) {
+        if (bytes[i] != 0x47) return AVERROR_INVALIDDATA;
+        if ((bytes[i + 1] & 0x1f) != 0x1f || bytes[i + 2] != 0xff) continue;
+        if (start < i && live_write(opaque, bytes + start, i - start) < 0) return AVERROR_EXIT;
+        start = i + 188;
+    }
+    if (start < size && live_write(opaque, bytes + start, size - start) < 0) return AVERROR_EXIT;
+    return size;
+}
+
 static uint32_t l1_audio_open(LiveInput *,const BmL1Request *,int64_t,int64_t);
 static uint32_t l2_video_open(LiveInput *, const BmL2Request *, BmL2Result *);
 /* l2 (with its result counters) replaces the copied source video with the
@@ -221,7 +238,7 @@ static uint32_t live_mux(const BmLiveRequest *q, const BmL1Request *l1,
     }
     uint8_t *buffer = av_malloc(188 * 128);
     if (!buffer) { status = BM_BACKEND_FAILURE; goto done; }
-    io = avio_alloc_context(buffer, 188 * 128, 1, &writer, NULL, live_write, NULL);
+    io = avio_alloc_context(buffer, 188 * 128, 1, &writer, NULL, l2 ? live_l2_write : live_write, NULL);
     if (!io) { av_free(buffer); status = BM_BACKEND_FAILURE; goto done; }
     out->pb = io;
     av_dict_set(&options, "mpegts_flags", "resend_headers+pat_pmt_at_frames", 0);

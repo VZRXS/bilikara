@@ -9,7 +9,7 @@ import path from 'node:path';
 import {buildPurekTests} from './native_runtime_artifacts.mjs';
 import {runNative,root} from './desktop_construction_support.mjs';
 import {isolatedEnvironment} from './native_host_support.mjs';
-import {inspectTs} from './purek_ts_observer.mjs';
+import {inspectTs,l2Transport} from './purek_ts_observer.mjs';
 
 // Decode only in the outer test process. The isolated Host and its receiver
 // retain their executable-denying PATH and cannot depend on a media CLI.
@@ -172,8 +172,34 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   const binary=await buildPurekTests(),env=isolatedEnvironment(home);
   env.BILIKARA_TEST_LIBAV_COMPANION=companion;env.BILIKARA_LIBAV_COMPANION=companion;
   env.BILIKARA_TEST_L1_OUTPUT=path.join(home,'ts');
+  env.BILIKARA_TEST_L2_RATE_INPUT=path.join(home,'rate.mp4');
+  const avc=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',[
+    '-hide_banner','-loglevel','error','-y','-f','lavfi','-i','testsrc2=s=1920x1080:r=30',
+    '-frames:v','600','-c:v','libx264','-preset','ultrafast','-threads','2','-g','30','-bf','0',
+    '-b:v','8M','-minrate','8M','-maxrate','8M','-bufsize','2M','-x264-params','nal-hrd=cbr',
+    env.BILIKARA_TEST_L2_RATE_INPUT,
+  ],process.env,60000);
+  assert.equal(avc.status,0,avc.stderr);
   const unit=await runNative(binary,['--exact','experimental_libav::live_audio::tests::real_l2_transcodes_with_the_overlay_and_muxes_external_units','--ignored','--nocapture'],env,60000,root);
   assert.equal(unit.status,0,unit.stdout+unit.stderr);assert.match(unit.stdout,/1 passed; 0 failed; 0 ignored/);
+  const rates=['rate','hold','blank'].map(name=>{
+    const bytes=readFileSync(path.join(env.BILIKARA_TEST_L1_OUTPUT,`composited-${name}.ts`));
+    const budget=((name==='rate'?8_000_000:2_000_000)+192_000)*1.15;
+    const stats=l2Transport(bytes,name==='rate'?20:1,budget);
+    t.diagnostic(`L2 ${name} ${JSON.stringify(stats)}`);
+    return stats;
+  });
+  // Allow 15% above video + AAC for transport framing and short-term
+  // rate-control variation. The controlled AVC fixture has a 2 Mbit VBV.
+  assert.ok(rates[0].video>7_500_000,'exercise the full 8 Mbps plan');
+  assert.ok(rates[0].bps<=(8_000_000+192_000)*1.15,'20 s TS average exceeds plan + overhead');
+  assert.ok(rates[0].peakBps!==null&&rates[0].peakBps<=(8_000_000+192_000+2_000_000)*1.15,'one-second TS burst exceeds VBV allowance');
+  assert.ok(rates[0].maxQueuedBits<=2_000_000,'short-term TS bursts exceed the fixture buffer budget');
+  for(const stats of rates){
+    assert.equal(stats.nullBps,0,'L2 never publishes null packets');
+    // Allow jitter around 20 ms, but catch frame-only PCR at 30 fps (33.3 ms).
+    assert.ok(stats.maxPcrMs<=25,`PCR interval ${stats.maxPcrMs} ms`);
+  }
   // The fitted picture: the 160x90 source sits in 320x240 with black bars.
   {
     const fitted=path.join(env.BILIKARA_TEST_L1_OUTPUT,'composited-fitted.ts'),raw=path.join(home,'fitted.rgb');

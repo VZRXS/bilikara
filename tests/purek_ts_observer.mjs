@@ -1,5 +1,63 @@
 // Independent MPEG-TS/ADTS observer; no product muxer is imported.
 import assert from 'node:assert/strict';
+
+// Count bytes on the media clock, not the speed of an offline mux. The L2
+// mux emits one ADTS frame per audio PES, with a seven-byte ADTS header.
+export function l2Transport(bytes,seconds,budgetBps){
+  assert.equal(bytes.length%188,0);
+  const pcr=[],tracks=new Map();
+  let nullBytes=0,pcrOnly=0,video=0,audio=0,maxPcrMs=0,peakBps=0;
+  for(let i=0;i<bytes.length;i+=188){
+    const p=bytes.subarray(i,i+188);
+    assert.equal(p[0],0x47);
+    const pid=(p[1]&31)*256+p[2],adapt=p[3]&32,payload=p[3]&16;
+    if(pid===8191){nullBytes+=188;continue;}
+    if(adapt&&p[4]>=7&&(p[5]&16)){
+      const ticks=p.readUInt32BE(6)*2+(p[10]>>7);
+      if(pcr.length){
+        const delta=ticks-pcr.at(-1).ticks;
+        assert.ok(delta>0,'PCR increases');
+        maxPcrMs=Math.max(maxPcrMs,delta/90);
+      }
+      pcr.push({ticks,i});
+      if(!payload)pcrOnly+=188;
+    }
+    if(!payload)continue;
+    let at=adapt?5+p[4]:4;
+    if(p[1]&64){
+      if(at+9>188||p.readUIntBE(at,3)!==1)continue;
+      const stream=p[at+3];
+      if((stream&0xf0)===0xe0)tracks.set(pid,'video');
+      else if((stream&0xe0)===0xc0)tracks.set(pid,'audio');
+      else continue;
+      at+=9+p[at+8]+(tracks.get(pid)==='audio'?7:0);
+    }
+    if(tracks.get(pid)==='video')video+=188-at;
+    if(tracks.get(pid)==='audio')audio+=188-at;
+  }
+  assert.ok(video>0&&audio>0&&pcr.length>seconds*20);
+  // Largest sliding one-second window, endpoints quantized to actual PCR.
+  let end=0;
+  for(const start of pcr){
+    while(end<pcr.length&&pcr[end].ticks-start.ticks<90000)end++;
+    if(end===pcr.length)break;
+    peakBps=Math.max(peakBps,8*(pcr[end].i-start.i)*90000/(pcr[end].ticks-start.ticks));
+  }
+  // Model a link draining at the allowed average rate. Charge all packets
+  // between successive PCRs as a single burst, including startup and tail.
+  let queued=0,maxQueued=0;
+  for(let i=0;i<pcr.length;i++){
+    const elapsed=i===0?0:pcr[i].ticks-pcr[i-1].ticks;
+    const burst=((pcr[i+1]?.i??bytes.length)-(i===0?0:pcr[i].i))*8;
+    queued=Math.max(0,queued-elapsed*budgetBps/90000)+burst;
+    maxQueued=Math.max(maxQueued,queued);
+  }
+  const bps=n=>Math.round(n*8/seconds);
+  return {bps:bps(bytes.length),video:bps(video),audio:bps(audio),nullBps:bps(nullBytes),
+    pcrOnly:bps(pcrOnly),other:bps(bytes.length-video-audio-pcrOnly-nullBytes),maxPcrMs,
+    peakBps:peakBps?Math.round(peakBps):null,maxQueuedBits:Math.ceil(maxQueued)};
+}
+
 export function inspectTs(bytes,{videoFrames=24,channels,sampleRate,profile}={}){
   assert.equal(bytes.length%188,0);const cc=new Map(),streams=new Map(),dts=new Map(),pts=new Map(),elementary=new Map();
   let pmtPid,pat=0,pmt=0;const pcr=[],patTimes=[],pmtTimes=[];

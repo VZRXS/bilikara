@@ -441,6 +441,30 @@ mod tests {
         assert_eq!(report.frames, 25, "{report:?}");
         assert_eq!(report.overlays, 1);
         assert_eq!(start.source_start_us, 0);
+        // The receiver suite supplies a VBV-constrained AVC fixture at the
+        // actual platform plan. Feed the same external-unit path as Android.
+        if let Some(path) = std::env::var_os("BILIKARA_TEST_L2_RATE_INPUT") {
+            let (width, height, units) = passthrough_units(Path::new(&path));
+            assert_eq!((width, height, units.len()), (1920, 1080, 600));
+            let mut units = units.into_iter();
+            let mut next = || Ok(units.next());
+            let (report, _) = run(
+                Composite {
+                    video: CompositeVideo::External {
+                        width,
+                        height,
+                        next: &mut next,
+                    },
+                    source: CompositeSource::Play,
+                    fps: (30, 1),
+                    bit_rate: 8_000_000,
+                    end_us: 20_000_000,
+                    overlay: None,
+                },
+                "composited-rate.ts",
+            );
+            assert_eq!(report.video_packets, 600);
+        }
         // Caller-encoded units: the source's own H.264 passes through L2.
         let (width, height, units) = passthrough_units(&video);
         let mut units = units.into_iter().filter(|u| u.dts_us < 2_000_000);

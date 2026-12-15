@@ -697,6 +697,9 @@ iOS 和桌面均由 Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提
   AAC 时间戳缺口和末帧呈现时刻未被音频覆盖的时长。未发送的编码器预读和电视端实际播放状态不在统计范围内。
   `silent_cuts` 是取消定格和卡片的次数，`last_silence_fill_us` 和 `total_silence_fill_us` 分别为最近一次及累计
   在切换请求触发包之后多送的静音时长。此时音频已经覆盖末帧则记 0。
+- **传输码率**：编码计划标注的是视频目标码率。另有 AAC（目标 192 kbps）、TS 封装和节目表开销。
+  L2 保留复用器内部的恒定码率时钟和帧间 PCR，在交给直播缓冲区前仅去掉 PID `0x1fff` 的空包。
+  HTTP 按媒体时间交付，实际带宽随内容变化，定格和倒计时也适用。L0、L1 的复用策略不变。
 - **编码**：会话画面在整场内固定，接收端解码器不会遇到尺寸变化。
   - **平台编码器**（外部单元）：Android 用 MediaCodec 解码到 SurfaceTexture，OpenGL ES 画视频和覆盖层到
     H.264 编码器的输入 Surface，MediaCodec 硬件编码；画面不经过 CPU。定格和卡片也走同一条 GPU 管线
