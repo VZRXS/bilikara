@@ -193,6 +193,57 @@
     paintDiscoveryHint(android, available, enabled);
   }
 
+  // Cast download pacing is a Host-only Rust setting. The snapshot owns the
+  // value; the switch only reflects it and submits the version it was read at.
+  let pacingSaving = false, pacingRequested = null;
+  function pacingSettings() {
+    const settings = state.data?.player_settings || {};
+    const version = settings.cast_download_pacing_version;
+    return {enabled: settings.cast_download_pacing_enabled !== false,
+      version: Number.isSafeInteger(version) && version >= 0 ? version : 0};
+  }
+  function paintPacing() {
+    const row = byId("cast-download-pacing-settings"), toggle = byId("cast-download-pacing-toggle");
+    if (!row || !toggle) return;
+    row.hidden = state.data?.capabilities?.native_host !== true;
+    // While a write is pending the switch keeps the requested value; the
+    // returned (or refreshed) snapshot decides the final state.
+    const enabled = pacingSaving && pacingRequested !== null ? pacingRequested : pacingSettings().enabled;
+    toggle.checked = enabled;
+    toggle.setAttribute("aria-checked", String(enabled));
+    toggle.disabled = pacingSaving;
+    if (pacingSaving) toggle.setAttribute("aria-busy", "true");
+    else toggle.removeAttribute("aria-busy");
+    text(byId("cast-download-pacing-label"), t(pacingSaving ? "purek.working" : "cast.downloadPacing.label"));
+  }
+  async function setPacing(toggle) {
+    // A duplicate activation while saving repaints the pending state rather
+    // than leaving the visual and assistive values apart.
+    if (pacingSaving) { paintPacing(); return; }
+    const committed = pacingSettings();
+    const enabled = toggle.checked;
+    pacingSaving = true;
+    pacingRequested = enabled;
+    paintPacing();
+    let notice = null;
+    try {
+      await apiPostStateSnapshot("/api/player/cast-download-pacing", {enabled, expected_version: committed.version});
+    } catch (error) {
+      notice = {key: "cast.downloadPacing.failed", code: error?.code};
+      // Only Rust's version conflict means the setting changed elsewhere. Say
+      // it was refreshed only once a newer settings version has been adopted,
+      // by this read or by a pushed snapshot; never resend the write.
+      if (error?.code === "cast_download_pacing_changed") {
+        try { await refresh(); } catch {}
+        if (pacingSettings().version > committed.version) notice.key = "cast.downloadPacing.conflict";
+      }
+    } finally {
+      pacingSaving = false;
+      pacingRequested = null;
+      paintPacing();
+    }
+    if (notice) setAppMessage(t(notice.key), true, notice.key, notice.code);
+  }
   function paintSwitchProgress(network, android, enabled) {
     const result = network.switch;
     const resultKeys = {found:"found", restored:"restored", restore_failed:"restoreFailed", cancelled:"cancelled", failed:"failed"};
@@ -311,6 +362,7 @@
       text(status,waitingForNetwork()?t("cast.phase.waiting_network"):[statusText,hint].filter(Boolean).join(" · "));
     paintWaitingStatus();
     paintWifi();
+    paintPacing();
     byId("cast-wait-actions").hidden = !waitingForNetwork();
     const retry = byId("cast-wait-reconnect"), disconnect = byId("cast-wait-disconnect");
     retry.disabled = pending || !canRetryNow();
@@ -774,6 +826,7 @@
   byId("cast-cancel-operation").addEventListener("click", () => void cancelCastOperation());
   byId("cast-wait-reconnect").addEventListener("click", event => void action(event.currentTarget, () => castAction("retry-now")));
   byId("cast-wait-disconnect").addEventListener("click", event => void action(event.currentTarget, () => castAction("disconnect"), {cancel:true}));
+  byId("cast-download-pacing-toggle").addEventListener("change", event => void setPacing(event.currentTarget));
   byId("cast-wifi-toggle").addEventListener("change", event => {
     const toggle = event.currentTarget, enabled = toggle.checked;
     void wifiActionClick(toggle, async () => {

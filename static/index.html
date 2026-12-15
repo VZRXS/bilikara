@@ -977,6 +977,17 @@
                     <span class="cache-advanced-tooltip" id="cast-wifi-help" role="tooltip"></span>
                   </span>
                 </div>
+                <div id="cast-download-pacing-settings" class="cache-contextual-info-region" hidden>
+                  <label class="cache-preview-field" for="cast-download-pacing-toggle">
+                    <span id="cast-download-pacing-label">投屏时下载让路</span>
+                    <input type="checkbox" role="switch" id="cast-download-pacing-toggle" aria-labelledby="cast-download-pacing-label" aria-describedby="cast-download-pacing-help" checked>
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                  <span class="cache-advanced-info">
+                    <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-download-pacing-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                    <span class="cache-advanced-tooltip" id="cast-download-pacing-help" role="tooltip" data-i18n="cast.downloadPacing.help">仅在 DLNA 投屏（含纯 K）时生效：新歌下载只用推流剩下的网速，避免电视卡顿。关闭后下载更快，但网络较差时电视可能卡顿或断开。</span>
+                  </span>
+                </div>
                 <button type="button" class="toolbar-button settings-tool-button" id="cast-location-settings" data-i18n="network.openLocationSettings" hidden></button>
                 <div data-media-output="settings" hidden></div>
                 <div class="purek-output" id="purek-output" hidden>

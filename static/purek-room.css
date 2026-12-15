@@ -3,13 +3,29 @@
 .purek-settings-card {padding-block:7px;}
 .purek-settings[hidden], #purek-modal [hidden] { display: none !important; }
 .purek-heading { justify-content: flex-start; gap: 6px; }
-#cast-wifi-settings:not([hidden]) {
+#cast-wifi-settings:not([hidden]),
+#cast-download-pacing-settings:not([hidden]) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   min-height: 30px;
 }
-#cast-wifi-settings > * + * { margin-inline-start: 6px; }
+#cast-wifi-settings > * + *,
+#cast-download-pacing-settings > * + * { margin-inline-start: 6px; }
+/* Longer translations wrap inside the label so the help button stays beside it. */
+#cast-wifi-settings:not([hidden]),
+#cast-download-pacing-settings:not([hidden]) { flex-wrap: nowrap; }
+:is(#cast-wifi-settings, #cast-download-pacing-settings) .cache-preview-field { flex: 0 1 auto; white-space: normal; }
+#cast-wifi-label, #cast-download-pacing-label { min-width: 0; }
+:is(#cast-wifi-settings, #cast-download-pacing-settings) :is(.cache-preview-switch, .cache-advanced-info) { flex: none; }
+/* Visible functions in the cast card are separated like .purek-output below:
+   a content-wide line only after an earlier visible row, never above the first. */
+.purek-settings-card > :is(#cast-wifi-settings, #cast-download-pacing-settings, [data-media-output="settings"]):not([hidden])
+  ~ :is(#cast-download-pacing-settings, [data-media-output="settings"]):not([hidden]) {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
 #cast-empty-hint, #cast-detection-status, #cast-switch-status, #cast-switch-warning { text-align: center; }
 .purek-heading h3 { margin: 0; }
 .purek-scan-tool {position:relative;display:inline-flex;align-items:center;min-height:44px;margin-inline-start:auto;}

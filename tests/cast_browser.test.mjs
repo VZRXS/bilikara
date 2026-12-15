@@ -1380,3 +1380,148 @@ test('Host scan entries explain an unchanged room QR without exposing the code',
     assert.doesNotMatch(await page.locator('#purek-error').innerText(),/purek_qr_unchanged/);
   }
 });
+
+// Cast download pacing: a Host-only Rust setting shown in the cast card. The
+// write endpoint is a fixture here; Rust owns the value, version and 403/409.
+const pacingRoute='/api/player/cast-download-pacing';
+async function openPacing(t,options={}){
+  const page=await openManage(t,options);
+  await page.addScriptTag({content:appSection('async function apiPostStateSnapshot(','async function apiPostExactStateCommand(')});
+  await page.evaluate(route=>{
+    BilikaraPureK.close({force:true});
+    const base=window.apiPost;window.pacingRequests=[];
+    window.apiPost=(path,payload)=>path===route
+      ?new Promise((resolve,reject)=>pacingRequests.push({payload,resolve,reject})):base(path,payload);
+    fixture.update({capabilities:{native_host:true}});
+  },pacingRoute);
+  await page.locator('#purek-modal').evaluate(async modal=>{
+    await Promise.all(modal.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));
+  });
+  return page;
+}
+const pacingToggle=page=>page.locator('#cast-download-pacing-toggle');
+const pacingLabel=page=>page.locator('label[for="cast-download-pacing-toggle"]');
+const pacingState=page=>page.evaluate(()=>{const n=document.getElementById('cast-download-pacing-toggle');
+  return {visible:!document.getElementById('cast-download-pacing-settings').hidden,checked:n.checked,aria:n.getAttribute('aria-checked'),
+    disabled:n.disabled,busy:n.getAttribute('aria-busy'),label:document.getElementById('cast-download-pacing-label').textContent};});
+
+for(const platform of ['desktop','android'])test(`${platform} cast download pacing defaults on and follows the Rust snapshot`,async t=>{
+  const page=await openPacing(t,{platform,width:platform==='desktop'?700:360});
+  const label=dictionary.zh['cast.downloadPacing.label'];
+  assert.deepEqual(await pacingState(page),{visible:true,checked:true,aria:'true',disabled:false,busy:null,label},'absent setting means on');
+  assert.equal(await page.locator('#cast-download-pacing-help').textContent(),dictionary.zh['cast.downloadPacing.help']);
+  const order=await page.evaluate(()=>{const wifi=document.getElementById('cast-wifi-settings'),pacing=document.getElementById('cast-download-pacing-settings');
+    return Boolean(wifi.compareDocumentPosition(pacing)&Node.DOCUMENT_POSITION_FOLLOWING)&&wifi.parentElement===pacing.parentElement;});
+  assert.equal(order,true,'the row follows the same-name Wi-Fi row in the cast card');
+  await page.evaluate(()=>fixture.update({player_settings:{...state.data.player_settings,cast_download_pacing_enabled:false,cast_download_pacing_version:4}}));
+  assert.deepEqual(await pacingState(page),{visible:true,checked:false,aria:'false',disabled:false,busy:null,label});
+  await page.evaluate(()=>fixture.update({capabilities:{native_host:false}}));
+  assert.equal((await pacingState(page)).visible,false,'only a native Host owns the setting');
+});
+
+// Records the switch exactly as it is when a message is shown.
+const recordNotices=page=>page.evaluate(()=>{
+  window.noticeLog=[];const base=window.setAppMessage;
+  window.setAppMessage=(message,...rest)=>{const n=document.getElementById('cast-download-pacing-toggle');
+    noticeLog.push({message,visible:!document.getElementById('cast-download-pacing-settings').hidden&&Boolean(n.closest('#cast-download-pacing-settings').getClientRects().length),checked:n.checked,aria:n.getAttribute('aria-checked'),disabled:n.disabled,busy:n.getAttribute('aria-busy'),
+      label:document.getElementById('cast-download-pacing-label').textContent,version:state.data.player_settings.cast_download_pacing_version});
+    return base(message,...rest);};
+});
+// Holds each /api/state read until the test answers it.
+const holdStateReads=page=>page.evaluate(()=>{
+  window.stateReads=[];const base=window.fetch;
+  window.fetch=path=>path==='/api/state'?new Promise((resolve,reject)=>stateReads.push({resolve,reject})):base(path);
+  window.answerStateRead=data=>stateReads.shift().resolve({ok:true,json:async()=>({ok:true,data})});
+});
+// The fixture starts without a version field; undefined means it never advanced.
+const idleSwitch=(checked,version)=>({message:undefined,visible:true,checked,aria:String(checked),disabled:false,busy:null,label:dictionary.zh['cast.downloadPacing.label'],version});
+
+test('cast download pacing write is busy-guarded and settles on the returned snapshot',async t=>{
+  const page=await openPacing(t);
+  const busy={visible:true,checked:false,aria:'false',disabled:true,busy:'true',label:dictionary.zh['purek.working']};
+  await pacingLabel(page).click();
+  assert.deepEqual(await pacingState(page),busy);
+  await pacingLabel(page).click({force:true});
+  await pacingToggle(page).evaluate(n=>n.dispatchEvent(new Event('change',{bubbles:true})));
+  assert.deepEqual(await pacingState(page),busy,'a duplicate activation keeps the visual and assistive values together');
+  assert.deepEqual(await page.evaluate(()=>pacingRequests.map(r=>r.payload)),[{enabled:false,expected_version:0}],'one request, carrying the read version');
+  await page.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision++;
+    next.player_settings={...next.player_settings,cast_download_pacing_enabled:false,cast_download_pacing_version:1};pacingRequests[0].resolve(next);});
+  await idle(page,'#cast-download-pacing-toggle');
+  assert.deepEqual(await pacingState(page),{visible:true,checked:false,aria:'false',disabled:false,busy:null,label:dictionary.zh['cast.downloadPacing.label']});
+  await pacingLabel(page).click();
+  assert.deepEqual(await page.evaluate(()=>pacingRequests[1].payload),{enabled:true,expected_version:1});
+  // Rust may answer with a value other than the one requested; the snapshot wins.
+  await page.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision++;
+    next.player_settings={...next.player_settings,cast_download_pacing_enabled:false,cast_download_pacing_version:2};pacingRequests[1].resolve(next);});
+  await idle(page,'#cast-download-pacing-toggle');
+  assert.equal((await pacingState(page)).checked,false);
+  assert.deepEqual(await page.evaluate(()=>fixture.messages),[]);
+});
+
+test('cast download pacing conflict stays busy while rereading and reports only after restoring the switch',async t=>{
+  const page=await openPacing(t);
+  await recordNotices(page);await holdStateReads(page);
+  await pacingLabel(page).click();
+  await page.evaluate(()=>pacingRequests[0].reject({status:409,code:'cast_download_pacing_changed'}));
+  await page.waitForFunction(()=>stateReads.length===1);
+  assert.deepEqual(await pacingState(page),{visible:true,checked:false,aria:'false',disabled:true,busy:'true',label:dictionary.zh['purek.working']},'busy during the reread');
+  assert.deepEqual(await page.evaluate(()=>noticeLog),[],'no message before the reread settles');
+  // Another Host session turned it off and on again: Rust now holds true at version 2.
+  await page.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision++;
+    next.player_settings={...next.player_settings,cast_download_pacing_enabled:true,cast_download_pacing_version:2};answerStateRead(next);});
+  await page.waitForFunction(()=>noticeLog.length===1);
+  assert.deepEqual(await page.evaluate(()=>noticeLog),[{...idleSwitch(true,2),message:dictionary.zh['cast.downloadPacing.conflict']}],
+    'the refreshed switch is restored before the message');
+  await pacingLabel(page).click();
+  assert.deepEqual(await page.evaluate(()=>pacingRequests.map(r=>r.payload)),[{enabled:false,expected_version:0},{enabled:false,expected_version:2}],
+    'nothing is resent automatically; the next activation uses the refreshed version');
+});
+
+for(const [name,failure] of [
+  ['the reread fails',page=>page.evaluate(()=>stateReads.shift().reject(new TypeError('offline')))],
+  ['the reread snapshot is rejected',page=>page.evaluate(()=>{const stale=structuredClone(state.data);stale.state_revision--;stale.revision--;
+    stale.player_settings={...stale.player_settings,cast_download_pacing_enabled:true,cast_download_pacing_version:5};answerStateRead(stale);})],
+])test(`cast download pacing conflict reports a failed save when ${name}`,async t=>{
+  const page=await openPacing(t);
+  await recordNotices(page);await holdStateReads(page);
+  await pacingLabel(page).click();
+  await page.evaluate(()=>pacingRequests[0].reject({status:409,code:'cast_download_pacing_changed'}));
+  await page.waitForFunction(()=>stateReads.length===1);
+  assert.deepEqual(await page.evaluate(()=>noticeLog),[]);
+  await failure(page);
+  await page.waitForFunction(()=>noticeLog.length===1);
+  assert.deepEqual(await page.evaluate(()=>noticeLog),[{...idleSwitch(true,undefined),message:dictionary.zh['cast.downloadPacing.failed']}],
+    'no refreshed claim without a newer version; the switch shows the committed value');
+});
+
+for(const [status,code] of [[409,'host_remote_mode'],[500,'internal']])test(`cast download pacing ${status} ${code} restores the switch without rereading`,async t=>{
+  const page=await openPacing(t);
+  await recordNotices(page);await holdStateReads(page);
+  await pacingLabel(page).click();
+  await page.evaluate(({status,code})=>pacingRequests[0].reject({status,code}),{status,code});
+  await page.waitForFunction(()=>noticeLog.length===1);
+  assert.equal(await page.evaluate(()=>stateReads.length),0,'only a version conflict rereads');
+  assert.deepEqual(await page.evaluate(()=>noticeLog),[{...idleSwitch(true,undefined),message:dictionary.zh['cast.downloadPacing.failed']}]);
+});
+
+test('Remote has no cast download pacing control or write path',()=>{
+  // The public transport may project the read-only setting; Remote never shows
+  // the switch or calls the Host-only write route.
+  for(const name of ['remote.html','remote.js','remote-transport-client.js'])
+    assert.doesNotMatch(read(name),/cast-download-pacing|cast\.downloadPacing/,`${name} has no switch or write route`);
+  for(const name of ['remote.html','remote.js'])
+    assert.doesNotMatch(read(name),/cast_download_pacing/,`${name} does not read the setting`);
+});
+
+for(const language of ['zh','en','ja'])test(`320px ${language} cast download pacing row fits its card`,async t=>{
+  const page=await openPacing(t,{width:320,platform:'android',language});
+  await page.evaluate(value=>{fixture.language(value);render();},language);
+  assert.equal(await page.locator('#cast-download-pacing-label').textContent(),dictionary[language]['cast.downloadPacing.label']);
+  const geometry=await page.evaluate(()=>{const row=document.getElementById('cast-download-pacing-settings'),card=row.closest('.settings-section-card');
+    const box=n=>n.getBoundingClientRect();const parts=[...row.querySelectorAll('#cast-download-pacing-label,.cache-preview-switch,.cache-advanced-info-button')].map(box);
+    return {rowOverflow:row.scrollWidth-row.clientWidth,card:box(card),parts,docOverflow:document.documentElement.scrollWidth-innerWidth};});
+  assert.ok(geometry.rowOverflow<=1,`row overflow ${geometry.rowOverflow}`);
+  assert.ok(geometry.docOverflow<=0,`page overflow ${geometry.docOverflow}`);
+  for(const part of geometry.parts)assert.ok(part.left>=geometry.card.left-0.5&&part.right<=geometry.card.right+0.5&&part.width>0,JSON.stringify(part));
+});
