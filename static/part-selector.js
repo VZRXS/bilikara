@@ -3,9 +3,10 @@
   const pending = new Set();
   const paints = new WeakMap();
   let reportedFailure = "";
-  let reportedExtraction = "";
+  // Extraction from a full video (durl) is routine and silent: only blocked or
+  // unknown audio sources need a hint, and only failures raise a message.
   function bindingHint(copy, input, source) {
-    if (!["durl", "unavailable", "unknown"].includes(source)) return;
+    if (!["unavailable", "unknown"].includes(source)) return;
     const hint = document.createElement("div");
     hint.className = "part-audio-hint";
     hint.dataset.i18n = "binding." + source;
@@ -22,20 +23,6 @@
     const key = "cache." + match[2];
     const message = t(key, { page: match[1] });
     return message === key ? "" : message;
-  }
-  function notifyExtraction(snapshot, previous, show) {
-    for (const item of [snapshot.current_item, ...(snapshot.playlist || [])]) {
-      if (!item || item.cache_status !== "downloading") continue;
-      for (const track of item.cache_download_tracks || []) {
-        const page = track.audio_extraction_page;
-        if (!page) continue;
-        const before = [previous?.current_item, ...(previous?.playlist || [])]
-          .find(entry => entry?.item_incarnation_id === item.item_incarnation_id);
-        if (!before?.cache_download_tracks?.some(old => old.audio_extraction_page === page)) {
-          show(t("cache.durl_extract", { page }));
-        }
-      }
-    }
   }
   function trackRestriction(mode) {
     if (mode === "switching") return "cast.trackSwitching";
@@ -76,11 +63,6 @@
     const failed = task?.status === "failed" && ![...(item?.audio_variants || []), ...supplementVariants(snapshot, item)]
       .some(variant => Number(variant.page) === task.page);
     const extracting = supplementInFlight(task) && extractionMessage(task.message);
-    const extractionKey = extracting ? item.item_incarnation_id + ":" + task.cache_attempt_token : "";
-    if (reportedExtraction !== extractionKey) {
-      reportedExtraction = extractionKey;
-      if (extracting) reportError?.(extracting, false);
-    }
     const failureMessage = failed ? extractionMessage(task.message) || String(task.message || "").trim() || t("cache.failed") : "";
     const failureKey = failed ? `${item.item_incarnation_id}:${task.cache_attempt_token}:${task.page}:${failureMessage}` : "";
     if (failureKey !== reportedFailure) {
@@ -170,5 +152,5 @@
       label.style.setProperty("--part-scroll-duration", `${Math.max(6, distance / 30 + 3)}s`);
     });
   }
-  window.BilikaraPartSelector = Object.freeze({ bindingHint, extractionMessage, notifyExtraction, syncLabels, supplementVariants, paintProgress, cacheAudio, renderCastStatus, selectionError });
+  window.BilikaraPartSelector = Object.freeze({ bindingHint, extractionMessage, syncLabels, supplementVariants, paintProgress, cacheAudio, renderCastStatus, selectionError });
 })();

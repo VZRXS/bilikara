@@ -1,7 +1,7 @@
 import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import test, { before } from 'node:test';
@@ -2621,5 +2621,55 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
         }
       }
     }
+  });
+}
+
+for (const role of ['host', 'remote']) {
+  test(role + ' first cache of a full-video extraction part raises no routine extraction toast', {
+    skip: nativeLimit, timeout: 60000,
+  }, async t => {
+    const { page } = await open(t, chromium, role, {}, role === 'host');
+    const { languages } = JSON.parse(readFileSync(path.join(root, 'static/i18n.json'), 'utf8'));
+    // Every catalog wording of the retired explanation, in all three languages.
+    // Compared case-insensitively: the retired English hint began with "No separate track".
+    const phrases = { zh: '无独立音轨', en: 'no separate track', ja: '独立音声なし' };
+    for (const [language, phrase] of Object.entries(phrases)) {
+      assert.ok(languages[language]['cache.durl_extract'].toLowerCase().includes(phrase), `${language} catalog still names extraction`);
+    }
+    const result = await page.evaluate(async ({ role, phrases }) => {
+      const toast = document.getElementById('app-toast');
+      const shown = [];
+      const record = () => { if (!toast.classList.contains('hidden') && toast.textContent.trim()) shown.push(toast.textContent.trim()); };
+      new MutationObserver(record).observe(toast, { childList: true, characterData: true, subtree: true, attributes: true });
+      const base = structuredClone(state.data);
+      const track = (key, extra) => ({ key, phase: 'downloading', current_bytes: 1, target_bytes: 10, ...extra });
+      const item = extra => ({ id: 'durl-song', item_incarnation_id: 'durl-incarnation', display_title: 'Extraction fixture',
+        title: 'Extraction fixture', requester: 'Alice', cache_progress: 0, cache_message: '', cache_download_tracks: [], ...extra });
+      const steps = [
+        item({ cache_status: 'queued' }),
+        item({ cache_status: 'downloading', cache_progress: 10, cache_message: 'P2 [durl_extract]',
+          cache_download_tracks: [track('video', { order: 0 }), track('audio-p2', { order: 1, label: '音轨P2', audio_extraction_page: 2 })] }),
+        item({ cache_status: 'downloading', cache_progress: 60, cache_message: 'P2 [durl_extract]',
+          cache_download_tracks: [track('video', { order: 0, current_bytes: 6 }), track('audio-p2', { order: 1, label: '音轨P2', audio_extraction_page: 2, current_bytes: 6 })] }),
+        item({ cache_status: 'ready', cache_progress: 100, cache_message: '缓存完成' }),
+      ];
+      const accepted = [];
+      let detail = '';
+      for (const [index, entry] of steps.entries()) {
+        const next = { ...structuredClone(base), state_revision: base.state_revision + index + 1,
+          revision: base.revision + index + 1, playlist: [entry] };
+        accepted.push(role === 'host' ? acceptHostStateSnapshot(next) : applyStateSnapshot(next));
+        if (typeof render === 'function') render();
+        await new Promise(requestAnimationFrame);
+        record();
+        if (index === 1) detail = role === 'host' ? cacheTrackDetailTextForItem(entry) : localizedCacheMessage(entry.cache_message);
+      }
+      await new Promise(resolve => setTimeout(resolve, 300));
+      record();
+      return { accepted, shown, detail, leaked: shown.filter(text => Object.values(phrases).some(phrase => text.toLowerCase().includes(phrase))) };
+    }, { role, phrases });
+    assert.deepEqual(result.accepted, [true, true, true, true], 'the real snapshot path accepts every first-cache step');
+    assert.ok(Object.values(phrases).some(phrase => result.detail.toLowerCase().includes(phrase)), 'extraction status still reaches the cache detail');
+    assert.deepEqual(result.leaked, [], 'no toast repeats the routine extraction explanation');
   });
 }

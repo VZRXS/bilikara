@@ -10,7 +10,7 @@ const root=path.resolve(import.meta.dirname,'..');
 const source=name=>readFileSync(path.join(root,'static',name),'utf8');
 const slice=(s,start,end)=>{const a=s.indexOf(start),b=s.indexOf(end,a);assert.ok(a>=0&&b>a);return s.slice(a,b);};
 
-for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} binding shows localized durl status beside the right part`,
+for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} binding keeps durl extraction silent and hints only blocked or unknown parts`,
   {skip:process.platform !== 'linux', timeout:30000}, async t => {
     const browser = await chromium.launch({args:['--disable-gpu']});
     t.after(() => browser.close());
@@ -31,32 +31,38 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
     }
     await page.addScriptTag({content:source('part-selector.js')});
     await page.addScriptTag({content:slice(source(remote?'remote.js':'app.js'),'function renderBindingOption(',remote?'function currentBindingSelection(':'function openBindingModal(')});
+    // The Host's cache-progress detail keeps naming the extracted track.
+    if (!remote) await page.addScriptTag({content:slice(source('app.js'),'function normalizedCacheDownloadTracks(','function hostCacheDetailTextForItem(')
+      +'\nfunction formatBytes(value){return value+" B";}'});
     const {languages} = JSON.parse(source('i18n.json'));
     for (const strings of Object.values(languages)) {
-      const result = await page.evaluate(strings => {
+      assert.equal(strings['binding.durl'], undefined, 'the retired durl hint has no catalog entry');
+      const result = await page.evaluate(({strings,remote}) => {
         window.t = (key,values) => (strings[key] || key).replace('{page}', values?.page);
         const root = document.querySelector('#binding-audio-options, #binding-sheet-audio-options');
         root.replaceChildren(...['dash','durl','unavailable','unknown'].map((audio_source,i) =>
           renderBindingOption('checkbox','binding-audio-page',{page:i+1,part:'Karaoke',duration:100,audio_source},false)));
         const [dash,off,blocked,unknown] = root.children;
-        const hint = off.querySelector('.part-audio-hint');
         const pending = unknown.querySelector('.part-audio-hint');
         const hidden = pending.hidden;
         unknown.querySelector('input').click();
-        const notice = [];
-        const state = {current_item:{item_incarnation_id:'test',cache_status:'downloading',
-          cache_download_tracks:[{key:'audio-p2',label:'音轨P2',audio_extraction_page:2}]}};
-        BilikaraPartSelector.notifyExtraction(state,null,text=>notice.push(text));
-        BilikaraPartSelector.notifyExtraction(state,state,text=>notice.push(text));
-        return {dash:!!dash.querySelector('.part-audio-hint'),part:off.textContent.includes('P2'),
-          notice, hint:hint.textContent,blocked:blocked.querySelector('.part-audio-hint').textContent,
+        const extracting = {item_incarnation_id:'test',cache_status:'downloading',
+          cache_download_tracks:[{key:'audio-p2',label:'音轨P2',audio_extraction_page:2,current_bytes:5,target_bytes:10}]};
+        return {dash:!!dash.querySelector('.part-audio-hint'),durl:!!off.querySelector('.part-audio-hint'),
+          part:off.textContent.includes('P2'),selectable:!!off.querySelector('input:not([disabled])'),
+          notifier:'notifyExtraction' in BilikaraPartSelector,
+          blocked:blocked.querySelector('.part-audio-hint').textContent,
           conditional:hidden && !pending.hidden,
+          status:BilikaraPartSelector.extractionMessage('P2 [durl_extract]'),
+          trackLine:remote ? null : cacheTrackDetailTextForItem(extracting).split('\n')[1],
           failure:BilikaraPartSelector.extractionMessage('缓存失败: P2 [durl_segmented]'),
-          fits:[hint,pending,blocked,off].every(n => n.clientWidth>0 && n.scrollWidth<=n.clientWidth+1
+          fits:[pending,blocked,off].every(n => n.clientWidth>0 && n.scrollWidth<=n.clientWidth+1
             && n.getBoundingClientRect().left>=0 && n.getBoundingClientRect().right<=360)};
-      },strings);
-      assert.deepEqual(result,{dash:false,part:true,notice:[strings['cache.durl_extract'].replace('{page}','2')],
-        hint:strings['binding.durl'],blocked:strings['binding.unavailable'],conditional:true,
+      },{strings,remote});
+      const extract = strings['cache.durl_extract'].replace('{page}','2');
+      assert.deepEqual(result,{dash:false,durl:false,part:true,selectable:true,notifier:false,
+        blocked:strings['binding.unavailable'],conditional:true,status:extract,
+        trackLine:remote ? null : `${extract}：5 B / 10 B`,
         failure:strings['cache.durl_segmented'].replace('{page}','2'),fits:true});
     }
   });
@@ -158,8 +164,8 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     render(); render();
     window.t = previous;
   });
-  assert.equal(await button.getAttribute('aria-description'), 'Extract P2');
-  assert.deepEqual(await page.evaluate(() => messages.filter(m => m.message === 'Extract P2')), [{message:'Extract P2', error:false}]);
+  assert.equal(await button.getAttribute('aria-description'), 'Extract P2', 'the busy part still names its extraction status');
+  assert.deepEqual(await page.evaluate(() => messages.filter(m => m.message === 'Extract P2')), [], 'routine extraction raises no toast');
   assert.equal(await button.getAttribute('aria-busy'), 'true');
   const fill=await button.locator('.audio-part-progress').boundingBox(),bounds=await button.boundingBox();
   assert.ok(fill.width>bounds.width*.50&&fill.width<bounds.width*.60,'the fill reflects the actual 55 percent progress');

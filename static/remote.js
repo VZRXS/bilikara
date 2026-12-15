@@ -3618,7 +3618,6 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
   const shouldRender = forceRender
     || !state.data
     || nextRenderSignature !== state.dataRenderSignature;
-  globalThis.BilikaraPartSelector?.notifyExtraction?.(snapshot, state.data, message => setAppMessage(message));
   const cacheFailure = [snapshot.current_item, ...(snapshot.playlist || [])].find((item) => {
     if (!item || item.cache_status !== "failed" || (!String(item.cache_message).includes("下载需要登录 Bilibili")
       && !globalThis.BilikaraPartSelector?.extractionMessage?.(item.cache_message))) return false;
