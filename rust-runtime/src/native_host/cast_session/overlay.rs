@@ -440,33 +440,54 @@ struct Text {
     width: f32,
     height: f32,
 }
-fn text(fonts: &mut Fonts, value: &str, size: f32, weight: u16, max_width: f32) -> Text {
-    let shape = |fonts: &mut Fonts, value: &str| {
-        let mut buffer = Buffer::new(&mut fonts.system, Metrics::new(size, size * 1.3));
-        buffer.set_size(&mut fonts.system, None, None);
-        buffer.set_wrap(&mut fonts.system, Wrap::None);
-        let attrs = Attrs::new().weight(Weight(weight));
-        let attrs = match &fonts.family {
-            Some(name) => attrs.family(Family::Name(name)),
-            None => attrs.family(Family::SansSerif),
-        };
-        buffer.set_text(&mut fonts.system, value, &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut fonts.system, false);
-        let width = buffer.layout_runs().map(|r| r.line_w).fold(0., f32::max);
-        (buffer, width)
+fn shape(fonts: &mut Fonts, value: &str, size: f32, weight: u16) -> Text {
+    let mut buffer = Buffer::new(&mut fonts.system, Metrics::new(size, size * 1.3));
+    buffer.set_size(&mut fonts.system, None, None);
+    buffer.set_wrap(&mut fonts.system, Wrap::None);
+    let attrs = Attrs::new().weight(Weight(weight));
+    let attrs = match &fonts.family {
+        Some(name) => attrs.family(Family::Name(name)),
+        None => attrs.family(Family::SansSerif),
     };
-    let mut current = value.trim().to_owned();
-    let (mut buffer, mut width) = shape(fonts, &current);
-    // Single line; an over-long title ends in an ellipsis.
-    while width > max_width && !current.is_empty() {
-        current.pop();
-        (buffer, width) = shape(fonts, &format!("{}…", current.trim_end()));
-    }
+    buffer.set_text(&mut fonts.system, value, &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(&mut fonts.system, false);
+    let width = buffer.layout_runs().map(|r| r.line_w).fold(0., f32::max);
     Text {
         buffer,
         width,
         height: size * 1.3,
     }
+}
+
+fn text(fonts: &mut Fonts, value: &str, size: f32, weight: u16, max_width: f32) -> Text {
+    let mut current = value.trim().to_owned();
+    let mut line = shape(fonts, &current, size, weight);
+    // Single line; an over-long title ends in an ellipsis.
+    while line.width > max_width && !current.is_empty() {
+        current.pop();
+        line = shape(fonts, &format!("{}…", current.trim_end()), size, weight);
+    }
+    line
+}
+
+const FEEDBACK_SIZE: f32 = 150.;
+
+fn feedback_layout(fonts: &mut Fonts, entry: &Feedback, s: f32) -> (Text, Text, f32) {
+    // Feedback carries a complete state or measurement. Fit each line
+    // independently, then grow leftward if either hits its readability floor.
+    let mut fit = |value: &str, nominal: f32, min: f32, weight| {
+        let line = shape(fonts, value, nominal * s, weight);
+        let inner = (FEEDBACK_SIZE - 16.) * s;
+        if line.width <= inner {
+            return line;
+        }
+        let size = (nominal * inner / line.width).max(min);
+        shape(fonts, value, size * s, weight)
+    };
+    let label = fit(&entry.label, 24., 18., 600);
+    let value = fit(&entry.value, 40., 28., 800);
+    let width = (FEEDBACK_SIZE * s).max(label.width.max(value.width) + 16. * s);
+    (label, value, width)
 }
 fn draw(fonts: &mut Fonts, canvas: &mut Canvas, text: &Text, x: f32, y: f32, rgb: [u8; 3]) {
     let Fonts { system, cache, .. } = fonts;
@@ -693,34 +714,38 @@ fn render(frame: &Frame, assets: &AssetSource, width: u32, height: u32) -> Resul
             WHITE,
         );
     }
-    // Right-edge operation cards, stacked around the vertical center.
-    let size = 150. * s;
+    draw_feedback(&mut fonts, &mut canvas, &model.feedback, s);
+    Ok(canvas.rgba)
+}
+
+// Right-edge operation cards, stacked around the vertical center.
+fn draw_feedback(fonts: &mut Fonts, canvas: &mut Canvas, entries: &[Feedback], s: f32) {
+    let size = FEEDBACK_SIZE * s;
     let gap = 8. * s;
-    let count = model.feedback.len().min(MAX_FEEDBACK) as f32;
-    let top = height as f32 / 2. - (count * size + (count - 1.) * gap) / 2.;
-    for (n, entry) in model.feedback.iter().take(MAX_FEEDBACK).enumerate() {
-        let (x, y) = (width as f32 - 24. * s - size, top + n as f32 * (size + gap));
-        canvas.rounded([x, y, size, size], 22. * s, PANEL, 0.82);
-        let label = text(&mut fonts, &entry.label, 24. * s, 600, size - 16. * s);
-        let value = text(&mut fonts, &entry.value, 40. * s, 800, size - 16. * s);
+    let count = entries.len().min(MAX_FEEDBACK) as f32;
+    let top = canvas.height as f32 / 2. - (count * size + (count - 1.) * gap) / 2.;
+    for (n, entry) in entries.iter().take(MAX_FEEDBACK).enumerate() {
+        let (label, value, card_width) = feedback_layout(fonts, entry, s);
+        let x = canvas.width as f32 - 24. * s - card_width;
+        let y = top + n as f32 * (size + gap);
+        canvas.rounded([x, y, card_width, size], 22. * s, PANEL, 0.82);
         draw(
-            &mut fonts,
-            &mut canvas,
+            fonts,
+            canvas,
             &label,
-            x + (size - label.width) / 2.,
+            x + (card_width - label.width) / 2.,
             y + 28. * s,
             MUTED,
         );
         draw(
-            &mut fonts,
-            &mut canvas,
+            fonts,
+            canvas,
             &value,
-            x + (size - value.width) / 2.,
+            x + (card_width - value.width) / 2.,
             y + 74. * s,
             VALUE,
         );
     }
-    Ok(canvas.rgba)
 }
 
 #[cfg(test)]
@@ -742,6 +767,98 @@ mod tests {
 
     fn alpha(rgba: &[u8], width: u32, x: u32, y: u32) -> u8 {
         rgba[((y * width + x) * 4 + 3) as usize]
+    }
+
+    #[test]
+    fn feedback_keeps_localized_text_and_ink_inside_the_right_edge() {
+        let translations: Value =
+            serde_json::from_str(include_str!("../../../../static/i18n.json")).unwrap();
+        // Ignore both the process-wide font cache and machine fonts. Every
+        // case uses only the shipped face regardless of test order.
+        let mut db = fontdb::Database::new();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../static")
+            .join(BUNDLED_FONT);
+        let ids = db.load_font_source(fontdb::Source::Binary(Arc::new(
+            std::fs::read(path).unwrap(),
+        )));
+        let family = db.face(ids[0]).unwrap().families[0].0.clone();
+        let mut fonts = Fonts {
+            system: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
+            cache: SwashCache::new(),
+            family: Some(family),
+        };
+        for language in ["zh", "en", "ja"] {
+            let words = &translations["languages"][language];
+            for (key, label) in words.as_object().unwrap() {
+                let Some(kind) = key.strip_prefix("presentation.feedback.") else {
+                    continue;
+                };
+                let values: &[&str] = match kind {
+                    "locked" | "unlocked" => continue,
+                    "delay-lock" => &[
+                        words["presentation.feedback.locked"].as_str().unwrap(),
+                        words["presentation.feedback.unlocked"].as_str().unwrap(),
+                    ],
+                    "delay" => &[
+                        "+450ms", "+1000ms", "-1000ms", "+1000 ms", "-1000 ms", "-5000ms",
+                        "-5000 ms",
+                    ],
+                    "volume" => &["500%"],
+                    "pitch" => &["+6", "-6"],
+                    "seek" => &["05:59:59"],
+                    _ => &[""],
+                };
+                for &value in values {
+                    let entry = Feedback {
+                        label: label.as_str().unwrap().into(),
+                        value: value.into(),
+                        ..Feedback::default()
+                    };
+                    for height in [720, 1080] {
+                        let s = height as f32 / 1080.;
+                        let (label, number, width) = feedback_layout(&mut fonts, &entry, s);
+                        for (text, expected, floor) in
+                            [(&label, entry.label.as_str(), 18.), (&number, value, 28.)]
+                        {
+                            assert_eq!(text.buffer.lines[0].text(), expected);
+                            assert!(!text.buffer.lines[0].text().contains(['…', '⋯']));
+                            assert!(text.width + 16. * s <= width);
+                            assert!(text.height >= floor * s * 1.3);
+                        }
+                        if language == "ja" && kind == "delay-lock" {
+                            assert!(width > FEEDBACK_SIZE * s);
+                        }
+                        // Render a narrow crop of the real right edge. Check
+                        // glyph pixels (brighter than the dark panel) too.
+                        let mut canvas = Canvas {
+                            width: 400,
+                            height: height as i32,
+                            rgba: vec![0; 400 * height as usize * 4],
+                        };
+                        draw_feedback(&mut fonts, &mut canvas, std::slice::from_ref(&entry), s);
+                        let rgba = canvas.rgba;
+                        let right = 400. - 24. * s;
+                        let left = right - width;
+                        let middle = height / 2;
+                        assert!(left > 0.);
+                        assert!(alpha(&rgba, 400, right as u32 - 2, middle) > 150);
+                        assert_eq!(alpha(&rgba, 400, right as u32 + 1, middle), 0);
+                        let mut ink = [false; 2];
+                        for y in middle - 90..middle + 90 {
+                            for x in 0..400 {
+                                if rgba[((y * 400 + x) * 4 + 2) as usize] > 32 {
+                                    assert!((x as f32) > left && (x as f32) < right, "{entry:?}");
+                                    assert!((y.abs_diff(middle) as f32) < 75. * s, "{entry:?}");
+                                    ink[usize::from(y >= middle)] = true;
+                                }
+                            }
+                        }
+                        assert!(ink[0] && (value.is_empty() || ink[1]), "{entry:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

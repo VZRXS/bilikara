@@ -18,6 +18,8 @@ fn micros(ticks: i64) -> i64 {
 
 // The L2 companion emits exactly one 1024-sample, 48 kHz AAC frame per
 // PES. Track accepted PES, not AVIO chunks (even one frame can span chunks).
+// L2 encoders must not emit B frames: drain_silence infers display cadence
+// from consecutive pictures in decode order.
 const AAC_TICKS: i64 = 1024 * 90_000 / 48_000;
 
 #[derive(Clone, Copy, Default)]
@@ -55,6 +57,9 @@ impl SegmentClock {
     }
 
     pub(super) fn end_us(&self, offset_us: i64) -> Option<i64> {
+        // L2 sends priming AAC before the first picture; Events keeps that
+        // whole prefix. Without AAC no playable picture was committed (e.g.
+        // cancelled during startup). Advancing on DTS would invent a gap.
         Some(micros(
             ticks(offset_us) + self.audio_end - self.first_audio?,
         ))

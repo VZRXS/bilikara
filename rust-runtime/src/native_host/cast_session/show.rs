@@ -208,9 +208,14 @@ impl Shared {
         let mut timing = self.timing.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(began) = self.began.get() {
             let generated = self.generated_us.load(Ordering::Acquire);
-            let lead = (generated - began.elapsed().as_micros() as i64) / 1000;
+            let elapsed = began.elapsed();
+            let lead = (generated - elapsed.as_micros() as i64) / 1000;
             timing.lead_ms = lead;
-            timing.min_lead_ms = Some(timing.min_lead_ms.map_or(lead, |min| min.min(lead)));
+            // Do not mistake the initial fill (including Start before AAC)
+            // for an underrun later in the show.
+            if generated > 0 && elapsed >= LEAD {
+                timing.min_lead_ms = Some(timing.min_lead_ms.map_or(lead, |min| min.min(lead)));
+            }
         }
         *timing
     }
@@ -1259,6 +1264,20 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimum_lead_excludes_start_and_initial_fill() {
+        let mut shared = Shared::default();
+        shared.began.set(Instant::now()).unwrap();
+        shared.generated_us.store(21_333, Ordering::Release);
+        assert_eq!(shared.timing().min_lead_ms, None);
+        shared.began = (Instant::now() - LEAD).into();
+        shared.generated_us.store(0, Ordering::Release);
+        assert_eq!(shared.timing().min_lead_ms, None);
+        shared.generated_us.store(4_000_000, Ordering::Release);
+        let sample = shared.timing();
+        assert_eq!(sample.min_lead_ms, Some(sample.lead_ms));
+    }
 
     #[test]
     fn h264_preflight_falls_back_before_publication_only_when_mpeg2_is_eligible() {
