@@ -67,9 +67,10 @@ impl AppState {
         let gate = &self.native_session.pacing.gate;
         let token = gate.authorized();
         if token != 0
-            && !self
-                .pacing_next(Instant::now())
-                .is_some_and(|n| n.token == token && n.remaining_ms <= 35_000)
+            && !self.pacing_next(Instant::now()).is_some_and(|n| {
+                n.token == token
+                    && (n.remaining_ms <= 35_000 || self.native_session.pacing.policy.holds(n))
+            })
         {
             gate.authorize(0);
         }
@@ -93,6 +94,8 @@ pub(crate) struct Record {
     phase: &'static str,
     health: &'static str,
     budget_bps: u64,
+    head_eta_ms: Option<u64>,
+    urgent_budget_bps: Option<u64>,
     media_write_bps: Option<u64>,
     media_need_bps: Option<u64>,
     sent_lead_ms: Option<i64>,
@@ -139,6 +142,10 @@ impl Record {
                 Health::Danger => "danger",
             },
             budget_bps: u64::from(policy.kbps) * 1000,
+            head_eta_ms: policy.eta_ms,
+            urgent_budget_bps: policy
+                .urgent
+                .map(|_| u64::from(bilikara_rust::download_pacing::URGENT_KBPS) * 1000),
             media_write_bps: o.written_bps,
             media_need_bps: o.need_bps,
             sent_lead_ms: o.lead_ms,
@@ -201,6 +208,9 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
             let next = app
                 .pacing_next(now)
                 .filter(|n| running && Some(n.token) == head.map(|h| h.token));
+            let progress = next
+                .and_then(|_| app.data.as_ref()?.playlist.first())
+                .map(|h| (h.cache_download_current_bytes, h.cache_download_total_bytes));
             let s = app.native();
             let cast = &s.cast;
             let stream = observation.filter(|_| {
@@ -212,6 +222,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
                 health: stream.unwrap_or_default().health,
                 downloading: stats.downloading,
                 next,
+                progress,
             });
             Ok((policy, cast.trace.clone()))
         }) else {

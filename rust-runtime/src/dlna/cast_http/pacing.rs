@@ -52,7 +52,7 @@ struct Progress {
     bytes: u64,
     watermark: Option<(i64, i64)>,
     jumped: bool,
-    previous_pending: u64,
+    low_since: Option<Instant>,
     history: VecDeque<Point>,
 }
 
@@ -89,6 +89,7 @@ impl Reader {
         if jump {
             p.jumped = true;
             p.history.clear();
+            p.low_since = None;
         }
     }
     fn sample(&self, clock: Option<i64>) -> Option<Observation> {
@@ -124,15 +125,22 @@ impl Reader {
             lead_ms,
         };
         let window = Duration::from_secs(if file { 2 } else { 1 });
+        let low_for_ms = if lead_ms.is_some_and(|lead| lead < 1000) {
+            now.saturating_duration_since(*p.low_since.get_or_insert(now))
+                .as_millis() as u64
+        } else {
+            p.low_since = None;
+            0
+        };
         let mut sample = Sample {
             file,
             pending_ms,
-            previous_pending_ms: p.previous_pending,
+            lead_ms,
+            low_for_ms,
             lag_ms,
             jump: std::mem::take(&mut p.jumped),
             ..Default::default()
         };
-        p.previous_pending = pending_ms;
         let mut out = Observation {
             lead_ms,
             lag_ms,

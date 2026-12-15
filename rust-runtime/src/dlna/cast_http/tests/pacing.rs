@@ -33,6 +33,39 @@ fn live_reconnect_bridges_only_two_seconds_of_the_current_generation() {
 }
 
 #[test]
+fn pacing_live_stalled_writer_with_a_healthy_lead_keeps_its_budget() {
+    run(async {
+        use bilikara_rust::download_pacing::{Health, Input, Policy};
+        let endpoint = endpoint().await;
+        endpoint
+            .publish_live(1, live(LiveOptions::default()), TsMime::Mp2t)
+            .unwrap();
+        let reader = {
+            let current = endpoint.shared.current.lock().unwrap();
+            let media = current.media.as_ref().unwrap();
+            media.readers.attach(media.cancel.clone())
+        };
+        reader.written(188);
+        reader.complete((1_548_000, 0), false);
+        reader.writing();
+        sleep(Duration::from_millis(875)).await;
+        let obs = endpoint.observer().sample(1).unwrap();
+        assert!(obs.pending_ms >= 873);
+        assert_eq!(obs.lead_ms, Some(1548));
+        assert_eq!(obs.health, Health::Healthy);
+        let p = Policy::default().step(Input {
+            stream: Some((1, 1)),
+            health: obs.health,
+            downloading: true,
+            ..Default::default()
+        });
+        assert_eq!(p.kbps, 16_000);
+        drop(reader);
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
 fn cache_download_yields_to_live_until_next_song_is_due() {
     run(async {
         timeout(Duration::from_secs(35), shared_link())
@@ -90,6 +123,7 @@ async fn shared_link() {
             stream: Some((1, 1)),
             health: obs.health,
             downloading: true,
+            progress: None,
             next: Some(Next {
                 token: 42,
                 playback: 1,

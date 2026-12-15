@@ -1,6 +1,6 @@
 //! The native session owns this execution handle. There is one bucket for the
 //! whole Host, including transfers which were already running at cast start.
-use bilikara_rust::download_pacing::Policy;
+use bilikara_rust::download_pacing::{Policy, URGENT_KBPS};
 use std::{
     collections::{HashMap, VecDeque},
     io,
@@ -23,7 +23,8 @@ struct Bucket {
     block_until: Option<Instant>,
     last: Option<Instant>,
     // Fixed point, 8,000,000 units per byte when multiplying kbps by ns.
-    credit: u128,
+    credit: [u128; 2],
+    urgent_slots: usize,
     revision: u64,
     slots: usize,
     external: usize,
@@ -43,28 +44,42 @@ impl Bucket {
         let ns = now
             .saturating_duration_since(self.last.replace(now).unwrap_or(now))
             .as_nanos();
-        let rate = self.policy.kbps as u128;
-        let max = (rate * 50 / 8).clamp(16384, 131072) * BYTE;
-        self.credit = if rate == 0 {
-            0
-        } else {
-            (self.credit + ns * rate).min(max)
-        };
+        for urgent in [false, true] {
+            let rate = self.rate(urgent);
+            let credit = &mut self.credit[usize::from(urgent)];
+            let max = (rate * 50 / 8).clamp(16384, 131072) * BYTE;
+            *credit = if rate == 0 {
+                0
+            } else {
+                (*credit + ns * rate).min(max)
+            };
+        }
     }
-    fn unlimited(&self, authorized_token: Option<u64>, now: Instant) -> bool {
-        // A wedged sampler cannot revoke a budget. Expire it locally on
-        // every admission, including waiters already asleep on a full slot.
+    fn rate(&self, urgent: bool) -> u128 {
+        if urgent {
+            self.policy.urgent.map_or(0, |_| URGENT_KBPS as u128)
+        } else {
+            self.policy.kbps as u128
+        }
+    }
+    fn admission(&self, authorized_token: Option<u64>, now: Instant) -> (bool, bool) {
         let age = self
             .updated
             .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
-        self.policy.kbps == 0
-            || age >= Duration::from_secs(2)
-            || (age < Duration::from_secs(1)
-                && self
-                    .policy
-                    .urgent
-                    .is_some_and(|n| Some(n.token) == authorized_token))
+        let unrestricted = self.policy.kbps == 0 || age >= Duration::from_secs(2);
+        let urgent = age < Duration::from_secs(1)
+            && self
+                .policy
+                .urgent
+                .is_some_and(|n| Some(n.token) == authorized_token);
+        (unrestricted, urgent)
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Grant {
+    revision: u64,
+    lane: usize,
 }
 
 // All Range workers share the same total deadline. Exclude the union of
@@ -169,9 +184,10 @@ impl Gate {
             || policy.urgent.map(|n| n.token) != state.policy.urgent.map(|n| n.token)
         {
             state.revision = state.revision.wrapping_add(1);
+            state.credit[1] = 0;
         }
         if policy.kbps < state.policy.kbps {
-            state.credit = 0;
+            state.credit[0] = 0;
         }
         state.policy = policy;
         self.enabled
@@ -195,6 +211,7 @@ enum Permit {
 pub(crate) struct Slot {
     track: Arc<Track>,
     external: bool,
+    urgent: bool,
 }
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -202,7 +219,10 @@ impl Drop for Slot {
         if self.external {
             state.external -= 1
         } else {
-            state.slots -= 1
+            state.slots -= 1;
+            if self.urgent {
+                state.urgent_slots -= 1;
+            }
         }
         drop(state);
         self.track.gate.wake.notify_all();
@@ -224,7 +244,7 @@ impl Track {
         kind: Permit,
         requested: usize,
         mut stop: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<(usize, Option<u64>)> {
+    ) -> io::Result<(usize, Option<Grant>)> {
         let gate = &self.gate;
         let mut s = gate.lock();
         let index = kind as usize;
@@ -239,20 +259,23 @@ impl Track {
                 break Err(e);
             }
             let now = Instant::now();
-            let unlimited =
-                s.unlimited((gate.authorized() == self.token).then_some(self.token), now);
+            let (unlimited, urgent) =
+                s.admission((gate.authorized() == self.token).then_some(self.token), now);
             let mut wait = Duration::from_millis(50);
-            if unlimited || s.pending[index].front() == Some(&id) {
+            if unlimited || urgent || s.pending[index].front() == Some(&id) {
                 match kind {
                     Permit::Request
                         if unlimited
-                            || (s.slots < s.policy.slots()
+                            || (urgent && s.urgent_slots < 2)
+                            || (!urgent
+                                && s.slots < s.policy.slots()
                                 && s.block_until.is_none_or(|until| now >= until)) =>
                     {
                         s.slots += 1;
-                        break Ok(0);
+                        s.urgent_slots += usize::from(urgent);
+                        break Ok(usize::from(urgent));
                     }
-                    Permit::External if unlimited || s.external == 0 => {
+                    Permit::External if unlimited || urgent || s.external == 0 => {
                         s.external += 1;
                         break Ok(0);
                     }
@@ -261,13 +284,17 @@ impl Track {
                         s.replenish(now);
                         let take = requested.min(16384);
                         let desired = take.min(4096) as u128 * BYTE;
-                        if s.credit >= desired {
-                            let size = take.min((s.credit / BYTE) as usize);
-                            s.credit -= size as u128 * BYTE;
-                            revision = Some(s.revision);
+                        let lane = usize::from(urgent);
+                        if s.credit[lane] >= desired {
+                            let size = take.min((s.credit[lane] / BYTE) as usize);
+                            s.credit[lane] -= size as u128 * BYTE;
+                            revision = Some(Grant {
+                                revision: s.revision,
+                                lane,
+                            });
                             break Ok(size);
                         }
-                        let ns = (desired - s.credit).div_ceil(s.policy.kbps as u128) as u64;
+                        let ns = (desired - s.credit[lane]).div_ceil(s.rate(urgent)) as u64;
                         wait = wait.min(Duration::from_nanos(ns.max(100_000)));
                     }
                     _ => {}
@@ -318,7 +345,7 @@ impl Track {
         external: bool,
         stop: impl FnMut() -> io::Result<()>,
     ) -> io::Result<Slot> {
-        self.acquire(
+        let (priority, _) = self.acquire(
             if external {
                 Permit::External
             } else {
@@ -330,26 +357,27 @@ impl Track {
         Ok(Slot {
             track: self.clone(),
             external,
+            urgent: priority != 0,
         })
     }
     pub fn read_budget(
         &self,
         limit: usize,
         stop: impl FnMut() -> io::Result<()>,
-    ) -> io::Result<(usize, Option<u64>)> {
+    ) -> io::Result<(usize, Option<Grant>)> {
         // Outside casting there is no per-chunk lock or token accounting.
         if !self.gate.enabled.load(std::sync::atomic::Ordering::Acquire) {
             return Ok((limit, None));
         }
         self.acquire(Permit::Read, limit, stop)
     }
-    pub fn charged(&self, bytes: usize, arrived: usize, unused: usize, revision: Option<u64>) {
+    pub fn charged(&self, bytes: usize, arrived: usize, unused: usize, revision: Option<Grant>) {
         if !self.gate.enabled.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         let mut state = self.gate.lock();
-        if revision == Some(state.revision) {
-            state.credit += unused as u128 * BYTE;
+        if let Some(grant) = revision.filter(|g| g.revision == state.revision) {
+            state.credit[grant.lane] += unused as u128 * BYTE;
         }
         if bytes > 0 {
             state.last_progress = Some(Instant::now());
@@ -449,6 +477,35 @@ mod tests {
     }
 
     #[test]
+    fn pacing_urgent_tracks_share_one_peak_limit() {
+        let gate = Arc::new(Gate::default());
+        let tracks = [gate.track(21), gate.track(21)];
+        let policy = Policy::default().step(Input {
+            stream: Some((1, 2)),
+            next: Some(Next {
+                playback: 1,
+                token: 21,
+                remaining_ms: 30_000,
+            }),
+            ..Default::default()
+        });
+        gate.authorize(21);
+        gate.publish(policy, 0);
+        let start = Instant::now();
+        let mut read = 0;
+        for t in tracks.iter().cycle() {
+            gate.publish(policy, start.elapsed().as_millis() as u64);
+            let n = t.read_budget(65536, || Ok(())).unwrap().0;
+            read += n;
+            if read >= 4_000_000 {
+                break;
+            }
+        }
+        assert!(start.elapsed() >= Duration::from_millis(480));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
     fn pacing_urgent_token_is_not_a_global_bypass() {
         let gate = Arc::new(Gate::default());
         let b = gate.track(21);
@@ -464,9 +521,14 @@ mod tests {
         });
         gate.authorize(21);
         gate.publish(policy, 0);
-        assert_eq!(b.read_budget(65536, || Ok(())).unwrap().0, 65536);
-        assert!(c.read_budget(65536, || Ok(())).unwrap().0 <= 16384);
+        let lane = |t: &Track| {
+            let (n, grant) = t.read_budget(65536, || Ok(())).unwrap();
+            assert!(n <= 16384);
+            grant.unwrap().lane
+        };
+        assert_eq!(lane(&b), 1);
+        assert_eq!(lane(&c), 0);
         gate.authorize(0);
-        assert!(b.read_budget(65536, || Ok(())).unwrap().0 <= 16384);
+        assert_eq!(lane(&b), 0);
     }
 }

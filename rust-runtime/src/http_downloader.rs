@@ -1593,6 +1593,7 @@ mod tests {
         let gate = Arc::new(crate::download_pacing::Gate::default());
         let policy = Policy::default().step(Input {
             stream: Some((1, 1)),
+            health: bilikara_rust::download_pacing::Health::Congested,
             ..Default::default()
         });
         assert_eq!(policy.kbps, 8000);

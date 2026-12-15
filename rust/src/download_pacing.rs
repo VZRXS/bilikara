@@ -13,6 +13,8 @@ pub enum Health {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Sample {
     pub file: bool,
+    pub lead_ms: Option<i64>,
+    pub low_for_ms: u64,
     pub pending_ms: u64,
     pub previous_pending_ms: u64,
     pub lag_ms: u64,
@@ -38,15 +40,14 @@ impl Sample {
                 return Health::Congested;
             }
         } else {
-            if self.pending_ms >= 500 || self.lag_ms >= 750 || self.jump {
-                return Health::Danger;
-            }
-            if (self.lead_loss_ms >= 400
-                && (self.waiting_ms >= 100 || ratio.is_some_and(|r| r < 900)))
-                || self.pending_ms.min(self.previous_pending_ms) >= 200
-            {
-                return Health::Congested;
-            }
+            // Receiver flow control is common even with seconds of buffered media.
+            // Only the media watermark establishes pressure on a live stream.
+            return match self.lead_ms {
+                _ if self.lag_ms > 0 || self.jump => Health::Danger,
+                Some(lead) if lead < 1000 && self.low_for_ms >= 2000 => Health::Congested,
+                Some(lead) if lead >= 1500 => Health::Healthy,
+                _ => Health::Unknown,
+            };
         }
         if self.progressing
             && self.pending_ms < 100
@@ -77,6 +78,7 @@ pub struct Input {
     pub health: Health,
     pub downloading: bool,
     pub next: Option<Next>,
+    pub progress: Option<(u64, u64)>,
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -86,13 +88,53 @@ pub struct Policy {
     pub urgent: Option<Next>,
     pub block_requests_until: u64,
     stream: Option<(u64, u64)>,
-    start: u64,
     reduced: Option<u64>,
     healthy: Option<u64>,
-    downloading: bool,
+    window: Option<(Next, u64, u64)>,
+    pub eta_ms: Option<u64>,
 }
 
+pub const URGENT_KBPS: u32 = 64_000;
+
 impl Policy {
+    pub fn holds(self, n: Next) -> bool {
+        self.urgent.is_some_and(|u| {
+            u.playback == n.playback
+                && u.token == n.token
+                && n.remaining_ms <= u.remaining_ms.max(30_000).saturating_add(5000)
+        })
+    }
+
+    fn estimate(&mut self, input: Input) {
+        let (Some(next), Some((done, total))) = (input.next, input.progress) else {
+            self.window = None;
+            self.eta_ms = None;
+            return;
+        };
+        let now = input.now_ms;
+        let previous = self.window.replace((next, now, done));
+        let Some((old, start, bytes)) = previous.filter(|(old, _, bytes)| {
+            old.token == next.token && old.playback == next.playback && done >= *bytes
+        }) else {
+            self.eta_ms = None;
+            return;
+        };
+        if total <= done {
+            self.eta_ms = None;
+            return;
+        }
+        let elapsed = now.saturating_sub(start);
+        if elapsed < 2000 {
+            self.window = Some((old, start, bytes));
+            return;
+        }
+        self.eta_ms = (done > bytes).then(|| {
+            (total - done)
+                .saturating_mul(elapsed)
+                .div_ceil(done - bytes)
+        });
+    }
+
     pub fn step(self, input: Input) -> Self {
         if input.stream.is_none() {
             return Self::default();
@@ -101,79 +143,82 @@ impl Policy {
         let mut p = if self.stream != input.stream {
             Self {
                 stream: input.stream,
-                start: now,
-                kbps: 8000,
+                kbps: 16000,
                 ..Self::default()
             }
         } else {
             self
         };
-        let due = input.next.filter(|n| {
-            let held = p
-                .urgent
-                .is_some_and(|u| u.playback == n.playback && u.token == n.token);
-            n.remaining_ms <= if held { 35_000 } else { 30_000 }
-        });
-        if due.is_some() {
+        let held = input.next.is_some_and(|next| p.holds(next));
+        if !held && p.urgent.take().is_some() {
+            p.kbps = 16000;
+            p.reduced = None;
+            p.window = None;
+            p.eta_ms = None;
+        }
+        p.estimate(input);
+        if held
+            || input.next.is_some_and(|n| {
+                n.remaining_ms <= 30_000
+                    || p.eta_ms
+                        .is_some_and(|eta| eta.saturating_add(20_000) >= n.remaining_ms)
+            })
+        {
+            // Latch to this attempt: measuring the boosted rate must not
+            // immediately revoke the boost. A seek backwards exits the latch.
             return Self {
-                urgent: due,
+                urgent: input.next.map(|mut n| {
+                    if let Some(old) = p.urgent {
+                        n.remaining_ms = n.remaining_ms.min(old.remaining_ms);
+                    }
+                    n
+                }),
                 kbps: 500,
                 healthy: None,
                 block_requests_until: 0,
                 ..p
             };
         }
-        if p.urgent.take().is_some() {
-            p.start = now;
-            p.kbps = 8000;
-            p.reduced = None;
-        }
-        if !input.downloading || !p.downloading {
+        if !input.downloading {
             p.kbps = p.kbps.min(16000);
+        }
+        if input.health != Health::Healthy || !input.downloading {
             p.healthy = None;
         }
-        p.downloading = input.downloading;
-        if input.health != Health::Healthy {
-            p.healthy = None
-        }
         match input.health {
-            Health::Danger => {
-                p.kbps = 500;
-                p.reduced = Some(now);
-                if p.block_requests_until == 0 || now >= p.block_requests_until.saturating_add(4250)
+            Health::Danger | Health::Congested | Health::FileStall => {
+                if p.reduced.is_none_or(|at| now.saturating_sub(at) >= 600) {
+                    let floor = if input.health == Health::FileStall {
+                        4000
+                    } else {
+                        500
+                    };
+                    p.kbps = (p.kbps / 2).max(floor.min(p.kbps));
+                    p.reduced = Some(now);
+                }
+                if input.health == Health::Danger
+                    && (p.block_requests_until == 0
+                        || now >= p.block_requests_until.saturating_add(4250))
                 {
                     p.block_requests_until = now.saturating_add(750);
                 }
             }
-            Health::Congested => {
-                if p.reduced.is_none_or(|at| now.saturating_sub(at) >= 600) {
-                    p.kbps = (p.kbps / 2).max(500);
-                    p.reduced = Some(now);
-                }
-            }
-            Health::FileStall => {
-                p.kbps = p.kbps.min(4000);
-                p.reduced = Some(now);
-            }
-            Health::Unknown => p.kbps = p.kbps.min(16000),
-            Health::Healthy if input.downloading && now.saturating_sub(p.start) >= 2000 => {
-                if p.reduced.is_none() {
-                    p.kbps = p.kbps.max(16000)
-                }
+            Health::Healthy if input.downloading => {
+                p.kbps = p.kbps.max(8000);
                 let since = *p.healthy.get_or_insert(now);
-                if now.saturating_sub(since) >= 3000 {
-                    p.kbps = (p.kbps + 2000).min(48000);
-                    p.healthy = Some(now.saturating_sub(1000));
+                if now.saturating_sub(since) >= 1000 {
+                    p.kbps = (p.kbps * 3 / 2).min(48000);
+                    p.healthy = Some(now);
                 }
             }
-            Health::Healthy => {}
+            Health::Unknown | Health::Healthy => {}
         }
         p
     }
     pub fn slots(self) -> usize {
         match self.kbps {
             0 => usize::MAX,
-            1..=8000 => 1,
+            1..=16000 => 1,
             _ => 2,
         }
     }
@@ -193,11 +238,109 @@ mod tests {
         }
     }
     #[test]
+    fn live_healthy_lead_survives_receiver_flow_control() {
+        let sample = Sample {
+            pending_ms: 873,
+            previous_pending_ms: 673,
+            lead_ms: Some(1548),
+            ..Default::default()
+        };
+        assert_eq!(sample.health(), Health::Healthy);
+        let low = Sample {
+            lead_ms: Some(999),
+            low_for_ms: 1999,
+            ..sample
+        };
+        assert_eq!(low.health(), Health::Unknown);
+        assert_eq!(
+            Sample {
+                low_for_ms: 2000,
+                ..low
+            }
+            .health(),
+            Health::Congested
+        );
+        assert_eq!(
+            Sample {
+                lag_ms: 1,
+                ..sample
+            }
+            .health(),
+            Health::Danger
+        );
+    }
+
+    #[test]
+    fn live_multiplicative_ramp_and_backoff() {
+        let mut p = Policy::default();
+        for (t, expected) in [
+            (0, 16000),
+            (999, 16000),
+            (1000, 24000),
+            (2000, 36000),
+            (3000, 48000),
+            (4000, 48000),
+        ] {
+            p = p.step(active(t));
+            assert_eq!(p.kbps, expected);
+        }
+        for (t, expected) in [
+            (4200, 24000),
+            (4400, 24000),
+            (4800, 12000),
+            (5400, 6000),
+            (6000, 3000),
+        ] {
+            p = p.step(Input {
+                health: Health::Danger,
+                ..active(t)
+            });
+            assert_eq!(p.kbps, expected);
+        }
+        assert_eq!(p.step(active(6200)).kbps, 8000);
+    }
+
+    #[test]
+    fn live_estimate_is_bound_to_the_head_and_not_an_instantaneous_burst() {
+        let at = |now_ms, token, done, total| Input {
+            next: Some(Next {
+                token,
+                playback: 8,
+                remaining_ms: 100_000,
+            }),
+            progress: Some((done, total)),
+            ..active(now_ms)
+        };
+        let p = Policy::default().step(at(0, 4, 0, 248_600_000));
+        assert!(p.urgent.is_none());
+        let boost = p.step(at(2000, 4, 2_000_000, 248_600_000));
+        assert!(boost.urgent.is_some());
+        assert_eq!(boost.eta_ms, Some(246600));
+        let faster = boost.step(at(4000, 4, 40_000_000, 248_600_000));
+        assert!(faster.urgent.is_some());
+        assert!(
+            faster
+                .step(at(4200, 5, 40_000_000, 248_600_000))
+                .urgent
+                .is_none()
+        );
+        assert!(
+            p.step(at(2000, 4, 20_000_000, 248_600_000))
+                .urgent
+                .is_none()
+        );
+        assert!(p.step(at(2000, 4, 2_000_000, 0)).urgent.is_none());
+        assert!(p.step(at(2000, 5, 2_000_000, 248_600_000)).urgent.is_none());
+    }
+
+    #[test]
     fn protects_then_recovers_without_new_credit_for_idle_time() {
         let start = Policy::default().step(active(0));
-        assert_eq!(start.kbps, 8000);
-        assert_eq!(start.step(active(1999)).kbps, 8000);
-        let stable = start.step(active(2000));
+        assert_eq!(start.kbps, 16000);
+        let stable = start.step(Input {
+            downloading: false,
+            ..active(2000)
+        });
         assert_eq!(stable.kbps, 16000);
         let slow = |now_ms| Input {
             health: Health::Congested,
@@ -209,14 +352,14 @@ mod tests {
         let reduced = backoff.step(slow(2700));
         assert_eq!(reduced.kbps, 4000);
         let healthy = reduced.step(active(2800));
-        assert_eq!(healthy.step(active(5799)).kbps, 4000);
-        assert_eq!(healthy.step(active(5800)).kbps, 6000);
-        assert_eq!(healthy.step(active(50_000)).kbps, 6000);
+        assert_eq!(healthy.step(active(3799)).kbps, 8000);
+        assert_eq!(healthy.step(active(3800)).kbps, 12000);
+        assert_eq!(healthy.step(active(50_000)).kbps, 12000);
         let danger = stable.step(Input {
             health: Health::Danger,
             ..active(2300)
         });
-        assert_eq!(danger.kbps, 500);
+        assert_eq!(danger.kbps, 8000);
         assert!(danger.block_requests_until > 2300);
         assert_eq!(danger.step(Input::default()).kbps, 0);
     }
@@ -259,7 +402,7 @@ mod tests {
             ratio_permille: Some(820),
             ..Default::default()
         };
-        assert_eq!(low.health(), Health::Congested);
+        assert_eq!(low.health(), Health::Unknown);
         assert_eq!(
             Sample {
                 lead_loss_ms: 0,
@@ -282,7 +425,7 @@ mod tests {
                 ..low
             }
             .health(),
-            Health::Danger
+            Health::Unknown
         );
         assert_eq!(Sample { lag_ms: 750, ..low }.health(), Health::Danger);
         assert_eq!(
