@@ -108,6 +108,7 @@ pub(crate) enum Control {
 pub(super) struct FileSample {
     key: (u64, u64, u64),
     at: std::time::Instant,
+    advancing_since: std::time::Instant,
     position: f64,
     advancing: Option<bool>,
 }
@@ -271,13 +272,17 @@ impl State {
     // Store the source position (file origin + positive receiver RelTime)
     // from eligible PLAYING polls, never the extrapolated Host clock.
     fn observe_file_position(&mut self, now: std::time::Instant, measured: Option<f64>) {
-        self.file_sample = measured.map(|position| FileSample {
-            key: self.file_sample_key(),
-            at: now,
-            position,
-            advancing: self
-                .fresh_file_sample(now)
-                .map(|old| position > old.position),
+        self.file_sample = measured.map(|position| {
+            let old = self.fresh_file_sample(now);
+            FileSample {
+                key: self.file_sample_key(),
+                at: now,
+                advancing_since: old
+                    .filter(|s| position > s.position)
+                    .map_or(now, |s| s.advancing_since),
+                position,
+                advancing: old.map(|s| position > s.position),
+            }
         });
     }
 
@@ -301,15 +306,27 @@ impl State {
         self.fresh_file_sample(now)?.advancing
     }
 
-    /// Convert source duration and position to the delivered file's timeline
-    /// once, so they can be compared with its contiguous HTTP byte range.
-    pub(crate) fn file_delivery_clock(&self, now: std::time::Instant) -> Option<(f64, f64)> {
+    pub(crate) fn advancing_file_age(&self, now: std::time::Instant) -> Option<Duration> {
         if self.file_playback_progressing(now) != Some(true) {
             return None;
         }
+        Some(now.saturating_duration_since(self.file_sample.as_ref()?.at))
+    }
+
+    /// Convert source duration and position to the delivered file's timeline
+    /// once, so they can be compared with its contiguous HTTP byte range.
+    pub(crate) fn file_delivery_clock(&self, now: std::time::Instant) -> Option<(f64, f64, u64)> {
+        if self.file_playback_progressing(now) != Some(true) {
+            return None;
+        }
+        let sample = self.fresh_file_sample(now)?;
         Some((
             self.duration - self.file_origin,
-            self.fresh_file_sample(now)?.position - self.file_origin,
+            sample.position - self.file_origin,
+            sample
+                .at
+                .saturating_duration_since(sample.advancing_since)
+                .as_millis() as u64,
         ))
     }
 

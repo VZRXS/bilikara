@@ -98,6 +98,39 @@ fn pacing_commit_revokes_obsolete_authorization_before_the_next_tick() {
 }
 
 #[test]
+fn pacing_file_head_survives_poll_jitter_only_while_receiver_progress_is_fresh() {
+    let (mut app, tokens, now) = pacing_fixture();
+    app.native().cast.advancing_file_for_pacing_test(now);
+    let gate = app.native().pacing.gate.clone();
+    let _running = gate.track(tokens[0]);
+    let delayed = now + std::time::Duration::from_millis(2200);
+    let head = app.pacing_next(delayed).unwrap();
+    assert_eq!((head.token, head.remaining_ms), (tokens[0], 27_800));
+    assert!(gate.stats(Some(head.token)).1);
+    assert!(
+        app.pacing_next(now + std::time::Duration::from_secs(6))
+            .is_none()
+    );
+    app.native().cast.generation += 1;
+    assert!(app.pacing_next(delayed).is_none());
+}
+
+#[test]
+fn pacing_file_age_brings_the_due_head_forward_without_rewinding_the_clock() {
+    let (mut app, _, now) = pacing_fixture();
+    let cast = &mut app.native().cast;
+    cast.position = 88.;
+    cast.advancing_file_for_pacing_test(now);
+    let after = |ms| now + std::time::Duration::from_millis(ms);
+    assert_eq!(app.pacing_next(after(1999)).unwrap().remaining_ms, 30_001);
+    assert_eq!(app.pacing_next(after(2000)).unwrap().remaining_ms, 30_000);
+    app.native().cast.position = 119.;
+    app.native().cast.advancing_file_for_pacing_test(now);
+    assert_eq!(app.pacing_next(after(1700)).unwrap().remaining_ms, 0);
+    assert_eq!(app.native().cast.position, 119.);
+}
+
+#[test]
 fn pacing_follows_only_the_committed_unready_head_and_live_reservation() {
     let (mut app, tokens, now) = pacing_fixture();
     let next = app.pacing_next(now).unwrap();

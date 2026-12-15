@@ -13,7 +13,7 @@ pub(crate) struct Observation {
     pub need_bps: Option<u64>,
     pub file_bytes: Option<u64>,
     pub file_range: Option<(u64, u64)>,
-    pub file_progressing: bool,
+    pub file_buffer: bilikara_rust::download_pacing::FileBuffer,
     pub lead_ms: Option<i64>,
     pub lag_ms: u64,
     pub pending_ms: u64,

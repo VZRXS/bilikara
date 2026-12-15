@@ -109,6 +109,246 @@ fn pacing_l1_worker_counts_the_rebuilt_file_origin_once() {
 }
 
 #[tokio::test]
+async fn pacing_file_buffer_cycles_admit_the_due_head_but_not_a_stalled_reader() {
+    use crate::app_state::native_session::NativeSession;
+    use crate::dlna::cast_http::{CastEndpoint, Observation};
+    use bilikara_rust::download_pacing::{Health, Input, Next, Policy};
+
+    let endpoint = CastEndpoint::bind_pipeline().await.unwrap();
+    let mut session = NativeSession::default();
+    session.pacing.endpoint = Some((
+        7,
+        endpoint.observer(),
+        std::net::Ipv4Addr::new(192, 168, 0, 2),
+    ));
+    let cast = &mut session.cast;
+    cast.operation = 7;
+    cast.generation = 3;
+    cast.mode = Mode::File;
+    cast.phase = Phase::Active;
+    cast.output_enabled = true;
+    cast.owns_playback = true;
+    cast.duration = 100.;
+    let now = Instant::now();
+    for age in [6, 4, 2, 0] {
+        cast.observe_file_position(now - Duration::from_secs(age), Some(70. - age as f64));
+    }
+    let observe = |session: &NativeSession, end, pending_ms| {
+        session
+            .pacing_observation(
+                (7, 3),
+                Some(Observation {
+                    kind: "file",
+                    file_bytes: Some(100_000_000),
+                    file_range: Some((0, end)),
+                    readers: usize::from(pending_ms > 0),
+                    pending_ms,
+                    health: if pending_ms >= 500 {
+                        Health::FileStall
+                    } else {
+                        Health::Congested
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap()
+    };
+    let mut p = Policy::default();
+    // 9000036 08:02:12–16, normalized to the same receiver position.
+    for (t, lead, pending) in [
+        (0, 7935, 835),
+        (1, 5935, 1837),
+        (2, 5935, 2838),
+        (3, 3935, 3839),
+        (4, 7412, 468),
+    ] {
+        let obs = observe(&session, 70_000_000 + lead * 1000, pending);
+        p = p.step(Input {
+            now_ms: t * 1000,
+            stream: Some((7, 3)),
+            next: Some(Next {
+                token: 42,
+                playback: 1,
+                remaining_ms: 30_000 - t * 1000,
+            }),
+            health: obs.health,
+            delivery: obs.delivery(),
+            link: Some((5240, 2401)),
+            downloading: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            p.urgent.map(|n| n.token),
+            Some(42),
+            "lead {lead}, pending {pending}"
+        );
+        assert_eq!(obs.pending_ms, pending);
+        assert_eq!(p.urgent_kbps, 16_000, "no PHY growth at {lead} ms");
+    }
+    let stuck = observe(&session, 76_000_000, 5000);
+    assert_eq!(stuck.delivery().pending_ms, 5000);
+    assert!(
+        p.step(Input {
+            stream: Some((7, 3)),
+            delivery: stuck.delivery(),
+            ..Default::default()
+        })
+        .paused
+    );
+    let thin = observe(&session, 72_999_000, 800);
+    assert_eq!(thin.health, Health::FileStall);
+    assert_eq!(thin.delivery().pending_ms, 800);
+    assert_eq!(observe(&session, 73_000_000, 800).health, Health::Healthy);
+    assert_eq!(observe(&session, 73_000_000, 4999).health, Health::Healthy);
+    assert!(observe(&session, 78_000_000, 0).delivery().gap);
+    session.cast.observe_file_position(now, Some(70.));
+    assert_eq!(observe(&session, 78_000_000, 800).health, Health::FileStall);
+    endpoint.shutdown().await;
+}
+
+#[tokio::test]
+async fn pacing_file_only_deep_or_complete_coverage_earns_fast_link_growth() {
+    use crate::app_state::native_session::NativeSession;
+    use crate::dlna::cast_http::{CastEndpoint, Observation};
+    use bilikara_rust::download_pacing::{Health, Input, Next, Policy};
+
+    let endpoint = CastEndpoint::bind_pipeline().await.unwrap();
+    let mut session = NativeSession::default();
+    session.pacing.endpoint = Some((
+        7,
+        endpoint.observer(),
+        std::net::Ipv4Addr::new(192, 168, 0, 2),
+    ));
+    let cast = &mut session.cast;
+    cast.operation = 7;
+    cast.generation = 3;
+    cast.owns_playback = true;
+    cast.output_enabled = true;
+    cast.duration = 100.;
+    cast.position = 70.;
+    let now = Instant::now();
+    cast.advancing_file_for_pacing_test(now - Duration::from_secs(4));
+    cast.observe_file_position(now - Duration::from_secs(2), Some(72.));
+    cast.observe_file_position(now, Some(74.));
+    let sample = |ms, end, due: bool| {
+        let obs = session
+            .pacing_observation(
+                (7, 3),
+                Some(Observation {
+                    kind: "file",
+                    file_bytes: Some(100_000_000),
+                    file_range: Some((0, end)),
+                    pending_ms: 835,
+                    readers: 1,
+                    health: Health::FileStall,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        Input {
+            now_ms: ms,
+            stream: Some((7, 3)),
+            link: Some((5240, 2401)),
+            downloading: true,
+            health: obs.health,
+            delivery: obs.delivery(),
+            next: due.then_some(Next {
+                token: 42,
+                playback: 1,
+                remaining_ms: 25_000,
+            }),
+            ..Default::default()
+        }
+    };
+    for due in [false, true] {
+        let budget = |p: Policy| if due { p.urgent_kbps } else { p.kbps };
+        let mut p = Policy::default();
+        for t in 0..=5 {
+            p = p.step(sample(t * 1000, 77_000_000, due));
+            assert_eq!(p.urgent.is_some(), due);
+            assert_eq!(budget(p), 16_000);
+        }
+        // The shallow window must not prepay the first second of ramp.
+        p = p.step(sample(6000, 94_000_000, due));
+        assert_eq!(budget(p), 16_000);
+        p = p.step(sample(7000, 94_000_000, due));
+        assert_eq!(budget(p), 24_000);
+        for t in 8..=16 {
+            p = p.step(sample(t * 1000, 94_000_000, due));
+        }
+        assert_eq!(budget(p), 384_000);
+        p = p.step(sample(17_000, 80_000_000, due));
+        assert_eq!(budget(p), if due { 16_000 } else { 48_000 });
+    }
+    endpoint.shutdown().await;
+}
+
+#[tokio::test]
+async fn pacing_file_fully_delivered_tail_is_not_a_reconnect_gap() {
+    use crate::app_state::native_session::NativeSession;
+    use crate::dlna::cast_http::{CastEndpoint, Observation};
+    use bilikara_rust::download_pacing::Health;
+    let endpoint = CastEndpoint::bind_pipeline().await.unwrap();
+    let mut session = NativeSession::default();
+    session.pacing.endpoint = Some((
+        7,
+        endpoint.observer(),
+        std::net::Ipv4Addr::new(192, 168, 0, 2),
+    ));
+    let cast = &mut session.cast;
+    cast.operation = 7;
+    cast.mode = Mode::File;
+    cast.phase = Phase::Active;
+    cast.output_enabled = true;
+    cast.owns_playback = true;
+    cast.duration = 100.;
+    let now = Instant::now();
+    cast.observe_file_position(now - Duration::from_secs(2), Some(86.));
+    cast.observe_file_position(now, Some(88.));
+    let observe = |span| {
+        session
+            .pacing_observation(
+                (7, session.cast.generation),
+                Some(Observation {
+                    kind: "file",
+                    file_bytes: Some(100_000_000),
+                    file_range: Some(span),
+                    ..Default::default()
+                }),
+            )
+            .unwrap()
+    };
+    let complete = observe((0, 100_000_000));
+    assert!(!complete.delivery().gap);
+    assert_eq!(complete.health, Health::Healthy);
+    let mut p = bilikara_rust::download_pacing::Policy::default();
+    for now_ms in [0, 1000] {
+        p = p.step(bilikara_rust::download_pacing::Input {
+            now_ms,
+            stream: Some((7, 3)),
+            link: Some((5240, 2401)),
+            downloading: true,
+            delivery: complete.delivery(),
+            health: complete.health,
+            ..Default::default()
+        });
+    }
+    assert_eq!(p.kbps, 24_000);
+    assert!(observe((0, 99_999_999)).delivery().gap);
+    assert!(observe((90_000_000, 100_000_000)).delivery().gap);
+    endpoint.shutdown().await;
+}
+
+impl State {
+    pub(crate) fn advancing_file_for_pacing_test(&mut self, now: Instant) {
+        self.phase = Phase::Active;
+        self.mode = Mode::File;
+        self.observe_file_position(now - Duration::from_secs(2), Some(self.position - 2.));
+        self.observe_file_position(now, Some(self.position));
+    }
+}
+
+#[tokio::test]
 async fn pacing_buffered_file_uses_only_fresh_receiver_progress() {
     use crate::app_state::native_session::NativeSession;
     use crate::dlna::cast_http::{CastEndpoint, Observation};

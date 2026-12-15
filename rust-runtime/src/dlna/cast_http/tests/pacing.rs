@@ -276,17 +276,12 @@ async fn shared_link() {
     let track = gate.track(42);
     let advance = |controller: &mut crate::app_state::native_session::pacing::Controller,
                    tick: u64| {
-        use bilikara_rust::download_pacing::{Delivery, Input, Next};
+        use bilikara_rust::download_pacing::{Input, Next};
         let obs = meter.sample(1).expect("live media still serving");
         let now_ms = tick * 20;
         let policy = controller.step(Input {
             link: None,
-            delivery: Delivery {
-                need_bps: obs.need_bps,
-                pending_ms: obs.pending_ms,
-                lag_ms: obs.lag_ms,
-                gap: obs.readers == 0,
-            },
+            delivery: obs.delivery(),
             now_ms,
             stream: Some((1, 1)),
             health: obs.health,

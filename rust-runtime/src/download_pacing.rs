@@ -27,11 +27,10 @@ struct Bucket {
     last: Option<Instant>,
     // Fixed point, 8,000,000 units per byte when multiplying kbps by ns.
     credit: [u128; 2],
-    urgent_slots: usize,
     revision: u64,
     slots: usize,
     external: usize,
-    tracks: HashMap<u64, usize>,
+    tracks: HashMap<u64, Activity>,
     sequence: u64,
     pending: [VecDeque<u64>; 3],
     granted: u64,
@@ -41,6 +40,14 @@ struct Bucket {
 }
 
 const BYTE: u128 = 8_000_000;
+
+// Count requests by attempt, including ranges opened before promotion.
+// A Slot holds its Track alive until its response is dropped.
+#[derive(Default)]
+struct Activity {
+    tracks: usize,
+    slots: usize,
+}
 
 impl Bucket {
     fn replenish(&mut self, now: Instant) {
@@ -122,8 +129,8 @@ impl Drop for Track {
     fn drop(&mut self) {
         let mut state = self.gate.lock();
         if let Some(n) = state.tracks.get_mut(&self.token) {
-            *n -= 1;
-            if *n == 0 {
+            n.tracks -= 1;
+            if n.tracks == 0 {
                 state.tracks.remove(&self.token);
             }
         }
@@ -151,7 +158,7 @@ impl Gate {
     }
     pub fn track(self: &Arc<Self>, token: u64) -> Arc<Track> {
         let mut state = self.lock();
-        *state.tracks.entry(token).or_default() += 1;
+        state.tracks.entry(token).or_default().tracks += 1;
         self.sync_activity(&state);
         drop(state);
         Arc::new(Track {
@@ -266,7 +273,6 @@ enum Permit {
 pub(crate) struct Slot {
     track: Arc<Track>,
     external: bool,
-    urgent: bool,
 }
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -276,9 +282,11 @@ impl Drop for Slot {
             self.track.gate.sync_activity(&state);
         } else {
             state.slots -= 1;
-            if self.urgent {
-                state.urgent_slots -= 1;
-            }
+            state
+                .tracks
+                .get_mut(&self.track.token)
+                .expect("live track")
+                .slots -= 1;
         }
         drop(state);
         self.track.gate.wake.notify_all();
@@ -332,14 +340,17 @@ impl Track {
                 match kind {
                     Permit::Request
                         if unlimited
-                            || (urgent && s.urgent_slots < 2)
+                            // Count existing requests across promotion. Reserve two
+                            // priority slots even if other tracks filled the pool.
+                            || (urgent && (s.slots < s.policy.urgent_slots()
+                                || s.tracks[&self.token].slots < 2))
                             || (!urgent
                                 && s.slots < s.policy.slots()
                                 && s.block_until.is_none_or(|until| now >= until)) =>
                     {
                         s.slots += 1;
-                        s.urgent_slots += usize::from(urgent);
-                        break Ok(usize::from(urgent));
+                        s.tracks.get_mut(&self.token).expect("live track").slots += 1;
+                        break Ok(0);
                     }
                     Permit::External if unlimited || urgent || s.external == 0 => {
                         s.external += 1;
@@ -415,7 +426,7 @@ impl Track {
         external: bool,
         stop: impl FnMut() -> io::Result<()>,
     ) -> io::Result<Slot> {
-        let (priority, _) = self.acquire(
+        self.acquire(
             if external {
                 Permit::External
             } else {
@@ -427,7 +438,6 @@ impl Track {
         Ok(Slot {
             track: self.clone(),
             external,
-            urgent: priority != 0,
         })
     }
     pub fn read_budget(
@@ -709,6 +719,65 @@ mod tests {
         assert_eq!(fulfilled(Some((2462, 206))), 6_000_000);
         assert_eq!(fulfilled(Some((5240, 1253))), 35_875_000);
     }
+    #[test]
+    fn pacing_fast_link_scales_requests_for_the_same_head_and_retracts_on_backoff() {
+        use bilikara_rust::download_pacing::Health;
+        let gate = Arc::new(Gate::default());
+        let a = gate.track(21);
+        let b = gate.track(21);
+        let attempt = |track: &Arc<Track>| {
+            let mut first = true;
+            track.request(false, || {
+                if std::mem::take(&mut first) {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+            })
+        };
+        let mut input = Input {
+            stream: Some((7, 1)),
+            health: Health::Healthy,
+            downloading: true,
+            link: Some((5240, 2401)),
+            ..Default::default()
+        };
+        let mut policy = Policy::default();
+        for t in 0..10 {
+            input.now_ms = t * 1000;
+            policy = policy.step(input);
+        }
+        assert_eq!(policy.kbps, 384_000);
+        gate.publish(policy, input.now_ms);
+        let mut held: Vec<_> = (0..42).map(|_| attempt(&a).unwrap()).collect();
+        input.next = Some(Next {
+            token: 21,
+            playback: 1,
+            remaining_ms: 30_000,
+        });
+        policy = policy.step(input);
+        assert_eq!(policy.urgent_kbps, 384_000);
+        gate.authorize(21);
+        gate.publish(policy, input.now_ms);
+        held.truncate(1);
+        held.extend((1..48).map(|_| attempt(&b).unwrap()));
+        assert!(
+            attempt(&a).is_err(),
+            "existing requests count across promotion"
+        );
+        assert_eq!(gate.stats(None).0.active, 48);
+        input.health = Health::Congested;
+        policy = policy.step(input);
+        assert_eq!(policy.urgent_kbps, 192_000);
+        gate.publish(policy, input.now_ms);
+        held.truncate(24);
+        assert!(attempt(&b).is_err());
+        held.pop();
+        assert!(attempt(&a).is_ok());
+        drop(held);
+        assert_eq!(gate.stats(None).0.active, 0);
+    }
+
     #[test]
     fn pacing_urgent_tracks_share_one_peak_limit() {
         let gate = Arc::new(Gate::default());

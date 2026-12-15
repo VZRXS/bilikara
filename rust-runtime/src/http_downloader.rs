@@ -1591,8 +1591,10 @@ mod tests {
         let mut input = request(dst.clone(), vec![candidate(base)]);
         input.request_timeout_ms = 2000;
         let gate = Arc::new(crate::download_pacing::Gate::default());
+        let track = gate.track(8);
         let policy = Policy::default().step(Input {
             stream: Some((1, 1)),
+            downloading: gate.stats(None).0.downloading,
             health: bilikara_rust::download_pacing::Health::Congested,
             ..Default::default()
         });
@@ -1603,7 +1605,7 @@ mod tests {
         let download = download_to_path_cancellable(
             &input,
             &AtomicBool::new(false),
-            Some(gate.track(8)),
+            Some(track),
             |_, retry| {
                 assert!(retry.is_none());
                 gate.publish(policy, started.elapsed().as_millis() as u64);
@@ -1662,6 +1664,48 @@ mod tests {
         assert_eq!(gate.stats(Some(8)).0.active, 0);
         assert!(!gate.stats(Some(8)).1);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn pacing_fast_budget_admits_parallel_ranges_without_disabling_the_gate() {
+        use bilikara_rust::download_pacing::{Health, Input, Policy};
+        let (base, ranges, maximum, stop, server) = serve_range_file(None);
+        let root = test_dir("paced-fast");
+        let dst = root.join("media");
+        let gate = Arc::new(crate::download_pacing::Gate::default());
+        let policy = (0..10).fold(Policy::default(), |p, t| {
+            p.step(Input {
+                stream: Some((1, 1)),
+                now_ms: t * 1000,
+                health: Health::Healthy,
+                link: Some((5240, 2882)),
+                downloading: true,
+                ..Default::default()
+            })
+        });
+        assert_eq!(policy.kbps, 384_000);
+        gate.publish(policy, 9000);
+        let download = download_to_path_cancellable(
+            &request(dst.clone(), vec![candidate(format!("{base}/media"))]),
+            &AtomicBool::new(false),
+            Some(gate.track(8)),
+            |_, _| {
+                gate.publish(policy, 9000);
+                true
+            },
+        );
+        stop.send(()).unwrap();
+        server.join().unwrap();
+        let result = download.unwrap();
+        let bytes = fs::read(&dst).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(result.bytes_written, TEST_MULTIPART_BYTES as u64);
+        assert_eq!(bytes.len(), TEST_MULTIPART_BYTES);
+        assert!(bytes.iter().all(|&b| b == b'x'));
+        assert_eq!(ranges.lock().unwrap().len(), 9);
+        assert!(maximum.load(AtomicOrdering::SeqCst) > 2);
+        assert!(gate.stats(None).0.granted >= TEST_MULTIPART_BYTES as u64);
     }
 
     #[test]

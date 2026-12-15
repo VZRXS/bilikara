@@ -44,6 +44,33 @@ pub fn file_lead_ms(length: u64, span: (u64, u64), duration: f64, position: f64)
     (position >= seconds(start) && lead >= 0.).then_some((lead * 1000.).floor() as i64)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileBuffer {
+    #[default]
+    Unconfirmed,
+    /// Enough evidence for flow control, not enough to increase traffic.
+    Steady,
+    DeepOrComplete,
+}
+
+/// Keep the startup / post-Seek reserve until several receiver polls
+/// confirm consumption. A completed contiguous tail needs no more reads.
+pub fn file_buffered(
+    lead_ms: Option<i64>,
+    through_end: bool,
+    advancing_ms: u64,
+    reading: bool,
+    pending_ms: u64,
+) -> FileBuffer {
+    match lead_ms {
+        Some(lead) if through_end || lead >= 20_000 => FileBuffer::DeepOrComplete,
+        Some(lead) if advancing_ms >= 6000 && reading && lead >= 3000 && pending_ms < 5000 => {
+            FileBuffer::Steady
+        }
+        _ => FileBuffer::Unconfirmed,
+    }
+}
+
 impl Sample {
     pub fn health(self) -> Health {
         let ratio = self.ratio_permille;
@@ -94,6 +121,7 @@ pub struct Next {
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Delivery {
+    pub file_buffer: FileBuffer,
     pub gap: bool,
     pub pending_ms: u64,
     pub lag_ms: u64,
@@ -162,6 +190,19 @@ impl LinkLimits {
             urgent_kbps: fast.unwrap_or(URGENT_KBPS),
         }
     }
+
+    /// Apply the prefetch ceiling without losing the measured route.
+    pub fn for_buffer(self, buffer: FileBuffer) -> Self {
+        if buffer == FileBuffer::Steady {
+            Self {
+                band: self.band,
+                tx_link_mbps: self.tx_link_mbps,
+                ..Self::for_link(None)
+            }
+        } else {
+            self
+        }
+    }
 }
 
 const RECOVERY_KBPS: u32 = 4000;
@@ -226,7 +267,12 @@ impl Policy {
         } else {
             self
         };
-        let limits = LinkLimits::for_link(input.link);
+        // A short prefetch can include seconds of unacknowledged writes.
+        // Retain head priority, but never carry PHY speeds or ramp time
+        // from a deeper reserve into this window.
+        let shallow = input.delivery.file_buffer == FileBuffer::Steady;
+        let can_grow = input.health == Health::Healthy && !shallow;
+        let limits = LinkLimits::for_link(input.link).for_buffer(input.delivery.file_buffer);
         p.kbps = p.kbps.min(limits.normal_kbps);
         p.normal_before_priority = p.normal_before_priority.min(limits.normal_kbps);
         let delivery = input.delivery;
@@ -243,6 +289,23 @@ impl Policy {
                 recovering: true,
                 kbps: if severe { 0 } else { RECOVERY_KBPS },
                 priority_after: now.saturating_add(2000),
+                ..Self::default()
+            };
+        }
+        // With no cache traffic a soft live watermark dip cannot be caused
+        // by the downloader. Keep the next transfer's initial budget, not
+        // a history of reductions (or growth) accumulated while idle.
+        if !input.downloading && input.next.is_none() {
+            let protected = blocked || (p.recovering && now < p.priority_after);
+            return Self {
+                stream: input.stream,
+                kbps: if protected { RECOVERY_KBPS } else { 16_000 },
+                recovering: protected,
+                priority_after: if blocked {
+                    now.saturating_add(2000)
+                } else {
+                    p.priority_after
+                },
                 ..Self::default()
             };
         }
@@ -313,21 +376,21 @@ impl Policy {
                 p.reduced = None;
                 p.healthy = None;
             }
-            if input.health != Health::Healthy {
+            if !can_grow {
                 p.healthy = None;
             }
             if pressure && p.reduced.is_none_or(|at| now.saturating_sub(at) >= 600) {
                 p.urgent_kbps = (p.urgent_kbps / 2).max(8000).min(p.urgent_kbps);
                 p.reduced = Some(now);
             } else if p.reduced.is_some()
-                && input.health == Health::Healthy
+                && can_grow
                 && now.saturating_sub(*p.healthy.get_or_insert(now)) >= 2000
             {
                 p.reduced = None;
                 p.healthy = Some(now);
             }
             if fast
-                && input.health == Health::Healthy
+                && can_grow
                 && p.reduced.is_none()
                 && now.saturating_sub(*p.healthy.get_or_insert(now)) >= 1000
             {
@@ -336,7 +399,7 @@ impl Policy {
             }
             let ceiling = if fast { limits.urgent_kbps } else { fallback };
             return Self {
-                urgent_kbps: if p.reduced.is_some() || fast {
+                urgent_kbps: if p.reduced.is_some() || fast || shallow {
                     p.urgent_kbps.min(ceiling)
                 } else {
                     ceiling
@@ -355,7 +418,7 @@ impl Policy {
         if !input.downloading {
             p.kbps = p.kbps.min(16000);
         }
-        if input.health != Health::Healthy || !input.downloading {
+        if !can_grow || !input.downloading {
             p.healthy = None;
         }
         match input.health {
@@ -376,7 +439,7 @@ impl Policy {
                     p.block_requests_until = now.saturating_add(750);
                 }
             }
-            Health::Healthy if input.downloading => {
+            Health::Healthy if input.downloading && can_grow => {
                 let since = *p.healthy.get_or_insert(now);
                 if p.reduced.is_some() {
                     if now.saturating_sub(since) >= 2000 {
@@ -398,8 +461,18 @@ impl Policy {
             0 if self.paused => 0,
             0 => usize::MAX,
             1..=16000 => 1,
-            _ => 2,
+            rate => Self::parallel_ranges(rate),
         }
+    }
+
+    pub fn urgent_slots(self) -> usize {
+        Self::parallel_ranges(self.urgent_kbps)
+    }
+
+    fn parallel_ranges(kbps: u32) -> usize {
+        // 9000036: 42 simultaneous ranges delivered 406 Mbps. Allow a
+        // little headroom per connection; the byte bucket still limits all.
+        kbps.div_ceil(8000).clamp(2, 48) as usize
     }
 }
 
@@ -429,6 +502,79 @@ mod tests {
             },
             ..active(now_ms)
         }
+    }
+
+    #[test]
+    fn file_buffered_requires_contiguous_coverage_and_stable_consumption() {
+        use FileBuffer::{DeepOrComplete, Steady, Unconfirmed};
+        for (lead, end, advancing, reading, pending, expected) in [
+            (None, true, 6000, true, 0, Unconfirmed),
+            (Some(0), true, 0, false, 0, DeepOrComplete),
+            (Some(0), false, 6000, true, 0, Unconfirmed),
+            (Some(20_000), false, 0, false, 5000, DeepOrComplete),
+            (Some(19_999), false, 0, true, 800, Unconfirmed),
+            (Some(2999), false, 6000, true, 800, Unconfirmed),
+            (Some(3000), false, 5999, true, 800, Unconfirmed),
+            (Some(3000), false, 6000, false, 0, Unconfirmed),
+            (Some(3000), false, 6000, true, 4999, Steady),
+            (Some(3000), false, 6000, true, 5000, Unconfirmed),
+            (Some(3935), false, 8000, true, 3839, Steady),
+        ] {
+            assert_eq!(
+                file_buffered(lead, end, advancing, reading, pending),
+                expected,
+                "{lead:?} end={end} advancing={advancing} reading={reading} pending={pending}"
+            );
+        }
+    }
+
+    #[test]
+    fn steady_prefetch_caps_inherited_rates_and_never_recovers_a_reduced_budget() {
+        let fast = |ms| Input {
+            link: Some((5240, 2401)),
+            ..active(ms)
+        };
+        let full = (0..10).fold(Policy::default(), |p, t| p.step(fast(t * 1000)));
+        assert_eq!(full.kbps, 384_000);
+        let mut shallow = fast(10_000);
+        shallow.delivery.file_buffer = FileBuffer::Steady;
+        shallow.delivery.need_bps = Some(3_000_000);
+        let mut normal = full.step(shallow);
+        assert_eq!(normal.kbps, 48_000);
+        shallow.next = due(10_000).next;
+        for (need, expected) in [(3_000_000, 48_000), (40_000_000, 64_000)] {
+            shallow.delivery.need_bps = Some(need);
+            let priority = normal.step(shallow);
+            assert_eq!(priority.urgent_kbps, expected);
+            assert_eq!(
+                priority
+                    .step(Input {
+                        now_ms: 14_000,
+                        ..shallow
+                    })
+                    .urgent_kbps,
+                expected
+            );
+        }
+        let slow = Input {
+            health: Health::Congested,
+            ..fast(0)
+        };
+        normal = Policy::default().step(slow).step(Input {
+            now_ms: 600,
+            ..slow
+        });
+        assert_eq!(normal.kbps, 4000);
+        shallow.next = None;
+        for ms in [1000, 3000, 6000] {
+            normal = normal.step(Input {
+                now_ms: ms,
+                ..shallow
+            });
+            assert_eq!(normal.kbps, 4000);
+        }
+        assert_eq!(normal.step(fast(7000)).kbps, 4000);
+        assert_eq!(normal.step(fast(7000)).step(fast(9000)).kbps, 8000);
     }
 
     #[test]
@@ -777,6 +923,43 @@ mod tests {
         );
         assert!(p.step(at(2000, 4, 2_000_000, 0)).urgent.is_none());
         assert!(p.step(at(2000, 5, 2_000_000, 248_600_000)).urgent.is_none());
+    }
+
+    #[test]
+    fn idle_live_flow_control_does_not_bank_backoff_for_the_next_download() {
+        let idle = |now_ms| Input {
+            downloading: false,
+            health: Sample {
+                lead_ms: Some(92),
+                lead_loss_ms: 400,
+                pending_ms: 1773,
+                ..Default::default()
+            }
+            .health(),
+            delivery: Delivery {
+                pending_ms: 1773,
+                ..Default::default()
+            },
+            ..active(now_ms)
+        };
+        let p = (0..=15).fold(Policy::default(), |p, t| p.step(idle(t * 200)));
+        assert_eq!(p.kbps, 16_000);
+        let fresh = p.step(active(3200));
+        assert_eq!(fresh.kbps, 16_000);
+        assert_eq!(fresh.step(active(4200)).kbps, 24_000);
+        let mut severe = idle(3400);
+        severe.delivery.pending_ms = 5000;
+        assert!(p.step(severe).paused);
+        let mut gap = idle(3600);
+        gap.delivery.gap = true;
+        assert_eq!(p.step(gap).kbps, 4000);
+        let mut lagging = idle(3600);
+        lagging.health = Health::Danger;
+        lagging.delivery.lag_ms = 500;
+        assert_eq!(p.step(lagging).kbps, 4000);
+        let mut busy = idle(3800);
+        busy.downloading = true;
+        assert_eq!(fresh.step(busy).kbps, 8000);
     }
 
     #[test]

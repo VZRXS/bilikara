@@ -5,7 +5,9 @@ use crate::{
     dlna::cast_http::{Observation, Observer},
     download_pacing::{Gate, Stats},
 };
-use bilikara_rust::download_pacing::{Delivery, Health, Input, LinkLimits, Next, Policy};
+use bilikara_rust::download_pacing::{
+    Delivery, FileBuffer, Health, Input, LinkLimits, Next, Policy,
+};
 use std::net::Ipv4Addr;
 use std::{
     sync::{
@@ -65,6 +67,7 @@ impl AppState {
         let session = &self.native_session;
         let cast = &session.cast;
         let (playback, at) = session.pacing.observed?;
+        let file_age = cast.advancing_file_age(now);
         if !cast.owns_playback
             || cast.room_held()
             || !cast.output_enabled
@@ -73,7 +76,10 @@ impl AppState {
             || playback != cast.playback_generation
             || data.current_item.is_none()
             || session.cache_policy.max_cache_items < 2
-            || now.saturating_duration_since(at) > Duration::from_secs(2)
+            // A normal file poll itself takes two seconds plus SOAP latency.
+            // Bridge jitter only with fresh, generation-bound receiver proof.
+            || (now.saturating_duration_since(at) > Duration::from_secs(2)
+                && file_age.is_none())
             || !cast.duration.is_finite()
             || cast.duration <= 0.
             || !cast.position.is_finite()
@@ -92,10 +98,12 @@ impl AppState {
         {
             return None;
         }
+        let remaining_ms = ((cast.duration - cast.position).max(0.) * 1000.).ceil() as u64;
         Some(Next {
             token: attempt.token,
             playback,
-            remaining_ms: ((cast.duration - cast.position).max(0.) * 1000.).ceil() as u64,
+            remaining_ms: remaining_ms
+                .saturating_sub(file_age.unwrap_or_default().as_millis() as u64),
         })
     }
 
@@ -154,16 +162,21 @@ impl super::NativeSession {
                 }
                 // Progress alone does not distinguish a full prefetch from
                 // a receiver about to starve after startup or Seek.
-                obs.lead_ms = obs
-                    .file_range
-                    .zip(cast.file_delivery_clock(Instant::now()))
-                    .and_then(|(span, (duration, position))| {
-                        bilikara_rust::download_pacing::file_lead_ms(
-                            length, span, duration, position,
-                        )
-                    });
-                obs.file_progressing = obs.lead_ms.is_some_and(|lead| lead >= 20_000);
-                if obs.file_progressing {
+                if let Some((span, (duration, position, advancing_ms))) =
+                    obs.file_range.zip(cast.file_delivery_clock(Instant::now()))
+                {
+                    obs.lead_ms = bilikara_rust::download_pacing::file_lead_ms(
+                        length, span, duration, position,
+                    );
+                    obs.file_buffer = bilikara_rust::download_pacing::file_buffered(
+                        obs.lead_ms,
+                        span.1 == length,
+                        advancing_ms,
+                        obs.readers > 0,
+                        obs.pending_ms,
+                    );
+                }
+                if obs.file_buffer != FileBuffer::Unconfirmed {
                     obs.health = Health::Healthy;
                 }
             }
@@ -178,14 +191,12 @@ impl super::NativeSession {
 
 impl Observation {
     pub(crate) fn delivery(self) -> Delivery {
+        let buffered = self.file_buffer != FileBuffer::Unconfirmed;
         Delivery {
-            gap: (self.readers == 0 && !self.file_progressing) || self.kind == "recovering",
+            file_buffer: self.file_buffer,
+            gap: (self.readers == 0 && !buffered) || self.kind == "recovering",
             // Keep the actual socket delay on the diagnostic observation.
-            pending_ms: if self.file_progressing {
-                0
-            } else {
-                self.pending_ms
-            },
+            pending_ms: if buffered { 0 } else { self.pending_ms },
             lag_ms: self.lag_ms,
             need_bps: self.need_bps,
         }
@@ -239,6 +250,8 @@ pub(crate) struct Record {
     cache_granted_bps: u64,
     paced_wait_ms: u64,
     head_waiting: bool,
+    head_running: bool,
+    head_remaining_ms: Option<u64>,
     urgent_active: bool,
     downloads_quiet: bool,
     cast_download_pacing_enabled: bool,
@@ -251,10 +264,11 @@ impl Record {
         stats: Stats,
         prev: Stats,
         elapsed: u64,
-        waiting: bool,
+        head: Option<(Next, bool)>,
         limits: LinkLimits,
     ) -> Self {
         let rate = |n: u64, last: u64| n.saturating_sub(last).saturating_mul(8000) / elapsed.max(1);
+        let limits = limits.for_buffer(o.file_buffer);
         let policy = if stats.pacing_enabled {
             policy
         } else {
@@ -276,7 +290,9 @@ impl Record {
                 "recovering"
             } else if policy.urgent.is_some() {
                 "urgent"
-            } else if o.health >= Health::FileStall {
+            } else if o.health >= Health::FileStall
+                && (stats.downloading || o.health != Health::Congested)
+            {
                 "backoff"
             } else {
                 "limited"
@@ -303,7 +319,9 @@ impl Record {
             cache_chunk_bps: rate(stats.arrived, prev.arrived),
             cache_granted_bps: rate(stats.granted, prev.granted),
             paced_wait_ms: stats.waited_ms.saturating_sub(prev.waited_ms),
-            head_waiting: waiting,
+            head_waiting: matches!(head, Some((_, false))),
+            head_running: matches!(head, Some((_, true))),
+            head_remaining_ms: head.map(|(next, _)| next.remaining_ms),
             urgent_active: policy.urgent.is_some(),
             downloads_quiet: stats.quiet,
         }
@@ -402,7 +420,7 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
                     stats,
                     previous,
                     ms.saturating_sub(last),
-                    head.is_some() && !running,
+                    head.map(|n| (n, running)),
                     limits,
                 ));
             }
@@ -411,6 +429,80 @@ fn sample_loop(gate: &Gate, stop: &AtomicBool) {
             mode = state;
         }
         std::thread::sleep(Duration::from_millis(200).saturating_sub(now.elapsed()));
+    }
+}
+
+#[test]
+fn idle_watermark_is_reported_without_claiming_a_download_backoff() {
+    let o = Observation {
+        readers: 1,
+        health: Health::Congested,
+        kind: "live",
+        ..Default::default()
+    };
+    let policy = Policy::default().step(Input {
+        stream: Some((7, 3)),
+        health: o.health,
+        ..Default::default()
+    });
+    let record = Record::make(
+        o,
+        policy,
+        Stats {
+            pacing_enabled: true,
+            ..Default::default()
+        },
+        Stats::default(),
+        1000,
+        None,
+        LinkLimits::for_link(None),
+    );
+    assert_eq!(record.health, "congested");
+    assert_eq!(record.phase, "limited");
+    assert_eq!(record.budget_bps, 16_000_000);
+}
+
+#[test]
+fn pacing_diagnostics_follow_file_buffer_limits_without_losing_wifi_evidence() {
+    let link = Some((5240, 2401));
+    for (file_buffer, normal, urgent) in [
+        (FileBuffer::Steady, 48_000_000, 64_000_000),
+        (FileBuffer::DeepOrComplete, 384_000_000, 384_000_000),
+    ] {
+        let obs = Observation {
+            kind: "file",
+            health: Health::Healthy,
+            readers: 1,
+            file_buffer,
+            ..Default::default()
+        };
+        let policy = Policy::default().step(Input {
+            link,
+            stream: Some((7, 3)),
+            downloading: true,
+            delivery: obs.delivery(),
+            health: obs.health,
+            ..Default::default()
+        });
+        let record = Record::make(
+            obs,
+            policy,
+            Stats {
+                pacing_enabled: true,
+                downloading: true,
+                ..Default::default()
+            },
+            Stats::default(),
+            1000,
+            None,
+            LinkLimits::for_link(link),
+        );
+        let value = serde_json::json!(record);
+        assert_eq!(value["ceiling_bps"], normal);
+        assert_eq!(value["urgent_ceiling_bps"], urgent);
+        assert_eq!(value["budget_bps"], 16_000_000);
+        assert_eq!(value["band"], "5GHz");
+        assert_eq!(value["tx_link_mbps"], 2401);
     }
 }
 
@@ -441,10 +533,21 @@ fn wifi_link_is_route_scoped_fresh_and_anonymous() {
             Stats::default(),
             Stats::default(),
             1000,
-            false,
+            Some((
+                Next {
+                    playback: 11,
+                    token: 23,
+                    remaining_ms: 30_000,
+                },
+                true,
+            )),
             LinkLimits::for_link(link),
         );
         let value = serde_json::json!(record);
+        assert_eq!(value["head_running"], true);
+        assert_eq!(value["head_waiting"], false);
+        assert_eq!(value["head_remaining_ms"], 30_000);
+        assert!(!value.to_string().contains("token"));
         assert_eq!(value["band"], band);
         assert_eq!(value["tx_link_mbps"], serde_json::json!(tx));
         assert_eq!(value["ceiling_bps"], cap);
