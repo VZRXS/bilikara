@@ -9,6 +9,7 @@ use std::io;
 pub(super) struct Client<'a> {
     #[cfg(feature = "native-host")]
     cache_transfer: bool,
+    pacing: Option<Arc<crate::download_pacing::Track>>,
     http: reqwest::Client,
     runtime: Arc<tokio::runtime::Runtime>,
     cancel: &'a AtomicBool,
@@ -53,7 +54,11 @@ impl<'a> Client<'a> {
         };
         Ok(Self {
             #[cfg(feature = "native-host")]
-            cache_transfer: matches!(_purpose, TransferPurpose::Cache),
+            cache_transfer: matches!(_purpose, TransferPurpose::Cache(_)),
+            pacing: match _purpose {
+                TransferPurpose::Cache(track) => track,
+                _ => None,
+            },
             http,
             runtime: Arc::new(runtime),
             cancel,
@@ -120,11 +125,30 @@ impl<'a> Client<'a> {
         })
     }
 
+    fn admit(&self) -> io::Result<()> {
+        if self.cancelled() {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "download cancelled",
+            ))
+        } else if self.expired() {
+            Err(io::Error::other("download deadline exceeded"))
+        } else {
+            Ok(())
+        }
+    }
+
     pub(super) fn get(&self, url: &str, headers: HeaderMap) -> io::Result<Response<'a>> {
+        let slot = self
+            .pacing
+            .as_ref()
+            .map(|t| t.request(false, || self.admit()))
+            .transpose()?;
         let last_data = Instant::now();
         let response = self.wait(last_data, || self.http.get(url).headers(headers).send())?;
         Ok(Response {
             client: self.clone(),
+            _slot: slot,
             response,
             buffer: Vec::new(),
             offset: 0,
@@ -134,6 +158,7 @@ impl<'a> Client<'a> {
 }
 
 pub(super) struct Response<'a> {
+    _slot: Option<crate::download_pacing::Slot>,
     client: Client<'a>,
     response: reqwest::Response,
     buffer: Vec<u8>,
@@ -164,12 +189,24 @@ impl Read for Response<'_> {
                 "download cancelled",
             ));
         }
+        let (limit, revision) = if let Some(track) = &self.client.pacing {
+            let began = Instant::now();
+            let budget = track.read_budget(output.len(), || self.client.admit())?;
+            // Local backpressure is not CDN silence. Preserve any previous
+            // network idle time, cancellation checks and the absolute deadline.
+            self.last_data += began.elapsed();
+            budget
+        } else {
+            (output.len(), None)
+        };
+        let mut arrived = 0;
         while self.offset == self.buffer.len() {
             let Some(chunk) = self.client.wait(self.last_data, || self.response.chunk())? else {
                 return Ok(0);
             };
             if !chunk.is_empty() {
                 self.last_data = Instant::now();
+                arrived = chunk.len();
             }
             #[cfg(feature = "native-host")]
             if self.client.cache_transfer {
@@ -181,7 +218,10 @@ impl Read for Response<'_> {
             self.buffer = chunk.to_vec();
             self.offset = 0;
         }
-        let count = output.len().min(self.buffer.len() - self.offset);
+        let count = limit.min(self.buffer.len() - self.offset);
+        if let Some(track) = &self.client.pacing {
+            track.charged(count, arrived, limit - count, revision);
+        }
         output[..count].copy_from_slice(&self.buffer[self.offset..self.offset + count]);
         self.offset += count;
         Ok(count)

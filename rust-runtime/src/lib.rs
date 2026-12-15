@@ -17,6 +17,7 @@ mod desktop_login;
 mod diagnostics;
 #[cfg(feature = "native-host")]
 pub mod dlna;
+mod download_pacing;
 pub mod experimental_libav;
 mod ffi;
 mod file_publication;

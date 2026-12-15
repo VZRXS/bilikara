@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn pacing_follows_only_the_committed_unready_head_and_live_reservation() {
+    let (mut app, _) = setup();
+    let (snapshot, _) = ready(&mut app);
+    let mut song = snapshot.current_item.unwrap();
+    song.cache_status = "pending".into();
+    song.artifact_set_id.clear();
+    song.artifact_relative_directory.clear();
+    song.video_media_url.clear();
+    song.video_relative_path.clear();
+    song.audio_variants.clear();
+    app.native().cache_policy.max_cache_items = 3;
+    let mut tokens = Vec::new();
+    for name in ["second", "third"] {
+        song.id = name.to_owned();
+        song.item_incarnation_id.clear();
+        app.native_execute(AppStateRequest::AddItem {
+            schema_version: 1,
+            item: song.clone(),
+            requester_user_id: None,
+            requester_name: "Alice".into(),
+            position: "tail".into(),
+            reset_av_delay: false,
+            allow_repeat: true,
+            now: 10.0,
+        })
+        .unwrap();
+        let inc = app
+            .data
+            .as_ref()
+            .unwrap()
+            .find_item(name)
+            .unwrap()
+            .item_incarnation_id
+            .clone();
+        let reply = app
+            .native_execute(AppStateRequest::BeginCacheAttempt {
+                schema_version: 1,
+                item_id: name.into(),
+                expected_item_incarnation_id: inc,
+            })
+            .unwrap();
+        tokens.push(reply["cache_attempt_token"].as_u64().unwrap());
+    }
+    let current = app.native_core_snapshot().unwrap();
+    let now = std::time::Instant::now();
+    let cast = &mut app.native().cast;
+    cast.playback_generation = current.playback_generation;
+    cast.owns_playback = true;
+    cast.output_enabled = true;
+    cast.duration = 120.;
+    cast.position = 90.;
+    cast.paused = false;
+    app.native().pacing.observed = Some((current.playback_generation, now));
+    let next = app.pacing_next(now).unwrap();
+    assert_eq!(next.remaining_ms, 30_000);
+    assert_eq!(next.token, tokens[0]);
+    assert!(
+        app.pacing_next(now + std::time::Duration::from_millis(2001))
+            .is_none()
+    );
+    app.native().cast.paused = true;
+    assert!(app.pacing_next(now).is_none());
+    app.native().cast.paused = false;
+    app.native().cache_policy.max_cache_items = 1;
+    assert!(app.pacing_next(now).is_none());
+    app.native().cache_policy.max_cache_items = 3;
+    for status in ["failed", "ready"] {
+        app.data.as_mut().unwrap().playlist[0].cache_status = status.into();
+        assert!(app.pacing_next(now).is_none());
+    }
+    app.data.as_mut().unwrap().playlist.swap(0, 1);
+    assert_eq!(app.pacing_next(now).unwrap().token, tokens[1]);
+    app.data
+        .as_mut()
+        .unwrap()
+        .active_cache_attempts
+        .get_mut("third")
+        .unwrap()
+        .supplement_page = Some(2);
+    assert!(app.pacing_next(now).is_none());
+}
+
+#[test]
 fn lan_connections_count_devices_not_tabs_and_exclude_host() {
     let (mut app, host) = setup();
     assert!(app.native_open_lan_connection(&host).unwrap().is_none());

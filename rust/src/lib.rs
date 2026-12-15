@@ -9,6 +9,7 @@ mod av_delay;
 mod cache_planning;
 pub mod dlna_policy;
 mod download_candidate_planning;
+pub mod download_pacing;
 mod ffi;
 mod filename;
 mod internet_remote_protocol;

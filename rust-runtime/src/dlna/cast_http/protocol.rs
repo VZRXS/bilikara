@@ -273,6 +273,7 @@ pub(super) fn headers(
 }
 
 pub(super) struct Writer<'a> {
+    pub reader: Option<std::sync::Arc<super::pacing::Reader>>,
     pub socket: &'a mut TcpStream,
     pub shared: &'a Shared,
     pub generation: Option<&'a Generation>,
@@ -323,6 +324,9 @@ impl Writer<'_> {
                 .generation
                 .map(|g| g.cancel.clone())
                 .unwrap_or_default();
+            if let Some(reader) = &self.reader {
+                reader.writing();
+            }
             let result = tokio::select! {
                 biased;
                 _ = self.shared.stop.cancelled() => return Err(Reason::Cancelled),
@@ -357,6 +361,9 @@ impl Writer<'_> {
             data = &data[size..];
             deadline = tokio::time::Instant::now() + WRITE_STALL;
             if body {
+                if let Some(reader) = &self.reader {
+                    reader.written(size);
+                }
                 self.bytes += size as u64;
                 if let Some(generation) = self.generation {
                     generation

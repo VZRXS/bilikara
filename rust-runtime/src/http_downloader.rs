@@ -190,6 +190,7 @@ where
 pub(crate) fn download_to_path_cancellable<F>(
     request: &DownloadRequest,
     cancel: &AtomicBool,
+    pacing: Option<Arc<crate::download_pacing::Track>>,
     mut continue_download: F,
 ) -> Result<DownloadResult, DownloadError>
 where
@@ -197,7 +198,7 @@ where
 {
     download_with_redirects(
         request,
-        TransferPurpose::Cache,
+        TransferPurpose::Cache(pacing),
         media_redirects(),
         cancel,
         Some(MEDIA_IDLE_TIMEOUT),
@@ -226,9 +227,8 @@ where
     )
 }
 
-#[derive(Clone, Copy)]
 enum TransferPurpose {
-    Cache,
+    Cache(Option<Arc<crate::download_pacing::Track>>),
     Other { maximum_bytes: Option<u64> },
 }
 
@@ -249,7 +249,7 @@ fn download_with_redirects(
     }
 
     let maximum_bytes = match purpose {
-        TransferPurpose::Cache => None,
+        TransferPurpose::Cache(_) => None,
         TransferPurpose::Other { maximum_bytes } => maximum_bytes,
     };
     let client = Client::new(request, redirects, cancel, idle_timeout, purpose)?;
@@ -1385,6 +1385,7 @@ mod tests {
                 ],
             ),
             &AtomicBool::new(false),
+            None,
             |_, retry| {
                 retries.extend(retry.map(str::to_owned));
                 true
@@ -1441,7 +1442,7 @@ mod tests {
             let mut previous = 0;
             let result = download_with_redirects(
                 &input,
-                TransferPurpose::Cache,
+                TransferPurpose::Cache(None),
                 media_redirects(),
                 &AtomicBool::new(false),
                 Some(Duration::from_millis(750)),
@@ -1495,7 +1496,7 @@ mod tests {
             let mut notices = 0;
             let result = download_with_redirects(
                 &input,
-                TransferPurpose::Cache,
+                TransferPurpose::Cache(None),
                 media_redirects(),
                 &cancel,
                 Some(Duration::from_millis(400)),
@@ -1694,8 +1695,8 @@ mod tests {
             );
             let cancel = AtomicBool::new(false);
             thread::scope(|scope| {
-                let download =
-                    scope.spawn(|| download_to_path_cancellable(&input, &cancel, |_, _| true));
+                let download = scope
+                    .spawn(|| download_to_path_cancellable(&input, &cancel, None, |_, _| true));
                 for _ in 0..if stage == "ranges" { 2 } else { 1 } {
                     ready.recv_timeout(Duration::from_secs(3)).unwrap();
                 }

@@ -11,6 +11,14 @@ use std::collections::HashMap;
 
 pub(super) fn start_pump(context: Arc<HostContext>) -> Result<(), ApiError> {
     execute_cache_runtime(CacheRuntimeCommand::Start {}).map_err(cache_error)?;
+    let gate = with_app(|app| Ok(app.native().pacing.gate.clone()))?;
+    crate::cache_runtime::attach_pacing(gate.clone()).map_err(cache_error)?;
+    let stop = context.stop.clone();
+    context
+        .spawn("native-host-pacing", move || {
+            crate::app_state::native_session::pacing::run(gate, &stop);
+        })
+        .map_err(|_| ApiError::new(503, "cache_start", "无法启动下载限速服务"))?;
     context.clone().spawn("native-host-cache", move||{
         let mut fingerprint=String::new();
         let mut selections=HashMap::new();

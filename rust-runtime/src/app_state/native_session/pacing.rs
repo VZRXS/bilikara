@@ -1,0 +1,227 @@
+//! Session controller: authority and attempt selection live under AppState.
+//! The single sampler reads the sockets and publishes the bucket outside it.
+use super::{AppState, with_app};
+use crate::{
+    dlna::cast_http::{Observation, Observer},
+    download_pacing::{Gate, Stats},
+};
+use bilikara_rust::download_pacing::{Health, Input, Next, Policy};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub(crate) struct Controller {
+    pub gate: Arc<Gate>,
+    pub endpoint: Option<(u64, Observer)>,
+    pub observed: Option<(u64, Instant)>,
+    policy: Policy,
+}
+
+impl AppState {
+    pub(super) fn pacing_next(&self, now: Instant) -> Option<Next> {
+        let data = self.data.as_ref()?;
+        let session = &self.native_session;
+        let cast = &session.cast;
+        let (playback, at) = session.pacing.observed?;
+        if !cast.owns_playback
+            || cast.room_held()
+            || !cast.output_enabled
+            || cast.paused
+            || playback != data.playback_generation
+            || playback != cast.playback_generation
+            || data.current_item.is_none()
+            || session.cache_policy.max_cache_items < 2
+            || now.saturating_duration_since(at) > Duration::from_secs(2)
+            || !cast.duration.is_finite()
+            || cast.duration <= 0.
+            || !cast.position.is_finite()
+            || cast.position < 0.
+            || cast.control.is_some()
+        {
+            return None;
+        }
+        let head = data.playlist.first()?;
+        let attempt = data.active_cache_attempts.get(&head.id)?;
+        if matches!(head.cache_status.as_str(), "ready" | "failed")
+            || attempt.refresh
+            || attempt.terminal_event.is_some()
+            || attempt.supplement_page.is_some()
+            || attempt.reservation.item_incarnation_id != head.item_incarnation_id
+        {
+            return None;
+        }
+        Some(Next {
+            token: attempt.token,
+            playback,
+            remaining_ms: ((cast.duration - cast.position).max(0.) * 1000.).ceil() as u64,
+        })
+    }
+
+    // Invalidate the hot-path exception at commit, without taking a bucket lock.
+    pub(super) fn revoke_stale_pacing(&self) {
+        let gate = &self.native_session.pacing.gate;
+        let token = gate.authorized();
+        if token != 0
+            && !self
+                .pacing_next(Instant::now())
+                .is_some_and(|n| n.token == token && n.remaining_ms <= 35_000)
+        {
+            gate.authorize(0);
+        }
+    }
+}
+
+impl Controller {
+    pub(crate) fn step(&mut self, input: Input) -> Policy {
+        self.policy = self.policy.step(input);
+        self.gate
+            .authorize(self.policy.urgent.map_or(0, |n| n.token));
+        self.policy
+    }
+}
+
+// Closed schema: never export request/track identities or attempt tokens.
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct Record {
+    pub at_ms: u64,
+    output: &'static str,
+    phase: &'static str,
+    health: &'static str,
+    budget_bps: u64,
+    media_write_bps: Option<u64>,
+    media_need_bps: Option<u64>,
+    sent_lead_ms: Option<i64>,
+    effective_lag_ms: u64,
+    write_pending_ms: u64,
+    readers: usize,
+    active_requests: usize,
+    waiting_requests: usize,
+    external_running: usize,
+    cache_chunk_bps: u64,
+    cache_granted_bps: u64,
+    paced_wait_ms: u64,
+    head_waiting: bool,
+    urgent_active: bool,
+}
+
+impl Record {
+    fn make(
+        o: Observation,
+        policy: Policy,
+        stats: Stats,
+        prev: Stats,
+        elapsed: u64,
+        waiting: bool,
+    ) -> Self {
+        let rate = |n: u64, last: u64| n.saturating_sub(last).saturating_mul(8000) / elapsed.max(1);
+        Self {
+            at_ms: 0,
+            output: if policy.kbps == 0 { "off" } else { o.kind },
+            phase: if policy.kbps == 0 {
+                "off"
+            } else if policy.urgent.is_some() {
+                "urgent"
+            } else if o.health >= Health::FileStall {
+                "backoff"
+            } else {
+                "limited"
+            },
+            health: match o.health {
+                Health::Healthy => "healthy",
+                Health::Unknown => "unknown",
+                Health::FileStall => "file_stall",
+                Health::Congested => "congested",
+                Health::Danger => "danger",
+            },
+            budget_bps: u64::from(policy.kbps) * 1000,
+            media_write_bps: o.written_bps,
+            media_need_bps: o.need_bps,
+            sent_lead_ms: o.lead_ms,
+            effective_lag_ms: o.lag_ms,
+            write_pending_ms: o.pending_ms,
+            readers: o.readers,
+            active_requests: stats.active,
+            waiting_requests: stats.waiting,
+            external_running: stats.external,
+            cache_chunk_bps: rate(stats.arrived, prev.arrived),
+            cache_granted_bps: rate(stats.granted, prev.granted),
+            paced_wait_ms: stats.waited_ms.saturating_sub(prev.waited_ms),
+            head_waiting: waiting,
+            urgent_active: policy.urgent.is_some(),
+        }
+    }
+}
+
+pub(crate) fn run(gate: Arc<Gate>, stop: &AtomicBool) {
+    let began = Instant::now();
+    let mut last = 0;
+    let mut previous = Stats::default();
+    let mut mode = (false, false);
+    while !stop.load(Ordering::Acquire) {
+        let now = Instant::now();
+        let ms = began.elapsed().as_millis() as u64;
+        let Ok((key, meter, head)) = with_app(|app| {
+            let head = app.pacing_next(now);
+            let s = app.native();
+            let cast = &s.cast;
+            let observer = s
+                .pacing
+                .endpoint
+                .as_ref()
+                .filter(|(op, _)| *op == cast.operation && cast.output_enabled && !cast.room_held())
+                .map(|(_, meter)| meter.clone());
+            Ok(((cast.operation, cast.generation), observer, head))
+        }) else {
+            break;
+        };
+        let observation = meter.and_then(|o| o.sample(key.1));
+        let (stats, running) = gate.stats(head.map(|h| h.token));
+        let Ok((policy, trace)) = with_app(|app| {
+            let next = app
+                .pacing_next(now)
+                .filter(|n| running && Some(n.token) == head.map(|h| h.token));
+            let s = app.native();
+            let cast = &s.cast;
+            let stream = observation.filter(|_| {
+                key == (cast.operation, cast.generation) && cast.output_enabled && !cast.room_held()
+            });
+            let policy = s.pacing.step(Input {
+                now_ms: ms,
+                stream: stream.map(|_| key),
+                health: stream.unwrap_or_default().health,
+                downloading: stats.downloading,
+                next,
+            });
+            Ok((policy, cast.trace.clone()))
+        }) else {
+            break;
+        };
+        gate.publish(policy, ms);
+        let state = (policy.kbps != 0, policy.urgent.is_some());
+        if state != mode || ms.saturating_sub(last) >= 1000 {
+            if (state.0 || mode.0)
+                && let Some(trace) = trace
+            {
+                trace.record_pacing(Record::make(
+                    observation.unwrap_or_default(),
+                    policy,
+                    stats,
+                    previous,
+                    ms.saturating_sub(last),
+                    head.is_some() && !running,
+                ));
+            }
+            previous = stats;
+            last = ms;
+            mode = state;
+        }
+        std::thread::sleep(Duration::from_millis(200).saturating_sub(now.elapsed()));
+    }
+    gate.authorize(0);
+    gate.publish(Policy::default(), 0);
+}

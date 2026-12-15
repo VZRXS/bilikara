@@ -105,6 +105,8 @@ pub(crate) struct RoomEvidence {
 
 #[derive(Clone, Default, Serialize)]
 pub(super) struct SessionEvidence {
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    download_pacing: VecDeque<crate::app_state::native_session::pacing::Record>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pairing: Option<PairingEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -301,6 +303,18 @@ impl SessionTrace {
             state.evidence.different_track_polls =
                 state.evidence.different_track_polls.saturating_add(1);
         }
+    }
+    pub(crate) fn record_pacing(
+        &self,
+        mut record: crate::app_state::native_session::pacing::Record,
+    ) {
+        record.at_ms = ms(self.elapsed());
+        let mut s = self.lock();
+        let records = &mut s.evidence.download_pacing;
+        if records.len() >= 120 {
+            records.pop_front();
+        }
+        records.push_back(record);
     }
     pub(crate) fn room_evidence(&self, evidence: RoomEvidence) {
         self.lock().evidence.handoff = Some(evidence);

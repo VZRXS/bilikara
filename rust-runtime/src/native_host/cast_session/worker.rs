@@ -1812,6 +1812,15 @@ async fn play_session(
         }
     };
     trace.observe_endpoint(&endpoint);
+    if !address.is_loopback() {
+        with_app(|app| {
+            let session = app.native();
+            if session.cast.operation == id {
+                session.pacing.endpoint = Some((id, endpoint.observer()));
+            }
+            Ok(())
+        })?;
+    }
     let mut events = endpoint.subscribe();
     let mut output: Option<Output> = None;
     let mut output_ids = std::collections::BTreeMap::new();

@@ -15,6 +15,8 @@ pub(crate) use evidence::HttpEvidence;
 mod late_get;
 pub(crate) use late_get::{LateGet, RetiredEndpoint};
 mod live;
+mod pacing;
+pub(crate) use pacing::{Observation, Observer};
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -309,6 +311,7 @@ fn bounded_range(header: Option<&str>) -> bool {
 }
 
 struct Generation {
+    readers: pacing::Readers,
     id: u64,
     target: String,
     ts_mime: TsMime,
@@ -553,6 +556,9 @@ impl CastEndpoint {
         })
     }
 
+    pub(crate) fn observer(&self) -> Observer {
+        Observer(Arc::downgrade(&self.shared))
+    }
     pub fn local_addr(&self) -> SocketAddr {
         self.address
     }
@@ -729,6 +735,7 @@ impl CastEndpoint {
         }
         self.cancel_watch();
         let media = Arc::new(Generation {
+            readers: pacing::Readers::default(),
             id,
             target: format!("/cast/{}/{id}.{extension}", self.token),
             ts_mime,
@@ -951,6 +958,7 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         None
     };
     let mut writer = Writer {
+        reader: None,
         socket: &mut socket,
         shared,
         generation: found.map(|g| &**g),
@@ -977,6 +985,7 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         writer.event(HttpStage::Disconnect, Err(reason));
         return;
     }
+    let mut tail_probe = false;
     let (status, length, range, offset) = match &media.body {
         Body::Live(_) => (200, None, None, 0),
         Body::File(file) => match protocol::byte_range(request.range.as_deref(), file.length) {
@@ -991,6 +1000,7 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
                         media.published.elapsed(),
                     )
                 {
+                    tail_probe = true;
                     shared.tail_reads.store(true, Ordering::Release);
                 }
                 (206, Some(length), Some((start, length, file.length)), start)
@@ -1033,6 +1043,9 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         writer.send(&response, false).await?;
         if head || status == 416 {
             return Ok(());
+        }
+        if !tail_probe {
+            writer.reader = Some(media.readers.attach(client.cancel.clone()));
         }
         match &media.body {
             Body::File(file) => {
@@ -1210,6 +1223,9 @@ async fn serve_live(
                     let mut bytes = bytes.to_vec();
                     continuity.rewrite(&mut bytes);
                     writer.send(&bytes, true).await?;
+                }
+                if let Some(reader) = &writer.reader {
+                    reader.complete(cursor.watermark(), jump.is_some());
                 }
                 if opened.elapsed() >= LIVE_SUSTAINED
                     && let Some(generation) = writer.generation

@@ -50,8 +50,32 @@ async fn shared_link() {
     let mut tv = reply(socket).await.socket;
     let mut first = [0; 188];
     tv.read_exact(&mut first).await.unwrap();
+    let mut controller = crate::app_state::native_session::pacing::Controller::default();
+    let meter = endpoint.observer();
+    let gate = controller.gate.clone();
+    let track = gate.track(42);
+    let advance = |controller: &mut crate::app_state::native_session::pacing::Controller,
+                   tick: u64| {
+        use bilikara_rust::download_pacing::{Input, Next};
+        let obs = meter.sample(1).expect("live media still serving");
+        let now_ms = tick * 20;
+        let policy = controller.step(Input {
+            now_ms,
+            stream: Some((1, 1)),
+            health: obs.health,
+            downloading: true,
+            next: Some(Next {
+                token: 42,
+                playback: 1,
+                remaining_ms: 38_000 - now_ms,
+            }),
+        });
+        gate.publish(policy, now_ms);
+    };
+    advance(&mut controller, 0);
     let task = tokio::task::spawn_blocking(move || {
-        download_to_path_cancellable(&request, &AtomicBool::new(false), |_, _| true).unwrap()
+        download_to_path_cancellable(&request, &AtomicBool::new(false), Some(track), |_, _| true)
+            .unwrap()
     });
     let (mut cdn, _) = listener.accept().await.unwrap();
     socket2::SockRef::from(&cdn)
@@ -84,6 +108,9 @@ async fn shared_link() {
             })
             .unwrap();
         // The same next song crosses 30 seconds at tick 400. No restart.
+        if tick % 10 == 0 {
+            advance(&mut controller, tick as u64);
+        }
         if tick == 400 {
             at_due = sent;
         }

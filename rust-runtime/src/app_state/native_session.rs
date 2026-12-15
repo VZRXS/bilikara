@@ -2,6 +2,7 @@
 //! This is transient transport/player ownership, never a second playlist or a
 //! persisted bearer-token store. Only registered LAN token digests are saved.
 //! Validated cache preferences are reloaded separately from private storage.
+pub(crate) mod pacing;
 mod remote_mode;
 use super::*;
 use crate::native_host::ApiError;
@@ -543,6 +544,7 @@ pub(crate) mod ear_monitor_tests {
 
 #[derive(Default)]
 pub(crate) struct NativeSession {
+    pub pacing: pacing::Controller,
     remote_mode: Option<remote_mode::Lease>,
     remote_mode_ended: Option<remote_mode::Lease>,
     remote_mode_return: Option<Value>,
@@ -774,6 +776,7 @@ fn apply_native_action<T>(
 ) -> Result<T, ApiError> {
     let before = state.native_session.revision;
     let result = action(state);
+    state.revoke_stale_pacing();
     if state.native_session.revision != before {
         state_changes().notify_waiters();
     }
@@ -2150,6 +2153,7 @@ impl AppState {
         });
         self.native_session.cast.worker_mutation = false;
         result?;
+        self.native_session.pacing.observed = Some((generation, std::time::Instant::now()));
         self.native_session.cast.observation_sequence += 1;
         let projected = self.native_session.cast.observation(&item.id, generation);
         self.native_record_observation_anchor_at(

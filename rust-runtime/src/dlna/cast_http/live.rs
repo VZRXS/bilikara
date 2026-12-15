@@ -236,6 +236,9 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
+    pub(super) fn watermark(&self) -> (i64, i64) {
+        (self.last_media_us.unwrap_or_default(), self.join_slack_us)
+    }
     pub(super) fn new() -> Self {
         Self {
             sequence: None,
@@ -441,6 +444,12 @@ impl LiveStream {
         self.wake.notify_waiters();
     }
 
+    pub(super) fn playback_us(&self) -> i64 {
+        let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        r.began
+            .map_or(0, |t| t.elapsed().as_micros().min(i64::MAX as u128) as i64)
+            .min(r.last_time)
+    }
     pub fn snapshot(&self) -> LiveSnapshot {
         let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         LiveSnapshot {

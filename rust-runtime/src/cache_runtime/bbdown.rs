@@ -374,6 +374,7 @@ pub(super) fn run_track(
         .current_dir(&directory)
         .env("PATH", "");
     emit_track_progress(shared, job, track, "downloading", 1, (0, 0));
+    let slot = shared.external_slot(job, cancel)?;
     let mut last_progress = Instant::now();
     supervise(command, cancel, Duration::from_secs(3600), false, || {
         if last_progress.elapsed() >= Duration::from_secs(1) {
@@ -388,6 +389,7 @@ pub(super) fn run_track(
             last_progress = Instant::now();
         }
     })?;
+    drop(slot);
     let source = output(&directory)?;
     // Inspect the actual codec: BBDown names FLAC-in-MP4 audio .m4a too.
     let inspection = crate::media_routing::inspect(

@@ -272,6 +272,7 @@ fn single_large_write_progress_resets_stall_deadline() {
                 header_phase: Arc::new(AtomicU8::new(1)),
             };
             let mut writer = Writer {
+                reader: None,
                 socket: &mut sender,
                 shared: &shared,
                 generation: Some(&generation),

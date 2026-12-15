@@ -305,6 +305,7 @@ struct RuntimeState {
 }
 
 struct SharedRuntime {
+    pacing: Mutex<Option<Arc<crate::download_pacing::Gate>>>,
     state: Mutex<RuntimeState>,
     wake: Condvar,
     preparation_cancel: Mutex<(String, Arc<AtomicBool>)>,
@@ -531,6 +532,47 @@ fn runtime_slot() -> &'static Mutex<Option<Arc<CacheRuntime>>> {
     CACHE_RUNTIME.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(feature = "native-host")]
+pub(crate) fn attach_pacing(
+    gate: Arc<crate::download_pacing::Gate>,
+) -> Result<(), CacheRuntimeError> {
+    *active_runtime()?
+        .shared
+        .pacing
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(gate);
+    Ok(())
+}
+
+impl SharedRuntime {
+    fn transfer(&self, job: &QueuedJob) -> Option<Arc<crate::download_pacing::Track>> {
+        let gate = self
+            .pacing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        Some(gate.track(job.cache_attempt_token))
+    }
+    fn external_slot(
+        &self,
+        job: &QueuedJob,
+        cancel: &AtomicBool,
+    ) -> Result<Option<crate::download_pacing::Slot>, CacheRuntimeError> {
+        self.transfer(job)
+            .map(|track| {
+                track.request(true, || {
+                    if cancel.load(Ordering::Acquire) {
+                        Err(std::io::ErrorKind::Interrupted.into())
+                    } else {
+                        Ok(())
+                    }
+                })
+            })
+            .transpose()
+            .map_err(|_| CacheRuntimeError::new("cancelled", "cache cancelled"))
+    }
+}
+
 fn active_runtime() -> Result<Arc<CacheRuntime>, CacheRuntimeError> {
     let mut slot = runtime_slot()
         .lock()
@@ -709,6 +751,7 @@ impl CacheRuntime {
         reserve_cache_attempt: CacheAttemptReserver,
     ) -> Result<Self, CacheRuntimeError> {
         let shared = Arc::new(SharedRuntime {
+            pacing: Mutex::default(),
             state: Mutex::new(RuntimeState::default()),
             wake: Condvar::new(),
             preparation_cancel: Mutex::new(Default::default()),
@@ -764,6 +807,7 @@ impl CacheRuntime {
     fn new_without_workers(reserve_cache_attempt: CacheAttemptReserver) -> Self {
         Self {
             shared: Arc::new(SharedRuntime {
+                pacing: Mutex::default(),
                 state: Mutex::new(RuntimeState::default()),
                 wake: Condvar::new(),
                 preparation_cancel: Mutex::new(Default::default()),
@@ -2202,6 +2246,7 @@ fn run_download_track(
         let download = if extraction.is_none()
             && let Executor::Downkyi { executable, .. } = &job.spec.executor
         {
+            let _slot = shared.external_slot(job, cancel)?;
             aria2::download(executable, &job.spec, &stream, &raw_path, cancel, |bytes| {
                 emit_track_progress(shared, job, track, "downloading", attempt, bytes);
             })
@@ -2217,7 +2262,7 @@ fn run_download_track(
             // Only forward transfer activity or an explicit retry to AppState.
             let mut last_bytes = (0, 0);
             let mut phase = "downloading";
-            download_to_path_cancellable(&request, cancel, |progress, retry| {
+            download_to_path_cancellable(&request, cancel, shared.transfer(job), |progress, retry| {
                 let bytes = (progress.downloaded_bytes, progress.total_bytes.unwrap_or(0));
                 if let Some(reason) = retry {
                     append_log(&job.spec.log_file, &format!("{}: {reason}", track.label));

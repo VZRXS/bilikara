@@ -1,0 +1,212 @@
+//! Body-only telemetry. No cache or AppState calls from the socket task.
+use super::*;
+use bilikara_rust::download_pacing::{Health, Sample};
+use std::{sync::Weak, time::Instant};
+
+#[derive(Clone)]
+pub(crate) struct Observer(pub(super) Weak<Shared>);
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Observation {
+    pub health: Health,
+    pub written_bps: Option<u64>,
+    pub need_bps: Option<u64>,
+    pub lead_ms: Option<i64>,
+    pub lag_ms: u64,
+    pub pending_ms: u64,
+    pub readers: usize,
+    pub kind: &'static str,
+}
+
+#[derive(Default)]
+pub(super) struct Readers {
+    streams: Mutex<Vec<Weak<Reader>>>,
+}
+
+impl Readers {
+    pub(super) fn attach(&self, cancel: CancellationToken) -> Arc<Reader> {
+        let reader = Arc::new(Reader {
+            cancel,
+            state: Mutex::default(),
+        });
+        let mut list = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|r| r.strong_count() != 0);
+        list.push(Arc::downgrade(&reader));
+        reader
+    }
+}
+
+pub(super) struct Reader {
+    cancel: CancellationToken,
+    state: Mutex<Progress>,
+}
+
+#[derive(Default)]
+struct Progress {
+    writing: Option<Instant>,
+    last: Option<Instant>,
+    waited: Duration,
+    bytes: u64,
+    watermark: Option<(i64, i64)>,
+    jumped: bool,
+    previous_pending: u64,
+    history: VecDeque<Point>,
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    at: Instant,
+    bytes: u64,
+    waited: Duration,
+    media: Option<i64>,
+    lead_ms: Option<i64>,
+}
+
+impl Reader {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(super) fn writing(&self) {
+        self.lock().writing.get_or_insert_with(Instant::now);
+    }
+    pub(super) fn written(&self, size: usize) {
+        let mut p = self.lock();
+        let now = Instant::now();
+        if let Some(t) = p.writing.take() {
+            p.waited += now.saturating_duration_since(t);
+        }
+        p.last = Some(now);
+        p.bytes += size as u64;
+    }
+    pub(super) fn complete(&self, mark: (i64, i64), jump: bool) {
+        let mut p = self.lock();
+        p.watermark = Some(mark);
+        if jump {
+            p.jumped = true;
+            p.history.clear();
+        }
+    }
+    fn sample(&self, clock: Option<i64>) -> Option<Observation> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        let mut p = self.lock();
+        let now = Instant::now();
+        let pending = p
+            .writing
+            .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        let pending_ms = pending.as_millis() as u64;
+        let file = clock.is_none();
+        if file
+            && (pending_ms >= 5000
+                || (p.writing.is_none()
+                    && p.last
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))))
+        {
+            p.history.clear();
+            return None;
+        }
+        let media = p.watermark.map(|(end, _)| end);
+        let lead_ms = media.zip(clock).map(|(end, play)| (end - play) / 1000);
+        let lag_ms = p.watermark.zip(clock).map_or(0, |((end, slack), play)| {
+            (play - end - slack).max(0) as u64 / 1000
+        });
+        let point = Point {
+            at: now,
+            bytes: p.bytes,
+            waited: p.waited + pending,
+            media,
+            lead_ms,
+        };
+        let window = Duration::from_secs(if file { 2 } else { 1 });
+        let mut sample = Sample {
+            file,
+            pending_ms,
+            previous_pending_ms: p.previous_pending,
+            lag_ms,
+            jump: std::mem::take(&mut p.jumped),
+            ..Default::default()
+        };
+        p.previous_pending = pending_ms;
+        let mut out = Observation {
+            lead_ms,
+            lag_ms,
+            pending_ms,
+            ..Default::default()
+        };
+        while p.history.get(1).is_some_and(|b| b.at.elapsed() >= window) {
+            p.history.pop_front();
+        }
+        if let Some(old) = p.history.front().filter(|v| v.at.elapsed() >= window) {
+            let elapsed = now.saturating_duration_since(old.at).as_micros() as u64;
+            let bits = (point.bytes - old.bytes).saturating_mul(8_000_000);
+            out.written_bps = Some(bits / elapsed.max(1));
+            sample.progressing = point.bytes > old.bytes;
+            sample.waiting_ms = point.waited.saturating_sub(old.waited).as_millis() as u64;
+            if let Some((then, current)) = old.lead_ms.zip(lead_ms) {
+                sample.lead_loss_ms = (then - current).max(0) as u64;
+            }
+            // Compare the same bytes over wall time and over their actual
+            // media span. VBR, CBR and changes in TS padding need no preset.
+            if let Some((then, end)) = old.media.zip(media).filter(|(a, b)| b > a && bits > 0) {
+                let span = (end - then) as u64;
+                out.need_bps = Some(bits / span);
+                sample.ratio_permille = Some(span.saturating_mul(1000) / elapsed.max(1));
+            }
+        }
+        if p.history.len() >= 16 {
+            p.history.pop_front();
+        }
+        p.history.push_back(point);
+        out.health = sample.health();
+        Some(out)
+    }
+}
+
+impl Observer {
+    /// The weak observer cannot keep the listener or its file lease alive.
+    pub(crate) fn sample(&self, generation: u64) -> Option<Observation> {
+        let shared = self.0.upgrade()?;
+        let media = shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .media
+            .clone()?;
+        if media.id != generation || shared.stop.is_cancelled() || media.cancel.is_cancelled() {
+            return None;
+        }
+        let (clock, kind) = match &media.body {
+            Body::Live(stream) => (Some(stream.playback_us()), "live"),
+            Body::File(f) if f.growth.is_some() => (None, "growing"),
+            Body::File(_) => (None, "file"),
+        };
+        let list = media
+            .readers
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut worst = None;
+        let mut readers = 0;
+        for reader in list.iter().filter_map(Weak::upgrade) {
+            if let Some(value) = reader.sample(clock) {
+                readers += 1;
+                if worst
+                    .as_ref()
+                    .is_none_or(|other: &Observation| value.health >= other.health)
+                {
+                    worst = Some(value);
+                }
+            }
+        }
+        if readers == 0 && media.published.elapsed() >= Duration::from_secs(2) {
+            return None;
+        }
+        Some(Observation {
+            readers,
+            kind,
+            ..worst.unwrap_or_default()
+        })
+    }
+}
