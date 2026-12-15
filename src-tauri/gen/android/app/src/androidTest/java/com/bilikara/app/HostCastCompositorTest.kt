@@ -3,8 +3,10 @@ package com.bilikara.app
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -12,6 +14,7 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * The composited cast's device pipeline: MediaCodec decode, GLES overlay and
@@ -117,6 +120,54 @@ class HostCastCompositorTest {
     val directory = InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null)
     File(directory, name).writeBytes(stream.toByteArray())
     return units
+  }
+
+  @Test fun glBuffersAreDirectNativeAndReusableAcrossCountdownBands() {
+    val buffers = HostCastCompositor.GlBuffers(width, height)
+    val native = ByteOrder.nativeOrder()
+    assertTrue(buffers.quad.isDirect)
+    assertEquals(native, buffers.quad.order())
+    assertTrue(buffers.results.isDirect)
+    assertEquals(native, buffers.results.order())
+    val values = FloatArray(16) { it.toFloat() }
+    val matrix = buffers.transform(values)
+    assertTrue(matrix.isDirect)
+    assertEquals(native, matrix.order())
+    assertEquals(16, matrix.remaining())
+    assertEquals(15f, matrix.get(15), 0f)
+    assertSame(matrix, buffers.transform(values))
+
+    val rgba = ByteArray(width * height * 4) { 42 }
+    val pixels = buffers.overlay(rgba)
+    fun checkPixels(data: ByteBuffer, expected: ByteArray) {
+      assertTrue(data.isDirect)
+      assertEquals(native, data.order())
+      assertSame(pixels, data)
+      assertEquals(0, data.position())
+      assertEquals(expected.size, data.remaining())
+      assertArrayEquals(expected, ByteArray(data.remaining()).also { data.get(it) })
+    }
+    checkPixels(pixels, rgba)
+    val rows = 8
+    val band = width * rows * 4
+    val bands = ByteArray(29 * band) { (it / band + it % 113).toByte() }
+    val countdown = HostCastCompositor.Countdown(1_000_000L, 60, rows, bands)
+    for (i in listOf(0, 1, 28, 0)) {
+      checkPixels(buffers.countdown(countdown, i), bands.copyOfRange(i * band, (i + 1) * band))
+    }
+    // A new full overlay must expand the limit again after a short upload.
+    checkPixels(buffers.overlay(rgba), rgba)
+  }
+
+  @Test fun blankCountdownUploadsTwoBandsOnTheEncoderSurface() {
+    val blank = HostCastCompositor.open(
+      "", HostCastCompositor.SOURCE_BLANK, 0, 3_000_000, width, height, 30, 1, 500_000)
+    val rgba = ByteArray(width * height * 4) { if (it % 4 == 3) -1 else 0 }
+    val rows = 16
+    val size = width * rows * 4
+    val bands = ByteArray(2 * size) { if (it % 4 == 3 || it % 4 == it / size) -1 else 0 }
+    HostCastCompositor.setCountdown(blank, rgba, 1_000_000L, 60, rows, bands)
+    assertEquals(90, drain(blank, "compositor-countdown.h264", 0, 30))
   }
 
   @Test fun countdownSelectsByFramePtsEvenWithDelayedOutput() {

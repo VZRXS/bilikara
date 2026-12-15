@@ -464,6 +464,42 @@ object HostCastCompositor {
       put(data)
     }.array()
 
+  // Owned by one GL thread. Never pass a heap buffer (including an
+  // array-backed slice with a nonzero offset) to Android's GLES JNI.
+  internal class GlBuffers(private val width: Int, height: Int) {
+    private fun direct(bytes: Int) = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
+
+    // GLES consumes client pixels during the call. Reuse one full-size
+    // buffer even when a later countdown band comes from deep in the array.
+    private val pixels by lazy(LazyThreadSafetyMode.NONE) { direct(width * height * 4) }
+    private val matrix = direct(16 * Float.SIZE_BYTES).asFloatBuffer()
+    val results = direct(2 * Int.SIZE_BYTES).asIntBuffer()
+    val quad = direct(16 * Float.SIZE_BYTES).asFloatBuffer().apply {
+      // x, y, u, v; v is flipped for the top-row-first overlay in its shader.
+      put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
+      flip()
+    }
+
+    fun transform(values: FloatArray): FloatBuffer = matrix.apply {
+      clear()
+      put(values)
+      flip()
+    }
+
+    fun overlay(rgba: ByteArray): ByteBuffer = stage(rgba, 0, rgba.size)
+
+    fun countdown(card: Countdown, index: Int): ByteBuffer {
+      val size = width * card.rows * 4
+      return stage(card.bands, index * size, size)
+    }
+
+    private fun stage(bytes: ByteArray, offset: Int, size: Int): ByteBuffer = pixels.apply {
+      clear()
+      put(bytes, offset, size)
+      flip()
+    }
+  }
+
   /** EGL on the encoder's input Surface: video quad, then the overlay. */
   private class Gl(surface: Surface, private val width: Int, private val height: Int) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -474,12 +510,7 @@ object HostCastCompositor {
     private var hasOverlay = false
     private val videoProgram: Int
     private val overlayProgram: Int
-    private val quad: FloatBuffer = ByteBuffer.allocateDirect(4 * 4 * 4).order(ByteOrder.nativeOrder())
-      .asFloatBuffer().apply {
-        // x, y, u, v; v is flipped for the top-row-first overlay in its shader.
-        put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
-        position(0)
-      }
+    private val buffers = GlBuffers(width, height)
 
     init {
       val version = IntArray(2)
@@ -499,8 +530,8 @@ object HostCastCompositor {
       target = EGL14.eglCreateWindowSurface(display, configs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
       check(target != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface" }
       check(EGL14.eglMakeCurrent(display, target, target, context)) { "eglMakeCurrent" }
-      val textures = IntArray(2)
-      GLES20.glGenTextures(2, textures, 0)
+      val textures = buffers.results
+      GLES20.glGenTextures(2, textures)
       videoTexture = textures[0]
       overlayTexture = textures[1]
       GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture)
@@ -538,15 +569,13 @@ object HostCastCompositor {
       if (!visible) return
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
       GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
-        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(rgba))
+        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.overlay(rgba))
     }
 
     fun countdown(card: Countdown, index: Int) {
-      val size = width * card.rows * 4
-      val data = ByteBuffer.wrap(card.bands, index * size, size).slice()
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
       GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, card.top, width, card.rows,
-        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, data)
+        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.countdown(card, index))
     }
 
     fun draw(transform: FloatArray, sourceWidth: Int, sourceHeight: Int) {
@@ -562,7 +591,8 @@ object HostCastCompositor {
       GLES20.glUseProgram(videoProgram)
       GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
       GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture)
-      GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(videoProgram, "transform"), 1, false, transform, 0)
+      GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(videoProgram, "transform"), 1, false,
+        buffers.transform(transform))
       quad(videoProgram)
       drawOverlay()
     }
@@ -601,6 +631,7 @@ object HostCastCompositor {
     private fun quad(program: Int) {
       val position = GLES20.glGetAttribLocation(program, "position")
       val coordinate = GLES20.glGetAttribLocation(program, "coordinate")
+      val quad = buffers.quad
       quad.position(0)
       GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 16, quad)
       GLES20.glEnableVertexAttribArray(position)
@@ -621,16 +652,16 @@ object HostCastCompositor {
       fun shader(type: Int, source: String): Int = GLES20.glCreateShader(type).also {
         GLES20.glShaderSource(it, source)
         GLES20.glCompileShader(it)
-        val ok = IntArray(1)
-        GLES20.glGetShaderiv(it, GLES20.GL_COMPILE_STATUS, ok, 0)
+        val ok = buffers.results.put(0, 0)
+        GLES20.glGetShaderiv(it, GLES20.GL_COMPILE_STATUS, ok)
         check(ok[0] != 0) { "shader: " + GLES20.glGetShaderInfoLog(it) }
       }
       return GLES20.glCreateProgram().also {
         GLES20.glAttachShader(it, shader(GLES20.GL_VERTEX_SHADER, vertex))
         GLES20.glAttachShader(it, shader(GLES20.GL_FRAGMENT_SHADER, fragment))
         GLES20.glLinkProgram(it)
-        val ok = IntArray(1)
-        GLES20.glGetProgramiv(it, GLES20.GL_LINK_STATUS, ok, 0)
+        val ok = buffers.results.put(0, 0)
+        GLES20.glGetProgramiv(it, GLES20.GL_LINK_STATUS, ok)
         check(ok[0] != 0) { "program: " + GLES20.glGetProgramInfoLog(it) }
       }
     }

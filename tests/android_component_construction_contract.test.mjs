@@ -232,3 +232,44 @@ test('the construction audit follows eager helpers and ignores deferred code', (
   assert.deepEqual(violations, ['FixtureActivity.helper -> Helper.nested -> Outer.Store.dir uses Context.cacheDir during construction']);
   assert.equal(reached.has('Deferred'), false);
 });
+
+// Android's GLES JNI aborted on an array-backed countdown slice on arm64.
+// Accept only reviewed signatures. Array overloads take an extra offset,
+// even when the array comes from a variable rather than a literal.
+function compositorViolations(source) {
+  const text = code(source);
+  const violations = [];
+  if (/\bByteBuffer\s*\.\s*wrap\b/.test(text)) violations.push('ByteBuffer.wrap');
+  if (/\.\s*slice\s*\(\s*\)/.test(text)) violations.push('.slice()');
+  const arity = {
+    glGenTextures: 2, glGetShaderiv: 3, glGetProgramiv: 3, glUniformMatrix4fv: 4,
+    glTexImage2D: 9, glTexSubImage2D: 9, glVertexAttribPointer: 6,
+    glActiveTexture: 1, glAttachShader: 2, glBindTexture: 2, glBlendFunc: 2,
+    glClear: 1, glClearColor: 4, glCompileShader: 1, glCreateProgram: 0, glCreateShader: 1,
+    glDisable: 1, glDrawArrays: 3, glEnable: 1, glEnableVertexAttribArray: 1,
+    glGetAttribLocation: 2, glGetProgramInfoLog: 1, glGetShaderInfoLog: 1,
+    glGetUniformLocation: 2, glLinkProgram: 1, glShaderSource: 2,
+    glTexParameteri: 3, glUseProgram: 1, glViewport: 4,
+  };
+  for (const call of text.matchAll(/\b(gl[A-Z]\w*)\s*\(/g)) {
+    const open = call.index + call[0].length - 1;
+    const args = topLevel(text.slice(open + 1, closing(text, open, '(', ')')), /,/);
+    if (args.length !== arity[call[1]]) violations.push(`${call[1]}(${args.length} args)`);
+  }
+  return violations;
+}
+
+test('HostCastCompositor uses no heap wrappers, slices or GLES array overloads', () => {
+  const source = readFileSync(path.join(SOURCE, 'HostCastCompositor.kt'), 'utf8');
+  assert.deepEqual(compositorViolations(source), [],
+    'Use direct GlBuffers and review new GLES signatures before adding them');
+});
+
+test('the compositor audit catches array offsets even with nested calls', () => {
+  assert.deepEqual(compositorViolations(`
+    val data = ByteBuffer.wrap(bands, index * size, size).slice()
+    GLES20.glGenTextures(2, textures, 0)
+    GLES20.glUniformMatrix4fv(
+      GLES20.glGetUniformLocation(program, "transform"), 1, false, matrix, offset)
+  `), ['ByteBuffer.wrap', '.slice()', 'glGenTextures(3 args)', 'glUniformMatrix4fv(5 args)']);
+});
