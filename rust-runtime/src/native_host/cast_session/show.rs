@@ -559,6 +559,27 @@ fn item_title(item: &PlaylistItem) -> String {
     }
 }
 
+fn countdown_seconds(until_us: i64, session_us: i64) -> u32 {
+    // The deadline stops the segment. Keep 1 on screen while the last
+    // picture's AAC drains rather than rendering a zero-second card.
+    ((until_us - session_us).max(1) as u64).div_ceil(1_000_000) as u32
+}
+
+fn next_card(
+    next: Option<&PlaylistItem>,
+    later: Vec<String>,
+    until_us: i64,
+    offset_us: i64,
+) -> Card {
+    // Both compositors can draw before the first mux callback.
+    Card::Next {
+        title: next.map(item_title),
+        requester: next.map(|i| i.requester_name.clone()).unwrap_or_default(),
+        seconds: countdown_seconds(until_us, offset_us),
+        later,
+    }
+}
+
 impl Generator {
     fn cancelled(&self) -> bool {
         self.stream.cancellation().load(Ordering::Acquire)
@@ -791,18 +812,18 @@ impl Generator {
                     current.as_ref()
                 };
                 card_segment(
-                    Card::Next {
-                        title: next.map(item_title),
-                        requester: next.map(|i| i.requester_name.clone()).unwrap_or_default(),
-                        seconds: 0,
-                        later: queue
+                    next_card(
+                        next,
+                        queue
                             .upcoming
                             .iter()
                             .skip(usize::from(advance))
                             .take(3)
                             .map(item_title)
                             .collect(),
-                    },
+                        until_us,
+                        self.offset_us,
+                    ),
                     Some(until_us),
                 )
             }
@@ -937,9 +958,11 @@ impl Generator {
             _ => None,
         };
         let card_until = segment.until_us;
-        let countdown = matches!(segment.card, Some(Card::Next { .. }));
         let waiting = matches!(segment.card, Some(Card::Waiting { .. }));
-        let mut shown_seconds = None;
+        let mut shown_seconds = match &segment.card {
+            Some(Card::Next { seconds, .. }) => Some(*seconds),
+            _ => None,
+        };
         let deadline = std::cell::Cell::new(false);
         let result = {
             let view_ref = &view;
@@ -1082,25 +1105,23 @@ impl Generator {
                                 (due - began.elapsed().min(due)).min(Duration::from_millis(10)),
                             );
                         }
-                        if countdown && let Some(until) = card_until {
-                            let seconds =
-                                ((until - session_us).max(0) as u64).div_ceil(1_000_000) as u32;
-                            if shown_seconds != Some(seconds) {
-                                shown_seconds = Some(seconds);
-                                if let Some(Card::Next {
+                        if let (Some(shown), Some(until)) = (&mut shown_seconds, card_until) {
+                            let seconds = countdown_seconds(until, session_us);
+                            if *shown != seconds
+                                && let Some(Card::Next {
                                     title,
                                     requester,
                                     later,
                                     ..
                                 }) = &segment.card
-                                {
-                                    view_ref.set_card(Some(Card::Next {
-                                        title: title.clone(),
-                                        requester: requester.clone(),
-                                        seconds,
-                                        later: later.clone(),
-                                    }));
-                                }
+                            {
+                                *shown = seconds;
+                                view_ref.set_card(Some(Card::Next {
+                                    title: title.clone(),
+                                    requester: requester.clone(),
+                                    seconds,
+                                    later: later.clone(),
+                                }));
                             }
                         }
                         let mut bytes = bytes.to_vec();
@@ -1264,6 +1285,23 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdown_starts_at_remaining_seconds_before_mux_and_never_flashes_zero() {
+        let offset = 51_234_567;
+        let until = offset + 3_000_000;
+        for (elapsed, expected) in [
+            (0, 3),
+            (999_999, 3),
+            (1_000_000, 2),
+            (2_000_000, 1),
+            (3_000_000, 1),
+            (3_021_333, 1),
+        ] {
+            let card = next_card(None, vec![], until, offset + elapsed);
+            assert!(matches!(card, Card::Next { seconds, .. } if seconds == expected));
+        }
+    }
 
     #[test]
     fn minimum_lead_excludes_start_and_initial_fill() {
