@@ -98,6 +98,16 @@ try{
   assert.equal((await f.state()).current_item.id, third, 'the card does not advance the queue twice');
   await delay(1500);
   assert.equal(f.uri,uri);assert.equal(setActions(),sets,'one URI for the whole show');
+  const cast=(await f.client.api('/api/cast/report')).diagnostics.cast;
+  const timing=cast.output.composite_timing;
+  assert.deepEqual(cast.recent_outputs.at(-1).composite_timing,timing);
+  assert.deepEqual(Object.keys(timing).sort(),['last_audio_gap_us','last_silence_fill_us','lead_ms','min_lead_ms',
+    'segments_finished','silent_cuts','total_audio_gap_us','total_silence_fill_us']);
+  assert.ok(timing.silent_cuts>=3&&timing.last_silence_fill_us>=0&&timing.total_silence_fill_us>=timing.last_silence_fill_us);
+  assert.ok(Object.values(timing).every(Number.isSafeInteger));
+  assert.ok(timing.min_lead_ms<=timing.lead_ms&&timing.segments_finished>=6);
+  assert.equal(timing.last_audio_gap_us,0);
+  assert.equal(timing.total_audio_gap_us,0);
   for(const action of ['Pause','Seek'])assert.ok(!f.actions.includes(action),`${action} never reaches the receiver`);
   // Back to pure media: the show ends (its capture completes) and the
   // per-song pipeline publishes the current song again.

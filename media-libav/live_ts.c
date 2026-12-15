@@ -190,6 +190,8 @@ static uint32_t live_mux(const BmLiveRequest *q, const BmL1Request *l1,
     if (ret <= 0) { status = BM_INVALID_MEDIA; goto done; }
     int64_t origin = live_time(&inputs[0], inputs[0].packet->dts);
     if(l1) origin=FFMIN(origin,live_time(&inputs[1],inputs[1].packet->dts));
+    const int64_t audio_start = inputs[1].packet->dts;
+    const int64_t audio_offset = live_time(&inputs[1], audio_start) - origin;
     int64_t last_dts[2] = {INT64_MIN, INT64_MIN};
     int64_t last_key = 0;
     /* Composited video is already Annex B (or not H.264 at all). */
@@ -235,12 +237,32 @@ static uint32_t live_mux(const BmLiveRequest *q, const BmL1Request *l1,
     if (rate>256000000) {status=BM_UNSUPPORTED_LAYOUT;goto done;}
     rate=rate*2+1000000;
     av_dict_set_int(&options,"muxrate",rate,0);
+    if (l2) av_dict_set(&options, "pes_payload_size", "0", 0);
     ret = avformat_write_header(out, &options);
     if (ret < 0 || av_dict_count(options)) { status = BM_UNAVAILABLE; goto done; }
     while (!inputs[0].eof || !inputs[1].eof) {
         if (interrupted(&inputs[0].call) || interrupted(&inputs[1].call)) { status = BM_CANCELLED; goto done; }
-        int index = inputs[0].eof ? 1 : inputs[1].eof ? 0 :
-            (live_time(&inputs[0], inputs[0].packet->dts) <= live_time(&inputs[1], inputs[1].packet->dts) ? 0 : 1);
+        /* Convert the AAC sample delta directly. Rounding each absolute
+         * timestamp through microseconds can jitter by a tick after a seek. */
+        int64_t audio_ticks = 0;
+        if (l2 && !inputs[1].eof) {
+            AVRational base = out->streams[1]->time_base;
+            audio_ticks = av_rescale_q(audio_offset, AV_TIME_BASE_Q, base) +
+                av_rescale_q(inputs[1].packet->dts - audio_start, inputs[1].format->streams[0]->time_base, base);
+        }
+        int index;
+        if (inputs[0].eof || inputs[1].eof) {
+            index = inputs[0].eof ? 1 : 0;
+        } else if (l2) {
+            /* A retarget can arrive after any packet. Commit the AAC frame
+             * covering the picture's PTS first, even for early video DTS.
+             * Compare on the wire clock (including ties at 90 kHz). */
+            int64_t video = live_time(&inputs[0], inputs[0].packet->pts) - origin;
+            index = audio_ticks <= av_rescale_q(video, AV_TIME_BASE_Q, out->streams[0]->time_base);
+        } else {
+            index = live_time(&inputs[0], inputs[0].packet->dts) >
+                    live_time(&inputs[1], inputs[1].packet->dts);
+        }
         LiveInput *in = &inputs[index];
         AVPacket *p = in->packet;
         int64_t dts = live_time(in, p->dts) - origin;
@@ -262,10 +284,14 @@ static uint32_t live_mux(const BmLiveRequest *q, const BmL1Request *l1,
         }
         p->pts = av_rescale_q(live_time(in, p->pts) - origin, AV_TIME_BASE_Q, out->streams[index]->time_base);
         p->dts = av_rescale_q(dts, AV_TIME_BASE_Q, out->streams[index]->time_base);
+        if (l2 && index) p->pts = p->dts = audio_ticks;
         p->duration = av_rescale_q(p->duration, in->format->streams[0]->time_base, out->streams[index]->time_base);
         p->stream_index = index;
         p->pos = -1;
         ret = av_write_frame(out, p);
+        /* Even a zero PES target rounds up to a TS payload block. Drain
+         * small/silent AAC frames before the next cancellation check. */
+        if (ret >= 0 && l2) ret = av_write_frame(out, NULL);
         av_packet_unref(filtered);
         avio_flush(io);
         if (ret < 0 || io->error < 0) { if (ret >= 0) ret = io->error; goto failed; }

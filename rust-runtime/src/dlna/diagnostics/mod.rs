@@ -784,6 +784,11 @@ impl SessionTrace {
             o.live_consumption = Some(facts);
         }
     }
+    pub(crate) fn composite_timing(&self, output: u64, facts: CompositeTiming) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.composite_timing = Some(facts);
+        }
+    }
     pub(crate) fn file_restart(&self, output: u64, facts: FileRestart) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.file_restart = Some(facts);

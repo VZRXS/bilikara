@@ -29,8 +29,6 @@ pub(super) const FPS: (u32, u32) = (30, 1);
 const LEAD: Duration = Duration::from_millis(2_500);
 /// Assumed receiver buffering, only for the Host's position display.
 const RECEIVER_BUFFER: Duration = Duration::from_millis(1_000);
-/// Session time between a segment's last data and the next segment.
-const SEGMENT_GAP_US: i64 = 50_000;
 /// Cards and pauses run in pieces this long; the next one continues them.
 const STILL_US: i64 = 600_000_000;
 const FAILED_CARD_US: i64 = 3_000_000;
@@ -199,12 +197,24 @@ pub(super) struct Shared {
     records: Mutex<VecDeque<Record>>,
     /// Session microseconds of the newest pushed data.
     generated_us: AtomicI64,
+    timing: Mutex<diagnostics::CompositeTiming>,
     began: std::sync::OnceLock<Instant>,
     encoder: Mutex<Option<String>>,
     /// The media length of an item (seconds), from its preflight.
     duration: Mutex<Option<(String, f64)>>,
 }
 impl Shared {
+    pub fn timing(&self) -> diagnostics::CompositeTiming {
+        let mut timing = self.timing.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(began) = self.began.get() {
+            let generated = self.generated_us.load(Ordering::Acquire);
+            let lead = (generated - began.elapsed().as_micros() as i64) / 1000;
+            timing.lead_ms = lead;
+            timing.min_lead_ms = Some(timing.min_lead_ms.map_or(lead, |min| min.min(lead)));
+        }
+        *timing
+    }
+
     /// The Host changed pause, settings or program: re-decide now.
     pub fn retarget(&self) {
         self.version.fetch_add(1, Ordering::AcqRel);
@@ -872,7 +882,10 @@ impl Generator {
         }
         let stop = AtomicBool::new(false);
         let reopen = std::cell::Cell::new(false);
-        let mut last_time = None::<i64>;
+        let mut clock = splice::SegmentClock::default();
+        let mut retarget = false;
+        let mut first_audio_us = None;
+        let mut watermark = 0;
         let mut origin_us = segment.start_us;
         let mut pacing_error = None;
         let mut started = false;
@@ -1021,7 +1034,12 @@ impl Generator {
                         let Some(began) = shared.began.get().copied() else {
                             return false;
                         };
-                        let session_us = offset_us + time_us;
+                        // L2 sends AAC first. Its first DTS can be > 0 when
+                        // video needs decode lead. Preserve that lead in the
+                        // TS but keep the HTTP/pacing watermark monotone.
+                        let first = *first_audio_us.get_or_insert(time_us);
+                        watermark = watermark.max(time_us - first);
+                        let session_us = offset_us + watermark;
                         let due = match super::l1::pacing_due(session_us, LEAD) {
                             Ok(due) => due,
                             Err(error) => {
@@ -1036,21 +1054,19 @@ impl Generator {
                             // Decisions only stop the segment between packets.
                             if card_until.is_some_and(|until| session_us >= until) {
                                 deadline.set(true);
-                                stop.store(true, Ordering::Release);
+                                retarget = true;
                             }
                             if shared.version.load(Ordering::Acquire) != version {
-                                stop.store(true, Ordering::Release);
+                                retarget = true;
                             }
                             if last_watch.elapsed() >= Duration::from_millis(250) {
                                 last_watch = Instant::now();
                                 match with_app(|app| app.native_cast_input()) {
-                                    Ok(snap) if watch_of(&snap) != watched => {
-                                        stop.store(true, Ordering::Release)
-                                    }
+                                    Ok(snap) if watch_of(&snap) != watched => retarget = true,
                                     Ok(snap) if waiting => view_ref.set_card(Some(Card::Waiting {
                                         caching: caching_of(&snap),
                                     })),
-                                    Err(_) => stop.store(true, Ordering::Release),
+                                    Err(_) => retarget = true,
                                     _ => {}
                                 }
                             }
@@ -1083,15 +1099,22 @@ impl Generator {
                             }
                         }
                         let mut bytes = bytes.to_vec();
-                        if !splice::shift(&mut bytes, splice::ticks(offset_us)) {
+                        let mut next = clock;
+                        let shift = splice::ticks(offset_us) - splice::ticks(first);
+                        if !splice::shift(&mut bytes, shift, &mut next) {
                             push_failed = true;
                             return false;
                         }
-                        last_time = Some(time_us);
-                        shared.generated_us.store(session_us, Ordering::Release);
                         if producer.push(&bytes, session_us, key).is_err() {
                             push_failed = true;
                             return false;
+                        }
+                        clock = next;
+                        if retarget && (source == CompositeSource::Play || clock.drain_silence()) {
+                            stop.store(true, Ordering::Release);
+                        }
+                        if let Some(end) = clock.end_us(offset_us) {
+                            shared.generated_us.store(end, Ordering::Release);
                         }
                         if !started {
                             started = true;
@@ -1186,10 +1209,22 @@ impl Generator {
                 .unwrap_or_else(|e| e.into_inner()) = Some(encoder);
         }
         self.producer = Some(producer);
-        // The next segment starts after everything this one put on the clock.
-        if let Some(last) = last_time {
-            self.offset_us = offset_us + last + SEGMENT_GAP_US;
-        }
+        // The next segment joins at the accepted AAC end. Keep the existing
+        // Play retarget position on the source DTS watermark, not the end of
+        // the AAC frame or the DSP/encoder's input lookahead.
+        let generated = clock.end_us(offset_us).map(|end| {
+            self.offset_us = end;
+            let mut timing = shared.timing.lock().unwrap_or_else(|e| e.into_inner());
+            timing.segments_finished += 1;
+            if let Some(fill) = clock.silence_fill_us() {
+                timing.silent_cuts += 1;
+                timing.last_silence_fill_us = fill;
+                timing.total_silence_fill_us += fill;
+            }
+            timing.last_audio_gap_us = clock.audio_gap_us();
+            timing.total_audio_gap_us += timing.last_audio_gap_us;
+            origin_us + first_audio_us.unwrap_or_default() + watermark
+        });
         if self.cancelled() {
             return Outcome::Cancelled;
         }
@@ -1206,7 +1241,6 @@ impl Generator {
         if let Some(error) = pacing_error {
             return Outcome::Failed(error);
         }
-        let generated = last_time.map(|t| origin_us + t);
         match result {
             Ok(_) => Outcome::Ended,
             Err(_) if deadline.get() => Outcome::Ended,

@@ -134,6 +134,33 @@ test('P2 native Signalsmith, AAC/FLAC L1, independent TS and live Host edits',{t
   await verifyCastAudio(env.BILIKARA_TEST_PUREK_HOME);
 });
 
+// Inspect actual receiver bytes. A resampler must not hide the gap left by
+// cancelling a silent Hold or countdown just before the next Play.
+function checkCompositedSplices(bytes){
+  const frame=1024*90000/48000;
+  let audioEnd,video=0,audio=0,uncovered=0;
+  for(let i=0;i+188<=bytes.length;i+=188){
+    const p=bytes.subarray(i,i+188);
+    assert.equal(p[0],0x47);
+    if(!(p[1]&64)||!(p[3]&16))continue;
+    const pes=p.subarray(p[3]&32?5+p[4]:4);
+    if(pes.length<14||pes.readUIntBE(0,3)!==1||!(pes[7]&128))continue;
+    const pts=((pes[9]>>1)&7)*2**30+pes[10]*2**22+(pes[11]>>1)*2**15+pes[12]*128+(pes[13]>>1);
+    if((pes[3]&0xe0)===0xc0){
+      if(audioEnd!==undefined)assert.equal(pts,audioEnd,`missing AAC at PES ${audio}, expected ${audioEnd}, got ${pts}`);
+      audioEnd=pts+frame;
+      audio++;
+    }else if((pes[3]&0xf0)===0xe0){
+      // Even if the Host retargets right after this picture, the receiver
+      // must already have audio covering its presentation instant.
+      if(audioEnd===undefined||audioEnd<=pts)uncovered++;
+      video++;
+    }
+  }
+  assert.ok(audio>100&&video>100,'both tracks captured across the transitions');
+  assert.equal(uncovered,0,'video sent ahead of its corresponding AAC');
+}
+
 // L2, the composited cast: the same receiver path with the video re-encoded
 // under the Host's overlay. Linux packages no H.264 encoder, so this is the
 // companion's software MPEG-2 transcode; platform hardware encoders share
@@ -175,6 +202,12 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   const cast=await runNative(binary,['--exact','native_host::purek::tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,180000,root);
   assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);
   const ts=path.join(env.BILIKARA_TEST_PUREK_HOME,'composited.ts');
+  // Demux first, so an older muxer grouping several ADTS frames per PES
+  // cannot produce a false positive for the actual cancellation gap.
+  const packets=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',
+    ['-v','error','-select_streams','a:0','-show_entries','packet=pts','-of','json',ts],process.env,30000);
+  assert.equal(packets.status,0,packets.stderr);
+  const aac=JSON.parse(packets.stdout).packets;
   const probe=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',['-v','error','-show_entries','stream=codec_name,width,height,start_time','-of','json',ts],process.env,30000);
   assert.equal(probe.status,0,probe.stderr);
   const streams=JSON.parse(probe.stdout).streams;
@@ -210,6 +243,34 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   const seconds=run=>pts[run.end]-pts[run.start]+(pts[run.end+1]??pts[run.end]+1/30)-pts[run.end];
   assert.deepEqual(runs.map(r=>r.kind),['video','paused','video','card','video','card','video'],JSON.stringify(runs.map(r=>[r.kind,seconds(r).toFixed(2)])));
   const [opening,held,resumed,card,next,manualCard]=runs;
+  // Use the decoded pixels to identify each silent segment independently of
+  // the producer. Compare in 90 kHz ticks. Each new AAC encoder emits one
+  // priming frame before the first picture, including on the following Play.
+  const failures=[];
+  for(const silent of [held,card,manualCard]){
+    const start=Math.round(pts[silent.start]*90000);
+    // Hold retains the 24000/1001 source cadence; Blank runs at 30 fps.
+    const last=Math.round(pts[silent.end]*90000);
+    const duration=last-Math.round(pts[silent.end-1]*90000);
+    assert.ok(Math.abs(duration-(silent===held?90000*1001/24000:3000))<=1);
+    const videoEnd=last+duration;
+    const nextAudio=Math.round(pts[silent.end+1]*90000)-1920;
+    const boundary=aac.findIndex(p=>p.pts>=nextAudio-1);
+    assert.ok(boundary>0&&Math.abs(aac[boundary].pts-nextAudio)<=1,'next Play priming AAC');
+    const audioEnd=aac[boundary-1].pts+1920;
+    const gap=aac[boundary].pts-audioEnd;
+    const tail=audioEnd-videoEnd;
+    t.diagnostic(`${silent.kind} at ${start} ticks: AAC gap ${gap/90} ms, audio minus picture ${tail/90} ms`);
+    if(gap!==0||tail< -1||tail>1920){
+      failures.push({kind:silent.kind,start,gapMs:gap/90,audioMinusVideoMs:tail/90});
+    }
+  }
+  assert.deepEqual(failures,[],'cancelled silent segments must cover the last picture and join without a gap');
+  for(let i=1;i<aac.length;i++){
+    const delta=aac[i].pts-aac[i-1].pts;
+    assert.equal(delta,1920,`AAC frame ${i} at ${aac[i].pts}: ${(delta-1920)/90} ms gap`);
+  }
+  checkCompositedSplices(readFileSync(ts));
   assert.ok(seconds(held)>1.8&&seconds(held)<3.6,`held picture ${seconds(held)}`);
   assert.ok(Math.abs(seconds(card)-3)<0.4,`3 s card ${seconds(card)}`);
   assert.ok(Math.abs(seconds(manualCard)-3)<0.4,`3 s manual Next card ${seconds(manualCard)}`);
@@ -223,10 +284,8 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   assert.ok(blue(next.end,[120,120,200,170])>0.95,'video elsewhere');
   // Audio on the same clock: 440 Hz, then +2 semitones, silence while held
   // and on the card, and the next song.
-  // Silence fills the short audio gaps at segment boundaries, so PCM time
-  // is packet time from the first audio packet.
   const audioStart=Number(streams.find(s=>s.codec_name==='aac').start_time);
-  const tone=await decodeTone(env.BILIKARA_TEST_PUREK_HOME,'composited',['-af','aresample=async=1:min_hard_comp=0.01']);
+  const tone=await decodeTone(env.BILIKARA_TEST_PUREK_HOME,'composited');
   const at=(frame,offset,length)=>{const start=pts[frame]+offset-audioStart;assert.ok(start>=0,'audio window inside the capture');return tone(start,start+length);};
   const begin=at(opening.start,0.6,0.4);
   assert.ok(Math.abs(begin.frequency-440)<4,`opening 440 Hz ${JSON.stringify(begin)}`);

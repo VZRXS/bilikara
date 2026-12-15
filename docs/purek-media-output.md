@@ -685,10 +685,17 @@ iOS 和桌面均由 Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提
 - **Host 操作**：暂停、继续、跳转、下一首、变调、延迟、音量和换音轨都只改变生成内容，不向电视发送 Pause、
   Seek 或新的地址。电视遥控器上的暂停会让 Host 也暂停（随后发送端让电视继续读取定格画面）。
 - **拼接**：每个片段（歌曲、定格、卡片）是一次 L2 生成，复用 L1 的音频处理和控制；片段的 PCR/PTS/DTS
-  整体平移到会话时钟上（`cast_session/splice.rs`），下一个片段从上一个片段最后的数据之后 50 毫秒开始，
+  整体平移到会话时钟上（`cast_session/splice.rs`），下一片段首个 AAC 帧紧接上一片段已送出的音频末端。
   每个片段以带 PAT/PMT 和 SPS/PPS（MPEG-2 为序列头）的关键帧开头。连续计数器由每个 HTTP 读者重写。
-  片段切换只发生在包之间，已发出的数据不会被截断；被取消片段中尚在复用器缓冲的音频（约 0.2 秒）会丢弃，
-  新片段的音频有短暂淡入。
+  L2 每帧 AAC 独立成 PES，每包排空复用器。先发覆盖视频呈现时刻的音频，再发该画面。
+  取消定格或卡片时，继续送出整帧静音，直到覆盖最后一帧的显示区间（按实际帧间距估计，最多多等约 100 ms 媒体时间）。
+  切换只在包之间生效，按直播缓冲区已接收的 AAC 末端续接，新片段的音频有短暂淡入。断开整个直播仍立即取消。
+- **诊断**：`diagnostics.cast.output` 和 `recent_outputs` 中的 `composite_timing` 只含数字。
+  `lead_ms` 是已生成音频末端相对会话时钟的领先量（不含电视缓冲），`min_lead_ms` 是约每 500 ms 采样的最小值。
+  `segments_finished` 统计已送出音频的结束片段，`last_audio_gap_us` 和 `total_audio_gap_us` 记录最近片段及累计的
+  AAC 时间戳缺口和末帧呈现时刻未被音频覆盖的时长。未发送的编码器预读和电视端实际播放状态不在统计范围内。
+  `silent_cuts` 是取消定格和卡片的次数，`last_silence_fill_us` 和 `total_silence_fill_us` 分别为最近一次及累计
+  在切换请求触发包之后多送的静音时长。此时音频已经覆盖末帧则记 0。
 - **编码**：会话画面在整场内固定，接收端解码器不会遇到尺寸变化。
   - **平台编码器**（外部单元）：Android 用 MediaCodec 解码到 SurfaceTexture，OpenGL ES 画视频和覆盖层到
     H.264 编码器的输入 Surface，MediaCodec 硬件编码；画面不经过 CPU。定格和卡片也走同一条 GPU 管线

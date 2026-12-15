@@ -3005,7 +3005,9 @@ async fn play_show(
     let mut last_health_probe = None;
     let teardown = |running: Option<Running>| async move {
         if let Some(r) = running {
+            let shared = r.show.shared.clone();
             r.show.stop().await;
+            trace.composite_timing(r.output, shared.timing());
             trace.complete_output(r.output, Default::default());
         }
     };
@@ -3318,6 +3320,7 @@ async fn play_show(
             // The Host's position follows what the receiver shows.
             if Instant::now() >= next_observation {
                 next_observation = Instant::now() + Duration::from_millis(500);
+                trace.composite_timing(r.output, r.show.shared.timing());
                 let snap = with_app(|app| app.native_cast_input())?;
                 update(id, |s| s.delivered |= delivered);
                 if let Some(item) = &snap.current_item {

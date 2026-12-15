@@ -7,9 +7,86 @@ pub(super) const PACKET: usize = 188;
 /// 33-bit PCR base / PTS / DTS arithmetic.
 const WRAP: i64 = 1 << 33;
 
-/// Microseconds to 90 kHz ticks.
+/// Round nonnegative times as the muxer does, including at AAC boundaries.
 pub(super) fn ticks(us: i64) -> i64 {
-    us * 9 / 100
+    (us * 9 + 50) / 100
+}
+
+fn micros(ticks: i64) -> i64 {
+    (ticks * 100 + 4) / 9
+}
+
+// The L2 companion emits exactly one 1024-sample, 48 kHz AAC frame per
+// PES. Track accepted PES, not AVIO chunks (even one frame can span chunks).
+const AAC_TICKS: i64 = 1024 * 90_000 / 48_000;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct SegmentClock {
+    first_audio: Option<i64>,
+    audio_end: i64,
+    video_pts: Option<i64>,
+    frame_ticks: Option<i64>,
+    drain_from: Option<i64>,
+    missing: i64,
+}
+
+impl SegmentClock {
+    fn observe(&mut self, stream: u8, pts: i64) {
+        match stream {
+            0xc0..=0xdf => {
+                if self.first_audio.is_some() {
+                    self.missing += (pts - self.audio_end).max(0);
+                } else {
+                    self.first_audio = Some(pts);
+                }
+                self.audio_end = pts + AAC_TICKS;
+            }
+            0xe0..=0xef => {
+                if let Some(prev) = self.video_pts {
+                    if pts <= prev {
+                        return;
+                    }
+                    self.frame_ticks = Some(pts - prev);
+                }
+                self.video_pts = Some(pts);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn end_us(&self, offset_us: i64) -> Option<i64> {
+        Some(micros(
+            ticks(offset_us) + self.audio_end - self.first_audio?,
+        ))
+    }
+
+    /// Hold may retain the source cadence. Use the actual frame interval
+    /// when available and the show rate for a single picture. A one-tick
+    /// tolerance handles rounding of fractional frame rates.
+    pub(super) fn drain_silence(&mut self) -> bool {
+        let Some(pts) = self.video_pts else {
+            return false;
+        };
+        let from = *self.drain_from.get_or_insert(self.audio_end);
+        let frame = self.frame_ticks.unwrap_or(90_000 / 30);
+        // Bound the wait even on malformed or stalled encoder timestamps.
+        self.audio_end + 1 >= pts + frame || self.audio_end - from >= 9_000
+    }
+
+    pub(super) fn silence_fill_us(&self) -> Option<i64> {
+        Some(micros(self.audio_end - self.drain_from?))
+    }
+
+    pub(super) fn audio_gap_us(&self) -> i64 {
+        let end = self.video_pts.unwrap_or_default();
+        let uncovered = if self.drain_from.is_some() {
+            // Allow one tick of cadence rounding, as in drain_silence.
+            (end + self.frame_ticks.unwrap_or(90_000 / 30) - self.audio_end - 1).max(0)
+        } else {
+            (end - self.audio_end).max(0)
+        };
+        micros(self.missing + uncovered)
+    }
 }
 
 fn add(value: i64, offset: i64) -> i64 {
@@ -36,7 +113,7 @@ fn write_timestamp(b: &mut [u8], value: i64) {
 /// Shifts every PCR and PES PTS/DTS in whole TS packets by `offset` 90 kHz
 /// ticks. PSI and payload bytes are untouched. Returns false for bytes that
 /// are not whole, synchronized packets.
-pub(super) fn shift(bytes: &mut [u8], offset: i64) -> bool {
+pub(super) fn shift(bytes: &mut [u8], offset: i64, clock: &mut SegmentClock) -> bool {
     if !bytes.len().is_multiple_of(PACKET) {
         return false;
     }
@@ -85,7 +162,9 @@ pub(super) fn shift(bytes: &mut [u8], offset: i64) -> bool {
         }
         let flags = pes[7] >> 6;
         if flags & 2 != 0 {
-            let value = add(read_timestamp(&pes[9..14]), offset);
+            let pts = read_timestamp(&pes[9..14]);
+            clock.observe(pes[3], pts);
+            let value = add(pts, offset);
             write_timestamp(&mut pes[9..14], value);
         }
         if flags == 3 {
@@ -99,6 +178,44 @@ pub(super) fn shift(bytes: &mut [u8], offset: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shift(bytes: &mut [u8], offset: i64) -> bool {
+        super::shift(bytes, offset, &mut SegmentClock::default())
+    }
+
+    #[test]
+    fn splice_counts_actual_aac_gaps_and_carries_fractional_frame_time() {
+        let mut offset = 0;
+        for _ in 0..300 {
+            let mut clock = SegmentClock::default();
+            clock.observe(0xc0, 90_000);
+            clock.observe(0xe0, 91_919);
+            assert_eq!(clock.audio_gap_us(), 0);
+            offset = clock.end_us(offset).unwrap();
+        }
+        assert_eq!(offset, 6_400_000);
+        let mut clock = SegmentClock::default();
+        clock.observe(0xc0, 90_000);
+        clock.observe(0xc0, 93_840);
+        clock.observe(0xe0, 96_660);
+        assert_eq!(clock.audio_gap_us(), 31_333);
+    }
+
+    #[test]
+    fn cancelled_silence_drains_whole_aac_frames_through_the_last_picture() {
+        let mut clock = SegmentClock::default();
+        clock.observe(0xc0, 90_000);
+        clock.observe(0xe0, 90_000);
+        clock.observe(0xc0, 91_920);
+        clock.observe(0xe0, 93_750); // 24 fps hold
+        assert!(!clock.drain_silence());
+        clock.observe(0xc0, 93_840);
+        assert!(!clock.drain_silence());
+        clock.observe(0xc0, 95_760);
+        assert!(clock.drain_silence());
+        assert_eq!(clock.silence_fill_us(), Some(42_667));
+        assert_eq!(clock.end_us(0), Some(85_333));
+    }
 
     /// A video PES start with PCR, PTS and DTS, and a PAT.
     fn packets(pts: i64, dts: i64, pcr: i64) -> Vec<u8> {

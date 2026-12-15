@@ -257,6 +257,19 @@ pub(crate) struct LiveConsumption {
     pub outcome: &'static str,
 }
 
+/// L2 producer clock relative to the live session, without receiver buffering.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub(crate) struct CompositeTiming {
+    pub lead_ms: i64,
+    pub min_lead_ms: Option<i64>,
+    pub segments_finished: u64,
+    pub silent_cuts: u64,
+    pub last_silence_fill_us: i64,
+    pub total_silence_fill_us: i64,
+    pub last_audio_gap_us: i64,
+    pub total_audio_gap_us: i64,
+}
+
 /// How a file output reached its start position after a restart: plain
 /// seconds and fixed codes, no paths or titles.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
