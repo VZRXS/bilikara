@@ -7,7 +7,6 @@ use crate::experimental_libav::{
     cast_mux::{CastPacing, CastStart, CastSummary},
     live_audio::{Control, Event},
 };
-use std::time::Instant;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
@@ -26,12 +25,11 @@ pub(super) fn generate(
         let CastPacing::Realtime { burst } = producer.pacing() else {
             unreachable!()
         };
-        // The ring starts its own clock in start(). Starting ours afterwards
-        // and retaining 100ms headroom cannot spend preparation time as lead.
+        // Use the ring's active clock, retaining the existing headroom.
         let lead = burst
             .min(Duration::from_secs(2))
             .saturating_sub(Duration::from_millis(100));
-        let mut began = None;
+        let mut started = false;
         let mut bytes_written = 0_u64;
         let paths = input
             .tracks
@@ -58,7 +56,7 @@ pub(super) fn generate(
                         has_b_frames: facts.has_b_frames,
                         audio_transcoded: true,
                     });
-                    began = Some(Instant::now());
+                    started = result.is_ok();
                     result.is_ok()
                 }
                 Event::Data {
@@ -66,9 +64,9 @@ pub(super) fn generate(
                     time_us,
                     key,
                 } => {
-                    let Some(began) = began else {
+                    if !started {
                         return false;
-                    };
+                    }
                     let due = match pacing_due(time_us, lead) {
                         Ok(due) => due,
                         Err(error) => {
@@ -76,16 +74,9 @@ pub(super) fn generate(
                             return false;
                         }
                     };
-                    while began.elapsed() < due {
-                        if stream.cancellation().load(Ordering::Acquire) {
-                            return false;
-                        }
-                        thread::sleep(
-                            (due - began.elapsed().min(due)).min(Duration::from_millis(10)),
-                        );
-                    }
                     bytes_written = bytes_written.saturating_add(bytes.len() as u64);
-                    bytes_written <= media::MAX_BYTES && producer.push(bytes, time_us, key).is_ok()
+                    bytes_written <= media::MAX_BYTES
+                        && producer.push_paced(bytes, time_us, key, due).is_ok()
                 }
             },
             &mut || {

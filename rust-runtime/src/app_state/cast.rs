@@ -54,9 +54,28 @@ pub enum Vendor {
     Dolphinstar,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LivePause {
+    #[default]
+    Unknown,
+    InPlace,
+    TryKeepalive,
+    Keepalive,
+    Rebuild,
+}
+
+impl LivePause {
+    fn unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Device {
+    #[serde(skip_serializing_if = "LivePause::unknown")]
+    pub(crate) live_pause: LivePause,
     pub last_used: u64,
     pub vendor_class: Vendor,
     pub mode: Mode,
@@ -199,7 +218,8 @@ impl AppState {
                     (
                         d.mode != Mode::Auto
                             || d.learned_mode.is_some()
-                            || d.learned_variant.is_some(),
+                            || d.learned_variant.is_some()
+                            || !d.live_pause.unknown(),
                         d.last_used,
                     )
                 })
@@ -284,13 +304,17 @@ mod tests {
             let mut prefs = Preferences::default();
             let device: Device = serde_json::from_value(serde_json::json!({
                 "live_pause": learned, "learned_mode": "live"
-            })).unwrap();
+            }))
+            .unwrap();
             prefs.devices.insert(key.into(), device);
             std::fs::create_dir_all(&root).unwrap();
             storage::Storage::load(&root).0.save(&prefs).unwrap();
             let (_, restored) = storage::Storage::load(&root);
             assert_eq!(restored, prefs);
-            assert_eq!(serde_json::to_value(restored.devices.get(key).unwrap()).unwrap()["live_pause"], learned);
+            assert_eq!(
+                serde_json::to_value(restored.devices.get(key).unwrap()).unwrap()["live_pause"],
+                learned
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -416,6 +440,7 @@ mod tests {
             learned_at: Some("2026-11-15T00:00:00Z".into()),
             self_test_report_version: Some(1),
             picture: Picture::Pure,
+            live_pause: LivePause::Unknown,
         };
         app.cast_set_device(key, revision, device.clone()).unwrap();
         assert_eq!(

@@ -524,7 +524,17 @@ Windows 11 24H2 起只查询[实时连接质量](https://learn.microsoft.com/en-
   变调、音画延迟和音轨写进文件（见“文件模式中的 L1”）：设置为中性时仍是 T3 的原样拷贝，
   否则由 L1 全速渲染；设置改变后重新生成并发布新 URI。
 - **模式 L（直播）**：无 Content-Length、忽略所有 Range、`Accept-Ranges: none`。每个读者从播放点之前最近的
-  关键帧加入，按读者重写 continuity counter。暂停／恢复重建 URI；跳转（`/api/cast/command` 与
+  关键帧加入，按读者重写 continuity counter。纯媒体 L0/L1 直播优先用 SOAP Pause 和 Play 保留 URI，
+  接收端遥控器暂停和继续也同步冻结和恢复媒体时钟。暂停期间生产者、环形缓冲和 HTTP 读者都停在原位，
+  不累计写超时和消费看门狗时间，解除缓存下载限速。暂停中更改音调、延迟或音轨，继续时重建。
+  Pause 被拒（含 701）、4 秒内未确认 PAUSED、读者断开、暂停达到 120 秒或继续后 6 秒内未恢复
+  PLAYING 和媒体写出时，退回 Stop 和从暂停位置重建。此前已确认接收端能报告有效进度的，还要看到
+  RelTime 前进。暂停超过上限只释放资源，仍等用户继续。
+  稳定设备的 `cast-devices.json` 记录 `live_pause`。默认不保活，静默至少 8 秒后读者断开才记
+  `try_keepalive`，下次暂停每秒发送一个不带 PCR 的 TS 空包。成功后记 `keepalive` 或 `in_place`，
+  不支持时记 `rebuild`。暂停时长上限和设置变更不影响设备学习。诊断中的 `live_pause` 仅记录
+  方式、回落原因、暂停毫秒数、继续到恢复推进的毫秒数和设备学习结果。
+  跳转（`/api/cast/command` 与
   `/api/player/control`）不向接收端发 SOAP Seek：播放中在目标位置重建生产者和 URI，从目标之前最近的关键帧开始，
   位置按新流的实际起点计；暂停中只记录目标，恢复时从该位置重建。
 - **视频编码**：两种模式都只转发 H.264。HEVC／AV1 缓存在开播预检或合流时返回

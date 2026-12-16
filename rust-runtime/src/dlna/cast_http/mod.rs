@@ -1194,6 +1194,54 @@ async fn rendered(writer: &Writer<'_>, growth: &Growth, position: u64) -> Result
     }
 }
 
+// Sleep against the generation clock. Only inject a null packet between
+// complete TS chunks, never into an in-flight (possibly short) socket write.
+async fn live_due(
+    writer: &mut Writer<'_>,
+    stream: &LiveStream,
+    target: Duration,
+) -> Result<(), Reason> {
+    loop {
+        let changed = stream.wake.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let (now, frozen) = stream.clock();
+        if stream.cancellation().load(Ordering::Acquire) {
+            return Err(Reason::GenerationEnded);
+        }
+        if let Some(keepalive) = frozen {
+            let mut byte = [0u8; 1];
+            let send_null = writer
+                .wait(async {
+                    tokio::select! {
+                        _ = changed => Ok(false),
+                        result = writer.socket.peek(&mut byte) => match result {
+                            Ok(0) | Err(_) => Err(Reason::PeerClosed),
+                            // There is no second request on this close-delimited response.
+                            Ok(_) => Err(Reason::WriteError),
+                        },
+                        _ = tokio::time::sleep(Duration::from_secs(1)), if keepalive => Ok(true),
+                    }
+                })
+                .await??;
+            if send_null && stream.clock().1 == Some(true) {
+                writer.keepalive().await?;
+            }
+        } else if now < target {
+            writer
+                .wait(async {
+                    tokio::select! {
+                        _ = changed => (),
+                        _ = tokio::time::sleep(target - now) => (),
+                    }
+                })
+                .await?;
+        } else {
+            return Ok(());
+        }
+    }
+}
+
 async fn serve_live(
     writer: &mut Writer<'_>,
     stream: &LiveStream,
@@ -1202,7 +1250,7 @@ async fn serve_live(
     let mut cursor = live::Cursor::new();
     let mut continuity = continuity::Continuity::new();
     let mut origin = None;
-    let mut clock = tokio::time::Instant::now();
+    let mut clock = Duration::ZERO;
     loop {
         // Register before inspecting the ring: no notification can be lost
         // between the empty check and awaiting new producer data.
@@ -1236,12 +1284,12 @@ async fn serve_live(
                     origin = None;
                 }
                 let start = *origin.get_or_insert_with(|| {
-                    clock = tokio::time::Instant::now();
+                    clock = stream.clock().0;
                     playback_us
                 });
                 let delay = Duration::from_micros(time_us.saturating_sub(start).max(0) as u64)
                     .saturating_sub(stream.options.burst);
-                writer.wait(tokio::time::sleep_until(clock + delay)).await?;
+                live_due(writer, stream, clock + delay).await?;
                 // All continuations of this PES unit are pinned. Eviction or
                 // lag can only change the cursor after this complete unit.
                 for bytes in chunks {
@@ -1259,7 +1307,11 @@ async fn serve_live(
                 }
             }
             live::Read::Wait => {
-                writer.wait(notified).await?;
+                if stream.clock().1.is_some() {
+                    live_due(writer, stream, Duration::ZERO).await?;
+                } else {
+                    writer.wait(notified).await?;
+                }
             }
             live::Read::End(result) => {
                 return result.map_err(|error| {

@@ -8,6 +8,15 @@ macro_rules! choices {
         pub enum $name { $($v),+ }
     }
 }
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct LivePauseFacts {
+    pub method: &'static str,
+    pub fallback: Option<&'static str>,
+    pub duration_ms: u64,
+    pub resume_ms: Option<u64>,
+    pub learned: crate::app_state::cast::LivePause,
+}
+
 choices!(TargetKind {
     Purek,
     Generic,

@@ -33,6 +33,8 @@ pub(super) struct Output {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_consumption: Option<LiveConsumption>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_pause: Option<LivePauseFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub composite_timing: Option<CompositeTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_restart: Option<FileRestart>,
@@ -89,6 +91,7 @@ impl Output {
             mime: config.mime,
             preflight: config.preflight,
             live_consumption: None,
+            live_pause: None,
             composite_timing: None,
             file_restart: None,
             started_ms: at,
@@ -313,6 +316,9 @@ impl Output {
             "stop_unconfirmed": self.actions.iter().any(|e| e.stage == "stop_unconfirmed")});
         if let Value::Object(playback) = json!(self.playback) {
             summary.as_object_mut().unwrap().extend(playback);
+        }
+        if let Some(pause) = &self.live_pause {
+            summary["live_pause"] = json!(pause);
         }
         if let Some(live) = &self.live_consumption {
             summary["live_consumption"] = json!(live);

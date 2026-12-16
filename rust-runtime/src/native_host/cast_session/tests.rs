@@ -507,6 +507,7 @@ struct ReceiverState {
     ignore_pause: bool,
     ignore_resume: bool,
     pull_timeout: Option<Duration>,
+    captured_ts: Option<Vec<u8>>,
     description_resource: Option<&'static str>,
     fault_on: Option<&'static str>,
     volume_service: bool,
@@ -592,6 +593,7 @@ impl Receiver {
             ignore_pause: false,
             ignore_resume: false,
             pull_timeout: None,
+            captured_ts: None,
             description_resource: None,
             fault_on: None,
             volume_service: false,
@@ -921,6 +923,10 @@ impl Receiver {
                                                     }
                                                     let mut state = shared.lock().unwrap();
                                                     state.bytes += n as u64;
+                                                    if let Some(ts) = &mut state.captured_ts {
+                                                        assert!(ts.len() + n <= 16 * 1024 * 1024);
+                                                        ts.extend_from_slice(&data[..n]);
+                                                    }
                                                     if std::mem::take(&mut state.cut_pull) {
                                                         break;
                                                     }

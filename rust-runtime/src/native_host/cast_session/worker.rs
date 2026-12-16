@@ -1587,7 +1587,10 @@ impl FileReopen {
     }
 }
 
+mod live_pause;
+
 struct Output {
+    hold: Option<live_pause::Hold>,
     reopen: FileReopen,
     consumption: ConsumptionWatch,
     track: Track,
@@ -2296,6 +2299,13 @@ async fn play_session(
                     app.native().cast.playback_generation,
                 ))
             })?;
+            let pause = live_pause::Session {
+                id, connection, client: &client, endpoint: &endpoint, trace, cancel, renderer: &renderer,
+            };
+            if out.hold.is_some() && control.is_none() && pause.tick(out).await? {
+                control = Some(Control::Play);
+                update(id, |s| s.control_busy = true);
+            }
             // An L1 track switch keeps the program. The producer adopts it when
             // it renders the track (or nothing is streaming: Play rebuilds);
             // any other cached variant restarts the stream at the position.
@@ -2366,8 +2376,21 @@ async fn play_session(
                 update(id, |s| s.file_regenerating = regenerating);
             }
             if let Some(control) = control {
+                if matches!(control, Control::Play) && out.paused && out.hold.is_some()
+                    && pause.play(out, false).await?
+                {
+                    monitor = TransportMonitor::default();
+                    last_response = Instant::now();
+                    next_poll = last_response;
+                    stopped = 0;
+                    poll_failures = 0;
+                    update(id, |s| s.control_busy = s.control.is_some());
+                    continue;
+                }
                 if !matches!(control, Control::Probe) {
-                    out.consumption.reset();
+                    if !matches!(control, Control::Pause) || out.live.is_none() {
+                        out.consumption.reset();
+                    }
                     update(id, |s| s.file_sample = None);
                     out.reopen.pending = None;
                 }
@@ -2388,18 +2411,11 @@ async fn play_session(
                     Control::Pause if out.paused => {}
                     Control::Play if !out.paused => {}
                     Control::Pause if out.live.is_some() => {
-                        let _ = record(trace, connection, Some(out.id), soap(client.stop(cancel)).await);
-                        if let Some(live) = out.live.take() {
-                            live.stop().await;
-                        }
-                        endpoint.clear_generation();
-                        out.paused = true;
-                        out.clock_running = false;
-                        out.intentional_stop = true;
-                        update(id, |s| {
-                            s.paused = true;
-                            s.receiver_state = Some("paused");
-                        });
+                        pause.pause(out, false).await?;
+                        last_response = Instant::now();
+                        poll_failures = 0;
+                        stopped = 0;
+                        next_poll = last_response;
                     }
                     // Play with stale file settings rebuilds (the arm below).
                     Control::Pause | Control::Play
@@ -2432,9 +2448,10 @@ async fn play_session(
                             }
                         }
                     }
-                    // A paused live output has no stream (Pause stopped it):
-                    // keep the target for the rebuild that Play performs.
+                    // A seek invalidates the retained bytes. Keep the target
+                    // for the normal rebuild on Play.
                     Control::Seek(position) if mode == Mode::Live && out.paused => {
+                        pause.rebuild(out, "seek").await?;
                         out.start = position;
                         update(id, |s| s.position = position);
                     }
@@ -2571,7 +2588,9 @@ async fn play_session(
                 ));
             }
             if Instant::now() >= next_poll {
-                next_poll = Instant::now() + Duration::from_secs(2);
+                let resuming = out.hold.as_ref().is_some_and(live_pause::Hold::resuming);
+                next_poll = Instant::now() + if resuming { Duration::from_millis(250) } else { Duration::from_secs(2) };
+                let poll_limit = || out.hold.as_ref().map_or(MONITOR_TIMEOUT, live_pause::Hold::poll_limit);
                 // T2 retains its 5s per-request bound. The session gives a
                 // monitor RPC and a command 4s. Check pending commands every
                 // 20ms; dropping a poll future aborts its HTTP request.
@@ -2581,7 +2600,7 @@ async fn play_session(
                     biased;
                     _ = cancel.cancelled() => break,
                     _ = command_pending(id) => { next_poll = Instant::now(); continue; },
-                    result = tokio::time::timeout(MONITOR_TIMEOUT, candidate.poll(&client, cancel)) =>
+                    result = tokio::time::timeout(poll_limit(), candidate.poll(&client, cancel)) =>
                         result.unwrap_or_else(|_| candidate.timed_out()),
                 };
                 let transport_observed_at = Instant::now();
@@ -2597,7 +2616,7 @@ async fn play_session(
                         biased;
                         _ = cancel.cancelled() => break,
                         _ = command_pending(id) => { next_poll = Instant::now(); continue; },
-                        result = tokio::time::timeout(MONITOR_TIMEOUT, out.track.position(&client, cancel)) => result,
+                        result = tokio::time::timeout(poll_limit(), out.track.position(&client, cancel)) => result,
                     };
                     let relation = result.as_ref().map(|(_, relation)| *relation).unwrap_or_default();
                     verified = matches!(relation, TrackRelation::Same | TrackRelation::Alias);
@@ -2697,7 +2716,8 @@ async fn play_session(
                                     };
                                     out.last_position = position;
                                     out.position_usable = usable;
-                                    if let Some(p) = measured && (usable || terminal && p >= old_position) {
+                                    if let Some(p) = measured && (usable || terminal && p >= old_position)
+                                        && out.hold.is_none() && !out.intentional_stop {
                                         update(id, |s| s.position = bounded_position(p, s.duration));
                                         if advances { out.start = p; out.began = Instant::now(); }
                                     }
@@ -2804,14 +2824,30 @@ async fn play_session(
                 if let Some(state) = sample.state {
                     // Hardware controls are observations too: the receiver, not
                     // the last submitted API command, owns the pause state.
-                    if matches!(state, TransportState::Playing | TransportState::Paused)
+                    if resuming {
+                        if let Some(hold) = &mut out.hold {
+                            hold.playing = state == TransportState::Playing;
+                        }
+                    } else if !out.intentional_stop && matches!(state, TransportState::Playing | TransportState::Paused)
                         && out.paused != (state == TransportState::Paused)
                     {
-                        out.paused = state == TransportState::Paused;
-                        if out.paused { out.end_progress = EndProgress::default(); }
-                        out.start = with_app(|app| Ok(app.native().cast.position))?;
-                        out.began = Instant::now();
-                        update(id, |s| s.paused = out.paused);
+                        if out.live.is_some() {
+                            if state == TransportState::Paused {
+                                pause.pause(out, true).await?;
+                            } else if !pause.play(out, true).await? {
+                                update(id, |s| {
+                                    s.control = s.control.take().or(Some(Control::Play));
+                                    s.control_busy = true;
+                                });
+                                continue;
+                            }
+                        } else {
+                            out.paused = state == TransportState::Paused;
+                            if out.paused { out.end_progress = EndProgress::default(); }
+                            out.start = with_app(|app| Ok(app.native().cast.position))?;
+                            out.began = Instant::now();
+                            update(id, |s| s.paused = out.paused);
+                        }
                     }
                     trace.transport(
                         out.id,
@@ -2825,7 +2861,7 @@ async fn play_session(
                         out.seen_playing = true;
                         stopped = 0;
                     }
-                    if terminal || tail_playing {
+                    if (terminal || tail_playing) && out.hold.is_none() {
                         let observed = sample.operation.as_ref().is_some_and(|op| op.result.as_ref().is_ok_and(|observed| *observed == state));
                         let delivery = endpoint.diagnostics();
                         let delivery_started = delivery.generation == Some(out.generation) && delivery.bytes_written > 0;
@@ -5331,6 +5367,7 @@ async fn start_output_once(
         return Err(e);
     }
     Ok(Output {
+        hold: None,
         track,
         id: output_id,
         generation,

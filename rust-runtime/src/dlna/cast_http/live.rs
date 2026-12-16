@@ -101,7 +101,23 @@ struct Ring {
     finished: bool,
     error: Option<LiveError>,
     began: Option<tokio::time::Instant>,
+    frozen: Option<(tokio::time::Instant, bool)>,
+    resumed: Option<tokio::time::Instant>,
     pes: continuity::PesBoundary,
+}
+
+impl Ring {
+    fn elapsed(&self) -> Duration {
+        self.began.map_or(Duration::ZERO, |start| {
+            self.frozen
+                .map_or_else(tokio::time::Instant::now, |(at, _)| at)
+                .saturating_duration_since(start)
+        })
+    }
+
+    fn playback_us(&self) -> i64 {
+        self.elapsed().as_micros().min(self.last_time as u128) as i64
+    }
 }
 
 /// Shared reader/cancellation handle. Only its unique producer can write.
@@ -127,6 +143,7 @@ struct Ring {
 pub struct LiveStream {
     pub(super) options: LiveOptions,
     ring: Mutex<Ring>,
+    producer_wake: std::sync::Condvar,
     pub(super) wake: Notify,
     stop: AtomicBool,
 }
@@ -177,6 +194,24 @@ impl LiveProducer {
         )
     }
 
+    pub(crate) fn push_paced(
+        &mut self,
+        bytes: &[u8],
+        time_us: i64,
+        key: bool,
+        due: Duration,
+    ) -> Result<(), LiveError> {
+        self.stream.push_when(
+            CastEvent::Data {
+                bytes,
+                time_us,
+                key,
+            },
+            true,
+            Some(due),
+        )
+    }
+
     /// Borrow for native callbacks (including next's L1). Generation retirement
     /// sets this flag even while no bytes are being produced. Never clear it.
     pub fn cancellation(&self) -> &AtomicBool {
@@ -197,9 +232,8 @@ impl LiveProducer {
     }
 
     /// Consume the unique writer on a worker thread for T3 generation.
-    /// T3 enforces realtime pacing before invoking this internal event sink;
-    /// its own Start clock precedes delivery to the ring by callback overhead.
-    /// External writers instead use `start` / `push` and the ring's lead check.
+    /// Pace the mux callback here so T3's standalone wall clock cannot run
+    /// ahead of this generation while the receiver is paused.
     pub fn generate(
         mut self,
         probe: &LibavMetadataProbe,
@@ -208,10 +242,19 @@ impl LiveProducer {
     ) -> Result<CastSummary, ProbeError> {
         let result = probe.cast_ts_with_events(
             inputs,
-            self.pacing(),
+            CastPacing::FullSpeed,
             max_bytes,
             self.cancellation(),
-            &mut |event| self.stream.push_event(event, false).is_ok(),
+            &mut |event| {
+                let due = match &event {
+                    CastEvent::Start(_) => None,
+                    CastEvent::Data { time_us, .. } => Some(
+                        Duration::from_micros((*time_us).max(0) as u64)
+                            .saturating_sub(self.stream.options.burst),
+                    ),
+                };
+                self.stream.push_when(event, true, due).is_ok()
+            },
         );
         self.stream.finish(result.is_ok());
         self.finished = true;
@@ -296,6 +339,7 @@ impl LiveStream {
         Ok(Self {
             options,
             ring: Mutex::new(Ring::default()),
+            producer_wake: std::sync::Condvar::new(),
             wake: Notify::new(),
             stop: AtomicBool::new(false),
         })
@@ -313,12 +357,38 @@ impl LiveStream {
         self.push_event(event, false)
     }
 
-    /// Nonblocking T3 callback adapter. Bounded copies only, no client IO.
     fn push_event(&self, event: CastEvent<'_>, enforce_lead: bool) -> Result<(), LiveError> {
-        if self.stop.load(Ordering::Acquire) {
-            return Err(LiveError::Cancelled);
-        }
+        self.push_when(event, enforce_lead, None)
+    }
+
+    // L0/L1 wait on the very clock used for admission, under the same lock.
+    // A pause cannot race the next eviction. External push stays nonblocking.
+    fn push_when(
+        &self,
+        event: CastEvent<'_>,
+        enforce_lead: bool,
+        due: Option<Duration>,
+    ) -> Result<(), LiveError> {
         let mut r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(target) = due {
+            while !self.stop.load(Ordering::Acquire) && !r.finished && r.start.is_some() {
+                if r.frozen.is_some() {
+                    r = self
+                        .producer_wake
+                        .wait(r)
+                        .unwrap_or_else(|e| e.into_inner());
+                } else if let Some(delay) = target.checked_sub(r.elapsed()).filter(|d| !d.is_zero())
+                {
+                    r = self
+                        .producer_wake
+                        .wait_timeout(r, delay)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                } else {
+                    break;
+                }
+            }
+        }
         if self.stop.load(Ordering::Acquire) {
             return Err(LiveError::Cancelled);
         }
@@ -370,10 +440,7 @@ impl LiveStream {
         }
         if enforce_lead
             && Duration::from_micros(time_us as u64)
-                > r.began
-                    .expect("validated Start")
-                    .elapsed()
-                    .saturating_add(self.options.burst)
+                > r.elapsed().saturating_add(self.options.burst)
         {
             return Err(LiveError::ProducerAhead);
         }
@@ -441,15 +508,50 @@ impl LiveStream {
             r.finished = true;
             r.error = Some(LiveError::Cancelled);
         }
+        self.producer_wake.notify_all();
         self.wake.notify_waiters();
     }
 
     pub(super) fn playback_us(&self) -> i64 {
-        let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-        r.began
-            .map_or(0, |t| t.elapsed().as_micros().min(i64::MAX as u128) as i64)
-            .min(r.last_time)
+        self.ring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .playback_us()
     }
+
+    /// One generation owns one active-time clock. Keep the ring, PTS and
+    /// reader cursors intact; only the clock origin moves on resume.
+    pub(crate) fn set_paused(&self, paused: bool, keepalive: bool) {
+        let mut r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let now = tokio::time::Instant::now();
+        if paused {
+            r.frozen.get_or_insert((now, keepalive));
+        } else if let Some((at, _)) = r.frozen.take() {
+            if let Some(start) = &mut r.began {
+                *start += now.saturating_duration_since(at.max(*start));
+            }
+            r.resumed = Some(now);
+        }
+        drop(r);
+        self.producer_wake.notify_all();
+        self.wake.notify_waiters();
+    }
+
+    pub(super) fn clock(&self) -> (Duration, Option<bool>) {
+        let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        (r.elapsed(), r.frozen.map(|(_, keep)| keep))
+    }
+
+    pub(super) fn write_deadline(&self, deadline: tokio::time::Instant) -> tokio::time::Instant {
+        let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        if r.frozen.is_some() {
+            tokio::time::Instant::now() + super::WRITE_STALL
+        } else {
+            r.resumed
+                .map_or(deadline, |at| deadline.max(at + super::WRITE_STALL))
+        }
+    }
+
     pub fn snapshot(&self) -> LiveSnapshot {
         let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         LiveSnapshot {
@@ -482,12 +584,10 @@ impl LiveStream {
         }
         // T3 starts its realtime clock at Start, with burst seconds of lead.
         // Its most recently generated key is ahead of playback, not a join.
-        let playback_us = r
-            .began
-            .map_or(0, |began| {
-                began.elapsed().as_micros().min(i64::MAX as u128) as i64
-            })
-            .min(r.last_time);
+        if r.frozen.is_some() {
+            return Read::Wait;
+        }
+        let playback_us = r.playback_us();
         let target = r
             .keys
             .iter()

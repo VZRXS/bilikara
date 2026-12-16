@@ -1201,6 +1201,78 @@ fn live_churn_counts_one_request_only_when_all_conditions_hold() {
 }
 
 #[test]
+fn live_pause_generation_cancel_wakes_paced_producer() {
+    let (stream, mut producer) = LiveStream::external(LiveOptions::default()).unwrap();
+    producer.start(start()).unwrap();
+    stream.set_paused(true, false);
+    let task = std::thread::spawn(move || {
+        producer.push_paced(&packet(256, 1, true), 0, true, Duration::ZERO)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!task.is_finished());
+    assert_eq!(stream.snapshot().buffered_bytes, 0);
+    stream.cancel();
+    assert_eq!(task.join().unwrap(), Err(LiveError::Cancelled));
+}
+
+#[test]
+fn live_pause_preserves_cursor_pcr_and_continuity_through_null_keepalive() {
+    run(async {
+        let endpoint = endpoint().await;
+        let stream = live(LiveOptions::default());
+        push(&stream, 0, 1, true);
+        // Leave a zero-length video PES in the ring until finish() below.
+        // Two finite PES packets fit in the initial burst and could both
+        // reach the socket before the test ever observes the first one.
+        let mut pending = packet(256, 2, false);
+        pending[16..18].fill(0);
+        stream
+            .push(CastEvent::Data {
+                bytes: &pending,
+                time_us: 40_000,
+                key: false,
+            })
+            .unwrap();
+        let media = endpoint
+            .publish_live(1, stream.clone(), TsMime::Mp2t)
+            .unwrap();
+        let mut response = request(&endpoint, "GET", &media.uri, "").await;
+        let mut first = [0u8; 188];
+        timeout(
+            Duration::from_secs(2),
+            response.socket.read_exact(&mut first),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(first[22], 1);
+        stream.set_paused(true, true);
+        let frozen = stream.clock().0;
+        let last_media = endpoint.reader_activity(1).unwrap().written;
+        stream.finish(true);
+        let mut null = [0u8; 188];
+        timeout(
+            Duration::from_secs(3),
+            response.socket.read_exact(&mut null),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&null[..4], &[0x47, 0x1f, 0xff, 0x10]);
+        assert_eq!(stream.clock().0, frozen);
+        assert_eq!(endpoint.reader_activity(1).unwrap().written, last_media);
+        stream.set_paused(false, false);
+        let body = response.body().await;
+        assert_eq!(body.len(), 188);
+        assert_eq!(&body[6..12], &packet(256, 2, false)[6..12]);
+        assert_eq!(body[22], 2);
+        assert_eq!(body[3] & 15, (first[3] + 1) & 15);
+        assert_eq!(body[5] & 0x80, 0, "unexpected discontinuity");
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
 fn live_default_five_second_burst_then_one_x_and_configurable_burst() {
     run(async {
         for (burst, times) in [

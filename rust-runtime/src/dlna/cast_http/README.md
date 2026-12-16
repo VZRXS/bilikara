@@ -10,8 +10,8 @@ After T3 has finalized a `CastFile`, call
 For live delivery, create `(stream, producer)` with `LiveStream::external`,
 call `publish_live(generation, stream.clone(), ts_mime)`, then consume the
 producer with `producer.generate(probe, inputs, max_generation_bytes)` on a
-worker thread. This uses T3's own realtime pacing before the internal callback;
-its clock starts immediately before delivering Start to the ring.
+worker thread. T3 delivers events at full speed. The callback paces each data
+event against the ring's media clock, which starts on Start.
 Do not cancel production when an individual reader disconnects.
 
 ### Growing files (file-mode L1 renders)
@@ -32,12 +32,14 @@ to stop. The file is otherwise served exactly like a finalized file.
 `LiveStream::external(options)` returns `(Arc<LiveStream>, LiveProducer)`.
 Publish the stream with `publish_live`, move the non-cloneable producer handle
 to its worker, call `producer.start(CastStart)` immediately before output, then
-forward `(bytes, time_us, key)` callbacks to `producer.push`. This uses the same
+forward `(bytes, time_us, key)` callbacks to `producer.push`. The L1 worker uses
+`push_paced` to wait for its due time on the same media clock. Both use the same
 ring, keyframe selection, complete-PES pinning and per-reader continuity rewrite
-as T3. It does not start L1 or change next's existing output pipeline.
+as T3.
 
-The producer owns pacing: use `producer.pacing()`'s burst lead. The ring checks
-external `push` against elapsed time since Start plus that burst, before any
+For nonblocking pushes the producer owns pacing. Use `producer.pacing()`'s
+burst lead. The ring checks external `push` against elapsed media time since
+Start plus that burst, before any
 buffer mutation or GOP eviction. Exceeding it returns terminal
 `LiveError::ProducerAhead`, preserves existing buffered data for diagnostics,
 and wakes readers with failure; it never silently moves the TV's join point.
@@ -100,7 +102,7 @@ File delivery has no pacing. CI reflects T3's audio conversion result.
 
 Live GET ignores every Range header, uses 200, no Content-Length/chunking,
 `Accept-Ranges: none` and `Connection: close`. A reader joins at the nearest
-keyframe at or before the wall-clock playback point, using the earliest retained
+keyframe at or before the media clock's playback point, using the earliest retained
 keyframe if necessary. The clock starts with T3's Start event; the generated
 head is normally five seconds ahead of that point and is never used as playback.
 The default five-second burst is configurable and shared with T3 pacing. The
@@ -119,6 +121,14 @@ Both bodies wait asynchronously on socket backpressure. Every successful write
 resets the progress deadline; only 15 continuous seconds with no write progress
 produces `write_stall`. There is no short SO_SNDTIMEO. Tokio explicitly manages
 accepted nonblocking sockets with readiness waits on Windows and other targets.
+
+A confirmed pure live Pause freezes producer deadlines, retention, reader
+pacing and lag checks together. On Play the ring shifts the clock origin by
+the held duration and wakes producers and readers. A blocked live write
+gets a fresh stall window after resume. A receiver with learned idle timeouts
+can get one TS null packet per second while paused, between complete units.
+These packets never count as media progress. Generation cancellation still
+wakes frozen producers and readers. File and composited output do not freeze.
 
 ## Bounds and diagnostics
 

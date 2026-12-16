@@ -797,6 +797,11 @@ impl SessionTrace {
         o.transition = Some(trace.clone());
         Some(trace)
     }
+    pub(crate) fn live_pause(&self, output: u64, facts: LivePauseFacts) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.live_pause = Some(facts);
+        }
+    }
     pub(crate) fn live_consumption(&self, output: u64, facts: LiveConsumption) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.live_consumption = Some(facts);

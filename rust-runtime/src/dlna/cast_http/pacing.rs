@@ -59,6 +59,29 @@ pub(crate) struct ReaderActivity {
 }
 
 impl CastEndpoint {
+    /// Preserve byte totals and media cursors, but never interpret paused
+    /// wall time as a slow write or low lead on the resumed stream.
+    pub(crate) fn resume_live_pacing(&self, generation: u64) {
+        let current = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(media) = current.media.as_ref().filter(|m| m.id == generation) {
+            let readers = media
+                .readers
+                .streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for reader in readers.iter().filter_map(Weak::upgrade) {
+                let mut progress = reader.lock();
+                progress.history.clear();
+                progress.low_since = None;
+                progress.writing = progress.writing.map(|_| Instant::now());
+            }
+        }
+    }
+
     pub(crate) fn reset_file_pacing(&self, generation: u64) {
         let current = self
             .shared

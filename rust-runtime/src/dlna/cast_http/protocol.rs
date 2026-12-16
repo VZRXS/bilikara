@@ -317,14 +317,30 @@ impl Writer<'_> {
         self.shared.diag.record(event);
     }
 
-    pub(super) async fn send(&mut self, mut data: &[u8], body: bool) -> Result<(), Reason> {
+    pub(super) async fn send(&mut self, data: &[u8], body: bool) -> Result<(), Reason> {
+        self.write_bytes(data, body, false).await
+    }
+
+    pub(super) async fn keepalive(&mut self) -> Result<(), Reason> {
+        let mut packet = [0xff; 188];
+        packet[..4].copy_from_slice(&[0x47, 0x1f, 0xff, 0x10]);
+        // Count network traffic, never media progress or first delivery.
+        self.write_bytes(&packet, false, true).await
+    }
+
+    async fn write_bytes(
+        &mut self,
+        mut data: &[u8],
+        body: bool,
+        keepalive: bool,
+    ) -> Result<(), Reason> {
         let mut deadline = tokio::time::Instant::now() + WRITE_STALL;
         while !data.is_empty() {
             let generation_cancel = self
                 .generation
                 .map(|g| g.cancel.clone())
                 .unwrap_or_default();
-            if let Some(reader) = &self.reader {
+            if !keepalive && let Some(reader) = &self.reader {
                 reader.writing();
             }
             let result = tokio::select! {
@@ -338,7 +354,17 @@ impl Writer<'_> {
                 result = tokio::time::timeout_at(deadline, self.socket.write(&data[..data.len().min(64 * 1024)])) => result,
             };
             let size = match result {
-                Err(_) => return Err(Reason::WriteStall),
+                Err(_) => {
+                    if (body || keepalive)
+                        && let Some(Body::Live(stream)) = self.generation.map(|g| &g.body)
+                    {
+                        deadline = stream.write_deadline(deadline);
+                        if deadline > tokio::time::Instant::now() {
+                            continue;
+                        }
+                    }
+                    return Err(Reason::WriteStall);
+                }
                 Ok(Ok(0)) => return Err(Reason::PeerClosed),
                 Ok(Ok(size)) => size,
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,

@@ -230,10 +230,20 @@ fn slow_header_flood_cannot_starve_valid_get_or_displace_active_gets() {
 
 #[test]
 fn single_large_write_progress_resets_stall_deadline() {
+    backpressured_write(false);
+}
+
+#[test]
+fn live_paused_mid_write_outlasts_the_stall_deadline() {
+    backpressured_write(true);
+}
+
+fn backpressured_write(paused: bool) {
     run(async {
         let endpoint = endpoint().await;
+        let stream = live(LiveOptions::default());
         endpoint
-            .publish_live(1, live(LiveOptions::default()), TsMime::Mp2t)
+            .publish_live(1, stream.clone(), TsMime::Mp2t)
             .unwrap();
         let generation = endpoint
             .shared
@@ -289,7 +299,17 @@ fn single_large_write_progress_resets_stall_deadline() {
         });
         let since = Instant::now();
         let mut received = Vec::new();
-        for pause in [5, 5, 6] {
+        if paused {
+            settled(&endpoint).await;
+            stream.set_paused(true, false);
+            sleep(WRITE_STALL + Duration::from_secs(1)).await;
+            assert!(
+                !task.is_finished(),
+                "a paused write must survive WRITE_STALL"
+            );
+            stream.set_paused(false, false);
+        }
+        for pause in [5, 5, 6].into_iter().filter(|_| !paused) {
             let before = settled(&endpoint).await;
             sleep(Duration::from_secs(pause)).await;
             assert!(

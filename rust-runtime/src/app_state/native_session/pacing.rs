@@ -155,6 +155,14 @@ impl super::NativeSession {
                 ..sample.unwrap_or_default()
             });
         }
+        // A frozen pure live generation has no media demand, even if its
+        // last write is still pending or it sends occasional TS null packets.
+        if cast.paused
+            && cast.mode == crate::app_state::cast::Mode::Live
+            && cast.composited.is_none()
+        {
+            return None;
+        }
         if let Some(mut obs) = sample {
             if let Some(length) = obs.file_bytes {
                 if cast.duration.is_finite() && cast.duration > 0.0 {
