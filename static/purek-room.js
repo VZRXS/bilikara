@@ -760,7 +760,8 @@
     if (!opened || !['text','unsupported'].includes(qrResult?.kind)) return;
     await window.BilikaraDiagnosticsCopy.copyText(qrResult.value, {fallbackMessage:t('qr.copyFailed')});
   }));
-  document.addEventListener("visibilitychange",()=>{if(document.hidden&&!scanner.waitingForAndroidPermission())stopScan();});
+  // A background exit pauses the camera; the scan view takes it back on return.
+  document.addEventListener("visibilitychange",()=>{if(document.hidden&&!scanner.waitingForAndroidPermission()){localLife++;scanner.suspend();setQrResult(null);paint();}});
   window.addEventListener("pagehide",()=>{localLife++;scanner.stop();setQrResult(null);officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";});
   byId("ktv-host-pair").addEventListener("click",event=>{event.stopPropagation();close();window.BilikaraHostLayout?.selectPage?.("playback");document.querySelector('[data-android-page="playback"]')?.click();setRemoteQrPinned(true);});
   for(const [id,operation]of[["ktv-host-approve","approve"],["ktv-host-reject","decline"],["ktv-host-cancel","cancel"]])byId(id).addEventListener("click",()=>void action(byId(id),async()=>{

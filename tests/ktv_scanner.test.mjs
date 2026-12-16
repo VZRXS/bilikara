@@ -240,11 +240,12 @@ test('permission visibility exemption is restricted to an App camera owner; page
  }
  const host=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
  const remote=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8');
- assert.match(host,/if\(document.hidden&&!scanner.waitingForAndroidPermission\(\)\)stopScan\(\)/);
+ // A background exit pauses the camera (suspend keeps the return to the same view).
+ assert.match(host,/if\(document.hidden&&!scanner.waitingForAndroidPermission\(\)\)\{localLife\+\+;scanner.suspend\(\);/);
  assert.match(host,/window.addEventListener\("pagehide",\(\)=>\{localLife\+\+;scanner.stop\(\)/);
  // Remote keeps only its own pending request (the exemption needs the App's bundled
  // page provider), and a scan that is no longer accepted releases it.
- assert.match(remote,/if\(document.hidden\)\{if\(!scanner.waitingForAndroidPermission\(\)\)scanner.stop\(\);\}/);
+ assert.match(remote,/if\(document.hidden\)\{if\(!scanner.waitingForAndroidPermission\(\)\)scanner.suspend\(\);\}/);
  assert.match(remote,/if\(byId\("ktv-scanner"\).hidden&&\(scanner.waitingForAndroidPermission\(\)\|\|!scanner.video.hidden\)\)scanner.stop\(\);/);
 });
 test('the real bundled fallback reads QR pixels, rejects blank/multiple codes and tolerates unavailable native detection',async()=>{

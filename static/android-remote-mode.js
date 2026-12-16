@@ -253,7 +253,7 @@
   dialog.addEventListener("cancel", event => { if (guard.isBusy()) event.preventDefault(); });
   dialog.addEventListener("close", () => { ticket++; scanner.stop(); target = ""; button.focus(); });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && !scanner.waitingForAndroidPermission()) scanner.stop();
+    if (document.hidden && !scanner.waitingForAndroidPermission()) scanner.suspend();
   });
   window.addEventListener("pagehide", () => { ticket++; scanner.stop(); });
   confirm.addEventListener("click", () => {

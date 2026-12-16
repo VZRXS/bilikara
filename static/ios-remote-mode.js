@@ -229,7 +229,7 @@
   window.BilikaraExportGuard.bindBackdropDismiss(dialog,()=>!active&&!recovering&&!guard.isBusy());
   dialog.addEventListener("close",()=>{if(active&&!presented)attempt?.abort();ticket++;scanner.stop();target="";button.focus();});
   window.addEventListener("bilikara:ios-remote-presented",()=>{presented=true;if(dialog.open)dialog.close();});
-  document.addEventListener("visibilitychange",()=>{if(document.hidden)scanner.stop();});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)scanner.suspend();});
   window.addEventListener("pagehide",()=>{scope.retire();attempt?.abort();ticket++;scanner.stop();});
   window.addEventListener("pageshow",event=>{
     if(!event.persisted)return;

@@ -36,6 +36,8 @@ export async function installCameraFixture(page,cameraQr=''){
     navigator.mediaDevices.getUserMedia=async()=>{
       fixtureCameraCalls++;const canvas=draw(cameraQr),context=canvas.getContext('2d'),image=context.getImageData(0,0,canvas.width,canvas.height);
       const stream=canvas.captureStream(10);
+      // Every stream handed out, for tests that count live cameras.
+      (window.fixtureCameraStreams||=[]).push(stream);
       // Keep producing frames so the video element advances.
       const timer=setInterval(()=>context.putImageData(image,0,0),100);stream.getTracks()[0].addEventListener('ended',()=>clearInterval(timer));
       return stream;
@@ -66,7 +68,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     window.setAppMessage=message=>messages.push(message);
     window.render=sync;window.closeCacheAdvancedInfo=()=>{};window.syncPresentationPanelVisibility=()=>{};
     window.setRemoteQrPinned=()=>{};window.bindHostContextualInfo=()=>{};window.renderPresentationHostSurface=()=>{};
-    window.BilikaraKtvScanner={surface:({onDecode})=>(window.fixtureDecode=onDecode,{capture:document.createElement('button'),gallery:document.createElement('button'),stop(){},setDisabled(){},open:async()=>{window.fixtureScanOpens=(window.fixtureScanOpens||0)+1;},waitingForAndroidPermission:()=>false,video:{hidden:true}}),validOfficial:url=>/^https?:\/\/wx\.chunk\.cn(?::\d+)?\//i.test(url)};
+    window.BilikaraKtvScanner={surface:({onDecode})=>(window.fixtureDecode=onDecode,{capture:document.createElement('button'),gallery:document.createElement('button'),stop(){},suspend(){},setDisabled(){},open:async()=>{window.fixtureScanOpens=(window.fixtureScanOpens||0)+1;},waitingForAndroidPermission:()=>false,video:{hidden:true}}),validOfficial:url=>/^https?:\/\/wx\.chunk\.cn(?::\d+)?\//i.test(url)};
     window.apiPost=(path,payload)=>{
       if(path==='/api/cast/classify-qr')return Promise.resolve({code:fixture.qrCodes[payload.origin]??null});
       calls.push({path,payload});return new Promise((resolve,reject)=>waiting.push({path,resolve,reject}));

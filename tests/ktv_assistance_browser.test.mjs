@@ -452,14 +452,21 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await shot(remote,'scanner-live-camera','#ktv-remote-modal');
   await remote.evaluate(()=>{window.__cameraTrack=document.querySelector('#ktv-camera-preview').srcObject.getVideoTracks()[0];});
   const acceptedBeforeBackground=(await server.api('/api/ktv/host')).session.request_id;
+  // Count camera requests from here on (this page has its own scripted camera).
+  await remote.evaluate(()=>{window.__resumeCalls=0;const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=(...args)=>{__resumeCalls++;return get(...args);};});
+  const callsBeforeBackground=0;
   await remote.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
   await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='away','Host sees the hidden Remote with the channel still open');
   assert.equal(await remote.evaluate(()=>__cameraTrack.readyState),'ended');
+  assert.equal(await remote.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null,'the background never holds the camera');
+  assert.equal(await remote.evaluate(()=>__resumeCalls),callsBeforeBackground,'no camera request while in the background');
   await remote.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));delete document.hidden;});
   await waitFor(async()=>(await server.api('/api/ktv/host')).session.remote_presence==='connected','foreground presence restored');
-  assert.equal(await remote.locator('#ktv-camera-preview').evaluate(n=>n.srcObject),null,'foreground restoration never reopens the camera');
+  // The paused scan returns with the visible scan view: exactly one new
+  // request, its new live track in the preview, the same accepted session.
+  await remote.waitForFunction(()=>{const track=document.querySelector('#ktv-camera-preview').srcObject?.getVideoTracks()[0];return Boolean(track)&&track!==__cameraTrack&&track.readyState==='live';});
+  assert.equal(await remote.evaluate(()=>__resumeCalls),callsBeforeBackground+1,'returning resumes the scan exactly once');
   assert.equal((await server.api('/api/ktv/host')).session.request_id,acceptedBeforeBackground);assert.equal((await server.api('/api/ktv/host')).session.status,'accepted');
-  await remote.locator('#ktv-capture').click();await remote.waitForFunction(()=>document.querySelector('#ktv-camera-preview').srcObject?.getVideoTracks().length===1);
   await remote.waitForFunction(()=>!document.querySelector('#ktv-capture').hasAttribute('aria-busy')&&!document.querySelector('#ktv-import').disabled);
   await remote.evaluate(()=>{window.__cameraTrack=document.querySelector('#ktv-camera-preview').srcObject.getVideoTracks()[0];});
   const code=qrcode(0,'M');code.addData(roomQr(tv.base));code.make();const svg=Buffer.from(code.createSvgTag({cellSize:4,margin:24,scalable:false}));
@@ -682,30 +689,49 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Android Host keeps a
   await host.evaluate(()=>__setHidden(true));await settled(host);
   assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended'],'background releases the running camera');
   assert.deepEqual(await preview(host),{hidden:true,attached:-1});
-  await host.evaluate(()=>__setHidden(false));await settled(host);
-  assert.equal(await host.evaluate(()=>__gum.calls),1,'returning to the foreground does not reopen the camera');
+  assert.equal(await host.evaluate(()=>__gum.calls),1,'no camera request while in the background');
+  // Returning to the still-shown scan view resumes the paused scan exactly once.
+  await host.evaluate(()=>__setHidden(false));
+  await host.waitForFunction(()=>__gum.pending.length===2);await settled(host);
+  assert.equal(await host.evaluate(()=>__gum.calls),2,'returning resumes the scan exactly once');
+  await host.evaluate(()=>__gum.pending[1].resolve(__liveStream()));
+  await host.waitForFunction(()=>!document.querySelector('#ktv-host-camera-preview').hidden);
+  assert.deepEqual(await preview(host),{hidden:false,attached:1},'the resumed camera is the one in the preview');
+  assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended','live']);
+  // Closing the panel ends the scan for good: no return on reopening by itself,
+  // only the panel's own opening request (no room yet).
+  await host.locator('#purek-close').click();
+  await host.waitForFunction(()=>document.getElementById('purek-modal').classList.contains('hidden'));
+  assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended','ended'],'closing releases the running camera');
+  await host.evaluate(()=>__setHidden(true));await settled(host);await host.evaluate(()=>__setHidden(false));await settled(host);
+  assert.equal(await host.evaluate(()=>__gum.calls),2,'a closed scan never returns');
+  await host.locator('#purek-open').click();await host.waitForFunction(()=>__gum.pending.length===3);
   // Denial after the permission Activity closes still reaches the original permission hint.
-  await host.locator('#ktv-host-capture').click();await host.waitForFunction(()=>__gum.pending.length===2);
   await host.evaluate(()=>__setHidden(true));await settled(host);
   await host.evaluate(()=>__setHidden(false));
-  await host.evaluate(()=>__gum.pending[1].reject(new DOMException('Permission denied','NotAllowedError')));
+  await host.evaluate(()=>__gum.pending[2].reject(new DOMException('Permission denied','NotAllowedError')));
   await host.locator('#purek-error:not([hidden])').waitFor();
   assert.equal(await host.locator('#purek-error').innerText(),await host.evaluate(()=>t('ktv.error.camera_permission')));
   assert.equal(await host.locator('#ktv-host-import').isEnabled(),true,'denial keeps the image fallback');
+  await settled(host);
+  assert.equal(await host.evaluate(()=>__gum.calls),3,'a denied request is not retried by itself');
   // A result that arrives while the Host is still in the background stops its tracks and is never mounted.
-  await host.locator('#ktv-host-capture').click();await host.waitForFunction(()=>__gum.pending.length===3);
-  await host.evaluate(()=>__setHidden(true));await settled(host);
-  await host.evaluate(()=>__gum.pending[2].resolve(__liveStream()));await settled(host);
-  assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended','ended'],'a late background grant never holds the camera');
-  assert.deepEqual(await preview(host),{hidden:true,attached:-1});
-  await host.evaluate(()=>__setHidden(false));await settled(host);
-  assert.deepEqual(await preview(host),{hidden:true,attached:-1},'no automatic reopen after returning');
-  assert.equal(await host.evaluate(()=>__gum.calls),3);
-  // Page retirement still cancels a pending request; its later stream is stopped.
   await host.locator('#ktv-host-capture').click();await host.waitForFunction(()=>__gum.pending.length===4);
-  await host.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await host.evaluate(()=>__setHidden(true));await settled(host);
   await host.evaluate(()=>__gum.pending[3].resolve(__liveStream()));await settled(host);
-  assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended','ended','ended'],'pagehide cancels the pending request');
+  assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended','ended','ended'],'a late background grant never holds the camera');
+  assert.deepEqual(await preview(host),{hidden:true,attached:-1});
+  assert.equal(await host.evaluate(()=>__gum.calls),4,'no new request while still in the background');
+  // That interrupted scan resumes exactly once on return.
+  await host.evaluate(()=>__setHidden(false));
+  await host.waitForFunction(()=>__gum.pending.length===5);await settled(host);
+  assert.equal(await host.evaluate(()=>__gum.calls),5);
+  // Page retirement still cancels a pending request; its later stream is stopped.
+  await host.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  await host.evaluate(()=>__gum.pending[4].resolve(__liveStream()));await settled(host);
+  assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended','ended','ended','ended'],'pagehide cancels the pending request');
+  assert.deepEqual(await preview(host),{hidden:true,attached:-1});
+  assert.equal(await host.evaluate(()=>__gum.calls),5,'pagehide never resumes');
   assert.deepEqual(errors,[]);
 });
 
@@ -722,6 +748,10 @@ for(const engine of[chromium,webkit])test(`${engine.name()} iOS Host still stops
   await host.evaluate(()=>__gum.pending[0].resolve(__liveStream()));await settled(host);
   assert.deepEqual(await host.evaluate(()=>__trackStates()),['ended'],'iOS keeps its hide-to-stop policy');
   assert.deepEqual(await preview(host),{hidden:true,attached:-1});
+  // The request canceled by hiding resumes exactly once with the shown scan
+  // view (a new in-flight request), never the old stream.
+  await host.waitForFunction(()=>__gum.pending.length===2);await settled(host);
+  assert.equal(await host.evaluate(()=>__gum.calls),2,'the canceled request resumes exactly once');
   assert.equal(await host.locator('#purek-error').isVisible(),false,'a canceled request is not reported as a denial');
   assert.deepEqual(errors,[]);
 });

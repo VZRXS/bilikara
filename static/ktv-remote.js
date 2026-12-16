@@ -163,6 +163,9 @@
   // The event stream dropped (typically a phone moving the page to another App).
   // Rust keeps this presence and its session through a bounded grace; keep the
   // view, dialog and private link until the stream rebinds or the grace expires.
+  // A dropped stream stops the camera for good, unlike a background pause
+  // (suspend): the rebound session may be revoked or replaced, so only a new
+  // tap on the capture action opens it again.
   function away(){
     if(!view)return;
     reconnecting=true;scanner.stop();paint();
@@ -336,7 +339,7 @@
   window.addEventListener("visibilitychange",()=>{advance(document.hidden);if(document.hidden)reportAway();},true);
   // The App's own camera permission request may briefly hide the page; that
   // pending request is kept (it holds no camera) within the same scan.
-  document.addEventListener("visibilitychange",()=>{if(document.hidden){if(!scanner.waitingForAndroidPermission())scanner.stop();}else void refreshView();});
+  document.addEventListener("visibilitychange",()=>{if(document.hidden){if(!scanner.waitingForAndroidPermission())scanner.suspend();}else void refreshView();});
   function restorePage(){advance(false);return refreshView();}
   window.BilikaraKtvRemote=Object.freeze({presence:next=>presence(next,true),disconnected,away,transportAway(){retireActions();away();},suspendPage,restorePage,presenceSeq:()=>presenceSeq,room(value){if(roomStates.has(value?.status))room=value;paint();}});paint();
 })();

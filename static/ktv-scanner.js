@@ -480,7 +480,10 @@
       if(platform&&typeof platform[method]==="function")return platform;
     return null;
   };
-  function create({video,onDecode,onError}){
+  // present(): whether the scan view is still usable (on screen, not covered,
+  // inert or in the background); onAway() hears that a camera was released
+  // because it was not, and onLive() that a camera is attached.
+  function create({video,onDecode,onError,present,onAway,onLive}){
     let generation=0,stream=null,frame=null,reader=null,objectUrl=null,lastFrame=0,cancelCamera=null;
     // Pending import steps of the current generation; closing or a new import
     // settles every one of them (AbortError) so no caller waits forever.
@@ -544,6 +547,8 @@
       const raw=await decode(canvas,nativeDetector(),{alive:()=>current(ticket)});
       if(!current(ticket)||!raw)return false;
       if(raw.length>12000)throw failure("qr_read");
+      // A code read while the view was covered or left is never handed over.
+      if(present&&!present()){stop();if(onAway)onAway();return true;}
       stop();await onDecode(raw);return true;
     }
     // The App asks its own Activity for the camera permission before the WebView
@@ -593,12 +598,23 @@
         if(!current(ticket)){value.getTracks().forEach(t=>t.stop());return;}
         // A permission Activity may hide Android's WebView. Preserve its pending
         // result, but never attach or retain a camera after a real background exit.
-        if(document.hidden){value.getTracks().forEach(t=>t.stop());stop();return;}
-        stream=value;video.srcObject=value;video.hidden=false;await video.play();
+        // The same holds for a scan view that left the screen while waiting.
+        if(document.hidden||present&&!present()){value.getTracks().forEach(t=>t.stop());stop();if(onAway)onAway();return;}
+        stream=value;video.srcObject=value;video.hidden=false;
+        // Watch the view from the moment the camera is held: a cover or exit
+        // while the preview is still starting stops it too, and stop() ends a
+        // play() that never settles.
+        if(onLive)onLive();
+        await Promise.race([video.play(),new Promise((_,reject)=>{cancelCamera=reject;})]);
         if(!current(ticket))return;
+        cancelCamera=null;
+        if(present&&!present()){stop();if(onAway)onAway();return;}
         async function scan(time){
           frame=null;if(!current(ticket))return;
-          try{if(time-lastFrame>=400&&video.readyState>=2){lastFrame=time;paint(video,video.videoWidth,video.videoHeight,coverRegion(video.videoWidth,video.videoHeight,video.clientWidth||video.videoWidth,video.clientHeight||video.videoHeight));if(await deliver(ticket))return;}}
+          try{if(time-lastFrame>=400&&video.readyState>=2){lastFrame=time;
+            // Every decode tick re-checks that the view is still usable.
+            if(present&&!present()){stop();if(onAway)onAway();return;}
+            paint(video,video.videoWidth,video.videoHeight,coverRegion(video.videoWidth,video.videoHeight,video.clientWidth||video.videoWidth,video.clientHeight||video.videoHeight));if(await deliver(ticket))return;}}
           catch(error){if(current(ticket)){stop();onError(error);}return;}
           if(current(ticket))frame=requestAnimationFrame(scan);
         }
@@ -728,7 +744,10 @@
       finally{if(current(ticket))cancelCamera=null;}
       if(!current(ticket))throw aborted();
     }
-    return Object.freeze({camera,file,stop,permission,waitingForAndroidPermission});
+    const streaming=()=>stream!==null;
+    // A camera request still pending (not an Android permission dialog).
+    const requesting=()=>stream===null&&cancelCamera!==null&&!waitingForAndroidPermission();
+    return Object.freeze({camera,file,stop,permission,waitingForAndroidPermission,streaming,requesting});
   }
   // The same acquisition surface is mounted by mobile Host and Remote.
   // A live camera is optional; HTTP uses the system picture/capture picker.
@@ -743,7 +762,68 @@
     const video=root.querySelector("video"),gallery=root.querySelector(".ktv-scan-gallery"),capture=root.querySelector(".ktv-scan-capture");
     const imageInput=root.querySelector(`#${prefix}-image-input`),captureInput=root.querySelector(`#${prefix}-capture-input`);
     const settings=root.querySelector(".ktv-scan-settings");
-    const scanner=create({video,onDecode,onError});
+    // The live camera belongs to the scan view while the user can see and use
+    // it. Leaving it (scrolled out of its panel, an ancestor hidden, invisible
+    // or inert, a modal or native layer above it, the page in the background)
+    // stops the tracks at once; the same view becoming usable again asks for
+    // the camera through its own capture action. stop() (closing a panel, a new
+    // session) always ends that return; suspend() keeps it (background pauses).
+    let resume=false,watching=null,pendingCheck=0;
+    // The view's area inside the viewport and every clipping ancestor, or null
+    // when it is not rendered, invisible or clipped to nothing (touching an
+    // edge counts as nothing).
+    const visibleArea=()=>{
+      if(!root.isConnected||!root.getClientRects().length||getComputedStyle(root).visibility!=="visible")return null;
+      const box=root.getBoundingClientRect();
+      let top=Math.max(box.top,0),bottom=Math.min(box.bottom,window.innerHeight),left=Math.max(box.left,0),right=Math.min(box.right,window.innerWidth);
+      for(let node=root.parentElement;node&&node!==document.documentElement;node=node.parentElement){
+        const style=getComputedStyle(node);
+        if(/(auto|scroll|hidden|clip)/.test(style.overflowX+style.overflowY)){
+          const clip=node.getBoundingClientRect();
+          top=Math.max(top,clip.top);bottom=Math.min(bottom,clip.bottom);left=Math.max(left,clip.left);right=Math.min(right,clip.right);
+        }
+      }
+      return bottom>top&&right>left?{top,bottom,left,right}:null;
+    };
+    // Usable now: the page is shown and hit-testing reaches the view in its
+    // visible area. Hit-testing skips inert content and content below a modal
+    // or other covering layer, whatever the stacking.
+    const usable=()=>{
+      if(document.hidden)return false;
+      const area=visibleArea();if(!area)return false;
+      const width=area.right-area.left,height=area.bottom-area.top;
+      for(const [x,y]of [[0.5,0.5],[0.25,0.25],[0.75,0.25],[0.25,0.75],[0.75,0.75]]){
+        const hit=document.elementFromPoint(area.left+width*x,area.top+height*y);
+        if(hit&&(hit===root||root.contains(hit)))return true;
+      }
+      return false;
+    };
+    // Layer and attribute changes have no layout event; watch them only while
+    // a camera runs or a return is pending.
+    // Scrolling inside a panel past an edge the view only touched, and
+    // resizing, are not intersection changes either.
+    const watch=()=>{
+      if(watching)return;
+      watching=typeof MutationObserver==="function"?new MutationObserver(schedule):{disconnect(){}};
+      if(watching.observe)watching.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:["inert","open","hidden","class","style"]});
+      document.addEventListener("scroll",schedule,{capture:true,passive:true});window.addEventListener("resize",schedule);
+    };
+    const unwatch=()=>{
+      if(!watching)return;watching.disconnect();watching=null;
+      document.removeEventListener("scroll",schedule,{capture:true});window.removeEventListener("resize",schedule);
+    };
+    function schedule(){if(pendingCheck)return;pendingCheck=requestAnimationFrame(()=>{pendingCheck=0;check();});}
+    const away=()=>{if(!scanner.streaming())return;scanner.stop();resume=true;watch();};
+    // The return is consumed only when the capture action can actually start.
+    function check(){
+      if(scanner.streaming()){if(!usable())away();return;}
+      if(!resume){if(!scanner.requesting())unwatch();return;}
+      if(capture.disabled||!usable())return;
+      resume=false;unwatch();capture.click();
+    }
+    const scanner=create({video,onDecode,onError,present:usable,onAway:()=>{resume=true;watch();},onLive:watch});
+    if(typeof IntersectionObserver==="function")new IntersectionObserver(check).observe(root);
+    document.addEventListener("visibilitychange",check);
     // Only a blocked camera (permanently refused or switched off) offers the
     // App's system settings page, and only where the App can open it.
     const settingsPage=()=>cameraProvider("openAppSettings");
@@ -762,11 +842,19 @@
     });
     for(const input of[imageInput,captureInput])input.addEventListener("change",()=>{const file=input.files&&input.files[0];if(file)onFile(file,input);});
     return Object.freeze({...scanner,capture,gallery,video,imageInput,captureInput,live,
-      setDisabled(value){gallery.disabled=value;capture.disabled=value;},
-      stop(){scanner.stop();imageInput.value="";captureInput.value="";settings.hidden=true;},
-      file(selected){settings.hidden=true;return scanner.file(selected);},
+      // Releasing a busy capture action re-checks a pending return.
+      setDisabled(value){gallery.disabled=value;capture.disabled=value;if(!value&&resume)schedule();},
+      // Closing the panel, a new session or a decoded code: no return.
+      stop(){resume=false;unwatch();scanner.stop();imageInput.value="";captureInput.value="";settings.hidden=true;},
+      // A background pause: a running or requested camera comes back with the view.
+      suspend(){
+        const held=scanner.streaming()||scanner.requesting();
+        scanner.stop();imageInput.value="";captureInput.value="";settings.hidden=true;
+        if(held)resume=true;if(resume)watch();
+      },
+      file(selected){resume=false;unwatch();settings.hidden=true;return scanner.file(selected);},
       open(){
-        settings.hidden=true;
+        resume=false;settings.hidden=true;
         const reveal=error=>{if(error&&error.code==="camera_blocked"&&settingsPage())settings.hidden=false;throw error;};
         if(live())return scanner.camera().catch(reveal);
         const pick=()=>{captureInput.value="";captureInput.click();};
