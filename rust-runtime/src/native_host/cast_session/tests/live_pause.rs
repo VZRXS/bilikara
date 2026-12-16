@@ -298,20 +298,16 @@ fn fallback(reason: &str) {
             .any(|o| o["live_pause"]["fallback"] == code && o["live_pause"]["method"] == "rebuild"),
         "{outputs:?}"
     );
+    let key = renderer_key(&receiver.renderer());
+    assert_ne!(support(&key), crate::app_state::cast::LivePause::Rebuild);
     if reason == "soap_701" {
+        host.command("pause");
+        assert_eq!(actions(&receiver, "Pause"), 2);
+        assert_eq!(support(&key), crate::app_state::cast::LivePause::Rebuild);
+        host.command("play");
         receiver.state.lock().unwrap().fault_on = None;
         host.command("pause");
-        assert_eq!(
-            receiver
-                .state
-                .lock()
-                .unwrap()
-                .actions
-                .iter()
-                .filter(|a| *a == "Pause")
-                .count(),
-            1
-        );
+        assert_eq!(actions(&receiver, "Pause"), 2);
     }
     let r = receiver.state.lock().unwrap();
     assert!(r.actions.iter().any(|a| a == "Stop"));
@@ -352,4 +348,308 @@ fn rebuild_on_reader_closed() {
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; live pause fallback"]
 fn rebuild_on_soap_701() {
     fallback("soap_701");
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_prepared_readd_resets_learning_only_after_success() {
+    use crate::app_state::cast::LivePause;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(60);
+    let key = renderer_key(&receiver.renderer());
+    set_rebuild(&key);
+    let disconnect = || {
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["busy"] == false && s["cast"]["phase"] == "idle");
+    };
+    disconnect();
+    host.connect(receiver.renderer());
+    assert_eq!(support(&key), LivePause::Rebuild, "ordinary key reconnect");
+    disconnect();
+    host.post("/api/purek/prepare", json!({"url":receiver.qr()}))
+        .unwrap();
+    assert_eq!(
+        support(&key),
+        LivePause::Rebuild,
+        "prepare is not admission"
+    );
+    host.post("/api/cast/connect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "active");
+    assert_eq!(support(&key), LivePause::Unknown, "freshly added room");
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_remote_reader_loss_waits_for_play() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(11);
+    let first = host.snapshot()["cast"]["generation"].clone();
+    reliable_clock(&host, &receiver);
+    receiver.state.lock().unwrap().state = "PAUSED_PLAYBACK";
+    host.wait(|s| s["cast"]["is_paused"] == true);
+    host.wait(|_| {
+        recent_outputs()
+            .iter()
+            .any(|o| o["live_pause"]["fallback"] == "reader_closed")
+    });
+    assert_eq!(actions(&receiver, "Stop"), 0);
+    receiver.state.lock().unwrap().state = "PLAYING";
+    next_generation(&host, &first);
+}
+
+fn actions(receiver: &Receiver, action: &str) -> usize {
+    receiver
+        .state
+        .lock()
+        .unwrap()
+        .actions
+        .iter()
+        .filter(|a| *a == action)
+        .count()
+}
+
+fn support(key: &str) -> crate::app_state::cast::LivePause {
+    with_app(|app| Ok(app.cast_preferences()?.devices.get(key).unwrap().live_pause)).unwrap()
+}
+
+fn set_rebuild(key: &str) {
+    with_app(|app| {
+        let mut device = app.cast_preferences()?.devices.get(key).unwrap().clone();
+        device.live_pause = crate::app_state::cast::LivePause::Rebuild;
+        app.cast_set_device(key, app.native_core_snapshot()?.revision, device)
+    })
+    .unwrap();
+}
+
+fn reliable_clock(host: &Host, receiver: &Receiver) {
+    for p in [2, 4] {
+        receiver.state.lock().unwrap().position = p;
+        host.wait(|s| s["cast"]["position"] == p as f64);
+    }
+}
+
+fn next_generation(host: &Host, first: &Value) {
+    let next = host.wait(|s| s["cast"]["generation"] != *first && s["cast"]["busy"] == false);
+    assert_eq!(next["cast"]["is_paused"], false);
+    assert!((next["cast"]["position"].as_f64().unwrap() - 4.0).abs() <= 2.0);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_remote_fallback_defers_stop_and_rebuilds_on_receiver_play_or_eof() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for resume in ["PLAYING", "STOPPED"] {
+        let (host, receiver) = setup(60);
+        let first = host.snapshot()["cast"]["generation"].clone();
+        set_rebuild(&renderer_key(&receiver.renderer()));
+        reliable_clock(&host, &receiver);
+        {
+            let mut r = receiver.state.lock().unwrap();
+            r.stop_reading_paused = true;
+            r.state = "PAUSED_PLAYBACK";
+            r.pause_hidden_until = Some(Instant::now() + Duration::from_secs(6));
+        }
+        let paused = host.wait(|s| s["cast"]["is_paused"] == true);
+        assert_eq!(actions(&receiver, "Stop"), 0);
+        assert_eq!(paused["cast"]["position"], 4.0);
+        assert_eq!(paused["cast"]["generation"], first);
+        receiver.state.lock().unwrap().state = resume;
+        next_generation(&host, &first);
+    }
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_late_remote_pause_rejoins_without_a_jump() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(60);
+    let first = host.snapshot()["cast"]["generation"].clone();
+    reliable_clock(&host, &receiver);
+    let at = Instant::now();
+    let boundary = {
+        let mut r = receiver.state.lock().unwrap();
+        r.stop_reading_paused = true;
+        r.state = "PAUSED_PLAYBACK";
+        r.pause_hidden_until = Some(at + Duration::from_secs(6));
+        r.bytes
+    };
+    let paused = host.wait(|s| s["cast"]["is_paused"] == true);
+    assert!(at.elapsed() >= Duration::from_secs(6));
+    assert_eq!(paused["cast"]["position"], 4.0);
+    receiver.state.lock().unwrap().state = "PLAYING";
+    host.wait(|s| s["cast"]["is_paused"] == false);
+    receiver.state.lock().unwrap().position = 6;
+    host.wait(|_| {
+        recent_outputs()
+            .iter()
+            .any(|o| o["live_pause"]["resume_ms"].is_u64())
+    });
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(host.snapshot()["cast"]["generation"], first);
+    assert_contiguous(
+        receiver.state.lock().unwrap().captured_ts.as_ref().unwrap(),
+        boundary as usize,
+    );
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_transient_timeout_breaks_the_rejection_streak() {
+    use crate::app_state::cast::LivePause;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(90);
+    let key = renderer_key(&receiver.renderer());
+    for timeout in [false, true, false] {
+        {
+            let mut r = receiver.state.lock().unwrap();
+            r.hang_on = timeout.then_some("Pause");
+            r.fault_on = (!timeout).then_some("Pause");
+        }
+        host.command("pause");
+        assert_eq!(support(&key), LivePause::Unknown);
+        host.command("play");
+    }
+    receiver.state.lock().unwrap().fault_on = None;
+    let first = host.snapshot()["cast"]["generation"].clone();
+    host.command("pause");
+    assert_eq!(actions(&receiver, "Pause"), 4);
+    host.command("play");
+    host.wait(|_| support(&key) == LivePause::InPlace);
+    assert_eq!(host.snapshot()["cast"]["generation"], first);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_manual_delivery_and_readding_device_clear_learning() {
+    use crate::app_state::cast::LivePause;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(60);
+    let key = renderer_key(&receiver.renderer());
+    set_rebuild(&key);
+    host.post("/api/cast/command",json!({"command":"cast.set_device_mode","device_key":key,"revision":host.snapshot()["revision"],"mode":"live"})).unwrap();
+    assert_eq!(support(&key), LivePause::Unknown);
+    set_rebuild(&key);
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["busy"] == false && s["cast"]["phase"] == "idle");
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    host.wait(|s| s["cast"]["phase"] == "active");
+    assert_eq!(support(&key), LivePause::Unknown);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_second_remote_pause_or_stop_during_resume_is_not_a_timeout() {
+    use crate::app_state::cast::LivePause;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for state in ["PAUSED_PLAYBACK", "STOPPED"] {
+        let (host, receiver) = setup(60);
+        let key = renderer_key(&receiver.renderer());
+        reliable_clock(&host, &receiver);
+        let first = host.snapshot()["cast"]["generation"].clone();
+        host.command("pause");
+        let before = actions(&receiver, "GetTransportInfo");
+        host.command("play");
+        host.wait(|_| actions(&receiver, "GetTransportInfo") >= before + 2);
+        receiver.state.lock().unwrap().state = state;
+        if state == "PAUSED_PLAYBACK" {
+            host.wait(|s| s["cast"]["is_paused"] == true);
+            thread::sleep(Duration::from_secs(6));
+            assert_eq!(actions(&receiver, "Stop"), 0);
+            assert_eq!(host.snapshot()["cast"]["generation"], first);
+        } else {
+            next_generation(&host, &first);
+            assert!(
+                recent_outputs()
+                    .iter()
+                    .any(|o| o["live_pause"]["fallback"] == "receiver_stopped")
+            );
+        }
+        assert_eq!(support(&key), LivePause::Unknown);
+    }
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_user_exit_while_paused_does_not_learn_keepalive() {
+    use crate::app_state::cast::LivePause;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(16);
+    let key = renderer_key(&receiver.renderer());
+    host.command("pause");
+    thread::sleep(Duration::from_secs(9));
+    receiver.state.lock().unwrap().state = "STOPPED";
+    host.wait(|s| {
+        s["cast"]["error_code"] == "cast_transport_stopped" || support(&key) != LivePause::Unknown
+    });
+    assert_eq!(support(&key), LivePause::Unknown);
+    assert_eq!(actions(&receiver, "Stop"), 0);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_blocked_reader_survives_twenty_seconds_with_host_paused() {
+    use crate::dlna::cast_http::diagnostic_fixture;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(60);
+    let first = host.snapshot()["cast"]["generation"].clone();
+    let uri = {
+        let mut r = receiver.state.lock().unwrap();
+        r.stop_reading_paused = true;
+        url::Url::parse(r.uri.as_ref().unwrap()).unwrap()
+    };
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    socket
+        .connect(&uri.socket_addrs(|| None).unwrap()[0].into())
+        .unwrap();
+    let mut slow: TcpStream = socket.into();
+    diagnostic_fixture::slow_peer(slow.local_addr().unwrap());
+    write!(
+        slow,
+        "GET {} HTTP/1.1\r\nHost: fixture\r\n\r\n",
+        &uri[url::Position::BeforePath..]
+    )
+    .unwrap();
+    host.wait(|_| diagnostic_fixture::pending().is_some_and(|p| p > 250));
+    host.command("pause");
+    thread::sleep(Duration::from_millis(300));
+    let bytes = receiver.state.lock().unwrap().bytes;
+    thread::sleep(Duration::from_secs(20));
+    assert!(diagnostic_fixture::pending().is_some_and(|p| p > 15000));
+    assert_eq!(receiver.state.lock().unwrap().bytes, bytes);
+    host.command("play");
+    slow.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    let mut drained = vec![0u8; 24 * 1024];
+    slow.read_exact(&mut drained).unwrap();
+    drop(slow);
+    host.wait(|_| {
+        recent_outputs()
+            .iter()
+            .any(|o| o["live_pause"]["resume_ms"].is_u64())
+    });
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(host.snapshot()["cast"]["generation"], first);
+    assert_contiguous(
+        receiver.state.lock().unwrap().captured_ts.as_ref().unwrap(),
+        bytes as usize,
+    );
 }

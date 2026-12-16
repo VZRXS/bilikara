@@ -506,6 +506,8 @@ mod live_pause;
 struct ReceiverState {
     ignore_pause: bool,
     ignore_resume: bool,
+    stop_reading_paused: bool,
+    pause_hidden_until: Option<Instant>,
     pull_timeout: Option<Duration>,
     captured_ts: Option<Vec<u8>>,
     description_resource: Option<&'static str>,
@@ -592,6 +594,8 @@ impl Receiver {
         let state = Arc::new(Mutex::new(ReceiverState {
             ignore_pause: false,
             ignore_resume: false,
+            stop_reading_paused: false,
+            pause_hidden_until: None,
             pull_timeout: None,
             captured_ts: None,
             description_resource: None,
@@ -847,6 +851,7 @@ impl Receiver {
                                         let (release, read) = std::sync::mpsc::channel();
                                         let tail_first = state.read_tail_first && state.file_uri;
                                         let prefix = state.cut_pull && state.file_uri;
+                                        let stopping_read = stopping.clone();
                                         pulls.push(thread::spawn(move || {
                                             if tail_first {
                                                 // An IJK-style receiver reads the end of a file
@@ -917,7 +922,22 @@ impl Receiver {
                                                     return;
                                                 } // superseded URI
                                                 let mut data = [0u8; 8192];
-                                                while let Ok(n) = response.read(&mut data) {
+                                                loop {
+                                                    if stopping_read.load(Ordering::Acquire) {
+                                                        break;
+                                                    }
+                                                    let paused = {
+                                                        let s = shared.lock().unwrap();
+                                                        s.stop_reading_paused
+                                                            && s.state == "PAUSED_PLAYBACK"
+                                                    };
+                                                    if paused {
+                                                        thread::sleep(Duration::from_millis(10));
+                                                        continue;
+                                                    }
+                                                    let Ok(n) = response.read(&mut data) else {
+                                                        break;
+                                                    };
                                                     if n == 0 {
                                                         break;
                                                     }
@@ -977,6 +997,11 @@ impl Receiver {
                         "GetTransportInfo" => format!(
                             "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
                             match (state.transitioning_for, state.played_at) {
+                                _ if state.state == "PAUSED_PLAYBACK"
+                                    && state
+                                        .pause_hidden_until
+                                        .is_some_and(|until| Instant::now() < until) =>
+                                    "PLAYING",
                                 (Some(span), Some(at))
                                     if state.state == "PLAYING" && at.elapsed() < span =>
                                 {

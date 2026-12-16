@@ -407,7 +407,15 @@ async fn discover(
                 None,
                 load_renderer(&location, cancel).await,
             )
-            .map(|r| vec![r])
+            .map(|r| {
+                let _ = with_app(|app| {
+                    if app.native().cast.operation == id && !cancel.is_cancelled() {
+                        live_pause::reset_device(app, &r);
+                    }
+                    Ok(())
+                });
+                vec![r]
+            })
         } else {
             let result = discovery::discover(cancel, |event| {
                 trace.discovery(connection, &event);
@@ -1311,6 +1319,11 @@ async fn connect(
                     return Err(error("cast_reconnect_superseded"));
                 }
                 let connection_id = token()?;
+                let cast = &mut app.native().cast;
+                if cast.reconnect.is_none() && cast.reset_pause_room == Some(cast.room_generation) {
+                    cast.reset_pause_room = None;
+                    live_pause::reset_device(app, &renderer);
+                }
                 let state = &app.native().cast;
                 if check_receiver_first && !state.output_enabled && state.reconnect.is_none() {
                     // Local playback can advance while connecting. Sample the
@@ -2411,7 +2424,7 @@ async fn play_session(
                     Control::Pause if out.paused => {}
                     Control::Play if !out.paused => {}
                     Control::Pause if out.live.is_some() => {
-                        pause.pause(out, false).await?;
+                        pause.pause(out, false, None).await?;
                         last_response = Instant::now();
                         poll_failures = 0;
                         stopped = 0;
@@ -2824,30 +2837,22 @@ async fn play_session(
                 if let Some(state) = sample.state {
                     // Hardware controls are observations too: the receiver, not
                     // the last submitted API command, owns the pause state.
-                    if resuming {
-                        if let Some(hold) = &mut out.hold {
-                            hold.playing = state == TransportState::Playing;
+                    if mode == Mode::Live && !out.intentional_stop {
+                        if pause.observe(out, state, measured_now).await? {
+                            update(id, |s| {
+                                s.control = s.control.take().or(Some(Control::Play));
+                                s.control_busy = true;
+                            });
+                            continue;
                         }
                     } else if !out.intentional_stop && matches!(state, TransportState::Playing | TransportState::Paused)
                         && out.paused != (state == TransportState::Paused)
                     {
-                        if out.live.is_some() {
-                            if state == TransportState::Paused {
-                                pause.pause(out, true).await?;
-                            } else if !pause.play(out, true).await? {
-                                update(id, |s| {
-                                    s.control = s.control.take().or(Some(Control::Play));
-                                    s.control_busy = true;
-                                });
-                                continue;
-                            }
-                        } else {
-                            out.paused = state == TransportState::Paused;
-                            if out.paused { out.end_progress = EndProgress::default(); }
-                            out.start = with_app(|app| Ok(app.native().cast.position))?;
-                            out.began = Instant::now();
-                            update(id, |s| s.paused = out.paused);
-                        }
+                        out.paused = state == TransportState::Paused;
+                        if out.paused { out.end_progress = EndProgress::default(); }
+                        out.start = with_app(|app| Ok(app.native().cast.position))?;
+                        out.began = Instant::now();
+                        update(id, |s| s.paused = out.paused);
                     }
                     trace.transport(
                         out.id,

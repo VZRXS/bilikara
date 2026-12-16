@@ -38,6 +38,15 @@ native_host::cast_session::tests::live_pause::rebuild_on_no_progress
 native_host::cast_session::tests::live_pause::rebuild_on_reader_closed
 native_host::cast_session::tests::live_pause::rebuild_on_soap_701
 native_host::cast_session::tests::live_pause::remote_pause_and_dsp_edit_defer_rebuild_until_play
+native_host::cast_session::tests::live_pause::review_blocked_reader_survives_twenty_seconds_with_host_paused
+native_host::cast_session::tests::live_pause::review_late_remote_pause_rejoins_without_a_jump
+native_host::cast_session::tests::live_pause::review_manual_delivery_and_readding_device_clear_learning
+native_host::cast_session::tests::live_pause::review_prepared_readd_resets_learning_only_after_success
+native_host::cast_session::tests::live_pause::review_remote_fallback_defers_stop_and_rebuilds_on_receiver_play_or_eof
+native_host::cast_session::tests::live_pause::review_remote_reader_loss_waits_for_play
+native_host::cast_session::tests::live_pause::review_second_remote_pause_or_stop_during_resume_is_not_a_timeout
+native_host::cast_session::tests::live_pause::review_transient_timeout_breaks_the_rejection_streak
+native_host::cast_session::tests::live_pause::review_user_exit_while_paused_does_not_learn_keepalive
 native_host::cast_session::tests::live_pause::unchanged_stream_after_15_and_74_seconds
 native_host::cast_session::tests::long_gop_keyframe_resume_beyond_the_deviation_limit_seeks_instead
 native_host::cast_session::tests::long_gop_live_keeps_l1_dsp_and_keyframe_seeks

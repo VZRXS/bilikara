@@ -9,6 +9,9 @@ const IDLE_CLOSE: Duration = Duration::from_secs(8);
 
 pub(super) struct Hold {
     since: Instant,
+    remote: bool,
+    deferred: bool,
+    reader_lost: Option<Instant>,
     position: f64,
     settings: Option<media::Baked>,
     learned: Support,
@@ -23,6 +26,9 @@ impl Hold {
     }
 
     pub(super) fn poll_limit(&self) -> Duration {
+        if self.deferred {
+            return MONITOR_TIMEOUT;
+        }
         let remaining = self.resumed.map_or_else(
             || HOLD_LIMIT.saturating_sub(self.since.elapsed()),
             |at| PLAY_LIMIT.saturating_sub(at.elapsed()),
@@ -66,13 +72,69 @@ pub(super) struct Session<'a> {
     pub renderer: &'a Renderer,
 }
 
+// Explicitly adding the receiver (URL, QR or assisted pairing) resets only
+// pause learning. Discovery, key-based Connect and automatic retries do not.
+pub(super) fn reset_device(app: &mut crate::app_state::AppState, renderer: &Renderer) {
+    let key = renderer_key(renderer);
+    app.native().cast.clear_pause_rejection(&key);
+    if preference_key(renderer).is_none() {
+        if let Some(d) = app.native().cast.session_devices.get_mut(&key) {
+            d.live_pause = Support::Unknown;
+        }
+        return;
+    }
+    let Some(mut device) = app
+        .cast_preferences()
+        .ok()
+        .and_then(|p| p.devices.get(&key))
+        .cloned()
+    else {
+        return;
+    };
+    if device.live_pause != Support::Unknown
+        && let Ok(snap) = app.native_core_snapshot()
+    {
+        device.live_pause = Support::Unknown;
+        if app.cast_set_device(&key, snap.revision, device).is_err() {
+            eprintln!("[cast] cast_preferences_write_failed; continuing connection");
+        }
+    }
+}
+
 impl Session<'_> {
+    fn rejected_twice(&self, out: &Output, reason: Option<&'static str>) -> Result<bool, ApiError> {
+        with_app(|app| {
+            let s = &mut app.native().cast;
+            if s.operation != self.id
+                || s.generation != out.generation
+                || s.room_held()
+                || self.cancel.is_cancelled()
+                || !s.output_enabled
+            {
+                return Ok(false);
+            }
+            let key = renderer_key(self.renderer);
+            let explicit = reason.filter(|code| matches!(*code, "soap_701" | "soap_401"));
+            let previous = s.live_pause_rejection.take();
+            let Some(code) = explicit else {
+                return Ok(false);
+            };
+            if previous.is_some_and(|(device, last)| device == key && last == code) {
+                return Ok(true);
+            }
+            s.live_pause_rejection = Some((key, code));
+            Ok(false)
+        })
+    }
+
     fn learn(&self, out: &Output, support: Support) {
         let _ = with_app(|app| {
             let state = &app.native().cast;
             if state.operation != self.id
                 || state.generation != out.generation
                 || state.room_held()
+                || !state.output_enabled
+                || !state.owns_playback
                 || self.cancel.is_cancelled()
             {
                 return Ok(());
@@ -99,9 +161,9 @@ impl Session<'_> {
         });
     }
 
-    fn attached(&self, out: &Output) -> bool {
+    fn attached(&self, generation: u64) -> bool {
         self.endpoint
-            .reader_activity(out.generation)
+            .reader_activity(generation)
             .is_some_and(|r| r.attached)
     }
 
@@ -110,10 +172,10 @@ impl Session<'_> {
         self.trace
             .record_operation(Some(self.connection), Some(output), &pause);
         if let Err(e) = pause.result {
-            return Err(if e.upnp_code == Some(701) {
-                "soap_701"
-            } else {
-                "pause_failed"
+            return Err(match e.upnp_code {
+                Some(701) => "soap_701",
+                Some(401) => "soap_401", // UPnP Invalid Action, not HTTP authentication.
+                _ => "pause_failed",
             });
         }
         tokio::time::timeout(MONITOR_TIMEOUT, async {
@@ -134,7 +196,12 @@ impl Session<'_> {
         .unwrap_or(Err("no_confirmation"))
     }
 
-    pub(super) async fn pause(&self, out: &mut Output, remote: bool) -> Result<(), ApiError> {
+    pub(super) async fn pause(
+        &self,
+        out: &mut Output,
+        remote: bool,
+        measured: Option<f64>,
+    ) -> Result<(), ApiError> {
         let key = renderer_key(self.renderer);
         let (position, settings, learned) = with_app(|app| {
             let learned = app
@@ -156,14 +223,27 @@ impl Session<'_> {
                 learned,
             ))
         })?;
+        // A delayed PAUSED poll may find the display clock extrapolating.
+        // Only trust a validated sample from this poll and a proven clock.
+        let trusted = out.consumption.clock_advanced
+            || out
+                .hold
+                .as_ref()
+                .is_some_and(|h| h.reliable_position.is_some());
+        let position = measured
+            .filter(|_| trusted && out.last_position.is_some_and(|p| p > 0.0))
+            .unwrap_or(position);
         let mut hold = Hold {
             since: Instant::now(),
+            remote,
+            deferred: false,
+            reader_lost: None,
             position,
             settings,
             learned,
             resumed: None,
             playing: false,
-            reliable_position: out.last_position.filter(|_| out.consumption.clock_advanced),
+            reliable_position: out.last_position.filter(|_| trusted),
         };
         let keep = hold.keepalive();
         let result = if learned == Support::Rebuild {
@@ -176,6 +256,10 @@ impl Session<'_> {
         if self.cancel.is_cancelled() {
             return Err(error("cancelled"));
         }
+        if self.rejected_twice(out, result.err())? {
+            hold.learned = Support::Rebuild;
+            self.learn(out, Support::Rebuild);
+        }
         if result.is_ok() {
             hold.since = Instant::now();
         }
@@ -183,7 +267,7 @@ impl Session<'_> {
         if let Err(reason) = result {
             return self.rebuild(out, reason).await;
         }
-        if !self.attached(out) {
+        if !self.attached(out.generation) {
             return self.rebuild(out, "reader_closed").await;
         }
         if let Some(live) = &out.live {
@@ -196,6 +280,7 @@ impl Session<'_> {
         out.start = position;
         update(self.id, |s| {
             s.paused = true;
+            s.position = position;
             s.receiver_state = Some("paused");
         });
         self.trace
@@ -208,13 +293,17 @@ impl Session<'_> {
         let Some(hold) = &out.hold else {
             return Ok(false);
         };
+        if hold.deferred {
+            out.hold = None;
+            return Ok(false);
+        }
         let settings = with_app(|app| Ok(media::Baked::current(app, &out.item)))?;
         let reason = if hold.settings != settings {
             Some("settings_changed")
         } else if hold.since.elapsed() >= HOLD_LIMIT {
             Some("pause_limit")
-        } else if !self.attached(out) {
-            Some("reader_closed")
+        } else if !self.attached(out.generation) {
+            Some("resume_reader_closed")
         } else if !remote
             && record(
                 self.trace,
@@ -229,6 +318,10 @@ impl Session<'_> {
             None
         };
         if let Some(reason) = reason {
+            // The user has asked to play. Even a remote hold can now retire.
+            if let Some(h) = &mut out.hold {
+                h.remote = false;
+            }
             self.rebuild(out, reason).await?;
             return Ok(false);
         }
@@ -282,38 +375,24 @@ impl Session<'_> {
         {
             return Err(error("cancelled"));
         }
-        let learn = match reason {
-            "settings_changed" | "pause_limit" | "seek" | "learned" => None,
-            // A late close while silent suggests a receiver read timeout.
-            // Try null packets once. An immediate close or failed trial
-            // means we should rebuild rather than repeat the experiment.
-            "reader_closed"
-                if hold.resumed.is_none()
-                    && !hold.keepalive()
-                    && hold.since.elapsed() >= IDLE_CLOSE =>
-            {
-                Some(Support::TryKeepalive)
-            }
-            _ => Some(Support::Rebuild),
-        };
-        if let Some(value) = learn {
-            hold.learned = value;
-            self.learn(out, value);
-        }
+        let exited = reason == "receiver_exit";
+        let defer = hold.remote && !hold.resuming() && !exited;
         self.trace.live_pause(out.id, hold.facts(Some(reason)));
-        let _ = record(
-            self.trace,
-            self.connection,
-            Some(out.id),
-            soap(self.client.stop(self.cancel)).await,
-        );
+        if !defer && !exited {
+            let _ = record(
+                self.trace,
+                self.connection,
+                Some(out.id),
+                soap(self.client.stop(self.cancel)).await,
+            );
+        }
         if let Some(live) = out.live.take() {
             live.stop().await;
         }
         self.endpoint.clear_generation();
         out.paused = true;
         out.clock_running = false;
-        out.intentional_stop = true;
+        out.intentional_stop = !defer && !exited;
         out.start = hold.position;
         out.end_progress = EndProgress::default();
         out.consumption.reset();
@@ -322,16 +401,88 @@ impl Session<'_> {
             s.position = hold.position;
             s.receiver_state = Some("paused");
         });
+        if defer {
+            // No SOAP Stop: a handset remote still needs the receiver window.
+            hold.deferred = true;
+            out.hold = Some(hold);
+        }
         Ok(())
     }
 
+    /// Return true to schedule the existing Play rebuild arm. A STOPPED
+    /// following our own EOF is distinct from leaving an intact paused stream.
+    pub(super) async fn observe(
+        &self,
+        out: &mut Output,
+        state: TransportState,
+        measured: Option<f64>,
+    ) -> Result<bool, ApiError> {
+        let terminal = matches!(state, TransportState::Stopped | TransportState::NoMedia);
+        if let Some(hold) = &mut out.hold {
+            if hold.deferred {
+                return Ok(terminal || state == TransportState::Playing);
+            }
+            if hold.resuming() {
+                if terminal {
+                    self.rebuild(out, "receiver_stopped").await?;
+                    return Ok(true);
+                }
+                // PAUSED alone can be the stale answer of a receiver which
+                // ignored Play. Only a new PLAYING -> PAUSED is another pause.
+                if state == TransportState::Paused && hold.playing {
+                    self.pause(out, true, measured).await?;
+                } else if state == TransportState::Playing {
+                    hold.playing = true;
+                }
+                return Ok(false);
+            }
+            if terminal {
+                self.rebuild(out, "receiver_exit").await?;
+                return Ok(false); // ordinary transport_stopped monitor
+            }
+            if state == TransportState::Paused
+                && let Some(lost) = hold.reader_lost
+            {
+                if !self.attached(out.generation) {
+                    // A new PAUSED observation distinguishes idle read timeout
+                    // from exiting the receiver. Don't count poll latency.
+                    if !hold.keepalive() && lost.saturating_duration_since(hold.since) >= IDLE_CLOSE
+                    {
+                        hold.learned = Support::TryKeepalive;
+                        self.learn(out, Support::TryKeepalive);
+                    }
+                    self.rebuild(out, "reader_closed").await?;
+                }
+                return Ok(false);
+            }
+        }
+        if state == TransportState::Paused && !out.paused && out.live.is_some() {
+            self.pause(out, true, measured).await?;
+        } else if state == TransportState::Playing && out.paused {
+            return Ok(!self.play(out, true).await?);
+        }
+        Ok(false)
+    }
+
     pub(super) async fn tick(&self, out: &mut Output) -> Result<bool, ApiError> {
-        let Some(hold) = &out.hold else {
+        let Some(hold) = &mut out.hold else {
             return Ok(false);
         };
+        if hold.deferred {
+            return Ok(false);
+        }
         let activity = self.endpoint.reader_activity(out.generation);
         let resume = hold.resumed.is_some();
-        let reason = if !activity.is_some_and(|r| r.attached) {
+        let reason = if !resume && hold.since.elapsed() >= HOLD_LIMIT {
+            "pause_limit"
+        } else if !activity.is_some_and(|r| r.attached) {
+            // Give the monitor one poll to distinguish Back/Stop. On a
+            // transport timeout release the stream without learning anything.
+            if !resume
+                && hold.reader_lost.get_or_insert_with(Instant::now).elapsed() < MONITOR_TIMEOUT
+            {
+                return Ok(false);
+            }
             "reader_closed"
         } else if let Some(at) = hold.resumed {
             let progressed = activity.and_then(|r| r.written).is_some_and(|t| t > at)
@@ -354,9 +505,8 @@ impl Session<'_> {
                 return Ok(false);
             }
             "no_progress"
-        } else if hold.since.elapsed() >= HOLD_LIMIT {
-            "pause_limit"
         } else {
+            hold.reader_lost = None;
             return Ok(false);
         };
         self.rebuild(out, reason).await?;

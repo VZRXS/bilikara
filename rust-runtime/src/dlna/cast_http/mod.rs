@@ -1247,6 +1247,8 @@ async fn serve_live(
     stream: &LiveStream,
     opened: std::time::Instant,
 ) -> Result<(), Reason> {
+    #[cfg(test)]
+    diagnostic_fixture::limit_test_writer(writer);
     let mut cursor = live::Cursor::new();
     let mut continuity = continuity::Continuity::new();
     let mut origin = None;

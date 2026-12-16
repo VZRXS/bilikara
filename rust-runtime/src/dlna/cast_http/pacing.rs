@@ -213,7 +213,7 @@ impl Reader {
             p.low_since = None;
         }
     }
-    fn sample(&self, clock: Option<i64>) -> Option<Observation> {
+    pub(super) fn sample(&self, clock: Option<i64>) -> Option<Observation> {
         if self.cancel.is_cancelled() {
             return None;
         }

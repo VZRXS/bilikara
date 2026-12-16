@@ -163,6 +163,9 @@ pub(crate) struct State {
     pub sink_protocols: Vec<String>,
     pub auto_discovery: bool,
     pub room_generation: u64,
+    // Bind an explicit re-add to its room, including prepare -> connect.
+    // No preference is touched until the real receiver has been admitted.
+    pub(super) reset_pause_room: Option<u64>,
     pub room_busy: bool,
     pub room: Option<super::purek::Room>,
     pub room_error: Option<String>,
@@ -226,6 +229,8 @@ pub(crate) struct State {
     pub authorization_required: Vec<crate::dlna::GatedReceiver>,
     pub selected: Option<String>,
     pub session_devices: std::collections::BTreeMap<String, crate::app_state::cast::Device>,
+    // One refusal is insufficient evidence. Never persist the first strike.
+    pub(super) live_pause_rejection: Option<(String, &'static str)>,
     pub receiver_state: Option<&'static str>,
     pub position: f64,
     pub duration: f64,
@@ -411,6 +416,16 @@ impl State {
         self.mode = Mode::File;
         self.pure_mode = Mode::File;
         true
+    }
+
+    fn clear_pause_rejection(&mut self, key: &str) {
+        if self
+            .live_pause_rejection
+            .as_ref()
+            .is_some_and(|(k, _)| k == key)
+        {
+            self.live_pause_rejection = None;
+        }
     }
 
     fn admit_renderer(&mut self, renderer: &Renderer) {
@@ -991,6 +1006,7 @@ pub(super) fn route(
             if body["command"] == "cast.set_device_mode" {
                 device.mode = serde_json::from_value(body["mode"].clone())
                     .map_err(|_| ApiError::invalid("Invalid mode"))?;
+                device.live_pause = Default::default();
             } else if body["command"] == "cast.set_device_picture" {
                 device.picture = serde_json::from_value(body["picture"].clone())
                     .map_err(|_| ApiError::invalid("Invalid picture"))?;
@@ -1028,6 +1044,9 @@ pub(super) fn route(
             }
             let state = &mut app.native().cast;
             state.delivery_probe_requested |= state.delivery_support.is_none();
+            if body["command"] == "cast.set_device_mode" {
+                state.clear_pause_rejection(&key);
+            }
             if (state.connected || state.owns_playback) && state.selected.as_deref() == Some(&key) {
                 let picture_changed = state.picture != picture;
                 let retry_composited = body["command"] == "cast.set_device_picture"
@@ -1368,7 +1387,12 @@ fn connect(
             }
             let output = crate::cast_platform::OutputLease::acquire_retained()
                 .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
-            app.native().cast.room_generation += 1;
+            let cast = &mut app.native().cast;
+            let fresh = body.get("url").is_some()
+                || body.get("description_url").is_some()
+                || cast.reset_pause_room == Some(cast.room_generation);
+            cast.room_generation += 1;
+            cast.reset_pause_room = fresh.then_some(cast.room_generation);
             admit_prepared(
                 app,
                 context,
@@ -1460,8 +1484,10 @@ fn connect(
             },
             Phase::Connecting,
         );
-        app.native().cast.room = None;
-        app.native().cast.room_generation += 1;
+        let cast = &mut app.native().cast;
+        cast.room = None;
+        cast.room_generation += 1;
+        cast.reset_pause_room = body.get("purek_qr").map(|_| cast.room_generation);
         app.native().cast.room_busy = true;
         app.native().cast.room_error = None;
         let cast = &mut app.native().cast;

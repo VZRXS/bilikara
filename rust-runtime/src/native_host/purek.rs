@@ -179,6 +179,7 @@ pub(super) fn route(
             .check_scan(room.authorization.as_ref(), session.network.generation())?;
         session.cast.cancel_discovery();
         session.cast.room_generation += 1;
+        session.cast.reset_pause_room = Some(session.cast.room_generation);
         session.cast.room_error = None;
         session.cast.error_code = None;
         session.cast.room_failure = None;
@@ -220,6 +221,7 @@ pub(super) fn assisted_connect(
         assistance::begin_check(app, remote, binding)?;
         let generation = app.native().cast.room_generation + 1;
         app.native().cast.room_generation = generation;
+        app.native().cast.reset_pause_room = Some(generation);
         app.native().ktv.connecting = Some((generation, binding.1.to_owned()));
         let grant = super::cast_session::Assisted {
             remote: remote.to_owned(),
