@@ -12,7 +12,7 @@
   const rows=new Map(),waiters=new Set(),actions=new Set();
   // Receivers that refused their description to this unpaired Host. Scanning
   // their code is the only way forward; nothing here sends authorization.
-  const gatedRows=new Map();let gatedTarget="";
+  const gatedRows=new Map();let gatedTarget="",hintIds=0;
   const cast=()=>state.data?.cast||{};
   const discovering=()=>cast().phase==="discovering";
   const waitingForNetwork = () => cast().phase === "waiting_network";
@@ -103,6 +103,8 @@
     }
     if(operation==="disconnect"&&payload.discovery_operation_id===undefined)await networkPresentation(false);
   }
+  // Rust's per-device projection: a composited picture fixes the delivery.
+  const deliveryLocked=device_key=>cast().devices?.[device_key]?.delivery_locked==="composited";
   async function setDeviceMode(device_key,mode,command="cast.set_device_mode",field="mode"){
     const post=()=>request("/api/cast/command",{command,device_key,[field]:mode,revision:state.data.revision});
     let value;
@@ -111,6 +113,9 @@
       await refresh();
       if(!cast().renderers?.some(device=>device.device_key===device_key))throw {code:"cast_device_preferences_unavailable"};
       if(castWorking())throw {code:"cast_busy"};
+      // A delivery choice that the refreshed picture now fixes is dropped:
+      // the refreshed snapshot is shown, nothing is written.
+      if(command==="cast.set_device_mode"&&deliveryLocked(device_key)){render();return;}
       value=await post();
     }
     if(acceptHostStateSnapshot(value))render();
@@ -388,11 +393,15 @@
       text(connect,t(actions.has(connect)?"purek.working":selected?"purek.connected":"purek.connectShort"));
       const label=t(device.preferences_persisted===false?"cast.deliveryThisRun":"cast.delivery");
       text(row.querySelector("p"),label);row.querySelector("[role=group]").setAttribute("aria-label",label);
-      // A composited picture is always delivered live; the delivery choice
-      // stays stored for when the picture returns to pure media.
-      const picture=value.devices?.[device.device_key]?.picture||"pure";
+      // Rust projects whether the picture fixes the delivery (a composited
+      // picture is always live; a refused composite is not locked). While
+      // fixed, the choice shows the delivery in use; the stored choice applies
+      // again when the picture returns to pure media.
+      const preference=value.devices?.[device.device_key]||{},picture=preference.picture||"pure";
+      const locked=deliveryLocked(device.device_key);
+      const shown=locked&&["file","live"].includes(preference.effective_mode)?preference.effective_mode:preference.mode||"auto";
       for(const button of row.querySelectorAll("[data-cast-mode]")){
-        button.disabled=Boolean(rowBlocked||picture==="composited");button.setAttribute("aria-pressed",String((value.devices?.[device.device_key]?.mode||"auto")===button.dataset.castMode));
+        button.disabled=Boolean(rowBlocked||locked);button.setAttribute("aria-pressed",String(shown===button.dataset.castMode));
         text(button,t(actions.has(button)?"purek.working":`cast.mode.${button.dataset.castMode}`));
       }
       const pictureLabel=t("cast.picture");
@@ -406,8 +415,11 @@
       const output=state.data?.media_output,hint=row.querySelector(".cast-picture-hint");
       const lacking=selected?output?.receiver_capabilities?.missing?.composited||[]:[];
       const refused=selected&&output?.composite_reason?t(`cast.compositeRefused.${output.composite_reason}`):"";
-      const hintText=refused||(lacking.length?t("cast.capability.missingComposited").replace("{list}",lacking.map(key=>t(`cast.capability.${key}`)).join(" / ")):"");
+      const hintText=refused||(lacking.length?t("cast.capability.missingComposited").replace("{list}",lacking.map(key=>t(`cast.capability.${key}`)).join(" / ")):"")||(locked?t("cast.deliveryLockedComposited"):"");
       text(hint,hintText);hint.hidden=!hintText;
+      if(!hint.id)hint.id=`cast-picture-hint-${++hintIds}`;
+      const modes=row.querySelector(".cast-modes");
+      if(locked&&hintText)modes.setAttribute("aria-describedby",hint.id);else modes.removeAttribute("aria-describedby");
     }
     const gated=Array.isArray(value.authorization_required)?value.authorization_required:[];
     const gatedKeys=new Set(gated.map(device=>device.device_key));

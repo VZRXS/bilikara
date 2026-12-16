@@ -147,6 +147,8 @@ html[data-host-layout="portrait"] #purek-settings #ktv-host-room-status {flex:1 
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);
 }
+/* An unavailable choice (busy, or a delivery fixed by the picture) looks it. */
+:root :is(.cast-modes,.cast-pictures) > button:disabled {opacity:0.48;cursor:not-allowed;}
 .purek-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:13px;line-height:1.45;}
 .purek-confirm-address input {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .purek-device .purek-action {white-space:normal;line-height:18px;padding-inline:12px;}
