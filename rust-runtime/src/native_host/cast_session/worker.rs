@@ -1881,7 +1881,7 @@ async fn play_session(
     let (trace, connection) = diagnostic;
     let session_generation = with_app(|app| Ok(app.native_cast_input()?.session_generation))?;
     trace.renderer(&renderer);
-    let live_available = media::probe().is_ok_and(|probe| probe.cast_mux_available());
+    let delivery_support = DeliverySupport::probe();
     with_app(|app| {
         if app.native().cast.operation != id {
             return Err(error("cancelled"));
@@ -1916,7 +1916,7 @@ async fn play_session(
             state.seek_unreliable = false;
             state.t3_prep = None;
         }
-        state.live_available = live_available;
+        state.delivery_support = delivery_support;
         state.composite_refusal = None;
         state.configure_delivery(&device);
         if let Some(key) = &key {

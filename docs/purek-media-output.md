@@ -305,7 +305,16 @@ next 原有的快照字段保留名称、取值词汇和隐私边界，但只是
 | `purek` | Host 专用：房间连接与下表的 `output` schema 1，附带父级 native session 的 `revision`、`state_epoch` |
 | `ktv_assistance`、`ktv_room` | Remote 协助挂在同一房间状态上，协议与公开字段不变 |
 | `cast` | Host 专用：`phase`、`busy`、设备行与偏好、`pipeline_running`／`pipeline_result`、`self_test`；有活动会话或已保存偏好时才出现 |
+| `cast.devices[key].effective_mode` | 当前使用的选中设备返回会话实际交付方式（同顶层 `cast.effective_mode`）。其他设备和断开后保留选中的设备按当前偏好、本机能力预估下次连接的 `live` 或 `file`。 |
+| `cast.devices[key].delivery_locked` | 合成占用直播交付时为 `"composited"`，否则为 JSON `null`。与 `effective_mode` 一起始终随设备行返回。 |
 | `diagnostics.purek` | 由投屏会话生成的兼容摘要；完整轨迹在 `diagnostics.cast` 与 `diagnostics.cast_self_test` |
+
+选中设备已连接、持有播放权、正在重连或等待网络时，设备行反映本次会话。
+合成被拒后，`picture` 仍是 `composited`，交付选择解锁，实际方式按纯媒体回落。
+完全断开后，上次拒绝和自动回落不再参与设备行推断。下次连接会重试合成。
+本机缺少直播复用、L1 或可用合成方案时，离线或未选中行不锁定，按纯媒体偏好推断。
+纯媒体自动交付在本机没有直播能力或已学到文件时预估为文件，手动选择原样保留。
+推断不预先验证接收端是否接受或硬件编码器能否启动。两项均不写入偏好文件。
 
 `purek.output` schema version 1：
 

@@ -1143,6 +1143,204 @@ impl Drop for Receiver {
     }
 }
 
+fn connected_composite_tv() -> (State, crate::app_state::cast::Preferences) {
+    use crate::app_state::cast::{Device, Preferences};
+
+    let mut preferences = Preferences::default();
+    preferences.devices.insert(
+        "tv".into(),
+        Device {
+            mode: Mode::File,
+            picture: Picture::Composited,
+            ..Default::default()
+        },
+    );
+    let mut state = State {
+        selected: Some("tv".into()),
+        connected: true,
+        delivery_support: DeliverySupport {
+            live: true,
+            composite_kinds: crate::experimental_libav::live_audio::composite::KIND_H264,
+        },
+        ..Default::default()
+    };
+    state.configure_delivery(&preferences.devices["tv"]);
+    (state, preferences)
+}
+
+#[test]
+fn disconnected_device_snapshot_uses_edited_pure_preference() {
+    let (mut state, mut preferences) = connected_composite_tv();
+    let active = state.snapshot(&preferences);
+    assert_eq!(active["devices"]["tv"]["delivery_locked"], "composited");
+    assert_eq!(active["devices"]["tv"]["effective_mode"], "live");
+
+    // Disconnect retains selected and the last configured runtime picture.
+    state.connected = false;
+    preferences.devices.get_mut("tv").unwrap().picture = Picture::Pure;
+    let offline = state.snapshot(&preferences);
+    assert_eq!(
+        offline["devices"]["tv"],
+        json!({"mode":"file","learned_mode":null,"picture":"pure",
+               "effective_mode":"file","delivery_locked":null})
+    );
+}
+
+#[test]
+fn disconnected_device_snapshot_forgets_previous_composite_refusal() {
+    let (mut state, preferences) = connected_composite_tv();
+    state.composite_refusal = Some("receiver_rejected");
+    state.mode = state.pure_mode;
+    let refused = state.snapshot(&preferences);
+    assert_eq!(
+        refused["devices"]["tv"],
+        json!({"mode":"file","learned_mode":null,"picture":"composited",
+               "effective_mode":"file","delivery_locked":null})
+    );
+
+    state.connected = false;
+    let offline = state.snapshot(&preferences);
+    assert_eq!(
+        offline["devices"]["tv"],
+        json!({"mode":"file","learned_mode":null,"picture":"composited",
+               "effective_mode":"live","delivery_locked":"composited"})
+    );
+}
+
+#[test]
+fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
+    let (mut state, preferences) = connected_composite_tv();
+    state.composite_refusal = Some("receiver_rejected");
+    state.mode = state.pure_mode;
+    let expected = state.snapshot(&preferences)["devices"]["tv"].clone();
+    state.connected = false;
+    state.owns_playback = true;
+    assert_eq!(state.snapshot(&preferences)["devices"]["tv"], expected);
+    state.owns_playback = false;
+    state.phase = Phase::WaitingNetwork;
+    assert_eq!(state.snapshot(&preferences)["devices"]["tv"], expected);
+    state.phase = Phase::Recovering;
+    state.reconnect = Some(Reconnect {
+        id: 1,
+        cause: "cast_receiver_unreachable".into(),
+        generation: 1,
+        room_generation: 0,
+        device: "tv".into(),
+        position: 0.0,
+        handback_position_observed: false,
+        was_paused: false,
+        attempt: 1,
+        deadline: Instant::now() + WAIT_NETWORK_LIMIT,
+        wait: None,
+    });
+    assert_eq!(state.snapshot(&preferences)["devices"]["tv"], expected);
+}
+
+#[test]
+fn offline_device_snapshot_respects_local_delivery_support() {
+    let (mut state, mut preferences) = connected_composite_tv();
+    state.connected = false;
+    state.delivery_support.composite_kinds = 0;
+    preferences.devices.get_mut("tv").unwrap().mode = Mode::Auto;
+    state
+        .session_devices
+        .insert("other".into(), preferences.devices["tv"].clone());
+
+    // Both selected and unselected preferences can use pure live, but
+    // neither can be locked without a compatible compositor.
+    let live = state.snapshot(&preferences);
+    for key in ["tv", "other"] {
+        assert_eq!(
+            live["devices"][key],
+            json!({"mode":"auto","learned_mode":null,"picture":"composited",
+                   "effective_mode":"live","delivery_locked":null})
+        );
+    }
+    state.delivery_support.live = false;
+    let file = state.snapshot(&preferences);
+    for key in ["tv", "other"] {
+        assert_eq!(file["devices"][key]["effective_mode"], "file");
+        assert_eq!(
+            file["devices"][key].get("delivery_locked"),
+            Some(&Value::Null)
+        );
+    }
+    // As on connection, an explicit live choice is never silently changed.
+    preferences.devices.get_mut("tv").unwrap().mode = Mode::Live;
+    assert_eq!(
+        state.snapshot(&preferences)["devices"]["tv"]["effective_mode"],
+        "live"
+    );
+}
+
+#[test]
+fn device_snapshot_tracks_composite_refusal_and_selection() {
+    use crate::app_state::cast::{Device, Preferences};
+
+    let mut preferences = Preferences::default();
+    preferences.devices.insert(
+        "tv".into(),
+        Device {
+            picture: Picture::Composited,
+            learned_mode: Some(LearnedMode::File),
+            ..Default::default()
+        },
+    );
+    let mut state = State {
+        selected: Some("tv".into()),
+        connected: true,
+        delivery_support: DeliverySupport {
+            live: true,
+            composite_kinds: crate::experimental_libav::live_audio::composite::KIND_H264,
+        },
+        ..Default::default()
+    };
+    let box_device = Device::default();
+    state
+        .session_devices
+        .insert("box".into(), box_device.clone());
+    state.configure_delivery(&preferences.devices["tv"]);
+
+    let accepted = state.snapshot(&preferences);
+    assert_eq!(accepted["effective_mode"], "live");
+    assert_eq!(
+        accepted["devices"],
+        json!({
+            "tv": {"mode":"auto","learned_mode":"file","picture":"composited",
+                   "effective_mode":"live","delivery_locked":"composited"},
+            "box": {"mode":"auto","learned_mode":null,"picture":"pure",
+                    "effective_mode":"live","delivery_locked":null}
+        })
+    );
+
+    // The worker falls back for this connection without changing the preference.
+    state.composite_refusal = Some("receiver_rejected");
+    state.mode = state.pure_mode;
+    let refused = state.snapshot(&preferences);
+    assert_eq!(refused["effective_mode"], "file");
+    assert_eq!(
+        refused["devices"]["tv"],
+        json!({"mode":"auto","learned_mode":"file","picture":"composited",
+               "effective_mode":"file","delivery_locked":null})
+    );
+    assert_eq!(refused["devices"]["box"], accepted["devices"]["box"]);
+
+    // Only the selected device sees runtime constraints. The TV's old
+    // refusal no longer applies, and the box falls back from automatic live.
+    state.selected = Some("box".into());
+    state.composite_refusal = None;
+    state.configure_delivery(&box_device);
+    assert!(state.fallback_to_file(diagnostics::DeliveryReason::AutoFallbackRejected));
+    let switched = state.snapshot(&preferences);
+    assert_eq!(switched["effective_mode"], "file");
+    assert_eq!(switched["devices"]["tv"], accepted["devices"]["tv"]);
+    assert_eq!(
+        switched["devices"]["box"],
+        json!({"mode":"auto","learned_mode":null,"picture":"pure",
+               "effective_mode":"file","delivery_locked":null})
+    );
+}
+
 #[test]
 fn unavailable_live_pipeline_preserves_file_selection_without_learning() {
     let mut state = State::default();

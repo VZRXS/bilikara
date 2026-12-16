@@ -113,6 +113,30 @@ pub(super) struct FileSample {
     advancing: Option<bool>,
 }
 
+// Keep only negotiated flags in AppState. Library handles are thread-affine,
+// and an external compositor can be registered after the Host starts.
+#[derive(Default)]
+pub(super) struct DeliverySupport {
+    live: bool,
+    composite_kinds: u32,
+}
+
+impl DeliverySupport {
+    pub(super) fn probe() -> Self {
+        let Ok(probe) = media::probe() else {
+            return Self::default();
+        };
+        Self {
+            live: probe.cast_mux_available(),
+            composite_kinds: if probe.live_l1_available() {
+                probe.composite_kinds()
+            } else {
+                0
+            },
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     pub(super) file_sample: Option<FileSample>,
@@ -206,7 +230,7 @@ pub(crate) struct State {
     /// fallback when a composited cast is refused.
     pub pure_mode: Mode,
     pub(super) requested_mode: Mode,
-    pub(super) live_available: bool,
+    pub(super) delivery_support: DeliverySupport,
     // Scoped to the receiver connection. Never written to cast-devices.json.
     pub(super) auto_fallback: Option<diagnostics::DeliveryReason>,
     /// The device's self-test result: live streams play (or not).
@@ -334,7 +358,7 @@ impl State {
         self.requested_mode = device.mode;
         self.learned_live = device.learned_mode.map(|m| m == LearnedMode::Live);
         self.pure_mode = if device.mode == Mode::Auto
-            && (self.auto_fallback.is_some() || !self.live_available)
+            && (self.auto_fallback.is_some() || !self.delivery_support.live)
         {
             Mode::File
         } else {
@@ -358,7 +382,7 @@ impl State {
             reason
         } else if self.learned_live == Some(false) {
             Learned
-        } else if !self.live_available {
+        } else if !self.delivery_support.live {
             LiveUnavailable
         } else if self.learned_live.is_some() {
             Learned
@@ -427,6 +451,45 @@ impl State {
             })
             .cloned()
             .unwrap_or_default();
+        // Disconnect retains the selection, but a new connection retries
+        // composition and clears any fallback from the previous receiver.
+        let in_use = self.connected
+            || self.owns_playback
+            || self.reconnect.is_some()
+            || self.phase == Phase::WaitingNetwork;
+        let can_composite = self.delivery_support.live
+            && show::plan(
+                self.delivery_support.composite_kinds,
+                crate::cast_compositor::installed(),
+            )
+            .is_ok();
+        let devices = preferences
+            .devices
+            .iter()
+            .chain(self.session_devices.iter())
+            .map(|(key, device)| {
+                let (effective_mode, locked) = if in_use && self.selected.as_ref() == Some(key) {
+                    (
+                        self.mode,
+                        self.delivery_reason() == diagnostics::DeliveryReason::Composited,
+                    )
+                } else if can_composite && device.picture == Picture::Composited {
+                    (Mode::Live, true)
+                } else if device.mode == Mode::Auto && !self.delivery_support.live {
+                    (Mode::File, false)
+                } else {
+                    (device.pure_mode(), false)
+                };
+                let row = json!({
+                    "mode": device.mode,
+                    "learned_mode": device.learned_mode,
+                    "picture": device.picture,
+                    "effective_mode": effective_mode,
+                    "delivery_locked": locked.then_some(Picture::Composited),
+                });
+                (key.clone(), row)
+            })
+            .collect::<serde_json::Map<_, _>>();
         json!({"self_test":self.self_test.snapshot(),"phase":self.projected_phase(),"owns_playback":self.owns_playback,
             "handoff_binding":self.handoff_binding(),
             "auto_reconnect":self.auto_reconnect_snapshot(),"waiting_network":self.wait_snapshot(),
@@ -440,7 +503,7 @@ impl State {
             // Host-only: the scanned code's receiver, compared in the Host page
             // with a listed receiver that asked for scan authorization.
             "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
-            "devices":preferences.devices.iter().chain(self.session_devices.iter()).map(|(key,d)|(key.clone(),json!({"mode":d.mode,"learned_mode":d.learned_mode,"picture":d.picture}))).collect::<serde_json::Map<_,_>>(),
+            "devices":devices,
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,

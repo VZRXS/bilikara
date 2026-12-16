@@ -556,6 +556,8 @@ fn start_observed(
             updates::take_last_result(&directory, workspaces.as_deref())
         })
         .flatten();
+    // Offline device rows need Host capabilities before the first connection.
+    let delivery_support = cast_session::DeliverySupport::probe();
     with_app(|app| {
         app.native_core_snapshot()?;
         if !app.native().host_token.is_empty() {
@@ -567,6 +569,7 @@ fn start_observed(
         }
         let session = app.native();
         session.desktop = desktop;
+        session.cast.delivery_support = delivery_support;
         session.announcements = saved_announcements;
         if desktop {
             // One authority for the check-only update loop: the same state the
