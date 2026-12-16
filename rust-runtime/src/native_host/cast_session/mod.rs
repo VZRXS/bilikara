@@ -1670,10 +1670,9 @@ pub(crate) fn recovery_action(
         state.l1 = false;
         state.volume_host_gain = false;
         // Hand back now, once, at the recovery position and in the receiver's
-        // last play state instead of the recovery's paused hold, bound to the
-        // recovery's program (resume_local checks it). The cancelled request
-        // and this Disconnect drain without handing back again, so a later
-        // user command or program change is never overwritten.
+        // last play state. resume_local checks the recovery's program.
+        // The cancelled request and this Disconnect drain without handing
+        // back again, preserving later commands and program changes.
         state.position = position;
         state.paused = was_paused;
         state.resume_status_pending = false;

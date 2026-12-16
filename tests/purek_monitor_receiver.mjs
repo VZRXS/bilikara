@@ -65,7 +65,7 @@ async function verifyStartupDelivery(){
   assert.equal(stalled.cast.error_code,'cast_receiver_stalled');
   assert.equal(stalled.media_output.status,'error');
   assert.equal(stalled.cast.auto_reconnect.attempt,1);
-  assert.equal(stalled.cast.resume.is_paused,true);
+  assert.equal(stalled.cast.resume.is_paused,false);
   const report=await f.client.api('/api/cast/report');
   assert.equal(report.diagnostics.cast.output.stage,'receiver_stalled');
   assert.equal(report.diagnostics.cast.output.code,'cast_receiver_stalled');
@@ -79,7 +79,7 @@ async function verifyStartupDelivery(){
   const received=f.media.length;
   const exhausted=await waitForNetworkExpiry(stalled,'GET without playback cannot renew the reconnect budget');
   assert.equal(exhausted.playback_generation,before.playback_generation);
-  assert.equal(exhausted.cast.resume.is_paused,true);
+  assert.equal(exhausted.cast.resume.is_paused,false);
   assert.equal(f.media.length,received+3,'all three automatic attempts fetched their file but stayed STOPPED');
   delete f.options.pullWhileStopped;
   await f.disconnect();
@@ -174,14 +174,14 @@ try{
     assert.ok(Date.now()-began>=7500);assert.ok(Date.now()-began<16500);
     assert.equal(s.current_item.id,first);assert.equal(s.media_output.target,'local');assert.equal(s.cast.error_code,'cast_receiver_unreachable');
     assert.equal(s.playback_generation,generation);assert.equal(s.cast.resume.position,119);assert.equal(s.media_output.status,'error');
-    assert.equal(s.cast.resume.is_paused,true);
-    assert.equal(s.player_control_command.play_intent,false);
+    assert.equal(s.cast.resume.is_paused,false);
+    assert.equal(s.player_control_command.play_intent,true);
     assert.deepEqual(s.cast.auto_reconnect,{attempt:1,limit:3});
     f.offline=true;
-    const exhausted=await waitForNetworkExpiry(s,'bounded recovery leaves local playback paused');
+    const exhausted=await waitForNetworkExpiry(s,'bounded recovery preserves local playback intent');
     assert.equal(exhausted.cast.auto_reconnect,null);assert.equal(exhausted.cast.busy,false);
     assert.equal(exhausted.playback_generation,generation);assert.equal(exhausted.cast.resume.position,119);
-    assert.equal(exhausted.cast.resume.is_paused,true);
+    assert.equal(exhausted.cast.resume.is_paused,false);
     f.offline=false;f.refuse=false;await f.connect();await f.status('streaming');
     const resumed=await f.state();
     await f.client.api('/api/playlist/clear',{expected_queue_version:resumed.queue_version});

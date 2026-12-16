@@ -557,6 +557,12 @@ impl CastEndpoint {
         })
     }
 
+    /// Listener failures cancel this token before releasing the generation.
+    /// Clearing a single output (pause or song change) does not close it.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.shared.stop.is_cancelled()
+    }
+
     pub(crate) fn observer(&self) -> Observer {
         Observer(Arc::downgrade(&self.shared))
     }

@@ -4,7 +4,8 @@ use crate::app_state::{AppStateRequest, PlaylistItem};
 use crate::dlna::{
     ErrorCode, Operation,
     cast_http::{
-        CastEndpoint, HttpStageResult, LiveConsumptionFacts, ReaderActivity, ServerIdentity, TsMime,
+        CastEndpoint, EndpointError, HttpStageResult, LiveConsumptionFacts, ReaderActivity,
+        ServerIdentity, TsMime,
     },
     control::{
         CapabilityQuery, ControlClient, DeliveryPolicy, MonitorDecision, MonitorSample,
@@ -585,17 +586,30 @@ fn confirm_takeover(
     Ok(())
 }
 
-// During backoff restore() releases ownership and parks even a playing
-// program in a paused local handback. Only the saved intent distinguishes a
-// real pause. Admit the connection under the normal takeover fences without
+// Use the saved intent, not a possibly transient local observation during
+// backoff. Admit the connection under the normal takeover fences without
 // starting an output (which would reopen the receiver before we can Pause).
-fn restore_paused_reconnect(
+fn admit_paused_connection(
     app: &mut crate::app_state::AppState,
     id: u64,
     cancel: &CancellationToken,
+    entry: EnteredBy,
+    input: &crate::app_state::native_session::NativeCastInput,
 ) -> Result<bool, ApiError> {
     let s = &app.native().cast;
-    if !s.reconnect.as_ref().is_some_and(|retry| retry.was_paused) {
+    let paused = match entry {
+        EnteredBy::Reconnect => s.reconnect.as_ref().is_some_and(|retry| retry.was_paused),
+        // Manual Connect saved the local intent before taking ownership.
+        EnteredBy::Initial => {
+            s.paused
+                && s.owns_playback
+                && s.playback_generation == input.playback_generation
+                && !s.self_test_handoff_active
+                && !s.handoff.restarting
+        }
+        _ => false,
+    };
+    if !paused {
         return Ok(false);
     }
     confirm_takeover(app, id, cancel)?;
@@ -606,6 +620,9 @@ fn restore_paused_reconnect(
     s.phase = Phase::Active;
     s.owns_playback = true;
     s.paused = true;
+    if matches!(entry, EnteredBy::Initial) {
+        s.duration = input.current_item.as_ref().map_or(0.0, item_duration);
+    }
     s.control_busy = s.control.is_some();
     s.error_code = None;
     s.observation_sequence = s.observation_sequence.saturating_add(1);
@@ -909,7 +926,7 @@ fn restore_with_output(
                     && !local_output_active
                 {
                     state.position = r.position;
-                    state.paused = true;
+                    state.paused = r.was_paused;
                     hand_back = true;
                     // A new authorization decision or local resource failure needs
                     // user action. Only transport failures are safe to retry.
@@ -1129,6 +1146,26 @@ fn clear_file_delivery(state: &mut State) {
     state.file_regenerating = false;
     state.file_settings = None;
     state.file_applied = None;
+}
+
+// The receiver can still answer SOAP after the local route disappears.
+// Re-admission resolves the route and binds a new listener; publishing a
+// different song or falling back to a file on the old one cannot recover it.
+fn check_endpoint(endpoint: &CastEndpoint, cancel: &CancellationToken) -> Result<(), ApiError> {
+    if cancel.is_cancelled() {
+        return Err(error("cancelled"));
+    }
+    if endpoint.is_closed() {
+        return Err(error("cast_receiver_unreachable"));
+    }
+    Ok(())
+}
+
+fn publish_error(cause: EndpointError) -> ApiError {
+    match cause {
+        EndpointError::Closed => error("cast_receiver_unreachable"),
+        _ => error("cast_publish_failed"),
+    }
 }
 
 fn is_local_pipeline_failure(error: &ApiError) -> bool {
@@ -2039,7 +2076,10 @@ async fn play_session(
                 .map_err(|_| error("cast_endpoint"))?,
         )
         .await
-        .map_err(|_| error("cast_endpoint"))?,
+        .map_err(|cause| match cause {
+            EndpointError::Route(_) | EndpointError::Bind => error("cast_receiver_unreachable"),
+            _ => error("cast_endpoint"),
+        })?,
     };
     let files = match CastSession::new(&context.cache_root, media::MAX_BYTES) {
         Ok(files) => Arc::new(files),
@@ -2156,12 +2196,13 @@ async fn play_session(
             Ok(((s.playback_generation, s.position), s.paused))
         })?;
         if with_app(|app| {
-            let available = app.native().cast.output_enabled && app.native_cast_input()?.current_item.is_some();
+            let input = app.native_cast_input()?;
+            let available = app.native().cast.output_enabled && input.current_item.is_some();
             if !available && app.native().cast.handoff.restarting {
                 return Err(error("cast_no_media"));
             }
-            if available && !restore_show_pause && matches!(entry, EnteredBy::Reconnect)
-                && restore_paused_reconnect(app, id, cancel)? {
+            if available && !restore_show_pause
+                && admit_paused_connection(app, id, cancel, entry, &input)? {
                 return Ok(false);
             }
             Ok(available)
@@ -2266,6 +2307,11 @@ async fn play_session(
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 continue;
             }
+            // A paused connection may own playback without a producer.
+            // Re-enabling DLNA must first claim the local position below.
+            if endpoint.is_closed() && with_app(|app| Ok(app.native().cast.owns_playback))? {
+                check_endpoint(&endpoint, cancel)?;
+            }
             if output.is_none() {
                 drain_http(trace, &mut events, &output_ids, None);
                 let start = with_app(|app| {
@@ -2284,7 +2330,7 @@ async fn play_session(
                     if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
                     }
-                    if matches!(entry, EnteredBy::Reconnect) && s.paused && s.owns_playback {
+                    if matches!(entry, EnteredBy::Initial | EnteredBy::Reconnect) && s.paused && s.owns_playback {
                         if s.playback_generation != input.playback_generation {
                             entry = EnteredBy::ManualSelect;
                         } else {
@@ -2320,7 +2366,8 @@ async fn play_session(
                     let take_local_position = !s.owns_playback;
                     s.owns_playback = true; s.control_busy = true; s.resume = None;
                     s.paused = take_local_position && super::local_paused(s, &snap);
-                    s.position = if take_local_position { snap["player_status"]["current_time"].as_f64().unwrap_or(0.0) } else { 0.0 };
+                    s.position = if take_local_position { super::local_position(s, &snap) } else { 0.0 };
+                    s.playback_generation = input.playback_generation;
                     let start = ((input.playback_generation, s.position), s.paused);
                     app.native().revision += 1;
                     Ok(Some(start))
@@ -2363,7 +2410,12 @@ async fn play_session(
             let out = output.as_mut().unwrap();
             if let Some(live) = &mut out.live {
                 failure_stage = "media_pipeline";
-                live.check().await?;
+                if let Err(producer_error) = live.check().await {
+                    // accept() can fail between the loop check and the
+                    // producer waking up with a cancelled stream.
+                    check_endpoint(&endpoint, cancel)?;
+                    return Err(producer_error);
+                }
             }
             output_ids.insert(out.generation, out.id);
             drain_http(trace, &mut events, &output_ids, Some((id, out)));
@@ -3172,7 +3224,7 @@ async fn play_session(
         // its own bounded protocol timeout and runs concurrently below.
         // next can register a room before any song exists. That connection has
         // no media ownership and must not stop unrelated receiver playback.
-        if attempted_output && !suppress.load(Ordering::Acquire) {
+        if attempted_output && !endpoint.is_closed() && !suppress.load(Ordering::Acquire) {
             let cleanup = CancellationToken::new();
             let timeout = cleanup.clone();
             let timer = tokio::spawn(async move {
@@ -4455,6 +4507,7 @@ async fn start_output(
         let Some((input, mode, reason)) = input else {
             return Ok(None);
         };
+        check_endpoint(resources.endpoint, resources.cancel)?;
         let generation = input.playback_generation;
         if matches!(resources.entry, EnteredBy::AutoAdvance) && generation != anchor.0 {
             resources.entry = EnteredBy::ManualSelect;
@@ -4498,6 +4551,11 @@ async fn start_output(
             resources
                 .trace
                 .failed_start(generation, cancel.is_cancelled());
+            // A lost listener cannot be fixed by retrying Seek or changing
+            // delivery mode. Preserve actual preparation/backend failures.
+            if !result.as_ref().is_err_and(is_local_pipeline_failure) {
+                check_endpoint(resources.endpoint, resources.cancel)?;
+            }
         }
         // The first attempt has already retired its producer and URI. Retry the
         // same anchor only while this connection still owns this program.
@@ -4964,9 +5022,9 @@ async fn start_output_once(
                 duration = item.selected_durations.first().copied().unwrap_or(0) as f64;
                 p
             }
-            Err(_) => {
+            Err(cause) => {
                 producer.stop().await;
-                return Err(error("cast_publish_failed"));
+                return Err(publish_error(cause));
             }
         }
     } else {
@@ -5127,7 +5185,7 @@ async fn start_output_once(
                 published
             }
         }
-        .map_err(|_| error("cast_publish_failed"))?
+        .map_err(publish_error)?
     };
     trace.prepared(output_id, prefetch_hit);
     // Preparation can outlast a program change: publish only for the current
@@ -5678,7 +5736,7 @@ async fn play_replacement_file(
         let media = resources
             .endpoint
             .publish_shared_file(generation, file, TsMime::Mp2t)
-            .map_err(|_| error("cast_publish_failed"))?;
+            .map_err(publish_error)?;
         state.generation = generation;
         state.delivered = false;
         app.native().revision += 1;

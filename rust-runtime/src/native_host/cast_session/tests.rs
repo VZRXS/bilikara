@@ -500,6 +500,8 @@ fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receive
     assert_eq!(state.discovered_pairing_location(Some("stale")), None);
 }
 
+#[path = "tests/endpoint.rs"]
+mod endpoint;
 #[path = "tests/live_pause.rs"]
 mod live_pause;
 
@@ -2329,11 +2331,11 @@ fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
     };
     casting();
     worker::restore(12, Some("cast_receiver_unreachable".into()));
-    let paused = host.snapshot();
-    assert_eq!(paused["cast"]["auto_reconnect"]["attempt"], 1);
-    assert_eq!(paused["cast"]["resume"]["is_paused"], true);
-    assert_eq!(paused["player_control_command"]["play_intent"], false);
-    assert_eq!(paused["player_control_command"]["target_seconds"], 21.0);
+    let recovering = host.snapshot();
+    assert_eq!(recovering["cast"]["auto_reconnect"]["attempt"], 1);
+    assert_eq!(recovering["cast"]["resume"]["is_paused"], false);
+    assert_eq!(recovering["player_control_command"]["play_intent"], true);
+    assert_eq!(recovering["player_control_command"]["target_seconds"], 21.0);
     with_app(|app| {
         let state = &mut app.native().cast;
         state.pending.take();
@@ -2359,7 +2361,7 @@ fn reconnect_deadline_and_user_disconnect_fence_pending_attempts() {
     assert_eq!(exhausted["media_output"]["busy"], false);
     assert_eq!(exhausted["purek"]["busy"], false);
     assert!(exhausted["cast"]["auto_reconnect"].is_null());
-    assert_eq!(exhausted["cast"]["resume"], paused["cast"]["resume"]);
+    assert_eq!(exhausted["cast"]["resume"], recovering["cast"]["resume"]);
     // This test drives the worker clock itself. Observe the real route's wake
     // permit before advancing the deadline without starting a second worker.
     let (wake, room_generation) = with_app(|app| {
@@ -2527,11 +2529,11 @@ fn disconnect_while_waiting_for_network_releases_platform_output() {
 }
 
 #[test]
-fn local_play_intent_cancels_backoff_but_a_requested_seek_reports_it() {
+fn local_reports_keep_backoff_and_a_requested_seek_reports_it() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    for seek in [true, false] {
+    for was_paused in [true, false] {
         let host = Host::new();
         let snapshot = host.snapshot();
         let generation = snapshot["playback_generation"].as_u64().unwrap();
@@ -2546,6 +2548,7 @@ fn local_play_intent_cancels_backoff_but_a_requested_seek_reports_it() {
             state.connected = true;
             state.selected = Some("receiver".into());
             state.position = 21.0;
+            state.paused = was_paused;
             Ok(())
         })
         .unwrap();
@@ -2558,7 +2561,7 @@ fn local_play_intent_cancels_backoff_but_a_requested_seek_reports_it() {
             "play_intent":playing,"current_time":position,"duration":120
         })).unwrap()
         };
-        // Before the handback seek/pause is applied the Web report can still
+        // Before the handback seek and play/pause are applied the Web report can still
         // carry the pre-cast intent. It must not cancel recovery.
         report(1, true, 3.0);
         for _ in 0..2 {
@@ -2568,7 +2571,7 @@ fn local_play_intent_cancels_backoff_but_a_requested_seek_reports_it() {
         }
         report(2, false, 21.0);
         assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
-        if seek {
+        if was_paused {
             // A requested control reports the recovery instead of silently
             // ending it; the user picks local playback or a retry explicitly
             // (playback_controls_during_recovery_report_it_and_offer_local_or_retry).
@@ -2586,20 +2589,16 @@ fn local_play_intent_cancels_backoff_but_a_requested_seek_reports_it() {
                 assert_eq!(after[key], before[key], "{key}");
             }
             assert_eq!(after["cast"]["resume"], before["cast"]["resume"]);
-            continue;
         }
-        // Actual local playback the Host reports still takes precedence.
+        // Even an unexpected playing report after a paused handback is
+        // not an explicit choice of the "local" recovery action.
         report(3, true, 26.0);
         let local = host.snapshot();
-        assert!(local["cast"]["auto_reconnect"].is_null());
-        assert!(local["cast"]["resume"].is_null());
-        worker::restore(12, Some("cancelled".into()));
-        let local = host.snapshot();
-        {
-            assert_eq!(local["player_status"]["current_time"], 26.0);
-            assert_eq!(local["player_status"]["is_paused"], false);
-            assert!(local["player_control_command"].is_null());
-        }
+        assert_eq!(local["cast"]["auto_reconnect"]["attempt"], 1);
+        assert_eq!(local["cast"]["resume"]["is_paused"], was_paused);
+        assert_eq!(local["player_status"]["current_time"], 26.0);
+        assert_eq!(local["player_status"]["is_paused"], false);
+        assert!(local["player_control_command"].is_null());
     }
 }
 

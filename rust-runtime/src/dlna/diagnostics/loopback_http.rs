@@ -25,8 +25,21 @@ pub(crate) fn pending() -> Option<u64> {
     Some(reader.sample(Some(0))?.pending_ms)
 }
 
+// Only injected loopback listeners, keyed by their actual ephemeral port.
+// Weak handles cannot extend a session's lifetime or retain a stream.
+static LISTENERS: Mutex<std::collections::BTreeMap<u16, std::sync::Weak<Shared>>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+pub(crate) fn fail_accept(uri: &str) {
+    let port = url::Url::parse(uri).unwrap().port().unwrap();
+    let shared = LISTENERS.lock().unwrap()[&port].upgrade().unwrap();
+    // Same signal as an accept error. The real listen loop clears the
+    // generation and wakes a frozen producer as it exits.
+    shared.stop.cancel();
+}
+
 pub(crate) async fn bind(context: DeviceContext) -> CastEndpoint {
-    CastEndpoint::bind_on(
+    let endpoint = CastEndpoint::bind_on(
         Ipv4Addr::LOCALHOST,
         Ipv4Addr::LOCALHOST,
         context,
@@ -35,5 +48,9 @@ pub(crate) async fn bind(context: DeviceContext) -> CastEndpoint {
         DEFAULT_STAGES,
     )
     .await
-    .unwrap()
+    .unwrap();
+    let mut listeners = LISTENERS.lock().unwrap();
+    listeners.retain(|_, handle| handle.strong_count() > 0);
+    listeners.insert(endpoint.address.port(), Arc::downgrade(&endpoint.shared));
+    endpoint
 }

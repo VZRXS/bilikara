@@ -223,7 +223,7 @@ fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
     }
 }
 
-fn start_local_playback(host: &Host) {
+pub(super) fn start_local_playback(host: &Host) {
     let s = host.snapshot();
     assert_eq!(
         host.post(
@@ -483,6 +483,7 @@ fn pipeline_failure_can_retry_on_the_same_registered_connection() {
                 "purek_output_pipeline",
                 "media_preparation",
             );
+            assert!(failed["cast"]["auto_reconnect"].is_null());
             let connection = failed["purek"]["output"]["target_room_id"].clone();
             assert_eq!(receiver.state.lock().unwrap().releases, 0);
             std::fs::write(&video, valid_video).unwrap();

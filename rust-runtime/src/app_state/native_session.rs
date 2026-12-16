@@ -2134,10 +2134,13 @@ impl AppState {
         // can still be that hold or the handback's own seek.
         let drained = self.player_control_head().is_none();
         let cast = &mut self.native_session.cast;
+        // Playback reports can follow the automatic handback or a player
+        // remount. Even a contradictory report is not the explicit "local"
+        // recovery action. Keep the confirmed paused-seek override.
         if drained
-            && (play_intent == Some(true)
-                || (matches!(phase.as_str(), "paused" | "ready-paused")
-                    && cast.observe_paused_handback(generation, current_time)))
+            && play_intent != Some(true)
+            && matches!(phase.as_str(), "paused" | "ready-paused")
+            && cast.observe_paused_handback(generation, current_time)
         {
             cast.prefer_local_playback();
         }
