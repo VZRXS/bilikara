@@ -585,6 +585,34 @@ fn confirm_takeover(
     Ok(())
 }
 
+// During backoff restore() releases ownership and parks even a playing
+// program in a paused local handback. Only the saved intent distinguishes a
+// real pause. Admit the connection under the normal takeover fences without
+// starting an output (which would reopen the receiver before we can Pause).
+fn restore_paused_reconnect(
+    app: &mut crate::app_state::AppState,
+    id: u64,
+    cancel: &CancellationToken,
+) -> Result<bool, ApiError> {
+    let s = &app.native().cast;
+    if !s.reconnect.as_ref().is_some_and(|retry| retry.was_paused) {
+        return Ok(false);
+    }
+    confirm_takeover(app, id, cancel)?;
+    let s = &mut app.native().cast;
+    s.reconnect = None;
+    s.resume = None;
+    s.published_resume = None;
+    s.phase = Phase::Active;
+    s.owns_playback = true;
+    s.paused = true;
+    s.control_busy = s.control.is_some();
+    s.error_code = None;
+    s.observation_sequence = s.observation_sequence.saturating_add(1);
+    app.native().revision += 1;
+    Ok(true)
+}
+
 async fn wait_for_retry(
     wait: &WaitNetwork,
     deadline: Instant,
@@ -2132,6 +2160,10 @@ async fn play_session(
             if !available && app.native().cast.handoff.restarting {
                 return Err(error("cast_no_media"));
             }
+            if available && !restore_show_pause && matches!(entry, EnteredBy::Reconnect)
+                && restore_paused_reconnect(app, id, cancel)? {
+                return Ok(false);
+            }
             Ok(available)
         })? {
         attempted_output = true;
@@ -2251,6 +2283,37 @@ async fn play_session(
                     }
                     if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
+                    }
+                    if matches!(entry, EnteredBy::Reconnect) && s.paused && s.owns_playback {
+                        if s.playback_generation != input.playback_generation {
+                            entry = EnteredBy::ManualSelect;
+                        } else {
+                            match s.control.take() {
+                                None => return Ok(None),
+                                Some(Control::Play) => {
+                                    s.paused = false;
+                                    s.control_busy = true;
+                                    let start = ((input.playback_generation, s.position), false);
+                                    app.native().revision += 1;
+                                    return Ok(Some(start));
+                                }
+                                Some(Control::Next) => {
+                                    advance_locked(app, input.playback_generation)?;
+                                    entry = EnteredBy::ManualNext;
+                                    return Ok(None); // re-read the new head and its cache status
+                                }
+                                Some(Control::ProgramChanged) => entry = EnteredBy::ManualSelect,
+                                Some(command) => {
+                                    // No receiver output exists to seek or reconfigure.
+                                    if let Control::Seek(target) = command {
+                                        s.position = target;
+                                    }
+                                    s.control_busy = false;
+                                    app.native().revision += 1;
+                                    return Ok(None);
+                                }
+                            }
+                        }
                     }
                     let snap = app.native_snapshot(true)?;
                     let s = &mut app.native().cast;
@@ -2838,7 +2901,7 @@ async fn play_session(
                     // Hardware controls are observations too: the receiver, not
                     // the last submitted API command, owns the pause state.
                     if mode == Mode::Live && !out.intentional_stop {
-                        if pause.observe(out, state, measured_now).await? {
+                        if pause.observe(out, state, measured_now, verified).await? {
                             update(id, |s| {
                                 s.control = s.control.take().or(Some(Control::Play));
                                 s.control_busy = true;

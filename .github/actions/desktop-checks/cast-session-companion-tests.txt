@@ -30,6 +30,11 @@ native_host::cast_session::tests::l0_file_track_playing_seeks_before_learning_re
 native_host::cast_session::tests::l0_file_track_retry_seeks_and_pauses_without_intervening_queries
 native_host::cast_session::tests::l0_file_track_two_missed_deliveries_restore_original_body_and_selection
 native_host::cast_session::tests::learned_live_mode_pause_resume_mode_switch_and_connect_cancellation
+native_host::cast_session::tests::live_pause::exit_deferred_playing_without_uri_requires_progress
+native_host::cast_session::tests::live_pause::exit_reconnect_paused_waits_for_play_and_keeps_seek
+native_host::cast_session::tests::live_pause::exit_reconnect_playing_starts_without_host_command
+native_host::cast_session::tests::live_pause::exit_remote_pause_then_back_waits_for_host_play
+native_host::cast_session::tests::live_pause::exit_remote_pause_then_matching_playing_restarts
 native_host::cast_session::tests::live_pause::late_close_trials_null_keepalive_on_next_pause
 native_host::cast_session::tests::live_pause::rebuild_on_cap
 native_host::cast_session::tests::live_pause::rebuild_on_frozen_position

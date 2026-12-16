@@ -2867,6 +2867,7 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
     {
         let mut s = receiver.state.lock().unwrap();
         assert!(s.volume_writes.is_empty());
+        s.actions.clear();
         s.offline = false;
         s.unsupported = true;
     }
@@ -2875,6 +2876,15 @@ fn receiver_failures_recover_to_local_and_unsupported_monitors_keep_session() {
             && s["cast"]["auto_reconnect"].is_null()
             && s["cast"]["is_paused"] == true
     });
+    assert_eq!(host.snapshot()["cast"]["position"], 25.0);
+    {
+        let state = receiver.state.lock().unwrap();
+        assert!(!state.actions.iter().any(|action| matches!(
+            action.as_str(),
+            "SetAVTransportURI" | "Play" | "Pause" | "Seek"
+        )));
+    }
+    assert_eq!(host.command("play")["cast"]["is_paused"], false);
     // The recovered TS begins at the 24s keyframe. Seek is relative to the
     // replacement file; the Host continues to report the song's timeline.
     let relative = receiver.state.lock().unwrap().position;

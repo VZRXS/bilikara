@@ -397,7 +397,11 @@ fn review_remote_reader_loss_waits_for_play() {
             .any(|o| o["live_pause"]["fallback"] == "reader_closed")
     });
     assert_eq!(actions(&receiver, "Stop"), 0);
-    receiver.state.lock().unwrap().state = "PLAYING";
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.track_uri = r.uri.clone();
+        r.state = "PLAYING";
+    }
     next_generation(&host, &first);
 }
 
@@ -499,6 +503,7 @@ fn review_deferred_playing_then_immediate_eof_rebuilds_playing() {
     let first = deferred_pause(&host, &receiver, false);
     {
         let mut r = receiver.state.lock().unwrap();
+        r.track_uri = r.uri.clone();
         r.eof_after_playing_poll = true;
         r.state = "PLAYING";
     }
@@ -540,6 +545,7 @@ fn review_remote_fallback_defers_stop_and_rebuilds_on_receiver_play_or_eof() {
         let first = deferred_pause(&host, &receiver, true);
         {
             let mut r = receiver.state.lock().unwrap();
+            r.track_uri = r.uri.clone();
             r.state = resume;
             if resume == "STOPPED" {
                 // A genuine resume can exhaust buffered media between polls.
@@ -669,23 +675,185 @@ fn review_second_remote_pause_or_stop_during_resume_is_not_a_timeout() {
     }
 }
 
-#[test]
-#[ignore = "real live pause receiver and HTTP"]
-fn review_user_exit_while_paused_does_not_learn_keepalive() {
+fn assert_no_start(receiver: &Receiver) {
+    for action in ["Stop", "SetAVTransportURI", "Play"] {
+        assert_eq!(actions(receiver, action), 0, "{action}");
+    }
+}
+
+fn exit_while_paused(remote: bool, receiver_resume: bool) {
     use crate::app_state::cast::LivePause;
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let (host, receiver) = setup(16);
+    let (host, receiver) = setup(90);
     let key = renderer_key(&receiver.renderer());
-    host.command("pause");
-    thread::sleep(Duration::from_secs(9));
-    receiver.state.lock().unwrap().state = "STOPPED";
-    host.wait(|s| {
-        s["cast"]["error_code"] == "cast_transport_stopped" || support(&key) != LivePause::Unknown
+    reliable_clock(&host, &receiver);
+    if remote {
+        receiver.state.lock().unwrap().state = "PAUSED_PLAYBACK";
+    } else {
+        host.command("pause");
+    }
+    let paused = host.wait(|s| s["cast"]["is_paused"] == true);
+    let first = &paused["cast"]["generation"];
+    let point = &paused["cast"]["position"];
+    if !remote {
+        // Preserve the original regression: an exit after a long idle pause
+        // must not count as a reader timeout and teach keepalive.
+        thread::sleep(Duration::from_secs(9));
+    }
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.state = "STOPPED";
+        r.position = 0;
+        r.actions.clear();
+    }
+    host.wait(|_| {
+        recent_outputs()
+            .iter()
+            .any(|o| o["live_pause"]["fallback"] == "receiver_exit")
     });
+    // More than the three terminal polls that used to trigger recovery.
+    let polls = actions(&receiver, "GetTransportInfo");
+    let held = host.wait(|s| {
+        !s["cast"]["error_code"].is_null()
+            || s["cast"]["generation"] != *first
+            || actions(&receiver, "GetTransportInfo") >= polls + 5
+    });
+    let cast = &held["cast"];
+    assert_eq!(cast["error_code"], Value::Null);
+    assert_eq!(cast["auto_reconnect"], Value::Null);
+    assert_eq!(cast["phase"], "active");
+    assert_eq!(cast["is_paused"], true);
+    assert_eq!(cast["position"], *point);
+    assert_eq!(cast["generation"], *first);
     assert_eq!(support(&key), LivePause::Unknown);
-    assert_eq!(actions(&receiver, "Stop"), 0);
+    assert_no_start(&receiver);
+    assert_eq!(actions(&receiver, "Pause"), 0);
+    if receiver_resume {
+        let mut r = receiver.state.lock().unwrap();
+        r.track_uri = r.uri.clone();
+        r.state = "PLAYING";
+    } else {
+        host.command("play");
+    }
+    next_generation(&host, first);
+    assert_eq!(actions(&receiver, "Play"), 1);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_user_exit_while_paused_does_not_learn_keepalive() {
+    exit_while_paused(false, false);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn exit_remote_pause_then_back_waits_for_host_play() {
+    exit_while_paused(true, false);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn exit_remote_pause_then_matching_playing_restarts() {
+    exit_while_paused(true, true);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn exit_deferred_playing_without_uri_requires_progress() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(60);
+    let first = deferred_pause(&host, &receiver, false);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.track_uri = None;
+        r.state = "PLAYING";
+    }
+    let polls = actions(&receiver, "GetPositionInfo");
+    let held = host.wait(|s| {
+        s["cast"]["generation"] != first || actions(&receiver, "GetPositionInfo") >= polls + 3
+    });
+    assert_eq!(held["cast"]["generation"], first);
+    assert_eq!(held["cast"]["is_paused"], true);
+    assert_no_start(&receiver);
+    receiver.state.lock().unwrap().position = 5;
+    next_generation(&host, &first);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn exit_reconnect_playing_starts_without_host_command() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(90);
+    reliable_clock(&host, &receiver);
+    let first = host.snapshot()["cast"]["generation"].clone();
+    receiver.state.lock().unwrap().offline = true;
+    let lost = host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
+    assert_eq!(lost["cast"]["error_code"], "cast_receiver_unreachable");
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.actions.clear();
+        r.offline = false;
+    }
+    let active = host.wait(|s| {
+        s["cast"]["phase"] == "active"
+            && s["cast"]["auto_reconnect"].is_null()
+            && s["cast"]["busy"] == false
+    });
+    assert_ne!(active["cast"]["generation"], first);
+    assert_eq!(active["cast"]["is_paused"], false);
+    assert_eq!(actions(&receiver, "SetAVTransportURI"), 1);
+    assert_eq!(actions(&receiver, "Play"), 1);
+    assert_eq!(actions(&receiver, "Pause"), 0);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn exit_reconnect_paused_waits_for_play_and_keeps_seek() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(90);
+    reliable_clock(&host, &receiver);
+    let paused = host.command("pause");
+    let point = &paused["cast"]["position"];
+    let first = &paused["cast"]["generation"];
+    receiver.state.lock().unwrap().offline = true;
+    let lost = host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
+    assert_eq!(lost["cast"]["error_code"], "cast_receiver_unreachable");
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.actions.clear();
+        r.offline = false;
+    }
+    let active =
+        host.wait(|s| s["cast"]["phase"] == "active" && s["cast"]["auto_reconnect"].is_null());
+    assert_eq!(active["cast"]["is_paused"], true);
+    assert_eq!(active["cast"]["position"], *point);
+    assert_eq!(active["cast"]["error_code"], Value::Null);
+    assert_no_start(&receiver);
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute", "target_seconds":8,
+        "playback_generation":active["playback_generation"]}),
+    )
+    .unwrap();
+    let sought = host.wait(|s| s["cast"]["busy"] == false);
+    assert_eq!(sought["cast"]["position"], 8.0);
+    assert_eq!(sought["cast"]["is_paused"], true);
+    assert_no_start(&receiver);
+    assert_eq!(actions(&receiver, "Seek"), 0);
+    let playing = host.command("play");
+    assert_ne!(playing["cast"]["generation"], *first);
+    assert_eq!(playing["cast"]["is_paused"], false);
+    assert!((playing["cast"]["position"].as_f64().unwrap() - 8.0).abs() <= 2.0);
+    assert_eq!(actions(&receiver, "Play"), 1);
+    assert_eq!(actions(&receiver, "Pause"), 0);
 }
 
 #[test]

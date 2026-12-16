@@ -383,9 +383,9 @@ impl Session<'_> {
             return Err(error("cancelled"));
         }
         let exited = reason == "receiver_exit";
-        let defer = hold.remote && !hold.resuming() && !exited;
+        let defer = exited || (hold.remote && !hold.resuming());
         self.trace.live_pause(out.id, hold.facts(Some(reason)));
-        if !defer && !exited {
+        if !defer {
             let _ = record(
                 self.trace,
                 self.connection,
@@ -399,7 +399,7 @@ impl Session<'_> {
         self.endpoint.clear_generation();
         out.paused = true;
         out.clock_running = false;
-        out.intentional_stop = !defer && !exited;
+        out.intentional_stop = !defer;
         out.start = hold.position;
         out.end_progress = EndProgress::default();
         out.consumption.reset();
@@ -409,9 +409,10 @@ impl Session<'_> {
             s.receiver_state = Some("paused");
         });
         if defer {
-            // No SOAP Stop: a handset remote still needs the receiver window.
+            // Keep the hold so terminal polls cannot count towards reconnect.
+            // After Back the clock may have reset or belong to another player.
             hold.deferred = Some(Deferred {
-                initial_relative: out.last_position.filter(|p| *p > 0.0),
+                initial_relative: out.last_position.filter(|p| !exited && *p > 0.0),
                 advanced: false,
             });
             out.hold = Some(hold);
@@ -425,18 +426,22 @@ impl Session<'_> {
         out: &mut Output,
         state: TransportState,
         measured: Option<f64>,
+        verified_uri: bool,
     ) -> Result<bool, ApiError> {
         let terminal = matches!(state, TransportState::Stopped | TransportState::NoMedia);
         if let Some(hold) = &mut out.hold {
             if let Some(deferred) = &mut hold.deferred {
-                // PLAYING queues Play immediately, even if the receiver then
-                // drains its buffer and reports EOF. STOPPED alone could just
-                // be our own stream close or the user leaving the player.
-                if let Some(relative) = measured.and(out.last_position).filter(|p| *p > 0.0) {
-                    let initial = *deferred.initial_relative.get_or_insert(relative);
-                    deferred.advanced |= relative > initial;
-                }
-                return Ok(state == TransportState::Playing || terminal && deferred.advanced);
+                // A different URI was already filtered by observe_track. With
+                // no URI, PLAYING alone could be another sender taking over.
+                let advanced = measured
+                    .and(out.last_position)
+                    .filter(|p| *p > 0.0)
+                    .is_some_and(|p| p > *deferred.initial_relative.get_or_insert(p));
+                deferred.advanced |= advanced;
+                return Ok(
+                    (state == TransportState::Playing && (verified_uri || advanced))
+                        || (terminal && deferred.advanced),
+                );
             }
             if hold.resuming() {
                 if terminal {
@@ -454,7 +459,7 @@ impl Session<'_> {
             }
             if terminal {
                 self.rebuild(out, "receiver_exit").await?;
-                return Ok(false); // ordinary transport_stopped monitor
+                return Ok(false);
             }
             if state == TransportState::Paused
                 && let Some(lost) = hold.reader_lost
