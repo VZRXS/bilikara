@@ -7,10 +7,17 @@ const HOLD_LIMIT: Duration = Duration::from_secs(120);
 const PLAY_LIMIT: Duration = Duration::from_secs(6);
 const IDLE_CLOSE: Duration = Duration::from_secs(8);
 
+struct Deferred {
+    // Compare receiver RelTime with the start of deferral, never with the
+    // extrapolated Host display clock. Preserve progress across an EOF reset.
+    initial_relative: Option<f64>,
+    advanced: bool,
+}
+
 pub(super) struct Hold {
     since: Instant,
     remote: bool,
-    deferred: bool,
+    deferred: Option<Deferred>,
     reader_lost: Option<Instant>,
     position: f64,
     settings: Option<media::Baked>,
@@ -26,7 +33,7 @@ impl Hold {
     }
 
     pub(super) fn poll_limit(&self) -> Duration {
-        if self.deferred {
+        if self.deferred.is_some() {
             return MONITOR_TIMEOUT;
         }
         let remaining = self.resumed.map_or_else(
@@ -236,7 +243,7 @@ impl Session<'_> {
         let mut hold = Hold {
             since: Instant::now(),
             remote,
-            deferred: false,
+            deferred: None,
             reader_lost: None,
             position,
             settings,
@@ -293,7 +300,7 @@ impl Session<'_> {
         let Some(hold) = &out.hold else {
             return Ok(false);
         };
-        if hold.deferred {
+        if hold.deferred.is_some() {
             out.hold = None;
             return Ok(false);
         }
@@ -403,14 +410,16 @@ impl Session<'_> {
         });
         if defer {
             // No SOAP Stop: a handset remote still needs the receiver window.
-            hold.deferred = true;
+            hold.deferred = Some(Deferred {
+                initial_relative: out.last_position.filter(|p| *p > 0.0),
+                advanced: false,
+            });
             out.hold = Some(hold);
         }
         Ok(())
     }
 
-    /// Return true to schedule the existing Play rebuild arm. A STOPPED
-    /// following our own EOF is distinct from leaving an intact paused stream.
+    /// Return true to schedule the existing Play rebuild arm.
     pub(super) async fn observe(
         &self,
         out: &mut Output,
@@ -419,8 +428,15 @@ impl Session<'_> {
     ) -> Result<bool, ApiError> {
         let terminal = matches!(state, TransportState::Stopped | TransportState::NoMedia);
         if let Some(hold) = &mut out.hold {
-            if hold.deferred {
-                return Ok(terminal || state == TransportState::Playing);
+            if let Some(deferred) = &mut hold.deferred {
+                // PLAYING queues Play immediately, even if the receiver then
+                // drains its buffer and reports EOF. STOPPED alone could just
+                // be our own stream close or the user leaving the player.
+                if let Some(relative) = measured.and(out.last_position).filter(|p| *p > 0.0) {
+                    let initial = *deferred.initial_relative.get_or_insert(relative);
+                    deferred.advanced |= relative > initial;
+                }
+                return Ok(state == TransportState::Playing || terminal && deferred.advanced);
             }
             if hold.resuming() {
                 if terminal {
@@ -468,7 +484,7 @@ impl Session<'_> {
         let Some(hold) = &mut out.hold else {
             return Ok(false);
         };
-        if hold.deferred {
+        if hold.deferred.is_some() {
             return Ok(false);
         }
         let activity = self.endpoint.reader_activity(out.generation);

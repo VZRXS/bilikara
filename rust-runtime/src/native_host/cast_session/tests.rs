@@ -507,6 +507,7 @@ struct ReceiverState {
     ignore_pause: bool,
     ignore_resume: bool,
     stop_reading_paused: bool,
+    eof_after_playing_poll: bool,
     pause_hidden_until: Option<Instant>,
     pull_timeout: Option<Duration>,
     captured_ts: Option<Vec<u8>>,
@@ -595,6 +596,7 @@ impl Receiver {
             ignore_pause: false,
             ignore_resume: false,
             stop_reading_paused: false,
+            eof_after_playing_poll: false,
             pause_hidden_until: None,
             pull_timeout: None,
             captured_ts: None,
@@ -997,6 +999,14 @@ impl Receiver {
                         "GetTransportInfo" => format!(
                             "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
                             match (state.transitioning_for, state.played_at) {
+                                _ if state.state == "PLAYING" && state.eof_after_playing_poll => {
+                                    // One receiver PLAYING poll, then EOF even before
+                                    // the Host's corresponding GetPositionInfo.
+                                    state.eof_after_playing_poll = false;
+                                    state.state = "STOPPED";
+                                    state.position = 0;
+                                    "PLAYING"
+                                }
                                 _ if state.state == "PAUSED_PLAYBACK"
                                     && state
                                         .pause_hidden_until

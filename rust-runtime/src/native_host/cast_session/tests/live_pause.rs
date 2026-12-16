@@ -438,6 +438,97 @@ fn next_generation(host: &Host, first: &Value) {
     assert!((next["cast"]["position"].as_f64().unwrap() - 4.0).abs() <= 2.0);
 }
 
+fn deferred_pause(host: &Host, receiver: &Receiver, late: bool) -> Value {
+    let first = host.snapshot()["cast"]["generation"].clone();
+    set_rebuild(&renderer_key(&receiver.renderer()));
+    reliable_clock(host, receiver);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.stop_reading_paused = true;
+        r.state = "PAUSED_PLAYBACK";
+        r.pause_hidden_until = late.then(|| Instant::now() + Duration::from_secs(6));
+    }
+    let paused = host.wait(|s| s["cast"]["is_paused"] == true);
+    assert_eq!(actions(receiver, "Stop"), 0);
+    assert_eq!(paused["cast"]["position"], 4.0);
+    assert_eq!(paused["cast"]["generation"], first);
+    first
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_deferred_terminal_without_resume_waits_for_host_play() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for (state, label, position) in [
+        ("STOPPED", "stopped", 4),
+        ("NO_MEDIA_PRESENT", "no_media", 0),
+    ] {
+        let (host, receiver) = setup(60);
+        let first = deferred_pause(&host, &receiver, false);
+        {
+            let mut r = receiver.state.lock().unwrap();
+            r.state = state;
+            r.position = position;
+        }
+        host.wait(|s| s["cast"]["receiver_state"] == label || s["cast"]["generation"] != first);
+        // A second terminal poll must not look like a resume either.
+        let polls = actions(&receiver, "GetTransportInfo");
+        let paused = host.wait(|s| {
+            s["cast"]["generation"] != first || actions(&receiver, "GetTransportInfo") > polls
+        });
+        assert_eq!(paused["cast"]["generation"], first);
+        assert_eq!(paused["cast"]["is_paused"], true);
+        assert_eq!(paused["cast"]["position"], 4.0);
+        for action in ["Stop", "SetAVTransportURI", "Play"] {
+            assert_eq!(actions(&receiver, action), 0, "{action}");
+        }
+        host.command("play");
+        next_generation(&host, &first);
+    }
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_deferred_playing_then_immediate_eof_rebuilds_playing() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(60);
+    let first = deferred_pause(&host, &receiver, false);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.eof_after_playing_poll = true;
+        r.state = "PLAYING";
+    }
+    next_generation(&host, &first);
+    assert!(!receiver.state.lock().unwrap().eof_after_playing_poll);
+    assert_eq!(actions(&receiver, "Play"), 1);
+}
+
+#[test]
+#[ignore = "real live pause receiver and HTTP"]
+fn review_deferred_progress_before_terminal_clock_reset_rebuilds_playing() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(60);
+    let first = deferred_pause(&host, &receiver, false);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.state = "TRANSITIONING";
+        r.position = 5;
+    }
+    host.wait(|s| s["cast"]["receiver_state"] == "transitioning");
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.state = "STOPPED";
+        r.position = 0;
+    }
+    next_generation(&host, &first);
+}
+
 #[test]
 #[ignore = "real live pause receiver and HTTP"]
 fn review_remote_fallback_defers_stop_and_rebuilds_on_receiver_play_or_eof() {
@@ -446,20 +537,15 @@ fn review_remote_fallback_defers_stop_and_rebuilds_on_receiver_play_or_eof() {
         .unwrap_or_else(|p| p.into_inner());
     for resume in ["PLAYING", "STOPPED"] {
         let (host, receiver) = setup(60);
-        let first = host.snapshot()["cast"]["generation"].clone();
-        set_rebuild(&renderer_key(&receiver.renderer()));
-        reliable_clock(&host, &receiver);
+        let first = deferred_pause(&host, &receiver, true);
         {
             let mut r = receiver.state.lock().unwrap();
-            r.stop_reading_paused = true;
-            r.state = "PAUSED_PLAYBACK";
-            r.pause_hidden_until = Some(Instant::now() + Duration::from_secs(6));
+            r.state = resume;
+            if resume == "STOPPED" {
+                // A genuine resume can exhaust buffered media between polls.
+                r.position = 5;
+            }
         }
-        let paused = host.wait(|s| s["cast"]["is_paused"] == true);
-        assert_eq!(actions(&receiver, "Stop"), 0);
-        assert_eq!(paused["cast"]["position"], 4.0);
-        assert_eq!(paused["cast"]["generation"], first);
-        receiver.state.lock().unwrap().state = resume;
         next_generation(&host, &first);
     }
 }

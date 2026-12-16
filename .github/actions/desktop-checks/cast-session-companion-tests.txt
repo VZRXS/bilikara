@@ -39,6 +39,9 @@ native_host::cast_session::tests::live_pause::rebuild_on_reader_closed
 native_host::cast_session::tests::live_pause::rebuild_on_soap_701
 native_host::cast_session::tests::live_pause::remote_pause_and_dsp_edit_defer_rebuild_until_play
 native_host::cast_session::tests::live_pause::review_blocked_reader_survives_twenty_seconds_with_host_paused
+native_host::cast_session::tests::live_pause::review_deferred_playing_then_immediate_eof_rebuilds_playing
+native_host::cast_session::tests::live_pause::review_deferred_progress_before_terminal_clock_reset_rebuilds_playing
+native_host::cast_session::tests::live_pause::review_deferred_terminal_without_resume_waits_for_host_play
 native_host::cast_session::tests::live_pause::review_late_remote_pause_rejoins_without_a_jump
 native_host::cast_session::tests::live_pause::review_manual_delivery_and_readding_device_clear_learning
 native_host::cast_session::tests::live_pause::review_prepared_readd_resets_learning_only_after_success
