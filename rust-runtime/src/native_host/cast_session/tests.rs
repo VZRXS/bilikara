@@ -500,7 +500,13 @@ fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receive
     assert_eq!(state.discovered_pairing_location(Some("stale")), None);
 }
 
+#[path = "tests/live_pause.rs"]
+mod live_pause;
+
 struct ReceiverState {
+    ignore_pause: bool,
+    ignore_resume: bool,
+    pull_timeout: Option<Duration>,
     description_resource: Option<&'static str>,
     fault_on: Option<&'static str>,
     volume_service: bool,
@@ -583,6 +589,9 @@ impl Receiver {
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(ReceiverState {
+            ignore_pause: false,
+            ignore_resume: false,
+            pull_timeout: None,
             description_resource: None,
             fault_on: None,
             volume_service: false,
@@ -733,7 +742,11 @@ impl Receiver {
                         || (action == "SetAVTransportURI" && state.reject_live && !state.file_uri)
                         || (action == "SetAVTransportURI" && state.reject_files && state.file_uri)
                     {
-                        let code = if action == "Seek" { 710 } else { 714 };
+                        let code = match action.as_str() {
+                            "Seek" => 710,
+                            "Pause" => 701,
+                            _ => 714,
+                        };
                         let body = format!(
                             "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><detail><UPnPError><errorCode>{code}</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>"
                         );
@@ -783,6 +796,12 @@ impl Receiver {
                             state.position = state.fixed_rel_time.unwrap_or(0);
                             String::new()
                         }
+                        "Play" if state.state == "PAUSED_PLAYBACK" && !state.file_uri => {
+                            if !state.ignore_resume {
+                                state.state = "PLAYING";
+                            }
+                            String::new()
+                        }
                         "Play" => {
                             state.state = "PLAYING";
                             state.played_at = Some(Instant::now());
@@ -795,7 +814,7 @@ impl Receiver {
                                     .local_address(state.different_peer.then_some(
                                         std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2)),
                                     ))
-                                    .timeout(Duration::from_secs(30))
+                                    .timeout(state.pull_timeout.unwrap_or(Duration::from_secs(30)))
                                     .build()
                                     .unwrap();
                                 if state.live_range_churn && !state.file_uri {
@@ -927,7 +946,9 @@ impl Receiver {
                             String::new()
                         }
                         "Pause" => {
-                            state.state = "PAUSED_PLAYBACK";
+                            if !state.ignore_pause {
+                                state.state = "PAUSED_PLAYBACK";
+                            }
                             String::new()
                         }
                         "Stop" => {
@@ -3548,7 +3569,7 @@ fn learned_live_mode_pause_resume_mode_switch_and_connect_cancellation() {
     let first = host.snapshot()["cast"]["generation"].as_u64().unwrap();
     assert_eq!(host.command("pause")["cast"]["is_paused"], true);
     host.command("play");
-    assert!(host.snapshot()["cast"]["generation"].as_u64().unwrap() > first);
+    assert_eq!(host.snapshot()["cast"]["generation"], first);
     host.command("pause");
     host.post("/api/cast/command",json!({"command":"cast.set_device_mode","device_key":key,"revision":host.snapshot()["revision"],"mode":"file"})).unwrap();
     let snap = host.wait(|s| {

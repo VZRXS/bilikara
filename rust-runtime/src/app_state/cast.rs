@@ -273,6 +273,28 @@ impl AppState {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn live_pause_learning_survives_storage_reload() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../.tmp")
+            .join(format!("pause-{}", crate::native_host::token().unwrap()));
+        let key = "0123456789abcdef0123456789abcdef";
+        for learned in ["in_place", "keepalive", "rebuild"] {
+            let mut prefs = Preferences::default();
+            let device: Device = serde_json::from_value(serde_json::json!({
+                "live_pause": learned, "learned_mode": "live"
+            })).unwrap();
+            prefs.devices.insert(key.into(), device);
+            std::fs::create_dir_all(&root).unwrap();
+            storage::Storage::load(&root).0.save(&prefs).unwrap();
+            let (_, restored) = storage::Storage::load(&root);
+            assert_eq!(restored, prefs);
+            assert_eq!(serde_json::to_value(restored.devices.get(key).unwrap()).unwrap()["live_pause"], learned);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn self_test_mp4_variant_round_trips_without_changing_mode_selection() {
         let device = Device {

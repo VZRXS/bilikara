@@ -30,6 +30,12 @@ native_host::cast_session::tests::l0_file_track_playing_seeks_before_learning_re
 native_host::cast_session::tests::l0_file_track_retry_seeks_and_pauses_without_intervening_queries
 native_host::cast_session::tests::l0_file_track_two_missed_deliveries_restore_original_body_and_selection
 native_host::cast_session::tests::learned_live_mode_pause_resume_mode_switch_and_connect_cancellation
+native_host::cast_session::tests::live_pause::rebuild_on_cap
+native_host::cast_session::tests::live_pause::rebuild_on_no_confirmation
+native_host::cast_session::tests::live_pause::rebuild_on_no_progress
+native_host::cast_session::tests::live_pause::rebuild_on_reader_closed
+native_host::cast_session::tests::live_pause::rebuild_on_soap_701
+native_host::cast_session::tests::live_pause::unchanged_stream_after_15_and_74_seconds
 native_host::cast_session::tests::long_gop_keyframe_resume_beyond_the_deviation_limit_seeks_instead
 native_host::cast_session::tests::long_gop_live_keeps_l1_dsp_and_keyframe_seeks
 native_host::cast_session::tests::pacing_l1_worker_counts_the_rebuilt_file_origin_once
