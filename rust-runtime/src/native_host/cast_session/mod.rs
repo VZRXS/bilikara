@@ -117,23 +117,30 @@ pub(super) struct FileSample {
 // and an external compositor can be registered after the Host starts.
 #[derive(Default)]
 pub(super) struct DeliverySupport {
+    // A failed load can recover on the next explicit Connect. A successful
+    // negotiation with no live mux is definitive for this Host.
+    probe_failed: bool,
     live: bool,
     composite_kinds: u32,
 }
 
+#[cfg(test)]
+static DELIVERY_PROBES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl DeliverySupport {
-    pub(super) fn probe() -> Self {
-        let Ok(probe) = media::probe() else {
-            return Self::default();
-        };
-        Self {
+    fn probe() -> Option<Self> {
+        #[cfg(test)]
+        DELIVERY_PROBES.fetch_add(1, Ordering::SeqCst);
+        let probe = media::probe().ok()?;
+        Some(Self {
+            probe_failed: false,
             live: probe.cast_mux_available(),
             composite_kinds: if probe.live_l1_available() {
                 probe.composite_kinds()
             } else {
                 0
             },
-        }
+        })
     }
 }
 
@@ -230,7 +237,8 @@ pub(crate) struct State {
     /// fallback when a composited cast is refused.
     pub pure_mode: Mode,
     pub(super) requested_mode: Mode,
-    pub(super) delivery_support: DeliverySupport,
+    pub(super) delivery_support: Option<DeliverySupport>,
+    pub(super) delivery_probe_requested: bool,
     // Scoped to the receiver connection. Never written to cast-devices.json.
     pub(super) auto_fallback: Option<diagnostics::DeliveryReason>,
     /// The device's self-test result: live streams play (or not).
@@ -358,7 +366,8 @@ impl State {
         self.requested_mode = device.mode;
         self.learned_live = device.learned_mode.map(|m| m == LearnedMode::Live);
         self.pure_mode = if device.mode == Mode::Auto
-            && (self.auto_fallback.is_some() || !self.delivery_support.live)
+            && (self.auto_fallback.is_some()
+                || !self.delivery_support.as_ref().is_some_and(|s| s.live))
         {
             Mode::File
         } else {
@@ -382,7 +391,7 @@ impl State {
             reason
         } else if self.learned_live == Some(false) {
             Learned
-        } else if !self.delivery_support.live {
+        } else if !self.delivery_support.as_ref().is_some_and(|s| s.live) {
             LiveUnavailable
         } else if self.learned_live.is_some() {
             Learned
@@ -457,12 +466,12 @@ impl State {
             || self.owns_playback
             || self.reconnect.is_some()
             || self.phase == Phase::WaitingNetwork;
-        let can_composite = self.delivery_support.live
-            && show::plan(
-                self.delivery_support.composite_kinds,
-                crate::cast_compositor::installed(),
-            )
-            .is_ok();
+        // Offline estimates stay optimistic until the cast worker publishes
+        // its first result. Reading a snapshot never opens the companion.
+        let support = self.delivery_support.as_ref();
+        let can_composite = support.is_none_or(|s| {
+            s.live && show::plan(s.composite_kinds, crate::cast_compositor::installed()).is_ok()
+        });
         let devices = preferences
             .devices
             .iter()
@@ -475,7 +484,7 @@ impl State {
                     )
                 } else if can_composite && device.picture == Picture::Composited {
                     (Mode::Live, true)
-                } else if device.mode == Mode::Auto && !self.delivery_support.live {
+                } else if device.mode == Mode::Auto && support.is_some_and(|s| !s.live) {
                     (Mode::File, false)
                 } else {
                     (device.pure_mode(), false)
@@ -590,6 +599,11 @@ impl State {
         self.reconnect = None;
         self.local_handback = None;
         if matches!(&request, Request::Connect { .. }) {
+            // Automatic recovery queues its request directly, bypassing replace.
+            self.delivery_probe_requested = self
+                .delivery_support
+                .as_ref()
+                .is_none_or(|s| s.probe_failed);
             self.duration = 0.0;
             self.receiver_state = None;
         }
@@ -1004,12 +1018,16 @@ pub(super) fn route(
                     "Wait for the current cast operation",
                 ));
             }
+            if app.native().cast.delivery_support.is_none() {
+                ensure_worker(app, context)?;
+            }
             if persistent {
                 app.cast_set_device(&key, revision, device)?;
             } else {
                 app.cast_set_session_device(&key, revision, device)?;
             }
             let state = &mut app.native().cast;
+            state.delivery_probe_requested |= state.delivery_support.is_none();
             if (state.connected || state.owns_playback) && state.selected.as_deref() == Some(&key) {
                 let picture_changed = state.picture != picture;
                 let retry_composited = body["command"] == "cast.set_device_picture"
@@ -1131,9 +1149,11 @@ pub(super) fn route(
                     )
                     .map_err(|_| ApiError::invalid("Discovery requires a LAN IPv4 URL"))?;
                 }
-                app.native()
-                    .cast
-                    .replace(Request::Discover(location), Phase::Discovering);
+                // Only explicit discovery counts as demand. Opt-in automatic
+                // discovery may run during startup with saved preferences.
+                let state = &mut app.native().cast;
+                state.delivery_probe_requested |= state.delivery_support.is_none();
+                state.replace(Request::Discover(location), Phase::Discovering);
                 app.native().cast.network_facts = crate::cast_platform::network_facts();
             }
             "/api/cast/disconnect" => {

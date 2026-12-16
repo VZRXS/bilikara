@@ -168,6 +168,13 @@ fn record<T>(
 }
 
 pub(super) fn run(context: Arc<HostContext>) {
+    run_with_probe(context, &DeliverySupport::probe);
+}
+
+pub(super) fn run_with_probe(
+    context: Arc<HostContext>,
+    probe_delivery: &dyn Fn() -> Option<DeliverySupport>,
+) {
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(2)
@@ -187,19 +194,40 @@ pub(super) fn run(context: Arc<HostContext>) {
     };
     runtime.block_on(async {
         while !context.stop.load(Ordering::Acquire) {
-            let pending = with_app(|app| {
+            let (probe, pending) = with_app(|app| {
                 let s = &mut app.native().cast;
                 if s.self_test_handoff_active || s.self_test.running {
-                    return Ok(None);
+                    return Ok((false, None));
                 }
-                Ok(s.pending.take().map(|r| {
+                if s.delivery_probe_requested {
+                    // Leave the pending operation cancellable while loading.
+                    return Ok((true, None));
+                }
+                Ok((false, s.pending.take().map(|r| {
                     s.mux_stop = Arc::new(AtomicBool::new(false));
                     let cancel = if s.reconnect.is_some() { s.cancel.child_token() } else { s.cancel.clone() };
                     (s.operation, r, cancel, s.mux_stop.clone(), s.reconnect.clone())
-                }))
+                })))
             })
-            .ok()
-            .flatten();
+            .unwrap_or_default();
+            if probe {
+                // Only this single session worker loads the flags, outside
+                // AppState. A failed attempt still refreshes offline rows.
+                let support = probe_delivery().unwrap_or(DeliverySupport {
+                    probe_failed: true,
+                    ..Default::default()
+                });
+                let _ = with_app(|app| {
+                    if !context.stop.load(Ordering::Acquire) {
+                        let session = app.native();
+                        session.cast.delivery_support = Some(support);
+                        session.cast.delivery_probe_requested = false;
+                        session.revision += 1;
+                    }
+                    Ok(())
+                });
+                continue;
+            }
             let Some((id, request, cancel, stop, retry)) = pending else {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 continue;
@@ -1881,7 +1909,6 @@ async fn play_session(
     let (trace, connection) = diagnostic;
     let session_generation = with_app(|app| Ok(app.native_cast_input()?.session_generation))?;
     trace.renderer(&renderer);
-    let delivery_support = DeliverySupport::probe();
     with_app(|app| {
         if app.native().cast.operation != id {
             return Err(error("cancelled"));
@@ -1916,7 +1943,6 @@ async fn play_session(
             state.seek_unreliable = false;
             state.t3_prep = None;
         }
-        state.delivery_support = delivery_support;
         state.composite_refusal = None;
         state.configure_delivery(&device);
         if let Some(key) = &key {

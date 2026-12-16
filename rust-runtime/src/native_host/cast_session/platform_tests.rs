@@ -61,7 +61,9 @@ fn platform_initialization_failure_keeps_host_running_and_reports_unavailable() 
                 .join("../.tmp")
                 .join(format!("cast-bootstrap-{}", token().unwrap()));
             std::fs::create_dir_all(&directory).unwrap();
+            let before = DELIVERY_PROBES.load(Ordering::SeqCst);
             let native = NativeHost::start(&directory, Arc::new(|_| None)).unwrap();
+            let after_start = DELIVERY_PROBES.load(Ordering::SeqCst);
             drop(TcpStream::connect(("127.0.0.1", native.local_port())).unwrap());
             let identity = Identity {
                 token: with_app(|app| Ok(app.native().host_token.clone())).unwrap(),
@@ -106,6 +108,10 @@ fn platform_initialization_failure_keeps_host_running_and_reports_unavailable() 
             );
             assert_eq!(cast_platform::initialization_failure(), Some(reason));
             drop(native);
+            assert_eq!(
+                after_start, before,
+                "Host startup must not probe the cast companion"
+            );
         });
     }
 }

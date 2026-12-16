@@ -1158,10 +1158,11 @@ fn connected_composite_tv() -> (State, crate::app_state::cast::Preferences) {
     let mut state = State {
         selected: Some("tv".into()),
         connected: true,
-        delivery_support: DeliverySupport {
+        delivery_support: Some(DeliverySupport {
+            probe_failed: false,
             live: true,
             composite_kinds: crate::experimental_libav::live_audio::composite::KIND_H264,
-        },
+        }),
         ..Default::default()
     };
     state.configure_delivery(&preferences.devices["tv"]);
@@ -1237,10 +1238,124 @@ fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
 }
 
 #[test]
+fn offline_device_snapshot_assumes_support_before_first_probe() {
+    let (_, mut preferences) = connected_composite_tv();
+    preferences
+        .devices
+        .insert("auto".into(), Default::default());
+    let snapshot = State::default().snapshot(&preferences);
+    assert_eq!(snapshot["devices"]["tv"]["delivery_locked"], "composited");
+    assert_eq!(snapshot["devices"]["tv"]["effective_mode"], "live");
+    assert_eq!(snapshot["devices"]["auto"]["effective_mode"], "live");
+    assert_eq!(snapshot["devices"]["auto"]["delivery_locked"], Value::Null);
+}
+
+#[test]
+fn delivery_probe_runs_once_and_refreshes_offline_device_snapshot() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    let before = DELIVERY_PROBES.load(Ordering::SeqCst);
+    let revision = with_app(|app| {
+        let session = app.native();
+        session.cast.renderers.push(renderer);
+        Ok(session.revision)
+    })
+    .unwrap();
+    let edit = || {
+        host.post(
+            "/api/cast/command",
+            json!({
+                "command":"cast.set_device_picture", "picture":"composited",
+                "device_key":key, "revision":host.snapshot()["revision"],
+            }),
+        )
+        .unwrap()
+    };
+    // The command builds its response under the same lock that publishes
+    // the worker's result, so this first snapshot is always optimistic.
+    let initial = edit();
+    assert_eq!(
+        initial["cast"]["devices"][&key]["delivery_locked"],
+        "composited"
+    );
+    assert_eq!(initial["cast"]["devices"][&key]["effective_mode"], "live");
+    host.wait(|_| with_app(|app| Ok(app.native().cast.delivery_support.is_some())).unwrap());
+    let refreshed = host.snapshot();
+    with_app(|app| {
+        let session = app.native();
+        assert!(
+            session.revision >= revision + 2,
+            "preference and probe both publish"
+        );
+        let support = session.cast.delivery_support.as_ref().unwrap();
+        let row = &refreshed["cast"]["devices"][&key];
+        if !support.live {
+            assert_eq!(row["effective_mode"], "file");
+            assert_eq!(row["delivery_locked"], Value::Null);
+        } else {
+            assert_eq!(row["effective_mode"], "live");
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        edit()["cast"]["devices"][&key],
+        refreshed["cast"]["devices"][&key]
+    );
+    // A later explicit discovery also uses the same result.
+    host.post(
+        "/api/cast/discover",
+        json!({"description_url":"http://192.168.254.254/description"}),
+    )
+    .unwrap();
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+    assert_eq!(DELIVERY_PROBES.load(Ordering::SeqCst), before + 1);
+}
+
+#[test]
+fn delivery_probe_retries_failed_load_on_explicit_connect_until_success() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = attempts.clone();
+    let context = host.context.clone();
+    with_app(|app| {
+        app.native().cast.worker_started = true;
+        Ok(())
+    })
+    .unwrap();
+    host.context
+        .spawn("dlna-session", move || {
+            worker::run_with_probe(context, &|| {
+                // A successful negotiation may legitimately report no live mux.
+                (count.fetch_add(1, Ordering::SeqCst) >= 2).then(DeliverySupport::default)
+            });
+        })
+        .unwrap();
+
+    for expected in [1, 2, 3, 3] {
+        // The worker rejects the raw QR locally after the delivery probe.
+        // Each request therefore completes without a receiver or a companion.
+        host.post("/api/cast/connect", json!({"purek_qr":"invalid-qr"}))
+            .unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+        assert_eq!(attempts.load(Ordering::SeqCst), expected);
+    }
+}
+
+#[test]
 fn offline_device_snapshot_respects_local_delivery_support() {
     let (mut state, mut preferences) = connected_composite_tv();
     state.connected = false;
-    state.delivery_support.composite_kinds = 0;
+    state.delivery_support.as_mut().unwrap().composite_kinds = 0;
     preferences.devices.get_mut("tv").unwrap().mode = Mode::Auto;
     state
         .session_devices
@@ -1256,7 +1371,7 @@ fn offline_device_snapshot_respects_local_delivery_support() {
                    "effective_mode":"live","delivery_locked":null})
         );
     }
-    state.delivery_support.live = false;
+    state.delivery_support.as_mut().unwrap().live = false;
     let file = state.snapshot(&preferences);
     for key in ["tv", "other"] {
         assert_eq!(file["devices"][key]["effective_mode"], "file");
@@ -1289,10 +1404,11 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
     let mut state = State {
         selected: Some("tv".into()),
         connected: true,
-        delivery_support: DeliverySupport {
+        delivery_support: Some(DeliverySupport {
+            probe_failed: false,
             live: true,
             composite_kinds: crate::experimental_libav::live_audio::composite::KIND_H264,
-        },
+        }),
         ..Default::default()
     };
     let box_device = Device::default();
