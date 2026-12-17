@@ -461,7 +461,13 @@ impl ControlClient {
             let mut stage = StageResult::new(Stage::DeliveryConfirmation, since, None, &result)
                 .for_device(&self.renderer.context);
             stage.attempt = attempt;
-            if !accepted && attempt == 1 && !auto_live {
+            // Retrying would send another Stop/SetURI for an address
+            // the Host no longer serves. The session must bind a new one.
+            if !accepted
+                && attempt == 1
+                && !auto_live
+                && !delivery.is_some_and(|(endpoint, _, _)| endpoint.is_closed())
+            {
                 stage.disposition = Disposition::Retrying;
                 stages.push(stage);
                 continue;

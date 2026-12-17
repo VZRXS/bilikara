@@ -30,6 +30,17 @@ pub(crate) fn pending() -> Option<u64> {
 static LISTENERS: Mutex<std::collections::BTreeMap<u16, std::sync::Weak<Shared>>> =
     Mutex::new(std::collections::BTreeMap::new());
 
+// End the producer without signalling a listener failure.
+pub(crate) fn stop_live_producer(uri: &str) {
+    let port = url::Url::parse(uri).unwrap().port().unwrap();
+    let shared = LISTENERS.lock().unwrap()[&port].upgrade().unwrap();
+    let current = shared.current.lock().unwrap();
+    let Body::Live(stream) = &current.media.as_ref().unwrap().body else {
+        panic!("expected live stream");
+    };
+    stream.cancel();
+}
+
 pub(crate) fn fail_accept(uri: &str) {
     let port = url::Url::parse(uri).unwrap().port().unwrap();
     let shared = LISTENERS.lock().unwrap()[&port].upgrade().unwrap();

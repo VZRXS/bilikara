@@ -13,6 +13,15 @@ native_host::cast_session::tests::android_output::android_purek_output_retains_r
 native_host::cast_session::tests::endpoint::bind_failures_exhaust_retries_and_wait_for_network
 native_host::cast_session::tests::endpoint::file_pause_rebinds_without_play
 native_host::cast_session::tests::endpoint::initial_bind_failure_is_a_local_endpoint_error
+native_host::cast_session::tests::endpoint::l2_endpoint_closes_during_delivery_confirmation
+native_host::cast_session::tests::endpoint::l2_first_loss_survives_reconnect_refusal
+native_host::cast_session::tests::endpoint::l2_long_pause_waits_for_network_then_holds
+native_host::cast_session::tests::endpoint::l2_pause_grace_allows_yield_and_disconnect
+native_host::cast_session::tests::endpoint::l2_pause_grace_dispatches_probe_restart_and_next
+native_host::cast_session::tests::endpoint::l2_playing_rebinds_without_pause_grace
+native_host::cast_session::tests::endpoint::l2_producer_exit_with_healthy_listener_only_disables_output
+native_host::cast_session::tests::endpoint::l2_reopen_detects_closed_endpoint_before_publish
+native_host::cast_session::tests::endpoint::l2_short_pause_rebinds_to_a_still
 native_host::cast_session::tests::endpoint::live_pause_rebinds_without_play
 native_host::cast_session::tests::endpoint::live_playing_rebinds_and_resumes
 native_host::cast_session::tests::endpoint::live_resume_bounds_local_progress_past_metadata_end

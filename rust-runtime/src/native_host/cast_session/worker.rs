@@ -3543,17 +3543,50 @@ async fn play_show(
             if cancel.is_cancelled() {
                 return Err(error("cancelled"));
             }
-            if with_app(|app| Ok(app.native().cast.handoff.retiring()))?{return Ok(ShowExit::Held);}
-            room_health(
-                room,
-                endpoint,
-                trace,
-                connection,
-                id,
-                cancel,
-                &mut last_health_probe,
-            )
-            .await?;
+            let (retiring, paused_program) = with_app(|app| {
+                let s = &app.native().cast;
+                let paused = s.owns_playback && s.output_enabled && s.paused;
+                Ok((s.handoff.retiring(), paused.then_some(s.playback_generation)))
+            })?;
+            if retiring {
+                return Ok(ShowExit::Held);
+            }
+            // A paused show still sends a continuous URI. It has no SOAP
+            // pause confirmation: the Host owns the still and its clock.
+            let closed = endpoint.is_closed();
+            if closed && running.is_some() && let Some(program) = paused_program {
+                live_pause::wait_for_rebind(context, id, cancel, program).await?;
+                if with_app(|app| Ok(app.native().cast.handoff.retiring()))? {
+                    return Ok(ShowExit::Held);
+                }
+            } else if !closed {
+                room_health(
+                    room,
+                    endpoint,
+                    trace,
+                    connection,
+                    id,
+                    cancel,
+                    &mut last_health_probe,
+                )
+                .await?;
+            }
+            // Reconnect probes the fresh connection before starting the show.
+            // Do not spend a SOAP timeout here or replay the queued probe there.
+            // Output-off still takes precedence and does not reconnect.
+            if closed && running.is_some() {
+                let Some(enabled) = update(id, |s| {
+                    if s.output_enabled && matches!(s.control, Some(Control::Probe)) {
+                        s.control = None;
+                    }
+                    s.output_enabled
+                }) else {
+                    continue;
+                };
+                if enabled {
+                    check_endpoint(endpoint, cancel)?;
+                }
+            }
             if take_room_probe(id)? {
                 query_capabilities(
                     client,
@@ -3575,12 +3608,14 @@ async fn play_show(
             }
             if !enabled {
                 if let Some(r) = running.take() {
-                    let _ = record(
-                        trace,
-                        connection,
-                        Some(r.output),
-                        soap(client.stop(cancel)).await,
-                    );
+                    if !endpoint.is_closed() {
+                        let _ = record(
+                            trace,
+                            connection,
+                            Some(r.output),
+                            soap(client.stop(cancel)).await,
+                        );
+                    }
                     endpoint.clear_generation();
                     teardown(Some(r)).await;
                     with_app(|app| {
@@ -3657,6 +3692,9 @@ async fn play_show(
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     continue;
                 };
+                // On re-enable, claim the current program and local pause
+                // before reporting loss so restore can reconnect that owner.
+                check_endpoint(endpoint, cancel)?;
                 *attempted_output = true;
                 let output = trace.begin_output(
                     &client.renderer().context,
@@ -3692,6 +3730,7 @@ async fn play_show(
                     Err(e) if cancel.is_cancelled() => return Err(e),
                     Err(e) => {
                         trace.complete_output(output, Default::default());
+                        check_endpoint(endpoint, cancel)?;
                         // The companion cannot composite here (no encoder or
                         // no L1): pure media still works.
                         let reason = match e.message.as_str() {
@@ -3708,10 +3747,10 @@ async fn play_show(
                 let published =
                     match endpoint.publish_live(generation, show.stream.clone(), TsMime::Mp2t) {
                         Ok(p) => p,
-                        Err(_) => {
+                        Err(cause) => {
                             show.stop().await;
                             trace.complete_output(output, Default::default());
-                            return Err(error("cast_publish_failed"));
+                            return Err(publish_error(cause));
                         }
                     };
                 if !with_app(|app|Ok(!app.native().cast.handoff.restarting || app.native_cast_program_matches(playback_generation)))?{
@@ -3750,6 +3789,9 @@ async fn play_show(
                     restarted: false,
                     bytes_before,
                 });
+                // A lost listener cannot prove rejection of the receiver's
+                // live format, even if the delivery confirmation timed out.
+                check_endpoint(endpoint, cancel)?;
                 if let Err(e) = started {
                     endpoint.clear_generation();
                     teardown(running.take()).await;
@@ -3766,6 +3808,7 @@ async fn play_show(
                 }
                 confirm_reconnected_transport(id, client, trace, connection, output, cancel)
                     .await?;
+                check_endpoint(endpoint, cancel)?;
                 with_app(|app| {
                     confirm_takeover(app, id, cancel)?;
                     let s = &mut app.native().cast;
@@ -3793,7 +3836,15 @@ async fn play_show(
                 recovery = None;
             }
             let r = running.as_mut().expect("running show");
-            r.show.check().await?;
+            let producer = r.show.check().await;
+            // Closing the listener cancels the stream and ends the generator.
+            // Re-enter at the top for pause grace / yield / output-off even
+            // when closure raced the check above. A healthy listener keeps
+            // the producer's original pipeline error.
+            if endpoint.is_closed() {
+                continue;
+            }
+            producer?;
             drain_http(trace, events, output_ids, None);
             let delivered = endpoint.diagnostics().bytes_written > r.bytes_before;
             // Host controls retarget the generator; the receiver keeps playing.
@@ -3908,6 +3959,9 @@ async fn play_show(
                         continue;
                     }
                 }
+                if endpoint.is_closed() {
+                    continue;
+                }
                 monitor = candidate;
                 network_diagnostics::observe(
                     id,
@@ -4009,6 +4063,9 @@ async fn play_show(
                             r.track.alias = client.starting_alias(&r.track.uri, start, cancel).await;
                         }
                         update(id, |s| s.control_busy = s.control.is_some());
+                        if endpoint.is_closed() {
+                            continue;
+                        }
                         if started.is_ok() {
                             continue;
                         }
@@ -4045,7 +4102,8 @@ async fn play_show(
     .await;
     // Leaving the show (switch, refusal or failure) retires its stream.
     if let Some(r) = running.take() {
-        if matches!(result, Ok(ShowExit::Refused(_)) | Ok(ShowExit::Pure)) {
+        if !endpoint.is_closed() && matches!(result, Ok(ShowExit::Refused(_)) | Ok(ShowExit::Pure))
+        {
             let _ = record(
                 trace,
                 connection,
