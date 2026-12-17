@@ -931,23 +931,34 @@ fn restore_with_output(
                     hand_back = true;
                     // A new authorization decision or local resource failure needs
                     // user action. Only transport failures are safe to retry.
-                    let transient = matches!(
-                        failure.as_deref(),
-                        Some(
-                            "cast_receiver_unreachable"
-                                | "cast_receiver_stalled"
-                                | "cast_transport_stopped"
-                                | "connect"
-                                | "io"
-                                | "timeout"
-                                | "route_unavailable"
-                                | "http_status"
-                                | "cast_purek_resolve"
-                                | "cast_purek_route"
-                                | "cast_purek_description"
-                                | "cast_purek_http"
-                        )
-                    );
+                    // load_renderer found no eligible local source for the same
+                    // device. The route policy still runs again on every attempt.
+                    // Never retry an address, identity or authorization rejection.
+                    let offline_route = failure.as_deref() == Some("route_not_local")
+                        && state.selected.as_ref() == Some(&r.device)
+                        && state
+                            .room
+                            .as_ref()
+                            .is_some_and(|room| room.authorization.is_none())
+                        && matches!(&state.room_failure, Some((_, "route")));
+                    let transient = offline_route
+                        || matches!(
+                            failure.as_deref(),
+                            Some(
+                                "cast_receiver_unreachable"
+                                    | "cast_receiver_stalled"
+                                    | "cast_transport_stopped"
+                                    | "connect"
+                                    | "io"
+                                    | "timeout"
+                                    | "route_unavailable"
+                                    | "http_status"
+                                    | "cast_purek_resolve"
+                                    | "cast_purek_route"
+                                    | "cast_purek_description"
+                                    | "cast_purek_http"
+                            )
+                        );
                     let now = Instant::now();
                     let timeout = now >= r.deadline;
                     let transient =
@@ -2304,7 +2315,9 @@ async fn play_session(
                 if let Some(mut previous) = output.take() {
                     trace.ended(previous.id, EndedBy::Manual);
                     // Stop is best effort: a receiver fault must not revoke the room.
-                    let _ = record(trace, connection, Some(previous.id), soap(client.stop(cancel)).await);
+                    if !endpoint.is_closed() {
+                        let _ = record(trace, connection, Some(previous.id), soap(client.stop(cancel)).await);
+                    }
                     if let Some(live) = previous.live.take() { live.stop().await; }
                     endpoint.clear_generation();
                     trace.complete_output(previous.id, Default::default());
@@ -2336,6 +2349,13 @@ async fn play_session(
             // A paused connection may own playback without a producer.
             // Re-enabling DLNA must first claim the local position below.
             if endpoint.is_closed() && with_app(|app| Ok(app.native().cast.owns_playback))? {
+                if let Some(out) = &output
+                    && out.paused && out.live.is_some()
+                    && out.hold.as_ref().is_some_and(live_pause::Hold::confirmed)
+                {
+                    live_pause::wait_for_rebind(context, id, cancel, out.playback_generation).await?;
+                    if !with_app(|app| Ok(app.native().cast.output_enabled))? { continue; }
+                }
                 check_endpoint(&endpoint, cancel)?;
             }
             if output.is_none() {
@@ -2438,8 +2458,9 @@ async fn play_session(
                 failure_stage = "media_pipeline";
                 if let Err(producer_error) = live.check().await {
                     // accept() can fail between the loop check and the
-                    // producer waking up with a cancelled stream.
-                    check_endpoint(&endpoint, cancel)?;
+                    // producer waking up with a cancelled stream. Re-enter
+                    // the closed-endpoint path, including a confirmed pause.
+                    if endpoint.is_closed() { continue; }
                     return Err(producer_error);
                 }
             }
@@ -3220,6 +3241,19 @@ async fn play_session(
     stop.store(true, Ordering::Release);
     if let Some((_, stop, _)) = &prefetched {
         stop.store(true, Ordering::Release);
+    }
+    if endpoint.is_closed() {
+        if let Some(out) = &output
+            && let Some(hold) = out.hold.as_ref().filter(|hold| hold.confirmed())
+        {
+            trace.live_pause(out.id, hold.facts(None));
+        }
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == "cast_receiver_unreachable")
+        {
+            trace.end_mechanism(EndMechanism::HostEndpointClosed);
+        }
     }
     let cleanup_resources = async {
         let _ = take_prefetch(&mut prefetched, cancel).await;
@@ -4465,6 +4499,8 @@ struct OutputContext<'a> {
 /// Fail the loopback listener at the same error boundary as a real bind.
 #[cfg(test)]
 pub(super) static TEST_FAIL_BIND: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_NO_LAN: AtomicBool = AtomicBool::new(false);
 /// Test hook: a playing output's restart (or song change) waits after the old
 /// output ended and before the new one is prepared, while this is set.
 #[cfg(test)]
@@ -5966,6 +6002,9 @@ fn record_room_failure<T>(id: u64, operation: &purek::PureKOperation<T>) {
 async fn load_renderer(location: &str, cancel: &CancellationToken) -> Operation<Renderer> {
     #[cfg(test)]
     if url::Url::parse(location).is_ok_and(|u| u.host_str() == Some("127.0.0.1")) {
+        if TEST_NO_LAN.load(Ordering::Acquire) {
+            return discovery::diagnostic_fixture::load_offline(location, cancel).await;
+        }
         return discovery::diagnostic_fixture::load(location, cancel).await;
     }
     discovery::load_renderer(location, cancel).await

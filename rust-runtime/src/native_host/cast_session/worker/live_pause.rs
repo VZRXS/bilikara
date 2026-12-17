@@ -47,7 +47,11 @@ impl Hold {
         matches!(self.learned, Support::TryKeepalive | Support::Keepalive)
     }
 
-    fn facts(&self, fallback: Option<&'static str>) -> diagnostics::LivePauseFacts {
+    pub(super) fn confirmed(&self) -> bool {
+        self.deferred.is_none() && !self.resuming()
+    }
+
+    pub(super) fn facts(&self, fallback: Option<&'static str>) -> diagnostics::LivePauseFacts {
         diagnostics::LivePauseFacts {
             method: if fallback.is_some() {
                 "rebuild"
@@ -65,6 +69,61 @@ impl Hold {
                 .filter(|_| fallback.is_none())
                 .map(|at| at.elapsed().as_millis() as u64),
             learned: self.learned,
+        }
+    }
+}
+
+/// A dead URI cannot be resumed. Keep a confirmed pause through a brief
+/// Wi-Fi interruption before normal recovery binds a new listener.
+pub(super) async fn wait_for_rebind(
+    context: &HostContext,
+    id: u64,
+    cancel: &CancellationToken,
+    generation: u64,
+) -> Result<(), ApiError> {
+    let mut network = context.subscribe_network();
+    let initial = network.borrow_and_update().generation;
+    let deadline = tokio::time::Instant::now() + RECEIVER_SILENCE;
+    loop {
+        let interrupted = with_app(|app| {
+            if cancel.is_cancelled() || app.native().cast.operation != id {
+                return Err(error("cancelled"));
+            }
+            if !app.native().cast.output_enabled || !app.native_cast_program_matches(generation) {
+                return Ok(true);
+            }
+            // Apply an accepted command before recovery samples local intent.
+            // The dead URI must never receive Play, Seek or Stop.
+            let state = &mut app.native().cast;
+            match state.control.take() {
+                None => return Ok(false),
+                Some(Control::Play) => state.paused = false,
+                Some(Control::Seek(target)) => state.position = target,
+                Some(Control::Next) => {
+                    advance_locked(app, generation)?;
+                    let next = app.native_cast_input()?;
+                    let ready = next
+                        .current_item
+                        .is_some_and(|item| item.cache_status == "ready");
+                    let state = &mut app.native().cast;
+                    reserve_program(state, next.playback_generation, ready);
+                    state.paused = false;
+                }
+                Some(_) => {}
+            }
+            app.native().revision += 1;
+            Ok(true)
+        })?;
+        let change = *network.borrow_and_update();
+        if interrupted || (change.generation != initial && change.lan_available) {
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(error("cancelled")),
+            _ = tokio::time::sleep_until(deadline) => return Ok(()),
+            event = network.changed() => if event.is_err() { return Err(error("stopped")); },
+            _ = tokio::time::sleep(Duration::from_millis(30)) => {}
         }
     }
 }
@@ -493,6 +552,10 @@ impl Session<'_> {
             return Ok(false);
         }
         let activity = self.endpoint.reader_activity(out.generation);
+        // A listener lost while sampling is a Host fault, not pause learning.
+        if self.endpoint.is_closed() {
+            return Ok(false);
+        }
         let resume = hold.resumed.is_some();
         let reason = if !resume && hold.since.elapsed() >= HOLD_LIMIT {
             "pause_limit"

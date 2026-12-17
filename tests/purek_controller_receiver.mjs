@@ -63,23 +63,51 @@ try{
   await f.remote.api('/api/player/next',{playback_generation:s.playback_generation});
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id!==initial.current_item.id&&s.media_output.status==='streaming'&&!s.media_output.busy&&s;},'next cached song');
   assert.equal(s.current_item.id,'purek-fixture-1');assert.notEqual(f.uri,first);
-  f.position=37;await waitFor(async()=>(await f.state()).cast.position===37,'receiver position');f.refuse=true;
-  s=await waitFor(async()=>{const s=await f.state();return s.media_output.status==='error'&&s.media_output.target==='local'&&s;},'recovery returns local',20000);assert.equal(s.media_output.target,'local');assert.equal(s.cast.connected,false);assert.equal(s.cast.resume.position,37);
-  assert.equal(s.player_control_command.action,'seek-absolute');assert.equal(s.player_control_command.target_seconds,37);
-  // The loss handback seeks directly into a paused local program.
-  keys(s.player_control_command,'seq action item_id playback_generation delta_seconds target_seconds issued_at play_intent');
-  assert.equal(s.player_control_command.play_intent,false);
-  assert.equal(s.cast.auto_reconnect.attempt,1);
-  assert.equal(s.purek.phase,'recovering');
-  assert.deepEqual(s.purek.auto_reconnect,{attempt:1,limit:3});
-  // The shared recovery stage for Host and Remote controls; only a network wait offers a retry.
-  keys(s.media_output.recovery,'id phase remaining_ms retry_available');
-  assert.equal(s.media_output.recovery.phase,'recovering');assert.equal(s.media_output.recovery.retry_available,false);
-  assert.ok(Number.isSafeInteger(s.media_output.recovery.id)&&s.media_output.recovery.remaining_ms>=0);
-  assert.equal(s.purek.waiting_network,null);
-  f.refuse=false;await f.status('streaming');await waitFor(()=>f.media.length>=3,'real automatically reconnected bytes');
-  assert.equal(f.position,37,'receiver resumes the same song at its last position');
-  assert.equal((await f.state()).media_output.recovery,null,'a completed reconnect ends the recovery');
+  const generation=s.playback_generation;
+  // Lose the same song while playing, then again after an explicit pause.
+  // Local seek and receiver reconnection must both preserve the prior intent.
+  for(const [paused,position] of [[false,37],[true,49]]){
+    f.position=position;
+    await waitFor(async()=>(await f.state()).cast.position===position,'receiver position');
+    if(paused)await f.command('pause');
+    s=await f.status(paused?'paused':'streaming');
+    assert.equal(s.cast.is_paused,paused);
+    assert.equal(f.transport,paused?'PAUSED_PLAYBACK':'PLAYING');
+    const plays=f.actions.filter(action=>action==='Play').length;
+    const transfers=f.media.length;
+    f.refuse=true;
+    s=await waitFor(async()=>{const s=await f.state();return s.media_output.status==='error'&&s.media_output.target==='local'&&s;},'recovery returns local',20000);
+    assert.equal(s.media_output.target,'local');assert.equal(s.cast.connected,false);
+    assert.equal(s.current_item.id,'purek-fixture-1');assert.equal(s.playback_generation,generation);
+    for(const record of [s.cast.resume,s.player_control_command]){
+      assert.equal(record.item_id,s.current_item.id);
+      assert.equal(record.playback_generation,generation);
+    }
+    assert.equal(s.cast.resume.position,position);assert.equal(s.cast.resume.is_paused,paused);
+    keys(s.player_control_command,'seq action item_id playback_generation delta_seconds target_seconds issued_at play_intent');
+    assert.equal(s.player_control_command.action,'seek-absolute');assert.equal(s.player_control_command.target_seconds,position);
+    assert.equal(s.player_control_command.play_intent,!paused);
+    assert.equal(s.cast.auto_reconnect.attempt,1);
+    assert.equal(s.purek.phase,'recovering');
+    assert.deepEqual(s.purek.auto_reconnect,{attempt:1,limit:3});
+    // The shared recovery stage for Host and Remote controls; only a network wait offers a retry.
+    keys(s.media_output.recovery,'id phase remaining_ms retry_available');
+    assert.equal(s.media_output.recovery.phase,'recovering');assert.equal(s.media_output.recovery.retry_available,false);
+    assert.ok(Number.isSafeInteger(s.media_output.recovery.id)&&s.media_output.recovery.remaining_ms>=0);
+    assert.equal(s.purek.waiting_network,null);
+    f.refuse=false;
+    if(paused){
+      s=await f.status('paused');
+      assert.equal(s.cast.connected,true);assert.equal(s.cast.is_paused,true);assert.equal(s.cast.position,position);
+      assert.equal(f.actions.filter(action=>action==='Play').length,plays,'paused reconnect waits for explicit Play');
+      await f.command('play');
+    }
+    s=await f.status('streaming');
+    await waitFor(()=>f.media.length>=3&&f.media.length>transfers,'real reconnected bytes');
+    assert.equal(f.position,position,'receiver resumes the same song at its last position');
+    assert.equal(s.current_item.id,'purek-fixture-1');assert.equal(s.playback_generation,generation);
+    assert.equal(s.media_output.recovery,null,'a completed reconnect ends the recovery');
+  }
   f.position=119;await waitFor(async()=>(await f.state()).cast.position===119,'near-end observation');f.transport='STOPPED';
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-2'&&s.media_output.status==='waiting'&&s;},'receiver natural finish advances once and waits for cache');
   assert.equal(s.cast.connected,true);assert.equal(s.cast.owns_playback,false);assert.equal(s.cast.error_code,null);

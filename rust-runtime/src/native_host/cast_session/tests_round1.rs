@@ -1791,10 +1791,13 @@ fn stopped_mid_song_after_pause_and_during_seek_never_advances() {
             host.post("/api/cast/command", json!({"action":"seek-absolute", "target_seconds":100, "playback_generation":host.snapshot()["playback_generation"]})).unwrap();
             host.wait(|s| s["cast"]["busy"] == false);
         }
+        let before = host.snapshot();
+        let paused = scenario == "paused";
+        assert_eq!(before["cast"]["is_paused"], paused, "{scenario}");
         {
             let mut state = receiver.state.lock().unwrap();
             state.state = "STOPPED";
-            state.position = if scenario == "paused" { 119 } else { 0 };
+            state.position = if paused { 119 } else { 0 };
         }
         if scenario == "seek" {
             host.wait(|s| s["cast"]["receiver_state"] == "stopped");
@@ -1814,12 +1817,21 @@ fn stopped_mid_song_after_pause_and_during_seek_never_advances() {
                 .wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
             assert_eq!(snap["current_item"]["id"], "song-one");
             assert_eq!(snap["cast"]["owns_playback"], false);
-            assert_eq!(
-                snap["cast"]["resume"]["position"],
-                if scenario == "paused" { 119.0 } else { 40.0 },
-                "STOPPED must freeze the last receiver position throughout recovery"
-            );
-            assert_eq!(snap["cast"]["resume"]["is_paused"], true);
+            // STOPPED freezes the last receiver position throughout recovery.
+            // Only a program already paused before loss stays paused locally.
+            let position = if paused { 119.0 } else { 40.0 };
+            let resume = &snap["cast"]["resume"];
+            let command = &snap["player_control_command"];
+            assert_eq!(snap["playback_generation"], before["playback_generation"]);
+            for record in [resume, command] {
+                assert_eq!(record["item_id"], "song-one");
+                assert_eq!(record["playback_generation"], before["playback_generation"]);
+            }
+            assert_eq!(resume["position"], position, "{scenario}");
+            assert_eq!(resume["is_paused"], paused, "{scenario}");
+            assert_eq!(command["action"], "seek-absolute");
+            assert_eq!(command["target_seconds"], position);
+            assert_eq!(command["play_intent"], !paused, "{scenario}");
             assert_eq!(snap["cast"]["auto_reconnect"]["attempt"], 1);
             let old_uri = receiver.state.lock().unwrap().uri.clone();
             // An explicit Next is a playback control: during the automatic

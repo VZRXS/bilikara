@@ -21,6 +21,11 @@ native_host::cast_session::tests::endpoint::manual_connect_paused_waits_for_play
 native_host::cast_session::tests::endpoint::manual_connect_playing_starts_immediately
 native_host::cast_session::tests::endpoint::manual_next_loses_endpoint_before_live_preparation
 native_host::cast_session::tests::endpoint::output_reenabled_after_listener_closed_rebinds
+native_host::cast_session::tests::endpoint::wifi_lost_paused_retries_route_until_network_returns
+native_host::cast_session::tests::endpoint::wifi_lost_playing_retries_route_until_network_returns
+native_host::cast_session::tests::endpoint::wifi_no_route_on_manual_connect_does_not_retry
+native_host::cast_session::tests::endpoint::wifi_pause_grace_allows_controls_and_disconnect
+native_host::cast_session::tests::endpoint::wifi_short_pause_wakes_on_android_return
 native_host::cast_session::tests::file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused
 native_host::cast_session::tests::file_mode_without_l1_keeps_t3_and_rejects_dsp_edits
 native_host::cast_session::tests::file_restart_seek_failures_rebuild_at_the_compensated_target

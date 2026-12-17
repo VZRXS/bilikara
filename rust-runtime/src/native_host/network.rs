@@ -87,6 +87,19 @@ struct MonitorSignal {
 }
 
 impl HostContext {
+    #[cfg(test)]
+    pub(super) fn test_android_network(&self, lan_available: bool) {
+        let change = with_app(|app| {
+            let change = &mut app.native().network.change;
+            change.generation += 1;
+            change.lan_available = lan_available;
+            change.last_reason = RefreshReason::AndroidCallback;
+            Ok(*change)
+        })
+        .unwrap();
+        self.network.changes.send_replace(change);
+    }
+
     pub(super) fn subscribe_network(&self) -> watch::Receiver<NetworkChange> {
         self.network.changes.subscribe()
     }

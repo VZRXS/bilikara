@@ -10,6 +10,7 @@ pub(crate) enum EndMechanism {
     HealthIdentityChanged,
     TransportStopped,
     ReceiverSilent,
+    HostEndpointClosed,
     DeliveryStalled,
     User,
     Superseded,

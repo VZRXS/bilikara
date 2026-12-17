@@ -57,6 +57,201 @@ fn streaming(host: &Host, receiver: &Receiver, position: f64) -> Value {
     s
 }
 
+fn offline_route() -> HookGuard {
+    worker::TEST_NO_LAN.store(true, Ordering::Release);
+    HookGuard(&worker::TEST_NO_LAN)
+}
+
+fn lose_wifi(paused: bool) -> (Host, Receiver, Value, HookGuard, Instant) {
+    let host = Host::new();
+    host.use_long_media();
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().pull_timeout = Some(Duration::from_secs(90));
+    host.connect(receiver.renderer());
+    host.wait(|s| {
+        s["media_output"]["status"] == "streaming" && receiver.state.lock().unwrap().bytes > 0
+    });
+    receiver.state.lock().unwrap().position = 12;
+    host.wait(|s| s["cast"]["position"] == 12.0);
+    if paused {
+        assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+        assert!(
+            recent_outputs()
+                .iter()
+                .any(|o| o["live_pause"]["method"] == "in_place")
+        );
+    }
+    let before = host.snapshot();
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    receiver.state.lock().unwrap().actions.clear();
+    let offline = offline_route();
+    host.context.test_android_network(false);
+    let at = Instant::now();
+    diagnostic_fixture::fail_accept(&uri);
+    if paused {
+        thread::sleep(Duration::from_millis(1100));
+        let held = host.snapshot();
+        assert_eq!(held["cast"]["phase"], "active");
+        assert_eq!(held["cast"]["is_paused"], true);
+        assert_eq!(held["cast"]["position"], before["cast"]["position"]);
+        assert!(held["cast"]["auto_reconnect"].is_null());
+        assert_eq!(count(&receiver, "Stop"), 0);
+    }
+    (host, receiver, before, offline, at)
+}
+
+fn verify_wifi_return(host: &Host, receiver: &Receiver, before: &Value, paused: bool) {
+    let point = before["cast"]["position"].as_f64().unwrap();
+    if paused {
+        paused_session(host, receiver, point);
+        host.command("play");
+    }
+    let after = streaming(host, receiver, point);
+    assert_eq!(after["playback_generation"], before["playback_generation"]);
+    assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
+    assert_ne!(after["cast"]["generation"], before["cast"]["generation"]);
+    assert!(after["cast"]["auto_reconnect"].is_null());
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_short_pause_wakes_on_android_return() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, before, offline, at) = lose_wifi(true);
+    drop(offline);
+    host.context.test_android_network(true);
+    let loss = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert!(
+        at.elapsed() < Duration::from_secs(6),
+        "return must interrupt the 8s grace"
+    );
+    assert_eq!(loss["cast"]["resume"]["is_paused"], true);
+    assert_eq!(loss["player_control_command"]["play_intent"], false);
+    verify_wifi_return(&host, &receiver, &before, true);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_lost_paused_retries_route_until_network_returns() {
+    recover_after_wifi_loss(true);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_lost_playing_retries_route_until_network_returns() {
+    recover_after_wifi_loss(false);
+}
+
+fn recover_after_wifi_loss(paused: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, before, offline, at) = lose_wifi(paused);
+    let loss = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    if paused {
+        assert!(at.elapsed() >= Duration::from_secs(8));
+        assert!(recent_outputs().iter().any(|o| {
+            let pause = &o["live_pause"];
+            pause["duration_ms"].as_u64().is_some_and(|n| n >= 8000)
+                && pause["fallback"].is_null()
+                && pause["learned"] == "unknown"
+        }));
+    } else {
+        assert!(
+            at.elapsed() < Duration::from_secs(6),
+            "playing must not wait for pause grace"
+        );
+    }
+    assert_eq!(loss["cast"]["resume"]["is_paused"], paused);
+    assert_eq!(loss["player_control_command"]["play_intent"], !paused);
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    for attempt in [2, 3] {
+        host.wait(|s| {
+            assert_ne!(
+                s["cast"]["phase"], "idle",
+                "unexpected terminal error: {}",
+                s["cast"]["error_code"]
+            );
+            s["cast"]["auto_reconnect"]["attempt"] == attempt
+        });
+    }
+    assert_eq!(
+        trace.last_end().unwrap().end_mechanism,
+        Some("host_endpoint_closed")
+    );
+    let waiting = host.wait(|s| s["cast"]["phase"] == "waiting_network");
+    assert_eq!(waiting["cast"]["waiting_network"]["limit_ms"], 600000);
+    assert_eq!(
+        waiting["cast"]["resume"]["position"],
+        before["cast"]["position"]
+    );
+    assert_eq!(count(&receiver, "Stop"), 0);
+    drop(offline);
+    host.context.test_android_network(true);
+    verify_wifi_return(&host, &receiver, &before, paused);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_pause_grace_allows_controls_and_disconnect() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for action in ["disconnect", "seek-absolute", "play", "next"] {
+        let (host, receiver, before, _offline, at) = lose_wifi(true);
+        if action == "disconnect" {
+            host.post("/api/cast/disconnect", json!({})).unwrap();
+            let idle = host.wait(|s| s["cast"]["phase"] == "idle");
+            assert!(idle["cast"]["auto_reconnect"].is_null());
+        } else {
+            let mut body =
+                json!({"action":action, "playback_generation":before["playback_generation"]});
+            if action == "seek-absolute" {
+                body["target_seconds"] = json!(18);
+            }
+            host.post("/api/cast/command", body).unwrap();
+            let loss = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+            let resume = &loss["cast"]["resume"];
+            assert_eq!(resume["is_paused"], action == "seek-absolute");
+            assert_eq!(resume["playback_generation"], loss["playback_generation"]);
+            match action {
+                "next" => {
+                    assert_eq!(resume["item_id"], "song-two");
+                    assert_eq!(resume["position"], 0.0);
+                }
+                "play" => assert_eq!(resume["position"], before["cast"]["position"]),
+                _ => assert_eq!(resume["position"], 18.0),
+            }
+        }
+        assert!(at.elapsed() < Duration::from_secs(6));
+        assert_eq!(count(&receiver, "Stop"), 0);
+        assert_eq!(count(&receiver, "Play"), 0);
+    }
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_no_route_on_manual_connect_does_not_retry() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let _offline = offline_route();
+    host.post(
+        "/api/purek/prepare",
+        json!({"url":receiver.renderer().description.location}),
+    )
+    .unwrap();
+    host.post("/api/cast/connect", json!({})).unwrap();
+    let failed = host.wait(|s| !s["cast"]["error_code"].is_null());
+    assert_eq!(failed["cast"]["error_code"], "route_not_local");
+    assert!(failed["cast"]["auto_reconnect"].is_null());
+    assert_eq!(count(&receiver, "Play"), 0);
+}
+
 fn fail_bind() -> HookGuard {
     worker::TEST_FAIL_BIND.store(true, Ordering::Release);
     HookGuard(&worker::TEST_FAIL_BIND)

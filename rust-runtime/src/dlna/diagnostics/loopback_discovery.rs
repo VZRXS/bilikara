@@ -85,6 +85,23 @@ pub(crate) async fn discover(
     found.expect("discovery must publish the real HTTP description before cancellation")
 }
 
+pub(crate) async fn load_offline(
+    location: &str,
+    cancel: &CancellationToken,
+) -> Operation<Renderer> {
+    // Exercise the real Stage::Route with no eligible Host interface.
+    load_on(
+        location,
+        "",
+        "",
+        &[],
+        NetworkPolicy::LoopbackFixture,
+        HTTP_TIMEOUT,
+        cancel,
+    )
+    .await
+}
+
 pub(crate) async fn load(location: &str, cancel: &CancellationToken) -> Operation<Renderer> {
     load_on(
         location,

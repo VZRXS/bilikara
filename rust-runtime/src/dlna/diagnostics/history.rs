@@ -386,11 +386,12 @@ pub(crate) mod vocabulary {
         PureKErrorCode::Unavailable,
         PureKErrorCode::Cancelled,
     ];
-    const MECHANISMS: [EndMechanism; 8] = [
+    const MECHANISMS: [EndMechanism; 9] = [
         EndMechanism::HealthOffline,
         EndMechanism::HealthIdentityChanged,
         EndMechanism::TransportStopped,
         EndMechanism::ReceiverSilent,
+        EndMechanism::HostEndpointClosed,
         EndMechanism::DeliveryStalled,
         EndMechanism::User,
         EndMechanism::Superseded,
@@ -459,6 +460,7 @@ pub(crate) mod vocabulary {
             EndMechanism::HealthIdentityChanged => "health_identity_changed",
             EndMechanism::TransportStopped => "transport_stopped",
             EndMechanism::ReceiverSilent => "receiver_silent",
+            EndMechanism::HostEndpointClosed => "host_endpoint_closed",
             EndMechanism::DeliveryStalled => "delivery_stalled",
             EndMechanism::User => "user",
             EndMechanism::Superseded => "superseded",
