@@ -19586,6 +19586,8 @@ function sendHostPlayerStatus(session, payload, signature) {
   session.playerStatusInFlight = true;
   session.playerStatusRequest = apiPost("/api/player/status", payload)
     .catch(() => {
+      // A takeover waiting for this report refuses instead of resending it.
+      session.playerStatusFailures = (Number(session.playerStatusFailures) || 0) + 1;
       if (session.lastReportedStatusSignature === signature) {
         session.lastReportedStatusSignature = "";
       }
@@ -19600,6 +19602,56 @@ function sendHostPlayerStatus(session, payload, signature) {
       }
     });
   return session.playerStatusRequest;
+}
+
+// A manual network takeover (Pure K / DLNA connect, reconnect, output switch)
+// starts the receiver from the position and play intent Rust last accepted, and
+// a queued local observation is dropped once the network owns playback. Before
+// requesting one, wait until the newest observation of this playback generation
+// (an explicit pause in particular) has been acknowledged: nothing in flight,
+// nothing queued and nothing newer left to send. The wait is bounded by 4 s,
+// about two status round trips on a slow Wi-Fi Host; on timeout, or when the
+// session or generation changes meanwhile, the takeover is refused instead of
+// starting from an older intent. The caller's control stays busy until then.
+// A failed report is not resent here: the takeover is refused at once, and at
+// most LOCAL_STATUS_TAKEOVER_ROUNDS reports are sent per wait.
+// The result identifies the settled session; a caller that awaits something
+// else before its request (the native presentation switch) passes it back so
+// the second wait refuses a replaced player or generation.
+const LOCAL_STATUS_TAKEOVER_TIMEOUT_MS = 4000;
+const LOCAL_STATUS_TAKEOVER_ROUNDS = 4;
+
+async function settleLocalStatusBeforeTakeover(expected = null) {
+  const session = state.hostPlaybackSession;
+  // The Pure K dialog maps the code; the output group reads outputKey.
+  const refuse = () => Object.assign(new Error("cast_local_status_pending"), {
+    code: "cast_local_status_pending",
+    outputKey: "cast.error.cast_local_status_pending",
+  });
+  if (expected && (session !== expected.session
+    || (session && session.playbackGeneration !== expected.generation))) throw refuse();
+  if (!session || networkOutputOwnsPlayback()) return null;
+  const settled = { session, generation: session.playbackGeneration };
+  // A player that is not mounted or still loading has no local observation yet.
+  if (!session.readyCommitted || !session.video || !session.audio) return settled;
+  const deadline = Date.now() + LOCAL_STATUS_TAKEOVER_TIMEOUT_MS;
+  const failures = Number(session.playerStatusFailures) || 0;
+  for (let round = 0; ; round += 1) {
+    // A snapshot can move to a new generation before the player is replaced.
+    if (!isCurrentHostPlaybackSession(session, session.video, session.audio)
+      || session.playbackGeneration !== settled.generation) throw refuse();
+    if ((Number(session.playerStatusFailures) || 0) !== failures) throw refuse();
+    if (round >= LOCAL_STATUS_TAKEOVER_ROUNDS || Date.now() >= deadline) throw refuse();
+    const itemId = session.video.dataset?.playerItemId || currentItemIdFromData(state.data);
+    const queued = reportPlayerStatus(itemId, session.video, session);
+    if (!queued && !session.playerStatusInFlight && !session.pendingPlayerStatus) return settled;
+    let timer = null;
+    await Promise.race([
+      Promise.resolve(session.playerStatusRequest).catch(() => {}),
+      new Promise(resolve => { timer = window.setTimeout(resolve, Math.max(0, deadline - Date.now())); }),
+    ]);
+    window.clearTimeout(timer);
+  }
 }
 
 function reportPlayerStatus(itemId, video, session) {

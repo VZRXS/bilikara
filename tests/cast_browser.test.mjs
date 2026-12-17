@@ -340,6 +340,33 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
   await idle(page,'#cast-cancel-operation');
 });
 
+// Retry now first settles the local playback status; a Disconnect or an
+// automatic reconnect that finishes meanwhile must not be followed by it.
+for(const overtaken of ['disconnect','reconnected'])test(`Retry now waiting for the local status is abandoned after ${overtaken}`,async t=>{
+  const page=await openManage(t);
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'waiting_network',connected:false,busy:false,operation_id:4},purek:{room_name:'Fixture room',connected:false}});
+    window.settleLocalStatusBeforeTakeover=()=>new Promise(resolve=>{window.releaseSettle=resolve;});
+  });
+  const retry=page.locator('#cast-wait-reconnect');
+  await retry.click();
+  await page.waitForFunction(()=>typeof window.releaseSettle==='function');
+  assert.equal(await retry.getAttribute('aria-busy'),'true','Retry now stays busy while it waits');
+  if(overtaken==='disconnect'){
+    await page.locator('#cast-wait-disconnect').click();
+    assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/disconnect',payload:{}}]);
+    await page.evaluate(()=>{
+      fixture.update({cast:{phase:'idle',busy:false,operation_id:5}});
+      fixture.resolve({accepted:true,operation_id:5},'/api/cast/disconnect');
+    });
+  }else{
+    await page.evaluate(()=>fixture.update({cast:{phase:'active',connected:true,busy:false,operation_id:5},purek:{connected:true}}));
+  }
+  await page.evaluate(()=>window.releaseSettle());
+  await idle(page,'#cast-wait-reconnect');
+  assert.equal(await page.evaluate(()=>fixture.calls.some(call=>call.path==='/api/cast/retry-now')),false,'the overtaken Retry now is not sent');
+});
+
 for(const code of ['cast_receiver_unreachable','cast_receiver_stalled','cast_transport_stopped','cast_reconnect_exhausted'])test(`${code} exposes reconnect and discovery after cleanup`,async t=>{
   const page=await openManage(t);
   await page.evaluate(error_code=>fixture.update({

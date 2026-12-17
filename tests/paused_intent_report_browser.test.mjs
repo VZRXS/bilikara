@@ -215,6 +215,148 @@ test('checking a home Pure K room while paused keeps the Host paused when regist
   assertStaysPaused(await localAfterHandback(page, host));
 });
 
+// The early sample reached Rust but its response is still outstanding, so the
+// explicit pause waits behind it; a connection check started right away must
+// not hand Rust's older play intent to the receiver (and back).
+test('a connection check right after a pause waits for the pause to reach Rust', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media);
+  const tv = await receiver(t);
+  const {page} = await playingHost(t, host);
+  await prepareFailingHomeRoom(host, tv);
+  const connects = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/cast/connect') connects.push(Date.now()); });
+  let release = null;
+  await page.route('**/api/player/status', async route => {
+    const body = route.request().postDataJSON();
+    if (!release && body.is_paused === true && body.play_intent === true) {
+      const response = await route.fetch();
+      release = () => route.fulfill({response});
+      return;
+    }
+    return route.continue();
+  });
+  await pauseBehindAnEarlySample(page);
+  await waitFor(async () => release, 'Rust has the early sample and its response is held', 10000);
+  await waitFor(async () => (await host.api('/api/state')).player_status?.anchor?.play_intent === true,
+    'Rust still holds the older play intent', 10000);
+  await page.evaluate(() => window.BilikaraPureK.show());
+  await page.locator('#purek-submit').click();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('#purek-submit').getAttribute('aria-busy'), 'true', 'the check stays busy while it waits');
+  assert.deepEqual(connects, [], 'no takeover is requested before the pause is acknowledged');
+  await release();
+  await page.unroute('**/api/player/status');
+  await waitFor(async () => connects.length === 1, 'the check connects once the pause is acknowledged', 10000);
+  await handedBack(host, page, true);
+  assertStaysPaused(await localAfterHandback(page, host));
+});
+
+// A status report that keeps failing is not resent in a loop: the takeover is
+// refused after a bounded number of reports and the Host keeps its state.
+test('a takeover refuses instead of resending a failing pause report', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media);
+  const tv = await receiver(t);
+  const {page, reports} = await playingHost(t, host);
+  await prepareFailingHomeRoom(host, tv);
+  const connects = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/cast/connect') connects.push(Date.now()); });
+  await page.route('**/api/player/status', route => route.fulfill({status: 500, contentType: 'application/json', body: '{"ok":false,"error":"status_unavailable"}'}));
+  await page.waitForFunction(() => !state.hostPlaybackSession.playerStatusInFlight);
+  await page.evaluate(() => { const s = state.hostPlaybackSession; setSplitPlaybackIntent(s.video, s.audio, false, {source: 'test-button-pause'}); });
+  await page.waitForFunction(() => !state.hostPlaybackSession.playerStatusInFlight);
+  await page.evaluate(() => window.BilikaraPureK.show());
+  const mark = reports.length;
+  const clicked = Date.now();
+  await page.locator('#purek-submit').click();
+  await page.waitForFunction(() => !document.getElementById('purek-error').hidden, null, {timeout: 10000});
+  assert.ok(Date.now() - clicked < 2000, 'the refusal does not wait for the 4 s bound');
+  await page.waitForFunction(() => document.getElementById('purek-submit').getAttribute('aria-busy') === null);
+  // Other page paths resend after a failure (the failure clears the signature);
+  // the takeover wait itself refuses on the failure instead of looping, which
+  // sent well over a thousand reports here before.
+  await page.waitForTimeout(Math.max(0, 4000 - (Date.now() - clicked)));
+  const sent = reports.length - mark;
+  assert.ok(sent >= 1 && sent <= 40, `the reports sent during the takeover window stay bounded (${sent})`);
+  assert.equal(await page.locator('#purek-error').textContent(), await page.evaluate(() => t('cast.error.cast_local_status_pending')));
+  assert.deepEqual(connects, [], 'the takeover is refused');
+  assert.deepEqual(await page.evaluate(() => ({paused: state.hostPlaybackSession.video.paused, intent: state.hostPlaybackSession.logicalPlayIntent})),
+    {paused: true, intent: false}, 'the local player keeps its pause');
+});
+
+// The output switch waits for the native presentation switch after settling.
+// A fake presentation bridge holds that switch so the test can act meanwhile.
+async function holdPresentation(page) {
+  await page.evaluate(() => {
+    window.presentationCalls = [];
+    window.releasePresentation = null;
+    const original = window.tauriInvoke;
+    const invoke = async (command, args) => {
+      if (command !== 'set_network_presentation') return null;
+      window.presentationCalls.push(args);
+      if (args.active) await new Promise(resolve => { window.releasePresentation = resolve; });
+      return {mode: args.active ? 'networkRenderer' : 'singleScreen', phase: args.active ? 'active' : 'inactive', generation: args.generation + 1,
+        playbackAuthority: 'host', mediaRendererOwner: args.active ? 'networkRenderer' : 'host'};
+    };
+    window.tauriInvoke = (capability = 'desktop') => capability === 'presentation' ? invoke : original(capability);
+    state.presentationSession ||= {mode: 'singleScreen', phase: 'inactive', generation: 1};
+    window.outputResult = null;
+    void BilikaraPureK.requestOutput('/api/player/output', {target: 'purek', experimental: true})
+      .then(() => { window.outputResult = 'accepted'; }, error => { window.outputResult = error?.code || 'failed'; });
+  });
+  await page.waitForFunction(() => typeof window.releasePresentation === 'function');
+}
+
+const outputRequests = page => {
+  const sent = [];
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/player/output') sent.push(Date.now()); });
+  return sent;
+};
+
+test('an output switch settles a pause made while the native presentation switches', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media);
+  const {page} = await playingHost(t, host);
+  const outputs = outputRequests(page);
+  await holdPresentation(page);
+  let releaseStatus = null, released = 0;
+  await page.route('**/api/player/status', async route => {
+    const body = route.request().postDataJSON();
+    if (!releaseStatus && body.play_intent === false) {
+      const response = await route.fetch();
+      releaseStatus = () => { released = Date.now(); return route.fulfill({response}); };
+      return;
+    }
+    return route.continue();
+  });
+  await page.evaluate(() => { const s = state.hostPlaybackSession; setSplitPlaybackIntent(s.video, s.audio, false, {source: 'test-button-pause'}); });
+  await waitFor(async () => releaseStatus, 'the pause report is in flight', 10000);
+  await page.evaluate(() => window.releasePresentation());
+  await page.waitForTimeout(500);
+  assert.deepEqual(outputs, [], 'no output request while the pause is unacknowledged');
+  await releaseStatus();
+  await page.unroute('**/api/player/status');
+  await page.waitForFunction(() => window.outputResult !== null, null, {timeout: 15000});
+  assert.ok(outputs.length === 1 && outputs[0] >= released, 'the output request follows the acknowledged pause');
+  assert.equal((await host.api('/api/state')).player_status?.anchor?.play_intent, false);
+});
+
+test('an output switch is refused when the player is replaced while the native presentation switches', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media);
+  const {page} = await playingHost(t, host);
+  const outputs = outputRequests(page);
+  await holdPresentation(page);
+  const before = await page.evaluate(() => state.hostPlaybackSession.playbackGeneration);
+  await host.api('/api/player/restart-program', {});
+  await page.waitForFunction(generation => state.data?.playback_generation !== generation, before, {timeout: 15000});
+  await page.evaluate(() => window.releasePresentation());
+  await page.waitForFunction(() => window.outputResult !== null, null, {timeout: 15000});
+  assert.equal(await page.evaluate(() => window.outputResult), 'cast_local_status_pending');
+  assert.deepEqual(outputs, [], 'no output request for the replaced player');
+  // Rolled back: the reserved network renderer is released again.
+  await page.waitForFunction(() => window.presentationCalls.some(call => call.active === false), null, {timeout: 10000});
+  assert.deepEqual(await page.evaluate(() => window.presentationCalls.map(call => call.active)), [true, false]);
+  assert.equal(await page.evaluate(() => state.presentationSession.mode), 'singleScreen', 'the presentation reservation is rolled back');
+});
+
 test('checking a home Pure K room while playing keeps the Host playing when registration fails', {skip, timeout: 180000}, async t => {
   const host = await startHost(t, alpha, media);
   const tv = await receiver(t);

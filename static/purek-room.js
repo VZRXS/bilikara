@@ -17,6 +17,7 @@
   const discovering=()=>cast().phase==="discovering";
   const waitingForNetwork = () => cast().phase === "waiting_network";
   const canRetryNow = () => waitingForNetwork() && !cast().connected;
+  let takeoverEpoch = 0;
   const canReconnectFresh = () => cast().phase === "recovering" && !cast().connected && !cast().busy &&
     ["cast_receiver_unreachable", "cast_reconnect_exhausted", "cast_receiver_stalled", "cast_transport_stopped",
       "cast_network_wait_expired"].includes(cast().error_code);
@@ -72,9 +73,17 @@
   // Connection/authorization alone keeps the local output. Reserve the native
   // renderer only when next's output group actually requests network playback.
   async function requestOutput(route,body,options){
+    // A takeover starts from Rust's last accepted local intent; settle it first.
+    const takeover=Boolean(body.target&&body.target!=="local");
+    const settled=takeover?await globalThis.settleLocalStatusBeforeTakeover?.():null;
     if(body.target==="purek"){networkRequestPending=true;pending=true;paint();}
     try{
-      if(networkRequestPending)await networkPresentation(true);
+      if(networkRequestPending){
+        await networkPresentation(true);
+        // The native switch can take a while: recheck the same player and generation
+        // and settle a pause made meanwhile before the request; failure rolls back.
+        if(takeover)await globalThis.settleLocalStatusBeforeTakeover?.(settled);
+      }
       return await apiPost(route,body,options);
     }catch(error){settleOutput();throw error;}
   }
@@ -88,6 +97,17 @@
   // Cast commands acknowledge admission; completion and errors arrive through
   // the authoritative snapshot. Preserve the existing snapshot ordering guard.
   async function castAction(operation,payload={}){
+    // A Disconnect voids a takeover still waiting for the local status below.
+    if(operation==="disconnect")takeoverEpoch+=1;
+    if(operation==="connect"||operation==="retry-now"){
+      const ticket=takeoverEpoch,operationId=cast().operation_id;
+      await globalThis.settleLocalStatusBeforeTakeover?.();
+      // Abandon a takeover overtaken while it waited (Disconnect, or for Retry
+      // now an automatic reconnect or another operation); the control's own
+      // finally restores it.
+      if(ticket!==takeoverEpoch)return;
+      if(operation==="retry-now"&&(!canRetryNow()||cast().operation_id!==operationId))return;
+    }
     const epoch=snapshot?.state_epoch;
     const accepted=await request(`/api/cast/${operation}`,payload);
     await refresh();
