@@ -33,6 +33,8 @@ native_host::cast_session::tests::endpoint::wifi_wait_paused_same_receiver_start
 native_host::cast_session::tests::file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused
 native_host::cast_session::tests::file_mode_without_l1_keeps_t3_and_rejects_dsp_edits
 native_host::cast_session::tests::file_restart_seek_failures_rebuild_at_the_compensated_target
+native_host::cast_session::tests::first_loss_keeps_host_endpoint_closed_on_204
+native_host::cast_session::tests::first_loss_survives_reconnect_description_refusal
 native_host::cast_session::tests::handoff::foreign_show_does_not_restart
 native_host::cast_session::tests::handoff::foreign_tail_does_not_advance
 native_host::cast_session::tests::handoff::ordinary_dlna_reports_foreign_track_without_room_controls

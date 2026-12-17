@@ -3,7 +3,7 @@ use super::*;
 const HEALTH_FIRST: usize = 5;
 const HEALTH_LAST: usize = 20;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EndMechanism {
     HealthOffline,

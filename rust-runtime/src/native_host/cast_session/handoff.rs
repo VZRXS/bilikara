@@ -112,6 +112,7 @@ impl State {
         }
     }
     pub(super) fn begin_hold(&mut self, foreign: bool) {
+        self.recent = Default::default();
         self.handoff.foreign = foreign;
         self.handoff.suppress.store(true, Ordering::Release);
         self.handoff.step = Step::Yielding;

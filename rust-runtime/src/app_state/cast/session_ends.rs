@@ -24,6 +24,9 @@ use std::{
     time::Duration,
 };
 
+mod context;
+pub(crate) use context::*;
+
 pub(crate) const FILE: &str = "cast-session-ends.json";
 const LIMIT: u64 = 64 * 1024;
 pub(crate) const MAX_ENTRIES: usize = 5;
@@ -117,6 +120,8 @@ pub(crate) struct Record {
     pub app_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<StageRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<FailureContext>,
 }
 
 impl Record {
@@ -131,6 +136,7 @@ impl Record {
                 .as_deref()
                 .is_none_or(|value| names::end_mechanism(value).is_some())
             && self.app_version.as_deref().is_none_or(version)
+            && self.context.as_ref().is_none_or(FailureContext::valid)
             && self.stages.len() <= MAX_STAGES
             && self.stages.iter().all(StageRecord::valid)
     }
@@ -187,7 +193,8 @@ fn read(path: &Path) -> io::Result<VecDeque<Record>> {
         return Err(io::Error::other("Cast session ends too large"));
     }
     let file: File = serde_json::from_slice(&bytes)?;
-    if file.schema_version != 1
+    if !matches!(file.schema_version, 1 | 2)
+        || (file.schema_version == 1 && file.entries.iter().any(|e| e.context.is_some()))
         || file.entries.len() > MAX_ENTRIES
         || !file.entries.iter().all(Record::valid)
     {
@@ -243,7 +250,7 @@ impl Inner {
     /// when the encoding exceeds the size limit.
     fn encode(&mut self) -> Option<Vec<u8>> {
         let mut file = File {
-            schema_version: 1,
+            schema_version: 2,
             entries: self.entries.clone(),
         };
         let mut bytes = serde_json::to_vec(&file).ok()?;
@@ -377,6 +384,9 @@ pub(crate) struct Report {
 
 impl Report {
     pub(crate) fn value(&self) -> Value {
+        if self.entries.len() > MAX_ENTRIES || !self.entries.iter().all(Record::valid) {
+            return serde_json::json!({"available": false, "entries": []});
+        }
         serde_json::to_value(self).unwrap_or(Value::Null)
     }
 }
@@ -437,9 +447,10 @@ impl Store {
         Self { shared, writer }
     }
 
-    /// Records are diagnostic: an invalid one is dropped rather than failing
-    /// the cast operation that produced it. Never blocks on file IO.
-    pub(crate) fn record(&self, record: Record) {
+    /// Never blocks on file IO. Discard invalid optional context before
+    /// validating the terminal evidence. On-disk records remain strictly checked.
+    pub(crate) fn record(&self, mut record: Record) {
+        record.context = record.context.filter(FailureContext::valid);
         if !record.valid() {
             return;
         }
@@ -547,6 +558,7 @@ mod tests {
             end_mechanism: Some("delivery_stalled".into()),
             app_version: Some("0.9.0-dev".into()),
             stages: vec![stage()],
+            context: None,
         }
     }
 
@@ -646,11 +658,96 @@ mod tests {
     }
 
     #[test]
+    fn invalid_context_preserves_the_terminal_204_on_write_and_restart() {
+        let dir = directory("invalid-context");
+        let store = Store::open(&dir, true);
+        let mut expected = record("cast_purek_authorization_required", 1);
+        expected.stage = Some("purek_description_before".into());
+        expected.end_mechanism = None;
+        expected.stages[0].stage = "purek_description_before".into();
+        expected.stages[0].http_status = Some(204);
+        expected.stages[0].transport_error = None;
+        expected.stages[0].disposition = None;
+
+        let mut entry = expected.clone();
+        entry.context = Some(
+            serde_json::from_value(json!({"connection_path":"initial","reconnect_count":1}))
+                .unwrap(),
+        );
+        store.record(entry.clone());
+        entry.reason = "unclassified".into();
+        store.record(entry);
+        store.settle();
+        assert_eq!(store.report().value()["entries"], json!([expected]));
+        drop(store);
+        assert_eq!(reopen(&dir)["entries"], json!([expected]));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn first_loss_is_checked_on_load_and_after_redaction() {
+        let dir = directory("first-loss");
+        let path = dir.join(FILE);
+        let mut entry = record("authorization_required", 1);
+        entry.context = Some(
+            serde_json::from_value(json!({
+                "connection_path":"auto_retry","reconnect_count":255,
+                "first_loss":{"reason":"cast_receiver_stalled","end_mechanism":"delivery_stalled"},
+                "output":{"delivery":"live","pipeline":"l1","paused":false},
+                "transport":{"kind":"seek_absolute","before_ms":30000},
+                "volume":{"kind":"mute","path":"receiver","before_ms":0}
+            }))
+            .unwrap(),
+        );
+        let file = json!({"schema_version":2,"entries":[entry]});
+        fs::write(&path, file.to_string()).unwrap();
+        assert_eq!(read(&path).unwrap()[0], entry);
+        for (pointer, value) in [
+            ("/connection_path", json!("initial")),
+            ("/reconnect_count", json!(256)),
+            ("/first_loss/reason", json!("sample_user")),
+            ("/first_loss/end_mechanism", json!("192.0.2.1")),
+            ("/output/delivery", json!("auto")),
+            ("/transport/before_ms", json!(30001)),
+            ("/volume/path", json!("unknown")),
+            ("/volume/before_ms", json!(-1)),
+            (
+                "/volume",
+                json!({"kind":"mute","path":"receiver","before_ms":0,"extra":0}),
+            ),
+        ] {
+            let mut bad = file.clone();
+            *bad["entries"][0]["context"].pointer_mut(pointer).unwrap() = value;
+            fs::write(&path, bad.to_string()).unwrap();
+            assert!(read(&path).is_err(), "{pointer}");
+        }
+        let mut old = file;
+        old["schema_version"] = json!(1);
+        fs::write(&path, old.to_string()).unwrap();
+        assert!(read(&path).is_err());
+        entry
+            .context
+            .as_mut()
+            .unwrap()
+            .volume
+            .as_mut()
+            .unwrap()
+            .before_ms = 30_001;
+        let report = Report {
+            entries: VecDeque::from([entry]),
+            available: true,
+            loading: false,
+        };
+        assert_eq!(report.value(), json!({"available":false,"entries":[]}));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_malformed_oversized_or_untyped_file_is_preserved_and_reported() {
         for (name, bytes) in [
             ("malformed", b"{not json".to_vec()),
             ("unknown", br#"{"schema_version":1,"entries":[],"extra":1}"#.to_vec()),
-            ("schema", br#"{"schema_version":2,"entries":[]}"#.to_vec()),
+            ("schema", br#"{"schema_version":3,"entries":[]}"#.to_vec()),
             ("private", br#"{"schema_version":1,"entries":[{"event":"ended","at_unix_ms":1,"reason":"http://x/"}]}"#.to_vec()),
             // Shape-valid but not classified: an address, a credential-like
             // stage, an IPv4 "version", a user name and a text number.

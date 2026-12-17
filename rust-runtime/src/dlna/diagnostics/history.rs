@@ -150,6 +150,9 @@ impl SessionTrace {
                 .collect(),
         })
     }
+    pub(crate) fn last_end_mechanism(&self) -> Option<EndMechanism> {
+        self.lock().previous_sessions.back()?.end_mechanism
+    }
     pub(crate) fn archive_cancelled(&self) {
         let mut state = self.lock();
         if state.archive_state == ArchiveState::ReceiverConnection {

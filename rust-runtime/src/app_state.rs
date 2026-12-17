@@ -5630,6 +5630,21 @@ impl AppState {
                 artifact_relative_directory,
             );
         }
+        #[cfg(feature = "native-host")]
+        let gain_change = match &request {
+            AppStateRequest::SetVolume { .. } => Some(cast::session_ends::VolumeAction::Volume),
+            AppStateRequest::SetMuted { .. } => Some(cast::session_ends::VolumeAction::Mute),
+            _ => None,
+        }
+        .and_then(|kind| {
+            self.data.as_ref().map(|d| {
+                (
+                    kind,
+                    d.player_settings.volume_percent,
+                    d.player_settings.is_muted,
+                )
+            })
+        });
         let response = if let AppStateRequest::ApplyCacheEvent {
             event:
                 CacheEvent::Ready {
@@ -5648,6 +5663,21 @@ impl AppState {
         } else {
             self.execute_inner(request)
         };
+        #[cfg(feature = "native-host")]
+        if let Some((kind, volume, mute)) = gain_change
+            && response.error().is_none()
+            && self.native_session.cast.volume_control() == Some("host_gain")
+            && let Some(data) = &self.data
+            && (volume, mute)
+                != (
+                    data.player_settings.volume_percent,
+                    data.player_settings.is_muted,
+                )
+        {
+            self.native_session
+                .cast
+                .note_volume(kind, cast::session_ends::VolumePath::HostGain);
+        }
         if let Some((item, token)) = terminal {
             self.settle_artifact_attempt(&item, token);
         }

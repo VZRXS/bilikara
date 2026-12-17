@@ -810,6 +810,15 @@ fn prepare_reconnect(
         s.room_failure = None;
         s.room_error = None;
         s.room_busy = true;
+        if let Some(r) = &mut s.reconnect {
+            let context = &mut r.failure_context;
+            context.connection_path = if r.wait.is_some() {
+                session_ends::ConnectionPath::NetworkRetry
+            } else {
+                session_ends::ConnectionPath::AutoRetry
+            };
+            context.reconnect_count = context.reconnect_count.saturating_add(1);
+        }
         s.pending = Some(Request::Connect {
             output,
             renderer: renderer.map(Box::new),
@@ -888,27 +897,44 @@ fn restore_with_output(
         {
             trace.end_failure(code);
         }
+        // Keep the frozen facts even when a non-transient refusal consumes
+        // the retry below. The latest trace then describes only the refusal.
+        let mut context = state
+            .reconnect
+            .as_ref()
+            .map(|r| r.failure_context)
+            .or(state.recent.at_failure)
+            .unwrap_or_else(|| state.failure_context(Instant::now()));
         if state.operation == id && !state.cancel.is_cancelled() {
-            let loss = failure.as_deref().filter(|code| {
-                matches!(
-                    *code,
-                    "cast_receiver_unreachable"
-                        | "cast_receiver_stalled"
-                        | "cast_transport_stopped"
-                ) && state.platform_stop_error.is_none()
-                    && state.connected
-                    && state.owns_playback
-                    && state.output_enabled
-            });
+            let loss = failure
+                .as_deref()
+                .filter(|_| {
+                    state.platform_stop_error.is_none()
+                        && state.connected
+                        && state.owns_playback
+                        && state.output_enabled
+                })
+                .and_then(|code| {
+                    session_ends::LossReason::classify(code).map(|reason| (code, reason))
+                });
             let mut retry = state.reconnect.take();
-            if let Some(cause) = loss
+            if let Some((cause, reason)) = loss
                 && retry.is_none()
                 && let Some(generation) = generation
                 && state.playback_generation == generation
                 && let Some(device) = state.selected.clone()
             {
                 let id = state.next_recovery_id();
+                context.first_loss = Some(session_ends::FirstLoss {
+                    reason,
+                    end_mechanism: state
+                        .trace
+                        .as_deref()
+                        .and_then(SessionTrace::last_end_mechanism),
+                });
+                state.recent = Default::default();
                 retry = Some(Reconnect {
+                    failure_context: context,
                     id,
                     cause: cause.to_owned(),
                     generation,
@@ -1095,7 +1121,7 @@ fn restore_with_output(
             state.local_handback = None;
         }
         let record = persisted.map(|(event, reason)| {
-            session_end_record(event, &reason, app_version, state.trace.as_deref())
+            session_end_record(event, &reason, app_version, state.trace.as_deref(), context)
         });
         if let Some(record) = record {
             app.cast_record_session_end(record);
@@ -1118,6 +1144,7 @@ fn session_end_record(
     reason: &str,
     app_version: Option<String>,
     trace: Option<&SessionTrace>,
+    context: session_ends::FailureContext,
 ) -> session_ends::Record {
     use crate::dlna::diagnostics::vocabulary as names;
     let end = trace.and_then(SessionTrace::last_end);
@@ -1132,6 +1159,7 @@ fn session_end_record(
         })
         .unwrap_or_default();
     session_ends::Record {
+        context: Some(context),
         event,
         at_unix_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1225,6 +1253,7 @@ fn suspend_failed_output(
             s.clear_published_resume();
         }
         let s = &mut app.native().cast;
+        s.recent = Default::default();
         s.output_failure = Some((failure.code.clone(), stage));
         s.error_code = Some(failure.code);
         s.output_enabled = false;
@@ -3247,6 +3276,18 @@ async fn play_session(
         }
         break result;
     };
+    // Snapshot before Stop, lease release or deregistration can delay restore.
+    // An automatic attempt keeps its original loss even if this attempt fails.
+    if result.is_err() && !cancel.is_cancelled() {
+        let now = Instant::now();
+        let _ = with_app(|app| {
+            let state = &mut app.native().cast;
+            if state.operation == id && state.reconnect.is_none() {
+                state.recent.at_failure = Some(state.failure_context(now));
+            }
+            Ok(())
+        });
+    }
     cancel_volume.cancel();
     if let Some(worker) = volume_worker {
         let _ = worker.await;

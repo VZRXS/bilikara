@@ -1452,6 +1452,12 @@ impl AppState {
         if cast.volume_control() != Some("receiver") {
             return unavailable();
         }
+        use crate::app_state::cast::session_ends::{VolumeAction, VolumePath};
+        let kind = if matches!(request, AppStateRequest::SetMuted { .. }) {
+            VolumeAction::Mute
+        } else {
+            VolumeAction::Volume
+        };
         let previous = cast.requested_receiver_volume();
         let (level, value) = match request {
             AppStateRequest::SetVolume {
@@ -1481,6 +1487,7 @@ impl AppState {
             _ => unreachable!("only volume and mute commands are routed here"),
         };
         if cast.enqueue_receiver_volume(level) {
+            cast.note_volume(kind, VolumePath::Receiver);
             self.native_session.revision += 1;
         }
         let mut response = self.execute_inner(AppStateRequest::Snapshot { schema_version: 1 });

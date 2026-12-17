@@ -8,6 +8,7 @@ use crate::dlna::{
 };
 use std::sync::Arc;
 
+mod diagnostic_context;
 mod handoff;
 mod l1;
 mod media;
@@ -70,6 +71,7 @@ pub(crate) struct Reconnect {
     /// Identifies this recovery to clients: actions must name it.
     id: u64,
     cause: String,
+    failure_context: crate::app_state::cast::session_ends::FailureContext,
     generation: u64,
     room_generation: u64,
     device: String,
@@ -152,6 +154,7 @@ impl DeliverySupport {
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub(super) recent: diagnostic_context::RecentActions,
     pub(super) file_sample: Option<FileSample>,
     pub(super) file_origin: f64,
     pub(super) handoff: handoff::Handoff,
@@ -644,6 +647,7 @@ impl State {
     }
 
     fn replace(&mut self, request: Request, phase: Phase) {
+        self.recent = Default::default();
         if matches!(request, Request::Discover(_)) {
             // A late platform callback for the waiting lease cannot cancel a scan.
             self.platform_output_id = None;
@@ -661,6 +665,8 @@ impl State {
         // A draining wait must not publish a second local seek for the new owner.
         self.local_handback = (self.phase == Phase::WaitingNetwork).then_some(self.operation);
         if matches!(&request, Request::Connect { .. }) {
+            self.recent.connection =
+                Some(crate::app_state::cast::session_ends::ConnectionPath::Initial);
             // Automatic recovery queues its request directly, bypassing replace.
             self.delivery_probe_requested = self
                 .delivery_support
@@ -916,6 +922,7 @@ impl State {
     }
 
     pub(crate) fn admit_volume_delivery(&mut self, mode: Mode) {
+        self.note_delivery(mode);
         let host_gain = self.composited.is_some() || (self.l1 && mode == Mode::Live);
         if host_gain && !self.volume_host_gain {
             self.receiver_volume.suspend_output();
@@ -1546,9 +1553,11 @@ fn connect(
             let output = crate::cast_platform::OutputLease::acquire_retained()
                 .map_err(|e| ApiError::new(409, e.code(), e.code()))?;
             let cast = &mut app.native().cast;
-            let fresh = body.get("url").is_some()
-                || body.get("description_url").is_some()
-                || cast.reset_pause_room == Some(cast.room_generation);
+            let supplied = body.get("url").is_some() || body.get("description_url").is_some();
+            let fresh = supplied || cast.reset_pause_room == Some(cast.room_generation);
+            // A refused check retains the pause-reset marker until admission.
+            // Checking that same prepared room again is still a manual retry.
+            let recheck = !supplied && (!fresh || cast.room_error.is_some());
             cast.room_generation += 1;
             cast.reset_pause_room = fresh.then_some(cast.room_generation);
             admit_prepared(
@@ -1559,6 +1568,10 @@ fn connect(
                 body["address_confirmed"] == true,
                 None,
             )?;
+            if recheck {
+                app.native().cast.recent.connection =
+                    Some(crate::app_state::cast::session_ends::ConnectionPath::ManualRecheck);
+            }
             return Ok(Some(
                 json!({"accepted":true,"operation_id":app.native().cast.operation}),
             ));
@@ -1759,6 +1772,19 @@ pub(crate) fn enqueue(app: &mut crate::app_state::AppState, body: &Value) -> Res
             ));
         }
     });
+    use crate::app_state::cast::session_ends::TransportAction;
+    // Only accepted controls. Internal retries also queue Control::Seek.
+    match &state.control {
+        Some(Control::Seek(_)) => state.note_transport(if action == "seek-relative" {
+            TransportAction::SeekRelative
+        } else {
+            TransportAction::SeekAbsolute
+        }),
+        Some(Control::Play) => state.note_transport(TransportAction::Play),
+        Some(Control::Pause) => state.note_transport(TransportAction::Pause),
+        Some(Control::Next) => state.note_transport(TransportAction::Next),
+        _ => {}
+    }
     state.control_busy = true;
     app.native().revision += 1;
     Ok(())
@@ -1917,6 +1943,7 @@ pub(crate) fn admit_prepared(
     let location = qr.is_none().then(|| room.description.to_string());
     state.platform_stop_error = None;
     state.room = Some(room);
+    let is_assisted = assisted.is_some();
     state.replace(
         Request::Connect {
             output,
@@ -1928,6 +1955,10 @@ pub(crate) fn admit_prepared(
         },
         Phase::Connecting,
     );
+    if is_assisted {
+        state.recent.connection =
+            Some(crate::app_state::cast::session_ends::ConnectionPath::Assisted);
+    }
     state.room_busy = true;
     state.room_error = None;
     state.connection_cancel = Some(state.cancel.clone());

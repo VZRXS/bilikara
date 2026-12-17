@@ -1286,6 +1286,7 @@ fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
     assert_eq!(state.snapshot(&preferences)["devices"]["tv"], expected);
     state.phase = Phase::Recovering;
     state.reconnect = Some(Reconnect {
+        failure_context: state.failure_context(Instant::now()),
         id: 1,
         cause: "cast_receiver_unreachable".into(),
         generation: 1,
@@ -5345,6 +5346,15 @@ fn cast_session_ends_survive_a_host_restart_in_the_diagnostics_export() {
     // summaries in runtime-state.json, the Markdown and the ZIP.
     let exported = export_session_ends(&host);
     assert_eq!(summary(&exported), expected);
+    assert_eq!(exported["entries"], before["entries"]);
+    let first_loss = &exported["entries"][0]["context"]["first_loss"];
+    assert_eq!(first_loss["reason"], "cast_receiver_unreachable");
+    assert_eq!(&exported["entries"][1]["context"]["first_loss"], first_loss);
+    assert!(
+        exported["entries"][2]["context"]
+            .get("first_loss")
+            .is_none()
+    );
     assert_eq!(exported["available"], true);
     // With a trace in this process the same summaries are exported.
     with_app(|app| {
@@ -5376,6 +5386,152 @@ fn cast_session_ends_survive_a_host_restart_in_the_diagnostics_export() {
         export_session_ends(&host),
         json!({"available":false,"entries":[]})
     );
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; live endpoint failure and description refusal"]
+fn first_loss_keeps_host_endpoint_closed_on_204() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(120, false);
+    host.use_long_media();
+    round1::start_local_playback(&host);
+    let receiver = Receiver::new();
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
+    let uri = {
+        let mut state = receiver.state.lock().unwrap();
+        state.gated = true;
+        state.uri.clone().unwrap()
+    };
+    crate::dlna::cast_http::diagnostic_fixture::fail_accept(&uri);
+    host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["error_stage"] == "description");
+    let report = export_session_ends(&host);
+    let end = &report["entries"][0];
+    assert_eq!(
+        end["reason"], "cast_purek_authorization_required",
+        "{report}"
+    );
+    assert_eq!(end["context"]["reconnect_count"], 1);
+    assert_eq!(
+        end["context"]["first_loss"],
+        json!({"reason":"cast_receiver_unreachable",
+        "end_mechanism":"host_endpoint_closed"})
+    );
+    assert!(end["context"].get("transport").is_none());
+}
+
+#[test]
+fn first_loss_manual_recheck_does_not_infer_an_automatic_retry() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(120, false);
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().gated = true;
+    host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap();
+    for path in ["initial", "manual_recheck"] {
+        host.post("/api/cast/connect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle" && s["purek"]["error_stage"] == "description");
+        let report = export_session_ends(&host);
+        let entry = report["entries"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            entry["context"],
+            json!({"connection_path":path,"reconnect_count":0})
+        );
+    }
+    assert!(receiver.state.lock().unwrap().actions.is_empty());
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; live seek and real description refusals"]
+fn first_loss_survives_reconnect_description_refusal() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(120, false);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    round1::start_local_playback(&host);
+    receiver.state.lock().unwrap().gated = true;
+    let refused =
+        |s: &Value| s["cast"]["phase"] == "idle" && s["purek"]["error_stage"] == "description";
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    host.wait(refused);
+    let report = export_session_ends(&host);
+    let first = &report["entries"][0];
+    assert_eq!(
+        first["context"],
+        json!({"connection_path":"initial","reconnect_count":0}),
+        "{report}"
+    );
+    assert_eq!(first["reason"], "cast_purek_authorization_required");
+    let has_204 = |entry: &Value| {
+        entry["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["stage"] == "purek_description_before" && s["http_status"] == 204)
+    };
+    assert!(has_204(first), "{first}");
+    receiver.state.lock().unwrap().gated = false;
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers.push(renderer.clone());
+        Ok(())
+    })
+    .unwrap();
+    host.post("/api/cast/command",json!({"command":"cast.set_device_mode","device_key":key,"revision":host.snapshot()["revision"],"mode":"live"})).unwrap();
+    host.post(
+        "/api/cast/connect",
+        json!({"purek_qr":receiver.qr_with_token("new-fixture")}),
+    )
+    .unwrap();
+    let snap =
+        host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
+    assert_eq!(snap["media_output"]["pipeline_level"], "L1");
+    host.post("/api/player/volume", json!({"volume_percent":37}))
+        .unwrap();
+    {
+        let mut state = receiver.state.lock().unwrap();
+        state.no_pull = true;
+        state.gated = true;
+    }
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":9,
+        "playback_generation":snap["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(refused);
+    let report = export_session_ends(&host);
+    let last = &report["entries"][1];
+    assert_eq!(last["reason"], first["reason"], "{report}");
+    assert!(has_204(last), "{last}");
+    let context = &last["context"];
+    assert_eq!(context["connection_path"], "auto_retry", "{last}");
+    assert_eq!(context["reconnect_count"], 1);
+    assert_eq!(
+        context["first_loss"],
+        json!({"reason":"cast_receiver_stalled","end_mechanism":"delivery_stalled"})
+    );
+    assert_eq!(
+        context["output"],
+        json!({"delivery":"live","pipeline":"l1","paused":false})
+    );
+    assert_eq!(context["transport"]["kind"], "seek_absolute");
+    assert_eq!(context["volume"]["kind"], "volume");
+    assert_eq!(context["volume"]["path"], "host_gain");
+    assert!(
+        context["transport"]["before_ms"].as_u64().unwrap()
+            <= context["volume"]["before_ms"].as_u64().unwrap()
+    );
+    assert!(!report.to_string().contains("127.0."));
 }
 
 /// Exports diagnostics through the native capture and final assembly and
