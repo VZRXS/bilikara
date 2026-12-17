@@ -15241,6 +15241,9 @@ function setSplitPlaybackIntent(
     clearSplitPlaybackStartupWatchdog(session);
     syncTauriMediaSessionState(video, { forcePosition: true });
     if (changedIntent) showPresentationOperationFeedback({ kind: "pause", value: "" });
+    // Report the explicit pause intent now (in-flight coalescing and signature
+    // de-duplication still apply), rather than waiting for a later observation.
+    reportPlayerStatus(itemId, video, session);
     return true;
   }
 
@@ -19626,6 +19629,10 @@ function reportPlayerStatus(itemId, video, session) {
     normalizedItemId,
     observed.observed_phase,
     observed.is_paused ? "paused" : "playing",
+    // An explicit pause can follow a paused/play-intent observation within the
+    // same second; the intent change alone must still reach Rust, because a
+    // cast handback restores from it.
+    observed.play_intent ? "intent" : "no-intent",
     Math.round(observed.current_time),
     Math.round(observed.duration),
   ].join("|");
