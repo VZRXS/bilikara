@@ -51,6 +51,10 @@ try{
   await f.client.api('/api/cast/overlay',{toast:{key:'k',label:'新点歌',title:'Composited fixture',expires_at:now+55_000},
     feedback:[{key:'v',label:'变调',value:'+2',expires_at:now+55_000}],labels:{paused:'Paused',next:'Up next'}});
   await delay(1500);
+  // Switching to this URI already applied the picture change. A duplicate
+  // Restart cuts the opening AAC even when it misses the 440 Hz sample window.
+  const opening = (await f.client.api('/api/cast/report')).diagnostics.cast.output.composite_timing;
+  assert.equal(opening.segments_finished,0,'the opening must be one uninterrupted segment before edits');
   // A pitch edit is rendered live, without touching the receiver.
   await f.remote.api('/api/player/key-shift',{key_shift:2});mark('pitch');
   await delay(2000);

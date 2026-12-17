@@ -5,6 +5,97 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
+import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
+import {waitFor} from './native_host_support.mjs';
+import {companion, skip, mediaFixtures, receiver, startHost} from './purek_yield_real_support.mjs';
+
+// The layout-only suite also runs this file without the Linux companion.
+test('a paused picture switch stays on the receiver without a local restart', {
+  skip: skip || (!companion && 'requires the real cast companion'), timeout: 180000,
+}, async t => {
+  const binary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
+  const media = await mediaFixtures();
+  t.after(media.remove);
+  const tv = await receiver(t);
+  const host = await startHost(t, binary, media);
+  const browser = await chromium.launch({headless:true, args:['--autoplay-policy=no-user-gesture-required']});
+  t.after(() => browser.close());
+  const context = await browser.newContext({viewport:{width:1440,height:960}});
+  await context.addCookies([...host.cookies].map(([name,value]) => ({name,value,url:host.base})));
+  await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+  const page = await context.newPage();
+  await page.goto(host.base);
+  await page.waitForFunction(() => state.hostPlaybackSession?.readyCommitted);
+  await host.api('/api/cast/discover', {description_url:tv.base+'/description'});
+  const device = await waitFor(async () => {
+    const {cast} = await host.api('/api/state');
+    return !cast.busy && cast.renderers[0]?.device_key;
+  }, 'DLNA renderer discovered', 15000);
+  await host.api('/api/cast/connect', {device_key:device});
+  await page.locator('#work-rail-tools').click();
+  await page.waitForFunction(() => state.data.cast?.connected);
+  await page.locator('#purek-output-manage:visible, #purek-open[aria-haspopup="dialog"]:visible').click();
+  await page.locator('[data-cast-picture="composited"]').click();
+  const active = await waitFor(async () => {
+    const s = await host.api('/api/state');
+    return s.media_output.pipeline_level === 'L2' && !s.cast.busy && s;
+  }, 'composited cast active', 20000);
+  await host.api('/api/cast/command', {action:'pause',playback_generation:active.playback_generation});
+  await page.waitForFunction(() => state.data.cast?.is_paused && !state.data.cast.busy);
+  // Independently watch Rust snapshots, including those between page polls.
+  await page.evaluate(() => {
+    window.switchFrames = [];
+    const stream = new EventSource('/api/events');
+    stream.addEventListener('state', event => {
+      const {cast,media_output,playback_generation} = JSON.parse(event.data);
+      switchFrames.push({owned:cast.owns_playback,paused:cast.is_paused,playing:media_output.desired_playing,
+        picture:cast.devices[cast.selected]?.picture,busy:cast.busy,generation:playback_generation});
+    });
+  });
+  await page.waitForFunction(() => switchFrames.some(f => f.picture === 'composited' && f.paused));
+  const requests = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && (path === '/api/cast/command' || path.startsWith('/api/player/'))) {
+      requests.push([path, request.postDataJSON()]);
+    }
+  });
+  tv.actions.length = 0;
+  await page.locator('[data-cast-picture="pure"]').click();
+  await page.waitForFunction(() => switchFrames.some(f => f.picture === 'pure' && !f.busy));
+  await page.waitForTimeout(6300);
+  const frames = await page.evaluate(() => switchFrames);
+  assert.ok(frames.every(f => f.owned && f.paused && !f.playing && f.generation === active.playback_generation), JSON.stringify(frames));
+  assert.deepEqual(requests.map(([path,body]) => [path,body.command,body.picture]),
+    [['/api/cast/command','cast.set_device_picture','pure']]);
+  assert.deepEqual(tv.actions.filter(a => ['Stop','SetAVTransportURI','Play','Pause'].includes(a)), ['Stop']);
+  assert.equal((await host.api('/api/state')).player_status.anchor.play_intent,false);
+
+  // The reverse switch needs one transport Play to show the silent still,
+  // but it must not restore the Web player's pre-cast playing intent.
+  await page.evaluate(() => { switchFrames.length = 0; });
+  requests.length = 0;
+  tv.actions.length = 0;
+  await page.locator('[data-cast-picture="composited"]').click();
+  await page.waitForFunction(() => switchFrames.some(f => f.picture === 'composited' && !f.busy)
+    && state.data.media_output.pipeline_level === 'L2');
+  await page.waitForTimeout(6300);
+  const reverse = await page.evaluate(() => switchFrames);
+  assert.ok(reverse.every(f => f.owned && f.paused && !f.playing && f.generation === active.playback_generation), JSON.stringify(reverse));
+  assert.deepEqual(requests.map(([path,body]) => [path,body.command,body.picture]),
+    [['/api/cast/command','cast.set_device_picture','composited']]);
+  const held = await host.api('/api/state');
+  assert.equal(held.cast.is_paused,true);
+  assert.equal(tv.actions.filter(a => a === 'Play').length,1);
+  await host.api('/api/cast/command', {action:'play',playback_generation:active.playback_generation});
+  await waitFor(async () => {
+    const s = await host.api('/api/state');
+    return !s.cast.is_paused && s.cast.position > held.cast.position + 0.25
+      && s.playback_generation === active.playback_generation;
+  }, 'the same song moves after explicit Play', 15000);
+  assert.equal(tv.actions.filter(a => a === 'Play').length,1);
+  tv.verify();
+});
 
 test('production Host restores real media and gain across repeated cast sessions and a program change', { timeout: 90000 }, async t => {
   const browser = await chromium.launch({ headless: true, args: ['--autoplay-policy=no-user-gesture-required'] });

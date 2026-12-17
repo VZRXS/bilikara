@@ -18,6 +18,13 @@ native_host::cast_session::tests::endpoint::l2_first_loss_survives_reconnect_ref
 native_host::cast_session::tests::endpoint::l2_long_pause_waits_for_network_then_holds
 native_host::cast_session::tests::endpoint::l2_pause_grace_allows_yield_and_disconnect
 native_host::cast_session::tests::endpoint::l2_pause_grace_dispatches_probe_restart_and_next
+native_host::cast_session::tests::endpoint::l2_picture_pause_allows_probe_next_and_yield
+native_host::cast_session::tests::endpoint::l2_picture_pause_auto
+native_host::cast_session::tests::endpoint::l2_picture_pause_file
+native_host::cast_session::tests::endpoint::l2_picture_pause_live
+native_host::cast_session::tests::endpoint::l2_picture_pause_reverse_and_unchanged_delivery
+native_host::cast_session::tests::endpoint::l2_picture_pause_reverse_during_pure_dispatch
+native_host::cast_session::tests::endpoint::l2_picture_pause_reverse_ignores_pre_cast_play_intent
 native_host::cast_session::tests::endpoint::l2_playing_rebinds_without_pause_grace
 native_host::cast_session::tests::endpoint::l2_producer_exit_with_healthy_listener_only_disables_output
 native_host::cast_session::tests::endpoint::l2_reopen_detects_closed_endpoint_before_publish

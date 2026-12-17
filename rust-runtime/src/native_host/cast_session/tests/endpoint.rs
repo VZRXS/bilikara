@@ -600,6 +600,274 @@ fn start_l2(host: &Host, room: bool, paused: bool) -> (Receiver, String) {
     (receiver, uri)
 }
 
+fn preference(host: &Host, field: &str, value: &str) {
+    let snap = host.snapshot();
+    host.post(
+        "/api/cast/command",
+        json!({
+            "command":format!("cast.set_device_{field}"),"device_key":snap["cast"]["selected"],
+            "revision":snap["revision"],(field):value
+        }),
+    )
+    .unwrap();
+}
+
+fn paused_picture_switch(mode: &str) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, _) = l2_session(false, true);
+    preference(&host, "mode", mode);
+    let before = host.snapshot();
+    let point = before["cast"]["position"].as_f64().unwrap();
+    assert!(point > 0.0);
+    receiver.state.lock().unwrap().play_after_paused_poll = true;
+    preference(&host, "picture", "pure");
+    host.wait(|s| s["cast"]["busy"] == false && count(&receiver, "Stop") > 0);
+    // Three normal transport intervals. In particular, do not briefly start
+    // the renderer and rely on a compensating Pause to keep the intent.
+    let until = Instant::now() + Duration::from_millis(6300);
+    let mut stayed_active = true;
+    let mut frozen = true;
+    loop {
+        let s = host.snapshot();
+        assert_eq!(s["media_output"]["desired_playing"], false);
+        stayed_active &= s["cast"]["phase"] == "active";
+        assert_eq!(s["cast"]["owns_playback"], true);
+        assert_eq!(s["cast"]["is_paused"], true);
+        assert_eq!(s["playback_generation"], before["playback_generation"]);
+        assert_eq!(s["current_item"]["id"], before["current_item"]["id"]);
+        frozen &=
+            s["cast"]["position"] == point && s["player_status"]["anchor"]["play_intent"] == false;
+        if Instant::now() >= until {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(stayed_active && frozen);
+    assert_eq!(count(&receiver, "Stop"), 1);
+    assert_eq!(count(&receiver, "Pause"), 0);
+    let start = if mode == "file" {
+        host.post(
+            "/api/cast/command",
+            json!({"action":"seek-absolute",
+            "playback_generation":before["playback_generation"],"target_seconds":7}),
+        )
+        .unwrap();
+        host.wait(|s| s["cast"]["busy"] == false && s["cast"]["position"] == 7.0);
+        assert_eq!(count(&receiver, "Seek"), 0);
+        7.0
+    } else {
+        point
+    };
+    for action in ["SetAVTransportURI", "Play"] {
+        assert_eq!(count(&receiver, action), 0, "{action}");
+    }
+    host.command("play");
+    let resumed = streaming(&host, &receiver, start);
+    assert_eq!(
+        resumed["playback_generation"],
+        before["playback_generation"]
+    );
+    assert_eq!(
+        resumed["media_output"]["delivery_mode"],
+        if mode == "file" { "file" } else { "live" }
+    );
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 1);
+    assert_eq!(count(&receiver, "Play"), 1);
+}
+
+#[test]
+#[ignore = "real composited cast and transport polls"]
+fn l2_picture_pause_live() {
+    paused_picture_switch("live");
+}
+
+#[test]
+#[ignore = "real composited cast and transport polls"]
+fn l2_picture_pause_file() {
+    paused_picture_switch("file");
+}
+
+#[test]
+#[ignore = "real composited cast and transport polls"]
+fn l2_picture_pause_auto() {
+    paused_picture_switch("auto");
+}
+
+enum ReverseSwitch {
+    Normal,
+    StaleLocalPlay,
+    DuringPureDispatch,
+}
+
+fn paused_pure_to_show(switch: ReverseSwitch) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.use_long_media();
+    let stale_local_play = matches!(switch, ReverseSwitch::StaleLocalPlay);
+    if stale_local_play {
+        local(&host, false);
+    } else {
+        round1::start_local_playback(&host);
+    }
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().pull_timeout = Some(Duration::from_secs(90));
+    host.connect(receiver.renderer());
+    // Separate control for the reported nine-second auto startup boundary.
+    thread::sleep(Duration::from_secs(9));
+    assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+    assert_eq!(host.snapshot()["media_output"]["pipeline_level"], "L1");
+    receiver.state.lock().unwrap().actions.clear();
+    preference(&host, "mode", "live");
+    preference(&host, "mode", "auto");
+    thread::sleep(Duration::from_millis(2200));
+    let paused = host.snapshot();
+    assert_eq!(paused["cast"]["is_paused"], true);
+    assert_eq!(
+        with_app(|app| Ok(app
+            .native()
+            .cast
+            .local_play_intent
+            .as_ref()
+            .map(|(_, _, playing)| *playing)))
+        .unwrap(),
+        stale_local_play.then_some(true)
+    );
+    let point = paused["cast"]["position"].as_f64().unwrap();
+    assert!(point > 0.0);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
+    let dispatch = matches!(switch, ReverseSwitch::DuringPureDispatch).then(|| {
+        worker::TEST_PURE_DISPATCH_HELD.store(false, Ordering::Release);
+        worker::TEST_HOLD_PURE_DISPATCH.store(true, Ordering::Release);
+        let guard = HookGuard(&worker::TEST_HOLD_PURE_DISPATCH);
+        host.wait(|_| worker::TEST_PURE_DISPATCH_HELD.load(Ordering::Acquire));
+        guard
+    });
+    preference(&host, "picture", "composited");
+    // Trap an erroneous pure restart before it can publish another URI,
+    // even if the snapshot loop would miss a transient unpause.
+    let restart = dispatch.is_some().then(|| {
+        worker::TEST_RESTART_HELD.store(false, Ordering::Release);
+        worker::TEST_HOLD_RESTART.store(true, Ordering::Release);
+        HookGuard(&worker::TEST_HOLD_RESTART)
+    });
+    drop(dispatch);
+    let show = host.wait(|s| {
+        if restart.is_some() {
+            assert!(
+                !worker::TEST_RESTART_HELD.load(Ordering::Acquire),
+                "the old pure pipeline consumed the picture restart"
+            );
+        }
+        assert_eq!(
+            s["cast"]["is_paused"],
+            true,
+            "level={}, generation={}, SetURI={}, Play={}",
+            s["media_output"]["pipeline_level"],
+            s["cast"]["generation"],
+            count(&receiver, "SetAVTransportURI"),
+            count(&receiver, "Play")
+        );
+        s["media_output"]["pipeline_level"] == "L2" && s["cast"]["busy"] == false
+    });
+    drop(restart);
+    assert_eq!(
+        show["cast"]["generation"],
+        paused["cast"]["generation"].as_u64().unwrap() + 1,
+        "switch straight to the show without an intermediate pure output"
+    );
+    // The TV plays the silent still. Its PLAYING response must not run the
+    // program, even after the encoder lead and several transport polls.
+    // The first on-air record converts the original position to whole µs.
+    let still = (point * 1_000_000.0) as i64 as f64 / 1_000_000.0;
+    let until = Instant::now() + Duration::from_millis(6300);
+    loop {
+        let held = host.snapshot();
+        assert_eq!(held["cast"]["is_paused"], true);
+        assert_eq!(held["media_output"]["desired_playing"], false);
+        let at = held["cast"]["position"].as_f64().unwrap();
+        assert!(
+            at == point || at == still,
+            "paused at {point}, moved to {at}"
+        );
+        assert_eq!(held["playback_generation"], paused["playback_generation"]);
+        assert_eq!(held["current_item"]["id"], paused["current_item"]["id"]);
+        if Instant::now() >= until {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 1);
+    assert_eq!(count(&receiver, "Play"), 1);
+    assert_eq!(count(&receiver, "Pause"), 0);
+    host.command("play");
+    let moving = host.wait(|s| {
+        s["cast"]["position"]
+            .as_f64()
+            .is_some_and(|x| x > point + 0.25)
+    });
+    assert_eq!(moving["cast"]["is_paused"], false);
+    assert_eq!(moving["playback_generation"], paused["playback_generation"]);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 1);
+    assert_eq!(count(&receiver, "Play"), 1);
+}
+
+#[test]
+#[ignore = "real pure startup, transport polls and composited cast"]
+fn l2_picture_pause_reverse_and_unchanged_delivery() {
+    paused_pure_to_show(ReverseSwitch::Normal);
+}
+
+#[test]
+#[ignore = "real paused L1 with a picture change inside the control dispatch window"]
+fn l2_picture_pause_reverse_during_pure_dispatch() {
+    paused_pure_to_show(ReverseSwitch::DuringPureDispatch);
+}
+
+#[test]
+#[ignore = "real pure startup, transport polls and composited cast"]
+fn l2_picture_pause_reverse_ignores_pre_cast_play_intent() {
+    paused_pure_to_show(ReverseSwitch::StaleLocalPlay);
+}
+
+#[test]
+#[ignore = "real composited cast and room handoff"]
+fn l2_picture_pause_allows_probe_next_and_yield() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for room in [false, true] {
+        let (host, receiver, _) = l2_session(room, true);
+        preference(&host, "picture", "pure");
+        host.wait(|s| !s["cast"]["busy"].as_bool().unwrap() && count(&receiver, "Stop") > 0);
+        host.post("/api/cast/probe", json!({})).unwrap();
+        let held =
+            host.wait(|s| s["cast"]["busy"] == false && count(&receiver, "GetProtocolInfo") > 0);
+        assert_eq!(held["cast"]["is_paused"], true);
+        assert_eq!(count(&receiver, "Play"), 0);
+        if room {
+            let ready = host.wait(|s| s["media_output"]["room_handoff"]["can_yield"] == true);
+            host.post("/api/cast/yield", ready["cast"]["handoff_binding"].clone())
+                .unwrap();
+            host.wait(|s| s["cast"]["phase"] == "yielded");
+            assert_eq!(count(&receiver, "Play"), 0);
+        } else {
+            host.command("next");
+            let next = host.wait(|s| s["media_output"]["status"] == "streaming");
+            assert_eq!(next["current_item"]["id"], "song-two");
+            assert_eq!(count(&receiver, "Play"), 1);
+            let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+            assert_eq!(
+                trace.report().diagnostics()["cast"]["output"]["entered_by"],
+                "manual_next"
+            );
+        }
+    }
+}
+
 enum L2Loss {
     Playing,
     ShortPause,

@@ -507,6 +507,7 @@ mod live_pause;
 
 struct ReceiverState {
     ignore_pause: bool,
+    play_after_paused_poll: bool,
     ignore_resume: bool,
     stop_reading_paused: bool,
     eof_after_playing_poll: bool,
@@ -597,6 +598,7 @@ impl Receiver {
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(ReceiverState {
             ignore_pause: false,
+            play_after_paused_poll: false,
             ignore_resume: false,
             stop_reading_paused: false,
             eof_after_playing_poll: false,
@@ -1007,6 +1009,15 @@ impl Receiver {
                         "GetTransportInfo" => format!(
                             "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
                             match (state.transitioning_for, state.played_at) {
+                                _ if state.state == "PAUSED_PLAYBACK"
+                                    && state.play_after_paused_poll =>
+                                {
+                                    // A newly started renderer acknowledges Pause, then plays
+                                    // without a second SOAP Play on the next observation.
+                                    state.play_after_paused_poll = false;
+                                    state.state = "PLAYING";
+                                    "PAUSED_PLAYBACK"
+                                }
                                 _ if state.state == "PLAYING" && state.eof_after_playing_poll => {
                                     // One receiver PLAYING poll, then EOF even before
                                     // the Host's corresponding GetPositionInfo.

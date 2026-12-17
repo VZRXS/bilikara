@@ -617,17 +617,22 @@ fn admit_paused_connection(
     s.reconnect = None;
     s.resume = None;
     s.clear_published_resume();
-    s.phase = Phase::Active;
-    s.owns_playback = true;
-    s.paused = true;
     if matches!(entry, EnteredBy::Initial) {
         s.duration = input.current_item.as_ref().map_or(0.0, item_duration);
     }
+    hold_without_output(app);
+    Ok(true)
+}
+
+fn hold_without_output(app: &mut crate::app_state::AppState) {
+    let s = &mut app.native().cast;
+    s.phase = Phase::Active;
+    s.owns_playback = true;
+    s.paused = true;
     s.control_busy = s.control.is_some();
     s.error_code = None;
     s.observation_sequence = s.observation_sequence.saturating_add(1);
     app.native().revision += 1;
-    Ok(true)
 }
 
 async fn wait_for_retry(
@@ -2160,7 +2165,7 @@ async fn play_session(
     let mut prefetched: Option<Prefetch> = None;
     let mut attempted_output = false;
     let suppress = with_app(|app| Ok(app.native().cast.handoff.suppress.clone()))?;
-    let mut leaving_show = false;
+    let mut leaving_show = None;
     let mut entry = with_app(|app| {
         let Some(retry) = app.native().cast.reconnect.clone() else {
             return Ok(EnteredBy::Initial);
@@ -2217,7 +2222,7 @@ async fn play_session(
             if let Err(e) = wait_for_return(id, room, cancel).await {
                 break Err(e);
             }
-            leaving_show = false;
+            leaving_show = None;
             entry = EnteredBy::Restart;
         }
         let mut failure_stage = "media_preparation";
@@ -2239,8 +2244,8 @@ async fn play_session(
             )
             .await
             {
-                Ok(_) => {
-                    leaving_show = true;
+                Ok(exit) => {
+                    leaving_show = Some(exit);
                     continue;
                 }
                 Err(_) if !cancel.is_cancelled() && failed_return(id) => continue,
@@ -2256,30 +2261,49 @@ async fn play_session(
         }
         let mut auto_successor: Option<(u64, tokio_util::sync::DropGuard)> = None;
         let mut switch = false;
-        let restore_show_pause = std::mem::take(&mut leaving_show);
+        let show_exit = leaving_show.take();
+        let restore_show_pause = show_exit.is_some();
         let result = async {
-        let (position, paused) = with_app(|app| {
+        let mut paused_switch = false;
+        let (position, paused, start_now) = with_app(|app| {
+            let input = app.native_cast_input()?;
             let s = &mut app.native().cast;
+            let position = (s.playback_generation, s.position);
+            let paused = s.paused;
+            let available = s.output_enabled && input.current_item.is_some();
             // Starting fresh after leaving a show already applies a pending
             // picture change. Do not restart that new output a second time.
             if restore_show_pause && matches!(s.control, Some(Control::Restart)) {
                 s.control = None;
                 s.control_busy = false;
+                // Only an explicit switch away from a paused show. A new
+                // URI's startup PLAYING could otherwise undo our later Pause.
+                if matches!(show_exit, Some(ShowExit::Pure))
+                    && s.picture == crate::app_state::cast::Picture::Pure
+                    && available && paused && s.owns_playback && s.connected
+                    && s.playback_generation == input.playback_generation
+                    && !s.handoff.restarting && !s.self_test_handoff_active
+                {
+                    confirm_takeover(app, id, cancel)?;
+                    let s = &mut app.native().cast;
+                    s.receiver_state = None;
+                    s.delivered = false;
+                    s.l1 = false;
+                    hold_without_output(app);
+                    app.native_cast_observation(id, input.playback_generation)?;
+                    paused_switch = true;
+                    entry = EnteredBy::Restart;
+                    return Ok((position, paused, false));
+                }
             }
-            Ok(((s.playback_generation, s.position), s.paused))
-        })?;
-        if with_app(|app| {
-            let input = app.native_cast_input()?;
-            let available = app.native().cast.output_enabled && input.current_item.is_some();
             if !available && app.native().cast.handoff.restarting {
                 return Err(error("cast_no_media"));
             }
-            if available && !restore_show_pause
-                && admit_paused_connection(app, id, cancel, entry, &input)? {
-                return Ok(false);
-            }
-            Ok(available)
-        })? {
+            let wait = available && !restore_show_pause
+                && admit_paused_connection(app, id, cancel, entry, &input)?;
+            Ok((position, paused, available && !wait))
+        })?;
+        if start_now {
         attempted_output = true;
         output = start_output(
                 OutputContext {
@@ -2403,7 +2427,7 @@ async fn play_session(
             }
             if output.is_none() {
                 drain_http(trace, &mut events, &output_ids, None);
-                let start = with_app(|app| {
+                let PictureDispatch::Ready(start) = with_picture_dispatch(id, Picture::Pure, |app| {
                     let input = app.native_cast_input()?;
                     check_session(&input, session_generation)?;
                     let ready = input.current_item.is_some_and(|item| item.cache_status == "ready");
@@ -2419,7 +2443,7 @@ async fn play_session(
                     if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
                     }
-                    if matches!(entry, EnteredBy::Initial | EnteredBy::Reconnect) && s.paused && s.owns_playback {
+                    if (paused_switch || matches!(entry, EnteredBy::Initial | EnteredBy::Reconnect)) && s.paused && s.owns_playback {
                         if s.playback_generation != input.playback_generation {
                             entry = EnteredBy::ManualSelect;
                         } else {
@@ -2434,6 +2458,7 @@ async fn play_session(
                                 }
                                 Some(Control::Next) => {
                                     advance_locked(app, input.playback_generation)?;
+                                    paused_switch = false;
                                     entry = EnteredBy::ManualNext;
                                     return Ok(None); // re-read the new head and its cache status
                                 }
@@ -2460,11 +2485,12 @@ async fn play_session(
                     let start = ((input.playback_generation, s.position), s.paused);
                     app.native().revision += 1;
                     Ok(Some(start))
-                })?;
+                })? else { continue; };
                 let Some((position, paused)) = start else {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     continue;
                 };
+                paused_switch = false;
                 attempted_output = true;
                 failure_stage = "media_preparation";
                 let cached = take_prefetch(&mut prefetched, cancel).await;
@@ -2509,7 +2535,13 @@ async fn play_session(
             }
             output_ids.insert(out.generation, out.id);
             drain_http(trace, &mut events, &output_ids, Some((id, out)));
-            let (snap, mut control, mode, audio_generation) = with_app(|app| {
+            // Let a test change the picture after wants_show, outside the app lock.
+            #[cfg(test)]
+            while TEST_HOLD_PURE_DISPATCH.load(Ordering::Acquire) {
+                TEST_PURE_DISPATCH_HELD.store(true, Ordering::Release);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let dispatch = with_picture_dispatch(id, Picture::Pure, |app| {
                 Ok((
                     app.native_cast_input()?,
                     app.native().cast.control.take(),
@@ -2517,6 +2549,9 @@ async fn play_session(
                     app.native().cast.playback_generation,
                 ))
             })?;
+            let PictureDispatch::Ready((snap, mut control, mode, audio_generation)) = dispatch else {
+                continue;
+            };
             let pause = live_pause::Session {
                 id, connection, client: &client, endpoint: &endpoint, trace, cancel, renderer: &renderer,
             };
@@ -3478,14 +3513,45 @@ async fn room_health(
     Ok(())
 }
 
+fn target_picture(s: &State) -> Picture {
+    if s.composite_refusal.is_some() {
+        Picture::Pure
+    } else {
+        s.picture
+    }
+}
+
 fn wants_show(id: u64) -> bool {
     with_app(|app| {
         let s = &app.native().cast;
-        Ok(s.operation == id
-            && s.picture == crate::app_state::cast::Picture::Composited
-            && s.composite_refusal.is_none())
+        Ok(s.operation == id && target_picture(s) == Picture::Composited)
     })
     .unwrap_or(false)
+}
+
+enum PictureDispatch<T> {
+    Recheck,
+    Ready(T),
+}
+
+// A picture change may arrive after the loop chose a pipeline. Recheck under
+// the same lock as control.take(): the incoming pipeline owns that Restart.
+// Recheck skips even the old pipeline's normal no-command polling.
+fn with_picture_dispatch<T>(
+    id: u64,
+    current: Picture,
+    dispatch: impl FnOnce(&mut crate::app_state::AppState) -> Result<T, ApiError>,
+) -> Result<PictureDispatch<T>, ApiError> {
+    with_app(|app| {
+        let s = &app.native().cast;
+        if s.operation == id
+            && matches!(s.control, Some(Control::Restart))
+            && target_picture(s) != current
+        {
+            return Ok(PictureDispatch::Recheck);
+        }
+        dispatch(app).map(PictureDispatch::Ready)
+    })
 }
 
 /// Seconds of the current song the receiver shows from the show's clock.
@@ -3644,32 +3710,40 @@ async fn play_show(
                 continue;
             }
             if running.is_none() {
-                // Take over from the Host's player where it stands.
+                // A picture switch can keep the same playback owner.
                 let generation = with_app(|app| {
-                    let snap = app.native_snapshot(true)?;
                     let input = app.native_cast_input()?;
                     let s = &mut app.native().cast;
                     if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
                     }
-                    s.owns_playback = true;
-                    if !s.handoff.restarting {
-                    s.paused = s
-                        .reconnect
-                        .as_ref()
-                        .map(|r| r.was_paused)
-                        .unwrap_or_else(|| super::local_paused(s, &snap));
-                    if s.reconnect.is_none() {
-                        if snap["current_item"].is_object() {
-                            s.position = super::local_position(s, &snap);
+                    if s.handoff.restarting {
+                        if input.playback_generation != s.playback_generation {
+                            return Err(error("stale_player"));
                         }
+                        s.paused = false;
+                    } else if let Some(retry) = &s.reconnect {
+                        s.paused = retry.was_paused;
+                    } else {
+                        // Capture ownership before claiming the show. A Web
+                        // intent can predate the cast even for the same song.
+                        let owns_program = s.owns_playback
+                            && input.current_item.is_some()
+                            && s.playback_generation == input.playback_generation;
+                        if !owns_program {
+                            let snap = app.native_snapshot(true)?;
+                            let s = &mut app.native().cast;
+                            s.paused = super::local_paused(s, &snap);
+                            if input.current_item.is_some() {
+                                s.position = super::local_position(s, &snap);
+                            }
+                        }
+                        let s = &mut app.native().cast;
                         s.resume = None;
                         s.clear_published_resume();
                     }
-                    } else {
-                        if input.playback_generation!=s.playback_generation{return Err(error("stale_player"));}
-                        s.paused=false;
-                    }
+                    let s = &mut app.native().cast;
+                    s.owns_playback = true;
                     s.generation += 1;
                     s.l1 = false;
                     s.composited = None;
@@ -3686,9 +3760,10 @@ async fn play_show(
                     } else {
                         EnteredBy::Initial
                     };
-                    Ok(Some((cast.generation, cast.playback_generation, cause)))
+                    let picture_restart = matches!(cast.control, Some(Control::Restart));
+                    Ok(Some((cast.generation, cast.playback_generation, cause, picture_restart)))
                 })?;
-                let Some((generation, playback_generation, cause)) = generation else {
+                let Some((generation, playback_generation, cause, picture_restart)) = generation else {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     continue;
                 };
@@ -3825,6 +3900,17 @@ async fn play_show(
                     s.composite_fallback = fallback;
                     s.connected = true;
                     s.receiver_state = Some("playing");
+                    // The new show already applied the incoming picture change.
+                    // Retargeting it again would cut the opening AAC segment.
+                    // Keep a switch back to pure or a replacement control intact.
+                    if picture_restart
+                        && s.playback_generation == playback_generation
+                        && s.picture == crate::app_state::cast::Picture::Composited
+                        && matches!(s.control, Some(Control::Restart))
+                    {
+                        s.control = None;
+                        s.control_busy = false;
+                    }
                     s.error_code = None;
                     app.native().revision += 1;
                     Ok(())
@@ -3848,7 +3934,10 @@ async fn play_show(
             drain_http(trace, events, output_ids, None);
             let delivered = endpoint.diagnostics().bytes_written > r.bytes_before;
             // Host controls retarget the generator; the receiver keeps playing.
-            let control = with_app(|app| Ok(app.native().cast.control.take()))?;
+            let dispatch = with_picture_dispatch(id, Picture::Composited, |app| {
+                Ok(app.native().cast.control.take())
+            })?;
+            let PictureDispatch::Ready(control) = dispatch else { continue; };
             if let Some(control) = control {
                 if !matches!(control, Control::Probe) {
                     r.consumption.reset();
@@ -4618,6 +4707,10 @@ pub(super) static TEST_NO_LAN: AtomicBool = AtomicBool::new(false);
 pub(super) static TEST_HOLD_RESTART: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(super) static TEST_RESTART_HELD: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_HOLD_PURE_DISPATCH: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_PURE_DISPATCH_HELD: AtomicBool = AtomicBool::new(false);
 
 /// A restart that renders the current Host DSP settings into a new file.
 #[derive(Clone, Copy, Debug)]
