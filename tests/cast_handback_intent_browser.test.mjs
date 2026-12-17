@@ -68,6 +68,40 @@ async function pauseCast(host) {
     'the receiver paused in place', 20000);
 }
 
+// Holds every matching page request until released, for ordering a report
+// against the ACK that drains the Host control queue.
+async function holdRequests(page, pattern) {
+  const held = [];
+  let holding = true;
+  await page.route(pattern, route => { if (holding) held.push(route); else route.continue(); });
+  return {
+    count: () => held.length,
+    release: async () => { holding = false; for (const route of held.splice(0)) await route.continue(); await page.unroute(pattern); },
+  };
+}
+
+// Hold the ACK of the queue-head command with this action; others pass.
+async function holdAckFor(page, host, action) {
+  let held = null, holding = true;
+  await page.route('**/api/player/control-ack', async route => {
+    const seq = Number(route.request().postDataJSON()?.seq);
+    const head = holding && !held && (await host.api('/api/state')).player_control_command;
+    if (head && Number(head.seq) === seq && head.action === action) held = route;
+    else await route.continue();
+  });
+  return {
+    held: () => Boolean(held),
+    release: async () => { holding = false; const route = held; held = null; if (route) await route.continue(); await page.unroute('**/api/player/control-ack'); },
+  };
+}
+
+// Status reports the page posts, in order.
+function statusReports(page) {
+  const sent = [];
+  page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/api/player/status')) sent.push(request.postDataJSON()); });
+  return sent;
+}
+
 // The receiver owns playback and the local native player has stopped.
 async function castFromLocal(host, tv, page) {
   await connectRoom(host, tv);
@@ -265,6 +299,9 @@ test('a paused handback while the old native player has not confirmed its stop s
   await host.api('/api/player/output', {target: 'local'});
   await waitFor(async () => { const s = await host.api('/api/state'); return s.media_output.target === 'local' && s.cast.resume_pending === true && s; },
     'Rust hands back while the stop is held', 20000);
+  // The page itself has the handback snapshot while its retirement still waits.
+  await page.waitForFunction(() => state.data?.media_output?.target === 'local' && state.data.cast?.resume_pending === true
+    && Boolean(state.localNativeRetirement), null, {timeout: 15000});
   await page.evaluate(() => { window.__holdNativeStop = false; window.__releaseNativeStop(); });
   await remountedAfterHandback(host, page, 'held stop');
   await page.waitForTimeout(6000);
@@ -284,8 +321,12 @@ test('a paused disconnect the page only sees in its final snapshot still remount
   // changes); it next sees only the final local one.
   await page.context().setOffline(true);
   await host.api('/api/cast/disconnect', {});
-  await waitFor(async () => { const s = await host.api('/api/state'); return s.media_output.target === 'local' && !s.cast.owns_playback && s.cast.resume && s; },
-    'the disconnect has drained', 20000);
+  const drained = await waitFor(async () => {
+    const s = await host.api('/api/state');
+    return s.media_output.target === 'local' && !s.cast.owns_playback && s.cast.resume && s.cast.phase === 'idle' && !s.cast.busy && s;
+  }, 'the disconnect has drained', 20000);
+  // The handback the page finally sees belongs to the last (disconnect) operation.
+  assert.equal(drained.cast.resume.operation_id, drained.cast.operation_id);
   await page.context().setOffline(false);
   await remountedAfterHandback(host, page, 'final snapshot only');
   await page.waitForTimeout(6000);
@@ -370,14 +411,18 @@ test('an unconfirmed handback the local pipeline takes over is not replayed when
   const page = await androidHostPage(t, host);
   await castFromLocal(host, tv, page);
   const old = (await seekCast(host, 20)).cast.position;
+  // The page reports nothing until the pipeline owns playback, so the
+  // handback cannot be confirmed in between.
+  const reports = await holdRequests(page, '**/api/player/status');
   await host.api('/api/cast/disconnect', {});
-  // The pipeline takes playback before the Host confirms the handback.
   const handedBack = await waitFor(async () => { const s = await host.api('/api/state'); return s.media_output.target === 'local' && s.cast.resume_pending === true && s; },
     'Rust hands back, still unconfirmed', 20000);
   assert.ok(Math.abs(handedBack.cast.resume.position - old) <= 1);
-  const mark = await engineMark(page);
   await host.api('/api/player/output', {target: 'native', experimental: true});
   await waitFor(async () => (await host.api('/api/state')).media_output.target === 'native', 'the local pipeline owns playback', 30000);
+  await page.waitForFunction(() => state.data?.media_output?.target === 'native' && !__fakeEngine.current(), null, {timeout: 15000});
+  const mark = await engineMark(page);
+  await reports.release();
   assert.equal((await host.api('/api/state')).cast.resume_pending, false, 'the pipeline retires the unconfirmed handback');
   await control(host, 'pause');
   await host.api('/api/player/output', {target: 'local'});
@@ -388,4 +433,100 @@ test('an unconfirmed handback the local pipeline takes over is not replayed when
   const load = (await engineSince(page, mark)).filter(entry => entry.command === 'load').at(-1);
   assert.ok(!(load.play === true && Math.abs(load.seconds - old) <= 2),
     `the remount does not reapply the retired receiver handback (play ${load.play} at ${load.seconds})`);
+});
+
+test('an unconfirmed paused handback survives a Host page reload and stays paused at its position', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media);
+  const tv = await receiver(t);
+  const page = await androidHostPage(t, host);
+  await castFromLocal(host, tv, page);
+  await seekCast(host, 12);
+  const at = (await pauseCast(host)).cast.position;
+  // The old document never takes this handback: it is offline while another
+  // client disconnects, and a new document opens the Host instead.
+  await page.context().setOffline(true);
+  await host.api('/api/cast/disconnect', {});
+  const handed = await waitFor(async () => { const s = await host.api('/api/state'); return s.media_output.target === 'local' && s.cast.resume_pending === true && s; },
+    'Rust hands back, unconfirmed', 20000);
+  // Until the new document commits, the old one may neither report nor ACK.
+  let oldDocument = true;
+  const fence = route => oldDocument ? route.abort() : route.continue();
+  await page.route('**/api/player/status', fence);
+  await page.route('**/api/player/control-ack', fence);
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) oldDocument = false; });
+  await page.addInitScript(() => {
+    window.__playing = [];
+    document.addEventListener('playing', event => window.__playing.push(event.target.tagName), true);
+  });
+  await page.context().setOffline(false);
+  assert.equal((await host.api('/api/state')).cast.resume_pending, true, 'the handback is still unconfirmed at reload');
+  await page.reload();
+  // The reloaded document starts on the default engine with its own media.
+  await page.waitForFunction(() => state.hostPlaybackSession?.video instanceof HTMLVideoElement && state.hostPlaybackSession.readyCommitted,
+    null, {timeout: 30000});
+  const seconds = await page.evaluate(() => manualTransitionOverlaySeconds(state.data));
+  await page.waitForTimeout(Math.max(seconds, 0) * 1000 + 4000);
+  const view = await page.evaluate(() => {
+    const session = state.hostPlaybackSession;
+    return {paused: session.video.paused && session.audio.paused, time: session.video.currentTime, intent: session.logicalPlayIntent};
+  });
+  assert.equal(view.paused, true, 'the reloaded page does not start the handed-back song');
+  assert.equal(view.intent, false);
+  assert.ok(Math.abs(view.time - at) <= 2, `the reloaded page holds ${view.time}, handback ${at}`);
+  assert.deepEqual(await page.evaluate(() => window.__playing), [], 'no media plays at any point after the reload');
+  const after = await host.api('/api/state');
+  assert.equal(after.current_item.id, handed.current_item.id, 'the same song stays current');
+  assert.ok(after.playback_generation > handed.playback_generation, 'the new document restarted the program');
+  assert.equal(after.player_status.anchor.play_intent, false);
+  assert.ok(Math.abs(after.player_status.current_time - at) <= 2);
+});
+
+test('a paused seek reported before its ACK is what the next cast resumes from', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media);
+  const tv = await receiver(t);
+  const page = await androidHostPage(t, host);
+  await castFromLocal(host, tv, page);
+  await seekCast(host, 12);
+  await pauseCast(host);
+  const reports = statusReports(page);
+  // The handback's seek ACK passes; its pause ACK reaches Rust only after the
+  // paused report.
+  const pauseAck = await holdAckFor(page, host, 'pause');
+  await host.api('/api/player/output', {target: 'local'});
+  await remountedAfterHandback(host, page, 'output off');
+  await waitFor(async () => { const s = await host.api('/api/state'); return pauseAck.held() && s.player_status?.is_paused === true && Math.abs(s.player_status.current_time - 12) <= 1
+      && s.player_control_command?.action === 'pause' && s.cast.resume_pending === true && s; },
+    'the paused report arrives while the pause ACK is held', 20000);
+  // The page re-reports only while its own snapshot still shows the handback
+  // pending. Rust cannot confirm before the held ACK, so pin the page to that
+  // snapshot: a poll answered before the ACK reply could otherwise show the
+  // confirmation and legitimately skip the re-report.
+  await page.waitForFunction(() => state.data?.cast?.resume_pending === true, null, {timeout: 10000});
+  const polls = await holdRequests(page, /\/api\/state(\?|$)/);
+  // A poll sent before the route existed may still be in flight. The page runs
+  // one poll at a time, so once a later one is held that earlier one is done.
+  await waitFor(async () => polls.count() > 0, 'a page state poll is held', 10000);
+  const beforeAck = reports.length;
+  await pauseAck.release();
+  await waitFor(async () => !(await host.api('/api/state')).player_control_command, 'the handback commands drain', 15000);
+  // Nothing changed locally, so only the page's post-ACK report can follow.
+  await waitFor(async () => reports.slice(beforeAck).some(report => report.is_paused === true && Math.abs(report.current_time - 12) <= 1),
+    'the page reports its settled paused state again after the ACK', 5000);
+  await polls.release();
+  await waitFor(async () => (await host.api('/api/state')).cast.resume_pending === false, 'the handback is confirmed', 10000);
+  // A paused seek whose report again precedes its ACK.
+  const seekAck = await holdAckFor(page, host, 'seek-absolute');
+  await control(host, 'seek-absolute', {target_seconds: 30});
+  await waitFor(async () => { const s = await host.api('/api/state'); return seekAck.held() && s.player_status?.is_paused === true && Math.abs(s.player_status.current_time - 30) <= 1 && s; },
+    'the paused seek report arrives before its ACK', 20000);
+  await seekAck.release();
+  await waitFor(async () => !(await host.api('/api/state')).player_control_command, 'the seek drains', 15000);
+  await page.waitForTimeout(2000);
+  // The receiver output comes back; it must continue from 30s, not the old handback.
+  await host.api('/api/player/output', {target: 'purek', experimental: true});
+  const resumed = await waitFor(async () => { const s = await host.api('/api/state'); return s.cast.owns_playback && s.media_output.target === 'purek' && s; },
+    'the receiver takes playback again', 30000);
+  await waitFor(async () => Math.abs((await host.api('/api/state')).cast.position - 30) <= 2, 'the receiver continues from the paused seek', 15000)
+    .catch(async error => { const s = await host.api('/api/state'); throw new Error(`receiver at ${s.cast.position} (resume ${JSON.stringify(s.cast.resume)})`, {cause: error}); });
+  assert.ok(resumed);
 });

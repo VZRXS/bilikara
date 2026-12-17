@@ -19482,6 +19482,15 @@ async function ackRemotePlayerControl(seq) {
   pending.add(seq);
   try {
     await apiPost("/api/player/control-ack", { seq });
+    // Rust confirms a pending handback only from a report it receives once the
+    // control queue has drained. The matching report may have arrived before
+    // this ACK, and a paused player sends no further one, so report the current
+    // settled state again (an unchanged state would otherwise be deduplicated).
+    const session = state.hostPlaybackSession;
+    if (state.data?.cast?.resume_pending === true && session?.readyCommitted && !session.seekSettling) {
+      session.lastReportedStatusSignature = null;
+      reportPlayerStatus(session.video?.dataset?.playerItemId || currentItemIdFromData(state.data), session.video, session);
+    }
   } catch {
     // The repeated head in the next state update retries only the ACK.
   } finally {
