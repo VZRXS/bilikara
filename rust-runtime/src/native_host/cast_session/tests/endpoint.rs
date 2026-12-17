@@ -57,11 +57,80 @@ fn streaming(host: &Host, receiver: &Receiver, position: f64) -> Value {
     s
 }
 
-fn lose_endpoint(paused: bool, file: bool, output_off: bool) {
+fn fail_bind() -> HookGuard {
+    worker::TEST_FAIL_BIND.store(true, Ordering::Release);
+    HookGuard(&worker::TEST_FAIL_BIND)
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn initial_bind_failure_is_a_local_endpoint_error() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let receiver = Receiver::new();
+    let host = Host::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers = vec![renderer];
+        Ok(())
+    })
+    .unwrap();
+    let _failure = fail_bind();
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    let failed = host.wait(|s| !s["cast"]["error_code"].is_null());
+    assert_eq!(failed["cast"]["error_code"], "cast_endpoint");
+    assert!(failed["cast"]["auto_reconnect"].is_null());
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn bind_failures_exhaust_retries_and_wait_for_network() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let host = Host::new();
+    host.use_long_media();
+    let receiver = Receiver::new();
+    host.connect(receiver.renderer());
+    host.wait(|s| s["media_output"]["status"] == "streaming");
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    receiver.state.lock().unwrap().actions.clear();
+    let failure = fail_bind();
+    diagnostic_fixture::fail_accept(&uri);
+    for attempt in 1..=3 {
+        let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == attempt);
+        assert_eq!(lost["cast"]["error_code"], "cast_receiver_unreachable");
+    }
+    let waiting = host.wait(|s| s["cast"]["phase"] == "waiting_network");
+    assert_eq!(
+        waiting["cast"]["waiting_network"]["cause"],
+        "cast_receiver_unreachable"
+    );
+    assert_eq!(waiting["cast"]["waiting_network"]["limit_ms"], 600000);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
+    drop(failure);
+    host.post("/api/cast/retry-now", json!({})).unwrap();
+    let recovered = streaming(
+        &host,
+        &receiver,
+        waiting["cast"]["resume"]["position"].as_f64().unwrap(),
+    );
+    assert!(recovered["cast"]["waiting_network"].is_null());
+}
+
+fn lose_endpoint(paused: bool, file: bool, output_off: bool) {
+    recover_endpoint(paused, file, output_off, 0.0, 120);
+}
+
+fn recover_endpoint(paused: bool, file: bool, output_off: bool, advance: f64, metadata_secs: u64) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(metadata_secs);
     host.use_long_media();
     let snap = host.snapshot();
     let item = &snap["current_item"];
@@ -123,12 +192,38 @@ fn lose_endpoint(paused: bool, file: bool, output_off: bool) {
         }),
     )
     .unwrap();
+    if advance > 0.0 {
+        // Consecutive same-program observations after the seek/play ACKs.
+        // Use media time so the test doesn't depend on wall-clock speed.
+        for (seq, delta) in [(2, advance / 2.0), (3, advance)] {
+            let result = host
+                .post(
+                    "/api/player/status",
+                    json!({
+                        "playback_generation": lost["playback_generation"], "item_id": item["id"],
+                        "status_sequence": seq, "observed_phase":"playing", "is_paused":false,
+                        "play_intent":true, "current_time":point + delta, "duration":120
+                    }),
+                )
+                .unwrap();
+            assert_eq!(result["accepted"], true);
+        }
+    }
     assert_eq!(host.snapshot()["cast"]["auto_reconnect"]["attempt"], 1);
     if paused {
         paused_session(&host, &receiver, point);
         host.command("play");
     }
-    let recovered = streaming(&host, &receiver, point);
+    let latest = point + advance;
+    let last_start = metadata_secs as f64 - 1.0;
+    let recovered = streaming(&host, &receiver, latest.min(last_start));
+    if latest >= metadata_secs as f64 {
+        assert!(
+            recovered["cast"]["position"].as_f64().unwrap() <= last_start,
+            "local progress {latest}s resumed too late: {}",
+            recovered["cast"]["position"]
+        );
+    }
     assert_ne!(
         recovered["cast"]["generation"],
         initial["cast"]["generation"]
@@ -160,8 +255,54 @@ fn live_playing_rebinds_and_resumes() {
 
 #[test]
 #[ignore = "real cast companion and loopback listener"]
+fn live_resume_tracks_latest_local_playback() {
+    recover_endpoint(false, false, false, 8.0, 120);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn live_resume_bounds_local_progress_past_metadata_end() {
+    // Metadata ends at 26 s, but the Host player reports 26.5 s (12 + 14.5).
+    // The real 30 s fixture has keyframes at 24 and 26 s, so an unbounded
+    // restart would succeed at 26 s instead of backing up to the 24 s frame.
+    recover_endpoint(false, false, false, 14.5, 26);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
 fn output_reenabled_after_listener_closed_rebinds() {
     lose_endpoint(false, false, true);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn manual_next_loses_endpoint_before_live_preparation() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    host.connect(receiver.renderer());
+    let first = host.wait(|s| s["media_output"]["status"] == "streaming");
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    worker::TEST_RESTART_HELD.store(false, Ordering::Release);
+    worker::TEST_HOLD_RESTART.store(true, Ordering::Release);
+    let hold = HookGuard(&worker::TEST_HOLD_RESTART);
+    host.post(
+        "/api/player/next",
+        json!({"playback_generation":first["playback_generation"]}),
+    )
+    .unwrap();
+    let next = host.wait(|_| worker::TEST_RESTART_HELD.load(Ordering::Acquire));
+    assert_ne!(first["current_item"]["id"], next["current_item"]["id"]);
+    receiver.state.lock().unwrap().actions.clear();
+    diagnostic_fixture::fail_accept(&uri);
+    drop(hold);
+    let lost = host.wait(|s| !s["cast"]["error_code"].is_null());
+    assert_eq!(lost["cast"]["error_code"], "cast_receiver_unreachable");
+    assert_eq!(lost["cast"]["auto_reconnect"]["attempt"], 1);
+    let recovered = streaming(&host, &receiver, 0.0);
+    assert_eq!(recovered["current_item"]["id"], next["current_item"]["id"]);
 }
 
 #[test]

@@ -1292,6 +1292,7 @@ fn device_snapshot_keeps_refusal_during_recovery_and_playback() {
         room_generation: 0,
         device: "tv".into(),
         position: 0.0,
+        local_progress: None,
         handback_position_observed: false,
         was_paused: false,
         attempt: 1,
@@ -2563,7 +2564,12 @@ fn local_reports_keep_backoff_and_a_requested_seek_reports_it() {
         };
         // Before the handback seek and play/pause are applied the Web report can still
         // carry the pre-cast intent. It must not cancel recovery.
-        report(1, true, 3.0);
+        let progress = || {
+            with_app(|app| Ok(app.native().cast.reconnect.as_ref().unwrap().local_progress))
+                .unwrap()
+        };
+        report(1, true, 29.0);
+        assert_eq!(progress(), None, "still waiting for handback ACKs");
         for _ in 0..2 {
             let seq = host.snapshot()["player_control_command"]["seq"].clone();
             host.post("/api/player/control-ack", json!({"seq":seq}))
@@ -2593,6 +2599,16 @@ fn local_reports_keep_backoff_and_a_requested_seek_reports_it() {
         // Even an unexpected playing report after a paused handback is
         // not an explicit choice of the "local" recovery action.
         report(3, true, 26.0);
+        let expected = (!was_paused).then_some(26.0);
+        assert_eq!(progress(), expected);
+        with_app(|app| {
+            let cast = &mut app.native().cast;
+            cast.observe_playing_handback(generation + 1, 38.0);
+            cast.observe_playing_handback(generation, 3.0);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(progress(), expected, "wrong generation or pre-seek sample");
         let local = host.snapshot();
         assert_eq!(local["cast"]["auto_reconnect"]["attempt"], 1);
         assert_eq!(local["cast"]["resume"]["is_paused"], was_paused);

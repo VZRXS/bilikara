@@ -74,6 +74,9 @@ pub(crate) struct Reconnect {
     room_generation: u64,
     device: String,
     position: f64,
+    // Keep the original handback target stable across failed attempts.
+    // Only the new receiver output uses the local player's progress.
+    local_progress: Option<f64>,
     handback_position_observed: bool,
     was_paused: bool,
     attempt: usize,
@@ -657,6 +660,17 @@ impl State {
         self.published_resume = None;
         self.delivered = false;
         self.l1 = false;
+    }
+
+    pub(crate) fn observe_playing_handback(&mut self, generation: u64, position: f64) {
+        if let Some(retry) = &mut self.reconnect
+            && retry.generation == generation
+            && !retry.was_paused
+            // A pre-seek sample can arrive after the handback ACKs.
+            && position >= retry.position
+        {
+            retry.local_progress = Some(position);
+        }
     }
 
     pub(crate) fn observe_paused_handback(&mut self, generation: u64, position: f64) -> bool {

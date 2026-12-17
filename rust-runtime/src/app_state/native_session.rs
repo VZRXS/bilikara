@@ -2137,6 +2137,9 @@ impl AppState {
         // Playback reports can follow the automatic handback or a player
         // remount. Even a contradictory report is not the explicit "local"
         // recovery action. Keep the confirmed paused-seek override.
+        if drained && !paused && play_intent != Some(false) {
+            cast.observe_playing_handback(generation, current_time);
+        }
         if drained
             && play_intent != Some(true)
             && matches!(phase.as_str(), "paused" | "ready-paused")

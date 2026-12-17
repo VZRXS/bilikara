@@ -10,11 +10,16 @@ native_host::cast_session::tests::android_output::android_output_stop_http_error
 native_host::cast_session::tests::android_output::android_output_stop_soap_fault_preserves_room_and_local_resume
 native_host::cast_session::tests::android_output::android_output_stop_timeout_preserves_room_and_local_resume
 native_host::cast_session::tests::android_output::android_purek_output_retains_registration_and_disconnect_awaits_release
+native_host::cast_session::tests::endpoint::bind_failures_exhaust_retries_and_wait_for_network
 native_host::cast_session::tests::endpoint::file_pause_rebinds_without_play
+native_host::cast_session::tests::endpoint::initial_bind_failure_is_a_local_endpoint_error
 native_host::cast_session::tests::endpoint::live_pause_rebinds_without_play
 native_host::cast_session::tests::endpoint::live_playing_rebinds_and_resumes
+native_host::cast_session::tests::endpoint::live_resume_bounds_local_progress_past_metadata_end
+native_host::cast_session::tests::endpoint::live_resume_tracks_latest_local_playback
 native_host::cast_session::tests::endpoint::manual_connect_paused_waits_for_play
 native_host::cast_session::tests::endpoint::manual_connect_playing_starts_immediately
+native_host::cast_session::tests::endpoint::manual_next_loses_endpoint_before_live_preparation
 native_host::cast_session::tests::endpoint::output_reenabled_after_listener_closed_rebinds
 native_host::cast_session::tests::file_mode_regenerates_dsp_edits_once_and_defers_them_while_paused
 native_host::cast_session::tests::file_mode_without_l1_keeps_t3_and_rejects_dsp_edits

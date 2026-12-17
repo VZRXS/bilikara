@@ -913,6 +913,7 @@ fn restore_with_output(
                     device,
                     room_generation: state.room_generation,
                     position: state.position,
+                    local_progress: None,
                     handback_position_observed: false,
                     was_paused: state.paused,
                     attempt: 0,
@@ -1990,7 +1991,7 @@ async fn play_session(
     let (trace, connection) = diagnostic;
     let session_generation = with_app(|app| Ok(app.native_cast_input()?.session_generation))?;
     trace.renderer(&renderer);
-    with_app(|app| {
+    let reconnecting = with_app(|app| {
         if app.native().cast.operation != id {
             return Err(error("cancelled"));
         }
@@ -2046,7 +2047,7 @@ async fn play_session(
         if state.reconnect.is_none() {
             state.resume = None;
         }
-        Ok(())
+        Ok(state.reconnect.is_some())
     })?;
     let since = Instant::now();
     let client = Arc::new(make_control(renderer.clone()).map_err(|e| {
@@ -2061,26 +2062,34 @@ async fn play_session(
         .ok_or_else(|| error("cast_renderer_unavailable"))?;
     #[cfg(test)]
     let test_endpoint = if renderer.local_address.is_loopback() {
-        Some(crate::dlna::cast_http::diagnostic_fixture::bind(renderer.context.clone()).await)
+        Some(if TEST_FAIL_BIND.load(Ordering::Acquire) {
+            Err(EndpointError::Bind)
+        } else {
+            Ok(crate::dlna::cast_http::diagnostic_fixture::bind(renderer.context.clone()).await)
+        })
     } else {
         None
     };
     #[cfg(not(test))]
-    let test_endpoint: Option<CastEndpoint> = None;
+    let test_endpoint: Option<Result<CastEndpoint, EndpointError>> = None;
     let endpoint = match test_endpoint {
-        Some(e) => e,
-        None => CastEndpoint::bind(
-            address,
-            renderer.context.clone(),
-            ServerIdentity::new(std::env::consts::OS, env!("CARGO_PKG_VERSION"))
-                .map_err(|_| error("cast_endpoint"))?,
-        )
-        .await
-        .map_err(|cause| match cause {
-            EndpointError::Route(_) | EndpointError::Bind => error("cast_receiver_unreachable"),
-            _ => error("cast_endpoint"),
-        })?,
-    };
+        Some(result) => result,
+        None => {
+            CastEndpoint::bind(
+                address,
+                renderer.context.clone(),
+                ServerIdentity::new(std::env::consts::OS, env!("CARGO_PKG_VERSION"))
+                    .map_err(|_| error("cast_endpoint"))?,
+            )
+            .await
+        }
+    }
+    .map_err(|cause| match cause {
+        EndpointError::Route(_) | EndpointError::Bind if reconnecting => {
+            error("cast_receiver_unreachable")
+        }
+        _ => error("cast_endpoint"),
+    })?;
     let files = match CastSession::new(&context.cache_root, media::MAX_BYTES) {
         Ok(files) => Arc::new(files),
         Err(_) => {
@@ -2106,11 +2115,28 @@ async fn play_session(
     let suppress = with_app(|app| Ok(app.native().cast.handoff.suppress.clone()))?;
     let mut leaving_show = false;
     let mut entry = with_app(|app| {
-        Ok(if app.native().cast.reconnect.is_some() {
-            EnteredBy::Reconnect
+        let Some(retry) = app.native().cast.reconnect.clone() else {
+            return Ok(EnteredBy::Initial);
+        };
+        // The worker copied the retry before sleeping. Sample the live
+        // record after binding, before either pure or composited startup.
+        if app.native().cast.operation != id
+            || cancel.is_cancelled()
+            || !reconnect_current(app, &retry)
+        {
+            return Err(error("cast_reconnect_superseded"));
+        }
+        let position = if let Some(progress) = retry.local_progress {
+            // Receiver and local player durations can outlast the program
+            // metadata used for preparation. Reserve a second of media.
+            let input = app.native_cast_input()?;
+            let duration = input.current_item.as_ref().map_or(0.0, item_duration);
+            bounded_reconnect_progress(progress, duration)
         } else {
-            EnteredBy::Initial
-        })
+            retry.position
+        };
+        app.native().cast.position = position;
+        Ok(EnteredBy::Reconnect)
     })?;
     let cancel_volume = cancel.child_token();
     let declares_volume = renderer.description.rendering_control.is_some();
@@ -4436,6 +4462,9 @@ struct OutputContext<'a> {
     cancel: &'a CancellationToken,
     stop: &'a Arc<AtomicBool>,
 }
+/// Fail the loopback listener at the same error boundary as a real bind.
+#[cfg(test)]
+pub(super) static TEST_FAIL_BIND: AtomicBool = AtomicBool::new(false);
 /// Test hook: a playing output's restart (or song change) waits after the old
 /// output ended and before the new one is prepared, while this is set.
 #[cfg(test)]
@@ -4507,7 +4536,6 @@ async fn start_output(
         let Some((input, mode, reason)) = input else {
             return Ok(None);
         };
-        check_endpoint(resources.endpoint, resources.cancel)?;
         let generation = input.playback_generation;
         if matches!(resources.entry, EnteredBy::AutoAdvance) && generation != anchor.0 {
             resources.entry = EnteredBy::ManualSelect;
@@ -4934,6 +4962,10 @@ async fn start_output_once(
         if s.reconnect.is_none() {
             s.published_resume = None;
         }
+        if s.playback_generation != snap.playback_generation {
+            // Next starts a new program even if the previous one was paused.
+            s.paused = false;
+        }
         s.playback_generation = snap.playback_generation;
         s.phase = Phase::Connecting;
         // Keep the local handback point until preparation and receiver Play
@@ -4945,6 +4977,10 @@ async fn start_output_once(
         s.generation
     })
     .ok_or_else(|| error("cancelled"))?;
+    // Register the new program and its anchor before reporting loss. A
+    // manual Next has already advanced the queue, and recovery rejects
+    // the old generation. Still fail before any live or file preparation.
+    check_endpoint(endpoint, cancel)?;
     let (seek_unreliable, keyframe_recovery) = with_app(|app| {
         let cast = &app.native().cast;
         // After a playback stall, use the normal checked SOAP Seek for
@@ -5813,6 +5849,15 @@ async fn program_superseded(playback_generation: u64) {
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+fn bounded_reconnect_progress(progress: f64, duration: f64) -> f64 {
+    // A zero cap means unknown to bounded_position. For a known short
+    // program the only safe starting point is the beginning.
+    if duration > 0.0 && duration <= 1.0 {
+        return 0.0;
+    }
+    bounded_position(progress, duration - 1.0)
 }
 
 fn bounded_position(position: f64, duration: f64) -> f64 {
@@ -6738,6 +6783,15 @@ mod tests {
         let plain = crate::native_host::diagnostics::assemble(&request, None).unwrap();
         assert!(!plain.files.contains_key("diagnostics.cast.json"));
     }
+    #[test]
+    fn reconnect_progress_reserves_media_only_for_known_durations() {
+        assert_eq!(bounded_reconnect_progress(17.5, 26.0), 17.5);
+        assert_eq!(bounded_reconnect_progress(26.0, 26.0), 25.0);
+        assert_eq!(bounded_reconnect_progress(26.5, 26.0), 25.0);
+        assert_eq!(bounded_reconnect_progress(1.5, 1.0), 0.0);
+        assert_eq!(bounded_reconnect_progress(17.5, 0.0), 17.5);
+    }
+
     #[test]
     fn actual_keyframe_origin_and_variable_dts_offset_preserve_resume_position() {
         for offset in [33_333, 66_667, 80_000] {
