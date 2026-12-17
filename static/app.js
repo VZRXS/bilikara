@@ -17834,6 +17834,35 @@ function captureHostPlaybackRestoreForReplacement(session, nextProgram, currentI
   };
 }
 
+// A receiver handback only changes the output device. The local player is
+// retired while the receiver owns playback, so its remount would start as a
+// fresh program; Rust's handback (cast.resume) names the position and
+// play/pause state instead, and the handback seek/pause may already be gone.
+// Rust alone says whether that handback is still unconfirmed (resume_pending):
+// once a Host status report confirms it (a Web player that took it through its
+// commands, the local L1 pipeline, a reload), a remount starts normally. A
+// second remount before that confirmation applies the same handback again.
+function claimCastHandbackRestore(currentItem, playbackGeneration, playbackProgram) {
+  const cast = state.data?.cast;
+  const resume = cast?.resume;
+  if (
+    cast?.resume_pending !== true
+    || !resume
+    || resume.playback_generation !== playbackGeneration
+    || resume.item_id !== currentItem.id
+  ) {
+    return null;
+  }
+  const position = Number(resume.position);
+  return {
+    itemId: currentItem.id,
+    itemIncarnationId: currentItem.item_incarnation_id,
+    variantId: selectedAudioVariantForItem(currentItem)?.id ?? playbackProgram?.selected_audio_variant_id,
+    currentTime: Number.isFinite(position) && position > 0 ? position : 0,
+    wasPlaying: resume.is_paused !== true,
+  };
+}
+
 function claimPendingHostPlaybackRestore(session, currentItem) {
   const pendingRestore = state.pendingPlaybackRestore;
   if (!pendingRestore) {
@@ -18678,7 +18707,7 @@ function reconcileHostPlaybackSession(currentItem) {
   );
   // Engine handoff already retired the old renderer. Rebind its countdown
   // to the new session before the old timer's identity guard can discard it.
-  const preservedTransitionGeneration = (
+  let preservedTransitionGeneration = (
     (existing || state.hostPlaybackSessionCarry?.generation === playbackGeneration)
     && hasLocalAdvanceDelayOverlay()
     && state.localAdvanceDelayItemId === currentItem.id
@@ -18700,6 +18729,20 @@ function reconcileHostPlaybackSession(currentItem) {
   session.playbackRestore = mountData.mountable
     ? claimPendingHostPlaybackRestore(session, currentItem)
     : null;
+  if (mountData.mountable) {
+    const handback = claimCastHandbackRestore(currentItem, playbackGeneration, playbackProgram);
+    if (handback) {
+      // The receiver already ran this program's song transition; a countdown
+      // still pending on this page would start it over the handback's state.
+      if (hasPendingSongTransitionOverlayForItem(currentItem)) {
+        state.pendingSongTransitionOverlayData = null;
+        state.pendingSongTransitionGeneration = 0;
+      }
+      if (shouldHoldCurrentItemForTransition(currentItem)) clearLocalAdvanceDelay({ resetInFlight: true });
+      preservedTransitionGeneration = 0;
+    }
+    if (!session.playbackRestore) session.playbackRestore = handback;
+  }
   // A different current song ends the return hold; it must not suppress a
   // later transition for an unrelated program.
   if (state.remoteModePausedItem && state.remoteModePausedItem !== currentItem.id) state.remoteModePausedItem = null;
