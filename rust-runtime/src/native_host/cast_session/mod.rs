@@ -192,9 +192,13 @@ pub(crate) struct State {
     pub offset_mode: bilikara_rust::output_audio::OffsetMode,
     pub observation_sequence: u64,
     pub published_resume: Option<Value>,
-    /// The published handback is still the local intent: the Host has not yet
-    /// reported a status consistent with it after its commands drained.
+    /// The handback still owns local intent until both delivery and observation.
     pub resume_status_pending: bool,
+    /// Last command in the automatic seek + play/pause pair. The FIFO's
+    /// sequence survives ACKs and generation changes.
+    pub(super) resume_control_seq: u64,
+    /// A matching Web observation may arrive before the final ACK.
+    pub(super) resume_observed_seq: Option<u64>,
     /// Latest Host-reported logical play intent: (playback generation, item, playing).
     pub local_play_intent: Option<(u64, String, bool)>,
     pub network_facts: crate::cast_platform::NetworkFacts,
@@ -666,6 +670,100 @@ impl State {
     fn clear_published_resume(&mut self) {
         self.published_resume = None;
         self.resume_status_pending = false;
+        self.resume_observed_seq = None;
+    }
+
+    /// A document restart retires its FIFO, not the intent the next document
+    /// needs to mount. Even an already ACKed user control supersedes that intent.
+    pub(crate) fn roll_handback(
+        &mut self,
+        previous: u64,
+        generation: u64,
+        restart_item: Option<&str>,
+        explicit_next: bool,
+        last_seq: u64,
+    ) {
+        if !self.resume_status_pending {
+            return;
+        }
+        self.resume_observed_seq = None;
+        if let Some(item) = restart_item
+            && self.resume_control_seq == last_seq
+            && self.resume == self.published_resume
+            && let Some(resume) = &mut self.resume
+            && resume["playback_generation"] == previous
+            && resume["item_id"].as_str() == Some(item)
+        {
+            resume["playback_generation"] = json!(generation);
+            self.published_resume = Some(resume.clone());
+        } else {
+            // Next keeps the old program's historical resume in the Host
+            // snapshot. Retire its publication so it cannot guide playback.
+            if !explicit_next {
+                self.resume = None;
+            }
+            self.clear_published_resume();
+        }
+    }
+
+    /// Status and ACK use separate requests. Keep evidence only for the
+    /// latest accepted Web sample and the command it could have applied.
+    pub(crate) fn observe_queued_handback(
+        &mut self,
+        command: &Value,
+        report: &Value,
+        play_intent: Option<bool>,
+    ) {
+        self.resume_observed_seq = None;
+        let Some(resume) = self.published_resume.as_ref() else {
+            return;
+        };
+        let Some(seq) = command["seq"].as_u64() else {
+            return;
+        };
+        let Some(position) = report["current_time"].as_f64() else {
+            return;
+        };
+        let paused = report["is_paused"] == true;
+        if report["playback_generation"] != resume["playback_generation"]
+            || report["item_id"] != resume["item_id"]
+            || report["transition_hold"] == true
+            || !matches!(
+                report["observed_phase"].as_str(),
+                Some("playing" | "paused" | "ready-paused")
+            )
+            || play_intent == Some(paused)
+        {
+            return;
+        }
+        let at_target =
+            |target: &Value| target.as_f64().is_some_and(|t| (position - t).abs() <= 1.0);
+        // The restore seek includes the intent, so its observation can also
+        // confirm the trailing compatibility play/pause once both are ACKed.
+        if seq == self.resume_control_seq
+            || (seq.checked_add(1) == Some(self.resume_control_seq)
+                && command["play_intent"].is_boolean())
+        {
+            if resume["is_paused"] == paused && at_target(&resume["position"]) {
+                self.resume_observed_seq = Some(self.resume_control_seq);
+            }
+        } else if seq > self.resume_control_seq {
+            // A later absolute seek can replace the handback position. Do
+            // not accept a pre-seek sample just because it has play_intent.
+            let applied = match command["action"].as_str() {
+                Some("seek-absolute") => at_target(&command["target_seconds"]),
+                Some("play") => !paused,
+                Some("pause") => paused,
+                _ => false,
+            };
+            self.resume_observed_seq = applied.then_some(seq);
+        }
+    }
+
+    pub(crate) fn confirm_handback_on_ack(&mut self, seq: u64) {
+        if self.resume_status_pending && self.resume_observed_seq.take() == Some(seq) {
+            self.resume_status_pending = false;
+        }
     }
 
     pub(crate) fn observe_playing_handback(&mut self, generation: u64, position: f64) {

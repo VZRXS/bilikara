@@ -2127,7 +2127,6 @@ impl AppState {
             // or unusable calibration instead retains an explicit receipt above.
             self.native_session.observation_anchor = None;
         }
-        self.native_session.observation = Some(observation);
         // Once the handback commands have drained, a report that carries the
         // Host's logical intent ends the handback's authority: intent already
         // separates a transient split-player hold from a real user pause, so a
@@ -2135,8 +2134,14 @@ impl AppState {
         // Clients without play_intent only report the media observation; for
         // them a report must agree with the handback, since an observed pause
         // can still be that hold or the handback's own seek.
-        let drained = self.player_control_head().is_none();
+        let head = self.player_controls.head();
+        let drained = head.is_none();
         let cast = &mut self.native_session.cast;
+        if cast.resume_status_pending
+            && let Some(command) = head
+        {
+            cast.observe_queued_handback(command, &observation, play_intent);
+        }
         // Playback reports can follow the automatic handback or a player
         // remount. Even a contradictory report is not the explicit "local"
         // recovery action. Keep the confirmed paused-seek override.
@@ -2161,6 +2166,7 @@ impl AppState {
         {
             cast.resume_status_pending = false;
         }
+        self.native_session.observation = Some(observation);
         self.native_session.revision += 1;
         Ok(json!({"accepted":true,"duplicate":false}))
     }

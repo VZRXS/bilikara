@@ -6113,6 +6113,11 @@ impl AppState {
                 #[cfg(feature = "native-host")]
                 let output_audio_selection =
                     matches!(&request, AppStateRequest::SetAudioVariant { .. });
+                #[cfg(feature = "native-host")]
+                let document_restart =
+                    matches!(&request, AppStateRequest::RestartPlaybackProgram { .. });
+                #[cfg(feature = "native-host")]
+                let explicit_next = matches!(&request, AppStateRequest::AdvanceToNext { .. });
                 let closes_session = matches!(
                     &request,
                     AppStateRequest::BeginSession { .. }
@@ -6265,6 +6270,8 @@ impl AppState {
                     let persistence = next.persistence_snapshot();
                     let clears_controls = current.playback_generation != next.playback_generation;
                     #[cfg(feature = "native-host")]
+                    let previous_generation = current.playback_generation;
+                    #[cfg(feature = "native-host")]
                     let cancel_analysis = clears_controls
                         || (current.automatic_playback.scanner_verifying
                             && current.automatic_context() != next.automatic_context());
@@ -6288,6 +6295,24 @@ impl AppState {
                         session_changed,
                     );
                     if clears_controls {
+                        #[cfg(feature = "native-host")]
+                        {
+                            // Only the explicit document restart retains the current
+                            // item. A reset also forces a new lifetime, but is a user action.
+                            let restart_item = next
+                                .current_item
+                                .as_ref()
+                                .filter(|_| document_restart && !session_changed && !song_changed)
+                                .map(|item| item.id.as_str());
+                            let sequence = self.last_player_control_sequence();
+                            self.native_session.cast.roll_handback(
+                                previous_generation,
+                                next.playback_generation,
+                                restart_item,
+                                explicit_next,
+                                sequence,
+                            );
+                        }
                         self.player_controls.clear();
                         // L1 follows selected audio in place. Its source lifetime
                         // still changes on every other playback-program commit,

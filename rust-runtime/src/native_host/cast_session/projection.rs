@@ -613,10 +613,13 @@ pub(crate) fn resume_local(app: &mut crate::app_state::AppState) -> Result<(), A
             now: now(),
         })?;
     }
+    let sequence = app.last_player_control_sequence();
     let cast = &mut app.native().cast;
     if let Some(retry) = &mut cast.reconnect {
         retry.handback_position_observed = false;
     }
+    cast.resume_control_seq = sequence;
+    cast.resume_observed_seq = None;
     cast.published_resume = Some(resume);
     cast.resume_status_pending = true;
     Ok(())
@@ -625,6 +628,259 @@ pub(crate) fn resume_local(app: &mut crate::app_state::AppState) -> Result<(), A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paused_handback() -> (crate::app_state::AppState, Identity, u64) {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let generation = app.native_cast_input().unwrap().playback_generation;
+        let cast = &mut app.native().cast;
+        cast.operation = 1;
+        cast.resume = Some(json!({"item_id":"first","playback_generation":generation,
+            "position":12.0,"is_paused":true,"operation_id":1}));
+        resume_local(&mut app).unwrap();
+        (app, host, generation)
+    }
+
+    fn ack_head(app: &mut crate::app_state::AppState, host: &Identity, action: &str) {
+        let command = app.native_output_control().unwrap();
+        assert_eq!(command["action"], action);
+        app.native_ack(host, &json!({"seq":command["seq"]}))
+            .unwrap();
+    }
+
+    fn restart_document(app: &mut crate::app_state::AppState) -> Value {
+        app.native_release_claim();
+        app.native_execute(crate::app_state::AppStateRequest::RestartPlaybackProgram {
+            schema_version: 1,
+        })
+        .unwrap();
+        app.native_snapshot(true).unwrap()
+    }
+
+    fn paused_status(
+        app: &mut crate::app_state::AppState,
+        host: &Identity,
+        seq: u64,
+        position: f64,
+    ) {
+        let generation = app.native_cast_input().unwrap().playback_generation;
+        app.native_player_status(
+            host,
+            &json!({"item_id":"first","playback_generation":generation,
+            "status_sequence":seq,"observed_phase":"paused","is_paused":true,
+            "current_time":position,"duration":120.0,"play_intent":false}),
+            4.0,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn handback_restart_transfers_only_the_unconfirmed_intent_to_the_new_document() {
+        for drained in [false, true] {
+            let (mut app, host, generation) = paused_handback();
+            if drained {
+                ack_head(&mut app, &host, "seek-absolute");
+                ack_head(&mut app, &host, "pause");
+            }
+            // A rejected command does not replace the handback.
+            assert!(
+                app.native_control(
+                    &host,
+                    &json!({"item_id":"first","action":"play",
+                "playback_generation":generation+1}),
+                    4.0
+                )
+                .is_err()
+            );
+            for expected in [generation + 1, generation + 2] {
+                let view = restart_document(&mut app);
+                assert_eq!(view["playback_generation"], expected);
+                assert!(view["player_control_command"].is_null());
+                assert_eq!(view["cast"]["resume_pending"], true);
+                let resume = &view["cast"]["resume"];
+                assert_eq!(resume["playback_generation"], expected);
+                assert_eq!(resume["position"], 12.0);
+                assert_eq!(resume["is_paused"], true);
+                assert_eq!(resume["item_id"], "first");
+                assert_eq!(app.native().cast.published_resume.as_ref(), Some(resume));
+                assert!(app.native_snapshot(false).unwrap().get("cast").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn handback_restart_drops_a_superseded_or_confirmed_publication() {
+        for action in [
+            "play",
+            "pause",
+            "seek-absolute",
+            "seek-relative",
+            "next-track",
+            "toggle-play",
+        ] {
+            let (mut app, host, generation) = paused_handback();
+            app.native_control(
+                &host,
+                &json!({"item_id":"first","playback_generation":generation,
+                "action":action,"target_seconds":30.0,"delta_seconds":4.0}),
+                4.0,
+            )
+            .unwrap();
+            let view = restart_document(&mut app);
+            assert_eq!(view["cast"]["resume_pending"], false, "{action}");
+            assert!(view["player_control_command"].is_null());
+            assert_ne!(
+                view["cast"]["resume"]["playback_generation"],
+                generation + 1
+            );
+        }
+        let (mut app, host, generation) = paused_handback();
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "pause");
+        paused_status(&mut app, &host, 1, 12.0);
+        let view = restart_document(&mut app);
+        assert_eq!(view["cast"]["resume_pending"], false);
+        assert_ne!(
+            view["cast"]["resume"]["playback_generation"],
+            generation + 1
+        );
+    }
+
+    #[test]
+    fn handback_restart_remembers_an_already_acked_user_control() {
+        let (mut app, host, generation) = paused_handback();
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "pause");
+        app.native_control(
+            &host,
+            &json!({"item_id":"first","playback_generation":generation,"action":"play"}),
+            4.0,
+        )
+        .unwrap();
+        ack_head(&mut app, &host, "play");
+        let view = restart_document(&mut app);
+        assert_eq!(view["cast"]["resume_pending"], false);
+        assert!(view["cast"]["resume"].is_null());
+    }
+
+    #[test]
+    fn handback_next_keeps_history_without_an_unconfirmed_publication() {
+        let (mut app, _, generation) = paused_handback();
+        let history = app.native_snapshot(true).unwrap()["cast"]["resume"].clone();
+        app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
+            schema_version: 1,
+            expected_queue_version: None,
+            expected_playback_generation: generation,
+            reset_av_delay: false,
+            now: 5.0,
+        })
+        .unwrap();
+        let view = app.native_snapshot(true).unwrap();
+        assert_ne!(view["playback_generation"], generation);
+        assert_eq!(view["cast"]["resume"], history);
+        assert_eq!(view["cast"]["resume_pending"], false);
+        assert!(view["player_control_command"].is_null());
+        assert!(app.native().cast.published_resume.is_none());
+    }
+
+    #[test]
+    fn handback_restart_does_not_transfer_on_an_explicit_player_reset() {
+        let (mut app, _, generation) = paused_handback();
+        app.native_execute(crate::app_state::AppStateRequest::ResetPlayer {
+            schema_version: 1,
+            now: 5.0,
+        })
+        .unwrap();
+        let view = app.native_snapshot(true).unwrap();
+        assert_ne!(view["playback_generation"], generation);
+        assert_eq!(view["cast"]["resume_pending"], false);
+    }
+
+    #[test]
+    fn handback_ack_accepts_the_pause_report_received_before_the_final_ack() {
+        let (mut app, host, _) = paused_handback();
+        ack_head(&mut app, &host, "seek-absolute");
+        paused_status(&mut app, &host, 1, 12.0);
+        app.native_ack(&host, &json!({"seq":999})).unwrap();
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            true
+        );
+        ack_head(&mut app, &host, "pause");
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            false
+        );
+    }
+
+    #[test]
+    fn handback_ack_uses_the_paused_seek_observation_for_the_next_cast() {
+        let (mut app, host, generation) = paused_handback();
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "pause");
+        app.native_control(
+            &host,
+            &json!({"item_id":"first","playback_generation":generation,
+            "action":"seek-absolute","target_seconds":30.0}),
+            4.0,
+        )
+        .unwrap();
+        paused_status(&mut app, &host, 1, 30.0);
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            true
+        );
+        ack_head(&mut app, &host, "seek-absolute");
+        let view = app.native_snapshot(true).unwrap();
+        assert_eq!(view["cast"]["resume_pending"], false);
+        let cast = &app.native().cast;
+        assert_eq!(local_position(cast, &view), 30.0);
+        assert!(local_paused(cast, &view));
+    }
+
+    #[test]
+    fn handback_ack_uses_only_the_latest_sample_for_the_atomic_restore() {
+        for superseded in [false, true] {
+            let (mut app, host, _) = paused_handback();
+            paused_status(&mut app, &host, 1, 12.0);
+            ack_head(&mut app, &host, "seek-absolute");
+            assert_eq!(
+                app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+                true
+            );
+            if superseded {
+                paused_status(&mut app, &host, 2, 2.0);
+            }
+            ack_head(&mut app, &host, "pause");
+            assert_eq!(
+                app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+                superseded
+            );
+        }
+    }
+
+    #[test]
+    fn handback_ack_never_confirms_from_an_old_or_pre_seek_observation() {
+        let (mut app, host, _) = paused_handback();
+        paused_status(&mut app, &host, 1, 12.0);
+        // A second publication for the same program cannot borrow that report.
+        app.native().cast.clear_published_resume();
+        resume_local(&mut app).unwrap();
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "pause");
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            true
+        );
+        app.native().cast.clear_published_resume();
+        resume_local(&mut app).unwrap();
+        ack_head(&mut app, &host, "seek-absolute");
+        paused_status(&mut app, &host, 2, 2.0);
+        ack_head(&mut app, &host, "pause");
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            true
+        );
+    }
 
     #[test]
     fn resume_pending_tracks_each_handback_only_on_the_host() {

@@ -38,7 +38,7 @@ impl PlayerControls {
         // Keep the sequence across reinitialization: late ACKs cannot name new commands.
     }
 
-    fn head(&self) -> Option<&Value> {
+    pub(super) fn head(&self) -> Option<&Value> {
         self.commands.front()
     }
 
@@ -54,6 +54,11 @@ impl PlayerControls {
 }
 
 impl AppState {
+    #[cfg(feature = "native-host")]
+    pub(crate) fn last_player_control_sequence(&self) -> u64 {
+        self.player_controls.sequence
+    }
+
     pub(super) fn player_control_head(&self) -> Option<Value> {
         self.player_controls.head().cloned()
     }
@@ -160,7 +165,12 @@ impl AppState {
                         "Invalid player ACK sequence",
                     );
                 }
-                json!({"acknowledged":self.player_controls.acknowledge(seq)})
+                let acknowledged = self.player_controls.acknowledge(seq);
+                #[cfg(feature = "native-host")]
+                if acknowledged && self.player_controls.head().is_none() {
+                    self.native_session.cast.confirm_handback_on_ack(seq);
+                }
+                json!({"acknowledged":acknowledged})
             }
             AppStateRequest::PlayerControlSnapshot { .. } => {
                 json!({"command":self.player_control_head()})
