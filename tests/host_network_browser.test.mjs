@@ -147,6 +147,72 @@ test('waiting cast keeps both actions available without a room name, then releas
   assert.equal(await page.locator('#cast-status').innerText(),dictionary.en['cast.error.cast_network_wait_expired']);
 });
 
+test('manual discovery and connections can replace a network wait but not a reconnect backoff', async t => {
+  const page = await openManage(t,{language:'en'});
+  const cases = [
+    ['#cast-discover', 'discover', {}],
+    ['[data-cast-connect="one"]', 'connect', {device_key:'one'}],
+    ['[data-cast-connect="two"]', 'connect', {device_key:'two'}],
+    ['#purek-submit', 'connect', {address_confirmed:false}],
+  ];
+  for (const [i, [selector, operation, payload]] of cases.entries()) {
+    await page.evaluate(i => fixture.update({
+      purek:{connected:false,room_name:'Fixture room',busy:false},
+      cast:{phase:'recovering',selected:'one',busy:true,connected:false,operation_id:i,
+        auto_reconnect:{attempt:1,limit:3},waiting_network:null}
+    }), i);
+    const button = page.locator(selector);
+    assert.ok(await button.isDisabled(), selector);
+    await page.evaluate(() => fixture.update({cast:{phase:'waiting_network',busy:false,auto_reconnect:null,
+      waiting_network:{remaining_ms:600000,attempts:0,limit_ms:600000}}}));
+    assert.ok(await button.isVisible() && await button.isEnabled(), selector);
+    assert.ok(await page.locator('[data-cast-device="one"] [data-cast-mode="file"]').isDisabled());
+    await button.click();
+    assert.equal(await button.getAttribute('aria-busy'),'true');
+    assert.ok(await button.isDisabled());
+    await button.evaluate(node => node.click());
+    const calls = await page.evaluate(() => fixture.calls);
+    assert.equal(calls.length, i+1);
+    assert.deepEqual(calls.at(-1), {path:'/api/cast/'+operation, payload});
+    const scan = operation === 'discover';
+    await page.evaluate(({id,scan}) => {
+      fixture.update({cast:{phase:scan?'discovering':'connecting',busy:true,operation_id:id,waiting_network:null},
+        purek:{busy:true}});
+      fixture.resolve({accepted:true,operation_id:id});
+    }, {id:i+1,scan});
+    assert.equal(await page.locator('#cast-wait-actions').isVisible(), false);
+    assert.equal(await button.getAttribute('aria-busy'),'true');
+    assert.ok(await button.isDisabled());
+    await page.evaluate(({scan,key}) => fixture.update({
+      cast:{phase:scan?'idle':'active',connected:!scan,selected:key,busy:false},
+      purek:{connected:!scan,busy:false}
+    }), {scan,key:payload.device_key || 'one'});
+    await idle(page,selector);
+    assert.equal(await button.isEnabled(), scan || selector === '#purek-submit');
+  }
+});
+
+test('network wait allows a gated receiver scan without bypassing authorization', async t => {
+  const page = await openManage(t,{platform:'android',width:360,height:740});
+  await page.evaluate(() => fixture.update({cast:{phase:'waiting_network',busy:false,
+    waiting_network:{remaining_ms:600000},authorization_required:[{device_key:'gated',address:'192.168.0.5:1234'}]}}));
+  const button = page.locator('[data-cast-gated-scan]');
+  assert.ok(await button.isEnabled());
+  assert.ok(await button.isVisible());
+  // The mobile fixture already opens the scanner on entering Manage.
+  const before = await page.evaluate(() => fixtureScanOpens);
+  const busy = await button.evaluate(node => {
+    node.click();
+    node.click();
+    return [node.disabled, node.getAttribute('aria-busy')];
+  });
+  assert.deepEqual(busy,[true,'true']);
+  await idle(page,'[data-cast-gated-scan]');
+  assert.equal(await page.evaluate(() => fixtureScanOpens),before+1);
+  assert.deepEqual(await page.evaluate(() => fixture.calls),[]);
+  assert.equal(await page.locator('[data-cast-gated] [data-cast-connect]').count(),0);
+});
+
 test('a retained cast retries in place and starts a fresh connection after its network wait expires', async t => {
   const page = await openManage(t,{language:'en'});
   await page.evaluate(() => fixture.update({
@@ -154,7 +220,7 @@ test('a retained cast retries in place and starts a fresh connection after its n
     cast:{phase:'waiting_network',busy:false,connected:false,waiting_network:{remaining_ms:1000}}
   }));
   const retry = page.locator('#cast-wait-reconnect'), reconnect = page.locator('#purek-submit');
-  assert.equal(await reconnect.isVisible(),false);
+  assert.ok(await reconnect.isVisible() && await reconnect.isEnabled());
   await retry.click();
   assert.deepEqual(await page.evaluate(() => fixture.calls),[{path:'/api/cast/retry-now',payload:{}}]);
   await page.evaluate(() => {

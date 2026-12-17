@@ -338,12 +338,14 @@
 
   function paintReceivers(){
     const value=cast(),devices=Array.isArray(value.renderers)?value.renderers:[];
-    const blocked=pending||waitingForNetwork()||switching()||castWorking()||selfTest?.busy()||value.self_test?.running||active();
+    const unavailable=pending||switching()||selfTest?.busy()||value.self_test?.running||active();
     // A receiver found during discovery is usable at once: Connect replaces the
     // discovery operation in Rust (the scan stops, found rows stay).
-    const rowBlocked=pending||waitingForNetwork()||switching()||castWorking()&&!discovering()||selfTest?.busy()||value.self_test?.running||active();
+    const rowBlocked=unavailable||castWorking()&&!discovering();
+    // A manual connection can replace a network wait. Device settings cannot.
+    const preferencesBlocked=rowBlocked||waitingForNetwork();
     const discover=discoverButton;
-    discover.disabled=Boolean(actions.has(discover)||blocked||snapshot?.connected);
+    discover.disabled=Boolean(actions.has(discover)||unavailable||castWorking()||snapshot?.connected);
     discover.dataset.i18n=actions.has(discover)||discovering()?"cast.searching":
       value.discovery_outcome==="failed"?"cast.searchRetry":"cast.discover";
     text(discover,t(discover.dataset.i18n));
@@ -401,13 +403,13 @@
       const locked=deliveryLocked(device.device_key);
       const shown=locked&&["file","live"].includes(preference.effective_mode)?preference.effective_mode:preference.mode||"auto";
       for(const button of row.querySelectorAll("[data-cast-mode]")){
-        button.disabled=Boolean(rowBlocked||locked);button.setAttribute("aria-pressed",String(shown===button.dataset.castMode));
+        button.disabled=Boolean(preferencesBlocked||locked);button.setAttribute("aria-pressed",String(shown===button.dataset.castMode));
         text(button,t(actions.has(button)?"purek.working":`cast.mode.${button.dataset.castMode}`));
       }
       const pictureLabel=t("cast.picture");
       text(row.querySelector(".cast-picture-label"),pictureLabel);row.querySelector(".cast-pictures").setAttribute("aria-label",pictureLabel);
       for(const button of row.querySelectorAll("[data-cast-picture]")){
-        button.disabled=Boolean(rowBlocked);button.setAttribute("aria-pressed",String(picture===button.dataset.castPicture));
+        button.disabled=Boolean(preferencesBlocked);button.setAttribute("aria-pressed",String(picture===button.dataset.castPicture));
         text(button,t(actions.has(button)?"purek.working":`cast.picture.${button.dataset.castPicture}`));
       }
       // The connected receiver: why a composited picture fell back, or what
@@ -429,15 +431,15 @@
       if(!row){
         row=document.createElement("section");row.className="purek-device cast-gated";row.dataset.castGated=device.device_key;
         row.innerHTML='<div class="purek-room-line"><h4></h4><button type="button" class="toolbar-button purek-action" data-cast-gated-scan></button></div><p class="cast-mode-label cast-gated-address"></p><p class="cast-mode-label cast-gated-hint" hidden></p>';
-        row.querySelector("[data-cast-gated-scan]").addEventListener("click",()=>scanGated(row.dataset.address));
+        row.querySelector("[data-cast-gated-scan]").addEventListener("click",event=>scanGated(row.dataset.address,event.currentTarget));
         gatedRows.set(device.device_key,row);byId("cast-devices").append(row);
       }
       row.dataset.address=device.address;
       text(row.querySelector("h4"),t("cast.gated.title"));
       text(row.querySelector(".cast-gated-address"),device.address);
       const scan=row.querySelector("[data-cast-gated-scan]");
-      scan.disabled=Boolean(pending||waitingForNetwork()||switching()||castWorking()&&!discovering()||
-        selfTest?.busy()||value.self_test?.running||active()||snapshot?.connected);text(scan,t("cast.gated.scan"));
+      scan.disabled=Boolean(rowBlocked||snapshot?.connected);
+      text(scan,t(actions.has(scan)?"purek.working":"cast.gated.scan"));
       const hint=row.querySelector(".cast-gated-hint"),hintText=!mobile&&gatedTarget===device.address&&!value.room_target?t("cast.gated.hint"):"";
       text(hint,hintText);hint.hidden=!hintText;
     }
@@ -588,7 +590,9 @@
     const probe=byId("purek-probe");probe.hidden=!connected;probe.disabled=pending||snapshot?.busy===true||output?.pipeline_level!=null;
     probe.parentElement.hidden=listed && (probe.hidden || probe.disabled);
     probe.textContent=t(probe.hasAttribute("aria-busy")?"purek.working":"purek.output.probe");
-    const submit=byId("purek-submit");submit.hidden=waitingForNetwork()||!snapshot?.room_name||(!connected&&recovery);submit.disabled=pending||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
+    const waitBlocked=waiting&&(switching()||castWorking()||selfTest?.busy()||cast().self_test?.running);
+    const submit=byId("purek-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery);
+    submit.disabled=pending||waitBlocked||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
     submit.textContent=t(pending?"purek.working":canReconnectFresh()?"cast.reconnect":connected?"purek.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("purek-primary",!connected);
     byId("purek-cancel").hidden=submit.hidden;
     byId("purek-cancel").parentElement.hidden=submit.hidden;
@@ -605,8 +609,8 @@
       node.hidden=!opened;storedShown=!actionError;
     }
     else if(storedShown){byId("purek-error").hidden=true;storedShown=false;}
-    byId("ktv-host-local-scan").hidden=!mobile||waiting;
-    scanner.setDisabled(pending);
+    byId("ktv-host-local-scan").hidden=!mobile;
+    scanner.setDisabled(pending||waitBlocked);
     byId("ktv-host-authorization").hidden=connected||home||!officialUrl&&!candidateKey();
     byId("ktv-host-load-authorization").hidden=!!officialUrl||!candidateKey();
     byId("ktv-host-load-authorization").disabled=pending||snapshot?.busy===true;
@@ -614,10 +618,10 @@
     byId("ktv-host-copy-authorization").disabled=pending;
     byId("ktv-host-authorization-url").hidden=!officialUrl;
     byId("ktv-host-authorization-url").value=officialUrl;
-    byId("purek-dlna-entry").hidden=connected||waiting;
-    byId("purek-dlna-url").disabled=pending||active();
-    byId("purek-dlna-connect").disabled=pending||active();
-    byId("purek-address-confirmed").disabled=pending||active();
+    byId("purek-dlna-entry").hidden=connected;
+    byId("purek-dlna-url").disabled=pending||waitBlocked||active();
+    byId("purek-dlna-connect").disabled=pending||waitBlocked||active();
+    byId("purek-address-confirmed").disabled=pending||waitBlocked||active();
     const s=assistance.session;
     // Rust keeps a backgrounded Remote's session through a bounded grace; say so
     // instead of reporting a disconnect, and name the reason when it expires.
@@ -710,9 +714,9 @@
     gatedTarget="";officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("purek-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];previousFocus?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("purek-close");}
   // Opens the existing acquisition: the local scanner on a mobile Host, the
   // Remote assistance chooser on desktop. Pairing still waits for a scan.
-  function scanGated(address){
+  function scanGated(address,button){
     gatedTarget=address||"";paint();
-    if(mobile){void openScanner(scanner.capture);return;}
+    if(mobile){void openScanner(button);return;}
     const chooser=byId("ktv-host-devices");chooser.scrollIntoView?.({block:"nearest"});
     (chooser.querySelector("button:not([disabled])")||byId("ktv-host-pair"))?.focus({preventScroll:true});
   }

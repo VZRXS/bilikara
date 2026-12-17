@@ -78,6 +78,24 @@ test('device rows that push the scan view out of the mobile panel stop the camer
   assert.ok(await page.evaluate(() => window.maxLive) <= 1, 'never two live cameras at once');
 });
 
+test('a retained room allows a manual camera scan during a network wait', async t => {
+  const page = await openManage(t, {platform:'android', width:390, height:800, realScanner:true});
+  await page.locator('#purek-close').click({force:true});
+  await liveCount(page, 0);
+  await page.evaluate(() => fixture.update({
+    purek:{room_name:'Living room',connected:false},
+    cast:{phase:'waiting_network',busy:false,renderers:[],waiting_network:{remaining_ms:600000}}
+  }));
+  await page.locator('#purek-open').click();
+  const view = page.locator('#ktv-host-scan-view');
+  assert.ok(await view.isVisible());
+  assert.equal((await cameras(page)).live,0);
+  await view.scrollIntoViewIfNeeded();
+  await page.locator('#ktv-host-capture').click({timeout:3000});
+  await liveCount(page,1);
+  assert.deepEqual(await page.evaluate(() => fixture.calls),[]);
+});
+
 test('only the shared scanner surface opens the camera', () => {
   const sources = readdirSync(new URL('../static/', import.meta.url)).filter(name => name.endsWith('.js'));
   // Direct camera requests, and the scanner's internal factory used elsewhere.

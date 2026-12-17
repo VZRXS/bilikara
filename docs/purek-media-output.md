@@ -644,7 +644,9 @@ Windows 11 24H2 起只查询[实时连接质量](https://learn.microsoft.com/en-
   在命令确认后才送达的旧位置不会误取消重连。瞬态错误耗尽三次重试后进入 `waiting_network`，保留房间、设备、恢复位置和暂停状态的输出租约，最多等待 600 秒。本地仍可播放。
   网络代次变化唤醒重试。连续变化合并，普通重试间隔至少 10 秒，有局域网时每 30 秒兜底一次。手动刷新和等待态的 `POST /api/cast/retry-now {}` 可立即重试。普通 DLNA 按稳定 UDN 寻找变更后的 LOCATION，Pure K 沿用原凭证和地址授权校验。
   等待网络期间，缓存下载由活跃转为结束或显式暂停且外部下载已退出时，立即唤醒一次重试。保守限速不算暂停，持续空闲不重复触发，不延长原等待期限。
-  主动断开结束等待。超时释放租约，返回 `cast_network_wait_expired`，之后使用 `/api/cast/connect` 重新连接。
+  等待网络时，用户可主动断开、手动搜索、连接原设备或其他设备，也可重新连接已准备的房间。这些操作受理后立即取消旧等待。
+  打开扫码器不影响等待，通过校验的新房间才会替换原房间。自动发现不会打断等待，重连退避期间仍禁止手动搜索。
+  超时释放租约，返回 `cast_network_wait_expired`，之后使用 `/api/cast/connect` 重新连接。
 - 恢复期的出路：快照的 `media_output.recovery` 给出 `{id, phase, remaining_ms, retry_available}`（Host 和 Remote 都有），
   剩余时间只由 Rust 计算。恢复期间的播放控制和下一首（包括输出已重新取得、尚未 Active 的阶段）返回
   `409 cast_recovering`，带 `recovery` 和调用方可见的当前快照 `data`；前端先按版本守卫接收快照，

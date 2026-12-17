@@ -177,7 +177,7 @@ pub(super) fn route(
         session
             .cast
             .check_scan(room.authorization.as_ref(), session.network.generation())?;
-        session.cast.cancel_discovery();
+        session.cast.cancel_for_prepare();
         session.cast.room_generation += 1;
         session.cast.reset_pause_room = Some(session.cast.room_generation);
         session.cast.room_error = None;

@@ -357,6 +357,198 @@ fn wifi_no_route_on_manual_connect_does_not_retry() {
     assert_eq!(count(&receiver, "Play"), 0);
 }
 
+// Drive the real worker into its cancellable wait, skipping only backoff.
+fn waiting_host(host: &Host, renderer: Renderer, paused_at: Option<f64>) -> CancellationToken {
+    let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.operation = 1;
+        cast.playback_generation = generation;
+        cast.owns_playback = true;
+        cast.output_enabled = true;
+        cast.connected = true;
+        if let Some(position) = paused_at {
+            cast.paused = true;
+            cast.position = position;
+        }
+        cast.selected = Some(renderer_key(&renderer));
+        cast.renderers.push(renderer);
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(1, Some("cast_receiver_unreachable".into()));
+    assert_eq!(
+        host.post("/api/cast/discover", json!({})).unwrap_err().code,
+        "cast_busy"
+    );
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.pending.take();
+        cast.reconnect.as_mut().unwrap().deadline = Instant::now();
+        Ok(())
+    })
+    .unwrap();
+    worker::restore(1, Some("timeout".into()));
+    let cancel = with_app(|app| {
+        ensure_worker(app, &host.context)?;
+        Ok(app.native().cast.cancel.clone())
+    })
+    .unwrap();
+    host.wait(|s| {
+        s["cast"]["phase"] == "waiting_network"
+            && with_app(|app| Ok(app.native().cast.pending.is_none())).unwrap()
+    });
+    cancel
+}
+
+#[test]
+fn wifi_wait_only_manual_discovery_replaces_wait_and_releases_lease() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let cancel = waiting_host(&host, receiver.renderer(), None);
+    let lease = with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.auto_discovery = true;
+        Ok(cast.held_output.as_ref().unwrap().id())
+    })
+    .unwrap();
+    auto_discover(&host.context).unwrap();
+    assert!(
+        host.post(
+            "/api/cast/discover",
+            json!({"description_url":"https://example.org/"})
+        )
+        .is_err()
+    );
+    assert!(!cancel.is_cancelled());
+    assert_eq!(host.snapshot()["cast"]["phase"], "waiting_network");
+
+    let admitted = host.post("/api/cast/discover", json!({})).unwrap();
+    assert!(cancel.is_cancelled());
+    let after = host.snapshot();
+    assert!(after["cast"]["waiting_network"].is_null());
+    assert!(after["cast"]["auto_reconnect"].is_null());
+    with_app(|app| {
+        let cast = &app.native().cast;
+        assert!(cast.held_output.is_none());
+        assert!(cast.platform_output_id.is_none());
+        Ok(())
+    })
+    .unwrap();
+    platform_stopped(lease, crate::cast_platform::stop_reason::SERVICE_FAILURE);
+    assert_eq!(
+        host.snapshot()["cast"]["operation_id"],
+        admitted["operation_id"]
+    );
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_wait_manual_connect_replaces_wait_for_same_other_and_prepared_receiver() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for target in ["same", "other", "prepared"] {
+        let host = Host::new();
+        host.use_long_media();
+        let receiver = Receiver::new();
+        let renderer = receiver.renderer();
+        let key = renderer_key(&renderer);
+        let mut previous = renderer.clone();
+        if target == "other" {
+            previous.description.id = "uuid:old-room".into();
+            assert_ne!(renderer_key(&previous), key);
+        }
+        if target == "prepared" {
+            host.post(
+                "/api/purek/prepare",
+                json!({"url":renderer.description.location}),
+            )
+            .unwrap();
+        }
+        let cancel = waiting_host(&host, previous, None);
+        if target == "other" {
+            with_app(|app| {
+                app.native().cast.renderers.push(renderer);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let body = if target == "prepared" {
+            json!({"address_confirmed":false})
+        } else {
+            json!({"device_key":key})
+        };
+        host.post("/api/cast/connect", body).unwrap();
+        assert!(cancel.is_cancelled(), "{target}");
+        assert!(host.snapshot()["cast"]["waiting_network"].is_null());
+        let active = host.wait(|s| s["cast"]["phase"] == "active" && s["cast"]["busy"] == false);
+        assert_eq!(active["cast"]["selected"], key);
+        assert_eq!(active["cast"]["connected"], true);
+        assert!(active["cast"]["auto_reconnect"].is_null());
+        assert_eq!(count(&receiver, "Play"), 1);
+    }
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_wait_paused_same_receiver_starts_only_on_play() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    let cancel = waiting_host(&host, renderer, Some(12.0));
+    let before = host.snapshot();
+    assert_eq!(before["cast"]["resume_pending"], true);
+    assert_eq!(before["cast"]["resume"]["is_paused"], true);
+
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    assert!(cancel.is_cancelled());
+    paused_session(&host, &receiver, 12.0);
+    let active = host.snapshot();
+    assert_eq!(active["cast"]["selected"], key);
+    assert!(active["cast"]["waiting_network"].is_null());
+    assert!(active["cast"]["auto_reconnect"].is_null());
+
+    host.command("play");
+    let after = streaming(&host, &receiver, 12.0);
+    assert_eq!(after["playback_generation"], before["playback_generation"]);
+    assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
+}
+
+#[test]
+fn wifi_wait_only_valid_room_preparation_cancels_retry() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let wait = waiting_host(&host, receiver.renderer(), None);
+    assert!(
+        host.post("/api/purek/prepare", json!({"qr_url":"invalid"}))
+            .is_err()
+    );
+    assert!(!wait.is_cancelled());
+    host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
+        .unwrap();
+    assert!(wait.is_cancelled());
+    let snap = host.snapshot();
+    assert_eq!(snap["cast"]["phase"], "idle");
+    assert!(snap["cast"]["waiting_network"].is_null());
+    assert!(snap["purek"]["room_name"].is_string());
+    assert_eq!(count(&receiver, "Play"), 0);
+}
+
 fn fail_bind() -> HookGuard {
     worker::TEST_FAIL_BIND.store(true, Ordering::Release);
     HookGuard(&worker::TEST_FAIL_BIND)

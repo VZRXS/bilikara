@@ -157,7 +157,7 @@ pub(crate) struct State {
     pub(super) handoff: handoff::Handoff,
     /// Last recovery identifier issued (Reconnect::id).
     pub(super) recovery_seq: u64,
-    /// The Disconnect operation whose recovery exit already handed back to
+    /// A recovery exit or superseded network wait that already handed back to
     /// local playback: it and every older operation must not hand back again.
     pub(super) local_handback: Option<u64>,
     pub self_test: self_test::State,
@@ -605,9 +605,28 @@ impl State {
     }
 
     pub(crate) fn prepare_blocked_by_request(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|request| !matches!(request, Request::Discover(_)))
+        match self.pending.as_ref() {
+            None | Some(Request::Discover(_)) => false,
+            Some(Request::WaitNetwork) => self.phase != Phase::WaitingNetwork,
+            Some(_) => true,
+        }
+    }
+
+    /// Only after validating the new room. Opening the scanner or rejecting a
+    /// code must leave the existing recovery and its retained lease intact.
+    pub(crate) fn cancel_for_prepare(&mut self) {
+        if self.phase != Phase::WaitingNetwork {
+            self.cancel_discovery();
+            return;
+        }
+        self.cancel.cancel();
+        self.pending = None;
+        self.local_handback = Some(self.operation);
+        self.operation += 1;
+        self.reconnect = None;
+        self.platform_output_id = None;
+        self.held_output = None;
+        self.phase = Phase::Idle;
     }
 
     pub(crate) fn cancel_discovery(&mut self) {
@@ -626,6 +645,8 @@ impl State {
 
     fn replace(&mut self, request: Request, phase: Phase) {
         if matches!(request, Request::Discover(_)) {
+            // A late platform callback for the waiting lease cannot cancel a scan.
+            self.platform_output_id = None;
             self.discovery_outcome = None;
             self.discovery_hint = None;
             self.renderers.clear();
@@ -637,7 +658,8 @@ impl State {
         self.held_output = None;
         self.handoff = Default::default();
         self.reconnect = None;
-        self.local_handback = None;
+        // A draining wait must not publish a second local seek for the new owner.
+        self.local_handback = (self.phase == Phase::WaitingNetwork).then_some(self.operation);
         if matches!(&request, Request::Connect { .. }) {
             // Automatic recovery queues its request directly, bypassing replace.
             self.delivery_probe_requested = self
@@ -1284,7 +1306,8 @@ pub(super) fn route(
                 if app.native().cast.connected
                     || app.native().cast.owns_playback
                     || app.native().cast.room_busy
-                    || app.native().cast.reconnect.is_some()
+                    || (app.native().cast.reconnect.is_some()
+                        && app.native().cast.phase != Phase::WaitingNetwork)
                 {
                     return Err(ApiError::new(
                         409,
