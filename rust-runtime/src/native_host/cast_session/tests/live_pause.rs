@@ -823,9 +823,20 @@ fn exit_reconnect_paused_waits_for_play_and_keeps_seek() {
     let paused = host.command("pause");
     let point = &paused["cast"]["position"];
     let first = &paused["cast"]["generation"];
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let at = Instant::now();
     receiver.state.lock().unwrap().offline = true;
     let lost = host.wait(|s| s["cast"]["phase"] == "recovering" && s["cast"]["connected"] == false);
     assert_eq!(lost["cast"]["error_code"], "cast_receiver_unreachable");
+    let elapsed = at.elapsed().as_millis() as u64;
+    let report = trace.report();
+    let pause = &report.diagnostics()["cast"]["recent_outputs"][0]["live_pause"];
+    assert_eq!(pause["method"], "in_place");
+    assert!(pause["fallback"].is_null());
+    assert!(
+        elapsed >= 6000 && pause["duration_ms"].as_u64().unwrap().abs_diff(elapsed) < 1500,
+        "{pause} elapsed={elapsed}"
+    );
     {
         let mut r = receiver.state.lock().unwrap();
         r.actions.clear();

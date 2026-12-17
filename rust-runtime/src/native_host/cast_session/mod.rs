@@ -91,6 +91,9 @@ struct WaitNetwork {
     attempts: u32,
     last_attempt: std::time::Instant,
     network_generation: u64,
+    // Evidence from the last failed automatic route check, not a claim
+    // that the receiver has moved or a reason to bypass address policy.
+    route_lan_available: Option<bool>,
 }
 const RECONNECT_BACKOFF: [u64; 3] = [1, 2, 4];
 #[derive(Clone, Debug)]
@@ -568,6 +571,20 @@ impl State {
             return limit;
         }
         WAIT_NETWORK_LIMIT
+    }
+    pub(super) fn wait_route_status(&self) -> Option<&'static str> {
+        self.reconnect
+            .as_ref()?
+            .wait
+            .as_ref()?
+            .route_lan_available
+            .map(|lan| {
+                if lan {
+                    "no_route_to_receiver"
+                } else {
+                    "no_host_lan"
+                }
+            })
     }
     fn wait_snapshot(&self) -> Option<Value> {
         let retry = self.reconnect.as_ref()?;

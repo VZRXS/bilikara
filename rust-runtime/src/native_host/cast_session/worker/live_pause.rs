@@ -51,8 +51,9 @@ impl Hold {
         self.deferred.is_none() && !self.resuming()
     }
 
-    pub(super) fn facts(&self, fallback: Option<&'static str>) -> diagnostics::LivePauseFacts {
+    fn facts(&self, fallback: Option<&'static str>) -> diagnostics::LivePauseFacts {
         diagnostics::LivePauseFacts {
+            active_since: (fallback.is_none() && self.confirmed()).then_some(self.since),
             method: if fallback.is_some() {
                 "rebuild"
             } else {
@@ -89,16 +90,27 @@ pub(super) async fn wait_for_rebind(
             if cancel.is_cancelled() || app.native().cast.operation != id {
                 return Err(error("cancelled"));
             }
-            if !app.native().cast.output_enabled || !app.native_cast_program_matches(generation) {
+            if app.native().cast.handoff.retiring()
+                || !app.native().cast.output_enabled
+                || !app.native_cast_program_matches(generation)
+            {
                 return Ok(true);
             }
             // Apply an accepted command before recovery samples local intent.
             // The dead URI must never receive Play, Seek or Stop.
             let state = &mut app.native().cast;
-            match state.control.take() {
+            match &state.control {
                 None => return Ok(false),
+                // Probe is dispatched by the room loop. Program and file changes
+                // belong to their own generation, never consume them as a live seek.
+                Some(Control::Probe | Control::ProgramChanged | Control::FileTrack { .. }) => {
+                    return Ok(true);
+                }
+                // Restart's settings are already committed. Rebinding replaces
+                // the dead output using those settings, retaining this pause.
+                Some(Control::Restart | Control::Pause) => state.paused = true,
                 Some(Control::Play) => state.paused = false,
-                Some(Control::Seek(target)) => state.position = target,
+                Some(Control::Seek(target)) => state.position = *target,
                 Some(Control::Next) => {
                     advance_locked(app, generation)?;
                     let next = app.native_cast_input()?;
@@ -109,8 +121,10 @@ pub(super) async fn wait_for_rebind(
                     reserve_program(state, next.playback_generation, ready);
                     state.paused = false;
                 }
-                Some(_) => {}
             }
+            let state = &mut app.native().cast;
+            state.control = None;
+            state.control_busy = false;
             app.native().revision += 1;
             Ok(true)
         })?;
@@ -402,6 +416,11 @@ impl Session<'_> {
             hold.reliable_position = Some(last);
         }
         hold.resumed = Some(now);
+        // Freeze the pause at Play even if the output ends before progress
+        // is confirmed. Only tick can publish a successful resume latency.
+        let mut facts = hold.facts(None);
+        facts.resume_ms = None;
+        self.trace.live_pause(out.id, facts);
         hold.playing = remote;
         out.start = hold.position;
         out.began = now;

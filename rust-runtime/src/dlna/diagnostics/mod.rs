@@ -860,8 +860,7 @@ impl SessionTrace {
                 EndedBy::Error
             });
             o.failure = (reason != ReceiverEnd::NaturalEnd).then_some(Failure::Interrupted);
-            o.terminal = true;
-            o.ended_ms = Some(ms(self.elapsed()));
+            o.finish(ms(self.elapsed()));
         }
     }
     /// Freeze one matrix cell before starting the next. At most five unique cells.
@@ -872,8 +871,7 @@ impl SessionTrace {
         };
         o.user_answers = answers;
         o.playback.ended_by.get_or_insert(EndedBy::Interrupted);
-        o.terminal = true;
-        o.ended_ms = Some(ms(self.elapsed()));
+        o.finish(ms(self.elapsed()));
         let cell = o.clone();
         if let Some(kind) = cell.cell {
             s.cells.retain(|o| o.cell != Some(kind));

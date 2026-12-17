@@ -79,6 +79,16 @@ pub(super) struct Output {
 }
 
 impl Output {
+    pub(super) fn finish(&mut self, now_ms: u64) {
+        self.terminal = true;
+        self.ended_ms = Some(now_ms);
+        if let Some(pause) = &mut self.live_pause
+            && let Some(since) = pause.active_since.take()
+        {
+            pause.duration_ms = since.elapsed().as_millis() as u64;
+        }
+    }
+
     pub fn new(id: u64, device: String, at: u64, config: OutputConfig) -> Self {
         Self {
             id,

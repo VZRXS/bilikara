@@ -10,6 +10,9 @@ macro_rules! choices {
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct LivePauseFacts {
+    // Only an active hold needs settling if its output ends before Play.
+    #[serde(skip)]
+    pub active_since: Option<std::time::Instant>,
     pub method: &'static str,
     pub fallback: Option<&'static str>,
     pub duration_ms: u64,

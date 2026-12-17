@@ -43,6 +43,9 @@ pub(crate) struct State {
     facts: Value,
 }
 impl State {
+    pub(super) fn lan_available(&self) -> bool {
+        self.change.lan_available
+    }
     pub(super) fn generation(&self) -> u64 {
         self.change.generation
     }

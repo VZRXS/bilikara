@@ -167,6 +167,10 @@ fn recover_after_wifi_loss(paused: bool) {
     assert_eq!(loss["cast"]["resume"]["is_paused"], paused);
     assert_eq!(loss["player_control_command"]["play_intent"], !paused);
     let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    // Same routing failure, but a LAN interface may still be present.
+    if !paused {
+        host.context.test_android_network(true);
+    }
     for attempt in [2, 3] {
         host.wait(|s| {
             assert_ne!(
@@ -183,6 +187,17 @@ fn recover_after_wifi_loss(paused: bool) {
     );
     let waiting = host.wait(|s| s["cast"]["phase"] == "waiting_network");
     assert_eq!(waiting["cast"]["waiting_network"]["limit_ms"], 600000);
+    let (request, _) =
+        crate::native_host::diagnostics::capture(&host.context, &host.identity, &json!({}))
+            .unwrap();
+    assert_eq!(
+        request.runtime_state["cast"]["waiting_network"]["route_status"],
+        if paused {
+            "no_host_lan"
+        } else {
+            "no_route_to_receiver"
+        }
+    );
     assert_eq!(
         waiting["cast"]["resume"]["position"],
         before["cast"]["position"]
@@ -229,6 +244,96 @@ fn wifi_pause_grace_allows_controls_and_disconnect() {
         assert_eq!(count(&receiver, "Stop"), 0);
         assert_eq!(count(&receiver, "Play"), 0);
     }
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_pause_grace_honors_probe_and_delivery_restart() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for probe in [true, false] {
+        let (host, receiver, before, offline, at) = lose_wifi(true);
+        if probe {
+            host.post("/api/cast/probe", json!({})).unwrap();
+        } else {
+            host.post("/api/cast/command", json!({"command":"cast.set_device_mode",
+                "device_key":before["cast"]["selected"],"revision":host.snapshot()["revision"],"mode":"file"})).unwrap();
+        }
+        let loss = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+        assert!(at.elapsed() < Duration::from_secs(6));
+        assert_eq!(loss["cast"]["resume"]["is_paused"], true);
+        assert_eq!(count(&receiver, "GetProtocolInfo"), usize::from(probe));
+        with_app(|app| {
+            let state = &app.native().cast;
+            assert!(
+                !state.control_busy && state.control.is_none() && !state.capability_probe_running
+            );
+            Ok(())
+        })
+        .unwrap();
+        drop(offline);
+        host.context.test_android_network(true);
+        paused_session(
+            &host,
+            &receiver,
+            before["cast"]["position"].as_f64().unwrap(),
+        );
+        assert_eq!(
+            host.snapshot()["cast"]["effective_mode"],
+            if probe { "live" } else { "file" }
+        );
+    }
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn wifi_pause_grace_yields_room_immediately() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    host.use_long_media();
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    host.wait(|s| {
+        s["media_output"]["room_handoff"]["can_yield"] == true
+            && receiver.state.lock().unwrap().bytes > 0
+    });
+    let paused = host.command("pause");
+    assert_eq!(paused["cast"]["is_paused"], true);
+    assert!(
+        recent_outputs()
+            .iter()
+            .any(|o| o["live_pause"]["method"] == "in_place")
+    );
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    receiver.state.lock().unwrap().actions.clear();
+    let at = Instant::now();
+    diagnostic_fixture::fail_accept(&uri);
+    thread::sleep(Duration::from_millis(1100));
+    host.post("/api/cast/yield", paused["cast"]["handoff_binding"].clone())
+        .unwrap();
+    let held = host.wait(|s| s["cast"]["phase"] == "yielded");
+    assert!(
+        at.elapsed() < Duration::from_secs(6),
+        "yield waited for grace"
+    );
+    assert_eq!(held["cast"]["busy"], false);
+    assert!(held["cast"]["auto_reconnect"].is_null());
+    assert_eq!(count(&receiver, "Stop"), 0);
+    let report = trace.report();
+    assert!(
+        report.diagnostics()["cast"]["recent_outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["live_pause"]["duration_ms"]
+                .as_u64()
+                .is_some_and(|ms| ms >= 1000))
+    );
 }
 
 #[test]

@@ -732,6 +732,7 @@ async fn waiting_wakes_on_network_manual_or_online_poll_and_keeps_the_original_d
         attempts: 1,
         last_attempt: now - Duration::from_secs(31),
         network_generation: 0,
+        route_lan_available: None,
     };
     let stop = CancellationToken::new();
     let deadline = now + WAIT_NETWORK_LIMIT;
@@ -868,6 +869,7 @@ fn restore_with_output(
             .map(|input| input.playback_generation);
         let local_output_active = app.native().local_output.controller.owns_playback;
         let network_generation = app.native().network.generation();
+        let lan_available = app.native().network.lan_available();
         let app_version = app.native().installed_app_version();
         let state = &mut app.native().cast;
         if state.operation == id {
@@ -1001,7 +1003,12 @@ fn restore_with_output(
                                         attempts: 0,
                                         last_attempt: now,
                                         network_generation,
+                                        route_lan_available: None,
                                     });
+                                }
+                                if let Some(wait) = &mut r.wait {
+                                    wait.route_lan_available =
+                                        offline_route.then_some(lan_available);
                                 }
                                 state.held_output = Some(lease);
                                 failure = Some(r.cause.clone());
@@ -2306,6 +2313,19 @@ async fn play_session(
                 switch = true;
                 return Ok(());
             }
+            // Let a probe accepted during the grace period reach the same
+            // dispatcher as any other probe, before rejecting the dead URI.
+            // Use the same observation below: a close during a slow probe
+            // must still get its grace period on the next iteration.
+            let lost_endpoint = endpoint.is_closed() && with_app(|app| Ok(app.native().cast.owns_playback))?;
+            if lost_endpoint
+                && let Some(out) = &output
+                && out.paused && out.live.is_some()
+                && out.hold.as_ref().is_some_and(live_pause::Hold::confirmed)
+            {
+                live_pause::wait_for_rebind(context, id, cancel, out.playback_generation).await?;
+                if suppress.load(Ordering::Acquire) { continue; }
+            }
             if take_room_probe(id)? {
                 query_capabilities(&client,id,trace,connection,output.as_ref().map(|o|o.id),cancel).await;
                 update(id, |s| s.control_busy = s.control.is_some());
@@ -2348,14 +2368,7 @@ async fn play_session(
             }
             // A paused connection may own playback without a producer.
             // Re-enabling DLNA must first claim the local position below.
-            if endpoint.is_closed() && with_app(|app| Ok(app.native().cast.owns_playback))? {
-                if let Some(out) = &output
-                    && out.paused && out.live.is_some()
-                    && out.hold.as_ref().is_some_and(live_pause::Hold::confirmed)
-                {
-                    live_pause::wait_for_rebind(context, id, cancel, out.playback_generation).await?;
-                    if !with_app(|app| Ok(app.native().cast.output_enabled))? { continue; }
-                }
+            if lost_endpoint {
                 check_endpoint(&endpoint, cancel)?;
             }
             if output.is_none() {
@@ -3242,18 +3255,12 @@ async fn play_session(
     if let Some((_, stop, _)) = &prefetched {
         stop.store(true, Ordering::Release);
     }
-    if endpoint.is_closed() {
-        if let Some(out) = &output
-            && let Some(hold) = out.hold.as_ref().filter(|hold| hold.confirmed())
-        {
-            trace.live_pause(out.id, hold.facts(None));
-        }
-        if result
+    if endpoint.is_closed()
+        && result
             .as_ref()
             .is_err_and(|error| error.code == "cast_receiver_unreachable")
-        {
-            trace.end_mechanism(EndMechanism::HostEndpointClosed);
-        }
+    {
+        trace.end_mechanism(EndMechanism::HostEndpointClosed);
     }
     let cleanup_resources = async {
         let _ = take_prefetch(&mut prefetched, cancel).await;

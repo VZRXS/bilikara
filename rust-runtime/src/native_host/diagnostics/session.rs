@@ -144,6 +144,7 @@ pub(super) fn snapshot(session: &NativeSession, current: Option<&PlaylistItem>) 
             "auto_reconnect":retry.is_object().then(||json!({"attempt":retry["attempt"].as_u64(),"limit":retry["limit"].as_u64()})),
             "waiting_network":wait.is_object().then(||json!({"remaining_ms":wait["remaining_ms"].as_u64(),
                 "limit_ms":wait["limit_ms"].as_u64(),"attempts":wait["attempts"].as_u64(),
+                "route_status":cast.wait_route_status(),
                 "cause":wait["cause"].as_str().filter(|code| known_code(code))}))
         },
         "purek":{"connected":cast.connected,"busy":room["busy"],"error_code":room["error_code"].as_str().filter(|code| known_code(code)),
