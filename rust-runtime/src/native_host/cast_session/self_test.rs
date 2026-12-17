@@ -270,7 +270,7 @@ pub(super) fn route(
             cast.operation += 1;
             cast.cancel = cancel.clone();
             cast.resume = None;
-            cast.published_resume = None;
+            cast.clear_published_resume();
             cast.error_code = None;
             cast.owns_playback = true;
             cast.phase = Phase::Connecting;

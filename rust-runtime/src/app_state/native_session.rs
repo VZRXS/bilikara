@@ -1365,6 +1365,9 @@ impl AppState {
 
     pub(crate) fn native_clear_output_controls(&mut self) {
         self.player_controls.clear();
+        // Ownership changes discard the old handback, unlike individual
+        // Web ACKs. A fresh resume_local publication starts its own wait.
+        self.native_session.cast.resume_status_pending = false;
     }
 
     pub(crate) fn native_output_audio_facts(&self) -> Result<OutputAudioFacts, ApiError> {

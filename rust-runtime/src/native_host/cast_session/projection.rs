@@ -575,7 +575,7 @@ pub(crate) fn resume_local(app: &mut crate::app_state::AppState) -> Result<(), A
         return Ok(());
     }
     let Some(resume) = resume else {
-        app.native().cast.published_resume = None;
+        app.native().cast.clear_published_resume();
         return Ok(());
     };
     let input = app.native_cast_input()?;
@@ -625,6 +625,85 @@ pub(crate) fn resume_local(app: &mut crate::app_state::AppState) -> Result<(), A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_pending_tracks_each_handback_only_on_the_host() {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let generation = app.native_cast_input().unwrap().playback_generation;
+        let resume = json!({"item_id":"first","playback_generation":generation,
+            "position":21.0,"is_paused":false,"operation_id":1});
+        app.native().cast.operation = 1;
+        app.native().cast.resume = Some(resume.clone());
+        resume_local(&mut app).unwrap();
+        let pending = app.native_snapshot(true).unwrap();
+        assert_eq!(pending["cast"]["resume_pending"], true);
+        assert_eq!(pending["cast"]["resume"], resume);
+        assert!(app.native_snapshot(false).unwrap().get("cast").is_none());
+
+        for action in ["seek-absolute", "play"] {
+            let command = app.native_snapshot(true).unwrap()["player_control_command"].clone();
+            assert_eq!(command["action"], action);
+            app.native_ack(&host, &json!({"seq":command["seq"]}))
+                .unwrap();
+        }
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            true
+        );
+        app.native_player_status(
+            &host,
+            &json!({"item_id":"first","playback_generation":generation,
+            "status_sequence":1,"observed_phase":"playing","is_paused":false,
+            "current_time":21.0,"duration":120.0,"play_intent":true}),
+            4.0,
+        )
+        .unwrap();
+        let confirmed = app.native_snapshot(true).unwrap();
+        assert_eq!(confirmed["cast"]["resume_pending"], false);
+        assert_eq!(confirmed["cast"]["resume"], resume);
+
+        // A successful reconnect takes ownership and retires the publication.
+        // The next loss can hand back the exact same program and position.
+        let cast = &mut app.native().cast;
+        cast.owns_playback = true;
+        cast.playback_generation = generation;
+        cast.resume = None;
+        cast.clear_published_resume();
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            false
+        );
+        let cast = &mut app.native().cast;
+        cast.owns_playback = false;
+        cast.resume = Some(resume);
+        resume_local(&mut app).unwrap();
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            true
+        );
+
+        // A new owner discarding the controls supersedes the publication.
+        // Unlike the individual ACKs above, this ends the status wait.
+        app.native_clear_output_controls();
+        assert!(!app.native().cast.resume_status_pending);
+        assert_eq!(
+            app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+            false
+        );
+    }
+
+    #[test]
+    fn resume_pending_requires_a_present_matching_publication() {
+        let mut cast = State {
+            resume_status_pending: true,
+            ..Default::default()
+        };
+        let prefs = crate::app_state::cast::Preferences::default();
+        assert_eq!(cast.snapshot(&prefs)["resume_pending"], false);
+        cast.resume = Some(json!({"operation_id":2}));
+        cast.published_resume = Some(json!({"operation_id":1}));
+        assert_eq!(cast.snapshot(&prefs)["resume_pending"], false);
+    }
 
     #[test]
     fn receiver_capabilities_follow_declared_profiles_and_the_self_test() {

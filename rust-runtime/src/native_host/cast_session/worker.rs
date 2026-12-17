@@ -616,7 +616,7 @@ fn admit_paused_connection(
     let s = &mut app.native().cast;
     s.reconnect = None;
     s.resume = None;
-    s.published_resume = None;
+    s.clear_published_resume();
     s.phase = Phase::Active;
     s.owns_playback = true;
     s.paused = true;
@@ -1204,7 +1204,7 @@ fn suspend_failed_output(
             s.reconnect = None;
             s.position = retry.position;
             s.paused = true;
-            s.published_resume = None;
+            s.clear_published_resume();
         }
         let s = &mut app.native().cast;
         s.output_failure = Some((failure.code.clone(), stage));
@@ -3543,7 +3543,7 @@ async fn play_show(
                             s.position = super::local_position(s, &snap);
                         }
                         s.resume = None;
-                        s.published_resume = None;
+                        s.clear_published_resume();
                     }
                     } else {
                         if input.playback_generation!=s.playback_generation{return Err(error("stale_player"));}
@@ -3689,7 +3689,7 @@ async fn play_show(
                     s.l1 = true;
                     s.reconnect = None;
                     s.resume = None;
-                    s.published_resume = None;
+                    s.clear_published_resume();
                     s.l1_refusal = None;
                     s.composited = Some(encoder);
                     s.admit_volume_delivery(Mode::Live);
@@ -4960,7 +4960,7 @@ async fn start_output_once(
         s.delivered = false;
         s.track_error = None;
         if s.reconnect.is_none() {
-            s.published_resume = None;
+            s.clear_published_resume();
         }
         if s.playback_generation != snap.playback_generation {
             // Next starts a new program even if the previous one was paused.
@@ -5486,7 +5486,7 @@ async fn start_output_once(
         s.paused = false;
         if let Some(retry) = s.reconnect.take() {
             s.resume = None;
-            s.published_resume = None;
+            s.clear_published_resume();
             if retry.was_paused {
                 s.control = Some(Control::Pause);
                 s.control_busy = true;

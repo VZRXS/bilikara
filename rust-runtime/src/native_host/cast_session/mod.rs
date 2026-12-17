@@ -533,6 +533,7 @@ impl State {
             "devices":devices,
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
+            "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
             "picture":preference.picture,"compositing":crate::cast_compositor::capability(),
             "busy":self.busy(),"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
@@ -657,9 +658,14 @@ impl State {
         self.protocol_error = None;
         self.sink_protocols.clear();
         self.resume = None;
-        self.published_resume = None;
+        self.clear_published_resume();
         self.delivered = false;
         self.l1 = false;
+    }
+
+    fn clear_published_resume(&mut self) {
+        self.published_resume = None;
+        self.resume_status_pending = false;
     }
 
     pub(crate) fn observe_playing_handback(&mut self, generation: u64, position: f64) {

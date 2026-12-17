@@ -222,26 +222,8 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
                     "此构建没有原生媒体输出",
                 ));
             }
-            if target != "local" {
-                let observation = app.native_snapshot(true)?["player_status"].clone();
-                let program = output::signature(app, true).ok();
-                let c = &mut app.native().local_output.controller;
-                c.local_preview = target == "native";
-                if !c.owns_playback {
-                    c.position = observation["current_time"].as_f64().unwrap_or(0.0);
-                    c.duration = observation["duration"].as_f64().unwrap_or(0.0);
-                    c.program = program;
-                }
-                c.selected = true;
-                c.owns_playback = true;
-                c.playing = true;
-                c.restart = true;
-                c.error = None;
-                c.release_platform = false;
-                c.completed = false;
-                c.transition = None;
-                c.bump();
-                app.native_clear_output_controls();
+            if target == "native" {
+                request_native(app)?;
             } else {
                 request_local(app);
             }
@@ -249,6 +231,29 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
         app.native().revision += 1;
         app.native_snapshot(host)
     })
+}
+
+fn request_native(app: &mut AppState) -> Result<(), ApiError> {
+    let observation = app.native_snapshot(true)?["player_status"].clone();
+    let program = output::signature(app, true).ok();
+    let c = &mut app.native().local_output.controller;
+    c.local_preview = true;
+    if !c.owns_playback {
+        c.position = observation["current_time"].as_f64().unwrap_or(0.0);
+        c.duration = observation["duration"].as_f64().unwrap_or(0.0);
+        c.program = program;
+    }
+    c.selected = true;
+    c.owns_playback = true;
+    c.playing = true;
+    c.restart = true;
+    c.error = None;
+    c.release_platform = false;
+    c.completed = false;
+    c.transition = None;
+    c.bump();
+    app.native_clear_output_controls();
+    Ok(())
 }
 
 fn request_local(app: &mut AppState) {
@@ -633,6 +638,37 @@ pub(crate) fn maintain(context: Arc<HostContext>) {
     let _ = super::super::output_platform::apply(
         super::super::output_platform::OutputActivity::Stopped,
     );
+}
+
+#[test]
+fn resume_pending_stays_retired_after_native_output_returns_to_web() {
+    let (mut app, _) = crate::app_state::native_session::ear_monitor_tests::setup();
+    let generation = app.native_cast_input().unwrap().playback_generation;
+    let resume = json!({"item_id":"first","playback_generation":generation,
+        "position":21.0,"is_paused":false,"operation_id":1});
+    let cast = &mut app.native().cast;
+    cast.operation = 1;
+    cast.resume = Some(resume.clone());
+    cast.published_resume = Some(resume.clone());
+    cast.resume_status_pending = true;
+    assert_eq!(
+        app.native_snapshot(true).unwrap()["cast"]["resume_pending"],
+        true
+    );
+
+    request_native(&mut app).unwrap();
+    assert!(app.native().local_output.controller.owns_playback);
+    let native = app.native_snapshot(true).unwrap();
+    app.native().local_output.controller.position = 42.0;
+    request_local(&mut app);
+    // The maintenance loop resets the controller after the output stops.
+    app.native().local_output.controller = Controller::default();
+    let web = app.native_snapshot(true).unwrap();
+    assert_eq!(web["playback_generation"], generation);
+    assert_eq!(web["current_item"]["id"], "first");
+    assert_eq!(web["cast"]["resume"], resume);
+    assert_eq!(web["cast"]["resume_pending"], false);
+    assert_eq!(native["cast"]["resume_pending"], false);
 }
 
 #[cfg(test)]
