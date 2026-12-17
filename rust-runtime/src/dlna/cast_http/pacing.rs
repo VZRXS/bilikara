@@ -98,6 +98,38 @@ impl CastEndpoint {
         }
     }
 
+    /// A late first GET counts only while its own reader still has a live
+    /// body stream. Aggregate counters could pair a closed probe with a
+    /// different client that has only read headers.
+    pub(crate) fn confirm_live_seek_get(
+        &self,
+        generation: u64,
+        deadline: tokio::time::Instant,
+        cutoff: tokio::time::Instant,
+    ) -> bool {
+        let current = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(media) = current
+            .media
+            .as_ref()
+            .filter(|m| m.id == generation && !m.cancel.is_cancelled())
+        else {
+            return false;
+        };
+        !self.is_closed()
+            && media
+                .readers
+                .streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|reader| reader.confirmed_in_grace(deadline, cutoff))
+    }
+
     /// HEAD, rejected GETs and tail probes never attach. Keep the last
     /// successful write even after a reader leaves, including between ranges.
     pub(crate) fn reader_activity(&self, generation: u64) -> Option<ReaderActivity> {
@@ -125,12 +157,31 @@ impl Readers {
     pub(super) fn age_last_write_for_test(&self, age: Duration) {
         *self.last_write.lock().unwrap() = Some(Instant::now() - age);
     }
+    #[cfg(test)]
     pub(super) fn attach(&self, cancel: CancellationToken) -> Arc<Reader> {
         self.attach_at(cancel, None)
     }
 
     pub(super) fn attach_at(&self, cancel: CancellationToken, offset: Option<u64>) -> Arc<Reader> {
+        self.attach_reader(cancel, offset, None)
+    }
+
+    pub(super) fn attach_live(
+        &self,
+        cancel: CancellationToken,
+        first_get: Option<tokio::time::Instant>,
+    ) -> Arc<Reader> {
+        self.attach_reader(cancel, None, first_get)
+    }
+
+    fn attach_reader(
+        &self,
+        cancel: CancellationToken,
+        offset: Option<u64>,
+        first_get: Option<tokio::time::Instant>,
+    ) -> Arc<Reader> {
         let reader = Arc::new(Reader {
+            first_get,
             cancel,
             file: offset.map(|at| FileWriter {
                 serial: self
@@ -151,6 +202,7 @@ impl Readers {
 }
 
 pub(super) struct Reader {
+    first_get: Option<tokio::time::Instant>,
     cancel: CancellationToken,
     file: Option<FileWriter>,
     state: Mutex<Progress>,
@@ -159,6 +211,7 @@ pub(super) struct Reader {
 
 #[derive(Default)]
 struct Progress {
+    first_write: Option<tokio::time::Instant>,
     writing: Option<Instant>,
     last: Option<Instant>,
     waited: Duration,
@@ -178,7 +231,36 @@ struct Point {
     lead_ms: Option<i64>,
 }
 
+#[test]
+fn live_seek_grace_boundaries_use_play_and_first_body_times() {
+    let play = tokio::time::Instant::now();
+    let at = |ms| play + Duration::from_millis(ms);
+    for (get, body, expected) in [
+        (2990, 3000, false), // handled by the ordinary receipt
+        (3000, 3001, false),
+        (3010, 3011, true),
+        (3490, 3500, true),
+        (3490, 3501, false),
+        (3510, 3511, false),
+    ] {
+        let reader = Readers::default().attach_live(CancellationToken::new(), Some(at(get)));
+        reader.lock().first_write = Some(at(body));
+        assert_eq!(reader.confirmed_in_grace(at(3000), at(3500)), expected);
+    }
+}
+
 impl Reader {
+    fn confirmed_in_grace(
+        &self,
+        deadline: tokio::time::Instant,
+        cutoff: tokio::time::Instant,
+    ) -> bool {
+        self.first_get
+            .is_some_and(|at| at > deadline && at <= cutoff)
+            && self.lock().first_write.is_some_and(|at| at <= cutoff)
+            && !self.cancel.is_cancelled()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -190,6 +272,9 @@ impl Reader {
         let now = Instant::now();
         if let Some(t) = p.writing.take() {
             p.waited += now.saturating_duration_since(t);
+        }
+        if size > 0 && self.first_get.is_some() {
+            p.first_write.get_or_insert_with(tokio::time::Instant::now);
         }
         p.last = Some(now);
         p.bytes += size as u64;

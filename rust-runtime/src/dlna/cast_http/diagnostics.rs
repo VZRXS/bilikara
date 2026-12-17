@@ -187,7 +187,7 @@ impl Diagnostics {
         }
     }
 
-    pub(super) fn accepted_get(&self, generation: u64) {
+    pub(super) fn accepted_get(&self, generation: u64) -> Option<tokio::time::Instant> {
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
         if r.generation == Some(generation)
             && let Some(trace) = r.transition.take()
@@ -198,8 +198,11 @@ impl Diagnostics {
             && matches!(r.pending_get, Some((false, _)))
             && let Some((_, tx)) = r.pending_get.take()
         {
-            let _ = tx.send(tokio::time::Instant::now());
+            // Tag only the request that actually satisfied this observation.
+            let at = tokio::time::Instant::now();
+            return tx.send(at).ok().map(|()| at);
         }
+        None
     }
 
     pub(super) fn written(&self, bytes: usize, generation: u64) {

@@ -523,6 +523,7 @@ struct ReceiverState {
     hang_on: Option<&'static str>,
     no_pull: bool,
     skip_pulls: usize,
+    next_pull_delay: Duration,
     // Keep answering PLAYING even after the first body reader leaves.
     cut_pull: bool,
     fixed_rel_time: Option<u64>,
@@ -612,6 +613,7 @@ impl Receiver {
             hang_on: None,
             no_pull: false,
             skip_pulls: 0,
+            next_pull_delay: Duration::ZERO,
             cut_pull: false,
             fixed_rel_time: None,
             clients: 1,
@@ -850,6 +852,7 @@ impl Receiver {
                                         let uri = uri.clone();
                                         let client = client.clone();
                                         let shared = shared.clone();
+                                        let delay = std::mem::take(&mut state.next_pull_delay);
                                         let synchronize = state.synchronize_pulls;
                                         let (ready, received) = std::sync::mpsc::channel();
                                         let (release, read) = std::sync::mpsc::channel();
@@ -857,6 +860,9 @@ impl Receiver {
                                         let prefix = state.cut_pull && state.file_uri;
                                         let stopping_read = stopping.clone();
                                         pulls.push(thread::spawn(move || {
+                                            if !delay.is_zero() {
+                                                thread::sleep(delay);
+                                            }
                                             if tail_first {
                                                 // An IJK-style receiver reads the end of a file
                                                 // (its duration) before playing it.

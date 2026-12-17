@@ -100,6 +100,7 @@ native_host::cast_session::tests::round1::live_seek_uses_actual_keyframe_for_rec
 native_host::cast_session::tests::round1::live_zero_missing_and_stagnant_position_advance_and_pause_is_idempotent
 native_host::cast_session::tests::round1::manual_live_range_churn_after_auto_reconnect_keeps_the_connection
 native_host::cast_session::tests::round1::manual_live_range_churn_keeps_the_purek_room
+native_host::cast_session::tests::round1::manual_live_seek_grace_preserves_the_reader_and_retries_without_one
 native_host::cast_session::tests::round1::pipeline_failure_can_retry_on_the_same_registered_connection
 native_host::cast_session::tests::round1::platform_notification_disconnect_revokes_purek_and_restores_local_playback
 native_host::cast_session::tests::round1::playing_without_consumption_recovers_l0_file

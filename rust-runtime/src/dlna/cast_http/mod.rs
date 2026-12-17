@@ -1030,8 +1030,9 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         },
     };
     writer.status = Some(status);
+    let mut first_get = None;
     if !head && matches!(status, 200 | 206) {
-        shared.diag.accepted_get(media.id);
+        first_get = shared.diag.accepted_get(media.id);
         if matches!(media.body, Body::File(_)) {
             let previous = media.file_gets.fetch_add(1, Ordering::AcqRel);
             if previous > 0
@@ -1075,7 +1076,7 @@ async fn serve(mut socket: TcpStream, peer: IpAddr, shared: &Shared, client: &Cl
         if !tail_probe {
             writer.reader = Some(match &media.body {
                 Body::File(_) => media.readers.attach_at(client.cancel.clone(), Some(offset)),
-                Body::Live(_) => media.readers.attach(client.cancel.clone()),
+                Body::Live(_) => media.readers.attach_live(client.cancel.clone(), first_get),
             });
         }
         match &media.body {

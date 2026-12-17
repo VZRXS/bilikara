@@ -36,6 +36,8 @@ pub struct StartRequest<'a> {
 #[derive(Clone, Copy)]
 pub enum DeliveryPolicy {
     RetryOnce,
+    // Only a playing, explicitly selected live seek may defer the second Stop.
+    LiveSeek,
     // Give an automatic live URI one uninterrupted receiver request window.
     AutoLive,
     // The selected track is committed only after bytes reach the receiver.
@@ -412,22 +414,38 @@ impl ControlClient {
                 readback_started = true;
             }
             let deadline = play_sent + Duration::from_secs(if auto_live { 10 } else { 3 });
-            let Some(receipt) = receipt else { break };
+            let Some(mut receipt) = receipt else { break };
             let late = match delivery {
-                Some((endpoint, generation, DeliveryPolicy::RetryOnce)) if attempt == 2 => {
-                    endpoint.watch_get(generation, play_sent, deadline)
-                }
+                Some((
+                    endpoint,
+                    generation,
+                    DeliveryPolicy::RetryOnce | DeliveryPolicy::LiveSeek,
+                )) if attempt == 2 => endpoint.watch_get(generation, play_sent, deadline),
                 _ => None,
             };
             let since = Instant::now();
-            let accepted = tokio::select! {
+            let mut accepted = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
-                result = tokio::time::timeout_at(deadline, receipt) => {
+                result = tokio::time::timeout_at(deadline, &mut receipt) => {
                     if let (Some(watch), Ok(Ok(at))) = (&late, &result) { watch.arrived(*at); }
                     matches!(result, Ok(Ok(at)) if at <= deadline)
                 }
             };
+            if !accepted
+                && attempt == 1
+                && let Some((endpoint, generation, DeliveryPolicy::LiveSeek)) = delivery
+            {
+                // Keep this receipt armed through the cutoff, including when
+                // Play acknowledged late. Never extend the second attempt.
+                let cutoff = deadline + Duration::from_millis(500);
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
+                    _ = tokio::time::sleep_until(cutoff) => {}
+                }
+                accepted = endpoint.confirm_live_seek_get(generation, deadline, cutoff);
+            }
             let result = if accepted {
                 if late.is_some()
                     && let Some((endpoint, _, _)) = delivery

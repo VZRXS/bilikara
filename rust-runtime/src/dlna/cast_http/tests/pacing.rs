@@ -7,6 +7,48 @@ const SIZE: usize = 34 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(20);
 
 #[test]
+fn live_seek_grace_requires_the_same_still_active_first_reader_and_body() {
+    run(async {
+        let endpoint = endpoint().await;
+        endpoint
+            .publish_live(1, live(LiveOptions::default()), TsMime::Mp2t)
+            .unwrap();
+        let first = endpoint.expect_get(1, false);
+        assert!(endpoint.shared.diag.accepted_get(2).is_none());
+        let at = endpoint.shared.diag.accepted_get(1).unwrap();
+        assert_eq!(first.await.unwrap(), at);
+        let deadline = at - Duration::from_millis(100);
+        let cutoff = at + Duration::from_millis(400);
+        let check = || endpoint.confirm_live_seek_get(1, deadline, cutoff);
+        let cancel = CancellationToken::new();
+        let (reader, other) = {
+            let current = endpoint.shared.current.lock().unwrap();
+            let readers = &current.media.as_ref().unwrap().readers;
+            (
+                readers.attach_live(cancel.clone(), Some(at)),
+                readers.attach_live(
+                    CancellationToken::new(),
+                    endpoint.shared.diag.accepted_get(1),
+                ),
+            )
+        };
+        other.written(188);
+        reader.written(0);
+        assert!(!check());
+        reader.written(188);
+        assert!(check());
+        assert!(!endpoint.confirm_live_seek_get(1, at, cutoff));
+        assert!(!endpoint.confirm_live_seek_get(2, deadline, cutoff));
+        cancel.cancel();
+        assert!(!check());
+        drop(reader);
+        assert!(!check());
+        endpoint.clear_generation();
+        assert!(!check());
+    });
+}
+
+#[test]
 fn live_reconnect_bridges_only_two_seconds_of_the_current_generation() {
     run(async {
         let endpoint = endpoint().await;

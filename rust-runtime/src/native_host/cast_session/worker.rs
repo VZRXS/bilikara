@@ -2283,6 +2283,7 @@ async fn play_session(
         attempted_output = true;
         output = start_output(
                 OutputContext {
+                    playing_live_seek: false,
                     entry,
                     context,
                     id,
@@ -2471,7 +2472,7 @@ async fn play_session(
                 if let Some((generation, _)) = &auto_successor {
                     entry = if *generation == position.0 { EnteredBy::AutoAdvance } else { EnteredBy::ManualSelect };
                 }
-                output = start_output(OutputContext { entry, context, id, client: &client,
+                output = start_output(OutputContext { playing_live_seek: false, entry, context, id, client: &client,
                     endpoint: &endpoint, files: files.clone(), trace, connection, cancel, stop },
                     session_generation, position, None, cached).await?;
                 let Some(started) = &output else {
@@ -2616,7 +2617,7 @@ async fn play_session(
                         failure_stage = "control";
                         update(id, |s| s.switching_track = true);
                         let result = replace_file_track(
-                            &OutputContext { entry: EnteredBy::Restart, context, id, client: &client, endpoint: &endpoint,
+                            &OutputContext { playing_live_seek: false, entry: EnteredBy::Restart, context, id, client: &client, endpoint: &endpoint,
                                 files: files.clone(), trace, connection, cancel, stop },
                             out, playback_generation, &variant,
                         ).await;
@@ -2704,6 +2705,8 @@ async fn play_session(
                     Control::Next | Control::ProgramChanged | Control::Restart | Control::Play | Control::Pause | Control::Seek(_) => {
                         let next = matches!(control, Control::Next | Control::ProgramChanged);
                         let retain_pause = matches!(control, Control::Restart | Control::Seek(_)) && out.paused;
+                        let playing_live_seek = matches!(control, Control::Seek(_))
+                            && out.live.is_some() && !out.paused && mode == Mode::Live;
                         // New file settings: a settled edit while playing, or Play
                         // after an edit made while paused (no compensation then).
                         let settings = match control {
@@ -2745,6 +2748,7 @@ async fn play_session(
                         failure_stage = "media_preparation";
                         output = start_output(
                                 OutputContext {
+                                    playing_live_seek,
                                     entry,
                                     context,
                                     id,
@@ -4533,6 +4537,7 @@ fn check_session(
 
 #[derive(Clone)]
 struct OutputContext<'a> {
+    playing_live_seek: bool,
     entry: EnteredBy,
     context: &'a Arc<HostContext>,
     id: u64,
@@ -4635,6 +4640,7 @@ async fn start_output(
         let cancel = resources.cancel.child_token();
         let attempt = start_output_once(
             OutputContext {
+                playing_live_seek: resources.playing_live_seek && same_program,
                 cancel: &cancel,
                 ..resources.clone()
             },
@@ -5016,6 +5022,7 @@ async fn start_output_once(
         keyframe,
     } = resume;
     let OutputContext {
+        playing_live_seek,
         entry,
         context,
         id,
@@ -5353,6 +5360,11 @@ async fn start_output_once(
         );
     let delivery = if auto_live {
         DeliveryPolicy::AutoLive
+    } else if playing_live_seek
+        && mode == Mode::Live
+        && matches!(reason, diagnostics::DeliveryReason::Manual)
+    {
+        DeliveryPolicy::LiveSeek
     } else {
         DeliveryPolicy::RetryOnce
     };

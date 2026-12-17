@@ -386,16 +386,29 @@ test('a receiver lost while playing hands back a remounted native player that ke
   const host = await startHost(t, alpha, media);
   const tv = await receiver(t);
   const page = await androidHostPage(t, host);
-  await castFromLocal(host, tv, page);
-  const at = (await seekCast(host, 18)).cast.position;
+  const before = await castFromLocal(host, tv, page);
+  const {cast} = await seekCast(host, 18);
+  const at = cast.position;
+  // Active already exposes the new URI's start. Refusing SOAP before the
+  // first poll leaves the Host estimating playback from the ongoing GET.
+  assert.notEqual(cast.generation, before.cast.generation);
+  await waitFor(async () => {
+    const output = (await host.api('/api/cast/report')).diagnostics.cast.output;
+    return output?.generation === cast.generation && output.last_polls.some(p =>
+      p.state === 'playing' && !p.position_error && Number.isFinite(p.receiver_position_s)
+      && Math.abs(p.receiver_position_s - 18) <= 1);
+  }, 'the new live URI reports playback at 18s', 20000);
   const mark = await engineMark(page);
   tv.refuse = true;
   const handedBack = await remountedAfterHandback(host, page, 'playing loss');
   assert.equal(handedBack.cast.resume.is_paused, false, 'Rust keeps the play state of the lost receiver');
+  const resume = handedBack.cast.resume.position;
+  assert.ok(Math.abs(resume - 18) <= 1, `Rust hands back at ${resume}, expected 18`);
   await page.waitForFunction(() => __fakeEngine.current()?.playing && state.hostPlaybackSession?.logicalPlayIntent === true,
     null, {timeout: 15000});
   const load = (await engineSince(page, mark)).find(entry => entry.command === 'load');
   assert.equal(load?.play, true, 'the remount loads with play intent');
+  assert.equal(load.seconds, resume, 'the remount uses the Rust handback position');
   assert.ok(Math.abs(load.seconds - at) <= 2, `the remount loads at ${load.seconds}, saved ${at}`);
   // The local playback Rust handed back does not cancel its reconnect.
   await page.waitForTimeout(4000);

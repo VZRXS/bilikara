@@ -250,6 +250,57 @@ pub(super) fn start_local_playback(host: &Host) {
 }
 
 #[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real Pure K live seek with late GET"]
+fn manual_live_seek_grace_preserves_the_reader_and_retries_without_one() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    start_local_playback(&host);
+    let receiver = Receiver::new();
+    let key = discover(&host, &receiver);
+    mode(&host, &key, "live");
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.qr()}))
+        .unwrap();
+    let streaming = |s: &Value| {
+        s["media_output"]["status"] == "streaming"
+            && s["media_output"]["delivery_mode"] == "live"
+            && s["cast"]["busy"] == false
+    };
+    let mut snap = host.wait(streaming);
+    for (target, attempts) in [(9, 1), (4, 2)] {
+        let (uri, start) = {
+            let mut state = receiver.state.lock().unwrap();
+            if attempts == 1 {
+                state.next_pull_delay = Duration::from_millis(3120);
+            } else {
+                state.skip_pulls = 1;
+            }
+            (state.uri.clone(), state.actions.len())
+        };
+        let generation = snap["cast"]["generation"].clone();
+        host.post(
+            "/api/cast/command",
+            json!({"action":"seek-absolute","target_seconds":target,
+            "playback_generation":snap["playback_generation"]}),
+        )
+        .unwrap();
+        snap = host.wait(|s| streaming(s) && s["cast"]["generation"] != generation);
+        let state = receiver.state.lock().unwrap();
+        assert_ne!(state.uri, uri);
+        let actions = &state.actions[start..];
+        for name in ["Stop", "SetAVTransportURI", "Play"] {
+            assert_eq!(
+                actions.iter().filter(|a| a.as_str() == name).count(),
+                attempts,
+                "{actions:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn manual_gated_description_preserves_local_playback_and_reports_authorization() {
     use crate::dlna::test_support::{DPSPLAYER_UNPAIRED_204, Fixture, Reply};
 
