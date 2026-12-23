@@ -404,7 +404,7 @@ pub struct Report {
     pub composed_parts: u64,
     pub composed_pictures: u64,
     /// Song segments composed as a whole although songs may pass, by reason:
-    /// `codec` or `size`.
+    /// `codec`, `size`, `format`, or `broke` once copying it failed.
     pub not_passed: BTreeMap<&'static str, u64>,
     /// Generated audio end minus the newest picture's time.
     pub audio_minus_video_min_us: Option<i64>,

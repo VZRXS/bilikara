@@ -191,7 +191,7 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
     await run(['-f','lavfi','-i',`sine=frequency=${frequency}:sample_rate=48000:duration=30`,'-ac','2',...codec,env[key]]);
   }
   env.BILIKARA_TEST_CAST_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
-  Object.assign(env,{BILIKARA_TEST_CAST_L1:'1',BILIKARA_TEST_CAST_COMPOSITED:'1',BILIKARA_TEST_CAST_PASSING:'1',BILIKARA_TEST_CAST_X264:'1',BILIKARA_TEST_FIXTURE_FFMPEG:ffmpeg,
+  Object.assign(env,{BILIKARA_TEST_CAST_L1:'1',BILIKARA_TEST_CAST_COMPOSITED:'1',BILIKARA_TEST_CAST_PASSING:'1',BILIKARA_TEST_CAST_PASSING_BREAKS_US:'11000000',BILIKARA_TEST_CAST_X264:'1',BILIKARA_TEST_FIXTURE_FFMPEG:ffmpeg,
     BILIKARA_TEST_CAST_SHOW_SIZE:'320x180',BILIKARA_TEST_NODE:process.execPath,BILIKARA_CF_API_URL:'',BILIKARA_CATALOG_SHEETS_URL:''});
   const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,120000,root);
   assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);
@@ -206,7 +206,7 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
   };
   const own=new Set(await slices(env.BILIKARA_TEST_CAST_VIDEO));
   const report=JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_CAST_HOME,'passing.json'),'utf8'));
-  for(const [name,least] of [['transitions',150]]){
+  for(const [name,least] of [['transitions',150],['composited',60]]){
     const file=path.join(env.BILIKARA_TEST_CAST_HOME,`${name}.ts`),stream=await observeFile(file),pictures=await slices(file);
     const passed=pictures.filter(slice=>own.has(slice)).length,facts=report[name];
     t.diagnostic(`${name}: ${JSON.stringify({passed,pictures:pictures.length,facts:[facts.passed_segments,facts.passed_pictures,facts.composed_parts,facts.composed_pictures],audio_gaps:stream.audio_gaps})}`);
@@ -217,15 +217,19 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
     const shown=(await run(['-i',file,'-map','0:v:0','-c','copy','-f','framecrc','-'])).stdout.split('\n').filter(line=>/^0,/.test(line)).map(line=>Number(line.split(',')[2])).sort((a,b)=>a-b);
     const steps=shown.slice(1).map((pts,i)=>(pts-shown[i])/90);
     assert.ok(steps.length>100&&Math.min(...steps)>10,`${name}: a picture came twice: ${Math.min(...steps)} ms`);
-    assert.ok(Math.max(...steps)<=(name==='composited'?41:130),`${name}: a picture is missing: ${Math.max(...steps)} ms`);
+    // Screens join with a short step, and so does a song whose file broke off.
+    assert.ok(Math.max(...steps)<=130,`${name}: pictures are missing: ${Math.max(...steps)} ms`);
+    if(name==='composited')assert.ok(steps.filter(step=>step>41).length<=1,`${name}: a picture is missing: ${steps.filter(step=>step>41)}`);
     // The show goes on after the report was read.
     assert.ok(facts.passed_segments>=1&&facts.composed_pictures>=20,JSON.stringify(facts));
     // A decoder without any special care plays it to the end.
     const decoded=await run(['-i',file,'-map','0:v:0','-f','null','-']);
     assert.doesNotMatch(decoded.stderr,/error while decoding|non-existing|missing picture|concealing/i,name);
   }
-  // A start between key pictures and nothing else.
+  // A start between key pictures and nothing else; one notice.
   assert.equal(report.transitions.composed_parts,2,'the seek and Play after the pause');
+  assert.deepEqual([report.transitions.not_passed,report.composited.not_passed],[{},{broke:1}],'the broken song goes on composed');
+  assert.ok(report.composited.composed_parts>=1&&report.composited.composed_parts<=3,JSON.stringify(report.composited));
 });
 
 // L2, the composited cast: the same receiver path with the video re-encoded

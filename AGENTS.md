@@ -261,11 +261,14 @@ a release or skip the GL state restore after its use.
 `composite_pipeline` diagnostics are typed, bounded aggregates: unknown stays
 `null`, hardware needs a platform flag, and measuring never changes the output.
 
-With the `transitions` picture a song goes through the show undecoded:
-`cast_session/show/passing.rs` copies its H.264 pictures and composes only parts of it,
-from a start between two key pictures to the next one. It changes over only where no
-earlier picture is missing and back only at a key picture of the song; composed pictures
-take the song's own reorder delay so that decoding times go on.
+A song can go through the show undecoded: `cast_session/show/passing.rs` copies its
+H.264 pictures and composes only parts of it, from a start between two key pictures to
+the next one and, with the composited picture, while something is drawn over the song.
+It changes over only where no earlier picture is missing and back only at a key picture
+of the song; composed pictures take the song's own reorder delay so that decoding times
+go on. The `transitions` picture is the user's choice. The composited picture passes
+songs only for a receiver whose test showed that it follows such changes, and only
+songs of the screens' size; never assume it for an untested one.
 
 The show's generator never waits for the AppState lock, which a commit holds
 until the checkpoint is on disk. It decides from its last copy; its own

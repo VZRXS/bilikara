@@ -1724,14 +1724,16 @@ fn a_picture_between_songs_is_kept_beside_what_older_versions_read() {
         state.profiles.change("tv", now, |profile| {
             profile.tested = Some(profiles::Tested::new(&evidence, "tv".into(), now));
         });
-        state.passes().map(|p| p.one_size)
+        state.passes().map(|p| (p.one_size, p.notices))
     };
-    for (seen, one_size) in [(None, false), (Some(false), true), (Some(true), false)] {
-        let between = passes(Picture::Transitions, seen);
-        assert_eq!(between, Some(one_size), "{seen:?}");
-        for picture in [Picture::Composited, Picture::Pure] {
-            assert_eq!(passes(picture, seen), None);
-        }
+    for (seen, between, composited) in [
+        (None, Some((false, false)), None),
+        (Some(false), Some((true, false)), None),
+        (Some(true), Some((false, false)), Some((true, true))),
+    ] {
+        assert_eq!(passes(Picture::Transitions, seen), between, "{seen:?}");
+        assert_eq!(passes(Picture::Composited, seen), composited, "{seen:?}");
+        assert_eq!(passes(Picture::Pure, seen), None);
     }
 }
 

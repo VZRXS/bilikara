@@ -15,6 +15,8 @@ try {
   let s = await f.status('streaming');
   const device = s.cast.selected;
   await f.client.api('/api/player/advance-delay', {delay_seconds: 1});
+  // The Rust side marks the receiver as one that follows every change.
+  await waitFor(async () => (await f.state()).cast.profiles[device]?.tested?.size_change === true, 'the tested receiver');
   const choose = async picture => {
     const before = f.uri;
     s = await f.state();
@@ -30,7 +32,7 @@ try {
 
   const songs = await choose('transitions');
   await delay(1500);
-  await f.command('seek-absolute', {target_seconds: 9.3}); // between two key pictures
+  await f.command('seek-absolute', {target_seconds: 3.3}); // between two key pictures
   await delay(2500);
   await f.command('pause'); await f.status('paused');
   await delay(1200);
@@ -42,9 +44,16 @@ try {
   await delay(5000);
   captured.transitions = (await report()).composite_pipeline;
 
+  // The same receiver with notices: composed only while one is on the screen.
+  const notices = await choose('composited');
+  assert.notEqual(notices, songs);
+  await delay(1000);
+  await f.client.api('/api/cast/overlay', {toast: {key: 'k', label: '新点歌', title: 'Passing fixture', expires_at: Date.now() + 1500}, feedback: []});
+  await delay(8500); // long enough for the place where the file breaks off
+  captured.composited = (await report()).composite_pipeline;
   assert.equal(f.registrations, 1);
   await f.disconnect();
-  for (const [name, uri] of [['transitions', songs]]) {
+  for (const [name, uri] of [['transitions', songs], ['composited', notices]]) {
     const show = await waitFor(() => f.media.find(m => m.uri === uri), `the complete ${name} capture`, 30000);
     writeFileSync(path.join(home, `${name}.ts`), show.bytes);
   }

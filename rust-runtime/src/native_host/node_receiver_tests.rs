@@ -128,6 +128,17 @@ fn node_receiver_live_output_integration() {
             app.native_execute(AppStateRequest::ApplyCacheEvent{schema_version:1,item_id:id,cache_attempt_token:reservation.cache_attempt_token,event,now:3.0})?;
         }Ok(())
     }).unwrap();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("BILIKARA_TEST_CAST_PASSING").is_some() {
+        let directory = host.context.directory.clone();
+        thread::spawn(move || {
+            let connected = || with_app(|app| Ok(app.native().cast.connected)).unwrap_or(true);
+            while !connected() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            super::cast_session::learn_fixture(&directory);
+        });
+    }
     let result = std::process::Command::new(
         std::env::var_os("BILIKARA_TEST_NODE").expect("Node executable"),
     )
@@ -216,6 +227,11 @@ fn node_receiver_endurance_host() {
             continue;
         };
         let request: Value = serde_json::from_str(request).unwrap();
+        if request["follows"] == true {
+            super::cast_session::learn_fixture(&host.context.directory);
+            writeln!(answers, "{}", json!({})).unwrap();
+            continue;
+        }
         let ready = request["ready"].as_bool().unwrap();
         endurance_song(&host.context.cache_root, &request, ready);
         let readers = with_app(|app| Ok(app.artifact_reader_count())).unwrap();

@@ -6,6 +6,7 @@
 //   node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 20
 //   node tests/run_cast_l2_endurance.mjs --scenario switching --rounds 10
 //   node tests/run_cast_l2_endurance.mjs --scenario operations --picture transitions
+//   node tests/run_cast_l2_endurance.mjs --scenario operations --picture passing
 //
 // `--slow-disk 200-1600` makes every sync of a saved state take that long
 // (milliseconds). `--output` keeps the captures, samples and report; `--analyze` reads one
@@ -244,7 +245,7 @@ else {
   assert.ok(['continuous', 'operations', 'switching'].includes(values.scenario), '--scenario continuous | operations | switching');
   const output = path.resolve(values.output ?? mkdtempSync(path.join(tmpdir(), `bilikara-l2-${values.scenario}-`)));
   mkdirSync(output, {recursive: true});
-  assert.ok(['composited', 'transitions'].includes(values.picture), '--picture composited | transitions');
+  assert.ok(['composited', 'transitions', 'passing'].includes(values.picture), '--picture composited | transitions | passing');
   assert.match(values['slow-disk'], /^(\d+-\d+)?$/, '--slow-disk <shortest>-<longest> milliseconds');
   assert.ok(!existsSync(path.join(output, 'result.json')), `${output} already holds a run`);
   const status = await runScenario({scenario: values.scenario, minutes: Number(values.minutes), rounds: Number(values.rounds ?? (values.scenario === 'operations' ? 20 : 10)), slowDisk: values['slow-disk'], picture: values.picture, output, songsDirectory: path.resolve(values.songs ?? path.join(tmpdir(), 'bilikara-l2-songs'))});

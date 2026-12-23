@@ -547,6 +547,17 @@ impl View {
         self.regional = regional;
         self
     }
+    /// Whether anything is drawn over a song now, or still leaves it.
+    pub(super) fn needed(&self) -> bool {
+        let frame = self.frame();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        frame.card.is_some()
+            || frame.model.toast.is_some()
+            || !frame.model.feedback.is_empty()
+            || state.screen.is_some()
+            || state.notices.moving()
+            || !state.layers.visible().is_empty()
+    }
     pub(super) fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }

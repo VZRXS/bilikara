@@ -1,24 +1,35 @@
 //! A song in its own pictures inside the show's one stream. Only parts of it
 //! are composed: from a start between two key pictures to the next one, and
-//! where something has to be drawn over it.
+//! while something has to be drawn over it.
 use super::*;
 use crate::{cast_compositor::telemetry::Passed, experimental_libav::copied::CopiedFacts};
 
 /// Which songs pass and when they are composed all the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Passes {
-    /// The screens keep one size, and only songs of that size pass: the
-    /// receiver lost the picture when it changed.
+    /// The screens keep one size, and only songs of that size pass. The
+    /// receiver lost the picture when it changed, or the stream has to be able
+    /// to go over to composed pictures at any time.
     pub one_size: bool,
+    /// Requests and feedback are drawn over the song.
+    pub notices: bool,
 }
 
 impl Passes {
-    /// Every H.264 song can pass that pure media would send too. The error is
-    /// the reason for the diagnostics.
+    /// Every H.264 song can pass that pure media would send too. Where composed
+    /// pictures may follow at any time, a receiver should not notice more than
+    /// new parameters. The error is the reason for the diagnostics.
     pub(super) fn admits(self, song: &CopiedFacts, screen: (u32, u32)) -> Result<(), &'static str> {
         let same_size = (song.width, song.height) == screen;
+        let like_ours = song.common_format
+            && !song.full_range
+            && song.rotation == 0
+            && matches!(song.profile, 66 | 77 | 100)
+            && song.level <= 41;
         if self.one_size && !same_size {
             Err("size")
+        } else if self.notices && !like_ours {
+            Err("format")
         } else {
             Ok(())
         }
@@ -46,7 +57,10 @@ pub(super) trait Pictures {
 }
 impl Pictures for CopiedVideo<'_> {
     fn next(&mut self) -> Result<Option<EncodedUnit>, ProbeError> {
-        self.next_unit()
+        let unit = self.next_unit()?;
+        #[cfg(test)]
+        tests::break_off(unit.as_ref())?;
+        Ok(unit)
     }
     fn key_after(&mut self, from_us: i64) -> Result<Option<i64>, ProbeError> {
         CopiedVideo::key_after(self, from_us)
@@ -277,6 +291,18 @@ impl<'a, P: Pictures> Passing<'a, P> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    /// The end-to-end test names a time where a file breaks off, once.
+    pub(super) fn break_off(unit: Option<&EncodedUnit>) -> Result<(), ProbeError> {
+        static DONE: AtomicBool = AtomicBool::new(false);
+        let at = std::env::var("BILIKARA_TEST_CAST_PASSING_BREAKS_US");
+        let at = at.ok().and_then(|us| us.parse::<i64>().ok());
+        let reached = at.zip(unit).is_some_and(|(at, unit)| unit.pts_us >= at);
+        if reached && !DONE.swap(true, Ordering::AcqRel) {
+            return Err(ProbeError::BackendFailure("test break".into()));
+        }
+        Ok(())
+    }
 
     /// 25 pictures a second, a key picture every two seconds, decoded as
     /// I P B B P B B and two pictures ahead.
@@ -592,10 +618,20 @@ mod tests {
             height: 720,
             ..wide
         };
-        for (one_size, passes) in [(false, Ok(())), (true, Err("size"))] {
-            let rule = Passes { one_size };
-            assert_eq!(rule.admits(&wide, screen), Ok(()));
-            assert_eq!(rule.admits(&small, screen), passes);
+        let fast = CopiedFacts { level: 42, ..wide };
+        let turned = CopiedFacts {
+            rotation: 90,
+            ..wide
+        };
+        let passes = |one_size, notices| Passes { one_size, notices };
+        let (size, format) = (Err("size"), Err("format"));
+        for (rule, admitted) in [
+            (passes(false, false), [Ok(()); 4]),
+            (passes(true, false), [Ok(()), size, Ok(()), Ok(())]),
+            (passes(true, true), [Ok(()), size, format, format]),
+        ] {
+            let found = [wide, small, fast, turned].map(|song| rule.admits(&song, screen));
+            assert_eq!(found, admitted, "{rule:?}");
         }
     }
 

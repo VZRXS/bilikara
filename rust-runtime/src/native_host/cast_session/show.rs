@@ -565,16 +565,17 @@ pub(super) async fn start(
                 .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 // The songs are H.264, and so must be what joins them.
                 let mpeg2 = matches!(plan.video, Video::Transcode(TranscodeCodec::Mpeg2));
-                if mpeg2 && passes.is_some() {
+                if mpeg2 && passes.is_some_and(|p| !p.notices) {
                     let reason = "composite_unavailable";
                     return Err(ApiError::new(409, "cast_prepare_failed", reason));
                 }
+                let passes = passes.filter(|_| !mpeg2);
                 if passes.is_some() {
                     shared.session.each_segment_stands_alone();
                 }
-                Ok((probe, plan))
+                Ok((probe, plan, passes))
             })();
-            let (probe, plan) = match prepared {
+            let (probe, plan, passes) = match prepared {
                 Ok(prepared) => prepared,
                 Err(e) => {
                     let _ = ready.send(Err(e));
@@ -619,6 +620,7 @@ pub(super) async fn start(
                 screen: (plan.width, plan.height),
                 plan,
                 passes,
+                unpassable: None,
                 sizes: VecDeque::new(),
                 view: None,
                 hub,
@@ -1435,6 +1437,8 @@ struct Generator {
     plan: Plan,
     /// Songs go out undecoded.
     passes: Option<Passes>,
+    /// The song, by incarnation, whose own pictures broke off.
+    unpassable: Option<String>,
     /// The present size of the screens made here.
     screen: (u32, u32),
     /// Of songs, by incarnation; the newest few.
@@ -1992,12 +1996,16 @@ impl Generator {
         let stop = AtomicBool::new(false);
         // A song in its own pictures. What cannot be sent like that is
         // composed, as everything is without `passes`.
+        let incarnation = segment.item.as_ref().map(|i| i.item_incarnation_id.clone());
         let copied = match (&self.passes, &input) {
             (Some(passes), Some(input)) if segment.source == CompositeSource::Play => {
-                let opened = self
-                    .probe
-                    .copied_video(&input.video, segment.start_us, &stop)
-                    .map_err(|_| "codec")
+                let broke = self.unpassable.is_some() && self.unpassable == incarnation;
+                let opened = if broke { Err("broke") } else { Ok(()) }
+                    .and_then(|()| {
+                        self.probe
+                            .copied_video(&input.video, segment.start_us, &stop)
+                            .map_err(|_| "codec")
+                    })
                     .and_then(|video| {
                         passes.admits(&video.facts(), self.screen)?;
                         Ok(video)
@@ -2079,6 +2087,7 @@ impl Generator {
             let times = (facts.start_us, segment.start_us, end_us);
             Passing::new(song, times, facts.reorder_us, compose)
         });
+        let notices = self.passes.is_some_and(|p| p.notices);
         let mut platform_stream = match (&plan.video, &platform_request) {
             (Video::External(compositor), Some(request)) => {
                 match compositor.open(request, &session) {
@@ -2111,7 +2120,7 @@ impl Generator {
                     return Err(ProbeError::Cancelled);
                 }
                 if let Some(song) = &mut passing {
-                    let unit = song.next(leaving.get(), false);
+                    let unit = song.next(leaving.get(), notices && view_ref.needed());
                     if let Some(counts) = song.counts(unit.is_err()) {
                         session.recorder.passed(counts);
                     }
@@ -2474,6 +2483,12 @@ impl Generator {
             Err(_) if deadline.get() => Outcome::Ended,
             Err(_) if reopen.get() => Outcome::Reopen(generated),
             Err(ProbeError::Cancelled) | Err(_) if stop.load(Ordering::Acquire) => {
+                Outcome::Retarget(generated)
+            }
+            // It can still be decoded: the same song goes on composed.
+            Err(e) if copied_facts.is_some() => {
+                eprintln!("[cast] song does not pass, composing it: {e}");
+                self.unpassable = incarnation;
                 Outcome::Retarget(generated)
             }
             Err(e) => {

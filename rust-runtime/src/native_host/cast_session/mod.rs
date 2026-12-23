@@ -506,14 +506,25 @@ impl State {
         }
     }
 
-    /// Which songs join the show in their own pictures: someone chose that for
-    /// this receiver. Untested ones get the benefit of the doubt.
+    /// Which songs join the show in their own pictures. Someone who wants
+    /// only the screens between them composed chose that for this receiver. A
+    /// composited picture does it where nothing is drawn over the song, once a
+    /// test showed that the receiver follows such changes.
     pub(super) fn passes(&self) -> Option<show::passing::Passes> {
         let key = self.selected.as_deref().unwrap_or("");
         let test = (self.profiles.get(key)).and_then(|p| p.test(chrono::Utc::now().timestamp()));
-        (self.picture == Picture::Transitions).then(|| show::passing::Passes {
-            one_size: test.is_some_and(|t| t.size_change == Some(false)),
-        })
+        let follows = test.and_then(|t| t.size_change);
+        match self.picture {
+            Picture::Transitions => Some(show::passing::Passes {
+                one_size: follows == Some(false),
+                notices: false,
+            }),
+            Picture::Composited if follows == Some(true) => Some(show::passing::Passes {
+                one_size: true,
+                notices: true,
+            }),
+            _ => None,
+        }
     }
 
     /// Of the selected receiver's composited picture, in kbit/s.
@@ -1126,6 +1137,27 @@ fn preference_key(renderer: &Renderer) -> Option<String> {
             .collect(),
     )
 }
+/// The connected receiver passed its test: it follows every change.
+#[cfg(test)]
+pub(super) fn learn_fixture(directory: &std::path::Path) {
+    let evidence = bilikara_rust::cast_capability::Evidence {
+        composited: Some(true),
+        size_change: Some(true),
+        live: Some(true),
+        ..Default::default()
+    };
+    with_app(|app| {
+        let cast = &app.native().cast;
+        let key = cast.selected.clone().expect("connected");
+        let receiver = cast.renderers.iter().find(|r| renderer_key(r) == key);
+        let receiver = receiver_fingerprint(receiver.expect("listed"));
+        app.cast_change_profile(directory, &key, |profile, now| {
+            profile.tested = Some(profiles::Tested::new(&evidence, receiver, now));
+        })
+    })
+    .unwrap();
+}
+
 /// Of what a receiver says about itself, besides its name and address: other
 /// firmware may play other things.
 fn receiver_fingerprint(renderer: &Renderer) -> String {
