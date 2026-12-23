@@ -2108,6 +2108,7 @@ async fn play_session(
             state.t3_prep = None;
         }
         state.composite_refusal = state.tested_refusal();
+        state.composite_slower = false;
         state.configure_delivery(&device);
         if let Some(key) = &key {
             device.last_used = chrono::Utc::now().timestamp_millis().max(0) as u64;
@@ -3561,9 +3562,9 @@ async fn room_health(
 
 /// The show that should run: its picture and bit rate, `None` for pure media.
 /// Another one cannot continue a published stream.
-type ShowKind = Option<(Picture, u32)>;
+type ShowKind = Option<(Picture, Quality)>;
 fn target_show(s: &State) -> ShowKind {
-    (s.composite_refusal.is_none() && s.picture.continuous()).then(|| (s.picture, s.bit_rate()))
+    (s.composite_refusal.is_none() && s.picture.continuous()).then(|| (s.picture, s.quality()))
 }
 
 fn wants_show(id: u64) -> bool {
@@ -3867,7 +3868,7 @@ async fn play_show(
                     let cast = &app.native().cast;
                     let wanted = show::Wanted {
                         permits_mpeg2: cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
-                        bit_rate: cast.bit_rate(),
+                        quality: cast.quality(),
                         passes: cast.passes(),
                     };
                     Ok((cast.overlay.clone(), wanted))
@@ -4337,13 +4338,25 @@ async fn play_show(
     }
     drain_http(trace, events, output_ids, None);
     if let Ok(ShowExit::Refused(reason)) = &result {
-        eprintln!("[cast] composited cast refused: {reason}; using pure media");
         let reason = *reason;
         update(id, |s| {
-            s.composite_refusal = Some(reason);
             s.composited = None;
             s.composite_fallback = None;
-            s.mode = s.pure_mode;
+            // Fewer pictures ask less of everything: that comes first.
+            s.composite_slower |= s.quality().frame_rate > FRAME_RATES[0];
+            let slower = target_show(s) != shown;
+            eprintln!(
+                "[cast] composited cast refused: {reason}; using {}",
+                if slower {
+                    "fewer pictures"
+                } else {
+                    "pure media"
+                }
+            );
+            if !slower {
+                s.composite_refusal = Some(reason);
+                s.mode = s.pure_mode;
+            }
         });
     }
     if matches!(result, Ok(ShowExit::Pure)) {

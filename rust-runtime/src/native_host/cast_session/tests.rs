@@ -1624,7 +1624,7 @@ fn a_tested_receiver_gets_what_it_can_play() {
 }
 
 #[test]
-fn a_receivers_bit_rate_and_insistence_are_kept_on_disk() {
+fn a_receivers_quality_and_insistence_are_kept_on_disk() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1644,19 +1644,37 @@ fn a_receivers_bit_rate_and_insistence_are_kept_on_disk() {
     }
     command(json!({"command":"cast.set_device_bit_rate","device_key":key,"bit_rate":12_000}))
         .unwrap();
+    for rate in [json!(50), json!("60"), Value::Null] {
+        let body =
+            json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":rate});
+        assert!(command(body).is_err());
+    }
+    command(json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":60}))
+        .unwrap();
     command(json!({"command":"cast.use_anyway","device_key":key})).unwrap();
     let kept = profiles::Profiles::load(&host.context.directory);
     let profile = kept.get(&key).unwrap();
-    assert_eq!((profile.bit_rate(), profile.anyway), (12_000, true));
+    let chosen = Quality {
+        bit_rate: 12_000,
+        frame_rate: 60,
+    };
+    assert_eq!((profile.quality(), profile.anyway), (chosen, true));
     with_app(|app| {
         let cast = &mut app.native().cast;
         cast.selected = Some(key.clone());
-        assert_eq!(cast.bit_rate(), 12_000);
+        assert_eq!(cast.quality(), chosen);
         // What helps depends on what runs.
         cast.owns_playback = true;
         cast.connected = true;
         cast.mode = Mode::Live;
         cast.composited = Some("companion_h264");
+        assert_eq!(cast.safer(), Some(json!({"frame_rate":30})));
+        // It already failed with as many pictures: the choice itself stays.
+        cast.composite_slower = true;
+        assert_eq!(
+            (cast.quality().frame_rate, cast.quality().bit_rate),
+            (30, 12_000)
+        );
         assert_eq!(cast.safer(), Some(json!({"picture":"pure"})));
         cast.composited = None;
         assert_eq!(cast.safer(), Some(json!({"mode":"file"})));
@@ -6681,7 +6699,13 @@ fn real_test_cards_join_two_sizes_and_measure_the_machine() {
         .unwrap_or_else(|p| p.into_inner());
     let host = Host::with_duration(30);
     host.use_long_media();
-    let cards = show::cards::record(&host.context, 8_000, true, &AtomicBool::new(false)).unwrap();
+    let cards = show::cards::record(
+        &host.context,
+        Quality::default(),
+        true,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     eprintln!("{:?}", cards.machine);
     assert!(cards.machine.with_song && cards.machine.speed_milli > 0);
     assert_eq!(cards.numbers, 2);
@@ -6704,9 +6728,15 @@ fn real_test_cards_join_two_sizes_and_measure_the_machine() {
     }
     // A song that ends within the first card: black instead.
     let host = Host::with_duration(30);
-    let blank = show::cards::record(&host.context, 8_000, true, &AtomicBool::new(false)).unwrap();
+    let blank = show::cards::record(
+        &host.context,
+        Quality::default(),
+        true,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     assert!(!blank.machine.with_song);
     assert_eq!(blank.numbers, cards.numbers);
     let stop = AtomicBool::new(true);
-    assert!(show::cards::record(&host.context, 8_000, true, &stop).is_err());
+    assert!(show::cards::record(&host.context, Quality::default(), true, &stop).is_err());
 }

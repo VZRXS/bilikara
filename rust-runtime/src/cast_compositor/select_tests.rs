@@ -484,6 +484,22 @@ fn cancelling_a_start_returns_at_once_and_releases_everything() {
 }
 
 #[test]
+fn songs_with_more_pictures_may_need_a_higher_level_than_the_first_segment() {
+    let at = |level| Signature {
+        profile: 100,
+        level,
+    };
+    let session = Session::default();
+    session.expect_level(42);
+    assert_eq!(session.signature(), None);
+    assert!(session.admit(at(40)));
+    assert!(session.admit(at(42)) && session.admit(at(31)));
+    assert!(!session.admit(at(51)));
+    // What the companion is asked to continue.
+    assert_eq!(session.signature(), Some(at(42)));
+}
+
+#[test]
 fn signatures_come_from_the_first_parameter_set() {
     let signature = Signature::parse(&key(41).data).unwrap();
     assert_eq!((signature.profile, signature.level), (100, 41));

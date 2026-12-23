@@ -199,7 +199,7 @@ neither converts nor validates them (a native directory copy carries the file
 unchanged). The same storage and Ready boundary applies to `host-network.json`,
 which holds the preferred listener port and same-SSID switch preference, to
 `cast-profiles.json` (what a test found out about each receiver, with its composited
-bit rate and the `transitions` picture; no names or addresses, valid for 180 days
+bit rate, picture rate and the `transitions` picture; no names or addresses, valid for 180 days
 and one receiver description),
 and to the diagnostics-only `cast-session-ends.json` (at most five typed session-end
 summaries of exactly classified trace names and typed numbers, exported after a
@@ -269,6 +269,7 @@ of the song; composed pictures take the song's own reorder delay so that decodin
 go on. The `transitions` picture is the user's choice. The composited picture passes
 songs only for a receiver whose test showed that it follows such changes, and only
 songs of the screens' size; never assume it for an untested one.
+A higher picture rate that fails falls back to the usual one before pure media.
 
 The show's generator never waits for the AppState lock, which a commit holds
 until the checkpoint is on disk. It decides from its last copy; its own

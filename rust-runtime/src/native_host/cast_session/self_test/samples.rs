@@ -364,7 +364,7 @@ pub(in crate::native_host::cast_session) async fn prepare(
 /// The numbered pictures, and how fast this machine made them.
 pub(in crate::native_host::cast_session) async fn cards(
     context: Arc<HostContext>,
-    bit_rate: u32,
+    quality: Quality,
     permits_mpeg2: bool,
     cancel: &CancellationToken,
 ) -> Result<(Arc<Sample>, u8, diag::MachineCheck), SkipReason> {
@@ -372,7 +372,7 @@ pub(in crate::native_host::cast_session) async fn cards(
     let worker_stop = stop.clone();
     let mut task = tokio::task::spawn_blocking(move || {
         let began = std::time::Instant::now();
-        let cards = show::cards::record(&context, bit_rate, permits_mpeg2, &worker_stop)?;
+        let cards = show::cards::record(&context, quality, permits_mpeg2, &worker_stop)?;
         Ok::<_, &'static str>((cards, began.elapsed()))
     });
     let made = tokio::select! {biased;

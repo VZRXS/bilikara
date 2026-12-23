@@ -6,6 +6,7 @@ use crate::dlna::{
     CancellationToken, Renderer,
     diagnostics::{self, SessionTrace},
 };
+use profiles::{FRAME_RATES, Quality};
 use std::sync::Arc;
 
 mod diagnostic_context;
@@ -228,6 +229,8 @@ pub(crate) struct State {
     /// Why a composited picture fell back (`composite_unavailable`,
     /// `composite_source_size`, `l1_unavailable`).
     pub composite_refusal: Option<&'static str>,
+    /// This connection's composited picture failed at the higher picture rate.
+    pub composite_slower: bool,
     // A suspended output retains its worker, renderer and Pure K registration.
     // Existing clients continue to use owns_playback/local_media for playback.
     pub connected: bool,
@@ -471,6 +474,8 @@ impl State {
     fn safer(&self) -> Option<Value> {
         if !self.owns_playback || !self.connected {
             None
+        } else if self.composited.is_some() && self.quality().frame_rate > FRAME_RATES[0] {
+            Some(json!({"frame_rate": FRAME_RATES[0]}))
         } else if self.composited.is_some() {
             Some(json!({"picture": Picture::Pure}))
         } else if self.mode == Mode::Live {
@@ -514,23 +519,30 @@ impl State {
         let key = self.selected.as_deref().unwrap_or("");
         let test = (self.profiles.get(key)).and_then(|p| p.test(chrono::Utc::now().timestamp()));
         let follows = test.and_then(|t| t.size_change);
+        let fast = self.quality().frame_rate > FRAME_RATES[0];
         match self.picture {
             Picture::Transitions => Some(show::passing::Passes {
                 one_size: follows == Some(false),
                 notices: false,
+                fast,
             }),
             Picture::Composited if follows == Some(true) => Some(show::passing::Passes {
                 one_size: true,
                 notices: true,
+                fast,
             }),
             _ => None,
         }
     }
 
-    /// Of the selected receiver's composited picture, in kbit/s.
-    pub(super) fn bit_rate(&self) -> u32 {
+    /// Of the selected receiver's composited picture.
+    pub(super) fn quality(&self) -> Quality {
         let key = self.selected.as_deref().unwrap_or("");
-        self.profiles.bit_rate(key)
+        let mut quality = self.profiles.quality(key);
+        if self.composite_slower {
+            quality.frame_rate = FRAME_RATES[0];
+        }
+        quality
     }
 
     /// For reports: what tests found out about the selected receiver and
@@ -629,7 +641,7 @@ impl State {
             // Host-only: the scanned code's receiver, compared in the Host page
             // with a listed receiver that asked for scan authorization.
             "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
-            "devices":devices,"profiles":self.profiles.snapshot(now),"bit_rates":profiles::BIT_RATES,
+            "devices":devices,"profiles":self.profiles.snapshot(now),"bit_rates":profiles::BIT_RATES,"frame_rates":if show::expected_codec() == "h264" {&FRAME_RATES[..]} else {&[]},
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,
@@ -1073,16 +1085,26 @@ fn change_profile(
     persistent: bool,
     body: &Value,
 ) -> Result<Value, ApiError> {
-    let rate = if body["command"] == "cast.set_device_bit_rate" {
-        let rate = body["bit_rate"].as_u64();
-        let known = rate.and_then(|rate| {
-            let mut offered = profiles::BIT_RATES.into_iter();
-            offered.find(|offer| u64::from(*offer) == rate)
-        });
-        Some(known.ok_or_else(|| ApiError::invalid("Invalid bit rate"))?)
-    } else {
-        None
+    let chosen = |field: &str, offered: &[u32]| {
+        let rate = body[field].as_u64();
+        let known = offered
+            .iter()
+            .find(|offer| rate == Some(u64::from(**offer)));
+        known
+            .copied()
+            .ok_or_else(|| ApiError::invalid("Invalid rate"))
     };
+    let (mut bit_rate, mut frame_rate) = (None, None);
+    match body["command"].as_str() {
+        Some("cast.set_device_bit_rate") => {
+            bit_rate = Some(chosen("bit_rate", &profiles::BIT_RATES)?)
+        }
+        Some("cast.set_device_frame_rate") => {
+            frame_rate = Some(chosen("frame_rate", &FRAME_RATES)?)
+        }
+        _ => {}
+    }
+    let insists = bit_rate.is_none() && frame_rate.is_none();
     let selected = {
         let cast = &app.native().cast;
         cast.owns_playback && cast.selected.as_deref() == Some(key)
@@ -1096,16 +1118,17 @@ fn change_profile(
     }
     app.cast_change_profile(&context.directory, key, |profile, _| {
         profile.transient = !persistent;
-        match rate {
-            Some(rate) => profile.bit_rate = Some(rate),
-            None => profile.anyway = true,
-        }
+        profile.bit_rate = bit_rate.or(profile.bit_rate);
+        profile.frame_rate = frame_rate.or(profile.frame_rate);
+        profile.anyway |= insists;
     })?;
     let preference = app.cast_preferences()?.devices.get(key).cloned();
     let state = &mut app.native().cast;
     if (state.connected || state.owns_playback) && state.selected.as_deref() == Some(key) {
-        let insists = rate.is_none() && state.composite_refusal == Some("receiver_tested");
-        if insists {
+        if frame_rate.is_some() {
+            state.composite_slower = false;
+        }
+        if insists && state.composite_refusal == Some("receiver_tested") {
             state.composite_refusal = None;
             let session = state.session_devices.get(key).cloned();
             state.configure_delivery(&preference.or(session).unwrap_or_default());
@@ -1342,6 +1365,7 @@ pub(super) fn route(
                         | "cast.set_device_learning"
                         | "cast.set_device_picture"
                         | "cast.set_device_bit_rate"
+                        | "cast.set_device_frame_rate"
                         | "cast.use_anyway"
                 )
             )
@@ -1374,7 +1398,7 @@ pub(super) fn route(
             }
             if matches!(
                 body["command"].as_str(),
-                Some("cast.set_device_bit_rate" | "cast.use_anyway")
+                Some("cast.set_device_bit_rate" | "cast.set_device_frame_rate" | "cast.use_anyway",)
             ) {
                 return change_profile(app, context, &key, persistent, body);
             }

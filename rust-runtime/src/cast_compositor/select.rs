@@ -130,6 +130,7 @@ struct Memory {
     signature: Option<Signature>,
     /// The receiver sets its decoder up anew for every segment anyway.
     alone: bool,
+    level: u8,
     encoder: Option<String>,
     suspects: Vec<String>,
 }
@@ -226,12 +227,26 @@ impl Session {
         eprintln!("[cast] overlay {} failed: {}", ran.name(), fault.name());
         next
     }
+    /// What later segments have to continue.
     pub(crate) fn signature(&self) -> Option<Signature> {
-        self.with(|m| m.signature)
+        self.with(|m| {
+            m.signature.map(|first| Signature {
+                level: first.level.max(m.level),
+                ..first
+            })
+        })
     }
     /// Records the first signature; later ones must continue it.
     pub(crate) fn admit(&self, signature: Signature) -> bool {
-        self.with(|m| m.alone || signature.continues(*m.signature.get_or_insert(signature)))
+        self.with(|m| {
+            m.signature.get_or_insert(signature);
+        });
+        let published = self.signature().expect("recorded");
+        self.with(|m| m.alone) || signature.continues(published)
+    }
+    /// Songs of this output can need up to this level.
+    pub(crate) fn expect_level(&self, level: u8) {
+        self.with(|m| m.level = level);
     }
     /// Songs with parameters of their own lie between the segments made here:
     /// those need not fit each other.

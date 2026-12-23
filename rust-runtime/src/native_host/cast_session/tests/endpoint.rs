@@ -1028,6 +1028,29 @@ fn l2_producer_exit_with_healthy_listener_only_disables_output() {
     assert_eq!(count(&receiver, "Stop"), 0);
 }
 
+/// The receiver is told to take no more addresses while the show restarts at
+/// 60 pictures: 30 come first, pure media after that, and the choice stays.
+#[test]
+#[ignore = "real composited cast and loopback listener"]
+fn l2_refused_pictures_are_halved_before_the_show_is_given_up() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, _) = l2_session(false, true);
+    let key = host.snapshot()["cast"]["selected"].clone();
+    let sets = count(&receiver, "SetAVTransportURI");
+    receiver.state.lock().unwrap().fault_on = Some("SetAVTransportURI");
+    let choose = json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":60});
+    host.post("/api/cast/command", choose).unwrap();
+    let pure = host.wait(|s| s["media_output"]["composite_reason"] == "receiver_rejected");
+    assert_eq!(pure["media_output"]["composite_slower"], true);
+    assert_eq!(pure["cast"]["connected"], true);
+    // One address at 60, one at 30, and at least one of pure media.
+    host.wait(|_| count(&receiver, "SetAVTransportURI") >= sets + 3);
+    let row = &pure["cast"]["profiles"][key.as_str().unwrap()];
+    assert_eq!(row["frame_rate"], 60);
+}
+
 #[test]
 #[ignore = "real composited cast and loopback listener"]
 fn l2_pause_grace_allows_yield_and_disconnect() {

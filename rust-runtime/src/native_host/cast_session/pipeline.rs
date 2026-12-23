@@ -20,8 +20,7 @@ pub(super) async fn run(context: Arc<HostContext>, cancel: &CancellationToken) -
     match result {
         Ok(()) => {
             // Beside the local preview, so the measured speed is a cautious one.
-            let rate = profiles::BIT_RATES[0];
-            let made = self_test::samples::cards(context, rate, true, cancel).await;
+            let made = self_test::samples::cards(context, Quality::default(), true, cancel).await;
             if cancel.is_cancelled() {
                 return json!({"ok":false,"code":"cast_cancelled","sample_b":sample_b});
             }

@@ -211,6 +211,7 @@ impl State {
                 else if self.l1 {"direct"} else if self.mode == Mode::File {"remux"} else {"file_required"},
             "picture":self.picture,"composite_encoder":self.composited,
             "composite_reason":if self.connected {self.composite_refusal} else {None},
+            "composite_slower":self.connected && self.composite_slower,
             "receiver_capabilities":if self.connected {self.receiver_capabilities()} else {Value::Null},
             "stream_generation":self.generation.max(self.room_generation),"producer_eof":false,"preview_tail_sequence":null,
             "offset_mode":match self.offset_mode {bilikara_rust::output_audio::OffsetMode::Splice=>"splice",bilikara_rust::output_audio::OffsetMode::Gradual=>"gradual"},"last_error":self.output_error(),

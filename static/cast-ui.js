@@ -135,10 +135,10 @@
   }
   function paintSafer(){
     if(safer&&safer.context!==saferContext())safer=null;
-    const apply=byId("cast-safer-apply"),name=safer?.choice.picture?"cast.picture.pure":"cast.mode.file";
+    const apply=byId("cast-safer-apply"),name=safer?.choice.frame_rate?t("cast.frames.each",{count:safer.choice.frame_rate}):t(safer?.choice.picture?"cast.picture.pure":"cast.mode.file");
     byId("cast-safer").hidden=!safer;
-    text(byId("cast-safer-text"),safer?t("cast.safer.text",{name:t(name)}):"");
-    text(apply,safer?t(actions.has(apply)?"cast.working":"cast.safer.apply",{name:t(name)}):"");
+    text(byId("cast-safer-text"),safer?t("cast.safer.text",{name}):"");
+    text(apply,safer?t(actions.has(apply)?"cast.working":"cast.safer.apply",{name}):"");
     apply.disabled=pending||actions.has(apply)||Boolean(cast().busy);
   }
   async function setDeviceMode(device_key,mode,command="cast.set_device_mode",field="mode"){
@@ -420,10 +420,11 @@
       let row=rows.get(device.device_key);
       if(!row){
         row=document.createElement("section");row.className="cast-device";row.dataset.castDevice=device.device_key;
-        row.innerHTML='<div class="cast-room-line"><h4></h4><button type="button" class="toolbar-button cast-action" data-cast-connect></button></div><p class="cast-mode-label"></p><div class="request-subview-tabs cast-modes" role="group"></div><p class="cast-mode-label cast-picture-label"></p><div class="request-subview-tabs cast-pictures" role="group"></div><p class="cast-mode-label cast-picture-hint" hidden></p><p class="cast-mode-label cast-rate-label"></p><div class="request-subview-tabs cast-rates" role="group"></div><p class="cast-mode-label cast-found" hidden></p><button type="button" class="toolbar-button cast-action" data-cast-anyway hidden></button><button type="button" class="toolbar-button cast-action" data-cast-compatibility-test hidden></button>';
+        row.innerHTML='<div class="cast-room-line"><h4></h4><button type="button" class="toolbar-button cast-action" data-cast-connect></button></div><p class="cast-mode-label"></p><div class="request-subview-tabs cast-modes" role="group"></div><p class="cast-mode-label cast-picture-label"></p><div class="request-subview-tabs cast-pictures" role="group"></div><p class="cast-mode-label cast-picture-hint" hidden></p><p class="cast-mode-label cast-rate-label"></p><div class="request-subview-tabs cast-rates" role="group"></div><p class="cast-mode-label cast-frame-label"></p><div class="request-subview-tabs cast-frames" role="group"></div><p class="cast-mode-label cast-found" hidden></p><button type="button" class="toolbar-button cast-action" data-cast-anyway hidden></button><button type="button" class="toolbar-button cast-action" data-cast-compatibility-test hidden></button>';
         row.querySelector("[data-cast-connect]").dataset.castConnect=device.device_key;
         for(const mode of ["auto","file","live"]){const button=document.createElement("button");button.type="button";button.dataset.castMode=mode;row.querySelector(".cast-modes").append(button);}
         for(const rate of value.bit_rates||[]){const button=document.createElement("button");button.type="button";button.dataset.castRate=rate;row.querySelector(".cast-rates").append(button);}
+        for(const rate of value.frame_rates||[]){const button=document.createElement("button");button.type="button";button.dataset.castFrames=rate;row.querySelector(".cast-frames").append(button);}
         row.querySelector(".cast-rates").append(...[...row.querySelector(".cast-rates").children].sort((a,b)=>a.dataset.castRate-b.dataset.castRate));
         for(const picture of ["pure","transitions","composited"]){const button=document.createElement("button");button.type="button";button.dataset.castPicture=picture;row.querySelector(".cast-pictures").append(button);}
         rows.set(device.device_key,row);byId("cast-devices").append(row);
@@ -468,6 +469,13 @@
       for(const button of rates.querySelectorAll("button")){
         button.disabled=Boolean(preferencesBlocked);button.setAttribute("aria-pressed",String(chosenRate===button.dataset.castRate));
         text(button,actions.has(button)?t("cast.working"):`${button.dataset.castRate/1000} Mbps`);
+      }
+      const frames=row.querySelector(".cast-frames"),frameLabel=row.querySelector(".cast-frame-label"),chosenFrames=String(profile?.frame_rate||value.frame_rates?.[0]);
+      frames.hidden=frameLabel.hidden=picture!=="composited"||!frames.childElementCount;
+      text(frameLabel,t(selected&&output?.composite_slower?"cast.frames.slower":"cast.frames"));frames.setAttribute("aria-label",t("cast.frames"));
+      for(const button of frames.querySelectorAll("button")){
+        button.disabled=Boolean(preferencesBlocked);button.setAttribute("aria-pressed",String(chosenFrames===button.dataset.castFrames));
+        text(button,actions.has(button)?t("cast.working"):t("cast.frames.value",{count:button.dataset.castFrames}));
       }
       const found=row.querySelector(".cast-found"),tested=window.BilikaraCastSelfTest?.findings(t,profile?.tested)||"";
       text(found,tested?t("cast.found.line",{list:tested}):"");found.hidden=!tested;
@@ -895,6 +903,7 @@
   byId("cast-safer-apply").addEventListener("click",event=>void action(event.currentTarget,async()=>{
     const {device_key,choice}=safer;
     if(choice.picture)await setDeviceMode(device_key,choice.picture,"cast.set_device_picture","picture");
+    else if(choice.frame_rate)await setDeviceMode(device_key,choice.frame_rate,"cast.set_device_frame_rate","frame_rate");
     else await setDeviceMode(device_key,choice.mode);
     offerSafer(null);
   }));
@@ -927,6 +936,7 @@
     if(button.hasAttribute("data-cast-compatibility-test")){selfTest?.open(button,row.dataset.castDevice);return;}
     void action(button,()=>button.dataset.castMode?setDeviceMode(row.dataset.castDevice,button.dataset.castMode)
       :button.dataset.castPicture?setDeviceMode(row.dataset.castDevice,button.dataset.castPicture,"cast.set_device_picture","picture")
+      :button.dataset.castFrames?setDeviceMode(row.dataset.castDevice,Number(button.dataset.castFrames),"cast.set_device_frame_rate","frame_rate")
       :button.dataset.castRate?setDeviceMode(row.dataset.castDevice,Number(button.dataset.castRate),"cast.set_device_bit_rate","bit_rate")
       :button.hasAttribute("data-cast-anyway")?setDeviceMode(row.dataset.castDevice,true,"cast.use_anyway","anyway")
       :castAction("connect",{device_key:row.dataset.castDevice}));
