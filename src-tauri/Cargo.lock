@@ -299,6 +299,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "zeno",
  "webpki-root-certs",
  "windows 0.61.3",
  "windows-sys 0.61.2",

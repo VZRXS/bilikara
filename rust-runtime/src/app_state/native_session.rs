@@ -647,6 +647,8 @@ pub(crate) struct NativeCastInput {
 pub(crate) struct NativeCastQueue {
     /// Up to `limit` upcoming items after the current one, in order.
     pub upcoming: Vec<PlaylistItem>,
+    /// All of them.
+    pub waiting: usize,
     pub advance_delay_seconds: i32,
 }
 
@@ -1539,6 +1541,7 @@ impl AppState {
             .ok_or_else(|| ApiError::new(503, "state_unavailable", "Host is not initialized"))?;
         Ok(NativeCastQueue {
             upcoming: data.playlist.iter().take(limit).cloned().collect(),
+            waiting: data.playlist.len(),
             advance_delay_seconds: data.player_settings.song_advance_delay_seconds,
         })
     }

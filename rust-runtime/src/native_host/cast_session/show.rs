@@ -21,7 +21,7 @@ use crate::experimental_libav::{
 };
 use bilikara_rust::codec_selection::CodecSide;
 use bilikara_rust::output_audio::OffsetMode;
-use overlay::Card;
+use overlay::{Cache, Card, Song};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64};
@@ -983,19 +983,91 @@ fn countdown_seconds(until_us: i64, session_us: i64) -> u32 {
     ((until_us - session_us).max(1) as u64).div_ceil(1_000_000) as u32
 }
 
+/// The song of a part keeps the song's own title, as the page shows it.
+fn song_title(item: &PlaylistItem) -> String {
+    let title = item_title(item);
+    let mut song = title.trim();
+    for part in std::iter::once(&item.part_title).chain(&item.selected_parts) {
+        let part = part.trim();
+        if let Some(rest) = song.strip_suffix(part).filter(|_| !part.is_empty()) {
+            let rest = rest.trim_end();
+            song = rest
+                .strip_suffix(['-', '–', '—', '·', '|', '/'])
+                .unwrap_or(rest)
+                .trim_end();
+        }
+    }
+    if song.is_empty() { title } else { song.into() }
+}
+
+/// The length of the page an item plays; 0 when unknown.
+fn song_seconds(item: &PlaylistItem) -> u32 {
+    let page = [item.page, item.video_page]
+        .into_iter()
+        .chain(item.selected_pages.first().copied())
+        .find(|page| *page > 0)
+        .unwrap_or_default();
+    let of = |pages: &[i64], durations: &[i64]| {
+        let index = pages.iter().position(|p| *p == page).unwrap_or(0);
+        durations.get(index).copied().filter(|d| *d > 0)
+    };
+    of(&item.selected_pages, &item.selected_durations)
+        .or_else(|| of(&item.available_pages, &item.available_durations))
+        .and_then(|d| u32::try_from(d).ok())
+        .unwrap_or_default()
+}
+
+fn song_of(item: &PlaylistItem) -> Song {
+    Song {
+        title: song_title(item),
+        requester: item.requester_name.clone(),
+        seconds: song_seconds(item),
+        cache: match item.cache_status.as_str() {
+            "ready" => Cache::Ready,
+            "failed" => Cache::Failed,
+            _ => Cache::Pending,
+        },
+    }
+}
+
+/// The songs after the next one that the card lists.
+const LISTED: usize = 5;
+
+/// `later` are the songs after `next`; `waiting` counts all of those.
 fn next_card(
     next: Option<&PlaylistItem>,
-    later: Vec<String>,
+    later: &[PlaylistItem],
+    (waiting, songs): (usize, usize),
     until_us: i64,
     offset_us: i64,
+    delay_seconds: i32,
 ) -> Card {
     // Both compositors can draw before the first mux callback.
+    let seconds = countdown_seconds(until_us, offset_us);
+    let listed: Vec<Song> = later.iter().take(LISTED).map(song_of).collect();
     Card::Next {
-        title: next.map(item_title),
-        requester: next.map(|i| i.requester_name.clone()).unwrap_or_default(),
-        seconds: countdown_seconds(until_us, offset_us),
-        later,
+        next: next.map(song_of),
+        seconds,
+        total_seconds: u32::try_from(delay_seconds).unwrap_or(0).max(seconds),
+        more: waiting.saturating_sub(listed.len()),
+        later: listed,
+        songs,
     }
+}
+
+/// The companion outputs the source rate, halved until it is at most `FPS`.
+/// A container's packet count is only close to it.
+fn picture_us(packets: u64, duration_us: i64) -> u32 {
+    let shortest = 1_000_000 * u64::from(FPS.1) / u64::from(FPS.0);
+    let duration = u64::try_from(duration_us).unwrap_or(0);
+    let mut us = duration.checked_div(packets).unwrap_or(0);
+    if !(1_000_000 / 240..=1_000_000).contains(&us) {
+        return shortest as u32;
+    }
+    while us < shortest * 97 / 100 {
+        us *= 2;
+    }
+    us as u32
 }
 
 impl Generator {
@@ -1011,7 +1083,8 @@ impl Generator {
                 self.plan.width,
                 self.plan.height,
             )
-            .observed_by(self.shared.session.clone()),
+            .observed_by(self.shared.session.clone())
+            .animated(),
         );
         overlay::prewarm(self.context.assets.clone());
         self.view = Some(view);
@@ -1165,7 +1238,7 @@ impl Generator {
             // The Host moved on to a song that is not ready: wait for it.
             *machine = None;
         }
-        let queue = app.native_cast_queue(4)?;
+        let queue = app.native_cast_queue(LISTED + 1)?;
         let watched = watch_of(&snap);
         let card_segment = |card: Card, until_us: Option<i64>| -> Result<Segment, ApiError> {
             Ok(Segment {
@@ -1187,18 +1260,17 @@ impl Generator {
                 } else {
                     current.as_ref()
                 };
+                let later = &queue.upcoming[usize::from(advance).min(queue.upcoming.len())..];
+                let waiting = queue.waiting.saturating_sub(usize::from(advance));
+                let songs = queue.waiting + usize::from(current.is_some());
                 card_segment(
                     next_card(
                         next,
-                        queue
-                            .upcoming
-                            .iter()
-                            .skip(usize::from(advance))
-                            .take(3)
-                            .map(item_title)
-                            .collect(),
+                        later,
+                        (waiting, songs),
                         until_us,
                         self.offset_us,
+                        queue.advance_delay_seconds,
                     ),
                     Some(until_us),
                 )
@@ -1263,6 +1335,7 @@ impl Generator {
                 {
                     Ok(facts) => {
                         let end_us = facts.source_start_us.max(0) + facts.duration_us;
+                        view.set_frame_time(picture_us(facts.packets, facts.duration_us));
                         *self
                             .shared
                             .duration
@@ -1283,7 +1356,10 @@ impl Generator {
                     }
                 }
             }
-            _ => segment.start_us + STILL_US,
+            _ => {
+                view.set_frame_time(1_000_000 * FPS.1 / FPS.0);
+                segment.start_us + STILL_US
+            }
         };
         if segment.start_us >= end_us {
             return Outcome::Ended;
@@ -1965,8 +2041,74 @@ mod tests {
             (3_000_000, 1),
             (3_021_333, 1),
         ] {
-            let card = next_card(None, vec![], until, offset + elapsed);
+            let card = next_card(None, &[], (0, 0), until, offset + elapsed, 3);
             assert!(matches!(card, Card::Next { seconds, .. } if seconds == expected));
+        }
+    }
+
+    #[test]
+    fn the_next_card_names_songs_the_way_the_page_does() {
+        let item = |display_title: &str, status: &str| -> PlaylistItem {
+            serde_json::from_value(serde_json::json!({
+                "id": "a", "original_url": "", "resolved_url": "", "bvid": "", "aid": 0, "cid": 0,
+                "page": 2, "title": "歌曲", "part_title": "P2 现场", "display_title": display_title,
+                "cover_url": "", "embed_url": "", "requester_name": "A", "cache_status": status,
+                "selected_pages": [1, 2], "selected_durations": [100, 261],
+                "available_pages": [1, 2, 3], "available_durations": [100, 9, 300],
+            }))
+            .unwrap()
+        };
+        for (display, shown) in [
+            ("歌曲 - P2 现场", "歌曲"),
+            ("歌曲", "歌曲"),
+            ("P2 现场", "P2 现场"),
+            ("", "歌曲"),
+        ] {
+            assert_eq!(song_title(&item(display, "ready")), shown);
+        }
+        let mut song = item("歌曲", "ready");
+        assert_eq!(song_seconds(&song), 261);
+        song.selected_durations.clear();
+        assert_eq!(song_seconds(&song), 9);
+        song.available_durations.clear();
+        assert_eq!(song_seconds(&song), 0);
+        for (status, cache) in [
+            ("ready", Cache::Ready),
+            ("failed", Cache::Failed),
+            ("downloading", Cache::Pending),
+        ] {
+            assert_eq!(song_of(&item("", status)).cache, cache);
+        }
+        // Seven songs wait behind the next one, and one is just ending.
+        let later: Vec<_> = (0..6).map(|_| item("歌曲", "ready")).collect();
+        let card = next_card(later.first(), &later, (7, 9), 3_000_000, 0, 8);
+        let Card::Next {
+            seconds,
+            total_seconds,
+            later,
+            more,
+            songs,
+            ..
+        } = card
+        else {
+            panic!("a next card");
+        };
+        assert_eq!((seconds, total_seconds), (3, 8));
+        assert_eq!((later.len(), more, songs), (LISTED, 2, 9));
+    }
+
+    #[test]
+    fn a_picture_lasts_as_long_as_the_companion_shows_it() {
+        for (packets, seconds, expected) in [
+            (900, 30, 33_333),
+            (901, 30, 33_296),
+            (1800, 30, 33_332),
+            (1500, 30, 40_000),
+            (720, 30, 41_666),
+            (0, 30, 33_333),
+            (900, 0, 33_333),
+        ] {
+            assert_eq!(picture_us(packets, seconds * 1_000_000), expected);
         }
     }
 
@@ -2046,7 +2188,11 @@ mod tests {
 
     // Test-only decoder, independent of OverlaySource::read. Count actual
     // pictures so two reads per slot cannot silently double the countdown rate.
-    fn decoded_countdown_changes(ts: Vec<u8>, references: &[Vec<u8>]) -> Vec<(usize, usize)> {
+    fn decoded_countdown_changes(
+        ts: Vec<u8>,
+        references: &[Vec<u8>],
+        (top, rows): (u32, u32),
+    ) -> Vec<(usize, usize)> {
         use std::io::Write;
         use std::process::{Command, Stdio};
         let mut decoder = Command::new(
@@ -2066,7 +2212,7 @@ mod tests {
             "-vsync",
             "0",
             "-vf",
-            "crop=320:20:0:76",
+            &format!("crop=320:{rows}:0:{top}"),
             "-pix_fmt",
             "gray",
             "-f",
@@ -2082,11 +2228,11 @@ mod tests {
         let output = decoder.wait_with_output().unwrap();
         writer.join().unwrap().unwrap();
         assert!(output.status.success());
-        const SIZE: usize = 320 * 20;
-        assert_eq!(output.stdout.len(), 90 * SIZE);
+        let size = 320 * rows as usize;
+        assert_eq!(output.stdout.len(), 90 * size);
         let mut changes = Vec::new();
         let mut last = None;
-        for (index, pixels) in output.stdout.chunks_exact(SIZE).enumerate() {
+        for (index, pixels) in output.stdout.chunks_exact(size).enumerate() {
             // MPEG-2 is lossy. Match the decoded line to the nearest
             // separately rasterized number by squared luma error.
             let number = (1..=3)
@@ -2121,17 +2267,27 @@ mod tests {
         let view = overlay::View::new(hub, Arc::new(|_| None), 320, 180);
         let card = |seconds| {
             Some(Card::Next {
-                title: Some("Next".into()),
-                requester: String::new(),
+                next: Some(Song {
+                    title: "Next".into(),
+                    ..Song::default()
+                }),
                 seconds,
+                total_seconds: 3,
                 later: vec![],
+                more: 0,
+                songs: 1,
             })
         };
+        // The rows of the countdown, wherever the card puts them.
+        view.begin_segment(card(3), Some(3_000_000));
+        let (top, rows) = view.countdown_rows();
+        view.begin_segment(None, None);
         let references = (1..=3)
             .map(|n| {
                 view.set_card(card(n));
                 let rgba = view.refresh(0).unwrap().unwrap().1;
-                rgba[76 * 320 * 4..96 * 320 * 4]
+                let row = 320 * 4;
+                rgba[top as usize * row..(top + rows) as usize * row]
                     .chunks_exact(4)
                     .map(|p| {
                         ((30 * u32::from(p[0]) + 59 * u32::from(p[1]) + 11 * u32::from(p[2])) / 100)
@@ -2174,7 +2330,7 @@ mod tests {
         assert_eq!(report.overlays, 3);
         assert_eq!(report.video_packets, 90);
         assert_eq!(
-            decoded_countdown_changes(ts, &references),
+            decoded_countdown_changes(ts, &references, (top, rows)),
             [(0, 3), (30, 2), (60, 1)]
         );
     }
@@ -2201,13 +2357,171 @@ mod tests {
         }
     }
 
+    /// What happens to the notices during a measured transcode.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Script {
+        Still,
+        /// Someone keeps turning the volume: one card changes.
+        Changing,
+        /// They enter, stay for a moment and leave, as on the Audience page.
+        Moving,
+    }
+
+    /// An opaque patch of one colour in the middle of the picture.
+    struct Patch([u8; 3]);
+    impl composite::OverlaySource for Patch {
+        fn read(
+            &self,
+            generation: &mut u64,
+            rgba: &mut [u8],
+            width: u32,
+            height: u32,
+            _: &mut composite::OverlayRegions,
+        ) -> Result<(), ProbeError> {
+            if *generation == 0 {
+                let [red, green, blue] = self.0;
+                for y in height / 4..height * 3 / 4 {
+                    for x in width / 4..width * 3 / 4 {
+                        let at = (y * width + x) as usize * 4;
+                        rgba[at..at + 4].copy_from_slice(&[red, green, blue, 255]);
+                    }
+                }
+                *generation = 1;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the same-build cast companion and fixture FFmpeg"]
+    fn overlay_colours_follow_the_matrix_the_stream_is_tagged_with() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        const COLOUR: [u8; 3] = [220, 40, 60];
+        // Luma weights of red and blue.
+        let bt601 = (0.299, 0.114);
+        let bt709 = (0.2126, 0.0722);
+        let ffmpeg = || {
+            let mut command = Command::new(
+                std::env::var_os("BILIKARA_TEST_FIXTURE_FFMPEG").unwrap_or_else(|| "ffmpeg".into()),
+            );
+            command.args(["-nostdin", "-hide_banner"]);
+            command
+        };
+        let probe = media::probe().unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures");
+        let directory =
+            std::env::temp_dir().join(format!("bilikara-overlay-matrix-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        // The H.273 code of the source, the output, what the stream says.
+        for (code, (width, height), name, matrix, other) in [
+            (Some(6), (1280, 720), "smpte170m", bt601, bt709),
+            (Some(1), (1280, 720), "bt709", bt709, bt601),
+            (Some(1), (640, 360), "bt709", bt709, bt601),
+            (None, (1280, 720), "bt709", bt709, bt601),
+            (None, (640, 360), "smpte170m", bt601, bt709),
+        ] {
+            let case = (code, width, height);
+            let video = match code {
+                None => fixtures.join("keyframes-30s.mp4"),
+                Some(code) => {
+                    let tagged = directory.join(format!("tagged-{code}.mp4"));
+                    let status = ffmpeg()
+                        .args(["-v", "error", "-y", "-i"])
+                        .arg(fixtures.join("keyframes-30s.mp4"))
+                        .args(["-map", "0:v:0", "-c", "copy", "-bsf:v"])
+                        .arg(format!(
+                            "h264_metadata=colour_primaries={code}:transfer_characteristics={code}:matrix_coefficients={code}"
+                        ))
+                        .arg(&tagged)
+                        .status()
+                        .expect("test fixture FFmpeg");
+                    assert!(status.success());
+                    tagged
+                }
+            };
+            let mut ts = Vec::new();
+            probe
+                .render_composited_ts_with_events(
+                    Some(&video),
+                    &[&fixtures.join("audio-30s.m4a")],
+                    0,
+                    &AtomicBool::new(false),
+                    &mut |event| {
+                        if let Event::Data { bytes, .. } = event {
+                            ts.extend_from_slice(bytes);
+                        }
+                        true
+                    },
+                    &mut || Ok(neutral_control()),
+                    Composite {
+                        video: CompositeVideo::Transcode {
+                            codec: TranscodeCodec::Mpeg2,
+                            width,
+                            height,
+                        },
+                        source: CompositeSource::Play,
+                        fps: FPS,
+                        bit_rate: 7_500_000,
+                        end_us: 500_000,
+                        overlay: Some(&Patch(COLOUR)),
+                        options: Default::default(),
+                    },
+                )
+                .unwrap();
+            let stream = directory.join("out.ts");
+            std::fs::File::create(&stream)
+                .unwrap()
+                .write_all(&ts)
+                .unwrap();
+            let decoded = ffmpeg()
+                .args(["-v", "info", "-i"])
+                .arg(&stream)
+                .args(["-map", "0:v:0", "-frames:v", "1"])
+                .args(["-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .expect("test fixture FFmpeg");
+            let said = String::from_utf8_lossy(&decoded.stderr);
+            let input = said.lines().find(|l| l.contains("Video: mpeg2video"));
+            assert!(
+                input.is_some_and(|line| line.contains(name)),
+                "{case:?}: {input:?}"
+            );
+            let (w, h) = (width as usize, height as usize);
+            assert_eq!(decoded.stdout.len(), w * h * 3 / 2);
+            let sample = |plane: usize| -> f64 {
+                f64::from(match plane {
+                    0 => decoded.stdout[h / 2 * w + w / 2],
+                    _ => decoded.stdout[w * h + (plane - 1) * w * h / 4 + h / 4 * (w / 2) + w / 4],
+                })
+            };
+            let error = |(kr, kb): (f64, f64)| {
+                let luma = (sample(0) - 16.) / 219.;
+                let (cb, cr) = ((sample(1) - 128.) / 112., (sample(2) - 128.) / 112.);
+                let (red, blue) = (luma + cr * (1. - kr), luma + cb * (1. - kb));
+                let green = (luma - kr * red - kb * blue) / (1. - kr - kb);
+                [red, green, blue]
+                    .into_iter()
+                    .zip(COLOUR)
+                    .map(|(shown, meant)| (shown * 255. - f64::from(meant)).abs())
+                    .fold(0., f64::max)
+            };
+            assert!(error(matrix) < 4., "{case:?}: off by {}", error(matrix));
+            assert!(error(other) > 12., "{case:?}: the matrices must differ");
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     /// One transcode of `video` with the given notices, as the show runs it.
     fn measured(
         probe: &LibavMetadataProbe,
         (codec, source, [video, audio]): (TranscodeCodec, CompositeSource, [&std::path::Path; 2]),
         (width, height): (u32, u32),
         end_us: i64,
-        (count, changing): (usize, bool),
+        (count, script): (usize, Script),
         (timing, regional): (bool, bool),
         options: TranscodeOptions<'_>,
     ) -> (
@@ -2217,9 +2531,13 @@ mod tests {
         Option<Failure>,
     ) {
         let session = Arc::new(Session::new(telemetry::Recorder::new(timing)));
-        let view = &overlay::View::new(notices(count), Arc::new(|_| None), width, height)
+        let view = overlay::View::new(notices(count), Arc::new(|_| None), width, height)
             .observed_by(session.clone())
             .regional(regional);
+        let view = &match script {
+            Script::Moving => view.animated(),
+            _ => view,
+        };
         let hub = view.hub().clone();
         let mut packets = 0;
         let observer = TranscodeRecorder {
@@ -2244,10 +2562,13 @@ mod tests {
             &mut |event| {
                 if let Event::Data { bytes, .. } = event {
                     ts.extend_from_slice(bytes);
-                    // Someone keeps turning the volume: one card changes.
                     packets += 1;
-                    if changing && packets % 8 == 0 {
-                        hub.set(notice_model(count, &format!("{}%", packets / 8 % 100)));
+                    match script {
+                        Script::Changing if packets % 8 == 0 => {
+                            hub.set(notice_model(count, &format!("{}%", packets / 8 % 100)));
+                        }
+                        Script::Moving if packets == 80 => hub.set(overlay::Model::default()),
+                        _ => {}
                     }
                 }
                 true
@@ -2286,6 +2607,7 @@ mod tests {
     fn notice_model(count: usize, volume: &str) -> overlay::Model {
         let entry = |key: &str, value: &str| overlay::Feedback {
             key: key.into(),
+            kind: None,
             label: "音量".into(),
             value: value.into(),
             expires_at_ms: u64::MAX,
@@ -2301,7 +2623,7 @@ mod tests {
                 .into_iter()
                 .take(count.saturating_sub(1))
                 .collect(),
-            labels: None,
+            ..Default::default()
         }
     }
 
@@ -2330,7 +2652,14 @@ mod tests {
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(4);
         let regional = std::env::var_os("BILIKARA_CAST_LAYERS").is_none_or(|v| v != "off");
-        for (count, changing) in [(0, false), (1, false), (3, false), (3, true)] {
+        for (count, script) in [
+            (0, Script::Still),
+            (1, Script::Still),
+            (3, Script::Still),
+            (3, Script::Changing),
+            (3, Script::Moving),
+        ] {
+            let changing = script != Script::Still;
             let run = |timing, regional| {
                 let begun = Instant::now();
                 let (result, ts, report, failure) = measured(
@@ -2342,7 +2671,7 @@ mod tests {
                     ),
                     size,
                     seconds * 1_000_000,
-                    (count, changing),
+                    (count, script),
                     (timing, regional),
                     TranscodeOptions::default(),
                 );
@@ -2354,7 +2683,7 @@ mod tests {
             println!(
                 "BASELINE {}",
                 serde_json::json!({
-                    "notices": count, "changing": changing, "size": [size.0, size.1], "media_ms": seconds * 1000,
+                    "notices": count, "script": format!("{script:?}").to_lowercase(), "size": [size.0, size.1], "media_ms": seconds * 1000,
                     "wall_ms": elapsed.as_millis() as u64, "profile": if cfg!(debug_assertions) {"debug"} else {"release"},
                     "report": report,
                 })
@@ -2363,7 +2692,11 @@ mod tests {
             assert!(report.frame_faults.is_empty(), "{:?}", report.frame_faults);
             assert_eq!(report.frame_storage, Some("cpu_planes"));
             assert!(report.newest_decoded_us >= report.newest_sent_us);
-            if changing {
+            if script == Script::Moving {
+                // The toast takes 16 pictures in and 15 out, half a second each;
+                // the cards move within those.
+                assert_eq!(report.counters.overlay_updates, 31);
+            } else if changing {
                 assert!(report.counters.overlay_updates > 5);
             } else {
                 assert_eq!(report.counters.overlay_updates, u64::from(count > 0));
@@ -2407,7 +2740,7 @@ mod tests {
             ),
             size,
             1_000_000,
-            (0, false),
+            (0, Script::Still),
             (true, true),
             TranscodeOptions::default(),
         );
@@ -2434,7 +2767,7 @@ mod tests {
                     (TranscodeCodec::Mpeg2, source, [&video, &audio]),
                     size,
                     2_000_000,
-                    (notices, false),
+                    (notices, Script::Still),
                     (timing, true),
                     TranscodeOptions::default(),
                 );
@@ -2478,7 +2811,7 @@ mod tests {
                 (TranscodeCodec::H264, source, [&inputs[0], &inputs[1]]),
                 (160, 90),
                 1_000_000,
-                (2, false),
+                (2, Script::Still),
                 (true, true),
                 TranscodeOptions {
                     switches: Switches { mf_nv12 },

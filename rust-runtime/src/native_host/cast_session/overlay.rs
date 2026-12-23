@@ -2,8 +2,9 @@
 //! view-model (display-ready strings and expiry times); this module keeps the
 //! latest one and rasterizes what is visible at production time into
 //! premultiplied RGBA at the output size. Only content changes re-render.
-//! A simulated mirror: same content and placement as the Audience window,
-//! not its pixels or animations. A continuous cast also draws full-frame
+//! A simulated mirror of the Audience window: its content, theme, layout and
+//! notice motion, without the blurred video behind translucent surfaces,
+//! which would need the picture. A continuous cast also draws full-frame
 //! cards (next song, waiting, paused, failed) chosen by its producer, with
 //! labels the Host localizes.
 use crate::cast_compositor::{
@@ -16,18 +17,26 @@ use crate::experimental_libav::{
     live_audio::{OverlayRegions, OverlaySource},
 };
 use crate::native_host::{ApiError, AssetSource};
-use cosmic_text::{
-    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap, fontdb,
-};
+use cosmic_text::{FontSystem, SwashCache, fontdb};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, OnceLock};
 
 mod layers;
+mod motion;
+mod paint;
+mod stage;
+mod theme;
 use layers::{Layer, Layers, Rect};
+use motion::{Notice, Notices, Sprite};
+use paint::{Canvas, Fonts};
+use stage::{Backdrop, Icon, Piece, Scale};
+pub(crate) use stage::{Cache, Song};
+use theme::Theme;
 
 const MAX_FEEDBACK: usize = 2;
-/// Card, toast, then the operation cards, bottom to top.
-const SLOTS: usize = 2 + MAX_FEEDBACK;
+/// Backdrop, card, toast, then the operation cards, bottom to top.
+const SLOTS: usize = NOTICES + 1 + MAX_FEEDBACK;
+const NOTICES: usize = 2;
 const BUNDLED_FONT: &str = "fonts/SourceHanSans-VF.ttf";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,6 +49,8 @@ pub(crate) struct Toast {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Feedback {
     pub key: String,
+    /// Its picture and category; absent draws text only.
+    pub kind: Option<Icon>,
     pub label: String,
     pub value: String,
     pub expires_at_ms: u64,
@@ -50,14 +61,19 @@ pub(crate) struct Model {
     pub feedback: Vec<Feedback>,
     /// Card labels in the Host's language; absent keeps the previous ones.
     pub labels: Option<Labels>,
+    /// The Host's theme and motion preference; absent keeps them too.
+    pub theme: Option<Theme>,
+    pub motion: Option<bool>,
 }
 
-/// Localized card text. `{n}` and `{name}` are replaced when drawn.
+/// Localized card text. `{n}` and `{count}` are replaced when drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Labels {
     pub next: String,
     pub later: String,
-    pub requester: String,
+    pub later_empty: String,
+    pub remaining: String,
+    pub total: String,
     pub countdown: String,
     pub waiting: String,
     pub caching: String,
@@ -68,22 +84,26 @@ pub(crate) struct Labels {
 impl Default for Labels {
     fn default() -> Self {
         Self {
-            next: "下一首".into(),
-            later: "之后".into(),
-            requester: "点歌：{name}".into(),
-            countdown: "{n} 秒后开始".into(),
+            next: "即将播放".into(),
+            later: "后续点歌列表".into(),
+            later_empty: "后续点歌列表暂时为空".into(),
+            remaining: "还有 {count} 首点歌等待中".into(),
+            total: "共 {count} 首".into(),
+            countdown: "{n}s".into(),
             waiting: "等待点歌".into(),
-            caching: "正在缓存".into(),
+            caching: "缓存中".into(),
             paused: "已暂停".into(),
             failed: "无法播放".into(),
             finished: "队列已播完".into(),
         }
     }
 }
-const LABEL_KEYS: [&str; 9] = [
+const LABEL_KEYS: [&str; 11] = [
     "next",
     "later",
-    "requester",
+    "later_empty",
+    "remaining",
+    "total",
     "countdown",
     "waiting",
     "caching",
@@ -95,12 +115,15 @@ const LABEL_KEYS: [&str; 9] = [
 /// A full-frame (or, for `Paused`, centered) card of a continuous cast.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Card {
-    /// Between songs: the next program and the whole seconds left.
+    /// Between songs: the next program, the whole seconds left of the total,
+    /// the songs after it, how many `more` wait and all `songs` together.
     Next {
-        title: Option<String>,
-        requester: String,
+        next: Option<Song>,
         seconds: u32,
-        later: Vec<String>,
+        total_seconds: u32,
+        later: Vec<Song>,
+        more: usize,
+        songs: usize,
     },
     /// Nothing playable: `caching` names the current song and its percent.
     Waiting { caching: Option<(String, u32)> },
@@ -128,15 +151,32 @@ fn expiry(value: &Value, now_ms: u64) -> Result<u64, ApiError> {
 
 impl Model {
     /// `{"toast": {key,label,title,expires_at} | null,
-    ///   "feedback": [{key,label,value,expires_at}]}`; times are epoch ms.
+    ///   "feedback": [{key,kind,label,value,expires_at}], "labels": {...},
+    ///   "theme": "light"|"dark"|"blue", "motion": bool}`; times are epoch ms.
     pub(crate) fn parse(body: &Value, now_ms: u64) -> Result<Self, ApiError> {
         let object = body
             .as_object()
             .filter(|o| {
-                o.keys()
-                    .all(|k| k == "toast" || k == "feedback" || k == "labels")
+                o.keys().all(|k| {
+                    ["toast", "feedback", "labels", "theme", "motion"].contains(&k.as_str())
+                })
             })
             .ok_or_else(|| ApiError::invalid("Invalid cast overlay"))?;
+        let invalid = |what| move || ApiError::invalid(what);
+        let theme = match object.get("theme") {
+            None | Some(Value::Null) => None,
+            Some(name) => Some(
+                (name.as_str().and_then(Theme::named))
+                    .ok_or_else(invalid("Invalid cast overlay theme"))?,
+            ),
+        };
+        let motion = match object.get("motion") {
+            None | Some(Value::Null) => None,
+            Some(on) => Some(
+                on.as_bool()
+                    .ok_or_else(invalid("Invalid cast overlay motion"))?,
+            ),
+        };
         let labels = match object.get("labels") {
             None | Some(Value::Null) => None,
             Some(value) => {
@@ -146,11 +186,15 @@ impl Model {
                     .ok_or_else(|| ApiError::invalid("Invalid cast overlay labels"))?;
                 let mut labels = Labels::default();
                 for (key, _) in entries {
-                    let text = bounded(value, key, 40)?;
+                    // Two of them are whole sentences.
+                    let long = matches!(key.as_str(), "later_empty" | "remaining");
+                    let text = bounded(value, key, if long { 80 } else { 40 })?;
                     *match key.as_str() {
                         "next" => &mut labels.next,
                         "later" => &mut labels.later,
-                        "requester" => &mut labels.requester,
+                        "later_empty" => &mut labels.later_empty,
+                        "remaining" => &mut labels.remaining,
+                        "total" => &mut labels.total,
                         "countdown" => &mut labels.countdown,
                         "waiting" => &mut labels.waiting,
                         "caching" => &mut labels.caching,
@@ -178,6 +222,13 @@ impl Model {
                 .map(|f| {
                     Ok(Feedback {
                         key: bounded(f, "key", 200)?,
+                        kind: match &f["kind"] {
+                            Value::Null => None,
+                            kind => Some(
+                                (kind.as_str().and_then(Icon::named))
+                                    .ok_or_else(invalid("Invalid cast overlay kind"))?,
+                            ),
+                        },
                         label: bounded(f, "label", 40)?,
                         value: bounded(f, "value", 40)?,
                         expires_at_ms: expiry(f, now_ms)?,
@@ -190,11 +241,12 @@ impl Model {
             toast,
             feedback,
             labels,
+            theme,
+            motion,
         })
     }
     fn visible(&self, now_ms: u64) -> Model {
         Model {
-            labels: None,
             toast: self.toast.clone().filter(|t| t.expires_at_ms > now_ms),
             feedback: self
                 .feedback
@@ -202,6 +254,24 @@ impl Model {
                 .filter(|f| f.expires_at_ms > now_ms)
                 .cloned()
                 .collect(),
+            ..Model::default()
+        }
+    }
+}
+
+/// What outlives one model: the Host's language, theme and motion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Look {
+    labels: Labels,
+    theme: Theme,
+    motion: bool,
+}
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            labels: Labels::default(),
+            theme: Theme::default(),
+            motion: true,
         }
     }
 }
@@ -210,23 +280,24 @@ impl Model {
 #[derive(Default)]
 pub(crate) struct Hub {
     model: Mutex<Model>,
-    labels: Mutex<Labels>,
+    look: Mutex<Look>,
 }
 impl Hub {
     pub(crate) fn set(&self, mut model: Model) {
+        let mut look = self.look.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(labels) = model.labels.take() {
-            *self.labels.lock().unwrap_or_else(|e| e.into_inner()) = labels;
+            look.labels = labels;
         }
+        look.theme = model.theme.take().unwrap_or(look.theme);
+        look.motion = model.motion.take().unwrap_or(look.motion);
+        drop(look);
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
     }
     fn get(&self) -> Model {
         self.model.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    fn labels(&self) -> Labels {
-        self.labels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    fn look(&self) -> Look {
+        self.look.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -235,18 +306,15 @@ impl Hub {
 struct Frame {
     model: Model,
     card: Option<Card>,
-    labels: Labels,
+    look: Look,
 }
 
-/// What a layer's pixels depend on. Expiry times are not part of it: an
-/// extended notice keeps its picture.
+/// What a layer's pixels depend on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Content {
-    Card(Box<(Card, Labels)>),
-    Toast(String, String),
-    /// The last value is the card's place within its first pixel: a card that
-    /// moves by whole samples keeps its pixels.
-    Feedback(String, String, [u32; 2]),
+    Backdrop(Backdrop),
+    Card(Box<(Card, Labels, Theme)>),
+    Notice(Notice),
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -266,14 +334,20 @@ pub(crate) struct View {
     session: Option<Arc<Session>>,
     /// Off for comparing with whole-frame conversion and blending.
     regional: bool,
+    /// Entries and exits, for a reader that takes one image per picture.
+    animated: bool,
     card: Mutex<Option<Card>>,
     state: Mutex<ViewState>,
 }
 struct ViewState {
     next_us: Option<i64>,
+    /// Its rows show the card alone, without the notices above it.
     countdown: Option<Countdown>,
     slot: i64,
+    /// Output time per picture, in microseconds.
+    frame_us: u32,
     shown: Option<Frame>,
+    notices: Notices,
     generation: u64,
     /// The rectangles in which this generation differs from the last one.
     damage: Vec<Rect>,
@@ -290,6 +364,7 @@ impl View {
         height: u32,
         clock: Box<dyn Fn() -> u64 + Send + Sync>,
     ) -> Self {
+        let (num, den) = super::show::FPS;
         Self {
             hub: hub.clone(),
             assets,
@@ -298,16 +373,19 @@ impl View {
             clock,
             session: None,
             regional: std::env::var_os("BILIKARA_CAST_LAYERS").is_none_or(|v| v != "off"),
+            animated: false,
             card: Mutex::new(None),
             // Generation 0 is the empty overlay both sides start with.
             state: Mutex::new(ViewState {
                 next_us: None,
                 countdown: None,
                 slot: 0,
+                frame_us: 1_000_000 * den / num,
                 shown: Some(Frame {
-                    labels: hub.labels(),
+                    look: hub.look(),
                     ..Frame::default()
                 }),
+                notices: Notices::default(),
                 generation: 0,
                 damage: Vec::new(),
                 layers: Layers::new((width, height), SLOTS),
@@ -319,6 +397,12 @@ impl View {
         self.regional = regional;
         self
     }
+    /// Notices enter and leave as on the Audience page, unless
+    /// `BILIKARA_CAST_MOTION=off` or the Host prefers reduced motion.
+    pub(super) fn animated(mut self) -> Self {
+        self.animated = std::env::var_os("BILIKARA_CAST_MOTION").is_none_or(|v| v != "off");
+        self
+    }
     #[cfg(test)]
     pub(super) fn hub(&self) -> &Arc<Hub> {
         &self.hub
@@ -326,6 +410,19 @@ impl View {
     pub(super) fn observed_by(mut self, session: Arc<Session>) -> Self {
         self.session = Some(session);
         self
+    }
+    /// The first row and the number of rows a new second changes.
+    #[cfg(test)]
+    pub(super) fn countdown_rows(&self) -> (u32, u32) {
+        let mut state = self.state.lock().unwrap();
+        self.update(&mut state, None).unwrap();
+        let countdown = state.countdown.as_ref().expect("a countdown");
+        (countdown.top, countdown.rows)
+    }
+    /// The output time between two pictures of the coming segment.
+    pub(super) fn set_frame_time(&self, frame_us: u32) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.frame_us = frame_us;
     }
     /// Retargets restart the blank frame grid at zero, but never move
     /// the session deadline. The first displayed second can be partial.
@@ -335,7 +432,7 @@ impl View {
         state.next_us = match (&card, remaining_us) {
             (
                 Some(Card::Next {
-                    title: Some(_),
+                    next: Some(_),
                     seconds,
                     ..
                 }),
@@ -357,53 +454,62 @@ impl View {
         Frame {
             model: self.hub.get().visible((self.clock)()),
             card: self.card.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-            labels: self.hub.labels(),
+            look: self.hub.look(),
         }
     }
-    fn update(&self, state: &mut ViewState) -> Result<(), String> {
+    /// Follows the Host and takes one `step` of output time. Returns where the
+    /// image changed.
+    fn update(&self, state: &mut ViewState, step: Option<u32>) -> Result<Vec<Rect>, String> {
         let frame = self.frame();
-        if state.shown.as_ref() != Some(&frame) {
-            let begun = std::time::Instant::now();
-            let next = layers_of(
-                &frame,
-                &self.assets,
-                &state.layers,
-                (self.width, self.height),
-            )?;
-            let damage = state.layers.replace(next);
+        let same = state.shown.as_ref() == Some(&frame);
+        if same && !state.notices.moving() {
+            return Ok(Vec::new());
+        }
+        let begun = std::time::Instant::now();
+        let step = step.filter(|_| self.animated && frame.look.motion);
+        state.notices.direct(&frame.model, frame.look.theme, step);
+        let size = (self.width, self.height);
+        let next = layers_of(
+            &frame,
+            &self.assets,
+            &state.layers,
+            &mut state.notices,
+            size,
+        )?;
+        let damage = state.layers.replace(next);
+        let kept = |old: &Frame| (&old.card, &old.look) == (&frame.card, &frame.look);
+        if !state.shown.as_ref().is_some_and(kept) {
             state.countdown = state
                 .next_us
-                .map(|next_us| {
-                    let size = (self.width, self.height);
-                    render_countdown(&frame, &self.assets, &state.layers, size, next_us)
-                })
+                .map(|next_us| render_countdown(&frame, &self.assets, &state.layers, size, next_us))
                 .transpose()?;
             if let (Some(session), Some(card)) = (&self.session, &state.countdown) {
                 // Each second is drawn in one canvas and kept in the schedule.
                 session.recorder.copied(CopyKind::Overlay, card.bands.len());
             }
-            state.shown = Some(frame);
-            if damage.is_empty() {
-                return Ok(());
-            }
-            state.damage = damage;
-            state.generation += 1;
-            if let Some(session) = &self.session {
-                session.recorder.sample(Sample {
-                    stage: Stage::OverlayRaster,
-                    // The first image also loads and shapes its glyphs.
-                    startup: state.generation == 1,
-                    us: u32::try_from(begun.elapsed().as_micros()).unwrap_or(u32::MAX),
-                });
-            }
         }
-        Ok(())
+        state.shown = Some(frame);
+        if !damage.is_empty()
+            && let Some(session) = &self.session
+        {
+            session.recorder.sample(Sample {
+                stage: Stage::OverlayRaster,
+                // The first image also loads and shapes its glyphs.
+                startup: state.generation == 0,
+                us: u32::try_from(begun.elapsed().as_micros()).unwrap_or(u32::MAX),
+            });
+        }
+        Ok(damage)
     }
+    /// A platform compositor takes whole images, so notices do not move there.
     pub(super) fn publish(&self, stream: &mut dyn Stream, known: u64) -> Result<u64, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        self.update(&mut state)?;
+        let damage = self.update(&mut state, None)?;
+        state.changed(damage);
         if state.generation != known {
-            stream.set_overlay(&state.layers.rgba, state.countdown.as_ref())?;
+            let covered = state.covered_countdown(self.width);
+            let countdown = covered.as_ref().or(state.countdown.as_ref());
+            stream.set_overlay(&state.layers.rgba, countdown)?;
         }
         Ok(state.generation)
     }
@@ -412,8 +518,38 @@ impl View {
     /// The current image when it changed since `known`: (generation, RGBA).
     pub(crate) fn refresh(&self, known: u64) -> Result<Option<(u64, Vec<u8>)>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        self.update(&mut state)?;
+        let damage = self.update(&mut state, None)?;
+        state.changed(damage);
         Ok((state.generation != known).then(|| (state.generation, state.layers.rgba.clone())))
+    }
+}
+impl ViewState {
+    fn changed(&mut self, damage: Vec<Rect>) {
+        if !damage.is_empty() {
+            self.generation += 1;
+            self.damage = damage;
+        }
+    }
+    /// The countdown under the notices that reach into its rows.
+    fn covered_countdown(&self, width: u32) -> Option<Countdown> {
+        let countdown = self.countdown.as_ref()?;
+        let band = band_of(countdown, width);
+        if !self.layers.covers(band, NOTICES) {
+            return None;
+        }
+        let mut countdown = countdown.clone();
+        for rows in countdown.bands.chunks_exact_mut(band.area() as usize * 4) {
+            self.layers.cover(rows, band, NOTICES);
+        }
+        Some(countdown)
+    }
+}
+fn band_of(countdown: &Countdown, width: u32) -> Rect {
+    Rect {
+        x: 0,
+        y: countdown.top,
+        width,
+        height: countdown.rows,
     }
 }
 impl OverlaySource for View {
@@ -429,28 +565,29 @@ impl OverlaySource for View {
             return Err(ProbeError::BackendFailure("overlay size mismatch".into()));
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        self.update(&mut state)
-            .map_err(ProbeError::BackendFailure)?;
-        // composite.c calls overlay exactly once per BLANK slot, before
+        // composite.c calls overlay exactly once per output picture, before
         // avcodec_send_frame. An EAGAIN retries the same prepared picture
-        // without another read. Match l2_slot_time's nearest rounding.
+        // without another read.
+        let step = state.frame_us;
+        let mut damage = self
+            .update(&mut state, Some(step))
+            .map_err(ProbeError::BackendFailure)?;
         let state = &mut *state;
         let mut band = None;
         if let Some(schedule) = &state.countdown {
+            // Match l2_slot_time's nearest rounding.
             let (num, den) = super::show::FPS;
             let time = |slot: i64| {
                 (slot * 1_000_000 * i64::from(den) + i64::from(num / 2)) / i64::from(num)
             };
             band = schedule.band_index(time(state.slot), width);
             if state.slot > 0 && band != schedule.band_index(time(state.slot - 1), width) {
-                state.generation += 1;
-                state.damage = vec![Rect::around(
-                    [0., schedule.top as f32, width as f32, schedule.rows as f32],
-                    (width, height),
-                )];
+                damage.push(band_of(schedule, width));
+                damage = layers::disjoint(damage);
             }
             state.slot += 1;
         }
+        state.changed(damage);
         if *generation == state.generation {
             return Ok(());
         }
@@ -478,11 +615,13 @@ impl OverlaySource for View {
             }
         }
         if let (Some(schedule), Some(band)) = (&state.countdown, band) {
+            let place = band_of(schedule, width);
             let offset = schedule.top as usize * stride;
             let bytes = schedule.rows as usize * stride;
             copied += bytes;
-            rgba[offset..offset + bytes]
-                .copy_from_slice(&schedule.bands[band * bytes..(band + 1) * bytes]);
+            let rows = &mut rgba[offset..offset + bytes];
+            rows.copy_from_slice(&schedule.bands[band * bytes..(band + 1) * bytes]);
+            state.layers.cover(rows, place, NOTICES);
         }
         if let Some(session) = &self.session {
             session.recorder.copied(CopyKind::Overlay, copied);
@@ -498,11 +637,6 @@ impl OverlaySource for View {
 
 // ---- rasterization -------------------------------------------------------
 
-struct Fonts {
-    system: FontSystem,
-    cache: SwashCache,
-    family: Option<String>,
-}
 static FONTS: OnceLock<Result<Mutex<Fonts>, String>> = OnceLock::new();
 
 fn bundled_font(assets: &AssetSource) -> Option<Vec<u8>> {
@@ -526,19 +660,31 @@ fn bundled_font(assets: &AssetSource) -> Option<Vec<u8>> {
     None
 }
 
+/// Adds the bundled variable font once per weight the stage uses. The text
+/// engine takes the named family only when a face has exactly the requested
+/// weight, and this file calls itself 250: without this, text and digits came
+/// from whatever installed font happened to match, color emoji included.
+fn load_weights(db: &mut fontdb::Database, data: Vec<u8>) -> Option<String> {
+    let ids = db.load_font_source(fontdb::Source::Binary(Arc::new(data)));
+    let face = db.face(*ids.first()?)?.clone();
+    for id in ids {
+        db.remove_face(id);
+    }
+    for weight in paint::WEIGHTS {
+        let weight = fontdb::Weight(weight);
+        db.push_face_info(fontdb::FaceInfo {
+            weight,
+            ..face.clone()
+        });
+    }
+    face.families.first().map(|(name, _)| name.clone())
+}
+
 fn fonts(assets: &AssetSource) -> Result<&'static Mutex<Fonts>, String> {
     FONTS
         .get_or_init(|| {
             let mut db = fontdb::Database::new();
-            let mut family = None;
-            if let Some(data) = bundled_font(assets) {
-                let ids = db.load_font_source(fontdb::Source::Binary(Arc::new(data)));
-                family = ids
-                    .first()
-                    .and_then(|id| db.face(*id))
-                    .and_then(|face| face.families.first())
-                    .map(|(name, _)| name.clone());
-            }
+            let family = bundled_font(assets).and_then(|data| load_weights(&mut db, data));
             // iOS uses the same bundled font as its Host WebView. fontdb's
             // Unix system search does not know the iOS system font paths.
             #[cfg(target_os = "android")]
@@ -566,542 +712,150 @@ pub(crate) fn prewarm(assets: AssetSource) {
     });
 }
 
-/// A window of the frame at `left`, `top`, `stride` pixels wide. Drawing
-/// always uses frame coordinates.
-struct Canvas {
-    left: i32,
-    top: i32,
-    stride: i32,
-    width: i32,
-    height: i32,
-    rgba: Vec<u8>,
-}
-impl Canvas {
-    fn window(rect: Rect, (width, height): (u32, u32)) -> Self {
-        Self {
-            left: rect.x as i32,
-            top: rect.y as i32,
-            stride: rect.width as i32,
-            width: width as i32,
-            height: height as i32,
-            rgba: vec![0; rect.area() as usize * 4],
-        }
-    }
-    /// Source-over with a straight-alpha color and coverage in 0..=255.
-    fn blend(&mut self, x: i32, y: i32, rgb: [u8; 3], alpha: u32) {
-        if x < 0 || y < 0 || x >= self.width || y >= self.height || alpha == 0 {
-            return;
-        }
-        if y < self.top || x < self.left || x >= self.left + self.stride {
-            return;
-        }
-        let at = (((y - self.top) * self.stride + x - self.left) * 4) as usize;
-        let Some(p) = self.rgba.get_mut(at..at + 4) else {
-            return;
-        };
-        let keep = 255 - alpha;
-        for c in 0..3 {
-            p[c] = ((u32::from(rgb[c]) * alpha + u32::from(p[c]) * keep + 127) / 255) as u8;
-        }
-        p[3] = (alpha + (u32::from(p[3]) * keep + 127) / 255) as u8;
-    }
-    /// `rect` is x, y, width, height.
-    fn rounded(&mut self, rect: [f32; 4], r: f32, rgb: [u8; 3], alpha: f32) {
-        let [x, y, w, h] = rect;
-        let (x0, y0) = (x.floor() as i32, y.floor() as i32);
-        let (x1, y1) = ((x + w).ceil() as i32, (y + h).ceil() as i32);
-        for py in y0..y1 {
-            for px in x0..x1 {
-                // Signed distance to the rounded rectangle at the pixel center.
-                let (cx, cy) = (
-                    px as f32 + 0.5 - (x + w / 2.),
-                    py as f32 + 0.5 - (y + h / 2.),
-                );
-                let (qx, qy) = (cx.abs() - (w / 2. - r), cy.abs() - (h / 2. - r));
-                let outside = (qx.max(0.).powi(2) + qy.max(0.).powi(2)).sqrt();
-                let distance = outside + qx.max(qy).min(0.) - r;
-                let coverage = (0.5 - distance).clamp(0., 1.);
-                self.blend(px, py, rgb, (coverage * alpha * 255.).round() as u32);
-            }
-        }
-    }
-}
-
-struct Text {
-    buffer: Buffer,
-    width: f32,
-    height: f32,
-}
-fn shape(fonts: &mut Fonts, value: &str, size: f32, weight: u16) -> Text {
-    let mut buffer = Buffer::new(&mut fonts.system, Metrics::new(size, size * 1.3));
-    buffer.set_size(&mut fonts.system, None, None);
-    buffer.set_wrap(&mut fonts.system, Wrap::None);
-    let attrs = Attrs::new().weight(Weight(weight));
-    let attrs = match &fonts.family {
-        Some(name) => attrs.family(Family::Name(name)),
-        None => attrs.family(Family::SansSerif),
-    };
-    buffer.set_text(&mut fonts.system, value, &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(&mut fonts.system, false);
-    let width = buffer.layout_runs().map(|r| r.line_w).fold(0., f32::max);
-    Text {
-        buffer,
-        width,
-        height: size * 1.3,
-    }
-}
-
-fn text(fonts: &mut Fonts, value: &str, size: f32, weight: u16, max_width: f32) -> Text {
-    let mut current = value.trim().to_owned();
-    let mut line = shape(fonts, &current, size, weight);
-    // Single line; an over-long title ends in an ellipsis.
-    while line.width > max_width && !current.is_empty() {
-        current.pop();
-        line = shape(fonts, &format!("{}…", current.trim_end()), size, weight);
-    }
-    line
-}
-
-const FEEDBACK_SIZE: f32 = 150.;
-
-fn feedback_layout(fonts: &mut Fonts, entry: &Feedback, s: f32) -> (Text, Text, f32) {
-    // Feedback carries a complete state or measurement. Fit each line
-    // independently, then grow leftward if either hits its readability floor.
-    let mut fit = |value: &str, nominal: f32, min: f32, weight| {
-        let line = shape(fonts, value, nominal * s, weight);
-        let inner = (FEEDBACK_SIZE - 16.) * s;
-        if line.width <= inner {
-            return line;
-        }
-        let size = (nominal * inner / line.width).max(min);
-        shape(fonts, value, size * s, weight)
-    };
-    let label = fit(&entry.label, 24., 18., 600);
-    let value = fit(&entry.value, 40., 28., 800);
-    let width = (FEEDBACK_SIZE * s).max(label.width.max(value.width) + 16. * s);
-    (label, value, width)
-}
-fn draw(fonts: &mut Fonts, canvas: &mut Canvas, text: &Text, x: f32, y: f32, rgb: [u8; 3]) {
-    let Fonts { system, cache, .. } = fonts;
-    text.buffer.draw(
-        system,
-        cache,
-        Color::rgb(rgb[0], rgb[1], rgb[2]),
-        |dx, dy, w, h, color| {
-            for py in 0..h as i32 {
-                for px in 0..w as i32 {
-                    canvas.blend(
-                        x.round() as i32 + dx + px,
-                        y.round() as i32 + dy + py,
-                        rgb,
-                        u32::from(color.a()),
-                    );
-                }
-            }
-        },
-    );
-}
-
-const PANEL: [u8; 3] = [18, 18, 24];
-const ACCENT: [u8; 3] = [255, 107, 154];
-const VALUE: [u8; 3] = [124, 196, 255];
-const WHITE: [u8; 3] = [255, 255, 255];
-const MUTED: [u8; 3] = [200, 204, 214];
-
-const BACKDROP: [u8; 3] = [12, 12, 18];
-
-fn fill(canvas: &mut Canvas, rgb: [u8; 3]) {
-    for p in canvas.rgba.chunks_exact_mut(4) {
-        p.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-    }
-}
-
-fn draw_countdown(fonts: &mut Fonts, canvas: &mut Canvas, labels: &Labels, seconds: u32, s: f32) {
-    let margin = 120. * s;
-    let count = text(
-        fonts,
-        &labels.countdown.replace("{n}", &seconds.to_string()),
-        40. * s,
-        700,
-        canvas.width as f32 - 2. * margin,
-    );
-    draw(fonts, canvas, &count, margin, 480. * s, VALUE);
-}
-
-// Only the countdown line changes once per second. Storing these rows
-// instead of up to 30 full 1080p frames also bounds the JNI copy. The notices
-// above the card cover it exactly as in the first (full) image.
+// Only the countdown's rows change once per second. Storing these rows
+// instead of up to 30 full 1080p frames also bounds the JNI copy.
 fn render_countdown(
     frame: &Frame,
     assets: &AssetSource,
     layers: &Layers<Content>,
-    (width, height): (u32, u32),
+    size: (u32, u32),
     next_us: i64,
 ) -> Result<Countdown, String> {
-    let Some(Card::Next { seconds, .. }) = &frame.card else {
+    let mut fonts = fonts(assets)?.lock().unwrap_or_else(|e| e.into_inner());
+    let fonts = &mut *fonts;
+    let (Some(card), look) = (&frame.card, &frame.look) else {
         return Err("missing countdown card".into());
     };
-    let s = height as f32 / 1080.;
-    let top = (464. * s).floor() as u32;
-    let rows = (560. * s).ceil() as u32 - top;
-    let bytes = rows as usize * width as usize * 4;
-    let band = Rect {
-        x: 0,
-        y: top,
-        width,
-        height: rows,
+    let piece = Piece::of(fonts, card, &look.labels, look.theme, Scale::of(size));
+    let (Card::Next { seconds, .. }, Piece::Next(piece)) = (card, piece) else {
+        return Err("missing countdown card".into());
     };
-    let mut canvas = Canvas::window(band, (width, height));
-    let mut bands = Vec::with_capacity(bytes * (*seconds - 1) as usize);
-    let mut fonts = fonts(assets)?.lock().unwrap_or_else(|e| e.into_inner());
+    let band = piece.band(size);
+    let mut bands = Vec::with_capacity(band.area() as usize * 4 * (*seconds - 1) as usize);
+    let mut canvas = Canvas::window(band, size);
+    // The backdrop alone; the head is all that stands on it in these rows.
+    layers.part(&mut canvas.rgba, band, 0..1);
+    let backdrop = canvas.rgba.clone();
     for n in (1..*seconds).rev() {
-        fill(&mut canvas, BACKDROP);
-        draw_countdown(&mut fonts, &mut canvas, &frame.labels, n, s);
-        layers.cover(&mut canvas.rgba, band, 1);
+        canvas.rgba.copy_from_slice(&backdrop);
+        let mut head = Canvas::window(band, size);
+        piece.draw_head(fonts, &mut head, n);
+        layers::over(&mut canvas.rgba, &head.rgba);
         bands.extend_from_slice(&canvas.rgba);
     }
     Ok(Countdown {
         next_us,
-        top,
-        rows,
+        top: band.y,
+        rows: band.height,
         bands,
     })
 }
 
-fn paused_layout(
-    fonts: &mut Fonts,
-    labels: &Labels,
-    (width, height): (f32, f32),
-    s: f32,
-) -> (Text, [f32; 4]) {
-    let label = text(fonts, &labels.paused, 44. * s, 800, width / 2.);
-    let (w, h) = (label.width + 64. * s, label.height + 28. * s);
-    (label, [(width - w) / 2., (height - h) / 2., w, h])
-}
-
-/// Full-frame cards at 1080p coordinates, scaled by `s`.
-fn draw_card(fonts: &mut Fonts, canvas: &mut Canvas, card: &Card, labels: &Labels, s: f32) {
-    let width = canvas.width as f32;
-    let height = canvas.height as f32;
-    let margin = 120. * s;
-    let line = width - margin * 2.;
-    let centered =
-        |fonts: &mut Fonts, canvas: &mut Canvas, value: &str, size: f32, weight, y: f32, rgb| {
-            let t = text(fonts, value, size, weight, line);
-            draw(fonts, canvas, &t, (width - t.width) / 2., y, rgb);
-        };
-    match card {
-        Card::Paused => {
-            let (label, [x, y, w, h]) = paused_layout(fonts, labels, (width, height), s);
-            canvas.rounded([x, y, w, h], h / 2., PANEL, 0.82);
-            draw(fonts, canvas, &label, x + 32. * s, y + 14. * s, WHITE);
+/// A notice laid out in the first slot.
+fn notice_piece(fonts: &mut Fonts, notice: &Notice, at: Scale) -> Piece {
+    match notice {
+        Notice::Toast([label, title], theme) => {
+            Piece::Toast(stage::Toast::new(fonts, label, title, *theme, at))
         }
-        Card::Next {
-            title,
-            requester,
-            seconds,
-            later,
-        } => {
-            fill(canvas, BACKDROP);
-            let Some(title) = title else {
-                centered(
-                    fonts,
-                    canvas,
-                    &labels.finished,
-                    64. * s,
-                    800,
-                    height / 2. - 60. * s,
-                    WHITE,
-                );
-                return;
-            };
-            let pill = text(fonts, &labels.next, 30. * s, 700, line);
-            let (pill_w, pill_h) = (pill.width + 36. * s, pill.height + 10. * s);
-            canvas.rounded([margin, 200. * s, pill_w, pill_h], pill_h / 2., ACCENT, 1.);
-            draw(fonts, canvas, &pill, margin + 18. * s, 205. * s, WHITE);
-            let big = text(fonts, title, 76. * s, 800, line);
-            draw(fonts, canvas, &big, margin, 290. * s, WHITE);
-            if !requester.is_empty() {
-                let who = text(
-                    fonts,
-                    &labels.requester.replace("{name}", requester),
-                    36. * s,
-                    600,
-                    line,
-                );
-                draw(fonts, canvas, &who, margin, 400. * s, MUTED);
-            }
-            draw_countdown(fonts, canvas, labels, *seconds, s);
-            if !later.is_empty() {
-                let head = text(fonts, &labels.later, 30. * s, 600, line);
-                draw(fonts, canvas, &head, margin, 640. * s, MUTED);
-                for (n, title) in later.iter().take(3).enumerate() {
-                    let entry = text(fonts, title, 36. * s, 600, line);
-                    draw(
-                        fonts,
-                        canvas,
-                        &entry,
-                        margin,
-                        700. * s + n as f32 * 64. * s,
-                        WHITE,
-                    );
-                }
-            }
-        }
-        Card::Waiting { caching } => {
-            fill(canvas, BACKDROP);
-            match caching {
-                None => centered(
-                    fonts,
-                    canvas,
-                    &labels.waiting,
-                    64. * s,
-                    800,
-                    height / 2. - 60. * s,
-                    WHITE,
-                ),
-                Some((title, percent)) => {
-                    centered(
-                        fonts,
-                        canvas,
-                        &format!("{} {percent}%", labels.caching),
-                        44. * s,
-                        700,
-                        height / 2. - 110. * s,
-                        VALUE,
-                    );
-                    centered(
-                        fonts,
-                        canvas,
-                        title,
-                        56. * s,
-                        800,
-                        height / 2. - 20. * s,
-                        WHITE,
-                    );
-                }
-            }
-        }
-        Card::Failed { title } => {
-            fill(canvas, BACKDROP);
-            centered(
-                fonts,
-                canvas,
-                &labels.failed,
-                44. * s,
-                700,
-                height / 2. - 110. * s,
-                ACCENT,
-            );
-            centered(
-                fonts,
-                canvas,
-                title,
-                56. * s,
-                800,
-                height / 2. - 20. * s,
-                WHITE,
-            );
-        }
+        Notice::Feedback(icon, [label, value], theme) => Piece::Feedback(stage::Feedback::new(
+            fonts,
+            *icon,
+            [label, value],
+            *theme,
+            at,
+        )),
     }
 }
 
-struct ToastLayout {
-    label: Text,
-    title: Text,
-    pill: [f32; 4],
-    card: [f32; 4],
-}
-/// Top-left request toast: accent label pill, then the title.
-fn toast_layout(fonts: &mut Fonts, toast: &Toast, width: u32, s: f32) -> ToastLayout {
-    let label = text(fonts, &toast.label, 22. * s, 700, 300. * s);
-    let title_max = width as f32 * 0.5 - label.width - 80. * s;
-    let title = text(fonts, &toast.title, 32. * s, 800, title_max.max(60. * s));
-    let (x, y, pad) = (32. * s, 32. * s, 18. * s);
-    let pill_w = label.width + 24. * s;
-    let pill_h = label.height + 6. * s;
-    let card_h = title.height.max(pill_h) + pad * 2.;
-    let card_w = pad + pill_w + 16. * s + title.width + pad;
-    ToastLayout {
-        label,
-        title,
-        pill: [x + pad, y + (card_h - pill_h) / 2., pill_w, pill_h],
-        card: [x, y, card_w, card_h],
-    }
-}
-fn draw_toast(fonts: &mut Fonts, canvas: &mut Canvas, layout: &ToastLayout, s: f32) {
-    let ToastLayout {
-        label,
-        title,
-        pill: [pill_x, pill_y, pill_w, pill_h],
-        card,
-    } = layout;
-    canvas.rounded(*card, 16. * s, PANEL, 0.82);
-    canvas.rounded(
-        [*pill_x, *pill_y, *pill_w, *pill_h],
-        pill_h / 2.,
-        ACCENT,
-        1.,
-    );
-    draw(
-        fonts,
-        canvas,
-        label,
-        pill_x + 12. * s,
-        pill_y + 3. * s,
-        WHITE,
-    );
-    let title_y = card[1] + (card[3] - title.height) / 2.;
-    draw(
-        fonts,
-        canvas,
-        title,
-        pill_x + pill_w + 16. * s,
-        title_y,
-        WHITE,
-    );
-}
-
-/// The layers of `frame` at the output size, following the Audience window's
-/// layout at 1080p. Cards lie under the Host's notices. Slots whose content
-/// did not change keep the pixels they already have.
+/// The layers of `frame` at the output size. Cards lie under the Host's
+/// notices. Whatever did not change keeps the pixels it already has.
 fn layers_of(
     frame: &Frame,
     assets: &AssetSource,
     shown: &Layers<Content>,
+    notices: &mut Notices,
     size: (u32, u32),
 ) -> Result<Vec<Option<Layer<Content>>>, String> {
     let mut next: Vec<Option<Layer<Content>>> = (0..SLOTS).map(|_| None).collect();
-    let model = &frame.model;
-    if model.toast.is_none() && model.feedback.is_empty() && frame.card.is_none() {
+    if frame.card.is_none() && notices.toast.is_none() && notices.cards.is_empty() {
         return Ok(next);
     }
     let mut fonts = fonts(assets)?.lock().unwrap_or_else(|e| e.into_inner());
     let fonts = &mut *fonts;
-    let s = size.1 as f32 / 1080.;
-    let layer = |key: Content, rect: Rect, canvas: Canvas| Layer {
-        key,
-        rect,
-        pixels: Arc::new(canvas.rgba),
+    let at = Scale::of(size);
+    let raster = |fonts: &mut Fonts, piece: &Piece| {
+        let rect = Rect::around(piece.area(), size);
+        let mut canvas = Canvas::window(rect, size);
+        piece.draw(fonts, &mut canvas);
+        let pixels = Arc::new(canvas.rgba);
+        Sprite { rect, pixels }
     };
     if let Some(card) = &frame.card {
-        let key = Content::Card(Box::new((card.clone(), frame.labels.clone())));
-        next[0] = Some(match shown.cached(0, &key) {
-            Some(same) => same.clone(),
-            None => {
-                let rect = match card {
-                    Card::Paused => {
-                        let frame_size = (size.0 as f32, size.1 as f32);
-                        let (_, pill) = paused_layout(fonts, &frame.labels, frame_size, s);
-                        Rect::around(pill, size)
-                    }
-                    _ => Rect::frame(size),
-                };
-                let mut canvas = Canvas::window(rect, size);
-                draw_card(fonts, &mut canvas, card, &frame.labels, s);
-                layer(key, rect, canvas)
-            }
-        });
-    }
-    if let Some(toast) = &model.toast {
-        let key = Content::Toast(toast.label.clone(), toast.title.clone());
+        let look = &frame.look;
+        if let Some(backdrop) = Backdrop::of(card, look.theme) {
+            let key = Content::Backdrop(backdrop);
+            next[0] = Some(match shown.cached(0, &key) {
+                Some(same) => same.clone(),
+                None => {
+                    let rect = Rect::frame(size);
+                    let mut canvas = Canvas::window(rect, size);
+                    backdrop.draw(&mut canvas);
+                    let pixels = Arc::new(canvas.rgba);
+                    Layer { key, rect, pixels }
+                }
+            });
+        }
+        let key = Content::Card(Box::new((card.clone(), look.labels.clone(), look.theme)));
         next[1] = Some(match shown.cached(1, &key) {
             Some(same) => same.clone(),
             None => {
-                let layout = toast_layout(fonts, toast, size.0, s);
-                let rect = Rect::around(layout.card, size);
-                let mut canvas = Canvas::window(rect, size);
-                draw_toast(fonts, &mut canvas, &layout, s);
-                layer(key, rect, canvas)
+                let piece = Piece::of(fonts, card, &look.labels, look.theme, at);
+                let Sprite { rect, pixels } = raster(fonts, &piece);
+                Layer { key, rect, pixels }
             }
         });
     }
-    let count = model.feedback.len().min(MAX_FEEDBACK);
-    for (n, entry) in model.feedback.iter().take(count).enumerate() {
-        let layout = feedback_place(fonts, entry, (n, count), size, s);
-        let rect = Rect::around(layout.card, size);
-        let phase = [
-            (layout.card[0] - rect.x as f32).to_bits(),
-            (layout.card[1] - rect.y as f32).to_bits(),
-        ];
-        let key = Content::Feedback(entry.label.clone(), entry.value.clone(), phase);
-        // The same card moves to another slot when its neighbour expires.
-        let cached = (2..SLOTS).find_map(|slot| shown.cached(slot, &key));
-        next[2 + n] = Some(match cached {
-            Some(same) => Layer {
-                rect,
-                ..same.clone()
-            },
-            None => {
-                let mut canvas = Canvas::window(rect, size);
-                draw_feedback_card(fonts, &mut canvas, &layout, s);
-                layer(key, rect, canvas)
-            }
-        });
+    let mut place = |actor: &mut motion::Actor| {
+        if actor.sprite.is_none() {
+            let piece = notice_piece(fonts, &actor.notice, at);
+            actor.sprite = Some(raster(fonts, &piece));
+        }
+        let key = Content::Notice(actor.notice.clone());
+        actor.layer(key, at.px(1.), at.slot(), size)
+    };
+    next[NOTICES] = notices.toast.as_mut().and_then(&mut place);
+    let cards = notices.cards.iter_mut().filter_map(place);
+    for (slot, card) in next[NOTICES + 1..].iter_mut().zip(cards) {
+        *slot = Some(card);
     }
     Ok(next)
 }
 
-struct FeedbackPlace {
-    label: Text,
-    value: Text,
-    card: [f32; 4],
-}
-/// The `n`th of `count` right-edge operation cards, stacked around the
-/// vertical center.
-fn feedback_place(
-    fonts: &mut Fonts,
-    entry: &Feedback,
-    (n, count): (usize, usize),
-    (width, height): (u32, u32),
-    s: f32,
-) -> FeedbackPlace {
-    let size = FEEDBACK_SIZE * s;
-    let gap = 8. * s;
-    let count = count as f32;
-    let top = height as f32 / 2. - (count * size + (count - 1.) * gap) / 2.;
-    let (label, value, card_width) = feedback_layout(fonts, entry, s);
-    let x = width as f32 - 24. * s - card_width;
-    FeedbackPlace {
-        label,
-        value,
-        card: [x, top + n as f32 * (size + gap), card_width, size],
-    }
-}
-fn draw_feedback_card(fonts: &mut Fonts, canvas: &mut Canvas, place: &FeedbackPlace, s: f32) {
-    let FeedbackPlace { label, value, card } = place;
-    let [x, y, width, _] = *card;
-    canvas.rounded(*card, 22. * s, PANEL, 0.82);
-    let center = |text: &Text| x + (width - text.width) / 2.;
-    draw(fonts, canvas, label, center(label), y + 28. * s, MUTED);
-    draw(fonts, canvas, value, center(value), y + 74. * s, VALUE);
-}
-/// All operation cards onto a canvas that already holds what is below them.
-#[cfg(test)]
-fn draw_feedback(fonts: &mut Fonts, canvas: &mut Canvas, entries: &[Feedback], s: f32) {
-    let count = entries.len().min(MAX_FEEDBACK);
-    let size = (canvas.width as u32, canvas.height as u32);
-    for (n, entry) in entries.iter().take(count).enumerate() {
-        let place = feedback_place(fonts, entry, (n, count), size, s);
-        draw_feedback_card(fonts, canvas, &place, s);
-    }
-}
-
-/// Everything drawn onto one canvas at once: the reference for the layers.
+/// Everything drawn onto one canvas at once, at rest: the reference for the
+/// layers.
 #[cfg(test)]
 fn render(frame: &Frame, assets: &AssetSource, width: u32, height: u32) -> Result<Vec<u8>, String> {
-    let model = &frame.model;
-    let mut canvas = Canvas::window(Rect::frame((width, height)), (width, height));
+    let size = (width, height);
+    let (model, look, at) = (&frame.model, &frame.look, Scale::of(size));
+    let mut canvas = Canvas::window(Rect::frame(size), size);
     let mut fonts = fonts(assets)?.lock().unwrap_or_else(|e| e.into_inner());
-    let s = height as f32 / 1080.;
+    let fonts = &mut *fonts;
     if let Some(card) = &frame.card {
-        draw_card(&mut fonts, &mut canvas, card, &frame.labels, s);
+        if let Some(backdrop) = Backdrop::of(card, look.theme) {
+            backdrop.draw(&mut canvas);
+        }
+        Piece::of(fonts, card, &look.labels, look.theme, at).draw(fonts, &mut canvas);
     }
     if let Some(toast) = &model.toast {
-        let layout = toast_layout(&mut fonts, toast, width, s);
-        draw_toast(&mut fonts, &mut canvas, &layout, s);
+        let notice = Notice::Toast([toast.label.clone(), toast.title.clone()], look.theme);
+        notice_piece(fonts, &notice, at).draw(fonts, &mut canvas);
     }
-    draw_feedback(&mut fonts, &mut canvas, &model.feedback, s);
+    for (n, entry) in model.feedback.iter().take(MAX_FEEDBACK).enumerate() {
+        let text = [entry.label.as_str(), entry.value.as_str()];
+        let mut card = stage::Feedback::new(fonts, entry.kind, text, look.theme, at);
+        card.card[1] += n as f32 * at.slot();
+        Piece::Feedback(card).draw(fonts, &mut canvas);
+    }
     Ok(canvas.rgba)
 }
 
@@ -1109,6 +863,26 @@ fn render(frame: &Frame, assets: &AssetSource, width: u32, height: u32) -> Resul
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn song(title: &str, requester: &str) -> Song {
+        Song {
+            title: title.into(),
+            requester: requester.into(),
+            seconds: 261,
+            cache: Cache::Ready,
+        }
+    }
+    /// `next`, requested by A, with one song after it.
+    fn next_card(next: &str, seconds: u32, later: &str) -> Option<Card> {
+        Some(Card::Next {
+            next: Some(song(next, "A")),
+            seconds,
+            total_seconds: 5,
+            later: vec![song(later, "")],
+            more: 0,
+            songs: 2,
+        })
+    }
 
     #[test]
     fn countdown_pixels_follow_draw_pts_through_36_frames_of_encoder_delay() {
@@ -1172,14 +946,7 @@ mod tests {
             ..Model::default()
         });
         let view = View::with_clock(hub, Arc::new(|_| None), W, H, Box::new(|| 100));
-        let card = |seconds| {
-            Some(Card::Next {
-                title: Some("新曲".into()),
-                requester: "A".into(),
-                seconds,
-                later: vec!["B".into()],
-            })
-        };
+        let card = |seconds| next_card("新曲", seconds, "B");
         let expected: Vec<_> = (1..=3)
             .map(|n| {
                 view.set_card(card(n));
@@ -1259,14 +1026,12 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../static")
             .join(BUNDLED_FONT);
-        let ids = db.load_font_source(fontdb::Source::Binary(Arc::new(
-            std::fs::read(path).unwrap(),
-        )));
-        let family = db.face(ids[0]).unwrap().families[0].0.clone();
+        let family = load_weights(&mut db, std::fs::read(path).unwrap());
+        assert!(family.is_some());
         let mut fonts = Fonts {
             system: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
             cache: SwashCache::new(),
-            family: Some(family),
+            family,
         };
         for language in ["zh", "en", "ja"] {
             let words = &translations["languages"][language];
@@ -1290,54 +1055,51 @@ mod tests {
                     _ => &[""],
                 };
                 for &value in values {
-                    let entry = Feedback {
-                        label: label.as_str().unwrap().into(),
-                        value: value.into(),
-                        ..Feedback::default()
-                    };
-                    for height in [720, 1080] {
-                        let s = height as f32 / 1080.;
-                        let (label, number, width) = feedback_layout(&mut fonts, &entry, s);
-                        for (text, expected, floor) in
-                            [(&label, entry.label.as_str(), 18.), (&number, value, 28.)]
+                    for size in [(1280, 720), (1920, 1080)] {
+                        let at = Scale::of(size);
+                        let kind = Icon::named(kind);
+                        assert!(kind.is_some(), "every operation has a picture");
+                        let label = label.as_str().unwrap();
+                        let text = [label, value];
+                        let card = stage::Feedback::new(&mut fonts, kind, text, Theme::Dark, at);
+                        let [left, top, width, height] = card.card;
+                        // Complete text at sizes that stay legible across a
+                        // room: 18 and 28 pixels of a 1080p picture.
+                        let floor = size.1 as f32 / 1080.;
+                        let lines = std::iter::once((&card.label, label, 18.));
+                        for (text, expected, low) in
+                            lines.chain(card.value.as_ref().map(|text| (text, value, 28.)))
                         {
                             assert_eq!(text.buffer.lines[0].text(), expected);
                             assert!(!text.buffer.lines[0].text().contains(['…', '⋯']));
-                            assert!(text.width + 16. * s <= width);
-                            assert!(text.height >= floor * s * 1.3);
+                            assert!(text.width <= width - at.px(14.), "{label} {value}");
+                            assert!(text.style.size >= low * floor);
                         }
-                        if language == "ja" && kind == "delay-lock" {
-                            assert!(width > FEEDBACK_SIZE * s);
+                        // The longest label takes a second line, not a wider card.
+                        if language == "ja" && kind == Some(Icon::DelayLock) {
+                            assert_eq!(card.label.lines, 2);
                         }
-                        // Render a narrow crop of the real right edge. Check
-                        // glyph pixels (brighter than the dark panel) too.
-                        let mut canvas = Canvas {
-                            left: 0,
-                            stride: 400,
-                            top: 0,
-                            width: 400,
-                            height: height as i32,
-                            rgba: vec![0; 400 * height as usize * 4],
-                        };
-                        draw_feedback(&mut fonts, &mut canvas, std::slice::from_ref(&entry), s);
-                        let rgba = canvas.rgba;
-                        let right = 400. - 24. * s;
-                        let left = right - width;
-                        let middle = height / 2;
-                        assert!(left > 0.);
-                        assert!(alpha(&rgba, 400, right as u32 - 2, middle) > 150);
-                        assert_eq!(alpha(&rgba, 400, right as u32 + 1, middle), 0);
-                        let mut ink = [false; 2];
-                        for y in middle - 90..middle + 90 {
-                            for x in 0..400 {
-                                if rgba[((y * 400 + x) * 4 + 2) as usize] > 32 {
-                                    assert!((x as f32) > left && (x as f32) < right, "{entry:?}");
-                                    assert!((y.abs_diff(middle) as f32) < 75. * s, "{entry:?}");
-                                    ink[usize::from(y >= middle)] = true;
+                        assert_eq!(width, at.px(112.));
+                        assert_eq!(left + width, size.0 as f32 - at.px(16.));
+                        let ink = Theme::Dark.palette().ink.0;
+                        let accent = Theme::Dark.palette().accent.0;
+                        let area = Rect::around([left - 40., top - 40., 1e4, height + 80.], size);
+                        let mut canvas = Canvas::window(area, size);
+                        Piece::Feedback(card).draw(&mut fonts, &mut canvas);
+                        // Every glyph and icon pixel stays inside the border.
+                        let mut seen = [false; 2];
+                        for (n, p) in canvas.rgba.chunks_exact(4).enumerate() {
+                            let x = (area.x + n as u32 % area.width) as f32;
+                            let y = (area.y + n as u32 / area.width) as f32;
+                            for (seen, color) in seen.iter_mut().zip([ink, accent]) {
+                                if p[..3] == color {
+                                    *seen = true;
+                                    assert!(x > left && x + 1. < left + width, "{label} {value}");
+                                    assert!(y > top && y + 1. < top + height, "{label} {value}");
                                 }
                             }
                         }
-                        assert!(ink[0] && (value.is_empty() || ink[1]), "{entry:?}");
+                        assert_eq!(seen, [true, !value.is_empty()], "{label} {value}");
                     }
                 }
             }
@@ -1372,6 +1134,7 @@ mod tests {
             label: label.into(),
             value: value.into(),
             expires_at_ms,
+            ..Feedback::default()
         };
         let long = "とても長いタイトル Very long title 很长的标题".repeat(4);
         let steps = [
@@ -1423,7 +1186,7 @@ mod tests {
             hub.set(Model {
                 toast,
                 feedback,
-                labels: None,
+                ..Model::default()
             });
             view.set_card(card);
             let before = held.clone();
@@ -1459,21 +1222,195 @@ mod tests {
         assert!(held.iter().all(|v| *v == 0), "nothing is left at the end");
     }
 
+    /// Seconds change and notices move at once; copying only the damage gives
+    /// the picture that copying everything gives, and the picture at rest is
+    /// the plain one.
+    #[test]
+    fn a_countdown_under_moving_notices_is_the_same_by_regions() {
+        const SIZE: (u32, u32) = (640, 360);
+        let hub = Arc::new(Hub::default());
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let set = |feedback: Vec<Feedback>, toast| {
+            hub.set(Model {
+                toast,
+                feedback,
+                ..Model::default()
+            });
+        };
+        let entry = |kind, expires_at_ms| Feedback {
+            kind: Some(kind),
+            label: "升降调".into(),
+            value: "+2".into(),
+            expires_at_ms,
+            ..Feedback::default()
+        };
+        let views = [true, false].map(|regional| {
+            let ticks = clock.clone();
+            let read = move || ticks.load(std::sync::atomic::Ordering::Relaxed);
+            let assets: AssetSource = Arc::new(|_| None);
+            View::with_clock(hub.clone(), assets, SIZE.0, SIZE.1, Box::new(read))
+                .regional(regional)
+                .animated()
+        });
+        for view in &views {
+            view.begin_segment(next_card("新曲", 3, "B"), Some(3_000_000));
+        }
+        let mut held = [(); 2].map(|()| (0, vec![0; (SIZE.0 * SIZE.1 * 4) as usize]));
+        let mut damaged = 0;
+        for frame in 0..90 {
+            clock.store(frame * 1000 / 30, std::sync::atomic::Ordering::Relaxed);
+            match frame {
+                // The toast is above the ring's rows but its shadow is not,
+                // and fades while the first second ends.
+                10 => set(
+                    vec![entry(Icon::Pitch, 1100), entry(Icon::Volume, 1600)],
+                    Some(Toast {
+                        label: "新点歌".into(),
+                        title: "B".into(),
+                        expires_at_ms: 1100,
+                        ..Toast::default()
+                    }),
+                ),
+                50 => set(vec![], None),
+                _ => {}
+            }
+            for (view, (generation, rgba)) in views.iter().zip(&mut held) {
+                let known = *generation;
+                view.read(generation, rgba, SIZE.0, SIZE.1, &mut Default::default())
+                    .unwrap();
+                if *generation != known && view.regional && known > 0 {
+                    let state = view.state.lock().unwrap();
+                    damaged += state.damage.iter().map(Rect::area).sum::<u64>();
+                }
+            }
+            assert!(held[0] == held[1], "frame {frame}");
+            if frame == 89 {
+                view_at_rest(&views[0], 1, &held[0].1);
+            }
+        }
+        let whole = u64::from(SIZE.0 * SIZE.1);
+        assert!(damaged < whole * 8, "{} frames redrawn", damaged / whole);
+    }
+    /// `rgba` is what drawing the card for `seconds` at once gives.
+    fn view_at_rest(view: &View, seconds: u32, rgba: &[u8]) {
+        let mut frame = view.frame();
+        if let Some(Card::Next { seconds: left, .. }) = &mut frame.card {
+            *left = seconds;
+        }
+        let assets: AssetSource = Arc::new(|_| None);
+        let plain = render(&frame, &assets, view.width, view.height).unwrap();
+        let worst = rgba.iter().zip(&plain).map(|(a, b)| a.abs_diff(*b)).max();
+        // Faint shadows round once on the card's own layer and once more when
+        // it is composed onto the backdrop.
+        assert!(worst <= Some(2), "{worst:?}");
+    }
+
+    #[test]
+    fn the_up_next_screen_keeps_words_whole_and_shows_only_complete_rows() {
+        let translations: Value =
+            serde_json::from_str(include_str!("../../../../static/i18n.json")).unwrap();
+        let mut fonts = fonts(&(Arc::new(|_: &str| None) as AssetSource))
+            .unwrap()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let long = "とても長いタイトル Very long title 很长的标题".repeat(6);
+        for size in [(1280, 720), (1920, 1080)] {
+            let at = Scale::of(size);
+            for language in ["zh", "en", "ja"] {
+                let words = &translations["languages"][language];
+                let word = |key: &str| words[key].as_str().unwrap().to_owned();
+                let labels = Labels {
+                    next: word("player.upNext"),
+                    later: word("player.followingQueue"),
+                    later_empty: word("player.followingQueueEmpty"),
+                    remaining: word("player.remainingQueue"),
+                    total: word("player.totalSongs"),
+                    ..Labels::default()
+                };
+                for (title, count) in [("曲", 0), ("曲", 1), ("曲", 5), (long.as_str(), 5)] {
+                    let card = Card::Next {
+                        next: Some(song(title, title)),
+                        seconds: 5,
+                        total_seconds: 5,
+                        later: vec![song(title, title); count],
+                        more: 12,
+                        songs: 18,
+                    };
+                    let next = stage::UpNext::new(&mut fonts, &card, &labels, Theme::Dark, at);
+                    let what = format!("{language} {count} {size:?}");
+                    for text in [&next.heading, &next.later, &next.total] {
+                        assert!(!text.cut, "{what}");
+                    }
+                    assert_eq!(next.primary.title.cut, title.len() > 9, "{what}");
+                    assert!(next.primary.title.lines <= 2);
+                    assert_eq!(next.rows.is_empty(), count == 0, "{what}");
+                    // An empty list says so; five rows leave no room to count
+                    // the rest, which the total still does.
+                    assert_eq!(next.note.is_some(), count < 5, "{what}");
+                    assert!(next.note.as_ref().is_none_or(|(note, _)| !note.cut));
+                    // Rows neither overlap nor reach the total below them.
+                    let mut bottom = next.feature()[1] + next.feature()[3];
+                    for row in &next.rows {
+                        assert!(row.top > bottom, "{what}");
+                        bottom = row.top + row.height;
+                    }
+                    assert!(bottom < next.chip[1], "{what}");
+                }
+            }
+        }
+    }
+
+    /// Digits once came from an emoji font: the engine passed over the shipped
+    /// file because its own weight is none of ours.
+    #[test]
+    fn every_weight_draws_text_and_digits_with_the_shipped_font() {
+        let mut fonts = fonts(&(Arc::new(|_: &str| None) as AssetSource))
+            .unwrap()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let family = fonts.family.clone().expect("the shipped font");
+        for weight in paint::WEIGHTS {
+            let style = paint::Style::new(20., weight);
+            let text = paint::Text::shape(&mut fonts, "-150ms 80% 缓存中 +2 歌い", style, None);
+            for run in text.buffer.layout_runs() {
+                for glyph in run.glyphs {
+                    let face = fonts.system.db().face(glyph.font_id).unwrap();
+                    assert_eq!(face.families[0].0, family, "{weight}");
+                    assert_eq!((face.weight.0, glyph.font_weight.0), (weight, weight));
+                }
+            }
+        }
+    }
+
     #[test]
     fn parse_bounds_the_view_model() {
         let now = 1_000_000;
         let model = Model::parse(
             &json!({"toast":{"key":"a","label":"新点歌","title":"夜に駆ける","expires_at":now + 4200},
-                "feedback":[{"key":"v","label":"音量","value":"35%","expires_at":now + 2000}]}),
+                "feedback":[{"key":"v","kind":"volume","label":"音量","value":"35%","expires_at":now + 2000}],
+                "theme":"blue","motion":false}),
             now,
         )
         .unwrap();
+        assert_eq!(model.feedback[0].kind, Some(Icon::Volume));
+        assert_eq!(
+            (model.theme, model.motion),
+            (Some(Theme::Blue), Some(false))
+        );
+        // The look outlives a model that does not mention it.
+        let hub = Hub::default();
+        hub.set(model.clone());
+        hub.set(Model::default());
+        assert_eq!((hub.look().theme, hub.look().motion), (Theme::Blue, false));
         assert_eq!(model.toast.as_ref().unwrap().title, "夜に駆ける");
         assert_eq!(model.feedback[0].value, "35%");
         for bad in [
             json!({"toast":{"key":"a","label":"x","title":"t","expires_at":now + 120_000}}),
             json!({"feedback":[{"key":"v","label":"x","value":"1"}]}),
             json!({"feedback":[{},{},{}]}),
+            json!({"feedback":[{"key":"v","kind":"zoom","label":"x","value":"1","expires_at":now}]}),
+            json!({"theme":"sepia"}),
+            json!({"motion":"on"}),
             json!({"other":1}),
             json!({"toast":{"key":"a","label":"x","title":"line\nbreak","expires_at":now}}),
         ] {
@@ -1512,30 +1449,19 @@ mod tests {
             180,
             Box::new(move || now),
         );
-        view.set_card(Some(Card::Next {
-            title: Some("夜に駆ける".into()),
-            requester: "A".into(),
-            seconds: 5,
-            later: vec!["群青".into()],
-        }));
+        view.set_card(next_card("夜に駆ける", 5, "群青"));
         let (first, card) = view.refresh(0).unwrap().unwrap();
         assert!(
             card.chunks_exact(4).all(|p| p[3] == 255),
             "opaque full frame"
         );
         assert!(
-            card.chunks_exact(4)
-                .any(|p| p[0] > 240 && p[1] > 240 && p[2] > 240),
+            (card.chunks_exact(4)).any(|p| p[..3] == Theme::Light.palette().ink.0),
             "title glyphs"
         );
         // A new countdown second re-renders; the same card does not.
         assert!(view.refresh(first).unwrap().is_none());
-        view.set_card(Some(Card::Next {
-            title: Some("夜に駆ける".into()),
-            requester: "A".into(),
-            seconds: 4,
-            later: vec!["群青".into()],
-        }));
+        view.set_card(next_card("夜に駆ける", 4, "群青"));
         let (second, _) = view.refresh(first).unwrap().unwrap();
         assert!(second > first);
         // The pause badge leaves the held picture visible around it.
@@ -1577,25 +1503,25 @@ mod tests {
                 label: "变调".into(),
                 value: "+2".into(),
                 expires_at_ms: 12_000,
+                ..Feedback::default()
             }],
-            labels: None,
+            ..Model::default()
         });
         let (second, shown) = view.refresh(first).unwrap().unwrap();
         // Toast card at the top-left, feedback card at the right edge.
         assert!(alpha(&shown, 640, 16, 16) > 150, "toast panel");
-        assert!(alpha(&shown, 640, 640 - 30, 180) > 150, "feedback card");
+        assert!(alpha(&shown, 640, 640 - 30, 150) > 150, "feedback card");
         assert_eq!(alpha(&shown, 640, 320, 300), 0, "video stays clear");
-        // Glyphs differ from the flat panel color.
-        let panel = &shown[((16 * 640 + 16) * 4) as usize..][..3];
-        assert!(
-            shown
-                .chunks_exact(4)
-                .any(|p| p[3] > 200 && p[0] > 240 && p[1] > 240 && p[0] != panel[0])
-        );
+        // Both notices carry dark ink on their light surface.
+        let ink = |rows: std::ops::Range<usize>| {
+            (shown[rows.start * 640 * 4..rows.end * 640 * 4].chunks_exact(4))
+                .any(|p| p[3] > 200 && p[0] < 100)
+        };
+        assert!(ink(9..34) && ink(122..178), "glyphs");
         now.store(13_000, std::sync::atomic::Ordering::SeqCst);
         let (_, toast_only) = view.refresh(second).unwrap().unwrap();
         assert_eq!(
-            alpha(&toast_only, 640, 640 - 30, 180),
+            alpha(&toast_only, 640, 640 - 30, 150),
             0,
             "feedback expired"
         );
@@ -1603,5 +1529,274 @@ mod tests {
         now.store(20_000, std::sync::atomic::Ordering::SeqCst);
         let (_, cleared) = view.refresh(0).unwrap().unwrap();
         assert!(cleared.iter().all(|b| *b == 0));
+    }
+
+    /// `tests/cast_stage_browser.test.mjs` reads the same file from the real
+    /// page, so neither side can move alone.
+    #[test]
+    fn the_stage_matches_the_audience_page() {
+        let page: Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/cast_stage.json"))
+                .unwrap();
+        let number = |v: &Value| v.as_f64().unwrap() as f32;
+        let color = |v: &Value| {
+            let channel = |n: usize| v[n].as_u64().unwrap() as u8;
+            let alpha = v.get(3).map_or(1., number);
+            paint::Color([channel(0), channel(1), channel(2)], alpha)
+        };
+        // CSS lists the topmost shadow first; drawing starts at the bottom.
+        let shadows = |v: &Value| -> Vec<paint::Shadow> {
+            let outer = v.as_array().unwrap().iter().rev();
+            (outer.filter(|s| s["spread"] == 0 && s["inset"] == false))
+                .map(|s| paint::Shadow {
+                    offset: number(&s["y"]),
+                    blur: number(&s["blur"]),
+                    color: color(&s["color"]),
+                })
+                .collect()
+        };
+        for (name, theme) in [
+            ("light", Theme::Light),
+            ("dark", Theme::Dark),
+            ("blue", Theme::Blue),
+        ] {
+            assert_eq!(Theme::named(name), Some(theme));
+            let (ours, page) = (theme.palette(), &page["themes"][name]);
+            for (key, ours) in [
+                ("ink", ours.ink),
+                ("muted", ours.muted),
+                ("accent", ours.accent),
+                ("accent_text", ours.accent_text),
+                ("line", ours.line),
+                ("surface", ours.surface),
+                ("toast", ours.toast),
+                ("toast_border", ours.toast_border),
+                ("toast_label", ours.toast_label),
+                ("toast_label_ink", ours.toast_label_ink),
+                ("count", ours.count),
+                ("count_track", ours.count_track),
+                ("count_progress", ours.count_progress),
+                ("feature_border", ours.feature_border),
+                ("chip", ours.chip),
+                ("chip_ink", ours.chip_ink),
+                ("badge", ours.badge),
+                ("badge_border", ours.badge_border),
+                ("ready", ours.ready),
+                ("ready_border", ours.ready_border),
+                ("ready_halo", ours.ready_halo),
+                ("failed", ours.failed),
+                ("failed_halo", ours.failed_halo),
+            ] {
+                assert_eq!(ours, color(&page[key]), "{name} {key}");
+            }
+            let feature = [&page["feature"][0], &page["feature"][1]].map(color);
+            assert_eq!(ours.feature, feature, "{name}");
+            assert_eq!(ours.feature_shadows, shadows(&page["feature_shadows"]));
+            assert_eq!([ours.count_shadow], *shadows(&page["count_shadow"]));
+            assert_eq!([ours.badge_shadow], *shadows(&page["badge_shadow"]));
+            let (glow, end) = ours.glow;
+            assert_eq!(
+                (glow, end * 100.),
+                (color(&page["glow"]), number(&page["glow"][4]))
+            );
+            let stops: Vec<_> = (page["backdrop"].as_array().unwrap().iter())
+                .map(|stop| {
+                    let rgb = [0, 1, 2].map(|n| stop[n].as_u64().unwrap() as u8);
+                    (rgb, number(&stop[3]) / 100.)
+                })
+                .collect();
+            assert_eq!(ours.backdrop, stops, "{name}");
+        }
+
+        // Boxes at the size of the reference viewport, to the snapped pixel.
+        let size = (
+            page["viewport"]["width"].as_u64().unwrap() as u32,
+            page["viewport"]["height"].as_u64().unwrap() as u32,
+        );
+        let at = Scale::of(size);
+        let mut fonts = fonts(&(Arc::new(|_: &str| None) as AssetSource))
+            .unwrap()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let near = |ours: &[f32], page: &Value, what: &str| {
+            for (n, value) in ours.iter().enumerate() {
+                let page = page.get(n).map_or(f32::NAN, number);
+                assert!(
+                    (value - page).abs() <= 0.51,
+                    "{what} {n}: {value}, page {page}"
+                );
+            }
+        };
+        let kind = |text: &paint::Text, page: &Value, what: &str| {
+            let style = &text.style;
+            assert!((style.size - number(&page[0])).abs() < 0.01, "{what} size");
+            assert_eq!(u64::from(style.weight), page[1].as_u64().unwrap(), "{what}");
+            match (style.line, page[2].as_f64()) {
+                (Some(ours), Some(page)) => assert!((ours - page as f32).abs() < 0.01, "{what}"),
+                (ours, page) => assert_eq!(ours.is_some(), page.is_some(), "{what} line"),
+            }
+        };
+        let toast = stage::Toast::new(&mut fonts, "新点歌", "曲", Theme::Light, at);
+        let css = &page["lengths"]["toast"];
+        near(
+            &[toast.card[0], toast.card[1], toast.card[3], toast.chip[3]],
+            &json!([css["x"], css["y"], css["height"], css["chip_height"]]),
+            "toast",
+        );
+        // Both notices are the shared floating surface (AGENTS.md 5.5).
+        for notice in ["toast", "feedback"] {
+            let radius = format!("{}px", stage::SURFACE_RADIUS);
+            assert_eq!(page["lengths"][notice]["radius"], radius, "{notice}");
+        }
+        kind(&toast.title, &css["title"], "toast title");
+        kind(&toast.label, &css["label"], "toast label");
+        let long = "很长的标题".repeat(40);
+        let long = stage::Toast::new(&mut fonts, "新点歌", &long, Theme::Light, at);
+        let limit: f32 = (css["max_width"].as_str().unwrap().trim_end_matches("px"))
+            .parse()
+            .unwrap();
+        assert!(long.card[2] <= limit && long.card[2] > limit - 24.);
+        let css = &page["lengths"]["feedback"];
+        let text = ["音量", "80%"];
+        let card = stage::Feedback::new(&mut fonts, Some(Icon::Volume), text, Theme::Light, at);
+        near(&card.card, &css["cards"][0], "first card");
+        let mut second = card.card;
+        second[1] += at.slot();
+        near(&second, &css["cards"][1], "second card");
+        kind(&card.label, &css["label"], "card label");
+        kind(card.value.as_ref().unwrap(), &css["value"], "card value");
+        let rows: Vec<Song> = (0..5).map(|_| song("曲", "A")).collect();
+        let next = Card::Next {
+            next: Some(song("曲", "A")),
+            seconds: 5,
+            total_seconds: 5,
+            later: rows,
+            more: 0,
+            songs: 7,
+        };
+        let labels = Labels::default();
+        let next = stage::UpNext::new(&mut fonts, &next, &labels, Theme::Light, at);
+        let css = &page["lengths"]["next"];
+        near(&next.circle, &css["circle"], "circle");
+        near(&next.feature(), &css["feature"], "next song");
+        near(
+            &[next.badge_x(&next.rows[0]), next.rows[0].height],
+            &json!([css["row_x"], css["row_height"]]),
+            "row",
+        );
+        near(
+            &next.columns(&next.primary)[..2],
+            &json!([css["title_x"], css["requester_x"]]),
+            "columns",
+        );
+        kind(&next.heading, &css["heading"], "heading");
+        kind(&next.primary.title, &css["title"], "next title");
+        kind(&next.primary.requester, &css["meta"], "requester");
+        kind(&next.later, &css["section"], "later");
+        kind(&next.rows[0].title, &css["song"], "song");
+        kind(
+            next.rows[0].number.as_ref().unwrap(),
+            &css["number"],
+            "number",
+        );
+        kind(&next.total, &css["total"], "total");
+        for (notice, css) in [
+            (
+                Notice::Toast(Default::default(), Theme::Light),
+                &page["lengths"]["toast"]["motion"],
+            ),
+            (
+                Notice::Feedback(None, Default::default(), Theme::Light),
+                &page["lengths"]["feedback"]["motion"],
+            ),
+        ] {
+            let (span, offset) = notice.entry();
+            assert_eq!(json!(format!("{}s", span as f32 / 1e6)), css[0]);
+            assert_eq!(css[1], "ease");
+            assert_eq!(offset.to_vec(), [number(&css[2][0]), number(&css[2][1])]);
+        }
+    }
+
+    /// Writes the pictures that docs/purek-media-output.md compares with the
+    /// Audience page. `BILIKARA_STAGE_STATES` lists `{id, width, height, now,
+    /// body, card}`, optionally `frames` to follow a motion; every picture is
+    /// raw premultiplied RGBA in `BILIKARA_STAGE_OUT`.
+    #[test]
+    #[ignore = "writes the pictures of BILIKARA_STAGE_STATES"]
+    fn stage_pictures_for_the_page_comparison() {
+        let path = |name| std::path::PathBuf::from(std::env::var_os(name).expect(name));
+        let list = std::fs::read(path("BILIKARA_STAGE_STATES")).unwrap();
+        let list: Vec<Value> = serde_json::from_slice(&list).unwrap();
+        let out = path("BILIKARA_STAGE_OUT");
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let number = |v: &Value| v.as_u64().unwrap_or_default();
+        let song = |v: &Value| Song {
+            title: text(&v["title"]),
+            requester: text(&v["requester"]),
+            seconds: number(&v["seconds"]) as u32,
+            cache: match v["cache"].as_str() {
+                Some("ready") => Cache::Ready,
+                Some("failed") => Cache::Failed,
+                _ => Cache::Pending,
+            },
+        };
+        for entry in list {
+            let now = number(&entry["now"]);
+            let clock = Arc::new(std::sync::atomic::AtomicU64::new(now));
+            let ticks = clock.clone();
+            let hub = Arc::new(Hub::default());
+            hub.set(Model::parse(&entry["body"], now).unwrap());
+            let size = (
+                number(&entry["width"]) as u32,
+                number(&entry["height"]) as u32,
+            );
+            let read = move || ticks.load(std::sync::atomic::Ordering::Relaxed);
+            let view = View::with_clock(hub, Arc::new(|_| None), size.0, size.1, Box::new(read))
+                .animated();
+            let card = &entry["card"];
+            view.set_card(match card["kind"].as_str() {
+                Some("next") => {
+                    let rows = card["rows"].as_array().unwrap();
+                    Some(Card::Next {
+                        next: card.get("primary").map(song),
+                        seconds: number(&card["seconds"]) as u32,
+                        total_seconds: number(&card["duration"]) as u32,
+                        later: rows.iter().take(5).map(song).collect(),
+                        more: rows.len().saturating_sub(5),
+                        songs: number(&card["total"]) as usize,
+                    })
+                }
+                Some("paused") => Some(Card::Paused),
+                Some("waiting") => Some(Card::Waiting { caching: None }),
+                Some("caching") => Some(Card::Waiting {
+                    caching: Some((text(&card["title"]), number(&card["percent"]) as u32)),
+                }),
+                Some("failed") => Some(Card::Failed {
+                    title: text(&card["title"]),
+                }),
+                _ => None,
+            });
+            let write = |name: String, rgba: &[u8]| {
+                std::fs::write(out.join(format!("{name}.rgba")), rgba).unwrap();
+            };
+            let id = entry["id"].as_str().unwrap();
+            let frames = number(&entry["frames"]);
+            if frames == 0 {
+                write(id.to_owned(), &view.refresh(0).unwrap().unwrap().1);
+                continue;
+            }
+            let mut rgba = vec![0; (size.0 * size.1 * 4) as usize];
+            let mut generation = 0;
+            for frame in 1..=frames {
+                clock.store(
+                    now + frame * 1000 / 30,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                let regions = &mut Default::default();
+                view.read(&mut generation, &mut rgba, size.0, size.1, regions)
+                    .unwrap();
+                write(format!("{id}_{frame:03}"), &rgba);
+            }
+        }
     }
 }

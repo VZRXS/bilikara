@@ -1,5 +1,5 @@
 //! Independent overlay layers: the request toast, each operation card, the
-//! pause pill and a full-frame card. A layer keeps its pixels until its own
+//! pause mark, and a full-frame card on its backdrop. A layer keeps its pixels until its own
 //! content changes, so moving, hiding or replacing one never redraws the
 //! others. The composed image is repaired only where something changed, and
 //! the encoder path learns which rectangles to convert and which to blend.
@@ -154,7 +154,18 @@ impl<K: PartialEq> Layers<K> {
     /// Draws the layers from slot `first` up onto `target`, an image of
     /// exactly `window`, the way the composed image has them.
     pub fn cover(&self, target: &mut [u8], window: Rect, first: usize) {
-        for layer in self.slots[first..].iter().flatten() {
+        self.part(target, window, first..self.slots.len());
+    }
+
+    /// Whether `cover` would draw anything.
+    pub fn covers(&self, window: Rect, first: usize) -> bool {
+        (self.slots[first..].iter().flatten())
+            .any(|layer| !layer.rect.intersection(&window).is_empty())
+    }
+
+    /// Like `cover`, for the layers in `slots`.
+    pub fn part(&self, target: &mut [u8], window: Rect, slots: std::ops::Range<usize>) {
+        for layer in self.slots[slots].iter().flatten() {
             paint(layer, target, &window, &window);
         }
     }
@@ -193,7 +204,7 @@ fn paint<K>(layer: &Layer<K>, target: &mut [u8], window: &Rect, clip: &Rect) {
 }
 
 /// Premultiplied source-over.
-fn over(below: &mut [u8], above: &[u8]) {
+pub(super) fn over(below: &mut [u8], above: &[u8]) {
     for (below, above) in below.chunks_exact_mut(4).zip(above.chunks_exact(4)) {
         match above[3] {
             0 => {}

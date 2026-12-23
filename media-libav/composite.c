@@ -7,6 +7,7 @@
  * one source frame and BLANK one black frame (pause and full-frame cards of a
  * continuous cast). Rust owns the overlay image and all policy. */
 #include <libavutil/avstring.h>
+#include <libavutil/csp.h>
 #include <libavutil/display.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/time.h>
@@ -179,11 +180,21 @@ static int l2_parameter_sets(L2Video *s, AVPacket *p) {
     return 0;
 }
 
+/* The matrix the stream is tagged with: a receiver converts the overlay back
+ * with it. Tags that are no luma matrix fall back to the size, like untagged
+ * sources do in l2_encoder. */
+static void l2_luma(const L2Video *s, int height, double *kr, double *kb) {
+    const enum AVColorSpace space = s->encoder->colorspace;
+    const AVLumaCoefficients *luma = space == AVCOL_SPC_RGB || space == AVCOL_SPC_YCGCO ? NULL : av_csp_luma_coeffs_from_avcsp(space);
+    *kr = luma ? av_q2d(luma->cr) : height >= 600 ? 0.2126 : 0.299;
+    *kb = luma ? av_q2d(luma->cb) : height >= 600 ? 0.0722 : 0.114;
+}
 /* Premultiplied RGBA -> premultiplied Y'CbCr contributions and alpha. With
  * a = alpha/255: Y = Y_src * (1 - a) + y_p, likewise for chroma. */
 static void l2_convert_overlay(L2Video *s, int width, int height, const BmRect *rect) {
-    const int bt709 = height >= 600;
-    const double kr = bt709 ? 0.2126 : 0.299, kb = bt709 ? 0.0722 : 0.114, kg = 1 - kr - kb;
+    double kr, kb;
+    l2_luma(s, height, &kr, &kb);
+    const double kg = 1 - kr - kb;
     const int x0 = rect->x, y0 = rect->y, x1 = x0 + rect->width, y1 = y0 + rect->height;
     for (int j = y0; j < y1; ++j)
         for (int i = x0; i < x1; ++i) {
