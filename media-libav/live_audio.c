@@ -123,7 +123,8 @@ static int l1_seek(L1Source *s,int64_t target) {
     int ret=av_seek_frame(s->input.format,0,timestamp,AVSEEK_FLAG_BACKWARD);
     if(ret<0) return ret;
     avcodec_flush_buffers(s->decoder);swr_close(s->swr);ret=swr_init(s->swr);
-    s->count=s->head=0;s->draining=s->done=s->input.eof=0;return ret;
+    /* Nothing is kept from another place: the read decodes from here on. */
+    s->base=target;s->count=s->head=0;s->draining=s->done=s->input.eof=0;return ret;
 }
 static int32_t l1_source_read(L1Source *s,int64_t start,uint32_t frames,float *out) {
     if(!frames||frames>16384||!out||

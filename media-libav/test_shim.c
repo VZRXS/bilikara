@@ -215,6 +215,35 @@ static void windows_long_path_tests(void) {
 #endif
 
 /* Exercise the real bounded PCM history across multiple wraps and reads. */
+static void live_parameter_set_tests(void) {
+    static const uint8_t sets[] = {0,0,0,1,0x67,0x64, 0,0,0,1,0x68,0xee};
+    static const struct { uint8_t in[24]; int size, at; } cases[] = {
+        {{0,0,0,1,0x41,0x9a,0,1}, 8, 0},                          /* a slice alone */
+        {{0,0,1,0x06,0x05, 0,0,1,0x41,0x9a}, 10, 0},              /* SEI first */
+        {{0,0,0,1,0x09,0x10, 0,0,0,1,0x41,0x9a}, 12, 6},          /* delimiter first */
+        {{0,0,1,0x09,0x10, 0,0,1,0x06,0x05, 0,0,1,0x41}, 14, 5},
+        {{0,0,0,1,0x67,0x64, 0,0,0,1,0x68,0xee, 0,0,1,0x65}, 16, -1}, /* complete */
+        {{0,0,0,1,0x09,0x10}, 6, -1},                             /* no picture */
+    };
+    for (size_t n = 0; n < sizeof(cases) / sizeof(*cases); ++n) {
+        int at = cases[n].at, size = cases[n].size;
+        AVPacket *p = av_packet_alloc();
+        assert(p && av_new_packet(p, size) >= 0);
+        memcpy(p->data, cases[n].in, size);
+        p->pts = 7; p->dts = 5; p->flags = AV_PKT_FLAG_KEY;
+        assert(live_parameter_sets(p, sets, sizeof(sets)) == 0);
+        assert(p->pts == 7 && p->dts == 5 && p->flags == AV_PKT_FLAG_KEY);
+        assert(p->size == size + (at < 0 ? 0 : (int)sizeof(sets)));
+        if (at < 0) assert(!memcmp(p->data, cases[n].in, size));
+        else {
+            assert(!memcmp(p->data, cases[n].in, at));
+            assert(!memcmp(p->data + at, sets, sizeof(sets)));
+            assert(!memcmp(p->data + at + sizeof(sets), cases[n].in + at, size - at));
+        }
+        av_packet_free(&p);
+    }
+}
+
 static void l1_history_tests(void) {
     BmL1Request request={.tracks=1};
     L1Audio audio={.request=&request};
@@ -1288,6 +1317,7 @@ int main(void) {
     assert(reopen_staging(context, NULL, output.path, AVIO_FLAG_WRITE, NULL) == AVERROR(EACCES));
     assert(output.denied_open);
     avformat_free_context(context);
+    live_parameter_set_tests();
     l1_history_tests();
     l2_layout_tests();
     l2_encoder_tests();

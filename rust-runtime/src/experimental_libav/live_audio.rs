@@ -205,6 +205,48 @@ mod tests {
         }
     }
 
+    /// A delay longer than what is decoded ahead of a start needs sound from
+    /// before it. That used to count as damaged media and skipped the song.
+    #[test]
+    #[ignore = "requires actual companion and generated media; test:cast-l1 runs it"]
+    fn real_l1_reads_sound_from_before_its_start() {
+        let path = |name| std::path::PathBuf::from(std::env::var_os(name).expect(name));
+        let probe =
+            unsafe { LibavMetadataProbe::load(&path("BILIKARA_TEST_LIBAV_COMPANION")) }.unwrap();
+        for (mode, delay) in [
+            (OffsetMode::Splice, 900),
+            (OffsetMode::Splice, -900),
+            (OffsetMode::Gradual, 900),
+        ] {
+            let (mut calls, mut sent) = (0, 0);
+            probe
+                .render_live_ts(
+                    &path("BILIKARA_TEST_L1_LATE_VIDEO"),
+                    &[&path("BILIKARA_TEST_L1_LATE_AUDIO")],
+                    // Near the beginning everything is decoded from there.
+                    20_000_000,
+                    &AtomicBool::new(false),
+                    &mut |chunk, _, _| {
+                        sent += chunk.len();
+                        true
+                    },
+                    &mut || {
+                        calls += 1;
+                        Ok(Control {
+                            offset_ms: if calls > 3 { delay } else { 0 },
+                            key_shift: 0,
+                            volume_percent: 100,
+                            muted: false,
+                            track: 0,
+                            mode,
+                        })
+                    },
+                )
+                .unwrap_or_else(|error| panic!("{mode:?} {delay}: {error}"));
+            assert!(calls > 100 && sent > 0, "{mode:?} {delay}: {calls}");
+        }
+    }
+
     /// The source's own H.264 as caller-encoded L2 units: Annex B, SPS/PPS on
     /// every sync sample, source microseconds.
     fn passthrough_units(path: &Path) -> (u32, u32, Vec<EncodedUnit>) {

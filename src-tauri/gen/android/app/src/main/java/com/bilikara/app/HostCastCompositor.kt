@@ -32,6 +32,19 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** The lowest H.264 level that a picture of this size and rate fits (Table A-1). */
+internal fun avcLevel(width: Int, height: Int, fps: Int): Int {
+  val blocks = ((width + 15) / 16) * ((height + 15) / 16)
+  val rate = blocks * fps
+  return when {
+    blocks <= 3_600 && rate <= 108_000 -> MediaCodecInfo.CodecProfileLevel.AVCLevel31
+    blocks <= 5_120 && rate <= 216_000 -> MediaCodecInfo.CodecProfileLevel.AVCLevel32
+    blocks <= 8_192 && rate <= 245_760 -> MediaCodecInfo.CodecProfileLevel.AVCLevel4
+    blocks <= 8_704 && rate <= 522_240 -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+    else -> MediaCodecInfo.CodecProfileLevel.AVCLevel52
+  }
+}
+
 /**
  * Composited cast video (L2, external units): MediaCodec decode into a
  * SurfaceTexture, GLES draws the frame and Rust's overlay into the H.264
@@ -869,7 +882,9 @@ object HostCastCompositor {
           if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
           profile?.let {
             setInteger(MediaFormat.KEY_PROFILE, it.profile)
-            setInteger(MediaFormat.KEY_LEVEL, it.level)
+            // The encoder writes this level into the stream. Its highest one
+            // would tell a TV that the picture needs far more than it does.
+            setInteger(MediaFormat.KEY_LEVEL, minOf(it.level, avcLevel(width, height, outputFps)))
           }
         }
         try {

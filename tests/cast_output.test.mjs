@@ -27,6 +27,19 @@ test('P1 real native pipeline and isolated Node MediaRenderer',{timeout:180000},
   environment.BILIKARA_TEST_CAST_TS=path.join(home,'live.ts');
   const pipeline=await runNative(binary,['--exact','experimental_libav::live_ts::tests::real_pipeline_copy_and_native_ts_inspection','--ignored','--nocapture'],environment,30000);
   assert.equal(pipeline.status,0,pipeline.stdout+pipeline.stderr);inspectTs(readFileSync(environment.BILIKARA_TEST_CAST_TS));
+  // A file whose later keyframes open their GOP with earlier pictures: a seek must still be decodable.
+  const encode=async(name,...options)=>{const file=path.join(home,name),made=await runNative('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi',...options,file],process.env,60000);
+    assert.equal(made.status,0,made.stderr);return file;};
+  environment.BILIKARA_TEST_OPEN_GOP_VIDEO=await encode('open.mp4','-i','testsrc2=s=320x180:r=25','-t','6','-c:v','libx264','-pix_fmt','yuv420p',
+    '-x264-params','open-gop=1:keyint=25:min-keyint=25:scenecut=0:bframes=3:b-pyramid=none');
+  environment.BILIKARA_TEST_OPEN_GOP_AUDIO=await encode('open.m4a','-i','sine=r=48000','-t','6','-ac','2','-c:a','aac');
+  const open=await runNative(binary,['--exact','experimental_libav::live_ts::tests::a_start_inside_an_open_gop_carries_the_parameter_sets','--ignored','--nocapture'],environment,30000);
+  assert.equal(open.status,0,open.stdout+open.stderr);
+  for(const [start,frames] of [[0,150],[2500000,100]]){
+    const decoded=await runNative('ffmpeg',['-hide_banner','-loglevel','error','-i',path.join(home,`live.${start}.ts`),'-map','0:v','-f','framecrc','-'],process.env,30000);
+    const shown=decoded.stdout.split(/\r?\n/).filter(line=>/^0,/.test(line)).length;
+    assert.ok(shown>=frames-3&&shown<=frames,`${shown} pictures from ${start}: ${decoded.stderr}`);
+  }
   const data=path.join(home,'data');mkdirSync(data);
   environment.BILIKARA_TEST_CAST_HOME=data;environment.BILIKARA_TEST_NODE=process.execPath;
   environment.BILIKARA_CF_API_URL='';environment.BILIKARA_CATALOG_SHEETS_URL='';

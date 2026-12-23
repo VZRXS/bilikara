@@ -151,6 +151,34 @@ static int live_l2_write(void *opaque, const uint8_t *bytes, int size) {
     return size;
 }
 
+/* A seek can land on a picture that starts an open GOP. It is no IDR, and the
+ * filter adds the parameter sets only before one, so no receiver would ever
+ * show the stream. They go behind a leading access unit delimiter. */
+static int live_parameter_sets(AVPacket *p, const uint8_t *sets, int size) {
+    int at = -1;
+    for (int i = 2; i + 1 < p->size; ++i) {
+        if (p->data[i] != 1 || p->data[i - 1] || p->data[i - 2]) continue;
+        int type = p->data[i + 1] & 0x1f;
+        if (type == 7) return 0;
+        if (at < 0 && type != 9) at = i > 2 && !p->data[i - 3] ? i - 3 : i - 2;
+        if (type >= 1 && type <= 5) break;
+    }
+    if (at < 0 || size <= 0) return 0;
+    AVPacket *n = av_packet_alloc();
+    if (!n) return AVERROR(ENOMEM);
+    int ret = av_new_packet(n, p->size + size);
+    if (ret >= 0) ret = av_packet_copy_props(n, p);
+    if (ret >= 0) {
+        memcpy(n->data, p->data, at);
+        memcpy(n->data + at, sets, size);
+        memcpy(n->data + at + size, p->data + at, p->size - at);
+        av_packet_unref(p);
+        av_packet_move_ref(p, n);
+    }
+    av_packet_free(&n);
+    return ret;
+}
+
 static uint32_t l1_audio_open(LiveInput *,const BmL1Request *,int64_t,int64_t);
 static uint32_t l2_video_open(LiveInput *, const BmL2Request *, BmL2Result *);
 /* l2 (with its result counters) replaces the copied source video with the
@@ -211,6 +239,7 @@ static uint32_t live_mux(const BmLiveRequest *q, const BmL1Request *l1,
     const int64_t audio_offset = live_time(&inputs[1], audio_start) - origin;
     int64_t last_dts[2] = {INT64_MIN, INT64_MIN};
     int64_t last_key = 0;
+    int opened = 0;
     /* Composited video is already Annex B (or not H.264 at all). */
     if (!l2) {
         ret = av_bsf_alloc(av_bsf_get_by_name("h264_mp4toannexb"), &filter);
@@ -298,6 +327,11 @@ static uint32_t live_mux(const BmLiveRequest *q, const BmL1Request *l1,
             ret = av_bsf_receive_packet(filter, filtered);
             if (ret < 0) goto failed;
             p = filtered;
+            if (!opened) {
+                opened = 1;
+                ret = live_parameter_sets(p, filter->par_out->extradata, filter->par_out->extradata_size);
+                if (ret < 0) goto failed;
+            }
         }
         p->pts = av_rescale_q(live_time(in, p->pts) - origin, AV_TIME_BASE_Q, out->streams[index]->time_base);
         p->dts = av_rescale_q(dts, AV_TIME_BASE_Q, out->streams[index]->time_base);
