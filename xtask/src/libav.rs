@@ -210,6 +210,7 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         "CAST_MUX.md",
         "stretch.cpp",
         "test_shim.c",
+        "test_l2.c",
         "windows_io.h",
         "xtask.sh",
         "REBUILD.md",

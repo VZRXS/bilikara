@@ -292,6 +292,12 @@ impl LibavMetadataProbe {
         &self.info
     }
 
+    /// An export only the private test companion has.
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn test_symbol(&self, name: &std::ffi::CStr) -> *mut std::ffi::c_void {
+        self._library.symbol(name).expect("the test companion")
+    }
+
     /// Discover at most 32 streams from a caller-authorized regular local file.
     /// Unknown fields stay `None`; no track selection or acceptance for any
     /// normalization/publication contract is implied. No retries or fallback.

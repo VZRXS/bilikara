@@ -4,6 +4,7 @@
 //! lists its codecs and runs the pair it is given.
 use super::failure::{Failure, FailureKind, component_name, side_code};
 use super::frame::Copy as CopyKind;
+use super::switches::Switches;
 use super::telemetry::{AttemptFacts, Component, Recorder, StreamFacts};
 use super::{Compositor, Countdown, Request, Source, Stream, Unit};
 use bilikara_rust::codec_selection::{
@@ -82,13 +83,18 @@ impl Signature {
 }
 
 /// What one published output has to remember between its segments.
-#[derive(Default)]
 pub struct Session {
     pub recorder: Recorder,
     state: Mutex<Memory>,
 }
+impl Default for Session {
+    fn default() -> Self {
+        Self::with_switches(Recorder::default(), Switches::read())
+    }
+}
 #[derive(Default)]
 struct Memory {
+    switches: Switches,
     /// Of the first key picture: the receiver's decoder was set up with it.
     signature: Option<Signature>,
     encoder: Option<String>,
@@ -96,13 +102,27 @@ struct Memory {
 }
 impl Session {
     pub fn new(recorder: Recorder) -> Self {
+        Self::with_switches(recorder, Switches::default())
+    }
+    pub(crate) fn with_switches(recorder: Recorder, switches: Switches) -> Self {
         Self {
             recorder,
-            state: Mutex::default(),
+            state: Mutex::new(Memory {
+                switches,
+                ..Default::default()
+            }),
         }
     }
     fn with<T>(&self, action: impl FnOnce(&mut Memory) -> T) -> T {
         action(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    /// The unconfirmed paths this output may still use.
+    pub(crate) fn switches(&self) -> Switches {
+        self.with(|m| m.switches)
+    }
+    /// A path that failed stays off for the rest of this output.
+    pub(crate) fn restrict(&self, action: impl FnOnce(&mut Switches)) {
+        self.with(|m| action(&mut m.switches));
     }
     pub(crate) fn signature(&self) -> Option<Signature> {
         self.with(|m| m.signature)

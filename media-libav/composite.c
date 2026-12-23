@@ -33,6 +33,7 @@ typedef struct {
     L2Picture current, next;
     AVFrame *out;
     AVFrame *scaled;     /* output-size picture for fitted or full-range sources */
+    AVBufferPool *chroma; /* interleaved planes for an NV12 encoder */
     int has_current, has_next, decoder_eof, flushed, pending;
     int opened;          /* the source is usable: later errors are not its */
     int width, height;   /* output size */
@@ -67,6 +68,7 @@ static void l2_release(LiveInput *in) {
     av_frame_free(&s->current.frame); av_frame_free(&s->next.frame); av_frame_free(&s->out); av_frame_free(&s->scaled); av_frame_free(&s->still);
     av_freep(&s->columns);
     avcodec_free_context(&s->decoder); avcodec_free_context(&s->encoder);
+    av_buffer_pool_uninit(&s->chroma);
     live_close(&s->source);
     av_freep(&s->config);
     av_freep(&s->rgba); av_freep(&s->y); av_freep(&s->a); av_freep(&s->u); av_freep(&s->v); av_freep(&s->ac);
@@ -108,7 +110,8 @@ static uint32_t l2_matrix(enum AVColorSpace space) {
 static BmFrame l2_describe(const L2Video *s, int width, int height, int format, enum AVColorRange range, enum AVColorSpace space) {
     return (BmFrame){
         .generation = s->request->generation, .rotation = s->rotation,
-        .format = format == AV_PIX_FMT_YUV420P || format == AV_PIX_FMT_YUVJ420P ? BM_PIXEL_YUV420P : 0,
+        .format = format == AV_PIX_FMT_YUV420P || format == AV_PIX_FMT_YUVJ420P ? BM_PIXEL_YUV420P
+                : format == AV_PIX_FMT_NV12 ? BM_PIXEL_NV12 : 0,
         .matrix = l2_matrix(space),
         /* An untagged picture stays unknown here and is treated as limited. */
         .range = format == AV_PIX_FMT_YUVJ420P || range == AVCOL_RANGE_JPEG ? BM_RANGE_FULL
@@ -354,6 +357,32 @@ static int l2_output(L2Video *s, const L2Picture *picture) {
     return av_frame_ref(s->out, f);
 }
 
+/* The composed picture in the layout the encoder was opened with. NV12 keeps
+ * the luma plane and takes one pooled plane of interleaved chroma; the source
+ * planes may be shared with the decoder and are never written. */
+static int l2_encoder_layout(L2Video *s, AVFrame *f) {
+    if (s->encoder->pix_fmt != AV_PIX_FMT_NV12) return 0;
+    const int64_t since = l2_clock(s);
+    const int stride = FFALIGN(s->width, 64), rows = s->height / 2;
+    if (!s->chroma && !(s->chroma = av_buffer_pool_init((size_t)stride * rows, NULL))) return AVERROR(ENOMEM);
+    AVBufferRef *shared = av_frame_get_plane_buffer(f, 0);
+    AVBufferRef *luma = shared ? av_buffer_ref(shared) : NULL, *chroma = av_buffer_pool_get(s->chroma);
+    if (!luma || !chroma) { av_buffer_unref(&luma); av_buffer_unref(&chroma); return AVERROR(ENOMEM); }
+    for (int j = 0; j < rows; ++j) {
+        const uint8_t *u = f->data[1] + (ptrdiff_t)j * f->linesize[1], *v = f->data[2] + (ptrdiff_t)j * f->linesize[2];
+        uint8_t *uv = chroma->data + (size_t)j * stride;
+        for (int i = 0; i < s->width / 2; ++i) { uv[2 * i] = u[i]; uv[2 * i + 1] = v[i]; }
+    }
+    for (int n = 0; n < AV_NUM_DATA_POINTERS; ++n) av_buffer_unref(&f->buf[n]);
+    f->buf[0] = luma; f->buf[1] = chroma;
+    f->data[1] = chroma->data; f->linesize[1] = stride;
+    f->data[2] = NULL; f->linesize[2] = 0;
+    f->format = AV_PIX_FMT_NV12;
+    l2_copied(s, BM_COPY_PICTURE, (uint64_t)s->width * rows);
+    l2_observe(s, BM_L2_STAGE_SUBMIT, since);
+    return 0;
+}
+
 /* One decoded picture into s->next; 0 at the end of the source. */
 static int l2_decode(L2Video *s) {
     const int64_t since = l2_clock(s);
@@ -483,6 +512,8 @@ static int l2_transcode_next(LiveInput *in) {
             ret = l2_output(s, &s->current);
             if (ret < 0) return ret;
             if (s->boxes) l2_blend(s, s->out);
+            ret = l2_encoder_layout(s, s->out);
+            if (ret < 0) return ret;
             if (still) {
                 av_frame_unref(s->still);
                 ret = av_frame_ref(s->still, s->out);
@@ -507,33 +538,42 @@ static AVRational l2_rate(AVRational source, AVRational cap) {
     while (av_cmp_q(source, cap) > 0) source = av_mul_q(source, (AVRational){1, 2});
     return source;
 }
+typedef struct {
+    const char *name, *options;
+    uint32_t id;
+    enum AVPixelFormat format; /* of the pictures it is given */
+} L2EncoderChoice;
 /* color: the source's tags, or NULL for a generated picture. */
 static uint32_t l2_encoder(L2Video *s, const AVCodecParameters *color) {
     const BmL2Request *q = s->request;
-    static const struct { const char *name; const char *options; uint32_t id; } h264[] = {
-        {"h264_mf", "hw_encoding=1:scenario=live_streaming:rate_control=cbr", BM_L2_ENCODER_MF_HARDWARE},
-        {"h264_mf", "scenario=live_streaming:rate_control=cbr", BM_L2_ENCODER_MF_SOFTWARE},
-        {"h264_videotoolbox", "realtime=1", BM_L2_ENCODER_VIDEOTOOLBOX},
+    /* mfenc accepts a transform only when it lists exactly the given layout.
+     * A hardware one may list NV12 alone: with I420 only, its negotiation
+     * fails and the system's software encoder runs instead, unnoticed. */
+    static const L2EncoderChoice h264[] = {
+        {"h264_mf", "hw_encoding=1:scenario=live_streaming:rate_control=cbr", BM_L2_ENCODER_MF_HARDWARE, AV_PIX_FMT_NV12},
+        {"h264_mf", "hw_encoding=1:scenario=live_streaming:rate_control=cbr", BM_L2_ENCODER_MF_HARDWARE, AV_PIX_FMT_YUV420P},
+        {"h264_mf", "scenario=live_streaming:rate_control=cbr", BM_L2_ENCODER_MF_SOFTWARE, AV_PIX_FMT_YUV420P},
+        {"h264_videotoolbox", "realtime=1", BM_L2_ENCODER_VIDEOTOOLBOX, AV_PIX_FMT_YUV420P},
     };
-    static const struct { const char *name; const char *options; uint32_t id; } mpeg2[] = {
-        {"mpeg2video", "", BM_L2_ENCODER_MPEG2},
+    static const L2EncoderChoice mpeg2[] = {
+        {"mpeg2video", "", BM_L2_ENCODER_MPEG2, AV_PIX_FMT_YUV420P},
     };
+    const L2EncoderChoice *choices = q->kind == BM_L2_H264 ? h264 : mpeg2;
     const int count = q->kind == BM_L2_H264 ? FF_ARRAY_ELEMS(h264) : FF_ARRAY_ELEMS(mpeg2);
     const int hd = s->height >= 600;
     int ret = AVERROR_ENCODER_NOT_FOUND;
     /* First pass: only the encoder the published stream already uses. */
     for (int step = q->encoder ? -count : 0; step < count; ++step) {
         const int n = step < 0 ? step + count : step;
-        const uint32_t id = q->kind == BM_L2_H264 ? h264[n].id : mpeg2[n].id;
-        if (q->encoder && (step < 0) != (id == q->encoder)) continue;
-        const char *name = q->kind == BM_L2_H264 ? h264[n].name : mpeg2[n].name;
-        const char *options = q->kind == BM_L2_H264 ? h264[n].options : mpeg2[n].options;
-        const AVCodec *codec = avcodec_find_encoder_by_name(name);
+        const L2EncoderChoice *choice = &choices[n];
+        if (q->encoder && (step < 0) != (choice->id == q->encoder)) continue;
+        if (choice->format == AV_PIX_FMT_NV12 && !(q->allow & BM_L2_ALLOW_NV12)) continue;
+        const AVCodec *codec = avcodec_find_encoder_by_name(choice->name);
         if (!codec) continue;
         AVCodecContext *e = avcodec_alloc_context3(codec);
         if (!e) return BM_BACKEND_FAILURE;
         e->width = s->width; e->height = s->height;
-        e->pix_fmt = AV_PIX_FMT_YUV420P;
+        e->pix_fmt = choice->format;
         /* Output pictures are always limited range (l2_output converts). */
         e->color_range = AVCOL_RANGE_MPEG;
         if (color && color->color_space != AVCOL_SPC_UNSPECIFIED) {
@@ -554,10 +594,10 @@ static uint32_t l2_encoder(L2Video *s, const AVCodecParameters *color) {
         if (q->kind == BM_L2_H264) e->profile = AV_PROFILE_H264_HIGH;
         e->thread_count = 1;
         AVDictionary *dict = NULL;
-        ret = av_dict_parse_string(&dict, options, "=", ":", 0);
+        ret = av_dict_parse_string(&dict, choice->options, "=", ":", 0);
         if (ret >= 0) ret = avcodec_open2(e, codec, &dict);
         av_dict_free(&dict);
-        if (ret >= 0) { s->encoder = e; s->h264 = q->kind == BM_L2_H264; if (s->result) s->result->encoder = id; return BM_OK; }
+        if (ret >= 0) { s->encoder = e; s->h264 = q->kind == BM_L2_H264; if (s->result) s->result->encoder = choice->id; return BM_OK; }
         avcodec_free_context(&e);
     }
     return ret == AVERROR_ENCODER_NOT_FOUND ? BM_UNAVAILABLE : error_status(ret);
@@ -648,7 +688,7 @@ static uint32_t l2_transcode_open(LiveInput *in, L2Video *s, const BmL2Request *
     if (s->result) {
         /* What the encoder is told it gets. A rotated source stays rotated. */
         BmFrame *out = &s->result->output;
-        *out = l2_describe(s, s->width, s->height, AV_PIX_FMT_YUV420P, AVCOL_RANGE_MPEG, s->encoder->colorspace);
+        *out = l2_describe(s, s->width, s->height, s->encoder->pix_fmt, AVCOL_RANGE_MPEG, s->encoder->colorspace);
         out->storage = BM_FRAME_CPU;
         out->duration_us = av_rescale_q(1, av_inv_q(s->rate), AV_TIME_BASE_Q);
         s->result->counted = 1u << BM_COPY_PICTURE | 1u << BM_COPY_ENCODED;
@@ -740,7 +780,7 @@ uint32_t bm_live_l2_v1(const BmL2Request *q, BmL2Result *r) {
     if (!r) return BM_INVALID_REQUEST;
     memset(r, 0, sizeof(*r));
     if (!q || !q->l1.render || q->l1.tracks > 2 || (!q->l1.tracks && q->source == BM_L2_SOURCE_PLAY) ||
-        q->source > BM_L2_SOURCE_BLANK || q->sps > 0xffff || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
+        q->source > BM_L2_SOURCE_BLANK || q->sps > 0xffff || q->allow & ~BM_L2_ALLOW_NV12 || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
         !q->bit_rate || q->bit_rate > 100000000 || !q->fps_num || !q->fps_den || q->fps_num > 240 * q->fps_den ||
         (q->kind != BM_L2_EXTERNAL && q->kind != BM_L2_H264 && q->kind != BM_L2_MPEG2)) return BM_INVALID_REQUEST;
     if (bm_l2_info_v1(sizeof(info), &info)) return BM_UNAVAILABLE;

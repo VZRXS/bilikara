@@ -5,6 +5,7 @@
 //! Windows). Times are source microseconds, as for L1.
 use super::ProbeError;
 use super::frame::{Copies, Frame};
+use crate::cast_compositor::switches::Switches;
 
 /// Caller-encoded H.264 units.
 pub const KIND_EXTERNAL: u32 = 1;
@@ -131,6 +132,8 @@ pub struct TranscodeOptions<'a> {
     pub sps: u32,
     /// Longest wait for the encoder to accept a picture; 0 waits forever.
     pub stall_ms: u32,
+    /// Unconfirmed paths, off unless an internal switch asks for them.
+    pub switches: Switches,
     /// Stamped on every picture the observer hears about.
     pub generation: u64,
     pub observer: Option<&'a dyn TranscodeObserver>,
