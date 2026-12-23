@@ -50,14 +50,21 @@ impl Storage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
     Yuv420p,
+    /// The same samples with U and V interleaved in one plane.
+    Nv12,
 }
 impl PixelFormat {
     pub fn from_wire(value: u32) -> Option<Self> {
-        (value == 1).then_some(Self::Yuv420p)
+        match value {
+            1 => Some(Self::Yuv420p),
+            2 => Some(Self::Nv12),
+            _ => None,
+        }
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Yuv420p => "yuv420p",
+            Self::Nv12 => "nv12",
         }
     }
 }

@@ -221,6 +221,9 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 #define BM_L2_SOURCE_PLAY 0u
 #define BM_L2_SOURCE_HOLD 1u
 #define BM_L2_SOURCE_BLANK 2u
+/* Paths no device has confirmed yet. NV12: offer Media Foundation's hardware
+ * encoder that layout first; many list no other. */
+#define BM_L2_ALLOW_NV12 1u
 /* Stages of one output picture. observe() runs on the calling thread after a
  * stage, with its microseconds and the counters so far; NULL stops the clocks.
  * startup marks the first second of a request. */
@@ -228,6 +231,7 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 #define BM_L2_STAGE_SCALE 1u   /* contain-fit and range conversion */
 #define BM_L2_STAGE_CONVERT 3u /* overlay RGBA to the video's color space */
 #define BM_L2_STAGE_COMPOSE 5u /* overlay blend */
+#define BM_L2_STAGE_SUBMIT 6u  /* bringing a picture into the encoder's layout */
 #define BM_L2_STAGE_ENCODE 7u  /* from handing a picture over to its packet */
 #define BM_L2_STAGE_GPU_WAIT 8u /* waiting for the GPU before the encoder reads */
 /* What a failed request failed on; 0 when nothing names a side. */
@@ -255,6 +259,7 @@ typedef struct { uint32_t x, y, width, height; } BmRect;
  * live_audio/frame.rs). Pictures are opaque: only overlays carry alpha, premultiplied. */
 #define BM_FRAME_CPU 1u /* planes in process memory, held by buffer references */
 #define BM_PIXEL_YUV420P 1u
+#define BM_PIXEL_NV12 2u
 #define BM_MATRIX_BT601 1u
 #define BM_MATRIX_BT709 2u
 #define BM_MATRIX_BT2020 3u
@@ -270,7 +275,8 @@ typedef struct {
     uint32_t rotation;           /* degrees clockwise still missing to be upright */
 } BmFrame;
 /* Explicit copies between a decoded picture and its encoded packet. Pictures
- * count whole; overlays count what was moved. .counted has the bit of every
+ * count whole, or the chroma alone where only that is rearranged for the
+ * encoder; overlays count what was moved. .counted has the bit of every
  * kind the path accounts for: the others are unknown or cannot happen there.
  * Nothing here says what a system codec or driver copies inside. */
 #define BM_COPY_PICTURE 0u        /* picture, memory to memory */
@@ -316,6 +322,7 @@ typedef struct {
     uint32_t encoder;             /* BM_L2_ENCODER_* to try first, 0: default order */
     uint32_t sps;                 /* 0xPPLL of the stream this continues, 0: none */
     uint32_t stall_ms;            /* longest wait for the encoder to take a picture */
+    uint32_t allow;               /* BM_L2_ALLOW_*: paths off by default */
     int64_t end_us;               /* program end, bounds L1 audio */
     uint64_t generation;          /* stamped on every picture of this request */
     BmVideoNext next; void *video;                /* EXTERNAL */

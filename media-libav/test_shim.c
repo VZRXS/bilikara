@@ -40,13 +40,26 @@ static int test_write_trailer(AVFormatContext *s) {
     int ret = av_write_trailer(s);
     return ret >= 0 && remux_fault == 2 ? AVERROR(EIO) : ret;
 }
+#include "test_l2.c"
 #define av_read_frame test_read_frame
 #define av_interleaved_write_frame test_write_frame
 #define av_write_trailer test_write_trailer
+#define avcodec_find_encoder_by_name test_find_encoder
+#define avcodec_alloc_context3 test_alloc_context
+#define avcodec_free_context test_free_context
+#define avcodec_open2 test_open_codec
+#define avcodec_send_frame test_send_frame
+#define avcodec_receive_packet test_receive_packet
 #include "probe.c"
 #undef av_read_frame
 #undef av_interleaved_write_frame
 #undef av_write_trailer
+#undef avcodec_find_encoder_by_name
+#undef avcodec_alloc_context3
+#undef avcodec_free_context
+#undef avcodec_open2
+#undef avcodec_send_frame
+#undef avcodec_receive_packet
 #include <assert.h>
 #include <stdio.h>
 
@@ -226,6 +239,148 @@ static void l1_history_tests(void) {
     av_free(s->cache);av_free(s->converted);
 }
 
+/* A picture whose planes, strides and rows all differ. */
+static AVFrame *l2_test_picture(int width, int height, int seed) {
+    AVFrame *f = av_frame_alloc();
+    assert(f && !l2_frame_buffer(f, width, height));
+    for (int plane = 0; plane < 3; ++plane)
+        for (int j = 0; j < (plane ? height / 2 : height); ++j)
+            for (int i = 0; i < (plane ? width / 2 : width); ++i)
+                f->data[plane][j * f->linesize[plane] + i] = (uint8_t)(16 + (i * (plane + 3) + j * 7 + seed * 5) % 200);
+    return f;
+}
+/* NV12 for the encoder: exact samples, shared luma, untouched source planes,
+ * one pooled chroma plane that returns when the last reference goes. */
+static void l2_layout_tests(void) {
+    AVCodecContext encoder = {.pix_fmt = AV_PIX_FMT_NV12};
+    const BmL2Request request = {0};
+    L2Video s = {.request = &request, .width = 50, .height = 38, .encoder = &encoder};
+    AVFrame *source = l2_test_picture(s.width, s.height, 1), *f = av_frame_alloc(), *kept = av_frame_alloc();
+    AVFrame *before = l2_test_picture(s.width, s.height, 1);
+    const uint8_t *plane = NULL;
+    assert(f && kept);
+    for (int round = 0; round < 3; ++round) {
+        assert(!av_frame_ref(f, source) && !l2_encoder_layout(&s, f));
+        assert(f->format == AV_PIX_FMT_NV12 && f->data[0] == source->data[0] && !f->data[2] && !f->linesize[2]);
+        for (int j = 0; j < s.height / 2; ++j) for (int i = 0; i < s.width / 2; ++i) {
+            const uint8_t *uv = f->data[1] + j * f->linesize[1] + 2 * i;
+            assert(uv[0] == source->data[1][j * source->linesize[1] + i] && uv[1] == source->data[2][j * source->linesize[2] + i]);
+        }
+        if (round == 1) { assert(f->data[1] == plane); assert(!av_frame_ref(kept, f)); } /* still inside the encoder */
+        if (round == 2) assert(f->data[1] != plane);
+        plane = f->data[1];
+        av_frame_unref(f);
+    }
+    for (int n = 0; n < 3; ++n) for (int j = 0; j < (n ? s.height / 2 : s.height); ++j)
+        assert(!memcmp(source->data[n] + j * source->linesize[n], before->data[n] + j * before->linesize[n], n ? s.width / 2 : s.width));
+    encoder.pix_fmt = AV_PIX_FMT_YUV420P;
+    assert(!av_frame_ref(f, source) && !l2_encoder_layout(&s, f));
+    assert(f->format == AV_PIX_FMT_YUV420P && f->data[1] == source->data[1] && f->data[2] == source->data[2]);
+    av_buffer_pool_uninit(&s.chroma); /* the kept picture outlives the pool */
+    assert(kept->data[1][0] == source->data[1][0]);
+    av_frame_free(&source); av_frame_free(&before); av_frame_free(&f); av_frame_free(&kept);
+}
+
+typedef struct {
+    uint32_t status;
+    int error, packets;
+    size_t size;
+    uint8_t *bytes;
+    BmL2Result result;
+} L2Run;
+/* The video side of one request, without audio and mux. */
+static L2Run l2_run(const BmL2Request *q) {
+    L2Run run = {0};
+    LiveInput in = {0};
+    test_l2_seen = (TestL2Seen){0};
+    run.status = l2_video_open(&in, q, &run.result);
+    while (!run.status) {
+        int ret = live_read(&in);
+        if (ret <= 0) { run.error = ret; break; }
+        run.bytes = av_realloc_f(run.bytes, run.size + in.packet->size, 1);
+        assert(run.bytes);
+        memcpy(run.bytes + run.size, in.packet->data, in.packet->size);
+        run.size += in.packet->size; ++run.packets;
+    }
+    live_close(&in);
+    return run;
+}
+static int32_t l2_test_overlay(void *opaque, uint64_t *generation, uint8_t *rgba, uint32_t width, uint32_t height, BmOverlayRegions *regions) {
+    const uint64_t shown = ++*(uint64_t *)opaque / 5 + 1; /* a new image every five pictures */
+    (void)height;
+    if (*generation == shown) return BM_OK;
+    const BmRect box = {8, 6, 20, 18};
+    for (uint32_t j = box.y; j < box.y + box.height; ++j) for (uint32_t i = box.x; i < box.x + box.width; ++i) {
+        uint8_t *p = rgba + (j * width + i) * 4;
+        p[3] = (uint8_t)(i * 11 + shown * 40);
+        p[0] = p[3] / 2; p[1] = (uint8_t)(p[3] * j / 40); p[2] = p[3];
+    }
+    if (*generation) { regions->damaged = regions->visible = 1; regions->damage[0] = regions->content[0] = box; }
+    *generation = shown;
+    return BM_OK;
+}
+static void l2_encoder_tests(void) {
+    int flag = 0;
+    uint64_t asked = 0;
+    BmL2Request q = {
+        .l1.live.video = {.fd = -1, .cancelled = cancelled, .opaque = &flag},
+        .kind = BM_L2_H264, .width = 66, .height = 50, .fps_num = 30, .fps_den = 1, .bit_rate = 1000000,
+        .source = BM_L2_SOURCE_BLANK, .end_us = 1000000, .stall_ms = 1000,
+        .overlay = l2_test_overlay, .overlay_opaque = &asked,
+    };
+    const uint32_t every = TEST_L2_HARDWARE_NV12 | TEST_L2_HARDWARE_I420 | TEST_L2_SOFTWARE_I420;
+    const struct {
+        uint32_t allow, encoder, accepts, tried, order[3], used;
+    } cases[] = {
+        /* Without the switch nothing offers NV12, whatever the transform lists. */
+        {0, 0, every, 1, {TEST_L2_HARDWARE_I420}, BM_L2_ENCODER_MF_HARDWARE},
+        {0, 0, TEST_L2_HARDWARE_NV12 | TEST_L2_SOFTWARE_I420, 2, {TEST_L2_HARDWARE_I420, TEST_L2_SOFTWARE_I420}, BM_L2_ENCODER_MF_SOFTWARE},
+        {BM_L2_ALLOW_NV12, 0, every, 1, {TEST_L2_HARDWARE_NV12}, BM_L2_ENCODER_MF_HARDWARE},
+        {BM_L2_ALLOW_NV12, 0, TEST_L2_HARDWARE_I420 | TEST_L2_SOFTWARE_I420, 2, {TEST_L2_HARDWARE_NV12, TEST_L2_HARDWARE_I420}, BM_L2_ENCODER_MF_HARDWARE},
+        {BM_L2_ALLOW_NV12, 0, TEST_L2_SOFTWARE_I420, 3, {TEST_L2_HARDWARE_NV12, TEST_L2_HARDWARE_I420, TEST_L2_SOFTWARE_I420}, BM_L2_ENCODER_MF_SOFTWARE},
+        /* A continued stream keeps its encoder, in either layout. */
+        {BM_L2_ALLOW_NV12, BM_L2_ENCODER_MF_SOFTWARE, every, 1, {TEST_L2_SOFTWARE_I420}, BM_L2_ENCODER_MF_SOFTWARE},
+        {BM_L2_ALLOW_NV12, BM_L2_ENCODER_MF_HARDWARE, every, 1, {TEST_L2_HARDWARE_NV12}, BM_L2_ENCODER_MF_HARDWARE},
+        {BM_L2_ALLOW_NV12, BM_L2_ENCODER_MF_HARDWARE, TEST_L2_HARDWARE_I420 | TEST_L2_SOFTWARE_I420, 2, {TEST_L2_HARDWARE_NV12, TEST_L2_HARDWARE_I420}, BM_L2_ENCODER_MF_HARDWARE},
+    };
+    L2Run reference = {0};
+    for (unsigned n = 0; n < sizeof(cases) / sizeof(cases[0]); ++n) {
+        test_l2 = (TestL2){.encoders = cases[n].accepts, .delay = n % 3};
+        q.encoder = cases[n].encoder; asked = 0;
+        q.allow = cases[n].allow;
+        L2Run run = l2_run(&q);
+        assert(!run.status && !run.error && run.packets == 30 && run.result.frames == 30 && run.result.overlays == 7);
+        assert(test_l2_seen.tried == cases[n].tried && !memcmp(test_l2_seen.order, cases[n].order, cases[n].tried * sizeof(uint32_t)));
+        assert(run.result.encoder == cases[n].used && run.result.sps == (100u << 8 | 40));
+        /* What the encoder got, and one rearranged chroma plane per overlay. */
+        const unsigned nv12 = test_l2_seen.opened == TEST_L2_HARDWARE_NV12;
+        assert(run.result.output.format == (nv12 ? BM_PIXEL_NV12 : BM_PIXEL_YUV420P));
+        const BmTransfer *moved = run.result.copies;
+        assert(moved[BM_COPY_PICTURE].count == 7 + 7 * nv12 && moved[BM_COPY_PICTURE].bytes == 7u * 66 * 50 * 3 / 2 + 7 * nv12 * 66 * 25);
+        assert(moved[BM_COPY_ENCODER].count == 30 && moved[BM_COPY_ENCODER].bytes == 30u * 66 * 50 * 3 / 2);
+        /* The layout and the encoder's own delay never change a sample. */
+        if (!n) { reference = run; continue; }
+        assert(run.size == reference.size && !memcmp(run.bytes, reference.bytes, run.size));
+        av_free(run.bytes);
+    }
+    av_free(reference.bytes);
+    /* The published profile holds for an NV12 encoder too, at no higher level. */
+    const struct { uint32_t published, sps, fault; } levels[] = {
+        {100u << 8 | 40, 100u << 8 | 40, 0}, {100u << 8 | 40, 100u << 8 | 31, 0},
+        {100u << 8 | 40, 100u << 8 | 41, BM_L2_FAULT_PARAMETERS}, {100u << 8 | 40, 77u << 8 | 40, BM_L2_FAULT_PARAMETERS},
+    };
+    for (unsigned n = 0; n < sizeof(levels) / sizeof(levels[0]); ++n) {
+        test_l2 = (TestL2){.encoders = TEST_L2_HARDWARE_NV12, .sps = levels[n].sps};
+        q.encoder = BM_L2_ENCODER_MF_HARDWARE; q.sps = levels[n].published; asked = 0;
+        L2Run run = l2_run(&q);
+        assert(!run.status && run.result.fault == levels[n].fault);
+        assert(levels[n].fault ? run.error == AVERROR_INVALIDDATA && !run.packets : !run.error && run.packets == 30);
+        av_free(run.bytes);
+    }
+    q.sps = 0;
+    test_l2 = (TestL2){0};
+}
+
 /* Test-only independent demux inspection of finalized cast output. */
 typedef struct {
     uint32_t status, streams, first_video_key, audio_rate, audio_channels;
@@ -388,6 +543,9 @@ done:
     return ret<0?error_status(ret):BM_OK;
 }
 
+/* The stand-in encoders of test_l2.c for the runs that follow; 0 ends it. */
+BM_EXPORT void bm_test_l2_v1(uint32_t encoders) { test_l2 = (TestL2){.encoders = encoders}; }
+
 int main(void) {
     BmEarInfo ear_info;
     assert(bm_ear_info_v1(sizeof(ear_info),&ear_info)==BM_OK);
@@ -486,6 +644,8 @@ int main(void) {
     assert(output.denied_open);
     avformat_free_context(context);
     l1_history_tests();
-    puts("shim: 5 groups passed (error mapping, negotiation, cancellation/cleanup, subordinate-open denial, bounded L1 PCM history)");
+    l2_layout_tests();
+    l2_encoder_tests();
+    puts("shim: 6 groups passed (error mapping, negotiation, cancellation/cleanup, subordinate-open denial, bounded L1 PCM history, L2 encoder choice and layout with a stand-in encoder)");
     return 0;
 }

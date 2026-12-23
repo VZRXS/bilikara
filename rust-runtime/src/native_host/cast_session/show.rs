@@ -7,7 +7,7 @@
 use super::*;
 use crate::app_state::{AppStateRequest, PlaylistItem};
 use crate::cast_compositor::{
-    self, Compositor, Failure, FailureKind, Session, frame::Track, telemetry,
+    self, Compositor, Failure, FailureKind, Session, frame::Track, switches::Switches, telemetry,
 };
 use crate::dlna::cast_http::{LiveOptions, LiveProducer, LiveStream};
 use crate::experimental_libav::{
@@ -171,7 +171,36 @@ fn confirm_plan(
     Ok(selected)
 }
 
-fn probe_transcode(probe: &LibavMetadataProbe, plan: &Plan, stop: &AtomicBool) -> Option<Encoder> {
+/// Whether the system's H.264 encoder works at all. One that only fails with
+/// the unconfirmed input layout must not cost the output its H.264.
+fn h264_usable(session: &Session, probe: impl Fn(Switches) -> Option<Encoder>) -> bool {
+    let usable = |switches| {
+        matches!(
+            probe(switches),
+            Some(
+                Encoder::VideoToolbox
+                    | Encoder::MediaFoundationHardware
+                    | Encoder::MediaFoundationSoftware
+            )
+        )
+    };
+    let switches = session.switches();
+    if usable(switches) {
+        return true;
+    }
+    if switches == Switches::default() {
+        return false;
+    }
+    session.restrict(|s| *s = Switches::default());
+    usable(Switches::default())
+}
+
+fn probe_transcode(
+    probe: &LibavMetadataProbe,
+    plan: &Plan,
+    stop: &AtomicBool,
+    switches: Switches,
+) -> Option<Encoder> {
     let Video::Transcode(codec) = plan.video else {
         return None;
     };
@@ -203,7 +232,10 @@ fn probe_transcode(probe: &LibavMetadataProbe, plan: &Plan, stop: &AtomicBool) -
                 bit_rate: plan.bit_rate,
                 end_us: 500_000,
                 overlay: None,
-                options: Default::default(),
+                options: TranscodeOptions {
+                    switches,
+                    ..Default::default()
+                },
             },
         )
         .ok()?;
@@ -401,14 +433,9 @@ pub(super) async fn start(
                     .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 let stop = stream.cancellation();
                 let plan = confirm_plan(plan, kinds, permits_mpeg2, stop, |plan| {
-                    matches!(
-                        probe_transcode(&probe, plan, stop),
-                        Some(
-                            Encoder::VideoToolbox
-                                | Encoder::MediaFoundationHardware
-                                | Encoder::MediaFoundationSoftware
-                        )
-                    )
+                    h264_usable(&shared.session, |switches| {
+                        probe_transcode(&probe, plan, stop, switches)
+                    })
                 })
                 .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 Ok((probe, plan))
@@ -1585,6 +1612,7 @@ impl Generator {
                         sps: session.signature().map_or(0, |s| s.wire()),
                         stall_ms: ENCODER_STALL_MS,
                         generation,
+                        switches: session.switches(),
                         observer: (!external).then_some(&transcode as _),
                     },
                 },
@@ -1594,20 +1622,23 @@ impl Generator {
             stream.observe();
         }
         drop(platform_stream);
-        if let (Ok(report), Video::Transcode(_)) = (&result, &self.plan.video) {
-            // The next segments continue this stream's decoder setup.
-            let _ = shared.transcoder.set(report.encoder);
-            session
-                .recorder
-                .running(None, transcode_component(report.encoder));
+        // The next segments continue this stream's decoder setup. A pause, a
+        // seek or the next song ends most segments early, so what was sent
+        // decides, not how the segment ended.
+        let sent = {
+            let facts = transcode.last.borrow();
+            (started && matches!(self.plan.video, Video::Transcode(_)))
+                .then_some((facts.encoder, facts.sps))
+        };
+        if let Some((encoder, sps)) = sent {
+            let _ = shared.transcoder.set(encoder);
+            session.recorder.running(None, transcode_component(encoder));
+            if let Some(signature) = cast_compositor::select::Signature::from_wire(sps) {
+                session.admit(signature);
+            }
         }
-        if let Some(signature) =
-            cast_compositor::select::Signature::from_wire(transcode.last.borrow().sps)
-        {
-            session.admit(signature);
-        }
-        if let Some(encoder) = match (&result, &self.plan.video) {
-            (Ok(report), Video::Transcode(_)) => Some(report.encoder.name().to_owned()),
+        if let Some(encoder) = match (sent, &self.plan.video) {
+            (Some((encoder, _)), _) => Some(encoder.name().to_owned()),
             (_, Video::External(c)) => Some(c.name().to_owned()),
             _ => None,
         } {
@@ -1984,6 +2015,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_encoder_that_only_fails_with_the_new_input_keeps_its_h264() {
+        let on = Switches { mf_nv12: true };
+        let session = |switches| Session::with_switches(telemetry::Recorder::new(false), switches);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let encoder = |works: fn(Switches) -> bool| {
+            asked.borrow_mut().clear();
+            let asked = &asked;
+            move |switches| {
+                asked.borrow_mut().push(switches);
+                works(switches).then_some(Encoder::MediaFoundationHardware)
+            }
+        };
+        let output = session(on);
+        assert!(h264_usable(&output, encoder(|_| true)));
+        assert_eq!((asked.borrow().len(), output.switches()), (1, on));
+        assert!(h264_usable(&output, encoder(|s| !s.mf_nv12)));
+        assert_eq!(*asked.borrow(), [on, Switches::default()]);
+        assert_eq!(output.switches(), Switches::default(), "off for good");
+        assert!(!h264_usable(&session(on), encoder(|_| false)));
+        assert_eq!(asked.borrow().len(), 2);
+        // Without a switch there is nothing else to try.
+        assert!(!h264_usable(
+            &session(Switches::default()),
+            encoder(|_| false)
+        ));
+        assert_eq!(asked.borrow().len(), 1);
+    }
+
     // Test-only decoder, independent of OverlaySource::read. Count actual
     // pictures so two reads per slot cannot silently double the countdown rate.
     fn decoded_countdown_changes(ts: Vec<u8>, references: &[Vec<u8>]) -> Vec<(usize, usize)> {
@@ -2119,10 +2179,32 @@ mod tests {
         );
     }
 
+    /// The system encoder's stand-in inside the test companion, whose output
+    /// carries every sample unchanged (`media-libav/test_l2.c`).
+    struct StandIn<'a>(&'a LibavMetadataProbe);
+    impl StandIn<'_> {
+        const HARDWARE_NV12: u32 = 1;
+        const HARDWARE_I420: u32 = 2;
+        const SOFTWARE_I420: u32 = 4;
+        fn accept(&self, encoders: u32) {
+            type Set = unsafe extern "C" fn(u32);
+            // SAFETY: only the same-build test companion exports it.
+            unsafe {
+                let set: Set = std::mem::transmute(self.0.test_symbol(c"bm_test_l2_v1"));
+                set(encoders);
+            }
+        }
+    }
+    impl Drop for StandIn<'_> {
+        fn drop(&mut self) {
+            self.accept(0);
+        }
+    }
+
     /// One transcode of `video` with the given notices, as the show runs it.
     fn measured(
         probe: &LibavMetadataProbe,
-        (source, [video, audio]): (CompositeSource, [&std::path::Path; 2]),
+        (codec, source, [video, audio]): (TranscodeCodec, CompositeSource, [&std::path::Path; 2]),
         (width, height): (u32, u32),
         end_us: i64,
         (count, changing): (usize, bool),
@@ -2173,7 +2255,7 @@ mod tests {
             &mut || Ok(neutral_control()),
             Composite {
                 video: CompositeVideo::Transcode {
-                    codec: TranscodeCodec::Mpeg2,
+                    codec,
                     width,
                     height,
                 },
@@ -2190,6 +2272,8 @@ mod tests {
             },
         );
         session.recorder.segment_finished(end_us);
+        let encoder = observer.last.borrow().encoder;
+        session.recorder.running(None, transcode_component(encoder));
         let failure = observer.failure();
         (result.map(|_| ()), ts, session.recorder.report(), failure)
     }
@@ -2251,7 +2335,11 @@ mod tests {
                 let begun = Instant::now();
                 let (result, ts, report, failure) = measured(
                     &probe,
-                    (CompositeSource::Play, [&video, &audio]),
+                    (
+                        TranscodeCodec::Mpeg2,
+                        CompositeSource::Play,
+                        [&video, &audio],
+                    ),
                     size,
                     seconds * 1_000_000,
                     (count, changing),
@@ -2312,7 +2400,11 @@ mod tests {
         // Media the companion cannot read is named as such, not as a codec.
         let (result, ts, _, failure) = measured(
             &probe,
-            (CompositeSource::Play, [&audio, &audio]),
+            (
+                TranscodeCodec::Mpeg2,
+                CompositeSource::Play,
+                [&audio, &audio],
+            ),
             size,
             1_000_000,
             (0, false),
@@ -2339,7 +2431,7 @@ mod tests {
             let run = |timing| {
                 let (result, ts, report, failure) = measured(
                     &probe,
-                    (source, [&video, &audio]),
+                    (TranscodeCodec::Mpeg2, source, [&video, &audio]),
                     size,
                     2_000_000,
                     (notices, false),
@@ -2371,6 +2463,65 @@ mod tests {
             assert_eq!(report.newest_sent_us, Some(1_966_667), "{case:?}");
         }
     }
+
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn an_nv12_encoder_input_is_named_and_changes_no_sample() {
+        let probe = media::probe().unwrap();
+        let system = StandIn(&probe);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures");
+        let inputs = ["keyframes-30s.mp4", "audio-30s.m4a"].map(|name| fixtures.join(name));
+        let run = |source, mf_nv12| {
+            let (result, ts, report, failure) = measured(
+                &probe,
+                (TranscodeCodec::H264, source, [&inputs[0], &inputs[1]]),
+                (160, 90),
+                1_000_000,
+                (2, false),
+                (true, true),
+                TranscodeOptions {
+                    switches: Switches { mf_nv12 },
+                    ..Default::default()
+                },
+            );
+            result.unwrap();
+            assert_eq!(failure, None);
+            (ts, report)
+        };
+        let layout = |r: &telemetry::Report| r.output.as_ref().unwrap().pixel_format.unwrap();
+        let encoder = |r: &telemetry::Report| r.encoder.as_ref().unwrap().name.clone();
+        system.accept(StandIn::HARDWARE_NV12 | StandIn::HARDWARE_I420 | StandIn::SOFTWARE_I420);
+        for (source, composed) in [
+            (CompositeSource::Play, 30),
+            (CompositeSource::Hold, 1),
+            (CompositeSource::Blank, 1),
+        ] {
+            let ((planar, before), (ts, after)) = (run(source, false), run(source, true));
+            assert!(ts == planar, "{source:?}: the layout changed a sample");
+            assert_eq!((layout(&before), layout(&after)), ("yuv420p", "nv12"));
+            assert_eq!(encoder(&after), "media_foundation_hardware");
+            assert_eq!(before.timings["submit"], None);
+            let submit = after.timings["submit"].unwrap();
+            let samples = submit.startup.unwrap().samples;
+            assert_eq!(samples, composed, "a still picture is rearranged once");
+            let copies = |r: &telemetry::Report, kind| r.counters.copies.get(kind).unwrap();
+            assert_eq!(
+                copies(&after, CopyKind::Picture).bytes,
+                copies(&before, CopyKind::Picture).bytes + composed * 160 * 45
+            );
+            assert_eq!(copies(&after, CopyKind::EncoderInput).count, 30);
+            assert_eq!(after.system_copies, Some("unknown"));
+        }
+        // The case behind the switch: hardware that lists nothing but NV12.
+        system.accept(StandIn::HARDWARE_NV12 | StandIn::SOFTWARE_I420);
+        let (silent, chosen) = (
+            run(CompositeSource::Play, false).1,
+            run(CompositeSource::Play, true).1,
+        );
+        assert_eq!(encoder(&silent), "media_foundation_software");
+        assert_eq!(encoder(&chosen), "media_foundation_hardware");
+    }
     /// What the companion can say about its copies, and what it must not.
     fn assert_copies(report: &telemetry::Report, (width, height): (u32, u32)) {
         let copies = report.counters.copies;
@@ -2398,9 +2549,10 @@ mod tests {
         let probe = media::probe().unwrap();
         let plan = plan(composite::KIND_MPEG2, None).unwrap();
         let stop = AtomicBool::new(false);
-        assert_eq!(probe_transcode(&probe, &plan, &stop), Some(Encoder::Mpeg2));
+        let probed = || probe_transcode(&probe, &plan, &stop, Switches::default());
+        assert_eq!(probed(), Some(Encoder::Mpeg2));
         stop.store(true, Ordering::Release);
-        assert_eq!(probe_transcode(&probe, &plan, &stop), None);
+        assert_eq!(probed(), None);
     }
 
     #[test]

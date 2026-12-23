@@ -26,7 +26,8 @@ pub enum Stage {
     OverlayUpload,
     /// Drawing the video and the layers, CPU time only on a GPU.
     Compose,
-    /// CPU time blocked handing a picture to the GPU or the encoder queue.
+    /// CPU time handing a picture on: blocked by the encoder's surface, or
+    /// bringing it into the encoder's layout.
     Submit,
     Encode,
     /// CPU time until the GPU finished a picture the encoder will read.

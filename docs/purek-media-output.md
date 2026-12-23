@@ -893,6 +893,9 @@ iOS 和桌面均由 Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提
     编码器，用软件 MPEG-2，1280×720，7.5 Mbps。companion 自带双线性缩放和全范围到有限范围的转换
     （构建不含 swscale），源最大 4096×2304。`BmL2Request.source` 选择 `PLAY`／`HOLD`／`BLANK`；
     `HOLD`、`BLANK` 可以没有音轨，由 Rust 渲染静音。
+    FFmpeg 只接受输入格式与所给画面完全一致的 MFT。默认只给 I420，因此只列出 NV12 的硬件 MFT 会协商失败，
+    随后由系统软件编码器接替。环境变量 `BILIKARA_CAST_MF_NV12=on` 时先以 NV12 打开硬件 MFT，再按原顺序尝试；
+    发布地址前的短编码若因此失败，本次输出关闭该路径并重试原顺序。默认关闭，尚无真机结果。
   - 帧率上限 30 fps：歌曲按源帧率（高于 30 时减半），定格和卡片为 30 fps。
 - **覆盖层接口**：Host 页面在合成投屏期间 `POST /api/cast/overlay`，只在内容变化时发送；Remote 调用为 403。
   字段：`toast`（`key`、`label`、`title`、`expires_at`）、最多两项 `feedback`（`key`、`label`、`value`、
@@ -993,7 +996,7 @@ Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.r
 
 | `copies` | companion | Android |
 | --- | --- | --- |
-| `picture` | 往解码器仍在引用的画面上混合前复制整帧：输出与片源同尺寸且有覆盖层时每帧一次，定格和卡片每次覆盖层变化一次 | 0 |
+| `picture` | 往解码器仍在引用的画面上混合前复制整帧：输出与片源同尺寸且有覆盖层时每帧一次，定格和卡片每次覆盖层变化一次。编码器收 NV12 时，每次合成另有一次色度交织，只计色度平面的字节 | 0 |
 | `picture_upload`、`picture_readback`、`picture_gpu` | `null`，没有 GPU 资源 | 0 |
 | `encoder_input` | VideoToolbox 每帧一次；Media Foundation 每帧至少一次，编码器忙而重送时 libav 会再复制且不报告；MPEG-2 为 `null`，由编码器内部布局决定 | `null`，由系统决定 |
 | `overlay` | Rust 图层到 companion 缓冲，只计实际写入的矩形；倒计时另有预先画好的各秒条带 | JNI 数组、直接缓冲各一次，首次启动前另保留一份；倒计时条带同左 |
@@ -1007,7 +1010,8 @@ Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.r
 定格和卡片每次覆盖层变化只合成一次。`BILIKARA_CAST_LAYERS=off` 恢复整幅转换和联合包围盒混合，两种方式输出字节相同。
 Android 仍整幅上传覆盖层，先用 `overlay_upload` 的真机数据判断是否需要分层纹理。
 
-`submit` 是把画面交给编码器 Surface 时 CPU 被阻塞的时间，不是 GPU 完成时间。编码耗时从提交画面算到取回数据，包含编码器自身延迟。
+`submit` 在 Android 是把画面交给编码器 Surface 时 CPU 被阻塞的时间，不是 GPU 完成时间；在 companion 是把画面转成编码器所需布局（NV12）的时间，不需要转换时为 `null`。
+`output.pixel_format` 是编码器实际收到的格式。编码耗时从提交画面算到取回数据，包含编码器自身延迟。
 环境变量 `BILIKARA_CAST_PIPELINE_TIMING=off` 停止计时，只用于对照，输出字节不变。
 
 采集基线（Linux、Windows、macOS 的 companion 路径）：
