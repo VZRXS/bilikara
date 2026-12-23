@@ -1,4 +1,4 @@
-# 纯 K 媒体输出
+# 投屏媒体输出
 
 局域网 Remote 耳返只在本地 Web 播放时可用，投屏接管时停止播放，耳返转码给投屏让位。其接口、原文件回退与独立存储合同见[局域网耳返](ear-monitor.md)；编解码与 ABI 见 [EAR_AUDIO](../media-libav/EAR_AUDIO.md)。耳返不改变本页的投屏权威或接收端资格。
 
@@ -88,7 +88,7 @@ Host 的设备分组不保留常驻扫码说明；桌面入口为“请求 Remot
 授权和房台网络条件收纳在现有 i 说明中；识别到纯 K 房间后才显示微信授权
 步骤；移动端连接后入口改为“管理设备”，桌面保留快捷断开和单独的管理动作。
 R8 §14.3 将设备入口与播放输出开关分开，AGENTS §5.3 的职责边界不变。
-未连接设备时，输出组复用原有 `#purek-open` 扫码动作作为独立入口：
+未连接设备时，输出组复用原有 `#cast-open` 扫码动作作为独立入口：
 桌面请求 Remote 协助，Android／iOS 使用本机扫码；后续官方授权和普通 DLNA
 地址流程仍由原有弹窗负责。入口不因缺少 companion 而禁用，保留原操作的
 进行中守卫。连接后该节点恢复原有移动端管理／桌面断开角色，不额外显示
@@ -388,7 +388,7 @@ Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行�
 ## Manage 弹窗与设备行
 
 共享输出组（DLNA 开关、添加设备、管线测试）从桌面「工具设备」或手机「我的 → 设置」顶部进入；
-双屏菜单没有投屏面板，手机“我的”也没有第二张投屏卡片。`#purek-modal`（Scan/Manage）在原有的扫码、纯 K
+双屏菜单没有投屏面板，手机“我的”也没有第二张投屏卡片。`#cast-modal`（Scan/Manage）在原有的扫码、纯 K
 授权和协助流程之外，增加发现得到的稳定设备行、临时／保存的偏好标签、`auto`／`file`／`live`
 交付方式、取消发现，以及带展开箭头的手动地址输入。设备行按稳定 key 渲染；偏好修订冲突只重试一次，
 重试前确认设备仍存在且操作仍可执行。异步操作立即 `disabled` 并设置 `aria-busy`，等待权威终态；
@@ -1392,18 +1392,18 @@ cargo test --manifest-path rust/Cargo.toml --locked dlna_policy
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib dlna::
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib native_host::cast_session -- --test-threads=1
 cargo clippy --manifest-path rust-runtime/Cargo.toml --features native-host --all-targets --locked -- -D warnings
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:purek
+BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-room
 npm run test:media-output
 BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-ui
 cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- libav-companion --prefix /absolute/prefix --out /absolute/owned-companion --test
 BILIKARA_TEST_CAST_COMPANION=/absolute/owned-companion/libbilikara_media_libav_test.so cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib native_host::cast_session -- --ignored --test-threads=1
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:purek-output
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:purek-l1
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:purek-controller
+BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-output
+BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-l1
+BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-controller
 ```
 
 以上路径示例用于 Linux；macOS/Windows 使用当前平台的 dylib/DLL 绝对路径（Windows 另把 prefix 的 FFmpeg DLL
-复制到 companion 旁）。缺少实际 companion 必须失败，不得跳过。`test:purek-output` 在未设置
+复制到 companion 旁）。缺少实际 companion 必须失败，不得跳过。`test:cast-output` 在未设置
 `BILIKARA_TEST_CAST_COMPANION` 时使用产品库同目录的测试库；两者都不存在时明确失败。cast_session 的 ignored
 测试依赖测试 companion 的进程级故障注入计数，须串行运行。Linux CI 的 desktop-checks 构建测试 companion 并导出
 这两个变量。部分 DLNA 用例使用 `127.0.0.1` 以外的回环别名；macOS 本机须先按 [macOS 测试](macos_testing.md) 添加别名，
@@ -1425,7 +1425,7 @@ next 的浏览器测试只在 Linux 运行，Windows 上的跳过不算通过。
 BILIKARA_TEST_LIBAV_COMPANION=/absolute/prefix/bin/libbilikara_media_libav.so npm run test:dlna
 ```
 
-`npm run test:purek-controller` 同时验证纯 K 与普通 DLNA 两种路径；普通 DLNA 分支收到
+`npm run test:cast-controller` 同时验证纯 K 与普通 DLNA 两种路径；普通 DLNA 分支收到
 `SetDeviceAuthorization` 即失败。检查包含 SOAP namespace、`InstanceID=0`、`Speed=1`、
 Stop → SetAVTransportURI → Play、DIDL 被拒后的空元数据重试、文件模式 Pause／Play／Seek 保持 URI、
 下一首、接收端 EOF、本地恢复，以及 14 种能力声明的实际试播。可设置绝对路径
@@ -1463,8 +1463,8 @@ HTTP 端点、会话、自检和诊断以 R1 为准；界面合同、Remote 协�
 | `cast_session/self_test/`、`resources/cast-samples/`（T8、A4） | 新增 |
 | `rust-runtime/src/dlna/purek/`（T9） | 替换 `purek/protocol.rs`、`purek/health.rs` 和房间登记；`/api/purek/prepare`、`/decode` 与 `purek/assistance.rs` 改接它 |
 | `purek/capabilities.rs` | 删除；sink 声明只作诊断参考 |
-| `purek/output.rs`（L1 部分）、`purek/preview.rs` | 保留，独立 L1 移入 `native_output`；投屏中的 L1 经 `cast_session/l1.rs` 接 T4 |
-| `static/purek-room.js/.css`、`index.html` | 保留并扩展：R1 设备行、发现、交付方式、手动地址、自检入口、链路检查行。R1 的 `cast.js` 拆入其中 |
+| `purek/output.rs`（L1 部分）、`purek/preview.rs` | 保留，独立 L1 移入 `native_output/{output,preview}.rs`；投屏中的 L1 经 `cast_session/l1.rs` 接 T4 |
+| `static/cast-ui.js/.css`（next 的 `purek-room`）、`index.html` | 保留并扩展：R1 设备行、发现、交付方式、手动地址、自检入口、链路检查行。R1 的 `cast.js` 拆入其中 |
 | `static/cast-self-test.js` | 新增（T8），从设备行进入 |
 | `static/media-output.js/.css`、`native-output.js`、`ktv-scanner.js`、`ktv-remote.js` | 原样保留（公网 Remote 同步 `media-output`） |
 | `src-tauri/src/presentation.rs` | 加入网络 renderer 互斥（T6） |
@@ -1481,22 +1481,22 @@ HTTP 端点、会话、自检和诊断以 R1 为准；界面合同、Remote 协�
 
 | next 门禁 | 移植后断言 |
 | --- | --- |
-| `test:purek`（`purek_room`、`ktv_scanner`、`ktv_assistance`、`ktv_assistance_browser`；另含让给房台的 `purek_yield_ui_browser`、`purek_yield_ui_frontend_browser`，见表后说明） | `purek_room` 改调 `/api/cast/*` 并断言 R1 的放宽规则（大小写、端口、片段、100.64/10）、公网 IPv4 拒绝和只比 UDN，错误为对应的 `cast_purek_*` 分类；`ktv_assistance` 只把 state/probe/disconnect 的传输改为 `/api/state` 与 `/api/cast/*`，身份、邀请、授权、隐私断言不变；`ktv_scanner` 原样 |
-| `test:purek-output`（`purek_output`、`purek_monitor`） | 不因来源与描述地址不同而拒绝（公网来源仍 403）、不 409（第五个 GET 关闭最旧的）、停读 3／10 秒可继续、15 秒无进展才断开；文件模式 HEAD 长度、Range 206/416；直播忽略 Range、从关键帧加入；监测改为 R1 规则（UPnP 错误不断开，真实断线 8 秒静默 + 4 秒恢复）；完整运行 T4 的真实 companion 用例 |
-| `test:purek-controller`（`purek_controller`、`purek_compatibility`） | R1 的起播、文件模式 Pause／Play／Seek 保持 URI、下一首、自然结束、断开恢复；14 种能力声明逐项实际试播，查询结果不阻止试播，`qualified`／`supports_*` 仍为 false；SetURI 被拒时清理会话并恢复本地 |
-| `test:purek-l1`（`purek_l1`、`native_output_browser`） | 独立 L1 原样保留；另经 T4 直播供流（`cast_l1_receiver.mjs`），断言调整不换 URI、换轨推进播放代次、频率和增益实际变化、迟加入读者从关键帧开始 |
-| `test:purek-l1` 的合成用例（`cast_l2_receiver.mjs`） | 连续流：切到合成后整场只有一次 `SetAVTransportURI`、暂停/跳转不发给电视、画面依次为视频→定格→视频→3 秒卡片→下一首、帧时间单调且无空洞、定格和卡片静音、变调生效、下一首恢复原调、覆盖层出现在视频上、缩放加黑边、切回纯媒体；Remote 不能发覆盖层 |
+| `test:cast-room`（`purek_room`、`ktv_scanner`、`ktv_assistance`、`ktv_assistance_browser`；另含让给房台的 `cast_handoff_ui_browser`、`cast_handoff_ui_frontend_browser`，见表后说明） | `purek_room` 改调 `/api/cast/*` 并断言 R1 的放宽规则（大小写、端口、片段、100.64/10）、公网 IPv4 拒绝和只比 UDN，错误为对应的 `cast_purek_*` 分类；`ktv_assistance` 只把 state/probe/disconnect 的传输改为 `/api/state` 与 `/api/cast/*`，身份、邀请、授权、隐私断言不变；`ktv_scanner` 原样 |
+| `test:cast-output`（`cast_output`、`cast_monitor`） | 不因来源与描述地址不同而拒绝（公网来源仍 403）、不 409（第五个 GET 关闭最旧的）、停读 3／10 秒可继续、15 秒无进展才断开；文件模式 HEAD 长度、Range 206/416；直播忽略 Range、从关键帧加入；监测改为 R1 规则（UPnP 错误不断开，真实断线 8 秒静默 + 4 秒恢复）；完整运行 T4 的真实 companion 用例 |
+| `test:cast-controller`（`cast_controller`、`cast_compatibility`） | R1 的起播、文件模式 Pause／Play／Seek 保持 URI、下一首、自然结束、断开恢复；14 种能力声明逐项实际试播，查询结果不阻止试播，`qualified`／`supports_*` 仍为 false；SetURI 被拒时清理会话并恢复本地 |
+| `test:cast-l1`（`cast_l1`、`native_output_browser`） | 独立 L1 原样保留；另经 T4 直播供流（`cast_l1_receiver.mjs`），断言调整不换 URI、换轨推进播放代次、频率和增益实际变化、迟加入读者从关键帧开始 |
+| `test:cast-l1` 的合成用例（`cast_l2_receiver.mjs`） | 连续流：切到合成后整场只有一次 `SetAVTransportURI`、暂停/跳转不发给电视、画面依次为视频→定格→视频→3 秒卡片→下一首、帧时间单调且无空洞、定格和卡片静音、变调生效、下一首恢复原调、覆盖层出现在视频上、缩放加黑边、切回纯媒体；Remote 不能发覆盖层 |
 | `test:media-output`、`ios_output_ui_browser` | 原样通过；投影层保证字段合同 |
 | `test:cast-ui`（`cast_browser`、`cast_full_host_browser`、`cast_self_test_browser`，也在 `test:host-experience` 中） | 新增：Manage 设备行、偏好冲突、发现 busy、几何与三语、自检弹窗、`retain_room` 顺序、链路检查行、DSP 禁用原因 |
 | `test:android-libav`（`android_libav`、`android_cast_samples`）、`android_media_check` | 新增或扩展：真实 NDK 构建、六库 ELF、外部源码包、样片哈希与 Gradle 开关 |
-| Rust `dlna::`、`native_host::cast_session`（含 ignored） | 新增；`purek/tests.rs` 中 B8 的 XML 测试移到 `dlna_policy_xml_tests`，QR 解码与 Node 启动夹具保留原名 |
+| Rust `dlna::`、`native_host::cast_session`（含 ignored） | 新增；`purek/tests.rs` 中 B8 的 XML 测试移到 `dlna_policy_xml_tests`，QR 解码保留原名，Node 启动夹具移到 `native_host/node_receiver_tests.rs` |
 | R2 `cast_android_browser` | 不再适用（Android 卡片未移植），由 next 移动端输出组测试覆盖 |
 
-让给房台 / 继续 bilikara 的界面测试分两份。`purek_yield_ui_browser` 用实际 Rust Host、实际 L1 companion
+让给房台 / 继续 bilikara 的界面测试分两份。`cast_handoff_ui_browser` 用实际 Rust Host、实际 L1 companion
 和独立的 KTV 接收端夹具（监听真实私网地址），由 Rust 产生 `room_handoff`、`handoff_binding` 和
 `/api/cast/yield|resume` 的结果。测试只操纵接收端：在 GetPositionInfo 的 TrackURI 里报告别的媒体来触发 foreign
 （Rust 依据 TrackURI 判断，GetMediaInfo 的 CurrentURI 保持不变）；断开连接、不应答任何请求，使接回检查失败为
 `purek_network`（不覆盖等待到超时的分支）；暂扣应答以观察真实的 resuming。接收端只监听所选私网地址、只接受本机请求，
-也只拉取本次 Host 的媒体地址。缺少 companion 时失败，不跳过。`purek_yield_ui_frontend_browser` 只覆盖 Rust 无法按需复现的前端时序与映射
+也只拉取本次 Host 的媒体地址。缺少 companion 时失败，不跳过。`cast_handoff_ui_frontend_browser` 只覆盖 Rust 无法按需复现的前端时序与映射
 （回包先于或晚于快照、15 秒无进展、stale/busy/403、各接回错误码文案、Remote 写入与让出竞争），这些用例拦截交接字段，
-但使用 Rust 的六字段绑定和回包形状。两份都在 `test:purek`，因此进入 CI 的 shared 组。
+但使用 Rust 的六字段绑定和回包形状。两份都在 `test:cast-room`，因此进入 CI 的 shared 组。

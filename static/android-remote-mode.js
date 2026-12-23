@@ -264,8 +264,8 @@
       riskConfirmed = false;
       failedReceipt = null;
       let nextLabel = "remoteMode.enter";
-      confirm.dataset.i18n = "purek.working";
-      confirm.textContent = t("purek.working");
+      confirm.dataset.i18n = "cast.working";
+      confirm.textContent = t("cast.working");
       try {
         if (window.BilikaraInternetRemoteHost?.ownsInvitation?.(target)) { message("remoteMode.self"); return; }
         if (!(await platform.validate(target)).valid) { message(target.startsWith("https:") ? "remoteMode.expired" : "remoteMode.self"); return; }

@@ -251,9 +251,9 @@ runs:
       run: |
         set -euo pipefail
         npm run test:ear-companion
-        npm run test:purek-output
-        npm run test:purek-l1
-        npm run test:purek-controller
+        npm run test:cast-output
+        npm run test:cast-l1
+        npm run test:cast-controller
         npm run test:cast-scan
 
     - name: Verify ignored cast session cases

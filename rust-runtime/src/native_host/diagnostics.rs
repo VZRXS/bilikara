@@ -911,8 +911,10 @@ mod tests {
                 .unwrap()
                 .contains_key("remaining_seconds")
         );
-        let mut errors =
-            vec![json!({"key":"purek.error.busy","code":"purek_busy","text":"PrivateRoom"}); 21];
+        let mut errors = vec![
+            json!({"key":"cast.receiverError.busy","code":"purek_busy","text":"PrivateRoom"});
+            21
+        ];
         errors[0] = json!({"key":"ktv.error.busy"});
         errors[19] = json!({"key":"PrivateRoom","code":"cast_busy"});
         errors[20] = json!({"key":"ktv.error.failed","code":"192.168.1.8"});
@@ -920,7 +922,7 @@ mod tests {
         assert_eq!(recent.len(), 19);
         assert_eq!(
             recent[0],
-            json!({"key":"purek.error.busy","code":"purek_busy"})
+            json!({"key":"cast.receiverError.busy","code":"purek_busy"})
         );
         assert_eq!(recent[18], json!({"key":"ktv.error.failed","code":null}));
         runtime["frontend"] = json!({"recent_errors":recent});

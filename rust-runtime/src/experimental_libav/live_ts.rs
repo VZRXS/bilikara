@@ -86,7 +86,7 @@ impl LibavMetadataProbe {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires the actual P1 companion; npm run test:purek-output supplies it"]
+    #[ignore = "requires the actual P1 companion; npm run test:cast-output supplies it"]
     fn real_pipeline_copy_and_native_ts_inspection() {
         let companion =
             std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").expect("actual companion");
@@ -119,7 +119,7 @@ mod tests {
         assert!(bytes.len() > 188 * 4);
         assert_eq!(bytes.len() % 188, 0);
         let output = PathBuf::from(
-            std::env::var_os("BILIKARA_TEST_PUREK_TS").expect("test-owned output TS path"),
+            std::env::var_os("BILIKARA_TEST_CAST_TS").expect("test-owned output TS path"),
         );
         std::fs::write(&output, &bytes).unwrap();
         let inspected = native::inspect(&probe, &output);

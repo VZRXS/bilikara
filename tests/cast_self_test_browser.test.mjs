@@ -9,12 +9,12 @@ const dictionary = JSON.parse(read('i18n.json')).languages;
 test('cast and compatibility translations retain Unicode and intentional question marks', () => {
   const codecLabels = {'cast.capability.ts':'MPEG-TS','cast.capability.h264':'H.264','cast.capability.mpeg2':'MPEG-2','cast.capability.mp4':'MP4'};
   for (const language of ['zh', 'en', 'ja']) for (const [key, value] of Object.entries(dictionary[language])) {
-    if (key.startsWith('cast.') || ['purek.manualAddress','purek.addressConfirmed','purek.manualAddressHint','mediaOutput.dspUnavailable'].includes(key)) {
+    if (key.startsWith('cast.') || ['cast.manualAddress','cast.addressConfirmed','cast.manualAddressHint','mediaOutput.dspUnavailable'].includes(key)) {
       assert.doesNotMatch(value, /\?\?|\uFFFD|\?(?!$)/, key);
       if (Object.hasOwn(codecLabels,key)) assert.equal(value,codecLabels[key],key);
       else if (language !== 'en') assert.match(value, /[\u3040-\u9fff]/, key);
       if (key.startsWith('cast.test.cell.')) assert.match(value, /×/, key);
-      // Busy/close reuse purek.working and common.close; no unused cast.test copies.
+      // Busy/close reuse cast.working and common.close; no unused cast.test copies.
       assert.ok(!['cast.test.busy', 'cast.test.close'].includes(key), key);
     }
   }
@@ -24,8 +24,8 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch });
   const errors = []; page.on('pageerror', e => errors.push(e.message)); t.after(() => assert.deepEqual(errors, []));
-  const trigger = '<button type="button" class="toolbar-button purek-action" data-cast-compatibility-test></button>';
-  await page.setContent(`<style>${read('accent-palette.css')}\n${read('styles.css')}\n${read('ui-surfaces.css')}\n${read('purek-room.css')}</style><div class="purek-device">${trigger}<button id="purek-close">Close</button></div><button id="purek-open">Manage</button><video id="retained-video"></video>`);
+  const trigger = '<button type="button" class="toolbar-button cast-action" data-cast-compatibility-test></button>';
+  await page.setContent(`<style>${read('accent-palette.css')}\n${read('styles.css')}\n${read('ui-surfaces.css')}\n${read('cast-ui.css')}</style><div class="cast-device">${trigger}<button id="cast-close">Close</button></div><button id="cast-open">Manage</button><video id="retained-video"></video>`);
   await page.addScriptTag({ content: read('cast-self-test.js') });
   await page.evaluate(({ dictionary, language, share }) => {
     const state = { cast: { phase: 'idle', renderers: [{ device_key: 'one', label: 'Living room' }], self_test: {} } };
@@ -62,10 +62,10 @@ for (const language of ['zh', 'en', 'ja']) test(`self-test reuses shared close a
   const page = await open(t, 700, language);
   assert.equal(await page.locator('[data-test-close]').getAttribute('aria-label'), dictionary[language]['common.close']);
   await page.locator('[data-test-start]').click();
-  assert.equal(await page.locator('[data-test-start]').innerText(), dictionary[language]['purek.working']);
+  assert.equal(await page.locator('[data-test-start]').innerText(), dictionary[language]['cast.working']);
   const translated = await page.evaluate(() => fixture.translations);
   assert.equal(translated.includes('cast.test.close') || translated.includes('cast.test.busy'), false);
-  assert.ok(translated.includes('common.close') && translated.includes('purek.working'));
+  assert.ok(translated.includes('common.close') && translated.includes('cast.working'));
   await page.evaluate(() => fixture.resolve('start'));
   await page.waitForFunction(() => !document.querySelector('[data-test-start]').hasAttribute('aria-busy'));
 });
@@ -73,11 +73,11 @@ for (const language of ['zh', 'en', 'ja']) test(`self-test reuses shared close a
 test('closing compatibility dialog restores Manage focus when its receiver row disappears', async t => {
   const page = await open(t);
   for (const method of ['button', 'escape']) {
-    await page.locator('.purek-device').evaluate(node => { fixture.detachedRow = node; node.remove(); });
+    await page.locator('.cast-device').evaluate(node => { fixture.detachedRow = node; node.remove(); });
     if (method === 'button') await page.locator('[data-test-close]').click();
     else await page.keyboard.press('Escape');
     assert.equal(await page.locator('#cast-self-test').evaluate(node => node.open), false);
-    assert.equal(await page.evaluate(() => document.activeElement === document.getElementById('purek-open')), true, method);
+    assert.equal(await page.evaluate(() => document.activeElement === document.getElementById('cast-open')), true, method);
     if (method === 'button') {
       await page.evaluate(() => document.body.prepend(fixture.detachedRow));
       await page.locator('[data-cast-compatibility-test]').click();

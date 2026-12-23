@@ -2627,7 +2627,7 @@ mod tests {
         }
     }
 
-    /// Writes the pictures that docs/purek-media-output.md compares with the
+    /// Writes the pictures that docs/cast-media-output.md compares with the
     /// Audience page. `BILIKARA_STAGE_STATES` lists `{id, width, height, now,
     /// body, card}`, optionally `frames` to follow a motion, `leave`, the
     /// frame that starts the song after the card, and `then: {frame, body}`.

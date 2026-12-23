@@ -13,11 +13,11 @@ export async function openHostDeviceTools(page) {
     await page.locator('#work-rail-tools').click();
   }
   await page.waitForFunction(() => {
-    const panel = document.getElementById('purek-settings').closest('[data-host-workspace-panel], #android-my-page');
-    const action = document.getElementById('purek-open');
+    const panel = document.getElementById('cast-settings').closest('[data-host-workspace-panel], #android-my-page');
+    const action = document.getElementById('cast-open');
     return panel && !action.closest('[hidden], [inert], [aria-hidden="true"]') && action.getClientRects().length && action.tabIndex >= 0;
   });
-  await page.locator('#purek-settings').waitFor({ state: 'visible' });
+  await page.locator('#cast-settings').waitFor({ state: 'visible' });
   await page.evaluate(() => Promise.allSettled(document.getAnimations()
     .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
     .map(animation => animation.finished)));

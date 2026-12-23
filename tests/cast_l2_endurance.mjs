@@ -18,7 +18,7 @@ import {TransportObserver} from './cast_l2_media_observer.mjs';
 const scenario = process.env.BILIKARA_ENDURANCE_SCENARIO, output = process.env.BILIKARA_ENDURANCE_OUTPUT;
 const rounds = Number(process.env.BILIKARA_ENDURANCE_ROUNDS), minutes = Number(process.env.BILIKARA_ENDURANCE_MINUTES);
 const songs = JSON.parse(process.env.BILIKARA_ENDURANCE_SONGS), hostPid = process.env.BILIKARA_TEST_HOST_PID;
-const home = process.env.BILIKARA_TEST_PUREK_HOME;
+const home = process.env.BILIKARA_TEST_CAST_HOME;
 const began = performance.now(), clock = () => +((performance.now() - began) / 1000).toFixed(3);
 
 const events = createWriteStream(path.join(output, 'events.jsonl')), samples = createWriteStream(path.join(output, 'samples.jsonl'));

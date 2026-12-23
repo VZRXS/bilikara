@@ -16,11 +16,12 @@ fn known_code(code: &str) -> bool {
     // local-pipeline or bridge codes with a more general translated message.
     known_key(&format!("cast.error.{code}"))
         || known_key(&format!("ktv.error.{code}"))
-        || ["purek", "ktv"].iter().any(|scope| {
-            code.strip_prefix(scope)
-                .and_then(|suffix| suffix.strip_prefix('_'))
-                .is_some_and(|suffix| known_key(&format!("{scope}.error.{suffix}")))
-        })
+        || [("purek_", "cast.receiverError"), ("ktv_", "ktv.error")]
+            .iter()
+            .any(|(prefix, scope)| {
+                code.strip_prefix(prefix)
+                    .is_some_and(|suffix| known_key(&format!("{scope}.{suffix}")))
+            })
         || matches!(
             code,
             "cancelled"
@@ -162,8 +163,8 @@ mod tests {
     #[test]
     fn recent_errors_preserve_exact_handoff_codes() {
         for (key, code) in [
-            ("purek.error.busy", "cast_native_output_active"),
-            ("purek.error.busy", "purek_native_output_active"),
+            ("cast.receiverError.busy", "cast_native_output_active"),
+            ("cast.receiverError.busy", "purek_native_output_active"),
             ("cast.error.cast_cancelled", "cast_cancelled"),
             ("ktv.error.receiver_connected", "ktv_receiver_connected"),
             ("ktv.error.scan_required", "ktv_scan_required"),
@@ -173,7 +174,8 @@ mod tests {
             let row = json!({"key":key, "code":code});
             assert_eq!(recent_errors(&json!([row])), vec![row]);
         }
-        let row = json!({"key":"purek.error.busy", "code":"cast_native_output_active_private"});
+        let row =
+            json!({"key":"cast.receiverError.busy", "code":"cast_native_output_active_private"});
         assert_eq!(recent_errors(&json!([row]))[0]["code"], Value::Null);
     }
 }

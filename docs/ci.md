@@ -289,7 +289,7 @@ and works for branches only. `workflow_call` does not declare the input, so
 Release cannot pass it, and a build of a tag ignores it. Use such packages for
 device tests, never for distribution. `BILIKARA_CAST_GPU=off` still turns the
 path off at run time. See
-[GPU compositing](purek-media-output.md#gpu-合成companion默认关闭).
+[GPU compositing](cast-media-output.md#gpu-合成companion默认关闭).
 
 ## Skia test builds
 

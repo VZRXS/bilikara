@@ -76,7 +76,7 @@ held pause frame and the full-screen cards of the continuous stream; the
 companion only muxes the encoded video with the L1 audio. Kotlin lists the codecs
 this device reports for the actual input and runs the pair Rust names; ranking,
 retries and time limits are shared policy. See
-[composited casting](purek-media-output.md). Native libraries, licenses and the complete
+[composited casting](cast-media-output.md). Native libraries, licenses and the complete
 rebuild kit are assembled by `app/media.gradle.kts`; see the
 [media rebuild contract](../media-libav/REBUILD.md#android). This establishes
 software availability, not physical receiver qualification.
@@ -412,9 +412,9 @@ DLNA 投屏开启自适应下载限速时，Rust 网络监测线程通过 `HostC
 读取与投屏源 IPv4 地址匹配的 Wi-Fi。API 29–30 使用 WifiManager 的当前连接，
 API 31 起使用对应网络的 WifiInfo。只向 Rust 返回频率与发送链路速率，不读取
 SSID 或 BSSID，不发起扫描或申请定位。API 24–28、缺权限或没有匹配网络时，
-使用[保守上限](purek-media-output.md#投屏期间的缓存带宽)。
+使用[保守上限](cast-media-output.md#投屏期间的缓存带宽)。
 
-接收端投屏由共享的 Rust 投屏会话（`cast_session`，见 `docs/purek-media-output.md`）执行，无接收端的独立管线由 libav L1 执行。选择输出必须在 Host 明确确认；Android shell 只根据已提交的状态提供媒体播放前台服务、通知与系统资源。同一个私有服务播放时使用 `mediaPlayback`，暂停及等待歌曲时使用 `connectedDevice` 保留用户已建立的接收端连接。Android 14+ 的 `connectedDevice` 运行条件由已有的 `CHANGE_WIFI_MULTICAST_STATE` 满足。首次开始需要前台 Activity；已运行的服务直接接收暂停和恢复，Remote 可在后台继续控制。通知停止、移除任务及系统结束服务分别按其原因释放租约。
+接收端投屏由共享的 Rust 投屏会话（`cast_session`，见 `docs/cast-media-output.md`）执行，无接收端的独立管线由 libav L1 执行。选择输出必须在 Host 明确确认；Android shell 只根据已提交的状态提供媒体播放前台服务、通知与系统资源。同一个私有服务播放时使用 `mediaPlayback`，暂停及等待歌曲时使用 `connectedDevice` 保留用户已建立的接收端连接。Android 14+ 的 `connectedDevice` 运行条件由已有的 `CHANGE_WIFI_MULTICAST_STATE` 满足。首次开始需要前台 Activity；已运行的服务直接接收暂停和恢复，Remote 可在后台继续控制。通知停止、移除任务及系统结束服务分别按其原因释放租约。
 
 播放时持有 PARTIAL_WAKE_LOCK 和 Wi-Fi 锁：API 34+ 使用 LOW_LATENCY（系统在该版本把 HIGH_PERF 也映射为 LOW_LATENCY），API 29–33 使用后台仍有效的 HIGH_PERF（此前 API 29+ 即用 LOW_LATENCY，独立本地 L1 输出同样适用这一变化）。多播锁不再随播放持有，只由 SSDP 发现期间的发现租约持有。暂停时释放 wake/Wi-Fi 锁，恢复时重新获取，保留前台服务以供显式恢复；断开接收端或 Host 关闭时释放服务。低延迟 Wi-Fi 锁仅在连接 Wi-Fi、屏幕亮起且应用前台时由系统启用，不能将持锁视为后台网络保证。通知停止、移除任务、服务失败、热状态 CRITICAL 依次上报停止原因 1–4；每次输出带租约，旧通知和旧回调不能停止新的输出。API 29+ 每 15 秒采样热状态，API 30+ 采样 thermal headroom；未知/NaN 投影为 null。达到 CRITICAL 时停止输出并要求降温后显式重试。热状态不构成设备性能验收。
 

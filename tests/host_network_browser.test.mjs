@@ -133,7 +133,7 @@ test('waiting cast keeps both actions available without a room name, then releas
   const page = await openManage(t,{language:'en'});
   await page.evaluate(() => fixture.update({cast:{phase:'waiting_network',renderers:[],waiting_network:{remaining_ms:600000,attempts:0,limit_ms:600000}}}));
   assert.match(await page.locator('#cast-status').innerText(),/10/);
-  await screenshot(page.locator('#purek-modal .purek-card'),'host-network-wait');
+  await screenshot(page.locator('#cast-modal .cast-card'),'host-network-wait');
   for (const [id, operation] of [['cast-wait-reconnect','retry-now'],['cast-wait-disconnect','disconnect']]) {
     const button = page.locator('#'+id);
     await button.click();
@@ -153,7 +153,7 @@ test('manual discovery and connections can replace a network wait but not a reco
     ['#cast-discover', 'discover', {}],
     ['[data-cast-connect="one"]', 'connect', {device_key:'one'}],
     ['[data-cast-connect="two"]', 'connect', {device_key:'two'}],
-    ['#purek-submit', 'connect', {address_confirmed:false}],
+    ['#cast-submit', 'connect', {address_confirmed:false}],
   ];
   for (const [i, [selector, operation, payload]] of cases.entries()) {
     await page.evaluate(i => fixture.update({
@@ -188,7 +188,7 @@ test('manual discovery and connections can replace a network wait but not a reco
       purek:{connected:!scan,busy:false}
     }), {scan,key:payload.device_key || 'one'});
     await idle(page,selector);
-    assert.equal(await button.isEnabled(), scan || selector === '#purek-submit');
+    assert.equal(await button.isEnabled(), scan || selector === '#cast-submit');
   }
 });
 
@@ -219,7 +219,7 @@ test('a retained cast retries in place and starts a fresh connection after its n
     purek:{room_name:'Fixture room',connected:false},
     cast:{phase:'waiting_network',busy:false,connected:false,waiting_network:{remaining_ms:1000}}
   }));
-  const retry = page.locator('#cast-wait-reconnect'), reconnect = page.locator('#purek-submit');
+  const retry = page.locator('#cast-wait-reconnect'), reconnect = page.locator('#cast-submit');
   assert.ok(await reconnect.isVisible() && await reconnect.isEnabled());
   await retry.click();
   assert.deepEqual(await page.evaluate(() => fixture.calls),[{path:'/api/cast/retry-now',payload:{}}]);
@@ -236,7 +236,7 @@ test('a retained cast retries in place and starts a fresh connection after its n
     fixture.update({cast:{phase:'active',connected:true,operation_id:2},purek:{connected:true}});
     fixture.resolve({accepted:true,operation_id:2});
   });
-  await idle(page,'#purek-submit');
+  await idle(page,'#cast-submit');
 });
 
 test('recovering without a cleanup error offers neither immediate retry nor a fresh connection', async t => {
@@ -246,14 +246,14 @@ test('recovering without a cleanup error offers neither immediate retry nor a fr
     cast:{phase:'recovering',error_code:null,busy:false,connected:false}
   }));
   assert.equal(await page.locator('#cast-wait-actions').isVisible(),false);
-  assert.notEqual(await page.locator('#purek-open').textContent(),dictionary.en['cast.reconnect']);
-  assert.equal(await page.locator('#purek-submit').isEnabled(),false);
+  assert.notEqual(await page.locator('#cast-open').textContent(),dictionary.en['cast.reconnect']);
+  assert.equal(await page.locator('#cast-submit').isEnabled(),false);
 });
 
 test('Wi-Fi settings follow Host capability and show Windows switching progress and recovery results', async t => {
   const page = await openManage(t,{language:'en'});
   const field = page.locator('#cast-wifi-settings'), toggle = page.locator('#cast-wifi-toggle');
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   assert.equal(await field.isVisible(),false);
   await page.evaluate(() => fixture.update({network:{switch_capability:'needs_permission'}}));
   assert.equal(await field.isVisible(),true);
@@ -268,16 +268,16 @@ test('Wi-Fi settings follow Host capability and show Windows switching progress 
   });
   await idle(page,'#cast-wifi-toggle');
   assert.equal(await toggle.isChecked(),true);
-  await page.locator('#purek-modal').waitFor({state:'hidden'});
+  await page.locator('#cast-modal').waitFor({state:'hidden'});
   await screenshot(field.locator('..'),'host-network-switch');
-  await page.locator('#purek-open').click();
+  await page.locator('#cast-open').click();
   assert.match(await page.locator('#cast-switch-warning').innerText(),/2/);
   await page.evaluate(() => fixture.update({network:{switch_capability:'supported',switch:{phase:'searching',attempt:2,total:4}}}));
   assert.match(await page.locator('#cast-switch-status').innerText(),/2 of 4/);
   await page.evaluate(() => fixture.update({network:{switch_capability:'supported',switch:{phase:'done',result:'restore_failed'}}}));
   assert.equal(await page.locator('#cast-switch-status').innerText(),dictionary.en['cast.autoSwitch.restoreFailed']);
   await page.evaluate(() => fixture.update({network:{switch_capability:'supported',switch:{phase:'searching',attempt:1,total:2}}}));
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   assert.equal(await page.evaluate(() => fixture.calls.at(-1).path),'/api/cast/disconnect');
   await page.evaluate(() => { fixture.update({network:{switch_capability:'unsupported'}}); fixture.resolve({operation_id:0}); });
   assert.equal(await field.isVisible(),false);
@@ -310,7 +310,7 @@ test('360px Android empty discovery shows localized router, same-name and pairin
     const bounds = await hint.boundingBox();
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 360);
     assert.equal(await hint.evaluate(n => n.scrollWidth <= n.clientWidth),true);
-    if (language === 'zh') await screenshot(page.locator('#purek-modal .purek-card'),'host-network-android');
+    if (language === 'zh') await screenshot(page.locator('#cast-modal .cast-card'),'host-network-android');
   }
   await page.locator('#cast-open-wifi').click();
   assert.equal(await page.evaluate(() => window.openedWifi),true);
@@ -347,6 +347,6 @@ test('360px Android empty discovery shows localized router, same-name and pairin
   });
   await detect.click();
   assert.equal(await detect.isVisible(), false);
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   assert.equal(await page.locator('#cast-wifi-settings').isVisible(),false);
 });

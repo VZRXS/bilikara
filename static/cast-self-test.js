@@ -81,7 +81,7 @@
     }
     function close() { if (!current().running && !buttons.size) {
       dialog.close(); countdown();
-      const target = [opener, document.getElementById('purek-close'), document.getElementById('purek-open')]
+      const target = [opener, document.getElementById('cast-close'), document.getElementById('cast-open')]
         .find(node => node?.getClientRects().length && !node.disabled);
       target?.focus();
     } }
@@ -204,7 +204,7 @@
       el("[data-test-start]").dataset.testText = test.report_available ? 'retest' : 'start';
       el("[data-test-start]").textContent = labelText(test.report_available ? 'retest' : 'start');
       for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !test.report_available || test.handoff_available || (name === "share" && typeof adapter.shareReport !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
-      for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("purek.working"); }
+      for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("cast.working"); }
       if (test.report_available && !running && reportKey !== String(test.generation) && !loadingReport) void loadReport(test.generation);
       const row = report?.diagnostics?.cast_self_test?.conclusion?.decision_row;
       el("[data-test-result]").textContent = report ? labelText(row ? `result.${row}` : "inconclusive") : "";

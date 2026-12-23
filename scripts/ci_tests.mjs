@@ -14,7 +14,7 @@ export const groups = {
   frontend: ['frontend', 'remote-sync', 'host-experience', 'ios-playback', 'media-output', 'app-updates', 'mobile-host', 'android-webview', 'bilibili-video', 'user-sync',
     'playback-sheet', 'android-builtin-remote'],
   shared: ['frontend', 'remote-sync', 'host-experience', 'ios-playback', 'media-output', 'app-updates', 'mobile-host', 'android-webview', 'bilibili-video',
-    'native-users', 'native-ratings', 'portable-loudness', 'purek', 'network-diagnostics', 'native-transport', 'native-media', 'user-sync',
+    'native-users', 'native-ratings', 'portable-loudness', 'cast-room', 'network-diagnostics', 'native-transport', 'native-media', 'user-sync',
     'playback-sheet', 'android-builtin-remote'],
   'user-sync-d1': ['user-sync-d1'],
 };

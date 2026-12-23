@@ -303,7 +303,7 @@ pub(super) fn start_managed(
         let control_expected = expected.clone();
         let (send, ready) = mpsc::sync_channel(1);
         context
-            .spawn("purek-ts-pipeline", move || {
+            .spawn("native-ts-pipeline", move || {
                 let _readers = prepared._readers;
                 // SAFETY: same trusted artifact as preflight, loaded on its owning thread.
                 let result =

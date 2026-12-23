@@ -3218,7 +3218,7 @@ mod tests {
 
     /// Also the repeatable baseline of this path: `BILIKARA_BASELINE_VIDEO`,
     /// `_AUDIO`, `_SIZE` (1280x720) and `_SECONDS` measure a real song, and
-    /// every run prints one JSON line. See docs/purek-media-output.md.
+    /// every run prints one JSON line. See docs/cast-media-output.md.
     #[test]
     #[ignore = "requires the same-build cast companion"]
     fn pipeline_facts_describe_a_real_transcode_without_changing_it() {

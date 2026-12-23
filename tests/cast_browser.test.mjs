@@ -24,7 +24,7 @@ for(const [width,platform] of [[700,'desktop'],[360,'android']])test(`Host cast 
   await page.evaluate(()=>fixture.update({cast:{phase:'recovering',connected:false}}));
   assert.equal(await mark.isDisabled(),true);
   assert.equal(await mark.getAttribute('aria-busy'),'true');
-  assert.equal(await mark.innerText(),dictionary.ja['purek.working']);
+  assert.equal(await mark.innerText(),dictionary.ja['cast.working']);
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/mark-problem',payload:{}}]);
   await page.evaluate(()=>fixture.resolve({accepted:true,output:2}));
   await idle(page,'#cast-mark-problem');
@@ -60,16 +60,16 @@ test('portrait iOS and Android volume dialogs focus the close button',()=>{
 });
 
 test('Host manual URL form allows only the scanner normalization before URL validation',async()=>{
-  const source=read('purek-room.js');
-  const start=source.lastIndexOf('\n',source.indexOf('byId("purek-dlna-form")'))+1;
+  const source=read('cast-ui.js');
+  const start=source.lastIndexOf('\n',source.indexOf('byId("cast-dlna-form")'))+1;
   const end=source.indexOf('  discoverButton.addEventListener',start);
   assert.ok(end>start);
-  assert.ok(/<input type="url"[^>]* id="purek-dlna-url" required/.test(read('index.html')));
+  assert.ok(/<input type="url"[^>]* id="cast-dlna-url" required/.test(read('index.html')));
   const input={value:'',reportValidity(){return URL.canParse(this.value);}},calls=[];
   let handler,pendingAction;
   const form={addEventListener(_,listener){handler=listener;},reportValidity:()=>input.reportValidity()};
   const context={window:{},URL,document:{currentScript:null},
-    byId:id=>({'purek-dlna-form':form,'purek-dlna-url':input}[id]),pending:false,opened:true,snapshot:{},active:()=>false,
+    byId:id=>({'cast-dlna-form':form,'cast-dlna-url':input}[id]),pending:false,opened:true,snapshot:{},active:()=>false,
     action:(_,run)=>{pendingAction=run();},stopScan(){},localLife:1,prepareLocal:async raw=>calls.push(raw),
   };
   vm.runInNewContext(read('ktv-scanner.js'),context);
@@ -121,15 +121,15 @@ test('Manage rows retain identity, preference conflicts retry once, and pending 
   assert.equal(await page.evaluate(()=>fixture.calls[1].payload.revision),6);
   await page.evaluate(()=>fixture.reject('cast_revision_conflict'));await idle(page,'[data-cast-mode="live"]');
   assert.equal(await page.evaluate(()=>fixture.refreshes()),2);
-  assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['cast.error.cast_revision_conflict']);
+  assert.equal(await page.locator('#cast-error').innerText(),dictionary.zh['cast.error.cast_revision_conflict']);
   assert.deepEqual(await page.evaluate(()=>state.recentDiagnosticErrors.at(-1)),
     {key:'cast.error.cast_revision_conflict',code:'cast_revision_conflict'});
   await page.evaluate(()=>fixture.update({cast:{position:12,renderers:[{device_key:'one',label:'Renamed'},{device_key:'three',label:'New'}]}}));
   assert.equal(await page.evaluate(()=>window.row===document.querySelector('[data-cast-device="one"]')),true);
   assert.equal(await page.locator('[data-cast-device="two"]').count(),0);
   assert.equal(await page.locator('[data-cast-compatibility-test]:visible').count(),0,'P10 backend capability is required');
-  await page.locator('#purek-close').click();await page.locator('#purek-open').click();
-  assert.equal(await page.locator('#purek-error').isVisible(),false);
+  await page.locator('#cast-close').click();await page.locator('#cast-open').click();
+  assert.equal(await page.locator('#cast-error').isVisible(),false);
 });
 
 test('a manual description authorization refusal keeps scan available and explains the next step',async t=>{
@@ -139,21 +139,21 @@ test('a manual description authorization refusal keeps scan available and explai
     cast:{phase:'idle',connected:false,error_code:'authorization_required'},
     purek:{connected:false,error_code:'purek_authorization_required',error_stage:'description'},
   }));
-  const message=dictionary.zh['purek.error.authorization_required'];
+  const message=dictionary.zh['cast.receiverError.authorization_required'];
   assert.ok(message);
   assert.equal(await page.locator('#cast-status').innerText(),message);
-  assert.match(await page.locator('#purek-error').innerText(),/二维码/);
+  assert.match(await page.locator('#cast-error').innerText(),/二维码/);
   assert.equal(await page.locator('#ktv-host-local-scan').getAttribute('hidden'),null);
   assert.equal(await page.evaluate(()=>fixture.calls.length),before,'a refused description does not initiate another request');
 });
 
 test('iOS can reopen the camera from the scanner surface while the dialog entry is disabled',async t=>{
   const page=await openManage(t,{platform:'ios',width:390,height:844,realScanner:true});
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   await page.evaluate(()=>fixture.update({purek:{room_name:'Fixture room',room_kind:'home',connection_type:'purek'}}));
-  await page.locator('#purek-open').click();
+  await page.locator('#cast-open').click();
   await page.evaluate(()=>fixture.update({cast:{phase:'connecting'},purek:{busy:true}}));
-  assert.equal(await page.locator('#purek-open').isDisabled(),true);
+  assert.equal(await page.locator('#cast-open').isDisabled(),true);
   const scanner=page.locator('#ktv-host-scan-view');
   await scanner.scrollIntoViewIfNeeded();
   const capture=scanner.locator('.ktv-scan-capture');
@@ -171,13 +171,13 @@ test('iOS can reopen the camera from the scanner surface while the dialog entry 
   await scanner.tap({position:{x:30,y:30}});
   await page.locator('#ktv-host-camera-preview').waitFor({state:'visible'});
   assert.equal(await page.evaluate(()=>fixtureCameraCalls),2,'the tap away from the icon opens a fresh camera stream');
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   assert.equal(await page.locator('#ktv-host-camera-preview').evaluate(node=>node.srcObject),null);
 });
 
 test('disconnecting Pure K preserves the prepared room for an explicit connection check',async t=>{
   const page=await openManage(t,{platform:'ios'});
-  const submit=page.locator('#purek-submit');
+  const submit=page.locator('#cast-submit');
   await page.evaluate(()=>fixture.update({cast:{phase:'active',connected:true,operation_id:1},
     purek:{room_name:'Fixture room',room_kind:'home',connection_type:'purek',connected:true}}));
   await submit.click();
@@ -188,14 +188,14 @@ test('disconnecting Pure K preserves the prepared room for an explicit connectio
   });
   assert.equal(await submit.isDisabled(),true);
   await page.evaluate(()=>fixture.update({cast:{phase:'idle',busy:false,connected:false},purek:{busy:false,connected:false}}));
-  await idle(page,'#purek-submit');
+  await idle(page,'#cast-submit');
   await submit.click();
   assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/connect',payload:{address_confirmed:false}});
   await page.evaluate(()=>{
     fixture.update({cast:{phase:'active',connected:true,operation_id:3},purek:{connected:true}});
     fixture.resolve({accepted:true,operation_id:3});
   });
-  await idle(page,'#purek-submit');
+  await idle(page,'#cast-submit');
 });
 
 test('receivers needing scan authorization are listed, open the scan path and send no authorization',async t=>{
@@ -242,9 +242,9 @@ test('Manage mode retry rechecks receiver existence and preserves a successful p
   assert.equal(await mode.getAttribute('aria-pressed'),'true');assert.equal(await mode.getAttribute('aria-selected'),null);
   await page.locator('[data-cast-device="one"] [data-cast-mode="file"]').click();
   await page.evaluate(()=>{state.data.cast.renderers=[];fixture.reject('cast_revision_conflict');});
-  await page.waitForFunction(()=>!document.getElementById('purek-error').hidden);
+  await page.waitForFunction(()=>!document.getElementById('cast-error').hidden);
   assert.equal(await page.evaluate(()=>fixture.calls.length),3);
-  assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['cast.error.cast_device_preferences_unavailable']);
+  assert.equal(await page.locator('#cast-error').innerText(),dictionary.zh['cast.error.cast_device_preferences_unavailable']);
 });
 
 test('discovery waits beyond 45 seconds for the authoritative terminal phase and cancellation cleanup',async t=>{
@@ -291,7 +291,7 @@ test('a receiver found during discovery connects at once and later scan rows kee
     purek:{connected:true,room_name:'Fixture TV'},media_output:{authorized:true}}));
   await idle(page,'[data-cast-connect="one"]');
   await idle(page,'#cast-discover');
-  assert.equal(await connect.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await connect.innerText(),dictionary.zh['cast.connected']);
   assert.equal(await page.locator('[data-cast-device="two"]').count(),1,'the list keeps rows found before the connection');
 });
 
@@ -304,9 +304,9 @@ test('Host can prepare a KTV QR while the discover button awaits its terminal sn
   });
   assert.equal(await page.locator('#cast-discover').getAttribute('aria-busy'),'true');
   const qr='https://wx.chunk.cn/projection/login?projection_url=fixture';
-  await page.locator('#purek-dlna-entry summary').click();
-  await page.locator('#purek-dlna-url').fill(qr);
-  await page.locator('#purek-dlna-connect').click();
+  await page.locator('#cast-dlna-entry summary').click();
+  await page.locator('#cast-dlna-url').fill(qr);
+  await page.locator('#cast-dlna-connect').click();
   assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/purek/prepare',payload:{url:qr}});
   await page.evaluate(qr=>{
     fixture.update({cast:{phase:'idle',operation_id:2,busy:false,discovery_outcome:'cancelled'},
@@ -314,9 +314,9 @@ test('Host can prepare a KTV QR while the discover button awaits its terminal sn
     fixture.resolve({connection_type:'purek',authorization_url:qr},'/api/purek/prepare');
   },qr);
   await idle(page,'#cast-discover');
-  await idle(page,'#purek-dlna-connect');
+  await idle(page,'#cast-dlna-connect');
   assert.equal(await page.locator('#ktv-host-authorization-url').inputValue(),qr);
-  assert.equal(await page.locator('#purek-submit').isEnabled(),true);
+  assert.equal(await page.locator('#cast-submit').isEnabled(),true);
   assert.equal(await page.evaluate(()=>fixture.calls.some(c=>c.path==='/api/cast/connect')),false);
 });
 
@@ -330,7 +330,7 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
   const cancel=page.locator('#cast-cancel-operation');
   assert.equal(await cancel.isVisible(),true);
   assert.equal(await cancel.isEnabled(),true);
-  assert.equal(await page.locator('#purek-submit').isEnabled(),false);
+  assert.equal(await page.locator('#cast-submit').isEnabled(),false);
   await cancel.click();
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/disconnect',payload:{}}]);
   await page.evaluate(()=>{
@@ -376,7 +376,7 @@ for(const code of ['cast_receiver_unreachable','cast_receiver_stalled','cast_tra
   }),code);
   assert.equal(await page.locator('#cast-status').innerText(),dictionary.zh[`cast.error.${code}`]);
   assert.equal(await page.locator('#cast-discover').isEnabled(),true);
-  const retry=page.locator('#purek-submit');
+  const retry=page.locator('#cast-submit');
   assert.equal(await retry.isVisible(),true);
   assert.equal(await retry.innerText(),dictionary.zh['cast.reconnect']);
   await retry.click();await retry.dispatchEvent('click');
@@ -386,59 +386,59 @@ for(const code of ['cast_receiver_unreachable','cast_receiver_stalled','cast_tra
     fixture.update({cast:{phase:'active',connected:true,error_code:null,operation_id:1},purek:{connected:true}});
     fixture.resolve({accepted:true,operation_id:1});
   });
-  await idle(page,'#purek-submit');assert.equal(await retry.innerText(),dictionary.zh['purek.disconnect']);
+  await idle(page,'#cast-submit');assert.equal(await retry.innerText(),dictionary.zh['cast.disconnect']);
 });
 
 test('manual acquisition uses next prepare and preserves QR variants and the draft through snapshots',async t=>{
-  const page=await openManage(t);await page.locator('#purek-dlna-entry summary').click();
+  const page=await openManage(t);await page.locator('#cast-dlna-entry summary').click();
   for(const raw of ['https://WX.CHUNK.CN:8443/Projection/Login/?projection_url=fixture#room','http://wx.chunk.cn/projection/login?projection_url=a+b','http://192.168.1.2:8080/description.xml']){
-    await page.locator('#purek-dlna-url').fill(raw);await page.locator('#purek-address-confirmed').check();
-    await page.locator('#purek-dlna-connect').click();
+    await page.locator('#cast-dlna-url').fill(raw);await page.locator('#cast-address-confirmed').check();
+    await page.locator('#cast-dlna-connect').click();
     assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/purek/prepare',payload:{url:raw}});
-    await page.evaluate(()=>fixture.update({cast:{position:99}}));assert.equal(await page.locator('#purek-dlna-url').inputValue(),raw);
-    await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#purek-dlna-connect');
-    assert.match(await page.locator('#purek-error').innerText(),/purek_qr_invalid/);
+    await page.evaluate(()=>fixture.update({cast:{position:99}}));assert.equal(await page.locator('#cast-dlna-url').inputValue(),raw);
+    await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#cast-dlna-connect');
+    assert.match(await page.locator('#cast-error').innerText(),/purek_qr_invalid/);
   }
-  assert.equal(await page.locator('#purek-address-confirmed').isChecked(),true);
+  assert.equal(await page.locator('#cast-address-confirmed').isChecked(),true);
 });
 
 test('manual acquisition retains native URL validation and Rust rejects invalid/oversized QR input',async t=>{
-  const page=await openManage(t);await page.locator('#purek-dlna-entry summary').click();
-  await page.locator('#purek-dlna-url').fill('not a URL');await page.locator('#purek-dlna-connect').click();
+  const page=await openManage(t);await page.locator('#cast-dlna-entry summary').click();
+  await page.locator('#cast-dlna-url').fill('not a URL');await page.locator('#cast-dlna-connect').click();
   assert.equal(await page.evaluate(()=>fixture.calls.length),0);
   for(const raw of ['https://wx.chunk.cn.example.com/projection/login','https://wx.chunk.cn/projection/login?data='+'房'.repeat(11000)]){
-    await page.locator('#purek-dlna-url').fill(raw);await page.locator('#purek-dlna-connect').click();
+    await page.locator('#cast-dlna-url').fill(raw);await page.locator('#cast-dlna-connect').click();
     assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/purek/prepare');
-    await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#purek-dlna-connect');
-    assert.match(await page.locator('#purek-error').innerText(),/purek_qr_invalid/);
+    await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#cast-dlna-connect');
+    assert.match(await page.locator('#cast-error').innerText(),/purek_qr_invalid/);
   }
   assert.equal(await page.evaluate(()=>fixture.calls.some(c=>c.path==='/api/cast/connect')),false);
 });
 
 test('Host manual acquisition normalizes the bare home QR before native URL validation',async t=>{
-  const page=await openManage(t);await page.locator('#purek-dlna-entry summary').click();
+  const page=await openManage(t);await page.locator('#cast-dlna-entry summary').click();
   const raw='conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
-  await page.locator('#purek-dlna-url').fill(raw);
-  await page.locator('#purek-dlna-url').press('Enter');
+  await page.locator('#cast-dlna-url').fill(raw);
+  await page.locator('#cast-dlna-url').press('Enter');
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/purek/prepare',payload:{url:`https://${raw}`}}]);
-  await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#purek-dlna-connect');
+  await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#cast-dlna-connect');
 });
 
 test('Host home Pure K candidate only offers a connection check',async t=>{
-  const page=await openManage(t);await page.locator('#purek-dlna-entry summary').click();
+  const page=await openManage(t);await page.locator('#cast-dlna-entry summary').click();
   const raw='https://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=fixture';
-  await page.locator('#purek-dlna-url').fill(raw);await page.locator('#purek-dlna-connect').click();
+  await page.locator('#cast-dlna-url').fill(raw);await page.locator('#cast-dlna-connect').click();
   await page.evaluate(raw=>{
     fixture.update({purek:{room_kind:'home',room_name:'Home receiver',connection_type:'purek'}});
     fixture.resolve({connection_type:'purek',authorization_url:raw},'/api/purek/prepare');
   },raw);
-  await idle(page,'#purek-dlna-connect');
+  await idle(page,'#cast-dlna-connect');
   assert.equal(await page.locator('#ktv-host-authorization').isVisible(),false);
-  assert.equal(await page.locator('#purek-submit').innerText(),dictionary.zh['purek.check']);
-  await page.locator('#purek-submit').click();
+  assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['purek.check']);
+  await page.locator('#cast-submit').click();
   assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
   await page.evaluate(()=>{fixture.update({cast:{operation_id:1}});fixture.resolve({accepted:true,operation_id:1});});
-  await idle(page,'#purek-submit');
+  await idle(page,'#cast-submit');
 });
 
 test('Android Host scans and connects a home Pure K receiver with DLNA already enabled',async t=>{
@@ -451,22 +451,22 @@ test('Android Host scans and connects a home Pure K receiver with DLNA already e
     fixture.update({purek:{room_kind:'home',room_name:'Home receiver',connection_type:'purek'}});
     fixture.resolve({connection_type:'purek',authorization_url:raw},'/api/purek/prepare');
   },raw);
-  await page.waitForFunction(()=>!document.querySelector('#purek-submit').disabled);
+  await page.waitForFunction(()=>!document.querySelector('#cast-submit').disabled);
   assert.equal(await page.locator('#ktv-host-authorization').isVisible(),false);
-  assert.equal(await page.locator('#purek-submit').innerText(),dictionary.zh['purek.check']);
-  await page.locator('#purek-submit').click();
+  assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['purek.check']);
+  await page.locator('#cast-submit').click();
   assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
   await page.evaluate(()=>fixture.reject('cast_native_output_active'));
-  await idle(page,'#purek-submit');
-  assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['purek.error.native_output_active']);
-  assert.equal(await page.evaluate(()=>state.recentDiagnosticErrors.at(-1)?.key),'purek.error.native_output_active');
-  await page.locator('#purek-submit').click();
+  await idle(page,'#cast-submit');
+  assert.equal(await page.locator('#cast-error').innerText(),dictionary.zh['cast.receiverError.native_output_active']);
+  assert.equal(await page.evaluate(()=>state.recentDiagnosticErrors.at(-1)?.key),'cast.receiverError.native_output_active');
+  await page.locator('#cast-submit').click();
   await page.evaluate(()=>{
     fixture.update({purek:{connected:true},cast:{phase:'active',connected:true,output_enabled:true,operation_id:1},media_output:{target:'purek'}});
     fixture.resolve({accepted:true,operation_id:1});
   });
-  await idle(page,'#purek-submit');
-  assert.equal(await page.locator('#purek-submit').innerText(),dictionary.zh['purek.disconnect']);
+  await idle(page,'#cast-submit');
+  assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['cast.disconnect']);
 });
 
 test('connection preserves physical output; the output switch reserves native ownership until suspension',async t=>{
@@ -477,7 +477,7 @@ test('connection preserves physical output; the output switch reserves native ow
   await page.evaluate(()=>{fixture.update({cast:{phase:'active',operation_id:1,connected:true,selected:'one'},purek:{connected:true,room_name:'Living room'},media_output:{authorized:true}});fixture.resolve({operation_id:1});});
   await idle(page,'[data-cast-connect="one"]');
   assert.equal(await page.evaluate(()=>state.presentationSession.mode),'localDualScreen');
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   await page.locator('[data-media-output="settings"] .media-output-targets').click();
   await page.waitForFunction(()=>!BilikaraMediaOutput.busy());
   assert.equal(await page.evaluate(()=>fixture.calls.length),1,'physical display must be closed explicitly before changing output');
@@ -485,7 +485,7 @@ test('connection preserves physical output; the output switch reserves native ow
   await page.evaluate(()=>fixture.finishPhysical());
   await page.locator('[data-media-output="settings"] .media-output-targets').click();
   await page.waitForFunction(()=>fixture.calls.some(c=>c.path==='/api/player/output'));
-  assert.equal(await page.locator('#purek-open').isDisabled(),true,'connection actions cannot race pending output admission');
+  assert.equal(await page.locator('#cast-open').isDisabled(),true,'connection actions cannot race pending output admission');
   assert.deepEqual(await page.evaluate(()=>fixture.calls.slice(-2)),[{native:'set_network_presentation',args:{active:true,generation:2}},{path:'/api/player/output',payload:{target:'purek',experimental:true}}]);
   await page.evaluate(()=>{fixture.update({cast:{position:5}});});
   assert.equal(await page.evaluate(()=>state.presentationSession.mode),'networkRenderer','unrelated snapshots cannot release an in-flight output reservation');
@@ -502,7 +502,7 @@ test('network admission waits for physical recovery and releases its lease when 
   await page.evaluate(()=>{
     fixture.native();state.presentationSession={mode:'localDualScreen',phase:'active',generation:1};
     window.outputFailure=null;
-    void BilikaraPureK.requestOutput('/api/player/output',{target:'purek',experimental:true}).catch(error=>{window.outputFailure=error;});
+    void BilikaraCast.requestOutput('/api/player/output',{target:'purek',experimental:true}).catch(error=>{window.outputFailure=error;});
   });
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[{native:'closePhysical'}]);
   await page.evaluate(()=>fixture.finishPhysical());
@@ -519,7 +519,7 @@ test('Manage self-test opens for its receiver, stays above Manage, and restores 
   const trigger=page.locator('[data-cast-device="one"] [data-cast-compatibility-test]');
   await trigger.click();assert.equal(await page.locator('[data-test-device]').inputValue(),'one');
   await page.keyboard.press('Escape');assert.equal(await page.locator('#cast-self-test').isVisible(),false);
-  assert.equal(await page.locator('#purek-modal').isVisible(),true);
+  assert.equal(await page.locator('#cast-modal').isVisible(),true);
   assert.equal(await trigger.evaluate(n=>n===document.activeElement),true);
 });
 
@@ -537,10 +537,10 @@ for(const [platform,width]of [['desktop',700],['desktop',360],['android',360],['
       const backdrop=getComputedStyle(dialog,'::backdrop');
       return {background:backdrop.backgroundColor,blur:backdrop.backdropFilter,opacity:backdrop.opacity,
         reference:getComputedStyle(document.getElementById('reference-large-dialog'),'::backdrop').backgroundColor,
-        manageBlur:getComputedStyle(document.getElementById('purek-modal')).backdropFilter};
+        manageBlur:getComputedStyle(document.getElementById('cast-modal')).backdropFilter};
     });
     assert.equal(layer.background,layer.reference,`${platform}/${theme}: use the shared large-dialog surface`);
-    assert.equal(await page.locator('#purek-modal-backdrop').evaluate(n=>getComputedStyle(n).backgroundColor),layer.reference,
+    assert.equal(await page.locator('#cast-modal-backdrop').evaluate(n=>getComputedStyle(n).backgroundColor),layer.reference,
       `${platform}/${theme}: Manage itself dims like the other large dialogs (desktop stays undimmed)`);
     assert.equal(layer.blur,'none');assert.equal(layer.manageBlur,'none');
     assert.equal(layer.opacity,'1');
@@ -551,7 +551,7 @@ for(const [platform,width]of [['desktop',700],['desktop',360],['android',360],['
   await page.emulateMedia({reducedMotion:'reduce'});
   if(platform!=='desktop')assert.equal(await page.locator('#cast-self-test').evaluate(n=>getComputedStyle(n,'::backdrop').animationDuration),'0.001s');
   await page.keyboard.press('Escape');
-  assert.equal(await page.locator('#purek-modal').isVisible(),true);
+  assert.equal(await page.locator('#cast-modal').isVisible(),true);
   assert.equal(await trigger.evaluate(n=>n===document.activeElement),true);
 });
 
@@ -649,7 +649,7 @@ test('Manage active-session text follows actual output in every language',async 
   const page=await openManage(t);
   for(const language of ['zh','en','ja']){
     await page.evaluate(language=>fixture.language(language),language);
-    for(const [target,output_enabled,key]of [['local',false,'purek.connected'],['local',true,'purek.connected'],['native',true,'purek.connected'],['purek',true,'cast.phase.active'],['purek',false,'purek.connected'],['purek',undefined,'cast.phase.active']]){
+    for(const [target,output_enabled,key]of [['local',false,'cast.connected'],['local',true,'cast.connected'],['native',true,'cast.connected'],['purek',true,'cast.phase.active'],['purek',false,'cast.connected'],['purek',undefined,'cast.phase.active']]){
       await page.evaluate(({target,output_enabled})=>fixture.update({cast:{phase:'active',connected:true,owns_playback:true,output_enabled},media_output:{target}}),{target,output_enabled});
       assert.equal(await page.locator('#cast-status').innerText(),dictionary[language][key],`${language}/${target}/${output_enabled}`);
     }
@@ -664,7 +664,7 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
     const row=page.locator('[data-cast-device="one"]');
     assert.equal(await row.locator('.cast-modes').getAttribute('aria-label'),dictionary[language]['cast.deliveryThisRun']);
     assert.equal(await page.evaluate(()=>window.originalRow===document.querySelector('[data-cast-device="one"]')),true);
-    assert.equal(await page.locator('.purek-card').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
+    assert.equal(await page.locator('.cast-card').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
     assert.deepEqual(await page.locator('#cast-discover').evaluate(n=>{
       const s=getComputedStyle(n);
       const range=new Range();range.selectNodeContents(n);
@@ -673,8 +673,8 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
     }),[32,'14px','400',true]);
     for(const selector of ['[data-cast-connect="one"]','[data-cast-device="one"] [data-cast-compatibility-test]'])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),44);
     assert.equal(await row.locator('.cast-modes').evaluate(n=>n.getBoundingClientRect().height),48);
-    const geometry=await page.locator('.purek-card').evaluate(n=>{
-      const card=n.getBoundingClientRect(),close=n.querySelector('#purek-close').getBoundingClientRect(),title=getComputedStyle(n.querySelector('h2'));
+    const geometry=await page.locator('.cast-card').evaluate(n=>{
+      const card=n.getBoundingClientRect(),close=n.querySelector('#cast-close').getBoundingClientRect(),title=getComputedStyle(n.querySelector('h2'));
       return {close:[close.width,close.height],right:card.right-close.right,top:close.top-card.top,title:[title.fontSize,title.lineHeight],inset:parseFloat(getComputedStyle(n).paddingLeft)};
     });
     assert.deepEqual(geometry.close,[32,32]);assert.deepEqual(geometry.title,['18px','24px']);assert.equal(geometry.inset,20);
@@ -690,7 +690,7 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
     purek:{connected:true, room_name:'Living room', room_kind:'home', output:{pipeline_level:'L2'}},
     media_output:{target:'purek', requested_target:'purek', authorized:true, status:'streaming'},
   }));
-  const dialog = page.locator('#purek-modal');
+  const dialog = page.locator('#cast-modal');
   assert.equal(await dialog.getByText('Living room', {exact:true}).filter({visible:true}).count(), 1);
   const picture = dialog.locator('[data-cast-picture="composited"]');
   assert.equal(await picture.getAttribute('aria-pressed'), 'true');
@@ -707,28 +707,28 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
     assert.notEqual(pressed.picture,'rgba(0, 0, 0, 0)',theme+': the selected picture retains a visible surface');
   }
   const contentAxis=await dialog.evaluate(root=>{
-    const card=root.querySelector('.purek-card'),box=card.getBoundingClientRect(),style=getComputedStyle(card);
+    const card=root.querySelector('.cast-card'),box=card.getBoundingClientRect(),style=getComputedStyle(card);
     const title=root.querySelector('.selection-modal-head').getBoundingClientRect();
-    const body=root.querySelector('.purek-body'),content=root.querySelector('.purek-receivers').getBoundingClientRect();
+    const body=root.querySelector('.cast-body'),content=root.querySelector('.cast-receivers').getBoundingClientRect();
     const left=box.left+parseFloat(style.borderLeftWidth),right=box.right-parseFloat(style.borderRightWidth);
     return {title:title.left-left,left:content.left-left,right:right-content.right-(body.offsetWidth-body.clientWidth)};
   });
   for(const [edge,inset]of Object.entries(contentAxis))assert.ok(Math.abs(inset-20)<=1,edge+': '+JSON.stringify(contentAxis));
-  await dialog.locator('#purek-close').click();
-  await page.waitForFunction(() => document.getElementById('purek-modal').classList.contains('hidden'));
-  const card = page.locator('#purek-settings');
-  assert.equal(await card.getByRole('button',{name:dictionary.zh['purek.manage'],exact:true}).count(), 1);
-  const connection=card.locator('.purek-heading #ktv-host-room-status');
-  const activity=card.locator('.purek-settings-card [data-media-output="settings"] .media-output-status');
+  await dialog.locator('#cast-close').click();
+  await page.waitForFunction(() => document.getElementById('cast-modal').classList.contains('hidden'));
+  const card = page.locator('#cast-settings');
+  assert.equal(await card.getByRole('button',{name:dictionary.zh['cast.manage'],exact:true}).count(), 1);
+  const connection=card.locator('.cast-heading #ktv-host-room-status');
+  const activity=card.locator('.cast-settings-card [data-media-output="settings"] .media-output-status');
   assert.equal(await connection.isVisible(),true);
-  assert.equal(await connection.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await connection.innerText(),dictionary.zh['cast.connected']);
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.streaming']);
   await page.evaluate(()=>fixture.update({media_output:{status:'error',last_error:'purek_output_codec'}}));
-  assert.equal(await connection.innerText(),dictionary.zh['purek.connected']);
+  assert.equal(await connection.innerText(),dictionary.zh['cast.connected']);
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.error']);
-  const error=card.locator('#purek-info .media-output-error');
+  const error=card.locator('#cast-info .media-output-error');
   assert.equal(await error.getAttribute('hidden'),null);
   assert.equal(await error.textContent(),dictionary.zh['mediaOutput.codec']);
   await page.evaluate(()=>fixture.update({
@@ -737,12 +737,12 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
   }));
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['cast.autoReconnect'].replace('{attempt}','2').replace('{limit}','3'));
-  assert.equal(await card.getByRole('button',{name:dictionary.zh['purek.manage'],exact:true}).count(),1);
+  assert.equal(await card.getByRole('button',{name:dictionary.zh['cast.manage'],exact:true}).count(),1);
 });
 
 test('Host cast volume explains unsupported delivery and keeps its control geometry', async t => {
   const page = await openManage(t);
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   await page.addStyleTag({content: read('volume-control.css')});
   await page.evaluate(html => {
     const host = new DOMParser().parseFromString(html, 'text/html');
@@ -1147,7 +1147,7 @@ test('Remote cast volume reads the projected capability and cancels queued write
 
 test('Host DSP controls follow L0/L1 availability without losing pending guards or help access',async t=>{
   const page=await openManage(t);
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   await page.evaluate(html=>{
     const host=new DOMParser().parseFromString(html,'text/html');
     for(const id of ['key-shift-panel','av-sync-panel'])document.body.append(host.getElementById(id));
@@ -1185,7 +1185,7 @@ test('Host DSP controls follow L0/L1 availability without losing pending guards 
   assert.equal(await page.locator('#key-shift-reset-button').isDisabled(),true);assert.equal(await page.locator('#av-offset-input').isDisabled(),true);
 });
 
-// P10 review B1: real Host order with production purek-room.js wiring. The
+// P10 review B1: real Host order with production cast-ui.js wiring. The
 // disconnect revokes the ordinary session but asks Rust to keep the prepared
 // Pure K room; start is sent only after that disconnect has settled.
 test('Manage self-test disconnects with the prepared room retained before start',async t=>{
@@ -1240,7 +1240,7 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   const style=await line.evaluate(n=>({size:getComputedStyle(n).fontSize,margin:getComputedStyle(n).marginTop,lineHeight:getComputedStyle(n).lineHeight}));
   assert.deepEqual(style,{size:'13px',margin:'0px',lineHeight:'19.5px'});
   assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
-    await page.locator('#purek-info .media-output-error').evaluate(node=>getComputedStyle(node).color),
+    await page.locator('#cast-info .media-output-error').evaluate(node=>getComputedStyle(node).color),
     'a failed pipeline check keeps the shared danger text role');
   // A local preview retains an explicit stop action. A receiver change
   // retires the feedback for the prior program.
@@ -1290,7 +1290,7 @@ test('LeBo H5 casting QR keeps the open-link handoff instead of third-party guid
     fixture.qrCodes['https://h5.hpplay.com.cn']='purek_qr_lebo';
     await fixtureDecode(lebo);
   },lebo);
-  assert.equal(await page.locator('#purek-error').isVisible(),false);
+  assert.equal(await page.locator('#cast-error').isVisible(),false);
   assert.equal(await page.locator('#ktv-host-qr-preview').textContent(),dictionary.zh['qr.web'].replace('{preview}','https://h5.hpplay.com.cn'));
   assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),true);
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[]);
@@ -1306,17 +1306,17 @@ test('third-party cast app scheme shows localized guidance and clears the previo
     fixture.qrCodes['lelink:']='purek_qr_lebo';
     await fixtureDecode('lelink://pair?token=qr-private');
   });
-  assert.equal(await page.locator('#purek-error').isVisible(),true);
-  assert.equal(await page.locator('#purek-error').innerText(),dictionary.zh['purek.error.qr_lebo']);
+  assert.equal(await page.locator('#cast-error').isVisible(),true);
+  assert.equal(await page.locator('#cast-error').innerText(),dictionary.zh['cast.receiverError.qr_lebo']);
   assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),false);
   assert.equal(await page.locator('#ktv-host-qr-copy').isVisible(),false);
-  assert.equal(await page.locator('#purek-modal').innerText().then(text=>text.includes('qr-private')),false);
+  assert.equal(await page.locator('#cast-modal').innerText().then(text=>text.includes('qr-private')),false);
 });
 
 test('unknown QR scheme keeps the copy guidance and a Pure K standard code still prepares pairing', async t => {
   const page=await openManage(t,{platform:'android',width:390,language:'zh'});
   await page.evaluate(()=>fixtureDecode('example-app://pair?fixture=1'));
-  assert.equal(await page.locator('#purek-error').isVisible(),false);
+  assert.equal(await page.locator('#cast-error').isVisible(),false);
   assert.equal(await page.locator('#ktv-host-qr-copy').isVisible(),true);
   assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),false);
   assert.match(await page.locator('#ktv-host-qr-preview').textContent(),/example-app:\/\/pair/);
@@ -1336,7 +1336,7 @@ test('a failed native web QR handoff leaves the result available for retry witho
     await fixtureDecode('https://example.org/pair');
   });
   await page.locator('#ktv-host-qr-open').click();
-  assert.match(await page.locator('#purek-error').innerText(),/could not open|no app|unable to open|couldn't open|cannot open/i);
+  assert.match(await page.locator('#cast-error').innerText(),/could not open|no app|unable to open|couldn't open|cannot open/i);
   assert.equal(await page.locator('#ktv-host-qr-open').isEnabled(),true);
   assert.equal(await page.locator('#ktv-host-qr-result').isVisible(),true);
   assert.equal(await page.evaluate(()=>fixture.state.data.media_output.stream_generation),17);
@@ -1351,7 +1351,7 @@ test('a failed native web QR handoff leaves the result available for retry witho
 
 test('pipeline feedback distinguishes prerequisites, cancellation and failures, and retires old results after a song change', async t => {
   const page = await openManage(t, {language:'en'});
-  await page.locator('#purek-close').click();
+  await page.locator('#cast-close').click();
   await page.evaluate(()=>{
     window.BilikaraNativeOutput={decoderKind:()=> 'mse'};
     fixture.update({cast:{pipeline_running:true,pipeline_result:null},media_output:{target:'native',status:'streaming'}});
@@ -1411,7 +1411,7 @@ test('management announces a completed search once and keeps failed discovery re
 test('Host scan entries explain an unchanged room QR without exposing the code',async t=>{
   for(const language of ['zh','en','ja']){
     const page=await openManage(t,{platform:'android',width:390,language});
-    const expected=dictionary[language]['purek.error.qr_unchanged'];
+    const expected=dictionary[language]['cast.receiverError.qr_unchanged'];
     assert.ok(expected,'translated');
     if(language==='zh')assert.equal(expected,'二维码可能还没刷新，请等房台的码变化后再扫');
     // Camera / photo decode.
@@ -1419,27 +1419,27 @@ test('Host scan entries explain an unchanged room QR without exposing the code',
     await page.evaluate(raw=>{void fixtureDecode(raw);},raw);
     await page.waitForFunction(()=>fixture.calls.some(call=>call.path==='/api/purek/prepare'));
     await page.evaluate(()=>fixture.reject('purek_qr_unchanged','/api/purek/prepare'));
-    await page.waitForFunction(()=>!document.getElementById('purek-error').hidden);
-    assert.equal(await page.locator('#purek-error').innerText(),expected,`${language} decode`);
+    await page.waitForFunction(()=>!document.getElementById('cast-error').hidden);
+    assert.equal(await page.locator('#cast-error').innerText(),expected,`${language} decode`);
     // Manual address entry.
-    await page.locator('#purek-dlna-entry summary').click();
-    await page.locator('#purek-dlna-url').fill(raw);await page.locator('#purek-address-confirmed').check();
-    await page.locator('#purek-dlna-connect').click();
+    await page.locator('#cast-dlna-entry summary').click();
+    await page.locator('#cast-dlna-url').fill(raw);await page.locator('#cast-address-confirmed').check();
+    await page.locator('#cast-dlna-connect').click();
     assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/purek/prepare');
-    await page.evaluate(()=>fixture.reject('purek_qr_unchanged'));await idle(page,'#purek-dlna-connect');
-    assert.equal(await page.locator('#purek-error').innerText(),expected,`${language} manual`);
+    await page.evaluate(()=>fixture.reject('purek_qr_unchanged'));await idle(page,'#cast-dlna-connect');
+    assert.equal(await page.locator('#cast-error').innerText(),expected,`${language} manual`);
     // A connection carrying the new scan material.
-    await page.locator('#purek-dlna-connect').click();
+    await page.locator('#cast-dlna-connect').click();
     await page.evaluate(raw=>{
       fixture.update({purek:{room_kind:'home',room_name:'Home receiver',connection_type:'purek'}});
       fixture.resolve({connection_type:'purek',authorization_url:raw},'/api/purek/prepare');
     },raw);
-    await page.waitForFunction(()=>!document.querySelector('#purek-submit').disabled);
-    await page.locator('#purek-submit').click();
+    await page.waitForFunction(()=>!document.querySelector('#cast-submit').disabled);
+    await page.locator('#cast-submit').click();
     assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
-    await page.evaluate(()=>fixture.reject('purek_qr_unchanged'));await idle(page,'#purek-submit');
-    assert.equal(await page.locator('#purek-error').innerText(),expected,`${language} connect`);
-    assert.doesNotMatch(await page.locator('#purek-error').innerText(),/purek_qr_unchanged/);
+    await page.evaluate(()=>fixture.reject('purek_qr_unchanged'));await idle(page,'#cast-submit');
+    assert.equal(await page.locator('#cast-error').innerText(),expected,`${language} connect`);
+    assert.doesNotMatch(await page.locator('#cast-error').innerText(),/purek_qr_unchanged/);
   }
 });
 
@@ -1450,13 +1450,13 @@ async function openPacing(t,options={}){
   const page=await openManage(t,options);
   await page.addScriptTag({content:appSection('async function apiPostStateSnapshot(','async function apiPostExactStateCommand(')});
   await page.evaluate(route=>{
-    BilikaraPureK.close({force:true});
+    BilikaraCast.close({force:true});
     const base=window.apiPost;window.pacingRequests=[];
     window.apiPost=(path,payload)=>path===route
       ?new Promise((resolve,reject)=>pacingRequests.push({payload,resolve,reject})):base(path,payload);
     fixture.update({capabilities:{native_host:true}});
   },pacingRoute);
-  await page.locator('#purek-modal').evaluate(async modal=>{
+  await page.locator('#cast-modal').evaluate(async modal=>{
     await Promise.all(modal.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));
   });
   return page;
@@ -1500,7 +1500,7 @@ const idleSwitch=(checked,version)=>({message:undefined,visible:true,checked,ari
 
 test('cast download pacing write is busy-guarded and settles on the returned snapshot',async t=>{
   const page=await openPacing(t);
-  const busy={visible:true,checked:false,aria:'false',disabled:true,busy:'true',label:dictionary.zh['purek.working']};
+  const busy={visible:true,checked:false,aria:'false',disabled:true,busy:'true',label:dictionary.zh['cast.working']};
   await pacingLabel(page).click();
   assert.deepEqual(await pacingState(page),busy);
   await pacingLabel(page).click({force:true});
@@ -1527,7 +1527,7 @@ test('cast download pacing conflict stays busy while rereading and reports only 
   await pacingLabel(page).click();
   await page.evaluate(()=>pacingRequests[0].reject({status:409,code:'cast_download_pacing_changed'}));
   await page.waitForFunction(()=>stateReads.length===1);
-  assert.deepEqual(await pacingState(page),{visible:true,checked:false,aria:'false',disabled:true,busy:'true',label:dictionary.zh['purek.working']},'busy during the reread');
+  assert.deepEqual(await pacingState(page),{visible:true,checked:false,aria:'false',disabled:true,busy:'true',label:dictionary.zh['cast.working']},'busy during the reread');
   assert.deepEqual(await page.evaluate(()=>noticeLog),[],'no message before the reread settles');
   // Another Host session turned it off and on again: Rust now holds true at version 2.
   await page.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision++;

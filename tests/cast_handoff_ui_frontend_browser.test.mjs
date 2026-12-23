@@ -6,7 +6,7 @@
 // unseen frames, stale/busy/403 replies, every resume error code's text,
 // capability combinations, and a Remote write racing the hold (409).
 // The states themselves are driven by the real Host in
-// purek_yield_ui_browser.test.mjs.
+// cast_handoff_ui_browser.test.mjs.
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
@@ -50,7 +50,7 @@ let alpha, media;
 before(async () => {
   alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
-  media = mkdtempSync(path.join(root, '.tmp/purek-yield-media-'));
+  media = mkdtempSync(path.join(root, '.tmp/cast-handoff-media-'));
   for (const [file, args] of [['video.mp4', ['-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=15:d=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-pix_fmt', 'yuv420p']],
     ['audio.m4a', ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=60', '-c:a', 'aac']]]) {
     const result = await runNative('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args, path.join(media, file)], process.env, 30000);
@@ -60,7 +60,7 @@ before(async () => {
 test.after(() => media && rmSync(media, {recursive: true, force: true}));
 
 async function open(t, role, {phone = false, clock = false} = {}) {
-  const home = mkdtempSync(path.join(root, '.tmp/purek yield 中文 '));
+  const home = mkdtempSync(path.join(root, '.tmp/cast handoff 中文 '));
   let host, browser;
   t.after(async () => {
     try { await browser?.close(); }
@@ -182,10 +182,10 @@ async function labelsRestored(page) {
 const toastIs = (page, message) => page.waitForFunction(message => document.getElementById('app-toast').textContent === message, message);
 async function tools(page) {
   await openHostDeviceTools(page);
-  await page.locator('#purek-settings').scrollIntoViewIfNeeded();
+  await page.locator('#cast-settings').scrollIntoViewIfNeeded();
 }
 
-test('PUREK-YIELD frontend: Host yields explicitly with a busy guard, and only a later snapshot changes the state', {skip, timeout: 180000}, async t => {
+test('CAST-HANDOFF frontend: Host yields explicitly with a busy guard, and only a later snapshot changes the state', {skip, timeout: 180000}, async t => {
   const {page, mock} = await open(t, 'host');
   await page.evaluate(() => publish({state: 'active', can_yield: true}));
   await tools(page);
@@ -286,7 +286,7 @@ test('PUREK-YIELD frontend: Host yields explicitly with a busy guard, and only a
   assert.equal(await page.evaluate(() => elements.nextButton.disabled || elements.presentationHostNext.disabled), false);
 });
 
-test('PUREK-YIELD frontend: Host binds the wait to its request: early, unrelated, other-room and missing snapshots', {skip, timeout: 180000}, async t => {
+test('CAST-HANDOFF frontend: Host binds the wait to its request: early, unrelated, other-room and missing snapshots', {skip, timeout: 180000}, async t => {
   const {page, mock} = await open(t, 'host', {clock: true});
   await page.evaluate(() => publish({state: 'active', can_yield: true}));
   await tools(page);
@@ -364,7 +364,7 @@ test('PUREK-YIELD frontend: Host binds the wait to its request: early, unrelated
   assert.equal(await yieldButton.isEnabled(), true);
 });
 
-test('PUREK-YIELD frontend: Host resume shows the busy state, resume failures and the rescan entry', {skip, timeout: 180000}, async t => {
+test('CAST-HANDOFF frontend: Host resume shows the busy state, resume failures and the rescan entry', {skip, timeout: 180000}, async t => {
   const {page, mock} = await open(t, 'host');
   await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
   await tools(page);
@@ -390,11 +390,11 @@ test('PUREK-YIELD frontend: Host resume shows the busy state, resume failures an
   }
   await page.evaluate(() => publish({state: 'yielded', can_resume: true, error_code: 'purek_authorization'}));
   await group.locator('.media-output-rescan').click();
-  await page.locator('#purek-modal').waitFor({state: 'visible'});
-  assert.equal(await page.locator('#purek-modal').isVisible(), true, 'rescan opens the device management dialog');
+  await page.locator('#cast-modal').waitFor({state: 'visible'});
+  assert.equal(await page.locator('#cast-modal').isVisible(), true, 'rescan opens the device management dialog');
 });
 
-test('PUREK-YIELD frontend: Host maps request errors and reports the refresh result', {skip, timeout: 180000}, async t => {
+test('CAST-HANDOFF frontend: Host maps request errors and reports the refresh result', {skip, timeout: 180000}, async t => {
   const {page, mock} = await open(t, 'host');
   await page.evaluate(() => publish({state: 'active', can_yield: true}));
   await tools(page);
@@ -427,7 +427,7 @@ test('PUREK-YIELD frontend: Host maps request errors and reports the refresh res
   await labelsRestored(page);
 });
 
-test('PUREK-YIELD frontend: Remote shows the state read-only and offers no playback, delay or key-shift control while held', {skip, timeout: 180000}, async t => {
+test('CAST-HANDOFF frontend: Remote shows the state read-only and offers no playback, delay or key-shift control while held', {skip, timeout: 180000}, async t => {
   const {page, mock} = await open(t, 'remote');
   const group = page.locator('[data-media-output="remote"]');
   const next = page.locator('#player-control-panel [data-control-action="next-track"]');
@@ -468,7 +468,7 @@ test('PUREK-YIELD frontend: Remote shows the state read-only and offers no playb
 
 // A Host that is connected and casting but omits room_handoff (an older Host)
 // keeps the ordinary output group; the real no-room case is in the real tests.
-test('PUREK-YIELD frontend: an omitted handoff field on a casting Host leaves the group unchanged', {skip, timeout: 180000}, async t => {
+test('CAST-HANDOFF frontend: an omitted handoff field on a casting Host leaves the group unchanged', {skip, timeout: 180000}, async t => {
   const {page} = await open(t, 'host');
   await page.evaluate(() => publish(undefined));
   await openHostDeviceTools(page);

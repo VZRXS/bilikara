@@ -11,7 +11,7 @@ import {chromium} from 'playwright';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {waitFor} from './native_host_support.mjs';
 import {installFakeEngine} from './native_engine_fake.mjs';
-import {skip, requireCompanion, mediaFixtures, receiver, startHost, connectRoom} from './purek_yield_real_support.mjs';
+import {skip, requireCompanion, mediaFixtures, receiver, startHost, connectRoom} from './cast_real_host_support.mjs';
 
 let alpha, media;
 before(async () => {

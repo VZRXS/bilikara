@@ -26,7 +26,7 @@ Operation contracts and verification commands:
 - [Packet scanning](PACKET_SCAN.md): selected-stream enumeration and EOF policy.
 - [MP4 copy-remux](COPY_REMUX.md): staging, timestamps and encoded content.
 - [FLAC normalization](FLAC_NORMALIZATION.md): continuous samples and PCM checks.
-- [Pure K L0/L1](../docs/purek-media-output.md): descriptor-only live TS, native DSP, resampling and continuous AAC.
+- [Cast L0/L1](../docs/cast-media-output.md): descriptor-only live TS, native DSP, resampling and continuous AAC.
 
 Application routing and package requirements are documented in
 [native desktop](../docs/native-desktop.md); these driver interfaces do not

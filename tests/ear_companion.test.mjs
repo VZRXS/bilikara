@@ -5,7 +5,7 @@ import {mkdtempSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {writeEarFixtures} from '../media-libav/fixture_audio.mjs';
-import {buildPurekTests} from './native_runtime_artifacts.mjs';
+import {buildNativeHostTests} from './native_runtime_artifacts.mjs';
 import {runNative, root} from './desktop_construction_support.mjs';
 
 test('required ear companion: formats, failure boundaries and service leases', {timeout: 600000}, async t => {
@@ -15,7 +15,7 @@ test('required ear companion: formats, failure boundaries and service leases', {
   const directory = mkdtempSync(path.join(tmpdir(), 'bilikara-ear-companion-'));
   t.after(() => rmSync(directory, {recursive: true, force: true}));
   writeEarFixtures(directory);
-  const binary = await buildPurekTests();
+  const binary = await buildNativeHostTests();
   const environment = {...process.env, BILIKARA_TEST_EAR_FIXTURES: directory};
   for (const name of [
     'experimental_libav::ear_audio::native::tests::real_companion_formats_and_edit_list_alignment',

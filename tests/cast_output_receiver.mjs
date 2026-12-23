@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {fixture,loopbackAlias,transfer} from './cast_receiver_support.mjs';
-import {inspectTs} from './purek_ts_observer.mjs';
+import {inspectTs} from './cast_ts_observer.mjs';
 import {waitFor} from './native_host_support.mjs';
 
 const f=await fixture({vendor:true,rejectMetadata:true});
@@ -41,5 +41,5 @@ try{
   s=await f.disconnect();assert.equal(s.cast.connected,false);assert.ok(f.releases>0);
   assert.equal(s.media_output.target,'local');assert.equal(s.player_control_command.action,'seek-absolute');
   const report=await f.client.api('/api/cast/report');assert.ok(report.diagnostics.cast.output);assert.ok(!JSON.stringify(report).includes('synthetic-only'));
-  process.stdout.write('purek-node-receiver-ok\n');
+  process.stdout.write('node-receiver-ok\n');
 }finally{await f.close();}

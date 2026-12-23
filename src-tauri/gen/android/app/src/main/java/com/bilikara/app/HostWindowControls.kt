@@ -77,7 +77,7 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
       private fun handleWindowBack() {
         if (roomOpen) {
           roomOpen = false
-          webView.evaluateJavascript("window.BilikaraPureK?.close()", null)
+          webView.evaluateJavascript("window.BilikaraCast?.close()", null)
           return
         }
         if (announcementOpen) {
@@ -99,8 +99,8 @@ internal class HostWindowControls(private val activity: AppCompatActivity) {
       if (!isMainFrame || sourceOrigin != expected || message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
       if (!isHostDocument(webView.url)) return@addWebMessageListener
       val raw = message.data ?: return@addWebMessageListener
-      if (raw in listOf("purek-open", "purek-close")) {
-        roomOpen = raw == "purek-open"
+      if (raw in listOf("cast-open", "cast-close")) {
+        roomOpen = raw == "cast-open"
         return@addWebMessageListener
       }
       if (raw in listOf("announcements-open", "announcements-close")) {

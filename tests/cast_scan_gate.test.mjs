@@ -5,7 +5,7 @@ import test,{before} from 'node:test';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import path from 'node:path';
-import {buildPurekTests} from './native_runtime_artifacts.mjs';
+import {buildNativeHostTests} from './native_runtime_artifacts.mjs';
 import {runNative,root} from './desktop_construction_support.mjs';
 import {isolatedEnvironment} from './native_host_support.mjs';
 
@@ -18,7 +18,7 @@ function playwrightBrowsers(){
 }
 
 let binary;
-before(async()=>{binary=await buildPurekTests();},{timeout:300000});
+before(async()=>{binary=await buildNativeHostTests();},{timeout:300000});
 
 test('Find devices lists an unpaired DpsPlayer (pupnp 204) for scan authorization and its scan action sends nothing',{timeout:180000},async t=>{
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-scan-'));t.after(()=>rmSync(home,{recursive:true,force:true}));

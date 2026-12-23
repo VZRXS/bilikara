@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fixture,transfer} from './cast_receiver_support.mjs';
 import {readPlaybackCheckpoint,waitFor} from './native_host_support.mjs';
 
-const home = process.env.BILIKARA_TEST_PUREK_HOME;
+const home = process.env.BILIKARA_TEST_CAST_HOME;
 const savedPlayback = () => readPlaybackCheckpoint(home);
 
 const f=await fixture({vendor:true,maxMediaBytes:64*1024*1024});
@@ -134,10 +134,10 @@ try{
   assert.equal(headers['accept-ranges'],'none','pure media uses the saved live delivery mode instead of the mode at connect time');
   assert.equal(s.purek.output.target_room_id,connection);assert.equal(f.registrations,1);
   const show=await waitFor(()=>f.media.find(m=>m.uri===uri),'complete show capture',30000);
-  writeFileSync(path.join(process.env.BILIKARA_TEST_PUREK_HOME,'composited.ts'),show.bytes);
+  writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,'composited.ts'),show.bytes);
   const origin=timeline[0][1];
-  writeFileSync(path.join(process.env.BILIKARA_TEST_PUREK_HOME,'composited-timeline.json'),
+  writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,'composited-timeline.json'),
     JSON.stringify(timeline.map(([label,at])=>[label,(at-origin)/1000])));
   await f.disconnect();assert.equal(f.releases,1);
-  process.stdout.write('purek-node-receiver-ok\n');
+  process.stdout.write('node-receiver-ok\n');
 }finally{await f.close();}

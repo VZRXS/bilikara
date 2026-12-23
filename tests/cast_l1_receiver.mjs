@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fixture,loopbackAlias,transfer} from './cast_receiver_support.mjs';
 import {waitFor} from './native_host_support.mjs';
-import {inspectTs} from './purek_ts_observer.mjs';
+import {inspectTs} from './cast_ts_observer.mjs';
 import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 
@@ -56,7 +56,7 @@ try{
   assert.equal(s.player_settings.key_shift,2);assert.equal(s.media_output.pipeline_level,'L1');
   const pitched=f.uri,rendered=await waitFor(()=>f.media.find(m=>m.uri===pitched),'regenerated file capture',30000);
   assert.equal(Number(rendered.headers['content-length']),rendered.bytes.length);
-  writeFileSync(path.join(process.env.BILIKARA_TEST_PUREK_HOME,'file-dsp.ts'),rendered.bytes);
+  writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,'file-dsp.ts'),rendered.bytes);
   await f.remote.api('/api/player/key-shift',{key_shift:0});
   s=await regenerated(pitched,'neutral file');assert.equal(s.player_settings.key_shift,0);
   await f.client.api('/api/cast/command',{command:'cast.set_device_mode',device_key:s.cast.selected,revision:s.revision,mode:'live'});
@@ -103,8 +103,8 @@ try{
     `join a later one-second keyframe, before EOF (first PTS ${first.pts}, joined PTS ${joined.pts}, skipped ${skipped})`);
   assert.equal(skipped%24,0);assert.ok(late.bytes.includes(Buffer.from([0,0,1,0x65])),'joined IDR');
   inspectTs(late.bytes,{videoFrames:240-skipped,channels:2,sampleRate:48000});
-  writeFileSync(path.join(process.env.BILIKARA_TEST_PUREK_HOME,'captured.ts'),full.bytes);
-  writeFileSync(path.join(process.env.BILIKARA_TEST_PUREK_HOME,'edits.json'),JSON.stringify({last_edit_received_seconds:landed}));
+  writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,'captured.ts'),full.bytes);
+  writeFileSync(path.join(process.env.BILIKARA_TEST_CAST_HOME,'edits.json'),JSON.stringify({last_edit_received_seconds:landed}));
   const counters=new Map();for(let i=0;i<late.bytes.length;i+=188){const p=late.bytes.subarray(i,i+188),pid=((p[1]&31)<<8)|p[2];if(pid!==8191&&(p[3]&16)&&!counters.has(pid)){assert.equal(p[3]&15,0,'fresh reader starts each PID at zero');counters.set(pid,0);}}
   // T5 program replacement retains the receiver connection and registration.
   await f.remote.api('/api/player/next',{playback_generation:s.playback_generation});
@@ -127,5 +127,5 @@ try{
   assert.equal(s.media_output.pipeline_level,null);
   assert.equal((await transfer(uri)).status,404,'retired T4 generation');
   await f.disconnect();assert.equal(f.releases,1);
-  process.stdout.write('purek-node-receiver-ok\n');
+  process.stdout.write('node-receiver-ok\n');
 }finally{await f.close();}

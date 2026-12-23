@@ -23,8 +23,8 @@ try{
   assert.equal(await page.evaluate(()=>state.data.cast),undefined);
 
   await openHostDeviceTools(page);
-  await page.locator('#purek-open').click();
-  await page.locator('#purek-modal:not(.hidden)').waitFor({timeout:10000});
+  await page.locator('#cast-open').click();
+  await page.locator('#cast-modal:not(.hidden)').waitFor({timeout:10000});
   assert.equal(await page.locator('[data-cast-gated]').count(),0);
   await page.locator('#cast-discover').click();
 

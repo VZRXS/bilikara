@@ -78,7 +78,7 @@ test('real libav, companion and W2 run in their required Linux jobs with native 
   const companion = desktopStep('Verify real companion contracts');
   const w2 = desktopStep('Verify ear transcode browser contracts');
   assert.deepEqual(commands(real), ['npm run test:libav-prerequisites']);
-  assert.deepEqual(commands(companion), ['ear-companion', 'purek-output', 'purek-l1', 'purek-controller', 'cast-scan'].map(name => 'npm run test:' + name));
+  assert.deepEqual(commands(companion), ['ear-companion', 'cast-output', 'cast-l1', 'cast-controller', 'cast-scan'].map(name => 'npm run test:' + name));
   assert.deepEqual(commands(w2), ['npm run test:ear-transcode']);
   for (const [step, lane] of [[real, 'libav'], [companion, 'companion'], [w2, 'companion']]) {
     assert.ok(step.includes(`if: inputs.suite == '${lane}'`));
@@ -262,7 +262,7 @@ test('all four actual shared CLI shards cover the expanded union exactly once', 
 
 test('Linux fixture preparation follows selected files and includes the native business variants', () => {
   assert.deepEqual(fixtureBuilders('libav'), [fixtures.buildMediaTests]);
-  assert.deepEqual(fixtureBuilders('companion'), [fixtures.buildPurekTests, fixtures.buildNativeAlpha]);
+  assert.deepEqual(fixtureBuilders('companion'), [fixtures.buildNativeHostTests, fixtures.buildNativeAlpha]);
   const ordinary = [fixtures.buildNativeAlpha, fixtures.buildNativeHost];
   assert.deepEqual(fixtureBuilders('shared', ['tests/layout.test.mjs']), ordinary);
   assert.deepEqual(fixtureBuilders('shared', ['tests/portable_loudness.test.mjs', 'tests/app_update_startup_browser.test.mjs']),
@@ -311,7 +311,7 @@ test('Linux test hooks use the exact prepared executable after relinks and produ
         [fixtures.buildPortableLoudnessTests, 'test --features native-host,portable-loudness --lib --no-run'],
         [fixtures.buildNativeHost, 'build --features native-host --bin bilikara-desktop-host'],
       ]) assert.equal(readFileSync(await get(), 'utf8'), expected);
-      await assert.rejects(fixtures.buildPurekTests(), /Missing prepared fixture/);
+      await assert.rejects(fixtures.buildNativeHostTests(), /Missing prepared fixture/);
     `], {env: {...env, PATH: '', BILIKARA_CI_RUNTIME_FIXTURES: file}, encoding: 'utf8', timeout: 20000});
     assert.equal(lookup.status, 0, lookup.stderr);
   } finally { rmSync(directory, {recursive: true, force: true}); }

@@ -139,7 +139,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires real L1 companion; test:purek-l1 runs the actual seek fixture"]
+    #[ignore = "requires real L1 companion; test:cast-l1 runs the actual seek fixture"]
     fn real_l1_seek_reports_actual_source_and_preserves_ts_bytes() {
         use super::super::{Control, LibavMetadataProbe};
         use bilikara_rust::output_audio::OffsetMode;

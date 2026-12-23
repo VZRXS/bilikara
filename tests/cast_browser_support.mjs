@@ -7,8 +7,8 @@ import {chromium} from 'playwright';
 export const read=name=>readFileSync(new URL(`../static/${name}`,import.meta.url),'utf8');
 export const dictionary=JSON.parse(read('i18n.json')).languages;
 const html=read('index.html');
-const settings=html.slice(html.indexOf('<section class="settings-section purek-settings"'),html.indexOf('</section>',html.indexOf('id="purek-settings"'))+10);
-const modal=html.slice(html.indexOf('<div class="selection-modal hidden" id="purek-modal"'),html.indexOf('<script src="/part-selector.js"'));
+const settings=html.slice(html.indexOf('<section class="settings-section cast-settings"'),html.indexOf('</section>',html.indexOf('id="cast-settings"'))+10);
+const modal=html.slice(html.indexOf('<div class="selection-modal hidden" id="cast-modal"'),html.indexOf('<script src="/part-selector.js"'));
 export function appSection(start,end){const app=read('app.js'),a=app.indexOf(start),b=app.indexOf(end,a);assert.ok(a>=0&&b>a,start);return app.slice(a,b);}
 
 // Camera APIs need a secure context; about:blank is not one, localhost is.
@@ -51,8 +51,8 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   const page=await browser.newPage({viewport:{width,height},hasTouch});
   if(realScanner)await secureFixtureOrigin(page);
   const errors=[];page.on('pageerror',error=>errors.push(error.message));t.after(()=>assert.deepEqual(errors,[]));
-  await page.setContent(`<html data-host-platform="${platform}"><head><style>${['accent-palette.css','styles.css','request-tabs.css','song-detail.css','ui-surfaces.css','media-output.css','purek-room.css'].map(read).join('\n')}
-    body{margin:0;min-width:0;}#settings{padding:14px;max-width:440px;}#settings .purek-settings{display:block;}
+  await page.setContent(`<html data-host-platform="${platform}"><head><style>${['accent-palette.css','styles.css','request-tabs.css','song-detail.css','ui-surfaces.css','media-output.css','cast-ui.css'].map(read).join('\n')}
+    body{margin:0;min-width:0;}#settings{padding:14px;max-width:440px;}#settings .cast-settings{display:block;}
     </style></head><body><main id="settings">${settings}</main>${modal}<div id="android-my-scroll"></div></body></html>`);
   await page.evaluate(({dictionary,language,selfTest})=>{
     window.dictionary=dictionary;window.language=language;
@@ -63,7 +63,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
       media_output:{target:'local',requested_target:'local',status:'stopped',available:true,authorized:false,can_manage:true,busy:false},player_settings:{key_shift:0}};
     window.state={data,translations:dictionary,recentDiagnosticErrors:[],presentationSession:{mode:'singleScreen',phase:'inactive',generation:0},presentationControlBusy:false};
     const calls=[],waiting=[],messages=[];let refreshes=0;
-    const sync=()=>{BilikaraPureK.sync(state.data.purek);window.syncOutput();};
+    const sync=()=>{BilikaraCast.sync(state.data.purek);window.syncOutput();};
     window.t=(key,values={})=>Object.entries(values).reduce((text,[name,value])=>text.replaceAll(`{${name}}`,String(value)),dictionary[window.language][key]||key);
     window.setAppMessage=message=>messages.push(message);
     window.render=sync;window.closeCacheAdvancedInfo=()=>{};window.syncPresentationPanelVisibility=()=>{};
@@ -82,7 +82,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
       return {ok:true,json:async()=>({ok:true,data:path==='/api/ktv/host'?state.data.ktv_assistance:path.endsWith('/report')?{text:'Safe diagnostic summary',diagnostics:{cast_self_test:{schema_version:1,conclusion:{decision_row:2},cells:[]}}}:structuredClone(state.data)})};
     };
     window.tauriInvoke=()=>null;
-    window.handlePresentationSession=async value=>{state.presentationSession=value;BilikaraPureK.syncPresentation();};
+    window.handlePresentationSession=async value=>{state.presentationSession=value;BilikaraCast.syncPresentation();};
     window.deactivateLocalPresentation=async()=>{calls.push({native:'closePhysical'});state.presentationSession.phase='recovering';};
     window.saveTauriBackendDownload=()=>apiPost('/fixture/save',{});
     window.BilikaraDiagnosticsCopy={copyText:value=>apiPost('/fixture/copy',{text:value})};
@@ -91,7 +91,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
       resolve(value,path){const at=path?waiting.findIndex(p=>p.path===path):0;if(at<0||!waiting.length)throw Error('No pending request '+path);waiting.splice(at,1)[0].resolve(value);},
       reject(code,path){const at=path?waiting.findIndex(p=>p.path===path):0;waiting.splice(at,1)[0].reject({code});},
       language(value){window.language=value;document.querySelectorAll('[data-i18n]').forEach(n=>n.textContent=t(n.dataset.i18n));document.dispatchEvent(new Event('bilikara:i18n'));},
-      finishPhysical(){state.presentationSession={mode:'singleScreen',phase:'inactive',generation:2};BilikaraPureK.syncPresentation();},
+      finishPhysical(){state.presentationSession={mode:'singleScreen',phase:'inactive',generation:2};BilikaraCast.syncPresentation();},
       native(){window.tauriInvoke=()=>async(command,args)=>{calls.push({native:command,args});return {mode:args.active?'networkRenderer':'singleScreen',phase:args.active?'active':'inactive',generation:args.generation+1};};},
     };
   },{dictionary,language,selfTest});
@@ -105,11 +105,11 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   await page.addScriptTag({content:read('ktv-scanner.js')});
   if(!realScanner)await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
   await page.addScriptTag({content:appSection('function recordHostDiagnosticError(', 'function setAppMessage(')});
-  await page.addScriptTag({content:read('purek-room.js')});
+  await page.addScriptTag({content:read('cast-ui.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
-  await page.locator('#purek-open').click();
-  await page.waitForFunction(()=>!document.getElementById('purek-open').hasAttribute('aria-busy'));
-  await page.locator('#purek-modal').evaluate(async modal=>{
+  await page.locator('#cast-open').click();
+  await page.waitForFunction(()=>!document.getElementById('cast-open').hasAttribute('aria-busy'));
+  await page.locator('#cast-modal').evaluate(async modal=>{
     await Promise.all(modal.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));
   });
   return page;

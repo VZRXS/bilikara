@@ -968,11 +968,11 @@ test('iOS native dock mirrors shared routes, reserves height once and keeps moda
   await page.waitForFunction(()=>nativeDockRequests.at(-1)?.selected===4 && nativeDockRequests.at(-1)?.accent[1]===210);
   assert.deepEqual(await page.evaluate(()=>nativeDockRequests.at(-1).accent), [0,210,255]);
   assert.ok(await page.evaluate(()=>nativeDockRequests.every((v,i,list)=>!i || v.sequence>list[i-1].sequence)));
-  await page.evaluate(()=>document.getElementById('purek-modal').classList.remove('hidden'));
+  await page.evaluate(()=>document.getElementById('cast-modal').classList.remove('hidden'));
   await page.waitForFunction(()=>nativeDockRequests.at(-1)?.modal_covered===true && nativeDockRequests.at(-1)?.interactive===false);
   assert.equal(await page.evaluate(()=>nativeDockRequests.at(-1).visible),true);
   assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--mobile-dock-height').trim()),'83px');
-  await page.evaluate(()=>document.getElementById('purek-modal').classList.add('hidden'));
+  await page.evaluate(()=>document.getElementById('cast-modal').classList.add('hidden'));
   await page.waitForFunction(()=>nativeDockRequests.at(-1)?.visible===true && nativeDockRequests.at(-1)?.interactive===true);
   await page.evaluate(()=>document.body.classList.add('is-tauri-fullscreen-active'));
   await page.waitForFunction(()=>nativeDockRequests.at(-1)?.visible===false);
@@ -1091,7 +1091,7 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
         await page.evaluate(theme=>applyTheme(theme),theme);
         const groups=await page.locator('.android-my-scroll > .android-my-card').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>{const s=getComputedStyle(n);return {id:n.id,height:n.getBoundingClientRect().height,border:s.borderTopWidth,bg:s.backgroundColor,radius:s.borderRadius,padding:s.padding,inline:s.paddingLeft+' '+s.paddingRight,margin:s.marginBottom};}));
         assert.deepEqual(groups.map(group=>group.id),['android-settings-slot','android-account-slot'],'My retains runtime quick controls before account');
-        for(const id of ['purek-settings','ear-monitor-host-settings']){
+        for(const id of ['cast-settings','ear-monitor-host-settings']){
           assert.equal(await page.locator('#'+id).evaluate(node=>node.closest('#android-my-page')?.id),'android-my-page',id+' belongs to resident My');
           assert.equal(await page.locator('#'+id).isVisible(),true,id+' remains reachable before Settings');
           assert.equal(await page.locator('#'+id).count(),1,id+' keeps its single controller-bound node');
@@ -1662,12 +1662,12 @@ test('Host song detail opens at full size on the first reduced-motion frame', {s
 test('Host selection cards open at their final scale with reduced motion', {skip: unavailable}, async t => {
   const {page} = await open(t, 'android');
   await openHostDeviceTools(page);
-  const dialog = page.locator('#purek-modal');
+  const dialog = page.locator('#cast-modal');
   for (const reducedMotion of ['no-preference', 'reduce']) {
     await page.emulateMedia({reducedMotion});
-    const first = await page.locator('#purek-open').evaluate(button => {
+    const first = await page.locator('#cast-open').evaluate(button => {
       button.click();
-      const modal = document.getElementById('purek-modal'), card = modal.querySelector('.selection-modal-card');
+      const modal = document.getElementById('cast-modal'), card = modal.querySelector('.selection-modal-card');
       const width = card.getBoundingClientRect().width;
       return {opacity: Number(getComputedStyle(modal).opacity), width, layout: card.offsetWidth,
         transforms: card.getAnimations().filter(animation => animation.transitionProperty === 'transform')
@@ -1680,7 +1680,7 @@ test('Host selection cards open at their final scale with reduced motion', {skip
     } else {
       assert.ok(first.transforms.some(ms => ms > 1), JSON.stringify(first));
     }
-    await dialog.locator('#purek-close').click();
+    await dialog.locator('#cast-close').click();
     await dialog.waitFor({state: 'hidden'});
   }
 });
@@ -1853,7 +1853,7 @@ test('iOS native dock keeps continuous content and a bounded overlay indicator',
   await visit(4);
   await inspect('#android-my-scroll');
   const order=await page.locator('#android-my-scroll').evaluate(n=>[...n.children].filter(n=>!n.hidden&&n.getClientRects().length).map(n=>n.id));
-  assert.deepEqual(order,['android-settings-slot','android-account-slot','purek-settings','ear-monitor-host-settings','android-open-settings'],
+  assert.deepEqual(order,['android-settings-slot','android-account-slot','cast-settings','ear-monitor-host-settings','android-open-settings'],
     'My presents runtime controls, account, the original tools, then the one Settings entry');
   const tools=await page.locator('#android-my-scroll > .settings-section button.settings-tool-button').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>({id:n.id||n.className,height:Math.round(n.getBoundingClientRect().height),target:getComputedStyle(n,'::after').height})));
   assert.ok(tools.length>0&&tools.every(n=>n.height===30&&n.target==='44px'),'moving tools to My keeps the 30px shape and 44px target: '+JSON.stringify(tools));

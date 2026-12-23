@@ -65,6 +65,8 @@ pub(crate) mod network;
 mod network_switch;
 pub use network::{NetworkChange, RefreshReason, network_changed, windows_network_changed};
 pub(crate) mod network_diagnostics;
+#[cfg(test)]
+mod node_receiver_tests;
 pub mod output_platform;
 mod owner_enrichment;
 pub(crate) mod preferences;
@@ -729,7 +731,7 @@ fn start_observed(
         .map_err(|_| ApiError::new(503, "runtime", "无法创建房间连接线程"))?;
     let output_context = context.clone();
     context
-        .spawn("purek-output-controller", move || {
+        .spawn("native-output-controller", move || {
             native_output::controller::maintain(output_context)
         })
         .map_err(|_| ApiError::new(503, "runtime", "无法创建播放输出线程"))?;

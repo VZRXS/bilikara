@@ -585,7 +585,7 @@ Test ownership follows execution platform and feature set:
 | Runtime default-feature tests and Tauri native tests | Linux/Windows/macOS jobs | Native filesystem/process/platform contracts |
 | Runtime `native-host` checks | Mobile Linux/macOS | Actual in-process HTTP/startup tests; distinct from desktop default features |
 | Decoded playback and shared UI smoke | Desktop Linux | Fast and Full; Chromium/Linux WebKit do not qualify device WebViews |
-| libav/Pure K/complete rendered media suites | Desktop Linux | Full; actual prepared companion remains required |
+| libav/cast/complete rendered media suites | Desktop Linux | Full; actual prepared companion remains required |
 | Python/FFI suite | Linux/Windows/macOS jobs | Full; consumes each OS's release `rust` and Runtime cdylibs |
 | Android libav/ABI and signer checks | Mobile Android | Pinned NDK/tools, independently of desktop E2E |
 | iOS application target check | Mobile iOS | Actual iOS crate and Apple SDK; no IPA export or signing |
@@ -1770,4 +1770,4 @@ Only Host may change the permission through `POST /api/ear-monitor/settings`;
 Remote clients consume the dedicated LAN interfaces and the capability flag.
 See the service contract for shutdown/lease behavior and current error codes.
 The [audio companion contract](../media-libav/EAR_AUDIO.md) owns its ABI and
-encoding validation; [Pure K media output](purek-media-output.md) owns casting.
+encoding validation; [cast media output](cast-media-output.md) owns casting.

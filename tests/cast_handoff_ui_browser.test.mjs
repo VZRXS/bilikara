@@ -4,14 +4,14 @@
 // independent KTV receiver (foreign media, unanswered checks). Frontend-only
 // orderings that Rust cannot produce on demand (a reply racing its snapshot,
 // no progress for 15 s, stale/busy/403 mapping) are covered separately in
-// purek_yield_ui_frontend_browser.test.mjs.
+// cast_handoff_ui_frontend_browser.test.mjs.
 import assert from 'node:assert/strict';
 import test, {after, before} from 'node:test';
 import {chromium} from 'playwright';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {waitFor} from './native_host_support.mjs';
 import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
-import {connectRoom, handoffState, mediaFixtures, receiver, skip, startHost, waitHandoff} from './purek_yield_real_support.mjs';
+import {connectRoom, handoffState, mediaFixtures, receiver, skip, startHost, waitHandoff} from './cast_real_host_support.mjs';
 
 const ZH = {yield: '让给房台', resume: '继续 bilikara', yielded: '已让给房台', foreign: '检测到其他媒体，已暂停', resuming: '正在继续 bilikara…'};
 // Playback and cast writes; a Disconnect must be the only one it sends.
@@ -98,7 +98,7 @@ async function parametersHeld(view, posts, label) {
 // Click Disconnect and require exactly one disconnect, Rust idle and no handoff.
 async function disconnects(view, host, posts, button) {
   const before = posts.length;
-  assert.equal(await button.innerText(), await view.evaluate(() => t('purek.disconnect')));
+  assert.equal(await button.innerText(), await view.evaluate(() => t('cast.disconnect')));
   await button.click();
   await waitFor(async () => { const s = await host.api('/api/state'); return s.cast.phase === 'idle' && !s.cast.busy && !s.media_output.room_handoff; }, 'Rust disconnects the held room', 20000);
   assert.deepEqual(controlPaths(posts.slice(before)), ['/api/cast/disconnect'], 'Disconnect sends exactly one disconnect');
@@ -106,7 +106,7 @@ async function disconnects(view, host, posts, button) {
 }
 const binding = view => view.evaluate(() => structuredClone(state.data.cast.handoff_binding));
 
-test('PUREK-YIELD real Host: yield, held controls, read-only Remote, then resume', {skip, timeout: 240000}, async t => {
+test('CAST-HANDOFF real Host: yield, held controls, read-only Remote, then resume', {skip, timeout: 240000}, async t => {
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view, posts} = await open(t, host, 'host');
@@ -118,7 +118,7 @@ test('PUREK-YIELD real Host: yield, held controls, read-only Remote, then resume
 
   await connectRoom(host, tv);
   await until(view, () => state.data.media_output?.room_handoff?.state === 'active' && state.data.media_output.room_handoff.can_yield, 'Host sees an active room');
-  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
+  await view.locator('#cast-settings').scrollIntoViewIfNeeded();
   const group = card(view), yieldButton = group.locator('.media-output-yield'), resume = group.locator('.media-output-resume');
   assert.equal(await yieldButton.isVisible(), true, 'an explicit Yield action lives in the Host cast group');
   assert.equal(await yieldButton.innerText(), ZH.yield);
@@ -157,8 +157,8 @@ test('PUREK-YIELD real Host: yield, held controls, read-only Remote, then resume
   await view.waitForTimeout(300);
   assert.deepEqual(posts.slice(before), [], 'no playback command leaves a held Host');
   // Disconnect stays reachable.
-  assert.equal(await view.locator('#purek-open').isEnabled(), true);
-  assert.equal(await view.locator('#purek-open').innerText(), await view.evaluate(() => t('purek.disconnect')));
+  assert.equal(await view.locator('#cast-open').isEnabled(), true);
+  assert.equal(await view.locator('#cast-open').innerText(), await view.evaluate(() => t('cast.disconnect')));
 
   // Remote: the state only, no handoff action and no playback control.
   await statusIs(remote.view, 'remote', ZH.yielded);
@@ -210,13 +210,13 @@ test('PUREK-YIELD real Host: yield, held controls, read-only Remote, then resume
   await until(remote.view, () => document.querySelector('[data-media-output="remote"] .media-output-handoff')?.hidden === true, 'Remote clears the state');
 });
 
-test('PUREK-YIELD real Host: foreign media pauses with both choices; a failed resume stays paused; yield from foreign', {skip, timeout: 240000}, async t => {
+test('CAST-HANDOFF real Host: foreign media pauses with both choices; a failed resume stays paused; yield from foreign', {skip, timeout: 240000}, async t => {
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view, posts} = await open(t, host, 'host');
   await openHostDeviceTools(view);
   await connectRoom(host, tv);
-  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
+  await view.locator('#cast-settings').scrollIntoViewIfNeeded();
   const group = card(view), yieldButton = group.locator('.media-output-yield'), resume = group.locator('.media-output-resume');
   const remote = await open(t, host, 'remote');
 
@@ -269,17 +269,17 @@ test('PUREK-YIELD real Host: foreign media pauses with both choices; a failed re
   await busyFree(view);
   await labelsRestored(view);
   // Desktop Disconnect (its quick action) still works while held.
-  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
-  await disconnects(view, host, posts, view.locator('#purek-open'));
+  await view.locator('#cast-settings').scrollIntoViewIfNeeded();
+  await disconnects(view, host, posts, view.locator('#cast-open'));
 });
 
-test('PUREK-YIELD real Host: keyboard focus follows the replacing action', {skip, timeout: 240000}, async t => {
+test('CAST-HANDOFF real Host: keyboard focus follows the replacing action', {skip, timeout: 240000}, async t => {
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view} = await open(t, host, 'host');
   await openHostDeviceTools(view);
   await connectRoom(host, tv);
-  await view.locator('#purek-settings').scrollIntoViewIfNeeded();
+  await view.locator('#cast-settings').scrollIntoViewIfNeeded();
   const group = card(view);
   await until(view, () => state.data.media_output?.room_handoff?.can_yield, 'yieldable');
   await group.locator('.media-output-yield').focus();
@@ -291,14 +291,14 @@ test('PUREK-YIELD real Host: keyboard focus follows the replacing action', {skip
   await waitHandoff(host, h => h.state === 'active' && h.can_yield, 'active', 40000);
   await until(view, () => document.activeElement?.classList.contains('media-output-yield'), 'focus moves back to Yield');
   // A deliberate move elsewhere is never pulled back.
-  await view.locator('#purek-open').focus();
+  await view.locator('#cast-open').focus();
   await group.locator('.media-output-yield').evaluate(node => node.click());
   await waitHandoff(host, h => h.state === 'yielded', 'yielded again');
   await busyFree(view);
-  assert.equal(await view.evaluate(() => document.activeElement?.id), 'purek-open');
+  assert.equal(await view.evaluate(() => document.activeElement?.id), 'cast-open');
 });
 
-test('PUREK-YIELD real Host: queued delay and key-shift writes never leave once the room holds playback', {skip, timeout: 300000}, async t => {
+test('CAST-HANDOFF real Host: queued delay and key-shift writes never leave once the room holds playback', {skip, timeout: 300000}, async t => {
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view, posts} = await open(t, host, 'host');
@@ -345,7 +345,7 @@ test('PUREK-YIELD real Host: queued delay and key-shift writes never leave once 
   }
 });
 
-test('PUREK-YIELD real Host phone: 44px handoff targets in the management dialog, and Disconnect', {skip, timeout: 240000}, async t => {
+test('CAST-HANDOFF real Host phone: 44px handoff targets in the management dialog, and Disconnect', {skip, timeout: 240000}, async t => {
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view, posts} = await open(t, host, 'host', {phone: true});
@@ -356,13 +356,13 @@ test('PUREK-YIELD real Host phone: 44px handoff targets in the management dialog
   await until(view, () => state.data.media_output?.room_handoff?.can_resume, 'page has both choices');
   for (const node of await card(view).locator('.media-output-handoff-actions > button:visible').all())
     assert.deepEqual(await node.evaluate(n => [Math.round(n.getBoundingClientRect().height), getComputedStyle(n, '::after').height]), [30, '44px'], 'My handoff action');
-  await view.locator('#purek-open').click();
-  await view.locator('#purek-modal').waitFor({state: 'visible'});
+  await view.locator('#cast-open').click();
+  await view.locator('#cast-modal').waitFor({state: 'visible'});
   for (const language of ['zh', 'en', 'ja']) {
     await view.evaluate(language => setLanguage(language), language);
     await room(view).locator('.media-output-yield').scrollIntoViewIfNeeded();
     const boxes = await room(view).locator('.media-output-handoff-actions > button:visible').evaluateAll(nodes => nodes.map(node => {
-      const r = node.getBoundingClientRect(), c = (node.closest('.purek-card') || document.documentElement).getBoundingClientRect();
+      const r = node.getBoundingClientRect(), c = (node.closest('.cast-card') || document.documentElement).getBoundingClientRect();
       return {height: r.height, target: getComputedStyle(node, '::after').height, inside: r.left >= c.left - 0.5 && r.right <= c.right + 0.5, label: node.textContent};
     }));
     assert.equal(boxes.length, 2, `${language} both choices`);
@@ -373,5 +373,5 @@ test('PUREK-YIELD real Host phone: 44px handoff targets in the management dialog
   }
   await view.evaluate(() => setLanguage('zh'));
   // The dialog's Disconnect.
-  await disconnects(view, host, posts, view.locator('#purek-submit'));
+  await disconnects(view, host, posts, view.locator('#cast-submit'));
 });

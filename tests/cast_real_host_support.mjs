@@ -35,7 +35,7 @@ const clock = seconds => [Math.floor(seconds / 3600), Math.floor(seconds / 60) %
 // Short H.264/AAC media the Host caches as its current and next songs.
 export async function mediaFixtures() {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
-  const directory = mkdtempSync(path.join(root, '.tmp/purek-yield-media-'));
+  const directory = mkdtempSync(path.join(root, '.tmp/cast-handoff-media-'));
   for (const [file, args] of [['video.mp4', ['-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=15:d=60', '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '15', '-pix_fmt', 'yuv420p']],
     ['audio.m4a', ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=60', '-c:a', 'aac']]]) {
     const result = await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args, path.join(directory, file)], process.env, 30000);
@@ -78,7 +78,7 @@ export async function receiver(t) {
       const parts = []; for await (const part of req) parts.push(part);
       const body = Buffer.concat(parts).toString('utf8'); res.setHeader('content-type', 'text/xml');
       if (req.method === 'GET') {
-        return res.end(`<root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><UDN>uuid:purek-yield-fixture</UDN><friendlyName>Fixture room</friendlyName><serviceList><service><serviceType>${CM}</serviceType><controlURL>/manager</controlURL></service><service><serviceType>${AV}</serviceType><controlURL>/transport</controlURL></service></serviceList></device></root>`);
+        return res.end(`<root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><UDN>uuid:cast-handoff-fixture</UDN><friendlyName>Fixture room</friendlyName><serviceList><service><serviceType>${CM}</serviceType><controlURL>/manager</controlURL></service><service><serviceType>${AV}</serviceType><controlURL>/transport</controlURL></service></serviceList></device></root>`);
       }
       const action = String(req.headers.soapaction || '').match(/#([^"\s]+)/)?.[1];
       tv.actions.push(action ?? req.method);
@@ -132,7 +132,7 @@ export function roomQr(base) {
 // A real native Host with two cached songs and the real L1 companion.
 export async function startHost(t, binary, media) {
   requireCompanion();
-  const home = mkdtempSync(path.join(root, '.tmp/purek yield real 中文 '));
+  const home = mkdtempSync(path.join(root, '.tmp/cast handoff real 中文 '));
   const environment = isolatedEnvironment(home);
   environment.BILIKARA_TEST_NATIVE_ALPHA_COMPANION = companion;
   const host = await RunningHost.start(binary, home, [home, path.join(root, 'static'), media.video, media.audio, '3'], environment, true);

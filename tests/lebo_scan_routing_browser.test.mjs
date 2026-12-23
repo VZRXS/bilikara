@@ -23,7 +23,7 @@ async function hostCard(page,language){
   assert.ok(card.text.includes(dictionary[language]['qr.leboHint']),card.text);
   assert.doesNotMatch(card.text,PURE_K);
   assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),true);
-  assert.equal(await page.locator('#purek-error').isVisible(),false);
+  assert.equal(await page.locator('#cast-error').isVisible(),false);
 }
 
 test('desktop Host: a pasted LeBo H5 link shows the open-link card and opens it in the system browser', async t => {
@@ -33,9 +33,9 @@ test('desktop Host: a pasted LeBo H5 link shows the open-link card and opens it 
       document.documentElement.dataset.nativeHost='true';
       window.BilikaraDesktopPlatform={openExternal:async url=>{fixture.calls.push({openExternal:url});}};
     });
-    await page.locator('#purek-dlna-entry > summary').click();
-    await page.locator('#purek-dlna-url').fill(LEBO);
-    await page.locator('#purek-dlna-connect').click();
+    await page.locator('#cast-dlna-entry > summary').click();
+    await page.locator('#cast-dlna-url').fill(LEBO);
+    await page.locator('#cast-dlna-connect').click();
     await hostCard(page,language);
     assert.deepEqual(await page.evaluate(()=>fixture.calls),[],'no pairing or receiver request');
     await page.locator('#ktv-host-qr-open').click();
@@ -47,9 +47,9 @@ test('desktop Host: a pasted LeBo H5 link shows the open-link card and opens it 
 
 test('desktop Host: a LAN DLNA description address still takes the direct receiver path', async t => {
   const page=await openManage(t,{platform:'desktop',width:700,language:'zh'});
-  await page.locator('#purek-dlna-entry > summary').click();
-  await page.locator('#purek-dlna-url').fill('http://192.168.1.20:8200/description.xml');
-  await page.locator('#purek-dlna-connect').click();
+  await page.locator('#cast-dlna-entry > summary').click();
+  await page.locator('#cast-dlna-url').fill('http://192.168.1.20:8200/description.xml');
+  await page.locator('#cast-dlna-connect').click();
   await page.waitForFunction(()=>fixture.calls.length>0);
   assert.deepEqual(await page.evaluate(()=>fixture.calls.map(call=>call.path)),['/api/purek/prepare']);
   assert.equal(await page.locator('#ktv-host-qr-result').isVisible(),false);
@@ -73,8 +73,8 @@ test('mobile Host: a LeBo app-scheme code gets neutral app guidance, never Pure 
   for(const language of ['zh','en','ja']){
     const page=await openManage(t,{platform:'android',width:390,language});
     await page.evaluate(()=>{fixture.qrCodes['lelink:']='purek_qr_lebo';return fixtureDecode('lelink://pair?token=fixture');});
-    const error=await page.locator('#purek-error').innerText();
-    assert.equal(error,dictionary[language]['purek.error.qr_lebo']);
+    const error=await page.locator('#cast-error').innerText();
+    assert.equal(error,dictionary[language]['cast.receiverError.qr_lebo']);
     assert.doesNotMatch(error,PURE_K);
     assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),false);
     assert.deepEqual(pairing(await page.evaluate(()=>fixture.calls)),[]);
@@ -83,7 +83,7 @@ test('mobile Host: a LeBo app-scheme code gets neutral app guidance, never Pure 
 
 test('every vendor guidance string avoids Pure K and points to Find devices', () => {
   for(const [language,labels] of Object.entries(dictionary)){
-    for(const key of ['purek.error.qr_lebo','purek.error.qr_youzi','purek.error.qr_dangbei','qr.leboHint']){
+    for(const key of ['cast.receiverError.qr_lebo','cast.receiverError.qr_youzi','cast.receiverError.qr_dangbei','qr.leboHint']){
       assert.ok(labels[key],`${language} ${key}`);
       assert.doesNotMatch(labels[key],PURE_K,`${language} ${key}`);
       assert.ok(labels[key].includes(labels['cast.discover']),`${language} ${key} names ${labels['cast.discover']}`);
@@ -97,9 +97,9 @@ test('mobile Host: a pasted LeBo H5 link in the manual field shows the card and 
     document.documentElement.dataset.nativeHost='true';
     window.BilikaraAndroidPlatform={openQrWebLink:async url=>{fixture.calls.push({openQr:url});return{opened:true};}};
   });
-  await page.locator('#purek-dlna-entry > summary').click();
-  await page.locator('#purek-dlna-url').fill(LEBO);
-  await page.locator('#purek-dlna-connect').click();
+  await page.locator('#cast-dlna-entry > summary').click();
+  await page.locator('#cast-dlna-url').fill(LEBO);
+  await page.locator('#cast-dlna-connect').click();
   await hostCard(page,'zh');
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[]);
   await page.locator('#ktv-host-qr-open').click();
@@ -130,9 +130,9 @@ test('LeBo handoff boundary: other hpplay pages keep the ordinary web or Rust pa
   await page.evaluate(()=>fixtureDecode('https://www.hpplay.com.cn/help'));
   assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),true,'ordinary web card');
   assert.equal(await page.locator('#ktv-host-qr-hint').isVisible(),false,'no LeBo casting guidance');
-  await page.locator('#purek-dlna-entry > summary').click();
-  await page.locator('#purek-dlna-url').fill('http://h5.hpplay.com.cn:8080/webapps/h5/mapp/#/qrCode?scene=fixture');
-  await page.locator('#purek-dlna-connect').click();
+  await page.locator('#cast-dlna-entry > summary').click();
+  await page.locator('#cast-dlna-url').fill('http://h5.hpplay.com.cn:8080/webapps/h5/mapp/#/qrCode?scene=fixture');
+  await page.locator('#cast-dlna-connect').click();
   await page.waitForFunction(()=>fixture.calls.length>0);
   assert.deepEqual(await page.evaluate(()=>fixture.calls.map(call=>call.path)),['/api/purek/prepare'],'Rust still validates it');
 });
@@ -259,7 +259,7 @@ test(`Remote assistance: a ${scheme}: app code shows the neutral app guidance fr
   await page.locator('#ktv-submit-url').click();
   await page.waitForFunction(()=>!document.getElementById('ktv-remote-error').hidden);
   const error=await page.locator('#ktv-remote-error').innerText();
-  assert.equal(error,dictionary.zh['purek.error.qr_'+vendor]);
+  assert.equal(error,dictionary.zh['cast.receiverError.qr_'+vendor]);
   assert.doesNotMatch(error,PURE_K);
   assert.equal(await page.locator('#ktv-qr-web').isVisible(),false);
 });
@@ -335,7 +335,7 @@ test('Remote assistance: an unchanged room QR asks the phone to wait for the roo
     await page.locator('#ktv-submit-url').click();
     await page.waitForFunction(()=>!document.getElementById('ktv-remote-error').hidden);
     assert.deepEqual(await page.evaluate(()=>fixturePosts),['ktv.scan.submit']);
-    assert.equal(await page.locator('#ktv-remote-error').innerText(),dictionary[language]['purek.error.qr_unchanged']);
+    assert.equal(await page.locator('#ktv-remote-error').innerText(),dictionary[language]['cast.receiverError.qr_unchanged']);
   }
 });
 
@@ -354,7 +354,7 @@ test('Host assistance shows the unchanged-QR hint from session.error_code withou
     assert.equal(await hint.isVisible(),false);
     await host.evaluate(value=>fixture.update({ktv_assistance:value}),session(7,'purek_qr_unchanged'));
     assert.equal(await hint.isVisible(),true,`${language} hint shown`);
-    assert.equal(await hint.innerText(),dictionary[language]['purek.error.qr_unchanged']);
+    assert.equal(await hint.innerText(),dictionary[language]['cast.receiverError.qr_unchanged']);
     assert.equal(await host.locator('#ktv-host-session').innerText(),status,'the accepted session is unchanged');
     assert.equal(await host.locator('#ktv-host-cancel').isVisible(),true,'the same session stays cancelable');
     // Rust: a successful new code moves the session on and clears the code.
@@ -368,7 +368,7 @@ test('Remote assistance shows the unchanged-QR hint from its private frame and k
     const page=await openRemote(t,{language,cameraQr:''});
     const flag=revision=>{const accepted=frame(revision,'accepted');return {...accepted,session:{...accepted.session,error_code:'purek_qr_unchanged'}};};
     await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),flag(3));
-    const error=page.locator('#ktv-remote-error'),hint=dictionary[language]['purek.error.qr_unchanged'];
+    const error=page.locator('#ktv-remote-error'),hint=dictionary[language]['cast.receiverError.qr_unchanged'];
     assert.equal(await error.isVisible(),true,`${language} hint shown`);
     assert.equal(await error.innerText(),hint);
     assert.equal(await page.locator('#ktv-scanner').isVisible(),true,'the same accepted scan continues');
@@ -389,9 +389,9 @@ test('Remote assistance shows the unchanged-QR hint from its private frame and k
     await page.locator('#ktv-room-url').fill('http://192.168.1.2:8080/description.xml');
     await page.locator('#ktv-submit-url').click();
     await page.waitForFunction(()=>!document.querySelector('#ktv-remote-modal [aria-busy="true"]'));
-    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_invalid'],`${language} the new submission shows its own result`);
+    assert.equal(await error.innerText(),dictionary[language]['cast.receiverError.qr_invalid'],`${language} the new submission shows its own result`);
     await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),flag(5));
-    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_invalid'],`${language} an old flagged frame does not replace it`);
+    assert.equal(await error.innerText(),dictionary[language]['cast.receiverError.qr_invalid'],`${language} an old flagged frame does not replace it`);
     // Rust: a successful new code moves the session on and clears the code.
     await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),frame(6,'authorization_pending'));
     assert.equal(await error.isVisible(),false,`${language} success clears the message`);
@@ -417,7 +417,7 @@ test('Remote assistance: a direct unchanged-QR reply is shown once, and its late
     const idle=()=>page.waitForFunction(()=>!document.querySelector('#ktv-remote-modal [aria-busy="true"]'));
     await url.fill('http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=1234abcd-5678');
     await submit.click();await idle();
-    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_unchanged'],`${language} direct reply`);
+    assert.equal(await error.innerText(),dictionary[language]['cast.receiverError.qr_unchanged'],`${language} direct reply`);
     await url.fill('http://192.168.1.2:8080/description.xml');
     await submit.click();
     if(during){
@@ -433,7 +433,7 @@ test('Remote assistance: a direct unchanged-QR reply is shown once, and its late
     }
     assert.equal(submits,2);
     assert.equal(await error.isVisible(),true);
-    assert.equal(await error.innerText(),dictionary[language]['purek.error.qr_invalid'],`${language}${during?' during':''}: the late frame keeps the newer result`);
+    assert.equal(await error.innerText(),dictionary[language]['cast.receiverError.qr_invalid'],`${language}${during?' during':''}: the late frame keeps the newer result`);
     // Rust clearing the code later still retires only its own message.
     await page.evaluate(value=>BilikaraKtvRemote.presence(value,true),frame(4,'authorization_pending'));
     assert.equal(await error.isVisible(),false,`${language} the success frame clears the message`);

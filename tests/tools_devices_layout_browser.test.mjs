@@ -61,7 +61,7 @@ export async function openTools(t, kind, {width, height}) {
   // Both groups and the same-SSID switch row are capability gated; show them as
   // on a desktop with a cast companion and Wi-Fi switching.
   await page.evaluate(desktop => {
-    for (const id of ['purek-settings', 'ear-monitor-host-settings']) document.getElementById(id).hidden = false;
+    for (const id of ['cast-settings', 'ear-monitor-host-settings']) document.getElementById(id).hidden = false;
     if (desktop) document.getElementById('cast-wifi-settings').hidden = false;
   }, !isAlpha);
   return page;
@@ -69,13 +69,13 @@ export async function openTools(t, kind, {width, height}) {
 
 // The cast card's block insets and the number of line-art figures left.
 const cards = page => page.evaluate(() => {
-  const card = document.querySelector('.purek-settings-card'), style = getComputedStyle(card);
+  const card = document.querySelector('.cast-settings-card'), style = getComputedStyle(card);
   return {figures: document.querySelectorAll('.output-route-figure').length,
     padding: [style.paddingTop, style.paddingBottom], height: card.getBoundingClientRect().height};
 });
 
 const groups = page => page.evaluate(() => {
-  const sections = ['purek-settings', 'ear-monitor-host-settings'].map(id => document.getElementById(id));
+  const sections = ['cast-settings', 'ear-monitor-host-settings'].map(id => document.getElementById(id));
   const [cast, ear] = sections.map(section => ({
     section: section.getBoundingClientRect(),
     title: section.querySelector('h3').getBoundingClientRect(),
@@ -110,13 +110,13 @@ for (const width of [900, 700]) {
     }
     // A connected room adds its name and Manage row; the card keeps its insets.
     await page.evaluate(() => {
-      // As purek-room.js paints a connected desktop room: name plus Manage.
-      document.getElementById('purek-output').hidden = false;
-      document.getElementById('purek-output-name').textContent = '客厅电视';
-      document.getElementById('purek-output-manage').hidden = false;
+      // As cast-ui.js paints a connected desktop room: name plus Manage.
+      document.getElementById('cast-output').hidden = false;
+      document.getElementById('cast-output-name').textContent = '客厅电视';
+      document.getElementById('cast-output-manage').hidden = false;
     });
     const connected = await cards(page);
-    assert.ok(await page.locator('#purek-output').isVisible());
+    assert.ok(await page.locator('#cast-output').isVisible());
     assert.deepEqual(connected.padding, ['7px', '7px'], JSON.stringify(connected));
   });
 }
@@ -127,7 +127,7 @@ test('phone Host device groups have no figures and space both headings alike', {
     await page.evaluate(theme => applyTheme(theme), theme);
     const result = await page.evaluate(() => ({
       figures: document.querySelectorAll('.output-route-figure').length,
-      groups: ['purek-settings', 'ear-monitor-host-settings'].map(id => {
+      groups: ['cast-settings', 'ear-monitor-host-settings'].map(id => {
         const section = document.getElementById(id), box = section.getBoundingClientRect();
         const heading = section.querySelector('.settings-section-heading').getBoundingClientRect();
         const title = section.querySelector('h3').getBoundingClientRect();

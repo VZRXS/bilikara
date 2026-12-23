@@ -91,7 +91,7 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
     await page.route(`**${route}`, async request => { payloads.push(request.request().postDataJSON()); await held; await request.continue(); });
     await page.locator(field).click();
     await page.waitForFunction(() => document.getElementById('cast-download-pacing-toggle').getAttribute('aria-busy') === 'true');
-    assert.deepEqual(await switchState(page), {checked: 'false', input: false, busy: 'true', disabled: true, label: await tr(page, 'purek.working')});
+    assert.deepEqual(await switchState(page), {checked: 'false', input: false, busy: 'true', disabled: true, label: await tr(page, 'cast.working')});
     await page.locator(toggle).dispatchEvent('change');
     release();
     await settled(page, 'false');
@@ -169,13 +169,13 @@ const cardRows = (page, wifi) => page.evaluate(wifi => {
     state.data.network = {...state.data.network, switch_capability: wifi ? 'supported' : 'unsupported', settings: {auto_switch_same_ssid: false}};
     render();
   }
-  const card = document.querySelector('#purek-settings .settings-section-card'), style = getComputedStyle(card), box = card.getBoundingClientRect();
+  const card = document.querySelector('#cast-settings .settings-section-card'), style = getComputedStyle(card), box = card.getBoundingClientRect();
   const content = {left: box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
     right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)};
   const probe = card.appendChild(document.createElement('div'));
   probe.style.borderTop = '1px solid var(--line)';
   const line = getComputedStyle(probe).borderTopColor; probe.remove();
-  const rows = [...card.children].filter(n => n.matches('#cast-wifi-settings, #cast-download-pacing-settings, [data-media-output="settings"], #purek-output') && n.getClientRects().length)
+  const rows = [...card.children].filter(n => n.matches('#cast-wifi-settings, #cast-download-pacing-settings, [data-media-output="settings"], #cast-output') && n.getClientRects().length)
     .map(n => { const r = n.getBoundingClientRect(), s = getComputedStyle(n);
       return {id: n.id || n.dataset.mediaOutput, left: r.left, right: r.right, width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor}; });
   const outside = [...card.querySelectorAll('*')].filter(n => n.getClientRects().length && !n.closest('.cache-advanced-tooltip'))

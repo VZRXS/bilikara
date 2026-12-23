@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
 import {HttpClient,waitFor} from './native_host_support.mjs';
-import {inspectTs} from './purek_ts_observer.mjs';
-const bootstrap=process.env.BILIKARA_TEST_PUREK_BOOTSTRAP;
+import {inspectTs} from './cast_ts_observer.mjs';
+const bootstrap=process.env.BILIKARA_TEST_CAST_BOOTSTRAP;
 const client=new HttpClient(new URL(bootstrap).origin);await client.request(bootstrap);
 const initial=await client.api('/api/state');
 const offset=value=>client.api('/api/player/av-delay-action',{type:'set_effective',effective_delay_ms:value});
@@ -48,4 +48,4 @@ inspectTs(Buffer.concat(sequence.map(i=>segments.get(i))),{videoFrames:144,chann
 await client.api('/api/player/output',{target:'local'});
 await waitFor(async()=>(await client.api('/api/state')).media_output.target==='local','standalone return');
 assert.equal((await client.request(preview.url)).status,410,'retired preview capability is unavailable');
-process.stdout.write('purek-node-receiver-ok\n');
+process.stdout.write('node-receiver-ok\n');
