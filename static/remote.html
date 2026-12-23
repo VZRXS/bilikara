@@ -203,6 +203,7 @@
                 <button type="button" id="ktv-menu-scan" class="ghost-button settings-tool-button" data-i18n="ktv.scan">扫描房间二维码</button>
                 <button type="button" id="ktv-menu-resume" class="ghost-button" data-i18n="ktv.requestResume" hidden>请求恢复上次授权</button>
                 <p id="ktv-menu-guidance" data-i18n="ktv.remoteGuide">需要 Host 批准此次协助。照片只在本机识别。</p>
+                <section data-media-output="remote" hidden></section>
               </div>
             </section>
             <button type="button" id="remote-menu-leave" class="ghost-button" data-i18n="remote.leaveRoom" hidden>离开房间</button>
@@ -995,8 +996,8 @@
           </section>
 
           <section class="playback-sheet-secondary" aria-label="设置" data-i18n-aria-label="settings.title">
+            <p id="playback-sheet-output-notice" class="playback-sheet-output-notice" data-media-output-notice role="status" hidden></p>
             <div class="playback-sheet-settings-card">
-              <section class="remote-setting-panel" data-media-output="remote" hidden></section>
               <section id="remote-av-sync-panel" class="remote-setting-panel">
                 <div class="remote-setting-copy">
                   <div class="remote-setting-header remote-contextual-info-region">

@@ -281,7 +281,7 @@ root_rule = this.styles.match(new RegExp(":root\\s*\\{([^}]*)\\}",""));
 tabs_rule = this.styles.match(new RegExp("\\.remote-request-tab,\\s*\\.remote-search-mode-tab,\\s*\\.remote-discover-mode-tab,\\s*\\.remote-sources-mode-tab,\\s*\\.toggle-button\\s*\\{([^}]*)\\}",""));
 assert.notEqual(root_rule, null);
 assert.notEqual(tabs_rule, null);
-for (const declaration of iterableValues(["--remote-segmented-control-font-size: 16px", "--remote-form-control-height: var(--remote-peer-action-height)", "--remote-form-control-radius: var(--remote-peer-action-radius)", "--remote-peer-action-height: 44px", "--remote-peer-action-font-size: 16px", "--remote-peer-action-radius: 14px", "--remote-segmented-control-active-bg: rgba(255, 255, 255, 0.95)", "--remote-segmented-control-active-color: var(--accent-deep)"])) {
+for (const declaration of iterableValues(["--remote-segmented-control-font-size: 16px", "--remote-form-control-height: var(--remote-peer-action-height)", "--remote-form-control-radius: var(--remote-peer-action-radius)", "--remote-peer-action-height: 44px", "--remote-peer-action-font-size: 16px", "--remote-peer-action-radius: 14px", "--remote-segmented-control-active-bg: rgba(255, 255, 255, 0.95)", "--remote-segmented-control-active-color: var(--accent-text)"])) {
 assert.ok(contains(declaration, ((contains("segmented-control", declaration)) ? shared_root : root_rule[1])));
 }
 assert.ok(!contains(":root[lang=\"en\"]", this.styles));
@@ -305,8 +305,10 @@ assert.ok(contains("min-width: 44px", source_refresh_rule));
 assert.ok(contains("white-space: nowrap", source_refresh_rule));
 dark_rules = Array.from(shared_tabs.matchAll(new RegExp(":root\\[data-theme=\"dark\"\\]\\s*\\{([^}]*)\\}","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
 assert.deepEqual(dark_rules.length, 1);
-assert.ok(contains("--remote-segmented-control-active-bg: rgba(246, 241, 235, 0.15)", dark_rules[0]));
-assert.ok(contains("--remote-segmented-control-active-color: var(--accent)", dark_rules[0]));
+// Accent text on the former neutral fill measured 2.5-3.2:1; selection uses the
+// same accent tint plus ink recipe as Blue.
+assert.ok(contains("--remote-segmented-control-active-bg: rgba(224, 108, 83, 0.24)", dark_rules[0]));
+assert.ok(contains("--remote-segmented-control-active-color: var(--ink)", dark_rules[0]));
 blue_rules = Array.from(shared_tabs.matchAll(new RegExp(":root\\[data-theme=\"blue\"\\]\\s*\\{([^}]*)\\}","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
 assert.deepEqual(blue_rules.length, 1);
 assert.ok(contains("--remote-segmented-control-active-bg: rgba(0, 210, 255, 0.18)", blue_rules[0]));

@@ -324,8 +324,8 @@ settings = this.markup.match(new RegExp("id=\"work-rail-settings\".*?</button>",
 assert.ok(contains("M12.22 2h-.44", settings));
 assert.ok(contains("<circle cx=\"12\" cy=\"12\" r=\"3\"></circle>", settings));
 stage_button = firstMatch(Array.from(Array.from(iterableValues(Array.from(this.styles.matchAll(new RegExp("\\.stage-controls-toggle\\s*\\{([^}]*)\\}","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1)))) .filter((rule) => (contains("background:", rule)))).map((rule) => rule));
-assert.ok(contains("background: var(--accent)", stage_button));
-assert.ok(contains("color: var(--on-accent)", stage_button));
+assert.ok(contains("background: var(--primary-action-bg)", stage_button));
+assert.ok(contains("color: var(--primary-action-color)", stage_button));
 },
 async test_queue_and_history_actions_share_the_title_row() {
 let card_head_rules, toolbar_rules;

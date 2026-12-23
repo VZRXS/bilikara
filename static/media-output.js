@@ -336,6 +336,17 @@
     }
     return {render,refresh:()=>render(current)};
   }
+  // The Remote drawer keeps no output group. It only says, in one line, why its
+  // controls are held, still pending or failing; everything else is in the menu.
+  function drawerNotice(data, t) {
+    const output=data?.media_output;
+    if(output?.receiver_volume?.reconnecting===true)return t("mediaOutput.volumeReconnecting");
+    if(!selected(data))return "";
+    const state=handoffOf(data)?.state;
+    if(["yielded","foreign"].includes(state))return t(`cast.handoff.state.${state}`);
+    if(["error","unsupported"].includes(output.status))return t(`mediaOutput.status.${output.status}`);
+    return output.file_regenerating?t("mediaOutput.fileRegenerating"):"";
+  }
   const signed=value=>value>0?`+${value}`:`${value}`;
   // Last confirmed settings rebuild ("sequence:item"); undefined before the
   // first snapshot, so an existing rebuild is not announced on page load.
@@ -352,6 +363,11 @@
       let instance=instances.get(root);
       if (!instance) {instance=create(root, options);instances.set(root,instance);}
       instance.render(data);
+    }
+    for (const node of document.querySelectorAll("[data-media-output-notice]")) {
+      const message=drawerNotice(data,options.t);
+      node.hidden=!message;
+      text(node,message);
     }
     for (const node of document.querySelectorAll("[data-media-output-latency]")) {
       const value=data?.media_output?.measured_adjust_latency_ms;

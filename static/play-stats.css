@@ -76,12 +76,13 @@
 #play-stats .icon-close { display: grid; place-items: center; }
 #play-stats .icon-close svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; }
 
-#play-stats .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 48px; padding: 4px; border-radius: 14px; background: var(--remote-segmented-control-bg); }
+#play-stats .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 48px; padding: 0 4px; border-radius: 18px; background: var(--remote-segmented-control-bg); }
 #play-stats .seg button {
-  border: 0; border-radius: 10px; font: inherit; font-size: 16px; background: transparent; cursor: pointer;
+  box-sizing: border-box; height: 48px; border: 0 solid transparent; border-block-width: 4px; border-radius: 16px; background-clip: padding-box;
+  font: inherit; font-size: 16px; font-weight: 700; background-color: transparent; cursor: pointer;
   color: var(--remote-segmented-control-idle-color); transition: background 160ms, color 160ms; white-space: nowrap; padding: 0 8px;
 }
-#play-stats .seg button[aria-pressed="true"] { background: var(--remote-segmented-control-active-bg); color: var(--remote-segmented-control-active-color); font-weight: 700; }
+#play-stats .seg button[aria-pressed="true"] { background-color: var(--remote-segmented-control-active-bg); color: var(--remote-segmented-control-active-color); }
 #play-stats .seg button:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 
 
@@ -163,7 +164,7 @@
 #play-stats .sc-deco svg { position: absolute; }
 #play-stats .sc-eb { margin: 0; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--stats-on-poster-muted); }
 #play-stats .sc--king .sc-eb { color: var(--stats-on-gold-muted); }
-#play-stats .sc--summary .sc-eb, #play-stats .sc--empty .sc-eb { color: var(--accent-deep); }
+#play-stats .sc--summary .sc-eb, #play-stats .sc--empty .sc-eb { color: var(--accent-text); }
 :root:is([data-theme="dark"],[data-theme="blue"]) #play-stats :is(.sc--summary,.sc--empty) .sc-eb { color: var(--accent); }
 #play-stats .sc-h { margin: 0; font-size: 22px; line-height: 28px; font-weight: 800; text-wrap: balance; }
 #play-stats .sc-p { margin: 0; font-size: 14px; line-height: 20px; color: var(--stats-on-poster-muted); }
@@ -175,7 +176,7 @@
 #play-stats .big .u { font-size: 16px; font-weight: 700; }
 #play-stats .chip-few { justify-self: start; font-size: 12px; line-height: 16px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.18); color: var(--stats-on-poster); }
 #play-stats .sc--king .chip-few { background: rgba(43,25,3,.12); color: var(--stats-on-gold); }
-#play-stats .sc--summary .chip-few, #play-stats .sc--empty .chip-few { background: var(--accent-soft); color: var(--accent-deep); }
+#play-stats .sc--summary .chip-few, #play-stats .sc--empty .chip-few { background: var(--accent-soft); color: var(--accent-text); }
 
 
 #play-stats .sc .rise { opacity: 1; }
@@ -255,7 +256,7 @@
 #play-stats .sum-stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 #play-stats .sc--king .king-fav { text-align: center; }
 #play-stats .sum-stats div { text-align: center; padding: 6px 4px; border-radius: 12px; background: var(--remote-segmented-control-bg); }
-#play-stats .sum-stats b { display: block; font-size: 20px; font-weight: 850; font-variant-numeric: tabular-nums; color: var(--accent-deep); }
+#play-stats .sum-stats b { display: block; font-size: 20px; font-weight: 850; font-variant-numeric: tabular-nums; color: var(--accent-text); }
 :root:is([data-theme="dark"],[data-theme="blue"]) #play-stats .sum-stats b { color: var(--accent); }
 #play-stats .sum-stats span { font-size: 12px; color: var(--muted); }
 #play-stats .btn44 { height: 44px; border-radius: 14px; padding: 0 16px; font: inherit; font-size: 16px; cursor: pointer; border: var(--top-control-border); background: var(--btn-secondary-bg); color: var(--ink); justify-self: center; }

@@ -6742,6 +6742,8 @@ function playbackSheetAdaptiveLayoutSignature() {
     elements.remoteKeyShiftPanel,
     elements.currentCacheState,
     elements.openRatingButton,
+    document.getElementById("remote-ear-monitor"),
+    document.getElementById("playback-sheet-output-notice"),
   ].map((element) => Boolean(
     element
     && !element.hidden
@@ -7433,6 +7435,12 @@ function syncAudioVariantLayout() {
   }
 }
 
+// A settings row can appear or grow while the sheet is open. Without a new
+// measurement the panel keeps refusing vertical touch panning.
+if (typeof ResizeObserver === "function" && elements.playbackSheetSecondary) {
+  const settingsCard = elements.playbackSheetSecondary.querySelector(".playback-sheet-settings-card");
+  if (settingsCard) new ResizeObserver(() => schedulePlaybackSheetAdaptiveLayout({ force: true })).observe(settingsCard);
+}
 if (typeof ResizeObserver === "function" && elements.audioVariantBar) {
   new ResizeObserver(syncAudioVariantLayout).observe(elements.audioVariantBar);
 }

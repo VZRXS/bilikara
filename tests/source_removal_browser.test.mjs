@@ -637,7 +637,7 @@ test('mobile Host long press selects without moving its resident footer; swipe, 
     const checkbox=card.querySelector('.source-checkbox'),count=card.querySelector('.follow-up-count'),box=checkbox.getBoundingClientRect(),old=count.getBoundingClientRect();
     return {count:getComputedStyle(count).visibility,width:box.width,height:box.height,x:box.x-old.x,y:box.y-old.y,native:getComputedStyle(checkbox).appearance,nested:Boolean(checkbox.closest('button')),outline:getComputedStyle(card.querySelector('.follow-up-button')).outlineStyle};
   });
-  assert.equal(substitution.count,'hidden');assert.equal(substitution.width,16);assert.equal(substitution.height,16);assert.equal(substitution.nested,false);
+  assert.equal(substitution.count,'hidden');assert.equal(substitution.width,18);assert.equal(substitution.height,18);assert.equal(substitution.nested,false);
   assert.ok(['auto','checkbox'].includes(substitution.native));assert.ok(Math.abs(substitution.x)<=1&&Math.abs(substitution.y)<=1,'native checkbox occupies the old count position');
   assert.equal(substitution.outline,'none','selection uses the existing inner border, not a clipped external outline');
   assert.equal(await page.locator('#follow-up-grid').evaluate(grid=>getComputedStyle(grid).gridTemplateColumns.split(' ').length),3,'overlay keeps all three original columns');
@@ -752,7 +752,7 @@ for(const android of [false,true])test(`${android?'Android':'desktop'} checkbox 
   await enterSelection(page,grid,footer,android);
   const sourceControls=await selectionControls(page);assert.deepEqual(sourceControls,sessionControls,'both rendered Hosts share selection glyph, pressed palette, native checkbox and control/drop geometry');
   assert.deepEqual(sourceControls.toggle,{width:44,height:44,radius:'50%'});assert.equal(sourceControls.icon.width,20);
-  assert.equal(sourceControls.checkbox.width,16);assert.equal(sourceControls.checkbox.height,16);
+  assert.equal(sourceControls.checkbox.width,18);assert.equal(sourceControls.checkbox.height,18);
   assert.deepEqual(sourceControls.slot,{width:52,height:52,radius:'50%'});
   const cardGeometry=await grid.locator('.follow-up-button').first().evaluate(button=>{
     const style=getComputedStyle(button),name=button.querySelector('.follow-up-name'),title=getComputedStyle(name),avatar=button.querySelector('.follow-up-avatar');

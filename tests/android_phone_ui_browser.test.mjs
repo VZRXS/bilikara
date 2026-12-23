@@ -1998,7 +1998,8 @@ const liveTracks = page => page.evaluate(() => cameraStreams.flatMap(stream => s
 async function withinPhone(locator, label) {
   const box = await locator.boundingBox();
   assert.ok(box && box.x >= 0 && box.x + box.width <= 360, label);
-  assert.ok(await locator.evaluate(node => node.scrollWidth <= node.clientWidth), label);
+  // An icon has no text to clip; its touch layer extends past the circle.
+  assert.ok(await locator.evaluate(node => !node.innerText.trim() || node.scrollWidth <= node.clientWidth), label);
 }
 const setHidden = (page, hidden) => page.evaluate(hidden => {
   Object.defineProperty(document, 'hidden', {configurable:true, get:() => hidden});
@@ -2360,7 +2361,8 @@ test('LAN Remote over plain HTTP offers system camera capture and the library wi
   assert.equal(await page.locator('#remote-rescan-status').isVisible(), false);
   for (const lang of ['zh','en','ja']) {
     await page.evaluate(lang => setLanguage(lang), lang);
-    assert.equal(await page.locator('#remote-rescan-info').innerText(), await page.evaluate(() => t('remote.rescanLanHint')));
+    // At the end of its fade the bubble is hidden but still laid out, and innerText is empty. It is opened and checked below.
+    assert.equal(await page.locator('#remote-rescan-info').textContent(), await page.evaluate(() => t('remote.rescanLanHint')));
     for (const control of [sheet, info, page.locator('#remote-rescan-capture'), page.locator('#remote-rescan-import')]) await withinPhone(control, lang);
   }
   await info.locator('.remote-info-button').tap();

@@ -118,8 +118,9 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
     const controls='#diagnostic-copy-button,#diagnostic-format-select,#diagnostic-package-button,#diagnostic-share-button';
     const measurements=[];
     async function geometry(phase,context){
-      const layout=await page.locator(controls).evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {id:node.id,height:r.height,width:r.width,left:r.left,right:r.right,top:r.top,bottom:r.bottom,overflow:node.scrollWidth-node.clientWidth};}));
-      assert.ok(layout.every(r=>r.height>=44&&r.width>=44&&r.left>=0&&r.right<=context.width+1&&r.overflow<=1),JSON.stringify({phase,...context,layout}));
+      const layout=await page.locator(controls).evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {id:node.id,height:r.height,hit:Math.max(r.height,parseFloat(getComputedStyle(node,'::after').height)||0),width:r.width,left:r.left,right:r.right,top:r.top,bottom:r.bottom,overflow:node.scrollWidth-node.clientWidth};}));
+      // Compact tools keep their 30px pill; the shared layer supplies the touch target.
+      assert.ok(layout.every(r=>r.hit>=44&&r.width>=44&&(r.id==='diagnostic-format-select'||r.height===30)&&r.left>=0&&r.right<=context.width+1&&r.overflow<=1),JSON.stringify({phase,...context,layout}));
       for(let i=0;i<layout.length;i++)for(let j=i+1;j<layout.length;j++){
         const a=layout[i],b=layout[j];
         assert.ok(a.right<=b.left+.5||b.right<=a.left+.5||a.bottom<=b.top+.5||b.bottom<=a.top+.5,'diagnostic control hit boxes stay separate: '+JSON.stringify({phase,...context,a,b}));
@@ -161,7 +162,8 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
       for(const id of ['diagnostic-format-select','diagnostic-package-button','diagnostic-share-button']){
         await page.keyboard.press('Tab');
         assert.equal(await page.evaluate(()=>document.activeElement.id),id,'the visible native format/save/share controls keep their DOM keyboard order');
-        await assertFocusBoundary(page.locator('#'+id));
+        // The compact pill is painted by the select's shell, focus included.
+        await assertFocusBoundary(page.locator('#'+id),id==='diagnostic-format-select');
       }
       if(process.env.BILIKARA_IOS_UI_EVIDENCE){
         mkdirSync(process.env.BILIKARA_IOS_UI_EVIDENCE,{recursive:true});

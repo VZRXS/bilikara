@@ -1855,8 +1855,8 @@ test('iOS native dock keeps continuous content and a bounded overlay indicator',
   const order=await page.locator('#android-my-scroll').evaluate(n=>[...n.children].filter(n=>!n.hidden&&n.getClientRects().length).map(n=>n.id));
   assert.deepEqual(order,['android-settings-slot','android-account-slot','purek-settings','ear-monitor-host-settings','android-open-settings'],
     'My presents runtime controls, account, the original tools, then the one Settings entry');
-  const tools=await page.locator('#android-my-scroll > .settings-section button.settings-tool-button').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>({id:n.id||n.className,height:n.getBoundingClientRect().height})));
-  assert.ok(tools.length>0&&tools.every(n=>n.height>=44),'moving tools to My retains the phone visual/target baseline: '+JSON.stringify(tools));
+  const tools=await page.locator('#android-my-scroll > .settings-section button.settings-tool-button').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>({id:n.id||n.className,height:Math.round(n.getBoundingClientRect().height),target:getComputedStyle(n,'::after').height})));
+  assert.ok(tools.length>0&&tools.every(n=>n.height===30&&n.target==='44px'),'moving tools to My keeps the 30px shape and 44px target: '+JSON.stringify(tools));
   await page.locator('#android-open-settings').evaluate(n=>n.scrollIntoView({block:'end'}));
   await page.locator('#android-open-settings').click();
   await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));

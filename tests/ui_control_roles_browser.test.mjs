@@ -271,7 +271,8 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       const secondary = await readControl(page, '#update-check-button');
       assert.notEqual(secondary.background, secondary.accent, 'routine update check is a neutral tool');
       assert.ok(contrast(secondary.color, secondary.background) >= 4.5, 'neutral tool text is readable');
-      assert.equal(secondary.height, platform === 'desktop' ? 30 : 44, 'role-specific desktop/phone tool size');
+      assert.equal(secondary.height, 30, 'compact tools keep one visible size on every platform');
+      if (platform !== 'desktop') assert.equal(await page.locator('#update-check-button').evaluate(n => getComputedStyle(n, '::after').height), '44px', 'touch input still gets a 44px target');
       sample.secondary = secondary;
       await revealOwner(page, platform, '#data-reset-button');
       const destructive = await readControl(page, '#data-reset-button');
@@ -499,7 +500,8 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
         return {containerWidth:p.width,overflow:n.scrollWidth-n.clientWidth,inside:b.left>=p.left-.5&&b.right<=p.right+.5,
           outsideIsButton:n===outside||n.contains(outside),radius:getComputedStyle(n).borderRadius};
       });
-      assert.equal(style.height,platform==='desktop'?30:44,'shared compact-tool desktop/phone height');
+      assert.equal(style.height,30,'shared compact-tool visible height');
+      if(platform!=='desktop')assert.equal(await button.evaluate(n=>getComputedStyle(n,'::after').height),'44px','shared compact-tool touch target');
       assert.equal(style.fontSize,'12px');assert.equal(style.fontWeight,'700');
       assert.equal(geometry.radius,'999px');
       assert.ok(style.width<geometry.containerWidth-20,'pipeline tool does not fill the available row');
@@ -673,7 +675,7 @@ for (const engine of [chromium,webkit]) test(engine.name() + ' phone access and 
         const scroll=[panel,...panel.querySelectorAll('*')].filter(n=>n.clientHeight && n.scrollHeight>n.clientHeight+1 && /auto|scroll/.test(getComputedStyle(n).overflowY));
         return {left:r.left,right:r.right,bottom:r.bottom,overflow:panel.scrollWidth-panel.clientWidth,
           qr:qr && [qr.width,qr.height],scrollers:scroll.length,
-          actions:[...panel.querySelectorAll('button')].filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.id)};
+          actions:[...panel.querySelectorAll('button')].filter(n=>n.textContent.trim() && n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.id)};
       });
       const evidence=JSON.stringify({width,id,box});
       assert.ok(box.left>=inset+11 && box.right<=width-inset-11 && box.bottom<=height-11,evidence);

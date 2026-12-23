@@ -54,9 +54,9 @@
    the browse button. Titles and avatars keep their original nodes and bounds. */
 .source-select-target { position: absolute; inset-inline-start: 0; bottom: 0; width: 44px; height: 44px; touch-action: manipulation; cursor: pointer; }
 .source-checkbox {
-  position: absolute; inset-inline-start: 11px; bottom: 11px;
+  position: absolute; inset-inline-start: 10px; bottom: 10px;
   appearance: auto; -webkit-appearance: checkbox;
-  width: 16px; min-width: 16px; height: 16px; min-height: 16px;
+  width: 18px; min-width: 18px; height: 18px; min-height: 18px;
   margin: 0; padding: 0; border: 0; border-radius: 0;
   accent-color: var(--accent); box-shadow: none; cursor: inherit;
 }

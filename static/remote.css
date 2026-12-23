@@ -75,11 +75,11 @@ html { touch-action: manipulation; }
   --player-btn-hover-bg: rgba(255, 255, 255, 0.95);
   --player-btn-hover-border: rgba(202, 91, 60, 0.22);
   --player-paused-bg: rgba(255, 255, 255, 0.9);
-  --player-paused-color: var(--accent-deep);
+  --player-paused-color: var(--accent-text);
   --player-paused-shadow: inset 0 0 0 1px rgba(202, 91, 60, 0.24);
 
   --variant-toggle-bg: rgba(255, 255, 255, 0.82);
-  --variant-toggle-color: var(--accent-deep);
+  --variant-toggle-color: var(--accent-text);
   --variant-toggle-shadow: 0 8px 18px rgba(79, 56, 39, 0.08);
   --audio-variant-popover-bg: #fffaf4;
 
@@ -97,7 +97,7 @@ html { touch-action: manipulation; }
   --theme-preview-dark-border: 1px solid #494540;
   --theme-preview-blue-bg: linear-gradient(135deg, #0b1120 calc(50% - 0.5px), #00d2ff calc(50% + 0.5px));
   --theme-preview-blue-border: 1px solid #28445f;
-  --theme-preview-active-border: var(--on-accent);
+  --theme-preview-active-border: #ffffff;
 
   --modal-backdrop-bg: rgba(29, 26, 24, 0.24);
   --modal-backdrop-blur: 0px;
@@ -106,7 +106,7 @@ html { touch-action: manipulation; }
   --rating-tab-border: 1px solid var(--line);
   --rating-tab-color: var(--muted);
   --rating-tab-active-bg: var(--accent-soft);
-  --rating-tab-active-color: var(--accent-deep);
+  --rating-tab-active-color: var(--accent-text);
   --rating-cover-bg: rgba(255, 255, 255, 0.8);
   --rating-cover-empty-border: 1px dashed rgba(87, 63, 43, 0.18);
   --rating-star-border: 1px solid rgba(208, 90, 63, 0.28);
@@ -128,7 +128,7 @@ html { touch-action: manipulation; }
   --player-playing-color: var(--on-accent);
   --player-next-track-border: 1.5px solid rgba(202, 91, 60, 0.58);
   --player-next-track-bg: rgba(202, 91, 60, 0.1);
-  --player-next-track-color: var(--accent-deep);
+  --player-next-track-color: var(--accent-text);
   --scrollbar-track-bg: rgba(67, 53, 41, 0.05);
   --scrollbar-thumb-bg: rgba(143, 49, 29, 0.24);
   --scrollbar-thumb-hover-bg: rgba(143, 49, 29, 0.36);
@@ -141,7 +141,7 @@ html { touch-action: manipulation; }
   --av-lock-unlocked-color: var(--muted);
   --av-lock-local-bg: var(--accent-soft);
   --av-lock-local-border: 1px solid var(--accent);
-  --av-lock-local-color: var(--accent-deep);
+  --av-lock-local-color: var(--accent-text);
   --av-lock-local-emphasis: var(--accent-deep);
   --av-lock-locked-bg: var(--accent);
   --av-lock-locked-border: 1px solid var(--accent-deep);
@@ -169,6 +169,13 @@ html { touch-action: manipulation; }
   --remote-layer-modal: 400;
   --remote-layer-gate: 500;
   --remote-layer-toast: 600;
+}
+
+/* Host documents get --legacy-vh from webview-compat.js. Remote opens in any
+   phone browser without it, and a dvh inside var()/env() fails only at
+   computed-value time: the whole bound becomes none, not its vh fallback. */
+@supports not (width: 1dvh) {
+  :root { --legacy-vh: 1vh; }
 }
 
 @supports (color: color-mix(in srgb, black, white)) {
@@ -833,7 +840,7 @@ h1 {
 
 .remote-popover-url-link {
   max-width: 100%;
-  color: var(--accent-deep);
+  color: var(--accent-text);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
@@ -1524,7 +1531,7 @@ h1 {
 .remote-volume-value {
   min-width: 52px;
   text-align: right;
-  color: var(--accent-deep);
+  color: var(--accent-text);
 }
 
 #remote-av-sync-panel .remote-setting-controls {
@@ -1952,15 +1959,15 @@ button[data-control-action="next-track"] {
 
 .audio-variant-button.pending-bind {
   background: rgba(255, 255, 255, 0.66);
-  color: var(--accent-deep);
+  color: var(--accent-text);
   border: 1px dashed rgba(202, 91, 60, 0.28);
 }
 
 
 
 .audio-variant-button.active {
-  background: var(--accent);
-  color: white;
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
 }
 
 .audio-variant-button:disabled {
@@ -3663,7 +3670,7 @@ select:disabled {
     width: min(120px, 100%);
     padding: 0;
     margin: 0;
-    font-size: 18px;
+    font-size: 16px;
   }
 
   #remote-key-shift-panel .remote-setting-controls {
@@ -3691,7 +3698,7 @@ select:disabled {
     width: 44px;
     padding: 0;
     margin: 0;
-    font-size: 18px;
+    font-size: 16px;
     text-align: right;
   }
 
@@ -4285,7 +4292,7 @@ body.remote-identity-modal-open {
 
 .playback-dock-requester {
   overflow: hidden;
-  color: var(--accent-deep);
+  color: var(--accent-text);
   white-space: nowrap;
 }
 
@@ -4342,9 +4349,12 @@ body.remote-identity-modal-open {
   position: fixed;
   z-index: var(--remote-layer-modal);
   inset: 0;
+  /* The column bounds the panel by the visible fixed box itself, so its header
+     and Collapse stay on screen whatever the viewport unit resolves to. */
   display: flex;
-  align-items: flex-end;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
   padding: max(12px, var(--remote-safe-area-top)) var(--remote-safe-area-right)
     0 var(--remote-safe-area-left);
   overflow: hidden;
@@ -4366,7 +4376,9 @@ body.remote-identity-modal-open {
   position: relative;
   z-index: 1;
   display: flex;
+  flex: 0 1 auto;
   flex-direction: column;
+  min-height: 0;
   /* The surface extends into the bottom safe area; controls never occupy it. */
   padding-bottom: var(--remote-safe-area-bottom);
   width: 100%;
@@ -4512,6 +4524,9 @@ body.remote-identity-modal-open {
   display: grid;
   flex: 0 1 auto;
   grid-template-columns: minmax(0, 1fr);
+  /* Rows keep their content height; otherwise the settings row shrinks and its
+     overflow swallows the bottom padding at the end of the scroll. */
+  grid-auto-rows: max-content;
   gap: 14px;
   min-height: 0;
   padding: 8px 16px 10px;
@@ -4751,6 +4766,17 @@ body.remote-identity-modal-open {
 .playback-sheet .player-control-row {
   grid-template-columns: 44px 48px 44px minmax(88px, 1fr) var(--playback-song-actions-width, 44px);
 }
+
+/* One line, only while output needs explaining. Ordinary casting adds no row. */
+.playback-sheet-output-notice {
+  margin: 0 0 12px;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.playback-sheet-output-notice[hidden] { display: none; }
 
 .playback-sheet-settings-card {
   min-width: 0;
@@ -5286,7 +5312,7 @@ html.remote-modal-scroll-locked {
 
   --theme-switch-button-bg: #13110f;
   --theme-switch-button-border: 1px solid rgba(246, 241, 235, 0.12);
-  --theme-preview-active-border: var(--on-accent);
+  --theme-preview-active-border: #ffffff;
   --rating-tab-bg: rgba(246, 241, 235, 0.06);
   --rating-tab-border: 1px solid rgba(246, 241, 235, 0.14);
   --rating-tab-color: var(--muted);
@@ -5330,9 +5356,9 @@ html.remote-modal-scroll-locked {
   --green: #34d399;
   --red: #fb7185;
   --shadow: 0 18px 48px rgba(2, 8, 23, 0.58);
-  --danger-btn-color: var(--accent);
-  --danger-btn-bg: rgba(56, 189, 248, 0.12);
-  --danger-btn-hover-bg: rgba(56, 189, 248, 0.2);
+  --danger-btn-color: var(--red);
+  --danger-btn-bg: rgba(251, 113, 133, 0.10);
+  --danger-btn-hover-bg: rgba(251, 113, 133, 0.17);
   --toast-error-border: rgba(251, 113, 133, 0.24);
   --bg-glow: rgba(56, 189, 248, 0.18);
   --bg-top: #06111f;
@@ -5397,7 +5423,7 @@ html.remote-modal-scroll-locked {
   --qr-popover-border: 1px solid rgba(148, 202, 233, 0.16);
   --theme-switch-button-bg: #020617;
   --theme-switch-button-border: 1px solid rgba(148, 202, 233, 0.18);
-  --theme-preview-active-border: var(--on-accent);
+  --theme-preview-active-border: #ffffff;
   --modal-backdrop-bg: rgba(2, 6, 23, 0.38);
   --rating-card-shadow: 0 24px 90px rgba(2, 8, 23, 0.72), 0 0 36px rgba(56, 189, 248, 0.14);
   --rating-tab-bg: rgba(2, 6, 23, 0.44);
@@ -5457,9 +5483,9 @@ html.remote-modal-scroll-locked {
   --green: #00ffa3;
   --red: #ff3366;
   --shadow: 0 18px 40px rgba(0, 0, 0, 0.4);
-  --danger-btn-color: var(--accent);
-  --danger-btn-bg: rgba(56, 189, 248, 0.12);
-  --danger-btn-hover-bg: rgba(56, 189, 248, 0.2);
+  --danger-btn-color: var(--red);
+  --danger-btn-bg: rgba(251, 113, 133, 0.10);
+  --danger-btn-hover-bg: rgba(251, 113, 133, 0.17);
   --toast-error-border: rgba(251, 113, 133, 0.24);
   --bg-glow: rgba(30, 41, 59, 0.9);
   --bg-top: #0b1120;
@@ -5635,7 +5661,6 @@ html.remote-modal-scroll-locked {
 }
 
 /* Dark theme active surface fixes. */
-:root:is([data-theme="dark"], [data-theme="blue"]) .audio-variant-button.active,
 :root:is([data-theme="dark"], [data-theme="blue"]) .remote-mute-button.is-muted {
   background: var(--accent);
   border-color: var(--accent);

@@ -283,7 +283,7 @@ for (const client of ['host', 'remote']) for (const language of ['zh', 'en', 'ja
     const geometry = await page.evaluate(() => {
       const dialog = document.getElementById('cast-recovery-dialog').getBoundingClientRect();
       return {dialog: {left: dialog.left, right: dialog.right}, width: innerWidth,
-        overflow: [...document.querySelectorAll('#cast-recovery-dialog :is(h2, p, button)')].filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.tagName),
+        overflow: [...document.querySelectorAll('#cast-recovery-dialog :is(h2, p, button:not(#cast-recovery-close))')].filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.tagName),
         buttons: ['cast-recovery-retry', 'cast-recovery-local', 'cast-recovery-close'].map(id => {
           const box = document.getElementById(id).getBoundingClientRect();
           return {id, height: box.height, left: box.left, right: box.right};

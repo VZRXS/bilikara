@@ -228,27 +228,28 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         },{source,projected});
         assert.equal(accepted,true,`${source} snapshot is accepted`);
         assert.equal(await remote.locator('#remote-ear-monitor').getAttribute('hidden')!==null,source==='public',`${source} snapshot applies ear-monitor visibility before any command response`);
-        await remote.evaluate(()=>{if(!openPlaybackSheet())throw Error('Playback sheet unavailable: '+JSON.stringify({modal:anotherRemoteModalIsOpen(),item:!!state.data.current_item}));});
-        await remote.locator('.playback-sheet-body:not([inert])').waitFor({state:'visible'});
+        // Casting settings belong to the menu's casting group and take no drawer space.
+        const openCasting=()=>remote.evaluate(()=>{setRemoteMenuOpen(true);const toggle=document.getElementById('ktv-menu-toggle');if(toggle.getAttribute('aria-expanded')!=='true')toggle.click();});
+        await openCasting();
         const card=remote.locator('[data-media-output="remote"]');await card.scrollIntoViewIfNeeded();
-        assert.equal(await card.evaluate(n=>n.parentElement.classList.contains('playback-sheet-settings-card')),true,'output is one section of the existing settings panel');
-        assert.equal(await card.evaluate(n=>{const s=getComputedStyle(n);return s.borderRadius==='0px'&&s.backgroundColor==='rgba(0, 0, 0, 0)'&&s.borderTopWidth==='0px';}),true,'output has no separate card surface');
-        assert.equal(await remote.locator('#remote-av-sync-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'1px','visible output shares the ordinary section divider');
+        assert.equal(await card.evaluate(n=>n.parentElement.id),'ktv-menu-content','output is one section of the menu casting group');
+        assert.equal(await card.evaluate(n=>{const s=getComputedStyle(n);return s.borderRadius==='0px'&&s.backgroundColor==='rgba(0, 0, 0, 0)'&&s.borderTopWidth==='1px';}),true,'output has a section rule and no separate card surface');
         assert.equal(await card.locator('.media-output-targets').isVisible(),false,'Remote never offers room target management');
         assert.equal(await card.locator('.experimental-label').isVisible(),true);
         await checkOutputHelp(remote,card);
         await card.locator('select').selectOption('gradual');await remote.waitForFunction(()=>state.data.media_output.offset_mode==='gradual');
         assert.deepEqual(remoteCalls.at(-1),{offset_mode:'gradual'});
+        const headingStyle=n=>{const s=getComputedStyle(n);return Object.fromEntries(['fontSize','fontWeight','lineHeight','letterSpacing','color','textTransform'].map(k=>[k,s[k]]));};
+        const useTheme=theme=>remote.evaluate(async theme=>{applyTheme(theme);await new Promise(requestAnimationFrame);
+          await Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished));},theme);
+        const outputHeadings={};
         for(const language of ['zh','en','ja']) {
           await remote.evaluate(language=>setLanguage(language),language);
           assert.equal(await card.evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
           assert.equal(await remote.locator('[data-media-output-latency]').evaluate(n=>n.closest('.remote-setting-header')!=null),true,'measured latency stays beside the delay heading');
           for(const theme of ['light','dark','blue']) {
-            await remote.evaluate(theme=>applyTheme(theme),theme);
-            const settingStyle=n=>{const s=getComputedStyle(n);return Object.fromEntries(['paddingTop','paddingRight','paddingBottom','paddingLeft','backgroundColor','borderRadius','gap'].map(k=>[k,s[k]]));};
-            assert.deepEqual(await card.evaluate(settingStyle),await remote.locator('#remote-av-sync-panel').evaluate(settingStyle),'output shares the surrounding settings section geometry and surface');
-            const headingStyle=n=>{const s=getComputedStyle(n);return Object.fromEntries(['fontSize','fontWeight','lineHeight','letterSpacing','color','textTransform'].map(k=>[k,s[k]]));};
-            assert.deepEqual(await card.locator('.media-output-heading').evaluate(headingStyle),await remote.locator('#remote-av-sync-panel .panel-tag').evaluate(headingStyle),'output heading reuses the existing settings label');
+            await useTheme(theme);
+            outputHeadings[language+theme]=await card.locator('.media-output-heading').evaluate(headingStyle);
             assert.deepEqual(await card.locator('.experimental-label').evaluate(headingStyle),await card.locator('.media-output-heading').evaluate(headingStyle),'experimental marker uses the same quiet label across languages and themes');
             assert.equal(await card.locator('.experimental-label').textContent(),await remote.evaluate(()=>t('purek.experimental')));
             assert.equal(await card.locator('.media-output-status').textContent(),await remote.evaluate(()=>t('mediaOutput.status.streaming')));
@@ -259,11 +260,28 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
           }
         }
         if(evidence)await remote.screenshot({path:path.join(evidence,`${engine.name()}-remote-${source}.png`),animations:'disabled'});
+        await remote.evaluate(()=>setRemoteMenuOpen(false));
+        await remote.evaluate(()=>{if(!openPlaybackSheet())throw Error('Playback sheet unavailable: '+JSON.stringify({modal:anotherRemoteModalIsOpen(),item:!!state.data.current_item}));});
+        await remote.locator('.playback-sheet-body:not([inert])').waitFor({state:'visible'});
+        // Compare rendered labels only: WebKit can report an outdated style for one inside the closed drawer.
+        for(const language of ['zh','en','ja'])for(const theme of ['light','dark','blue']) {
+          await remote.evaluate(language=>setLanguage(language),language);await useTheme(theme);
+          assert.deepEqual(outputHeadings[language+theme],await remote.locator('#remote-av-sync-panel .panel-tag').evaluate(headingStyle),'output heading reuses the existing settings label');
+        }
+        const notice=remote.locator('#playback-sheet-output-notice');
+        assert.equal(await notice.isVisible(),false,'ordinary casting adds nothing to the drawer');
+        assert.equal(await remote.locator('#playback-sheet [data-media-output="remote"]').count(),0);
+        assert.equal(await remote.locator('#remote-av-sync-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','AV delay stays the first drawer section while casting');
+        for(const [patch,key] of [[{file_regenerating:true},'mediaOutput.fileRegenerating'],[{room_handoff:{state:'yielded',can_yield:false,can_resume:false,error_code:null}},'cast.handoff.state.yielded'],[{status:'error',last_error:'cast_failed'},'mediaOutput.status.error']]) {
+          const message=await remote.evaluate(({patch,key})=>{window.ordinaryOutput=state.data.media_output;state.data.media_output={...ordinaryOutput,...patch};render();return t(key);},{patch,key});
+          assert.equal(await notice.textContent(),message,'the drawer explains held, pending or failed output in one line');
+          assert.equal(await notice.isVisible(),true);
+          await remote.evaluate(()=>{state.data.media_output=ordinaryOutput;render();});
+          assert.equal(await notice.isVisible(),false);
+        }
         await remote.setViewportSize({width:812,height:375});
         await remote.waitForFunction(()=>!state.playbackMetadataLayoutFrame&&getComputedStyle(document.querySelector('.playback-sheet-body')).gridTemplateColumns.split(' ').length===2);
-        await card.scrollIntoViewIfNeeded();
-        assert.equal(await remote.locator('.playback-sheet-secondary').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true,'merged network settings fit the independent landscape scroll owner');
-        await checkOutputHelp(remote,card);
+        assert.equal(await remote.locator('.playback-sheet-secondary').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true,'settings fit the independent landscape scroll owner');
         if(evidence)await remote.screenshot({path:path.join(evidence,`${engine.name()}-remote-${source}-landscape.png`),animations:'disabled'});
         await remote.setViewportSize({width:320,height:780});
         await remote.evaluate(()=>{state.data.media_output.target='local';render();});

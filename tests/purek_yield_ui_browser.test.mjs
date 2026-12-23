@@ -350,7 +350,7 @@ test('PUREK-YIELD real Host phone: 44px handoff targets in the management dialog
   await openHostDeviceTools(view);
   await until(view, () => state.data.media_output?.room_handoff?.can_resume, 'page has both choices');
   for (const node of await card(view).locator('.media-output-handoff-actions > button:visible').all())
-    assert.equal(Math.round((await node.boundingBox()).height), 44, 'My handoff action');
+    assert.deepEqual(await node.evaluate(n => [Math.round(n.getBoundingClientRect().height), getComputedStyle(n, '::after').height]), [30, '44px'], 'My handoff action');
   await view.locator('#purek-open').click();
   await view.locator('#purek-modal').waitFor({state: 'visible'});
   for (const language of ['zh', 'en', 'ja']) {
@@ -358,11 +358,11 @@ test('PUREK-YIELD real Host phone: 44px handoff targets in the management dialog
     await room(view).locator('.media-output-yield').scrollIntoViewIfNeeded();
     const boxes = await room(view).locator('.media-output-handoff-actions > button:visible').evaluateAll(nodes => nodes.map(node => {
       const r = node.getBoundingClientRect(), c = (node.closest('.purek-card') || document.documentElement).getBoundingClientRect();
-      return {height: r.height, inside: r.left >= c.left - 0.5 && r.right <= c.right + 0.5, label: node.textContent};
+      return {height: r.height, target: getComputedStyle(node, '::after').height, inside: r.left >= c.left - 0.5 && r.right <= c.right + 0.5, label: node.textContent};
     }));
     assert.equal(boxes.length, 2, `${language} both choices`);
     for (const box of boxes) {
-      assert.equal(Math.round(box.height), 44, `${language} ${box.label} 44px`);
+      assert.deepEqual([Math.round(box.height), box.target], [30, '44px'], `${language} ${box.label} 30px shape, 44px target`);
       assert.equal(box.inside, true, `${language} ${box.label} stays inside the dialog`);
     }
   }

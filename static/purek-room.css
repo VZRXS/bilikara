@@ -32,7 +32,6 @@
 #purek-open {position:relative;}
 /* The shared 30px settings pill has its own 44px hit region. Reserve that
    space in the wrapper so the target cannot overlap another control. */
-#purek-open::before {content:"";position:absolute;inset:auto 0;top:50%;height:44px;transform:translateY(-50%);}
 :root .purek-action { min-width: 0; height: 44px; min-height: 44px; padding: 0 16px; border-radius: var(--host-control-radius, 14px); font-size: 16px; line-height: 1; font-weight: 400; }
 :root .purek-primary:not(:disabled) { background: var(--primary-action-bg); color: var(--primary-action-color); }
 :root .purek-action:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
@@ -48,8 +47,7 @@
 #purek-modal .purek-card {
   --ktv-scanner-radius: 14px;
   width: min(440px, 100%);
-  max-height: calc(var(--legacy-vh, 1vh) * 100 - var(--purek-top-inset) - var(--purek-bottom-inset));
-  max-height: calc(100dvh - var(--purek-top-inset) - var(--purek-bottom-inset));
+  max-height: calc(var(--legacy-vh, 1dvh) * 100 - var(--purek-top-inset) - var(--purek-bottom-inset));
   box-sizing: border-box; display: grid; grid-template-rows: auto minmax(0,1fr) auto; gap: 12px;
 }
 #purek-modal .selection-modal-head { margin: 0; padding: 0; border: 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
@@ -181,7 +179,7 @@ dialog.cast-self-test:not([open]) {display:none;}
 .cast-self-test .confirm-source {min-width:0;margin:0;}
 :root:is([data-host-platform="android"],[data-host-platform="ios"]) dialog.cast-self-test {
   bottom:max(var(--mobile-dock-height,0px),var(--mobile-ime-height,0px));
-  max-height:calc(100dvh - max(var(--mobile-dock-height,0px),var(--mobile-ime-height,0px)) - 24px);
+  max-height:calc(var(--legacy-vh,1dvh) * 100 - max(var(--mobile-dock-height,0px),var(--mobile-ime-height,0px)) - 24px);
 }
 
 /* Decision 2: R1 receiver-free link check under the native pipeline test (Host only). */
