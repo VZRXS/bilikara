@@ -116,6 +116,71 @@ test('an unlocked conflict still retries exactly once; a locked delivery still a
   assert.deepEqual([last.command, last.picture], ['cast.set_device_picture', 'pure']);
 });
 
+test('what did not play in the test is off, with the reason and a way around it', async t => {
+  const page = await openManage(t);
+  const row = page.locator('[data-cast-device="one"]');
+  const disabled = () => page.evaluate(() => [...document.querySelectorAll('[data-cast-device="one"] :is([data-cast-mode],[data-cast-picture]):disabled')].map(b => b.dataset.castMode || b.dataset.castPicture));
+  const paint = profile => page.evaluate(({unlocked, profile}) => fixture.update({cast: {devices: {one: unlocked}, bit_rates: [8000, 4000, 12000], profiles: {one: profile}}}), {unlocked, profile});
+  await paint({tested: {composited: false, live: true, file: false}, refused: ['composited', 'file'], bit_rate: 8000, anyway: false});
+  assert.deepEqual(await disabled(), ['file', 'composited']);
+  assert.equal(await row.locator('.cast-found').innerText(), '上次测试：合成画面不可用 · 歌曲直播可用 · 歌曲文件不可用');
+  await row.locator('[data-cast-anyway]').click();
+  assert.deepEqual((await commands(page)).at(-1), {command: 'cast.use_anyway', device_key: 'one', anyway: true, revision: 5});
+  await page.evaluate(() => fixture.resolve(structuredClone(fixture.state.data)));
+  await page.waitForFunction(() => !document.querySelector('[data-cast-anyway]').hasAttribute('aria-busy'));
+  await paint({tested: {composited: false}, refused: [], bit_rate: 8000, anyway: true});
+  assert.deepEqual(await disabled(), []);
+  assert.equal(await row.locator('[data-cast-anyway]').isVisible(), false);
+  // Never tested: nothing is said and nothing is off.
+  await page.evaluate(unlocked => fixture.update({cast: {devices: {one: unlocked}, profiles: {}}}), unlocked);
+  assert.equal(await row.locator('.cast-found').isVisible(), false);
+  assert.deepEqual(await disabled(), []);
+});
+
+test('the bit rate belongs to the composited picture', async t => {
+  const page = await openManage(t);
+  const row = page.locator('[data-cast-device="one"]');
+  // Rows are built with the choices that Rust offers.
+  await page.evaluate(() => fixture.update({cast: {renderers: []}}));
+  const paint = (device, profiles) => page.evaluate(({device, profiles}) => fixture.update({cast: {renderers: [{device_key: 'one', label: 'Living room', preferences_persisted: true}], devices: {one: device}, bit_rates: [8000, 4000, 12000], profiles}}), {device, profiles});
+  await paint(unlocked, {});
+  assert.equal(await row.locator('.cast-rates').isVisible(), false);
+  await paint(locked, {});
+  assert.deepEqual(await row.locator('.cast-rates button').allInnerTexts(), ['4 Mbps', '8 Mbps', '12 Mbps']);
+  assert.equal(await row.locator('.cast-rates [aria-pressed="true"]').innerText(), '8 Mbps');
+  await row.locator('[data-cast-rate="12000"]').click();
+  assert.deepEqual((await commands(page)).at(-1), {command: 'cast.set_device_bit_rate', device_key: 'one', bit_rate: 12000, revision: 5});
+  await paint(locked, {one: {bit_rate: 12000, refused: []}});
+  assert.equal(await row.locator('.cast-rates [aria-pressed="true"]').getAttribute('data-cast-rate'), '12000');
+});
+
+test('a reported problem offers what asks less of the receiver, for this output only', async t => {
+  const page = await openManage(t);
+  const active = {phase: 'active', connected: true, owns_playback: true, generation: 1, selected: 'one', picture: 'composited', effective_mode: 'live', output_enabled: true};
+  const report = async safer => {
+    await page.locator('#cast-mark-problem').click();
+    await page.evaluate(safer => fixture.resolve({accepted: true, output: 1, safer}), safer);
+    await page.waitForFunction(() => !document.querySelector('#cast-mark-problem').hasAttribute('aria-busy'));
+  };
+  await page.evaluate(({active, locked}) => fixture.update({cast: {...active, devices: {one: locked}}}), {active, locked});
+  assert.equal(await page.locator('#cast-safer').isVisible(), false);
+  await report({picture: 'pure'});
+  assert.equal(await page.locator('#cast-safer-apply').innerText(), '改用纯媒体');
+  await page.locator('#cast-safer-apply').click();
+  const last = (await commands(page)).at(-1);
+  assert.deepEqual([last.command, last.device_key, last.picture], ['cast.set_device_picture', 'one', 'pure']);
+  await page.evaluate(() => fixture.resolve(structuredClone(fixture.state.data)));
+  await page.waitForFunction(() => document.querySelector('#cast-safer').hidden);
+  // Another output: the offer no longer fits.
+  await report({mode: 'file'});
+  assert.equal(await page.locator('#cast-safer-apply').innerText(), '改用文件');
+  await page.evaluate(() => fixture.update({cast: {effective_mode: 'file'}}));
+  assert.equal(await page.locator('#cast-safer').isVisible(), false);
+  // Nothing simpler is left.
+  await report(null);
+  assert.equal(await page.locator('#cast-safer').isVisible(), false);
+});
+
 test('a late reply older than a newer locked snapshot does not unlock the row', async t => {
   const page = await openManage(t);
   await device(unlocked)(page);

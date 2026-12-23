@@ -584,14 +584,101 @@ fn zero_capacity_preserves_aggregate_facts_and_bounds_actions_and_devices() {
     assert_eq!(r.diagnostics()["cast"]["dropped_devices"], 23);
 }
 
+/// What a receiver can do follows from what it got and what was seen.
+#[test]
+fn only_an_output_that_reached_the_receiver_counts_against_it() {
+    let answers = |video, audio, numbers| UserAnswers {
+        video,
+        audio,
+        synchronized: Answer::Unanswered,
+        numbers,
+    };
+    let played = answers(VideoAnswer::Normal, Answer::Yes, Some(1));
+    let black = answers(VideoAnswer::Black, Answer::No, None);
+    let run = |cells: &[(Cell, bool, UserAnswers)]| {
+        let t = trace(20);
+        for (cell, delivered, answers) in cells {
+            let id = t.begin_output(&context(), config(Some(*cell)));
+            let play = stage(Stage::Action(SoapAction::Play), Ok(()));
+            t.record_stage_at(None, Some(id), Duration::ZERO, &play);
+            if *delivered {
+                t.http_at(id, Duration::ZERO, &http(cast_http::HttpStage::Get));
+                t.http_at(id, Duration::ZERO, &http(cast_http::HttpStage::FirstByte));
+            }
+            t.complete_output(id, answers.clone());
+        }
+        t
+    };
+    let t = run(&[
+        (Cell::Composited, true, played.clone()),
+        (Cell::LiveA, true, black.clone()),
+        (Cell::FileA, true, played.clone()),
+    ]);
+    let e = t.evidence();
+    assert_eq!((e.composited, e.size_change), (Some(true), Some(false)));
+    assert_eq!((e.live, e.file, e.mp4), (Some(false), Some(true), None));
+    assert_eq!(e.any_live(), Some(true));
+    let report = t.report();
+    let receiver = &report.diagnostics()["cast_self_test"]["receiver"];
+    assert_eq!(receiver["size_change"], false);
+    assert!(receiver["mp4"].is_null());
+    // Nothing arrived, or nobody looked: nothing is known.
+    let unseen = UserAnswers::default();
+    let e = run(&[
+        (Cell::Composited, false, black.clone()),
+        (Cell::LiveA, true, unseen.clone()),
+    ])
+    .evidence();
+    assert_eq!(e, Default::default());
+    // Numbers without a song are silent, and that is no fault.
+    let mute = answers(VideoAnswer::Normal, Answer::Unanswered, Some(2));
+    let e = run(&[
+        (Cell::Composited, true, mute.clone()),
+        (Cell::LiveA, true, mute),
+    ])
+    .evidence();
+    assert_eq!(
+        (e.composited, e.size_change, e.live),
+        (Some(true), Some(true), None)
+    );
+    // The receiver's own word needs no eyes.
+    let t = trace(20);
+    let id = t.begin_output(&context(), config(Some(Cell::LiveA)));
+    t.transport_error(id);
+    t.complete_output(id, unseen);
+    assert_eq!(t.evidence().live, Some(false));
+}
+
+/// Live is what an ordinary cast uses: a file that also works is no reason to
+/// leave it.
+#[test]
+fn a_working_stream_is_preferred_to_a_working_file() {
+    let t = trace(20);
+    for cell in [Cell::LiveA, Cell::FileA] {
+        let id = t.begin_output(&context(), config(Some(cell)));
+        let answers = UserAnswers {
+            video: VideoAnswer::Normal,
+            audio: Answer::Yes,
+            synchronized: Answer::Yes,
+            numbers: None,
+        };
+        t.complete_output(id, answers);
+    }
+    let report = t.report();
+    let conclusion = &report.diagnostics()["cast_self_test"]["conclusion"];
+    assert_eq!(conclusion["learned_mode"], "live");
+    assert_eq!(conclusion["decision_row"], 2);
+}
+
 #[test]
 fn matrix_cells_survive_output_rotation_and_choose_first_matching_decision() {
     let cells = [
-        Cell::FileA,
-        Cell::FileB,
+        Cell::Composited,
         Cell::LiveA,
-        Cell::LiveB,
+        Cell::FileA,
         Cell::FileMp4A,
+        Cell::LiveB,
+        Cell::FileB,
     ];
     for (winner, row) in [
         (Cell::FileA, 1),
@@ -610,19 +697,21 @@ fn matrix_cells_survive_output_rotation_and_choose_first_matching_decision() {
                         video: VideoAnswer::Normal,
                         audio: Answer::Yes,
                         synchronized: Answer::Yes,
+                        numbers: None,
                     }
                 } else {
                     UserAnswers {
                         video: VideoAnswer::Black,
                         audio: Answer::No,
                         synchronized: Answer::Unanswered,
+                        numbers: None,
                     }
                 },
             );
         }
         let r = t.report();
         let st = &r.diagnostics()["cast_self_test"];
-        assert_eq!(st["cells"].as_array().unwrap().len(), 5);
+        assert_eq!(st["cells"].as_array().unwrap().len(), 6);
         assert_eq!(st["conclusion"]["decision_row"], row);
         for cell in st["cells"].as_array().unwrap() {
             for key in [
@@ -643,7 +732,7 @@ fn matrix_cells_survive_output_rotation_and_choose_first_matching_decision() {
                 assert!(cell.get(key).is_some(), "missing cell field {key}");
             }
         }
-        assert_eq!(r.diagnostics()["cast"]["dropped_outputs"], 3);
+        assert_eq!(r.diagnostics()["cast"]["dropped_outputs"], 4);
     }
     let t = trace(20);
     let id = t.begin_output(&context(), config(Some(Cell::FileA)));
@@ -892,6 +981,7 @@ fn loopback_discovery_registration_control_delivery_and_report_schema_v1() {
                 video: VideoAnswer::Normal,
                 audio: Answer::Yes,
                 synchronized: Answer::Yes,
+                numbers: None,
             },
         );
         for step in [
@@ -914,7 +1004,7 @@ fn loopback_discovery_registration_control_delivery_and_report_schema_v1() {
         let report = t.report();
         let d = report.diagnostics();
         assert_eq!(d["cast"]["schema_version"], 1);
-        assert_eq!(d["cast_self_test"]["schema_version"], 1);
+        assert_eq!(d["cast_self_test"]["schema_version"], 2);
         for field in [
             "metadata",
             "environment",

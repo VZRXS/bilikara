@@ -125,6 +125,22 @@
   }
   // Rust's per-device projection: a composited picture fixes the delivery.
   const deliveryLocked=device_key=>cast().devices?.[device_key]?.delivery_locked==="composited";
+  // After "something is wrong": less work for the receiver and this machine.
+  // The offer ends with the output that it was made for.
+  let safer=null;
+  const saferContext=()=>JSON.stringify([cast().selected,cast().connected===true,cast().picture,cast().effective_mode]);
+  function offerSafer(choice){
+    safer=choice&&cast().selected?{choice,device_key:cast().selected,context:saferContext()}:null;
+    paintSafer();
+  }
+  function paintSafer(){
+    if(safer&&safer.context!==saferContext())safer=null;
+    const apply=byId("cast-safer-apply"),name=safer?.choice.picture?"cast.picture.pure":"cast.mode.file";
+    byId("cast-safer").hidden=!safer;
+    text(byId("cast-safer-text"),safer?t("cast.safer.text",{name:t(name)}):"");
+    text(apply,safer?t(actions.has(apply)?"cast.working":"cast.safer.apply",{name:t(name)}):"");
+    apply.disabled=pending||actions.has(apply)||Boolean(cast().busy);
+  }
   async function setDeviceMode(device_key,mode,command="cast.set_device_mode",field="mode"){
     const post=()=>request("/api/cast/command",{command,device_key,[field]:mode,revision:state.data.revision});
     let value;
@@ -373,6 +389,7 @@
     mark.hidden=!(value.generation>0&&(value.connected||value.phase==="recovering"||waitingForNetwork()))||Boolean(value.self_test?.running);
     mark.disabled=pending||actions.has(mark);
     text(mark,t(actions.has(mark)?"cast.working":"cast.markProblem"));
+    paintSafer();
     const cancel=byId("cast-cancel-operation");
     cancel.hidden=!switching()&&(canReconnectFresh()||!["discovering","connecting","recovering"].includes(value.phase));
     cancel.disabled=actions.has(cancel)||(value.phase==="recovering"&&!value.auto_reconnect);
@@ -403,9 +420,11 @@
       let row=rows.get(device.device_key);
       if(!row){
         row=document.createElement("section");row.className="cast-device";row.dataset.castDevice=device.device_key;
-        row.innerHTML='<div class="cast-room-line"><h4></h4><button type="button" class="toolbar-button cast-action" data-cast-connect></button></div><p class="cast-mode-label"></p><div class="request-subview-tabs cast-modes" role="group"></div><p class="cast-mode-label cast-picture-label"></p><div class="request-subview-tabs cast-pictures" role="group"></div><p class="cast-mode-label cast-picture-hint" hidden></p><button type="button" class="toolbar-button cast-action" data-cast-compatibility-test hidden></button>';
+        row.innerHTML='<div class="cast-room-line"><h4></h4><button type="button" class="toolbar-button cast-action" data-cast-connect></button></div><p class="cast-mode-label"></p><div class="request-subview-tabs cast-modes" role="group"></div><p class="cast-mode-label cast-picture-label"></p><div class="request-subview-tabs cast-pictures" role="group"></div><p class="cast-mode-label cast-picture-hint" hidden></p><p class="cast-mode-label cast-rate-label"></p><div class="request-subview-tabs cast-rates" role="group"></div><p class="cast-mode-label cast-found" hidden></p><button type="button" class="toolbar-button cast-action" data-cast-anyway hidden></button><button type="button" class="toolbar-button cast-action" data-cast-compatibility-test hidden></button>';
         row.querySelector("[data-cast-connect]").dataset.castConnect=device.device_key;
         for(const mode of ["auto","file","live"]){const button=document.createElement("button");button.type="button";button.dataset.castMode=mode;row.querySelector(".cast-modes").append(button);}
+        for(const rate of value.bit_rates||[]){const button=document.createElement("button");button.type="button";button.dataset.castRate=rate;row.querySelector(".cast-rates").append(button);}
+        row.querySelector(".cast-rates").append(...[...row.querySelector(".cast-rates").children].sort((a,b)=>a.dataset.castRate-b.dataset.castRate));
         for(const picture of ["pure","composited"]){const button=document.createElement("button");button.type="button";button.dataset.castPicture=picture;row.querySelector(".cast-pictures").append(button);}
         rows.set(device.device_key,row);byId("cast-devices").append(row);
       }
@@ -422,14 +441,16 @@
       const preference=value.devices?.[device.device_key]||{},picture=preference.picture||"pure";
       const locked=deliveryLocked(device.device_key);
       const shown=locked&&["file","live"].includes(preference.effective_mode)?preference.effective_mode:preference.mode||"auto";
+      // Rust names what did not play in this receiver's test.
+      const profile=value.profiles?.[device.device_key],refusedHere=profile?.refused||[];
       for(const button of row.querySelectorAll("[data-cast-mode]")){
-        button.disabled=Boolean(preferencesBlocked||locked);button.setAttribute("aria-pressed",String(shown===button.dataset.castMode));
+        button.disabled=Boolean(preferencesBlocked||locked||refusedHere.includes(button.dataset.castMode));button.setAttribute("aria-pressed",String(shown===button.dataset.castMode));
         text(button,t(actions.has(button)?"cast.working":`cast.mode.${button.dataset.castMode}`));
       }
       const pictureLabel=t("cast.picture");
       text(row.querySelector(".cast-picture-label"),pictureLabel);row.querySelector(".cast-pictures").setAttribute("aria-label",pictureLabel);
       for(const button of row.querySelectorAll("[data-cast-picture]")){
-        button.disabled=Boolean(preferencesBlocked);button.setAttribute("aria-pressed",String(picture===button.dataset.castPicture));
+        button.disabled=Boolean(preferencesBlocked||refusedHere.includes(button.dataset.castPicture));button.setAttribute("aria-pressed",String(picture===button.dataset.castPicture));
         text(button,t(actions.has(button)?"cast.working":`cast.picture.${button.dataset.castPicture}`));
       }
       // The connected receiver: why a composited picture fell back, or what
@@ -440,6 +461,19 @@
       const hintText=refused||(lacking.length?t("cast.capability.missingComposited").replace("{list}",lacking.map(key=>t(`cast.capability.${key}`)).join(" / ")):"")||(locked?t("cast.deliveryLockedComposited"):"");
       text(hint,hintText);hint.hidden=!hintText;
       if(!hint.id)hint.id=`cast-picture-hint-${++hintIds}`;
+      const rates=row.querySelector(".cast-rates"),rateLabel=row.querySelector(".cast-rate-label");
+      rates.hidden=rateLabel.hidden=picture!=="composited"||!rates.childElementCount;
+      text(rateLabel,t("cast.rate"));rates.setAttribute("aria-label",t("cast.rate"));
+      const chosenRate=String(profile?.bit_rate||value.bit_rates?.[0]);
+      for(const button of rates.querySelectorAll("button")){
+        button.disabled=Boolean(preferencesBlocked);button.setAttribute("aria-pressed",String(chosenRate===button.dataset.castRate));
+        text(button,actions.has(button)?t("cast.working"):`${button.dataset.castRate/1000} Mbps`);
+      }
+      const found=row.querySelector(".cast-found"),tested=window.BilikaraCastSelfTest?.findings(t,profile?.tested)||"";
+      text(found,tested?t("cast.found.line",{list:tested}):"");found.hidden=!tested;
+      const anyway=row.querySelector("[data-cast-anyway]");
+      anyway.hidden=!refusedHere.length;anyway.disabled=Boolean(preferencesBlocked);
+      text(anyway,t(actions.has(anyway)?"cast.working":"cast.useAnyway"));
       const modes=row.querySelector(".cast-modes");
       if(locked&&hintText)modes.setAttribute("aria-describedby",hint.id);else modes.removeAttribute("aria-describedby");
     }
@@ -560,6 +594,8 @@
     if(running)value=t("mediaOutput.pipelineCheck.running");
     else if(result&&pipelineContext===context){
       if(result.ok===true){
+        // How fast this machine is stays readable; that the link works does not.
+        if("machine" in result)value=window.BilikaraCastSelfTest?.machine(t,result.machine)||"";
         const key=JSON.stringify(result);
         if(key!==pipelineResultKey)setAppMessage(t(result.sample_b==="verified"?"mediaOutput.pipelineCheck.passed":"mediaOutput.pipelineCheck.passedNoSample"));
         pipelineResultKey=key;
@@ -852,8 +888,15 @@
   });
   discoverButton.addEventListener("click",event=>void action(event.currentTarget,()=>castAction("discover")));
   byId("cast-mark-problem").addEventListener("click",event=>void action(event.currentTarget,async()=>{
-    await request("/api/cast/mark-problem");
+    const value=await request("/api/cast/mark-problem");
     setAppMessage(t("cast.problemMarked"));
+    offerSafer(value?.safer);
+  }));
+  byId("cast-safer-apply").addEventListener("click",event=>void action(event.currentTarget,async()=>{
+    const {device_key,choice}=safer;
+    if(choice.picture)await setDeviceMode(device_key,choice.picture,"cast.set_device_picture","picture");
+    else await setDeviceMode(device_key,choice.mode);
+    offerSafer(null);
   }));
   function cancelCastOperation() {
     const scan=discovering()||switching()&&cast().phase==="idle";
@@ -884,6 +927,8 @@
     if(button.hasAttribute("data-cast-compatibility-test")){selfTest?.open(button,row.dataset.castDevice);return;}
     void action(button,()=>button.dataset.castMode?setDeviceMode(row.dataset.castDevice,button.dataset.castMode)
       :button.dataset.castPicture?setDeviceMode(row.dataset.castDevice,button.dataset.castPicture,"cast.set_device_picture","picture")
+      :button.dataset.castRate?setDeviceMode(row.dataset.castDevice,Number(button.dataset.castRate),"cast.set_device_bit_rate","bit_rate")
+      :button.hasAttribute("data-cast-anyway")?setDeviceMode(row.dataset.castDevice,true,"cast.use_anyway","anyway")
       :castAction("connect",{device_key:row.dataset.castDevice}));
   });
   document.addEventListener("keydown",event=>{

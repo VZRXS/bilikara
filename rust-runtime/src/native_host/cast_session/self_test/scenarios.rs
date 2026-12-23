@@ -171,6 +171,7 @@ fn scenario(name: &str) -> Value {
             receive,
             self_test::runner::Timing {
                 scan_before: Duration::ZERO,
+                scan_chosen: Duration::ZERO,
                 scan_after: Duration::ZERO,
                 playback: if name == "no_pull" {
                     Duration::from_millis(10_050)
@@ -255,6 +256,10 @@ fn scenario(name: &str) -> Value {
                 let cell = state["cell"].as_str().unwrap();
                 let yes = match name {
                     "no_pull" | "decode" => false,
+                    "file_only" => cell == "file_a",
+                    "composited_only" => cell == "composited",
+                    // About reads of a file that takes a while to send.
+                    "concurrent" | "different_peer" => cell == "file_b",
                     "uniform_file" => cell == "file_b",
                     "uniform_live" => cell == "live_b",
                     "mp4" => cell == "file_mp4_a",
@@ -268,6 +273,7 @@ fn scenario(name: &str) -> Value {
                     },
                     audio: if yes { Answer::Yes } else { Answer::No },
                     synchronized: Answer::Yes,
+                    numbers: (cell == "composited" && yes).then_some(2),
                 };
                 let body = json!({"generation":1,"cell":cell,"question_id":state["question_id"],"answers":answer});
                 if name == "success" {
@@ -317,7 +323,7 @@ fn scenario(name: &str) -> Value {
         name,
         "success" | "uniform_file" | "uniform_live" | "mp4" | "live_only"
     ) {
-        let mp4 = result["cells"][4]["skip_reason"].is_null();
+        let mp4 = cell(result, "file_mp4_a")["skip_reason"].is_null();
         assert_eq!(
             self_test::tests::mux_count(),
             if mp4 { 2 } else { 1 },
@@ -359,9 +365,9 @@ fn scenario(name: &str) -> Value {
             "{name}: B must actually prepare"
         );
     }
-    assert_eq!(result["schema_version"], 1);
+    assert_eq!(result["schema_version"], 2);
     assert_eq!(result["steps"].as_array().unwrap().len(), 8);
-    assert_eq!(result["cells"].as_array().unwrap().len(), 5);
+    assert_eq!(result["cells"].as_array().unwrap().len(), 6);
     assert!(
         result["cells"]
             .as_array()
@@ -386,7 +392,7 @@ fn scenario(name: &str) -> Value {
                 prefs
                     .devices
                     .values()
-                    .any(|d| d.learned_mode == Some(LearnedMode::File)
+                    .any(|d| d.learned_mode == Some(LearnedMode::Live)
                         && d.learned_variant == Some(Variant::Original))
             );
         }
@@ -400,7 +406,7 @@ fn scenario(name: &str) -> Value {
         .unwrap();
         assert_eq!(
             read["diagnostics"]["cast_self_test"]["conclusion"]["decision_row"],
-            1
+            2
         );
         assert!(
             self_test::route(
@@ -437,7 +443,7 @@ fn scenario(name: &str) -> Value {
         assert_eq!(
             serde_json::from_slice::<Value>(&saved).unwrap()["diagnostics"]["cast_self_test"]["conclusion"]
                 ["decision_row"],
-            1
+            2
         );
         let zip =
             crate::native_host::diagnostics::package(&host.context, &host.identity, &json!({}))
@@ -465,6 +471,11 @@ fn scenario(name: &str) -> Value {
         assert_eq!(result["metadata"]["cancelled"], name == "cancel");
     }
     value
+}
+
+fn cell<'a>(result: &'a Value, name: &str) -> &'a Value {
+    let mut cells = result["cells"].as_array().unwrap().iter();
+    cells.find(|c| c["cell"] == name).unwrap()
 }
 
 fn privacy(text: &str) {
@@ -498,9 +509,10 @@ fn privacy(text: &str) {
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real T3 mux + loopback receiver"]
 fn self_test_success_and_decision_rows_one_to_five() {
     for (name, row) in [
-        ("success", 1),
-        ("no_udn", 1),
+        ("success", 2),
+        ("no_udn", 2),
         ("live_only", 2),
+        ("file_only", 1),
         ("uniform_file", 3),
         ("uniform_live", 4),
         ("mp4", 5),
@@ -517,11 +529,11 @@ fn self_test_success_and_decision_rows_one_to_five() {
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; real T3 mux + loopback receiver"]
 fn self_test_control_failures_are_independent_and_reports_complete() {
     for (name, row) in [
-        ("stop_fault", 1),
+        ("stop_fault", 2),
         ("set_fault", 9),
         ("play_fault", 9),
         ("empty", 12),
-        ("registration_rejected", 1),
+        ("registration_rejected", 2),
     ] {
         let report = scenario(name);
         assert_eq!(
@@ -552,16 +564,21 @@ fn self_test_missing_bad_samples_and_unanswered_continue() {
         let report = scenario(name);
         let cells = report["cast_self_test"]["cells"].as_array().unwrap();
         if name == "bad_b" {
-            assert_eq!(cells[1]["skip_reason"], "sample_integrity_failed");
-            assert_eq!(cells[3]["skip_reason"], "sample_integrity_failed");
+            for name in ["live_b", "file_b"] {
+                let cell = cell(&report["cast_self_test"], name);
+                assert_eq!(cell["skip_reason"], "sample_integrity_failed");
+            }
         }
         if matches!(name, "no_sample_root" | "missing_b") {
-            assert_eq!(cells[1]["skip_reason"], "sample_unavailable");
-            assert_eq!(cells[3]["skip_reason"], "sample_unavailable");
+            for name in ["live_b", "file_b"] {
+                let cell = cell(&report["cast_self_test"], name);
+                assert_eq!(cell["skip_reason"], "sample_unavailable");
+            }
         }
         if matches!(name, "bad_a" | "bad_audio" | "no_cache") {
-            assert!(!cells[0]["skip_reason"].is_null());
-            assert!(!cells[2]["skip_reason"].is_null());
+            for name in ["live_a", "file_a"] {
+                assert!(!cell(&report["cast_self_test"], name)["skip_reason"].is_null());
+            }
         }
         if name == "unanswered" {
             assert!(cells.iter().all(|c| c["skip_reason"].is_null()));
@@ -675,9 +692,12 @@ fn android_sample_assets_lifecycle_and_b_only_failures() {
         _ => None,
     };
     if case != "cancel" {
-        for (index, cell) in cells.iter().take(4).enumerate() {
-            if let Some(reason) = reason.filter(|_| index % 2 == 1) {
-                assert_eq!(cell["skip_reason"], reason);
+        for cell in cells {
+            let name = cell["cell"].as_str().unwrap();
+            if name.ends_with("_b") {
+                assert_eq!(cell["skip_reason"], reason.unwrap_or("not_needed"));
+            } else if name.starts_with("file") {
+                assert_eq!(cell["skip_reason"], "not_needed");
             } else {
                 assert!(
                     cell["skip_reason"].is_null(),
@@ -715,27 +735,20 @@ fn self_test_pull_observations_preserve_peer_and_concurrency_facts() {
         }
         let report = scenario(name);
         let cells = report["cast_self_test"]["cells"].as_array().unwrap();
+        let file = cell(&report["cast_self_test"], "file_b");
         if name == "no_pull" {
             assert!(cells.iter().all(|c| c["http"]["get"] == 0));
             assert_eq!(report["cast_self_test"]["conclusion"]["decision_row"], 7);
         }
         if name == "different_peer" {
-            assert_eq!(
-                cells[1]["observations"]["source_matches_description"],
-                false
-            );
-            assert!(cells[1]["observations"]["source_same_subnet_24"].is_null());
+            assert_eq!(file["observations"]["source_matches_description"], false);
+            assert!(file["observations"]["source_same_subnet_24"].is_null());
         }
         if name == "concurrent" {
+            assert!(file["observations"]["over_client_limit"].as_u64().unwrap() >= 1);
+            assert!(file["observations"]["last_byte_ms"].as_u64().unwrap() > 0);
             assert!(
-                cells[1]["observations"]["over_client_limit"]
-                    .as_u64()
-                    .unwrap()
-                    >= 1
-            );
-            assert!(cells[1]["observations"]["last_byte_ms"].as_u64().unwrap() > 0);
-            assert!(
-                cells[1]["observations"]["maximum_concurrent_get"]
+                file["observations"]["maximum_concurrent_get"]
                     .as_u64()
                     .unwrap()
                     >= 2
@@ -822,6 +835,7 @@ fn self_test_start_api_freezes_report_before_handoff_playback() {
     );
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut answered = std::collections::HashSet::new();
+    let mut asked = Vec::new();
     loop {
         assert!(
             Instant::now() < deadline,
@@ -837,6 +851,7 @@ fn self_test_start_api_freezes_report_before_handoff_playback() {
             "self-test ended before handoff: {state}"
         );
         if state["question"] == true && answered.insert(state["question_id"].as_u64().unwrap()) {
+            asked.push(state["cell"].as_str().unwrap().to_owned());
             host.post(
                 "/api/cast/self-test/answer",
                 json!({"generation":1,"question_id":state["question_id"],"cell":state["cell"],
@@ -846,7 +861,8 @@ fn self_test_start_api_freezes_report_before_handoff_playback() {
         }
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(answered.len(), 4, "all four matrix cells must execute");
+    // Both came through: no further question is needed.
+    assert_eq!(asked, ["composited", "live_a"]);
     host.post(
         "/api/cast/self-test/handoff",
         json!({"generation":1,"start_casting":true}),
@@ -1398,10 +1414,18 @@ fn pipeline_check_runs_once_reports_sample_b_and_cancels_with_local_output() {
     let done = wait_long(&host, "pipeline check", |s| {
         s["cast"]["pipeline_running"] == false
     });
+    let mut result = done["cast"]["pipeline_result"].clone();
+    let machine = result.as_object_mut().unwrap().remove("machine").unwrap();
     assert_eq!(
-        done["cast"]["pipeline_result"],
+        result,
         json!({"ok":true,"first_byte":true,"sample_b":"verified"})
     );
+    assert!(machine["speed_milli"].as_u64().unwrap() > 0, "{machine}");
+    assert_eq!(
+        (&machine["fps"], &machine["with_song"]),
+        (&json!(30), &json!(true))
+    );
+    assert!(["too_slow", "tight", "enough", "ample"].contains(&machine["speed"].as_str().unwrap()));
     assert_eq!(
         done["cast"]["operation_id"], 0,
         "the check is not a cast operation"

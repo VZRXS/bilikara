@@ -12,6 +12,9 @@ use std::{collections::HashSet, time::Instant};
 #[derive(Clone, Copy)]
 pub(crate) struct Timing {
     pub scan_before: Duration,
+    /// The same for a device that was already chosen: its answer only shows
+    /// in the report whether discovery works here.
+    pub scan_chosen: Duration,
     pub scan_after: Duration,
     pub playback: Duration,
     pub question_after: Duration,
@@ -24,6 +27,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             scan_before: Duration::from_secs(15),
+            scan_chosen: Duration::from_secs(4),
             scan_after: Duration::from_secs(5),
             playback: Duration::from_secs(20),
             question_after: Duration::from_secs(15),
@@ -199,7 +203,11 @@ pub(super) async fn run(
     step(&trace, Stage::S0, since, Outcome::Complete, &cancel);
 
     let since = begin(generation, Stage::S1);
-    let before = scan(&trace, connection, timing.scan_before, &cancel).await;
+    let window = match &request.renderer {
+        Some(_) if request.qr.is_none() => timing.scan_chosen,
+        _ => timing.scan_before,
+    };
+    let before = scan(&trace, connection, window, &cancel).await;
     refresh_android_network(generation, &trace, &mut environment);
     let scan_duration = since.elapsed();
     step(&trace, Stage::S1, since, Outcome::Complete, &cancel);
@@ -307,7 +315,7 @@ pub(super) async fn run(
                 Some(ip.octets()[..3] == renderer.local_address.octets()[..3]);
             environment.exit_address_class = Some(diag::address_class(renderer.local_address));
         }
-        trace.environment(environment);
+        trace.environment(environment.clone());
         let _ = with_app(|app| {
             let cast = &mut app.native().cast;
             if cast.self_test.generation == generation {
@@ -379,6 +387,34 @@ pub(super) async fn run(
     );
 
     let since = begin(generation, Stage::S5);
+    // First and alone: it also measures this machine.
+    let cards = if control.is_some() {
+        let bit_rate = target.as_ref().map_or(profiles::BIT_RATES[0], |r| {
+            let key = renderer_key(r);
+            let rate = with_app(|app| Ok(app.native().cast.profiles.bit_rate(&key)));
+            rate.unwrap_or(profiles::BIT_RATES[0])
+        });
+        let receiver = super::super::State {
+            protocol_state: Some(protocol),
+            sink_protocols: sinks.clone(),
+            ..Default::default()
+        };
+        let mpeg2 = receiver.receiver_capabilities()["declared"]["mpeg2"] != "no";
+        samples::cards(context.clone(), bit_rate, mpeg2, &cancel).await
+    } else {
+        Err(SkipReason::NoReceiver)
+    };
+    let numbers = cards.as_ref().map_or(0, |(_, numbers, _)| *numbers);
+    let silent = cards.as_ref().is_ok_and(|(.., machine)| !machine.with_song);
+    if let Ok((_, _, machine)) = &cards {
+        environment.machine = Some(machine.clone());
+        trace.environment(environment);
+    }
+    let cards = cards.map(|(sample, ..)| sample);
+    update(generation, |s| {
+        s.numbers = numbers;
+        s.silent = silent;
+    });
     let session = CastSession::new(&context.cache_root, media::MAX_BYTES)
         .map(Arc::new)
         .ok();
@@ -422,26 +458,28 @@ pub(super) async fn run(
         route: None,
     };
     let device = target.as_ref().map(|r| &r.context).unwrap_or(&unknown);
-    let mut visible = false;
+    // The song came through, picture and sound: no way out is needed.
+    let mut played = false;
     let mut sync_asked = false;
     for cell in [
-        Cell::FileA,
-        Cell::FileB,
+        Cell::Composited,
         Cell::LiveA,
-        Cell::LiveB,
+        Cell::FileA,
         Cell::FileMp4A,
+        Cell::LiveB,
+        Cell::FileB,
     ] {
         update(generation, |s| {
             s.cell = Some(cell);
             s.question = false;
         });
-        let sample = if matches!(cell, Cell::FileB | Cell::LiveB) {
-            &b
-        } else {
-            &a
+        let sample = match cell {
+            Cell::Composited => &cards,
+            Cell::FileB | Cell::LiveB => &b,
+            _ => &a,
         };
         let mode = match cell {
-            Cell::LiveA | Cell::LiveB => diag::Mode::Live,
+            Cell::Composited | Cell::LiveA | Cell::LiveB => diag::Mode::Live,
             Cell::FileMp4A => diag::Mode::FileMp4,
             _ => diag::Mode::File,
         };
@@ -473,12 +511,12 @@ pub(super) async fn run(
         }
         let skip = if cancel.is_cancelled() {
             Some(SkipReason::Cancelled)
-        } else if cell == Cell::FileMp4A && visible {
-            Some(SkipReason::NotNeeded)
         } else if matches!(cell, Cell::FileB | Cell::LiveB) && sample.is_err() {
             // Preserve the offline sample failure even without a receiver. A
             // storage/copy failure must explain only B; A keeps its own result.
             sample.as_ref().err().copied()
+        } else if played {
+            Some(SkipReason::NotNeeded)
         } else if control.is_none() {
             Some(SkipReason::NoReceiver)
         } else {
@@ -489,7 +527,7 @@ pub(super) async fn run(
             continue;
         }
         let sample = sample.as_ref().unwrap();
-        let file = if matches!(cell, Cell::LiveA | Cell::LiveB) {
+        let file = if mode == diag::Mode::Live {
             Ok(Media::Live(sample.clone()))
         } else {
             samples::remux(
@@ -512,7 +550,7 @@ pub(super) async fn run(
                 continue;
             }
         };
-        let answer = play_cell(
+        let mut answer = play_cell(
             control.as_ref().unwrap(),
             &trace,
             connection,
@@ -530,7 +568,8 @@ pub(super) async fn run(
                         chrono::Utc::now().timestamp_millis()
                             + timing.answer_timeout.as_millis() as i64
                     });
-                    s.ask_sync = !sync_asked;
+                    // The numbers cover the singer.
+                    s.ask_sync = !sync_asked && cell != Cell::Composited;
                 })
             },
         )
@@ -539,8 +578,12 @@ pub(super) async fn run(
             answer.video,
             diag::VideoAnswer::Normal | diag::VideoAnswer::Stuttering
         );
-        visible |= picture;
-        sync_asked |= picture;
+        // Only pictures that carry numbers can be read, and both of them.
+        if cell != Cell::Composited || numbers < 2 {
+            answer.numbers = None;
+        }
+        played |= cell != Cell::Composited && picture && answer.audio == diag::Answer::Yes;
+        sync_asked |= picture && cell != Cell::Composited;
         trace.complete_output(output, answer);
         tokio::select! {_ = cancel.cancelled()=>{},_ = tokio::time::sleep(timing.between)=>{}}
     }
@@ -571,7 +614,7 @@ pub(super) async fn run(
     if !cancel.is_cancelled()
         && let Some(renderer) = &target
     {
-        learn(generation, renderer, &trace);
+        learn(&context.directory, generation, renderer, &trace);
     }
     step(&trace, Stage::S7, since, Outcome::Complete, &cancel);
     if keep {
@@ -876,6 +919,9 @@ async fn observe(
             let advanced = current.zip(previous).map(|(a, b)| a > b);
             if let Ok(state) = transport.result {
                 trace.transport(output, state, advanced);
+                if client.transport_error() {
+                    trace.transport_error(output);
+                }
             }
             if current.is_some() {
                 previous = current;

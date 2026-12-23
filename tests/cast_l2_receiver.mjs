@@ -127,8 +127,13 @@ try{
   await f.client.api('/api/cast/command',{command:'cast.set_device_mode',device_key:device,revision:s.revision,mode:'live'});
   s=await f.state();
   assert.equal(f.uri,uri,'changing the pure delivery preference does not restart a composited show');
+  // An encoder keeps the rate it began with: another rate is another show.
+  await f.client.api('/api/cast/command',{command:'cast.set_device_bit_rate',device_key:device,revision:s.revision,bit_rate:4000});
+  s=await waitFor(async()=>{const s=await f.state();return f.uri!==uri&&s.media_output.pipeline_level==='L2'&&!s.media_output.busy&&s;},'a show with the chosen bit rate',30000);
+  assert.equal(s.current_item.id,third,'the song goes on');
+  const slower=f.uri;
   await f.client.api('/api/cast/command',{command:'cast.set_device_picture',device_key:device,revision:s.revision,picture:'pure'});
-  s=await waitFor(async()=>{const s=await f.state();return s.cast.picture==='pure'&&!s.media_output.busy&&s.media_output.pipeline_level!=='L2'&&f.uri!==uri&&s;},'pure picture again',30000);
+  s=await waitFor(async()=>{const s=await f.state();return s.cast.picture==='pure'&&!s.media_output.busy&&s.media_output.pipeline_level!=='L2'&&f.uri!==slower&&s;},'pure picture again',30000);
   assert.equal(s.media_output.composite_encoder,null);assert.equal(s.cast.devices[device].picture,'pure');
   const {headers}=await transfer(f.uri,{method:'HEAD'});
   assert.equal(headers['accept-ranges'],'none','pure media uses the saved live delivery mode instead of the mode at connect time');

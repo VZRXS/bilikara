@@ -910,6 +910,16 @@ pub fn parse_transport_info(source: &str) -> Result<TransportState, PolicyError>
     })
 }
 
+/// `CurrentTransportStatus`: a receiver that accepted an address and then
+/// could not play it often says so only here.
+pub fn transport_error(source: &str) -> bool {
+    response_fields(source, SoapAction::GetTransportInfo).is_ok_and(|fields| {
+        fields.iter().any(|(name, value)| {
+            name == "CurrentTransportStatus" && value.eq_ignore_ascii_case("ERROR_OCCURRED")
+        })
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositionInfo {
     pub position: Option<Duration>,

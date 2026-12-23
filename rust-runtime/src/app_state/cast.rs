@@ -2,6 +2,8 @@
 use super::*;
 pub(super) mod pacing;
 #[cfg(feature = "native-host")]
+pub(crate) mod profiles;
+#[cfg(feature = "native-host")]
 pub(crate) mod session_ends;
 pub(super) mod storage;
 use std::collections::BTreeMap;
@@ -258,6 +260,28 @@ impl AppState {
 
 #[cfg(feature = "native-host")]
 impl AppState {
+    /// Changes what is known about a receiver, once it is on disk.
+    pub(crate) fn cast_change_profile(
+        &mut self,
+        directory: &std::path::Path,
+        key: &str,
+        change: impl FnOnce(&mut profiles::Profile, i64),
+    ) -> Result<(), crate::native_host::ApiError> {
+        let now = chrono::Utc::now().timestamp();
+        let mut next = self.native_session.cast.profiles.clone();
+        next.change(key, now, |profile| change(profile, now));
+        next.save(directory).map_err(|_| {
+            crate::native_host::ApiError::new(
+                503,
+                "persistence_error",
+                "Cannot persist receiver profiles",
+            )
+        })?;
+        self.native_session.cast.profiles = next;
+        self.native_session.revision += 1;
+        Ok(())
+    }
+
     /// A diagnostic record. The store's writer persists it outside this lock
     /// once native startup is Ready; until then it stays in memory.
     pub(crate) fn cast_record_session_end(&mut self, record: session_ends::Record) {

@@ -10,6 +10,10 @@ use dlna_policy::{
     lan_url, lan_web_url, parse_position_info, parse_sink_protocol_info, parse_transport_info,
     parse_volume, service_version, soap_envelope, validate_route_source, validate_soap_response,
 };
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProtocolInfoState {
@@ -61,6 +65,8 @@ pub struct ControlClient {
     renderer: Renderer,
     client: reqwest::Client,
     policy: NetworkPolicy,
+    /// Of the last transport query (`CurrentTransportStatus`).
+    transport_error: Arc<AtomicBool>,
 }
 
 impl ControlClient {
@@ -148,7 +154,12 @@ impl ControlClient {
             client: http_client(renderer.local_address, timeout)?,
             renderer,
             policy,
+            transport_error: Arc::default(),
         })
+    }
+
+    pub fn transport_error(&self) -> bool {
+        self.transport_error.load(Ordering::Relaxed)
     }
 
     pub fn renderer(&self) -> &Renderer {
@@ -725,11 +736,14 @@ impl ControlClient {
         &self,
         cancel: &CancellationToken,
     ) -> Operation<TransportState> {
-        parsed(
-            self.transport(SoapAction::GetTransportInfo, &[("InstanceID", "0")], cancel)
-                .await,
-            parse_transport_info,
-        )
+        let operation = self
+            .transport(SoapAction::GetTransportInfo, &[("InstanceID", "0")], cancel)
+            .await;
+        if let Ok(body) = &operation.result {
+            self.transport_error
+                .store(dlna_policy::transport_error(body), Ordering::Relaxed);
+        }
+        parsed(operation, parse_transport_info)
     }
     pub async fn get_position_info(&self, cancel: &CancellationToken) -> Operation<PositionInfo> {
         self.position_for("", None, cancel).await.0

@@ -212,8 +212,8 @@ fn discovery_target_cross_references_require_explicit_t8_matches() {
 }
 
 #[test]
-fn decision_row_three_accepts_both_b_modes_and_row_four_remains_reachable() {
-    for (file_b, live_b, row) in [(true, true, 3), (true, false, 3), (false, true, 4)] {
+fn the_neutral_sample_also_prefers_live_and_its_file_row_remains_reachable() {
+    for (file_b, live_b, row) in [(true, true, 4), (true, false, 3), (false, true, 4)] {
         let t = trace(20);
         for (cell, works) in [(Cell::FileB, file_b), (Cell::LiveB, live_b)] {
             let id = t.begin_output(&context(), config(Some(cell)));
@@ -227,6 +227,7 @@ fn decision_row_three_accepts_both_b_modes_and_row_four_remains_reachable() {
                     },
                     audio: if works { Answer::Yes } else { Answer::No },
                     synchronized: Answer::Unanswered,
+                    numbers: None,
                 },
             );
         }

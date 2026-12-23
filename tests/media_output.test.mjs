@@ -272,7 +272,7 @@ test('standalone backend refusal leaves the test and receiver entry usable and n
 
 test('standalone action has an explicit three-language test label',()=>{
   const {languages}=JSON.parse(readFileSync(new URL('../static/i18n.json',import.meta.url),'utf8'));
-  for(const [language,label] of [['zh','管线测试'],['en','Test pipeline'],['ja','パイプラインテスト']]){
+  for(const [language,label] of [['zh','检测本机'],['en','Check this device'],['ja','この端末を確認']]){
     assert.equal(languages[language]['mediaOutput.pipelineTest'],label);
     assert.notEqual(languages[language]['mediaOutput.standaloneUnavailable'],undefined);
   }

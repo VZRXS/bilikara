@@ -1546,6 +1546,129 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
     );
 }
 
+/// A receiver that did not show composited pictures in its test is not asked
+/// again until someone insists, it changes, or the next test says otherwise.
+#[test]
+fn a_tested_receiver_gets_what_it_can_play() {
+    use crate::app_state::cast::{Device, Preferences};
+    use bilikara_rust::cast_capability::Evidence;
+
+    let now = chrono::Utc::now().timestamp();
+    let device = Device {
+        picture: Picture::Composited,
+        ..Default::default()
+    };
+    let mut preferences = Preferences::default();
+    preferences.devices.insert("tv".into(), device.clone());
+    let mut state = State {
+        selected: Some("tv".into()),
+        delivery_support: Some(DeliverySupport {
+            probe_failed: false,
+            live: true,
+            composite_kinds: crate::experimental_libav::live_audio::composite::KIND_H264,
+        }),
+        ..Default::default()
+    };
+    let learn = |state: &mut State, composited, live, file| {
+        let evidence = Evidence {
+            composited,
+            live,
+            file,
+            ..Default::default()
+        };
+        state.profiles.change("tv", now, |p| {
+            p.anyway = false;
+            p.tested = Some(profiles::Tested::new(&evidence, "firmware".into(), now));
+        });
+        state.composite_refusal = state.tested_refusal();
+        state.configure_delivery(&device);
+        let snapshot = state.snapshot(&preferences);
+        (
+            state.composite_refusal,
+            state.mode,
+            state.learned_live,
+            snapshot["devices"]["tv"]["delivery_locked"].clone(),
+        )
+    };
+    let locked = json!("composited");
+    let tested = Some("receiver_tested");
+    assert_eq!(
+        learn(&mut state, Some(false), Some(true), None),
+        (tested, Mode::Live, Some(true), Value::Null)
+    );
+    let row = |state: &State| state.snapshot(&Preferences::default())["profiles"]["tv"].clone();
+    assert_eq!(row(&state)["refused"], json!(["composited"]));
+    assert_eq!(row(&state)["tested"]["composited"], false);
+    assert_eq!(
+        learn(&mut state, Some(false), Some(false), Some(false)),
+        (tested, Mode::Live, Some(false), Value::Null)
+    );
+    assert_eq!(
+        row(&state)["refused"],
+        json!(["composited", "live", "file"])
+    );
+    // Our own pictures arrive although a song's stream does not: live works.
+    assert_eq!(
+        learn(&mut state, Some(true), Some(false), Some(true)),
+        (None, Mode::Live, Some(true), locked.clone())
+    );
+    // Nobody could tell.
+    assert_eq!(
+        learn(&mut state, None, None, None),
+        (None, Mode::Live, None, locked)
+    );
+    learn(&mut state, Some(false), None, None);
+    state.profiles.change("tv", now, |p| p.anyway = true);
+    assert_eq!(state.tested_refusal(), None);
+    assert_eq!(row(&state)["refused"], json!([]));
+}
+
+#[test]
+fn a_receivers_bit_rate_and_insistence_are_kept_on_disk() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(20, false);
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers = vec![renderer];
+        Ok(())
+    })
+    .unwrap();
+    let command = |body: Value| host.post("/api/cast/command", body);
+    for rate in [json!(9_000), json!("8000"), Value::Null] {
+        let body = json!({"command":"cast.set_device_bit_rate","device_key":key,"bit_rate":rate});
+        assert!(command(body).is_err());
+    }
+    command(json!({"command":"cast.set_device_bit_rate","device_key":key,"bit_rate":12_000}))
+        .unwrap();
+    command(json!({"command":"cast.use_anyway","device_key":key})).unwrap();
+    let kept = profiles::Profiles::load(&host.context.directory);
+    let profile = kept.get(&key).unwrap();
+    assert_eq!((profile.bit_rate(), profile.anyway), (12_000, true));
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        cast.selected = Some(key.clone());
+        assert_eq!(cast.bit_rate(), 12_000);
+        // What helps depends on what runs.
+        cast.owns_playback = true;
+        cast.connected = true;
+        cast.mode = Mode::Live;
+        cast.composited = Some("companion_h264");
+        assert_eq!(cast.safer(), Some(json!({"picture":"pure"})));
+        cast.composited = None;
+        assert_eq!(cast.safer(), Some(json!({"mode":"file"})));
+        cast.mode = Mode::File;
+        assert_eq!(cast.safer(), None);
+        cast.owns_playback = false;
+        cast.connected = false;
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn unavailable_live_pipeline_preserves_file_selection_without_learning() {
     let mut state = State::default();
@@ -6479,4 +6602,43 @@ fn a_keyframe_start_past_a_fast_receiver_is_prepared_again_and_sought() {
         "the clock is not ahead of the receiver: {}",
         snap["cast"]
     );
+}
+
+/// Two sizes of one song in one continuous stream, at a measured speed.
+#[test]
+#[ignore = "requires an L2 companion"]
+fn real_test_cards_join_two_sizes_and_measure_the_machine() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.use_long_media();
+    let cards = show::cards::record(&host.context, 8_000, true, &AtomicBool::new(false)).unwrap();
+    eprintln!("{:?}", cards.machine);
+    assert!(cards.machine.with_song && cards.machine.speed_milli > 0);
+    assert_eq!(cards.numbers, 2);
+    let expected = 6_000_000 * i64::from(cards.numbers);
+    assert!(
+        (cards.duration_us - expected).abs() < 200_000,
+        "{}",
+        cards.duration_us
+    );
+    assert!(cards.chunks.first().is_some_and(|c| c.1 == 0));
+    assert!(
+        cards
+            .chunks
+            .windows(2)
+            .all(|c| c[0].1 <= c[1].1 && c[0].0.end == c[1].0.start)
+    );
+    assert!(cards.bytes.len().is_multiple_of(188));
+    if let Some(path) = std::env::var_os("BILIKARA_TEST_CARDS_TS") {
+        std::fs::write(path, &cards.bytes).unwrap();
+    }
+    // A song that ends within the first card: black instead.
+    let host = Host::with_duration(30);
+    let blank = show::cards::record(&host.context, 8_000, true, &AtomicBool::new(false)).unwrap();
+    assert!(!blank.machine.with_song);
+    assert_eq!(blank.numbers, cards.numbers);
+    let stop = AtomicBool::new(true);
+    assert!(show::cards::record(&host.context, 8_000, true, &stop).is_err());
 }

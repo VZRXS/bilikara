@@ -223,6 +223,7 @@ impl Search for Live<'_> {
                 !gated.is_empty(),
             ));
             state.discovery_hint = None;
+            renderers.iter().for_each(|r| state.meet(r));
             state.renderers = renderers;
             state.authorization_required = gated;
             app.native().revision += 1;

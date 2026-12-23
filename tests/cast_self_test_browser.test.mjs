@@ -126,6 +126,55 @@ test('compatibility dialog guards async actions, preserves drafts, copies and sa
   assert.deepEqual(await page.evaluate(() => fixture.errors), []);
 });
 
+test('numbered pictures ask what was seen and answer for picture and size', async t => {
+  const page = await open(t);
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('[data-answer]')].filter(n => n.getClientRects().length).map(n => n.dataset.answer));
+  const ask = update => page.evaluate(update => fixture.update({ generation: 1, running: true, stage: 's6', question: true, ask_sync: false, ...update }), update);
+  const answer = async () => {
+    await page.locator('[data-test-submit]').click();
+    const { payload } = await page.evaluate(() => fixture.calls.at(-1));
+    await page.evaluate(() => fixture.resolve('answer'));
+    return payload.answers;
+  };
+  await ask({ cell: 'composited', question_id: 1, numbers: 2, silent: false });
+  assert.deepEqual(await shown(), ['numbers', 'audio']);
+  await page.locator('[data-answer="numbers"] [value="one"]').check();
+  assert.equal(await page.locator('[data-test-submit]').isDisabled(), true, 'sound is not answered yet');
+  await page.locator('[data-answer="audio"] [value="yes"]').check();
+  assert.deepEqual(await answer(), { video: 'normal', audio: 'yes', synchronized: 'unanswered', numbers: 1 });
+  await ask({ question_id: 2 });
+  await page.locator('[data-answer="numbers"] [value="both"]').check();
+  await page.locator('[data-answer="audio"] [value="yes"]').check();
+  assert.equal((await answer()).numbers, 2);
+  // Without a song: no sound to ask about; a single number has no second one.
+  await ask({ question_id: 3, numbers: 1, silent: true });
+  assert.deepEqual(await shown(), ['numbers']);
+  assert.equal(await page.locator('[data-answer="numbers"] [value="both"]').isVisible(), false);
+  await page.locator('[data-answer="numbers"] [value="none"]').check();
+  assert.deepEqual(await answer(), { video: 'black', audio: 'unanswered', synchronized: 'unanswered' });
+  // A song asks for the picture itself, as before.
+  await ask({ cell: 'live_a', question_id: 4, silent: true });
+  assert.deepEqual(await shown(), ['video', 'audio']);
+});
+
+test('the result names what works here and how fast this machine is', async t => {
+  const page = await open(t);
+  await page.evaluate(() => {
+    fixture.report.diagnostics.cast_self_test.receiver = { composited: true, size_change: false, live: true, file: null, mp4: null };
+    fixture.report.diagnostics.cast_self_test.environment = { machine: { encoder: 'mpeg2_software', height: 720, fps: 30, speed_milli: 5228, speed: 'ample' } };
+    fixture.update({ generation: 1, running: false, report_available: true });
+  });
+  await page.waitForFunction(() => !document.querySelector('[data-test-found]').hidden);
+  const texts = await page.evaluate(dictionary => {
+    const translate = (key, values = {}) => Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, value), dictionary[key]);
+    const { receiver, environment } = fixture.report.diagnostics.cast_self_test;
+    return [BilikaraCastSelfTest.findings(translate, receiver), BilikaraCastSelfTest.machine(translate, environment.machine), BilikaraCastSelfTest.machine(translate, null), BilikaraCastSelfTest.findings(translate, null)];
+  }, dictionary.zh);
+  assert.deepEqual(texts, ['合成画面可用 · 中途换尺寸不可用 · 歌曲直播可用',
+    '本机合成：软件编码，720P 30 帧，约为播放速度的 5.2 倍。余量充足，可以使用合成画面。', dictionary.zh['cast.machine.none'], '']);
+  assert.equal(await page.locator('[data-test-machine]').isVisible(), true);
+});
+
 test('server question timeout advances without a fabricated answer and cancel stays guarded', async t => {
   const page = await open(t);
   await page.clock.install();

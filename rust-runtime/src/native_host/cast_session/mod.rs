@@ -1,6 +1,6 @@
 //! One joined worker owns network resources; all observable state lives in AppState.
 use super::*;
-use crate::app_state::cast::{LearnedMode, Mode, Picture, Variant};
+use crate::app_state::cast::{LearnedMode, Mode, Picture, Variant, profiles};
 use crate::app_state::native_session::text;
 use crate::dlna::{
     CancellationToken, Renderer,
@@ -244,6 +244,8 @@ pub(crate) struct State {
     pub authorization_required: Vec<crate::dlna::GatedReceiver>,
     pub selected: Option<String>,
     pub session_devices: std::collections::BTreeMap<String, crate::app_state::cast::Device>,
+    /// What tests found out about receivers, and their encoding choices.
+    pub profiles: profiles::Profiles,
     // One refusal is insufficient evidence. Never persist the first strike.
     pub(super) live_pause_rejection: Option<(String, &'static str)>,
     pub receiver_state: Option<&'static str>,
@@ -384,7 +386,13 @@ impl State {
 
     fn configure_delivery(&mut self, device: &crate::app_state::cast::Device) {
         self.requested_mode = device.mode;
-        self.learned_live = device.learned_mode.map(|m| m == LearnedMode::Live);
+        // A test asks about live delivery itself; what automatic chose then
+        // is only a hint.
+        let tested = (self.selected.as_deref()).and_then(|key| self.profiles.get(key));
+        self.learned_live = tested
+            .and_then(|p| p.test(chrono::Utc::now().timestamp()))
+            .and_then(|t| t.evidence().any_live())
+            .or(device.learned_mode.map(|m| m == LearnedMode::Live));
         self.pure_mode = if device.mode == Mode::Auto
             && (self.auto_fallback.is_some()
                 || !self.delivery_support.as_ref().is_some_and(|s| s.live))
@@ -452,10 +460,29 @@ impl State {
         } else {
             self.renderers.push(renderer.clone());
         }
+        self.meet(renderer);
         self.selected = Some(key);
         self.discovery_outcome = None;
         self.discovery_hint = None;
         self.connected = true;
+    }
+    /// What to try when something is wrong with the present output: less for
+    /// the receiver to do, and for this machine.
+    fn safer(&self) -> Option<Value> {
+        if !self.owns_playback || !self.connected {
+            None
+        } else if self.composited.is_some() {
+            Some(json!({"picture": Picture::Pure}))
+        } else if self.mode == Mode::Live {
+            Some(json!({"mode": Mode::File}))
+        } else {
+            None
+        }
+    }
+
+    fn meet(&mut self, renderer: &Renderer) {
+        self.profiles
+            .meet(&renderer_key(renderer), &receiver_fingerprint(renderer));
     }
     pub(super) fn discovered_pairing_location(&self, key: Option<&str>) -> Option<&str> {
         let key = key.or(self.selected.as_deref());
@@ -468,6 +495,30 @@ impl State {
             .next()
             .is_none()
             .then_some(receiver.description.location.as_str())
+    }
+
+    /// Of the selected receiver's composited picture, in kbit/s.
+    pub(super) fn bit_rate(&self) -> u32 {
+        let key = self.selected.as_deref().unwrap_or("");
+        self.profiles.bit_rate(key)
+    }
+
+    /// For reports: what tests found out about the selected receiver and
+    /// about this machine.
+    pub(crate) fn abilities(&self) -> Value {
+        let key = self.selected.as_deref().unwrap_or("");
+        let now = chrono::Utc::now().timestamp();
+        let machine = self.pipeline_result.as_ref().map(|r| &r["machine"]);
+        json!({"receiver": self.profiles.report(key, now), "machine": machine})
+    }
+
+    /// A test showed that this receiver does not play composited pictures.
+    /// The connection starts with pure media instead of a failure.
+    fn tested_refusal(&self) -> Option<&'static str> {
+        let profile = self.profiles.get(self.selected.as_deref()?)?;
+        profile
+            .refuses_composited(chrono::Utc::now().timestamp())
+            .then_some("receiver_tested")
     }
 
     pub fn visible(&self) -> bool {
@@ -502,6 +553,11 @@ impl State {
         let can_composite = support.is_none_or(|s| {
             s.live && show::plan(s.composite_kinds, crate::cast_compositor::installed()).is_ok()
         });
+        let now = chrono::Utc::now().timestamp();
+        let refused = |key: &str| {
+            let profile = self.profiles.get(key);
+            profile.is_some_and(|p| p.refuses_composited(now))
+        };
         let devices = preferences
             .devices
             .iter()
@@ -512,7 +568,7 @@ impl State {
                         self.mode,
                         self.delivery_reason() == diagnostics::DeliveryReason::Composited,
                     )
-                } else if can_composite && device.picture == Picture::Composited {
+                } else if can_composite && device.picture == Picture::Composited && !refused(key) {
                     (Mode::Live, true)
                 } else if device.mode == Mode::Auto && support.is_some_and(|s| !s.live) {
                     (Mode::File, false)
@@ -542,7 +598,7 @@ impl State {
             // Host-only: the scanned code's receiver, compared in the Host page
             // with a listed receiver that asked for scan authorization.
             "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
-            "devices":devices,
+            "devices":devices,"profiles":self.profiles.snapshot(now),"bit_rates":profiles::BIT_RATES,
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,
@@ -977,6 +1033,61 @@ impl State {
 }
 
 /// Persistence identity is independent of T2 URL fallbacks and T9 trace salts.
+/// How this receiver's composited picture is made, and whether to try it
+/// against a test's result. A running composited output starts again.
+fn change_profile(
+    app: &mut crate::app_state::AppState,
+    context: &Arc<HostContext>,
+    key: &str,
+    persistent: bool,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let rate = if body["command"] == "cast.set_device_bit_rate" {
+        let rate = body["bit_rate"].as_u64();
+        let known = rate.and_then(|rate| {
+            let mut offered = profiles::BIT_RATES.into_iter();
+            offered.find(|offer| u64::from(*offer) == rate)
+        });
+        Some(known.ok_or_else(|| ApiError::invalid("Invalid bit rate"))?)
+    } else {
+        None
+    };
+    let selected = {
+        let cast = &app.native().cast;
+        cast.owns_playback && cast.selected.as_deref() == Some(key)
+    };
+    if selected && app.native().cast.control_busy {
+        return Err(ApiError::new(
+            409,
+            "cast_busy",
+            "Wait for the current cast operation",
+        ));
+    }
+    app.cast_change_profile(&context.directory, key, |profile, _| {
+        profile.transient = !persistent;
+        match rate {
+            Some(rate) => profile.bit_rate = Some(rate),
+            None => profile.anyway = true,
+        }
+    })?;
+    let preference = app.cast_preferences()?.devices.get(key).cloned();
+    let state = &mut app.native().cast;
+    if (state.connected || state.owns_playback) && state.selected.as_deref() == Some(key) {
+        let insists = rate.is_none() && state.composite_refusal == Some("receiver_tested");
+        if insists {
+            state.composite_refusal = None;
+            let session = state.session_devices.get(key).cloned();
+            state.configure_delivery(&preference.or(session).unwrap_or_default());
+        }
+        let composited = state.picture == Picture::Composited && state.composite_refusal.is_none();
+        if composited && state.owns_playback {
+            state.control = Some(Control::Restart);
+            state.control_busy = true;
+        }
+    }
+    app.native_snapshot(true)
+}
+
 fn preference_key(renderer: &Renderer) -> Option<String> {
     use sha2::{Digest, Sha256};
     let udn = crate::dlna::dlna_policy::canonical_usn(&renderer.description.id);
@@ -994,6 +1105,26 @@ fn preference_key(renderer: &Renderer) -> Option<String> {
             .map(|b| format!("{b:02x}"))
             .collect(),
     )
+}
+/// Of what a receiver says about itself, besides its name and address: other
+/// firmware may play other things.
+fn receiver_fingerprint(renderer: &Renderer) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let about = &renderer.description;
+    for text in [
+        &about.manufacturer,
+        &about.model_name,
+        &about.model_description,
+        &renderer.context.server,
+    ] {
+        hash.update(text.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 fn renderer_key(renderer: &Renderer) -> String {
     preference_key(renderer).unwrap_or_else(|| renderer.context.device_key.clone())
@@ -1104,6 +1235,7 @@ pub(super) fn route(
                         "delivery": {"pipeline_level":cast.pipeline_level(),
                             "pipeline_reason":cast.pipeline_reason(),
                             "composite_encoder":cast.composited,
+                            "abilities":cast.abilities(),
                             "generation":cast.owns_playback.then_some(cast.generation),
                             "first_get_written":cast.owns_playback && cast.delivered}})
                 })
@@ -1147,13 +1279,18 @@ pub(super) fn route(
                 .ok_or_else(|| {
                     ApiError::new(409, "cast_report_unavailable", "No cast output yet")
                 })?;
-            return Ok(json!({"accepted":true,"output":output}));
+            let safer = app.native().cast.safer();
+            return Ok(json!({"accepted":true,"output":output,"safer":safer}));
         }
         if path == "/api/cast/command"
             && matches!(
                 body["command"].as_str(),
                 Some(
-                    "cast.set_device_mode" | "cast.set_device_learning" | "cast.set_device_picture"
+                    "cast.set_device_mode"
+                        | "cast.set_device_learning"
+                        | "cast.set_device_picture"
+                        | "cast.set_device_bit_rate"
+                        | "cast.use_anyway"
                 )
             )
         {
@@ -1182,6 +1319,12 @@ pub(super) fn route(
                     "cast_device_preferences_unavailable",
                     "Discover the receiver first",
                 ));
+            }
+            if matches!(
+                body["command"].as_str(),
+                Some("cast.set_device_bit_rate" | "cast.use_anyway")
+            ) {
+                return change_profile(app, context, &key, persistent, body);
             }
             let revision = body["revision"]
                 .as_u64()
@@ -1243,7 +1386,7 @@ pub(super) fn route(
                     && picture == crate::app_state::cast::Picture::Composited
                     && state.composite_refusal.is_some();
                 if picture_changed || retry_composited {
-                    state.composite_refusal = None;
+                    state.composite_refusal = state.tested_refusal();
                 }
                 let previous_mode = state.mode;
                 state.configure_delivery(&preference);
