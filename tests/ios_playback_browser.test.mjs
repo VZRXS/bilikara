@@ -160,7 +160,8 @@ for (const [platform,useWebKit] of cases) {
           await page.locator(selector).waitFor({state:'visible'});
         }
       };
-      await showControls('#volume-slider');
+      // Phones start with the volume buttons; the percentage shows in both forms.
+      await showControls('#volume-value');
       // Dispatch the real shared slider's input/change events; no audio or
       // native-volume implementation is replaced by a browser mock.
       const volume = async percent=>{

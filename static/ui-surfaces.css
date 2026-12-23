@@ -886,6 +886,12 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   .confirm-popover, .history-export-dialog, .volume-adjust-popover, .rating-body) {
   padding: 20px;
 }
+/* The last row is taller than its 30px switch. That spare height is part of
+   the bottom inset, so the switch itself ends 20px above the edge. */
+:root .volume-adjust-popover { padding-bottom: 19px; }
+@media (hover: none), (pointer: coarse) {
+  :root .volume-adjust-popover { padding-bottom: 13px; }
+}
 #confirm-title { min-height: var(--panel-header-control-size); padding-right: 40px; }
 #confirm-close { position: absolute; top: 20px; right: var(--panel-header-action-inset); }
 /* The title alignment moves controls up by 4px; move the whole action group
@@ -1282,7 +1288,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 
 /* Small playback setting headings share one quiet label treatment. */
 :root :is(.media-output-heading, .av-sync-copy .section-tag, .volume-copy .section-tag,
-  .remote-setting-header .panel-tag, .automatic-volume-row [data-auto-label]) {
+  .remote-setting-header .panel-tag, .automatic-volume-row [data-auto-label],
+  .volume-display-row > [data-i18n]) {
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;

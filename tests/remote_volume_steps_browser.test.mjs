@@ -1,6 +1,7 @@
-// Remote playback-sheet volume -/+ (shared volume-control.js steps) against the
-// real native Host: 10% snapping, the 500% / receiver 100% limits, merged
-// rapid writes, the shared mute rule, one 44px row and no hover-only styling.
+// The Remote playback sheet's volume row (shared volume-control.js) against the
+// real native Host: the slider and the buttons display, exact 5% and 1% steps,
+// the 500% / receiver 100% limits, merged rapid writes, the shared mute rule,
+// 44px targets and no hover-only styling.
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
@@ -47,8 +48,19 @@ async function open(t) {
   return {page, host, writes};
 }
 
-const minus = page => page.locator('#remote-volume-panel [data-volume-inline-step="-1"]');
-const plus = page => page.locator('#remote-volume-panel [data-volume-inline-step="1"]');
+const step = (page, amount) => page.locator(`#remote-volume-panel [data-volume-inline-step="${amount}"]`);
+const display = page => page.locator('#remote-volume-panel .volume-control').getAttribute('data-volume-display');
+async function openEditor(page) {
+  await page.locator('#remote-volume-value').tap();
+  const panel = page.locator('.volume-adjust-popover[open]');
+  await panel.waitFor({state: 'visible'});
+  await panel.evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+  return panel;
+}
+async function closeEditor(page) {
+  await page.locator('.volume-adjust-popover [data-volume-close]').tap();
+  await page.waitForFunction(() => !document.querySelector('.volume-adjust-popover').open);
+}
 const shown = page => page.locator('#remote-volume-value').textContent();
 async function setServerVolume(page, host, percent, muted = false) {
   await host.api('/api/player/volume', {volume_percent: percent, is_muted: muted, expected_item_incarnation_id: ''});
@@ -67,29 +79,74 @@ async function written(page, action) {
   return (await response).request().postDataJSON();
 }
 
-test('Remote volume -/+ share one 44px row with mute, slider and value without hover-only styling', {skip, timeout: 90000}, async t => {
+test('Remote volume offers a slider or four 44px buttons, and keeps the choice of this device', {skip, timeout: 90000}, async t => {
   const {page} = await open(t);
-  const layout = await page.evaluate(() => {
+  const layout = () => page.evaluate(() => {
     const row = document.querySelector('#remote-volume-panel .remote-setting-controls');
     const box = n => { const r = n.getBoundingClientRect(); return {l: r.left, r: r.right, w: r.width, h: r.height, cy: r.top + r.height / 2}; };
-    const parts = [document.getElementById('remote-volume-mute-button'), row.querySelector('[data-volume-inline-step="-1"]'),
-      row.querySelector('.volume-range-wrap'), row.querySelector('[data-volume-inline-step="1"]'), document.getElementById('remote-volume-value')];
-    return {boxes: parts.map(box), row: box(row), className: parts[1].className, labels: [parts[1].getAttribute('aria-label'), parts[3].getAttribute('aria-label')]};
+    const shown = n => n.getClientRects().length ? box(n) : null;
+    return {row: box(row), overflow: row.scrollWidth - row.clientWidth, mute: box(document.getElementById('remote-volume-mute-button')),
+      slider: shown(row.querySelector('.volume-range-wrap')), value: box(document.getElementById('remote-volume-value')),
+      steps: [...row.querySelectorAll('[data-volume-inline-step]')].map(n => ({...shown(n), text: n.textContent, label: n.getAttribute('aria-label')})),
+      help: document.querySelector('#remote-volume-panel [data-volume-default-help]').textContent};
   });
-  const [mute, down, range, up, value] = layout.boxes;
-  for (const step of [down, up]) assert.deepEqual([Math.round(step.w), Math.round(step.h)], [44, 44]);
-  assert.ok(layout.boxes.every(b => Math.abs(b.cy - mute.cy) <= 1), JSON.stringify(layout.boxes));
-  assert.ok(mute.r <= down.l && down.r <= range.l && range.r <= up.l && up.r <= value.l, 'mute, -, slider, +, value in order');
-  assert.ok(range.w >= 80, `the slider keeps a usable width at 360px (${range.w}px)`);
-  assert.ok(value.r <= layout.row.r + 0.5);
-  assert.match(layout.className, /remote-step-button/);
-  assert.deepEqual(layout.labels, await page.evaluate(() => [t('player.volumeDecrease'), t('player.volumeIncrease')]));
+  // Remotes had buttons before the choice existed, so they start with them.
+  assert.equal(await display(page), 'buttons');
+  const buttons = await layout();
+  assert.equal(buttons.slider, null, 'the buttons take the place of the slider');
+  assert.deepEqual(buttons.steps.map(b => b.text), ['-5', '-1', '+1', '+5']);
+  assert.deepEqual(buttons.steps.map(b => b.label), await page.evaluate(() => ['Down5', 'Down1', 'Up1', 'Up5'].map(key => t('player.volume' + key))));
+  const inOrder = boxes => boxes.every((b, i) => !i || boxes[i - 1].r <= b.l + 0.5);
+  assert.ok(buttons.steps.every(b => b.w >= 44 && Math.round(b.h) === 44), JSON.stringify(buttons.steps));
+  assert.ok(inOrder([buttons.mute, ...buttons.steps, buttons.value]), JSON.stringify(buttons));
+  assert.ok([...buttons.steps, buttons.value].every(b => Math.abs(b.cy - buttons.mute.cy) <= 1), 'one row at 360px');
+  assert.ok(buttons.overflow <= 0 && buttons.value.r <= buttons.row.r + 0.5);
+  assert.equal(buttons.help, await page.evaluate(() => t('player.volumeBoostHelpButtons')));
+
+  // Four targets do not fit beside mute and the value at 320px.
+  await page.setViewportSize({width: 320, height: 700});
+  const narrow = await layout();
+  assert.ok(narrow.steps.every(b => b.w >= 44 && Math.round(b.h) === 44 && b.cy > narrow.mute.cy + 40), JSON.stringify(narrow.steps));
+  assert.ok(Math.abs(narrow.value.cy - narrow.mute.cy) <= 1 && narrow.value.r <= narrow.row.r + 0.5 && narrow.overflow <= 0, JSON.stringify(narrow));
+  await page.setViewportSize({width: 360, height: 740});
+
+  // The switch has its own section under everything else, on the panel's axis.
+  const panel = await openEditor(page), toggle = panel.locator('[data-volume-display-switch]');
+  assert.equal(await toggle.isChecked(), true);
+  for (const language of ['zh', 'en', 'ja']) {
+    await page.evaluate(language => setLanguage(language), language);
+    const frame = await panel.evaluate(node => {
+      const box = n => n.getBoundingClientRect(), outer = box(node), track = box(node.querySelector('.volume-display-row .cache-preview-switch'));
+      const label = box(node.querySelector('.volume-display-row [data-i18n]')), row = node.querySelector('.volume-display-row');
+      return {text: row.textContent.trim(), left: label.left - outer.left, right: outer.right - track.right, bottom: outer.bottom - track.bottom,
+        height: box(row).height, clear: track.left - label.right, last: node.querySelector('form > section:last-of-type').contains(row)};
+    });
+    assert.equal(frame.text, await page.evaluate(() => t('player.volumeButtons')));
+    assert.ok(frame.last && frame.height === 44 && frame.clear >= 4, `${language} ${JSON.stringify(frame)}`);
+    assert.ok(Math.abs(frame.left - frame.right) <= 1 && Math.abs(frame.bottom - frame.right) <= 1, `${language}: equal insets ${JSON.stringify(frame)}`);
+  }
+  await page.evaluate(() => setLanguage('zh'));
+  await panel.locator('.volume-display-row').tap();
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await panel.isVisible(), true, 'choosing a display keeps the editor open');
+  await closeEditor(page);
+  const slider = await layout();
+  assert.ok(slider.steps.every(b => b.w === undefined), 'the slider display has no buttons beside the slider');
+  assert.ok(slider.slider.w >= 180 && inOrder([slider.mute, slider.slider, slider.value]), JSON.stringify(slider));
+  assert.equal(slider.help, await page.evaluate(() => t('player.volumeBoostHelp')));
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#remote-volume-panel .volume-control'));
+  assert.equal(await display(page), 'slider', 'the choice survives a reload');
+});
+
+test('Remote volume buttons share the delay steps\' look without hover-only styling', {skip, timeout: 90000}, async t => {
+  const {page} = await open(t);
   // §5.3: volume steps share the delay steps' 16px type and theme-aware 1px outline.
   for (const theme of ['light', 'dark', 'blue']) {
     await page.evaluate(theme => applyTheme(theme), theme);
     const roles = await page.evaluate(() => {
       const look = n => { const s = getComputedStyle(n); return {width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor, size: s.fontSize}; };
-      return {steps: [...document.querySelectorAll('#remote-volume-panel .volume-inline-step')].map(look),
+      return {steps: [...document.querySelectorAll('#remote-volume-panel [data-volume-inline-step]')].map(look),
         delay: look(document.querySelector('#remote-av-sync-panel .remote-step-button'))};
     });
     for (const step of roles.steps) {
@@ -101,7 +158,7 @@ test('Remote volume -/+ share one 44px row with mute, slider and value without h
   await page.evaluate(() => applyTheme('light'));
   // Compare settled styles only: a theme change starts color transitions, so
   // wait for the button's animations to finish and two reads to agree.
-  const style = () => plus(page).evaluate(async n => {
+  const style = () => step(page, 1).evaluate(async n => {
     const read = () => { const s = getComputedStyle(n); return [s.backgroundColor, s.borderColor, s.color, s.transform, s.boxShadow].join('|'); };
     let previous = null;
     for (let i = 0; i < 40; i++) {
@@ -114,67 +171,65 @@ test('Remote volume -/+ share one 44px row with mute, slider and value without h
     throw new Error('style did not settle: ' + previous);
   });
   const before = await style();
-  await plus(page).hover();
+  await step(page, 1).hover();
   assert.equal(await style(), before, 'Remote has no hover-only styling');
 });
 
-test('Remote volume -/+ snap to 10%, merge rapid presses and follow the shared limits and mute rule', {skip, timeout: 90000}, async t => {
+test('Remote volume buttons step exactly, merge rapid presses and follow the shared limits and mute rule', {skip, timeout: 90000}, async t => {
   const {page, host, writes} = await open(t);
-  await setServerVolume(page, host, 53);
-  assert.equal((await written(page, async () => {
-    await plus(page).click();
-    assert.equal(await shown(page), '60%');
-  })).volume_percent, 60);
-  await setServerVolume(page, host, 53);
-  assert.equal((await written(page, async () => {
-    await minus(page).click();
-    assert.equal(await shown(page), '50%');
-  })).volume_percent, 50);
-
+  for (const [from, amount, to] of [[53, 5, 58], [53, 1, 54], [53, -1, 52], [53, -5, 48], [3, -5, 0], [98, 5, 103]]) {
+    await setServerVolume(page, host, from);
+    assert.equal((await written(page, async () => {
+      await step(page, amount).click();
+      assert.equal(await shown(page), to + '%');
+    })).volume_percent, to, `${from}% ${amount}`);
+  }
   // Rapid presses step from the latest local value and persist once.
   await setServerVolume(page, host, 50);
   writes.length = 0;
   await written(page, async () => {
-    await plus(page).evaluate(n => { n.click(); n.click(); n.click(); });
-    assert.equal(await shown(page), '80%');
+    await step(page, 5).evaluate(n => { n.click(); n.click(); n.click(); });
+    await step(page, -1).evaluate(n => n.click());
+    assert.equal(await shown(page), '64%');
   });
-  await page.waitForFunction(() => state.data?.player_settings?.volume_percent === 80);
+  await page.waitForFunction(() => state.data?.player_settings?.volume_percent === 64);
   assert.equal(writes.length, 1, JSON.stringify(writes));
-  assert.equal(writes[0].volume_percent, 80);
+  assert.equal(writes[0].volume_percent, 64);
 
-  // Beyond 100% up to the Rust limit of 500%.
-  await setServerVolume(page, host, 100);
-  assert.equal((await written(page, async () => {
-    await plus(page).click();
-    assert.equal(await shown(page), '110%');
-  })).volume_percent, 110);
+  // Up to the Rust limit of 500%.
+  await setServerVolume(page, host, 498);
+  assert.equal((await written(page, () => step(page, 5).click())).volume_percent, 500);
   await setServerVolume(page, host, 500);
-  assert.equal(await plus(page).isDisabled(), true);
-  assert.equal(await minus(page).isDisabled(), false);
+  assert.deepEqual(await Promise.all([-5, -1, 1, 5].map(n => step(page, n).isDisabled())), [false, false, true, true]);
 
   // A nonzero result unmutes; reaching 0 keeps the mute state.
   await setServerVolume(page, host, 30, true);
-  const unmuted = await written(page, () => plus(page).click());
-  assert.deepEqual([unmuted.volume_percent, unmuted.is_muted], [40, false]);
-  await setServerVolume(page, host, 10, true);
-  const silent = await written(page, () => minus(page).click());
+  const unmuted = await written(page, () => step(page, 1).click());
+  assert.deepEqual([unmuted.volume_percent, unmuted.is_muted], [31, false]);
+  await setServerVolume(page, host, 4, true);
+  const silent = await written(page, () => step(page, -5).click());
   assert.deepEqual([silent.volume_percent, silent.is_muted], [0, true]);
   await setServerVolume(page, host, 0, true);
-  assert.equal(await minus(page).isDisabled(), true);
+  assert.deepEqual(await Promise.all([-5, -1, 1, 5].map(n => step(page, n).isDisabled())), [true, true, false, false]);
 });
 
-test('Remote volume -/+ stop at 100% while a DLNA receiver owns the volume', {skip, timeout: 90000}, async t => {
-  const {page} = await open(t);
-  assert.deepEqual(await page.evaluate(() => [BilikaraVolumeControl.snapStep(95, 1, 100), BilikaraVolumeControl.snapStep(100, 1, 100)]), [100, 100]);
-  await page.evaluate(() => {
-    state.eventSource?.close();
-    fetchState = async () => false;
-    state.data.media_output = {target: 'purek', volume_control: 'receiver', receiver_volume: {level: {percent: 100, muted: false}, connection: 'fixture'}};
+test('Remote volume buttons stop at 100% while a DLNA receiver owns the volume', {skip, timeout: 90000}, async t => {
+  const {page, writes} = await open(t);
+  const receive = percent => page.evaluate(percent => {
+    state.data.media_output = {target: 'purek', volume_control: 'receiver', receiver_volume: {level: {percent, muted: false}, connection: 'fixture'}};
     renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
-  });
+  }, percent);
+  await page.evaluate(() => { state.eventSource?.close(); fetchState = async () => false; });
+  await receive(100);
   assert.equal(await shown(page), '100%');
-  assert.equal(await plus(page).isDisabled(), true);
-  assert.equal(await minus(page).isDisabled(), false);
+  assert.deepEqual(await Promise.all([-5, -1, 1, 5].map(n => step(page, n).isDisabled())), [false, false, true, true]);
+  assert.equal(await page.locator('#remote-volume-panel [data-volume-default-help]').textContent(), await page.evaluate(() => t('mediaOutput.volumeReceiverHelp')));
+  await receive(97);
+  writes.length = 0;
+  await step(page, 5).click();
+  await page.waitForFunction(() => true);
+  await assert.doesNotReject(async () => { for (let i = 0; i < 40 && !writes.length; i++) await page.waitForTimeout(50); });
+  assert.equal(writes[0]?.volume_percent, 100, JSON.stringify(writes));
 });
 
 test('Remote volume editor stays anchored across 100% and back on touch', {skip, timeout:90000}, async t => {
@@ -196,13 +251,10 @@ test('Remote volume editor stays anchored across 100% and back on touch', {skip,
   assert.ok(Math.abs(padding.top - 10) < padding.line / 2, JSON.stringify(padding));
   await help.tap();
   await setServerVolume(page, host, 80);
-  await page.locator('#remote-volume-value').tap();
-  const panel = page.locator('.volume-adjust-popover[open]');
-  await panel.waitFor({state:'visible'});
-  await panel.evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+  const panel = await openEditor(page);
   const start = await panel.boundingBox();
-  for (const step of [10,10,10,-10,-10,-10]) {
-    await panel.locator('[data-volume-step="' + step + '"]').tap();
+  for (const amount of [10,10,10,-10,-10,-10]) {
+    await panel.locator('[data-volume-step="' + amount + '"]').tap();
     const box = await panel.boundingBox();
     assert.ok(Math.abs(box.x-start.x) <= 2 && Math.abs(box.y-start.y) <= 2, JSON.stringify({start,box}));
   }

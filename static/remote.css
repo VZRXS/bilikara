@@ -1654,25 +1654,13 @@ h1 {
 
 #remote-volume-panel .remote-setting-controls {
   display: grid;
-  grid-template-columns: 42px 44px minmax(0, 1fr) 44px auto;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
 }
 
-/* Shared inline -/+ steps (volume-control.js) snap to 10% on every Remote. */
-#remote-volume-panel .volume-control > .volume-inline-step {
-  display: flex;
-  box-sizing: border-box;
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  padding: 0;
-  /* Shared volume/delay step role: ordinary 16px type and the theme-aware
-     1px outline (.ghost-button would otherwise remove the border). */
-  border: var(--player-btn-border);
-  font-size: 16px;
-}
+/* .ghost-button would otherwise remove the step role's outline. */
+#remote-volume-panel .volume-inline-steps > button { border: var(--player-btn-border); }
 
 #remote-volume-panel .remote-mute-button {
   width: 42px;
@@ -3703,7 +3691,7 @@ select:disabled {
   }
 
   #remote-volume-panel .remote-setting-controls {
-    grid-template-columns: 42px 44px minmax(0, 1fr) 44px auto;
+    grid-template-columns: 42px minmax(0, 1fr) auto;
     gap: 8px;
     align-items: center;
   }
@@ -4959,7 +4947,7 @@ body.remote-identity-modal-open {
 }
 
 .playback-sheet #remote-volume-panel .remote-setting-controls {
-  grid-template-columns: 44px 44px minmax(0, 1fr) 44px auto;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
 }
 
 .playback-sheet #remote-volume-panel .remote-mute-button {

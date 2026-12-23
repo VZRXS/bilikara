@@ -177,6 +177,8 @@ module.exports=async ({api,okay,capture,browser,evidence,getPage,restart,inspect
     await remote.locator("#playback-dock").click();
     // Morph/drag content is inert until it settles; focus() does not wait for it.
     await remote.locator(".playback-sheet-body:not([inert])").waitFor({state:"visible"});
+    // Remote starts with the volume buttons; this step follows the range.
+    await remote.evaluate(()=>{document.querySelector('.volume-control').dataset.volumeDisplay='slider';});
     await remote.locator("#remote-volume-slider").focus();
     assert.equal(await remote.locator("#remote-volume-slider").evaluate(node=>node===document.activeElement),true);
     await remote.locator("#remote-volume-slider").press("End");

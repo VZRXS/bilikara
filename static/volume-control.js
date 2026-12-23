@@ -20,13 +20,15 @@
     analyzing: 'automaticVolume.reason.analyzing', muted: 'automaticVolume.reason.muted',
     reference_volume: 'automaticVolume.reason.reference_volume', draft: 'automaticVolume.reason.draft',
   };
-  // Inline -/+ snap to the 10% grid: 53 -> 60 / 50, 60 -> 70 / 50.
-  function snapStep(percent, direction, limit = 500) {
-    const current = bounded(percent);
-    const next = direction > 0
-      ? Math.floor(current / 10) * 10 + 10
-      : Math.ceil(current / 10) * 10 - 10;
-    return Math.max(0, Math.min(Math.min(500, limit), next));
+  // How the inline row adjusts belongs to this client, like the requester style.
+  const displayKey = "bilikara.volume.display";
+  const inlineSteps = [[-5, "player.volumeDown5"], [-1, "player.volumeDown1"], [1, "player.volumeUp1"], [5, "player.volumeUp5"]];
+  function displayMode(isRemote) {
+    let stored = null;
+    try { stored = localStorage.getItem(displayKey); } catch { /* Use this client's default. */ }
+    if (stored === "buttons" || stored === "slider") return stored;
+    // Phones and tablets start with the buttons, a desktop Host with the slider.
+    return isRemote || ["android", "ios"].includes(document.documentElement.dataset.hostPlatform) ? "buttons" : "slider";
   }
   const songResetHandlers = new WeakMap();
   const inlineStepRenderers = new WeakMap();
@@ -202,37 +204,31 @@
     const stepClass = isRemote ? "ghost-button remote-step-button" : "toolbar-button ghost av-sync-step-button";
     const resetClass = isRemote ? "ghost-button remote-reset-button" : "toolbar-button ghost av-sync-reset-button";
     const inputClass = isRemote ? "remote-input-wrap" : "av-sync-input-wrap";
-    // Inline -/+ beside the slider. CSS shows them in the Android phone Host
-    // layout and on every Remote; elsewhere they stay in the DOM unrendered.
+    // Four exact steps that take the slider's place in the buttons display.
     // Each press commits through the client's shared setter (onStep, or
     // onCommit), which updates the local value synchronously and merges
     // queued writes, so rapid presses step from the latest value and persist
     // only the final one. Mute follows the shared commit rule: a nonzero
     // result unmutes, 0 keeps the mute state.
-    const inlineSteps = [-1, 1].map((direction) => {
+    const stepGroup = document.createElement("div");
+    stepGroup.className = "volume-inline-steps";
+    stepGroup.setAttribute("role", "group");
+    stepGroup.dataset.i18nAriaLabel = "player.volumeAdjust";
+    wrap.after(stepGroup);
+    const stepButtons = inlineSteps.map(([amount, key]) => {
       const button = document.createElement("button");
-      const key = direction < 0 ? "player.volumeDecrease" : "player.volumeIncrease";
       button.type = "button";
-      button.className = isRemote
-        ? "ghost-button remote-step-button volume-inline-step"
-        : "toolbar-button ghost av-sync-step-button volume-inline-step";
-      button.dataset.volumeInlineStep = String(direction);
+      button.className = stepClass;
+      button.dataset.volumeInlineStep = String(amount);
       button.dataset.i18nAriaLabel = key;
       button.dataset.i18nTitle = key;
-      const label = t?.(key);
-      if (label && label !== key) {
-        button.setAttribute("aria-label", label);
-        button.title = label;
-      }
-      button.textContent = direction < 0 ? "−" : "+";
-      if (direction < 0) wrap.before(button);
-      else wrap.after(button);
+      button.textContent = amount < 0 ? String(amount) : `+${amount}`;
+      stepGroup.append(button);
       button.addEventListener("click", () => {
         const current = getValue();
         if (unavailable || current === null) return;
-        const next = snapStep(current, direction, receiver ? 100 : 500);
+        const next = Math.max(0, Math.min(receiver ? 100 : 500, bounded(current) + amount));
         if (next === bounded(current)) return;
-        gesture = null;
         if (!receiver) render(slider, value, next);
         Promise.resolve((onStep || onCommit)(next)).catch(() => {
           // The shared setter has rolled back and reported the error.
@@ -243,12 +239,22 @@
     });
     function renderInlineSteps(percent) {
       const limit = receiver ? 100 : 500;
-      for (const button of inlineSteps) {
-        const current = percent === null || percent === undefined ? null : bounded(percent);
+      const current = percent === null || percent === undefined ? null : bounded(percent);
+      for (const button of stepButtons) {
         button.disabled = unavailable || current === null
           || (Number(button.dataset.volumeInlineStep) < 0 ? current <= 0 : current >= limit);
       }
     }
+    // The boost help names the gesture that this display offers.
+    const boostHelp = () => receiver ? "mediaOutput.volumeReceiverHelp"
+      : control.dataset.volumeDisplay === "buttons" ? "player.volumeBoostHelpButtons" : "player.volumeBoostHelp";
+    function renderHelp() {
+      if (!defaultHelp) return;
+      defaultHelp.dataset.i18n = boostHelp();
+      if (t) setText(defaultHelp, t(defaultHelp.dataset.i18n));
+    }
+    control.dataset.volumeDisplay = displayMode(isRemote);
+    renderHelp();
     inlineStepRenderers.set(slider, renderInlineSteps);
     dialog.innerHTML = `<form>
       <div class="volume-adjust-heading"><h2></h2><button type="button" class="rating-close" data-volume-close><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>
@@ -275,11 +281,18 @@
         <button type="button" class="${resetClass}" data-auto-resume hidden></button>
         <button type="button" class="${resetClass}" data-auto-cancel hidden></button>
       </section>
+      <section class="volume-display-section">
+        <label class="volume-display-row cache-preview-field">
+          <span data-i18n="player.volumeButtons"></span>
+          <input type="checkbox" role="switch" data-volume-display-switch>
+          <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+        </label>
+      </section>
       <p class="volume-adjust-error" role="alert" hidden></p>
     </form>`;
     document.body.append(dialog);
     const form = dialog.querySelector("form");
-    const input = dialog.querySelector("input");
+    const input = dialog.querySelector('input[type="number"]');
     const steps = [...dialog.querySelectorAll("[data-volume-step]")];
     const heading = dialog.querySelector("h2");
     const close = dialog.querySelector("[data-volume-close]");
@@ -287,12 +300,22 @@
     const manualControls = [input, ...steps, reset];
     dialog.dataset.i18nAriaLabel = "player.volumeAdjust";
     dialog.querySelector("h2").dataset.i18n = "player.volumeAdjust";
-    dialog.querySelector("input").dataset.i18nAriaLabel = "player.volumeTag";
+    input.dataset.i18nAriaLabel = "player.volumeTag";
     close.dataset.i18nAriaLabel = "common.close";
     reset.dataset.i18n = "common.resetShort";
     if (isRemote) close.autofocus = true;
     const errorMessage = dialog.querySelector(".volume-adjust-error");
     const automaticSection = dialog.querySelector('.automatic-volume-section');
+    const displaySwitch = dialog.querySelector('[data-volume-display-switch]');
+    const displayLabel = dialog.querySelector('.volume-display-row [data-i18n]');
+    displaySwitch.checked = control.dataset.volumeDisplay === "buttons";
+    displaySwitch.addEventListener("change", () => {
+      control.dataset.volumeDisplay = displaySwitch.checked ? "buttons" : "slider";
+      try { localStorage.setItem(displayKey, control.dataset.volumeDisplay); } catch { /* The open page retains the choice. */ }
+      gesture = null;
+      renderHelp();
+      position();
+    });
     const autoSwitch = dialog.querySelector('[data-auto-switch]');
     const autoToggle = dialog.querySelector('.automatic-volume-toggle');
     const reference = dialog.querySelector('[data-auto-reference]');
@@ -338,7 +361,8 @@
     });
     const position = () => {
       if (!dialog.open) return;
-      const anchor = (isRemote ? slider : value).getBoundingClientRect();
+      const onSlider = isRemote && control.dataset.volumeDisplay === "slider";
+      const anchor = (onSlider ? slider : value).getBoundingClientRect();
       const viewport = window.visualViewport;
       const width = viewport?.width || window.innerWidth;
       const height = viewport?.height || window.innerHeight;
@@ -346,7 +370,7 @@
       const top = viewport?.offsetTop || 0;
       const box = { width: dialog.offsetWidth, height: dialog.offsetHeight };
       const thumbX = anchor.left + 10 + Math.max(0, anchor.width - 20) * openingPosition / 100;
-      const x = (isRemote ? thumbX + 20 : anchor.right) - box.width;
+      const x = (onSlider ? thumbX + 20 : anchor.right) - box.width;
       let y = anchor.top - box.height - 8;
       if (isRemote && y < top + 12 && anchor.bottom + box.height + 8 <= top + height - 12) {
         y = anchor.bottom + 8;
@@ -379,6 +403,7 @@
       input.setAttribute("aria-label", t("player.volumeTag"));
       close.setAttribute("aria-label", t("common.close"));
       setText(reset, t("common.resetShort"));
+      setText(displayLabel, t("player.volumeButtons"));
       errorMessage.hidden = true;
       input.value = inputValue();
       draftDirty = false;
@@ -543,7 +568,6 @@
       autoSwitch.setAttribute('aria-label', t('automaticVolume.title'));
       const status = automatic.status || 'off';
       autoStatus.dataset.status = status;
-      autoStatus.hidden = false;
       reference.hidden = !host || !automatic.enabled;
       setText(reference, t(automatic.calibrated ? 'automaticVolume.update' : 'automaticVolume.reference'));
       const draft = dialog.open && draftDirty && input.value !== String(bounded(getValue()));
@@ -558,7 +582,10 @@
       reference.setAttribute('aria-describedby', autoStatus.id);
       // The Host's existing row carries actionable state; no permanent
       // message block below its actions. Remote retains only its one-line tag.
-      setText(autoStatus, host && automatic.enabled && explanation ? explanation : statusText);
+      // The switch already says off and on; the Host's second line only adds to that.
+      const detail = host && automatic.enabled ? explanation : '';
+      autoStatus.hidden = host && !detail && ['off', 'automatic'].includes(status);
+      setText(autoStatus, detail || statusText);
       resume.hidden = !host || !automatic.enabled || !automatic.manual_override || !automatic.calibrated;
       setText(resume, t('automaticVolume.resume'));
       resume.disabled = unavailable || busy || autoBusy || !automatic.can_resume;
@@ -595,15 +622,14 @@
       gesture = null;
       if (defaultHelp) {
         defaultHelp.hidden = unavailable || Boolean(volumeStatus);
-        defaultHelp.dataset.i18n = receiver ? "mediaOutput.volumeReceiverHelp" : "player.volumeBoostHelp";
-        setText(defaultHelp, t(defaultHelp.dataset.i18n));
+        renderHelp();
       }
       if (networkHelp) {
         networkHelp.hidden = !unavailable && !volumeStatus;
         networkHelp.dataset.i18n = volumeStatus || (receiverFailed ? faultHelp : "mediaOutput.volumeUnavailable");
         setText(networkHelp, t(networkHelp.dataset.i18n));
       }
-      for (const element of [slider, value, mute, ...inlineSteps, ...manualControls].filter(Boolean)) {
+      for (const element of [slider, value, mute, ...stepButtons, ...manualControls].filter(Boolean)) {
         element.disabled = unavailable || (unknown && element === mute) || (dialog.contains(element) && busy);
         if (!networkHelp) continue;
         const ids = new Set((element.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean));
@@ -692,7 +718,7 @@
 
   globalThis.BilikaraVolumeControl = {
     bind, render, renderAvailability, networkVolumeUnavailable, receiverMode, receiverLevel, receiverConnection,
-    receiverReconnecting, snapStep,
+    receiverReconnecting,
     resetForSong, refreshAutomatic, toPosition, toPercent,
     getDiagnostics: () => automaticEvents.map(event => ({ ...event })) };
 })();

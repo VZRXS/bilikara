@@ -243,8 +243,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
   assert.equal(borders.length, 4);
   for (const border of borders) assert.match(border, /^1px solid (?!rgba\(0, 0, 0, 0\))/);
   assert.equal(await dialog.locator('.volume-adjust-fields input').evaluate(n => getComputedStyle(n).borderTopWidth), '0px');
-  assert.equal(await dialog.locator('[data-auto-status]').isVisible(),true,'Host state stays visible even while automatic volume is off');
-  assert.equal(await dialog.locator('[data-auto-status]').textContent(),'已关闭 · 手动音量');
+  assert.equal(await dialog.locator('[data-auto-status]').isVisible(),false,'the switch alone says that automatic volume is off');
   // Help belongs to the info button, not the setting title or its switch.
   // Wait beyond the shared 160ms hover delay to detect unintended openings.
   for (const [name, target] of [['label', '[data-auto-label]'], ['switch', '.automatic-volume-toggle']]) {
@@ -503,13 +502,15 @@ test('actual desktop Host calibration, local/public authorization and rendered s
       }
       const panel=await popup.evaluate(node=>{
         const box=node.getBoundingClientRect(),form=node.querySelector('form').getBoundingClientRect(),css=getComputedStyle(node);
-        const insets=[form.left-box.left-parseFloat(css.borderLeftWidth),box.right-form.right-parseFloat(css.borderRightWidth),form.top-box.top-parseFloat(css.borderTopWidth),box.bottom-form.bottom-parseFloat(css.borderBottomWidth)];
+        // The last row is taller than its switch; what is seen ends at the switch.
+        const track=node.querySelector('.volume-display-row .cache-preview-switch').getBoundingClientRect();
+        const insets=[form.left-box.left-parseFloat(css.borderLeftWidth),box.right-form.right-parseFloat(css.borderRightWidth),form.top-box.top-parseFloat(css.borderTopWidth),box.bottom-track.bottom-parseFloat(css.borderBottomWidth),box.right-track.right-parseFloat(css.borderRightWidth)];
         const buttons=[...node.querySelectorAll('[data-auto-reference], [data-auto-resume]')].filter(button=>!button.hidden).map(button=>{
           const b=button.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect();
           return {height:b.height,textInside:text.top>=b.top && text.bottom<=b.bottom && text.left>=b.left && text.right<=b.right};
         });
         const label=node.querySelector('[data-auto-label]');
-        const lastRow=node.querySelector('.automatic-volume-row').getBoundingClientRect();
+        const lastRow=node.querySelector('.volume-display-row').getBoundingClientRect();
         const centers=['[data-auto-label]', '[data-auto-info] .contextual-info-glyph', '[data-auto-status]'].map(selector=>{
           const rect=node.querySelector(selector).getBoundingClientRect();
           return rect.top+rect.height/2;
@@ -523,14 +524,14 @@ test('actual desktop Host calibration, local/public authorization and rendered s
           trailingSpace:form.bottom-lastRow.bottom,labelStyle:textStyle(labelCss),peerStyle:textStyle(peer),accentStatus:status.color===rgb};
       });
       assert.equal(panel.width,232,'keep the existing volume editor width');
-      assert.ok(panel.insets.every(inset=>Math.abs(inset-20)<0.1),'all four panel insets stay 20px');
+      assert.ok(panel.insets.every(inset=>Math.abs(inset-20)<0.1),'the panel insets stay 20px on every side, also under and beside the last switch');
       assert.equal(panel.overflow,false);
       assert.ok(panel.buttons.every(button=>button.height===44 && button.textInside),'translated action text fits ordinary 44px controls');
       assert.deepEqual(panel.labelStyle,panel.peerStyle,'automatic volume and playback setting headings share the same typography');
       assert.equal(panel.labelStyle.size,'12px');assert.equal(panel.labelStyle.weight,'400');
       assert.equal(panel.accentStatus,true,'active automatic status uses the selected theme accent');
       if(role==='remote') {
-        assert.ok(Math.abs(panel.trailingSpace)<=1,'no extra space after the help target');
+        assert.ok(Math.abs(panel.trailingSpace)<=1,'no extra space after the last row');
         assert.ok(Math.max(...panel.centers)-Math.min(...panel.centers)<=1,JSON.stringify({language,panel}));
       }
       geometry.push({role,language,theme,viewport:[width,height],bounds,row,panel});

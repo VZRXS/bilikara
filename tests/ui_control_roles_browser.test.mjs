@@ -779,12 +779,14 @@ for (const [engine,platform] of [[chromium,'android'],[webkit,'ios'],[chromium,'
         assert.equal(paint.shadow,'none');
       }
     };
+    const slider=page.locator(remote?'#remote-volume-slider':'#volume-slider');
+    // Phones start with the volume buttons; this case follows the range indicator.
+    await page.evaluate(()=>{document.querySelector('.volume-control').dataset.volumeDisplay='slider';});
     if(remote){
       await page.locator('#playback-dock').tap();
       await page.locator('#playback-sheet.is-open:not([inert]) #remote-volume-slider').waitFor({state:'visible'});
       await page.waitForFunction(()=>state.playbackSheetOpen&&!playbackSheetGesture?.active);
     }
-    const slider=page.locator(remote?'#remote-volume-slider':'#volume-slider');
     await page.keyboard.press('Tab');
     await slider.focus();
     await settled(page);

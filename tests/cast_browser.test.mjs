@@ -47,7 +47,7 @@ test('portrait iOS and Android volume dialogs focus the close button',()=>{
     const noop=()=>{},control=key=>({setAttribute:noop,focus:()=>{focused=key;},select:noop});
     vm.runInNewContext(open+'\nopenDialog();',{
       document:{documentElement:{dataset:{hostPlatform,hostLayout}}}, dialog:{...control(),showModal:noop},
-      input:control('input'),close:control('close'),value:control(),errorMessage:{},heading:{},reset:{},
+      input:control('input'),close:control('close'),value:control(),errorMessage:{},heading:{},reset:{},displayLabel:{},
       isRemote:false,unavailable:false,uiLease:0,openingPosition:0,draftDirty:false,
       toPosition:Number,getValue:()=>35,t:key=>key,setText:noop,inputValue:()=>35,manualResetDisabled:noop,
       bounded:Number,renderAutomatic:noop,position:noop,
@@ -1034,6 +1034,9 @@ test('Remote cast volume reads the projected capability and cancels queued write
   const tooltip = page.locator('#remote-volume-info');
   const notice = page.locator('#remote-volume-network-help');
   const controls = page.locator('#remote-volume-slider, #remote-volume-value, #remote-volume-mute-button');
+  const steps = page.locator('#remote-volume-panel [data-volume-inline-step]');
+  // Measure the slider display; the steps of the other one follow the same guard below.
+  await page.locator('#remote-volume-panel .volume-control').evaluate(node => { node.dataset.volumeDisplay = 'slider'; });
   const measure = () => controls.evaluateAll(nodes => nodes.map(node => [node.offsetWidth, node.offsetHeight]));
   const initialSizes = await measure();
   assert.ok(initialSizes.every(([width, height]) => width > 0 && height > 0));
@@ -1055,6 +1058,7 @@ test('Remote cast volume reads the projected capability and cancels queued write
     assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.disabled)), Array(3).fill(blocked));
     assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-describedby'))),
       Array(3).fill(blocked ? 'remote-volume-network-help' : null));
+    assert.deepEqual(await steps.evaluateAll(nodes => nodes.map(node => node.disabled)), Array(4).fill(blocked));
     assert.deepEqual(await measure(), initialSizes);
     assert.equal(await page.locator('#remote-volume-value').textContent(), blocked ? '—' : receiver_volume ? '35%' : '60%');
   }
