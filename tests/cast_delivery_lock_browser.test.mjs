@@ -154,21 +154,31 @@ test('what did not play in the test is off, with the reason and a way around it'
   assert.deepEqual(await disabled(), []);
 });
 
-test('the bit rate belongs to the composited picture', async t => {
+test('bit rate and picture rate belong to the composited picture', async t => {
   const page = await openManage(t);
   const row = page.locator('[data-cast-device="one"]');
   // Rows are built with the choices that Rust offers.
   await page.evaluate(() => fixture.update({cast: {renderers: []}}));
-  const paint = (device, profiles) => page.evaluate(({device, profiles}) => fixture.update({cast: {renderers: [{device_key: 'one', label: 'Living room', preferences_persisted: true}], devices: {one: device}, bit_rates: [8000, 4000, 12000], profiles}}), {device, profiles});
+  const paint = (device, profiles) => page.evaluate(({device, profiles}) => fixture.update({cast: {renderers: [{device_key: 'one', label: 'Living room', preferences_persisted: true}], devices: {one: device}, bit_rates: [8000, 4000, 12000], frame_rates: [30, 60], profiles}}), {device, profiles});
   await paint(unlocked, {});
-  assert.equal(await row.locator('.cast-rates').isVisible(), false);
+  assert.deepEqual([await row.locator('.cast-rates').isVisible(), await row.locator('.cast-frames').isVisible()], [false, false]);
   await paint(locked, {});
   assert.deepEqual(await row.locator('.cast-rates button').allInnerTexts(), ['4 Mbps', '8 Mbps', '12 Mbps']);
   assert.equal(await row.locator('.cast-rates [aria-pressed="true"]').innerText(), '8 Mbps');
   await row.locator('[data-cast-rate="12000"]').click();
   assert.deepEqual((await commands(page)).at(-1), {command: 'cast.set_device_bit_rate', device_key: 'one', bit_rate: 12000, revision: 5});
-  await paint(locked, {one: {bit_rate: 12000, refused: []}});
+  await page.evaluate(() => fixture.resolve(structuredClone(fixture.state.data)));
+  await page.waitForFunction(() => !document.querySelector('[data-cast-rate="12000"]').hasAttribute('aria-busy'));
+  assert.deepEqual(await row.locator('.cast-frames button').allInnerTexts(), ['30 帧', '60 帧']);
+  assert.equal(await row.locator('.cast-frames [aria-pressed="true"]').innerText(), '30 帧');
+  await row.locator('[data-cast-frames="60"]').click();
+  assert.deepEqual((await commands(page)).at(-1), {command: 'cast.set_device_frame_rate', device_key: 'one', frame_rate: 60, revision: 5});
+  await paint(locked, {one: {bit_rate: 12000, frame_rate: 60, refused: []}});
   assert.equal(await row.locator('.cast-rates [aria-pressed="true"]').getAttribute('data-cast-rate'), '12000');
+  assert.equal(await row.locator('.cast-frames [aria-pressed="true"]').getAttribute('data-cast-frames'), '60');
+  // The choice stays when this connection could not keep it.
+  await page.evaluate(() => fixture.update({cast: {selected: 'one', connected: true}, media_output: {...fixture.state.data.media_output, composite_slower: true}}));
+  assert.equal(await row.locator('.cast-frame-label').innerText(), '合成画面帧率（60 帧无法播放，本次用 30 帧）');
 });
 
 test('a reported problem offers what asks less of the receiver, for this output only', async t => {
@@ -181,6 +191,12 @@ test('a reported problem offers what asks less of the receiver, for this output 
   };
   await page.evaluate(({active, locked}) => fixture.update({cast: {...active, devices: {one: locked}}}), {active, locked});
   assert.equal(await page.locator('#cast-safer').isVisible(), false);
+  await report({frame_rate: 30});
+  assert.equal(await page.locator('#cast-safer-apply').innerText(), '改用每秒 30 帧');
+  await page.locator('#cast-safer-apply').click();
+  assert.equal((await commands(page)).at(-1).frame_rate, 30);
+  await page.evaluate(() => fixture.resolve(structuredClone(fixture.state.data)));
+  await page.waitForFunction(() => document.querySelector('#cast-safer').hidden);
   await report({picture: 'pure'});
   assert.equal(await page.locator('#cast-safer-apply').innerText(), '改用纯媒体');
   await page.locator('#cast-safer-apply').click();

@@ -13,7 +13,9 @@
     if (!value) return translate("cast.machine.none");
     const kind = translate(`cast.machine.${/software/.test(value.encoder) ? "software" : "hardware"}`);
     const speed = (value.speed_milli / 1000).toFixed(1);
-    return `${translate("cast.machine.measured", { kind, height: value.height, fps: value.fps, speed })}${translate(`cast.machine.${value.speed}`)}`;
+    // MPEG-2 has no higher picture rate to offer.
+    const verdict = value.speed === "ample" && /mpeg2/.test(value.encoder) ? "enough" : value.speed;
+    return `${translate("cast.machine.measured", { kind, height: value.height, fps: value.fps, speed })}${translate(`cast.machine.${verdict}`)}`;
   }
   function create(adapter) {
     const triggers = () => document.querySelectorAll("[data-cast-compatibility-test]");

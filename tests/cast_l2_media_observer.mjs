@@ -320,9 +320,9 @@ export function segments(pictures) {
   return runs;
 }
 
-/** Source frames shown twice or passed over within one moving run (a 60 fps song plays every second one). */
-export function cadence(run) {
-  const rate = rational(SONGS[run.song].fps), step = Math.max(1, Math.round(rate / 30)), frames = run.pictures.map(p => Math.round(p.source * rate));
+/** Source frames shown twice or passed over within one moving run (a 60 fps song plays every second one at `most` 30). */
+export function cadence(run, most = 30) {
+  const rate = rational(SONGS[run.song].fps), step = Math.max(1, Math.round(rate / most)), frames = run.pictures.map(p => Math.round(p.source * rate));
   let repeated = 0, skipped = 0;
   for (let i = 1; i < frames.length; i++) if (frames[i] === frames[i - 1]) repeated++; else if (frames[i] - frames[i - 1] > step) skipped++;
   return {pictures: frames.length, repeated, skipped};

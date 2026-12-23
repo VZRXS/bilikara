@@ -13,6 +13,24 @@ const TEST: u32 = 1;
 const VALID_SECONDS: i64 = 180 * 24 * 3600;
 /// kbit/s of the composited picture; the first is the default.
 pub(crate) const BIT_RATES: [u32; 3] = [8_000, 4_000, 12_000];
+/// The most pictures a second that composited songs keep; the first is usual.
+pub(crate) const FRAME_RATES: [u32; 2] = [30, 60];
+
+/// How composited pictures are made for one receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Quality {
+    /// In kbit/s.
+    pub bit_rate: u32,
+    pub frame_rate: u32,
+}
+impl Default for Quality {
+    fn default() -> Self {
+        Self {
+            bit_rate: BIT_RATES[0],
+            frame_rate: FRAME_RATES[0],
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -70,6 +88,8 @@ pub(crate) struct Profile {
     pub anyway: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bit_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<u32>,
     /// Only the screens between songs are composited (`Picture::Transitions`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub transitions: bool,
@@ -106,8 +126,12 @@ impl Profile {
     pub fn test(&self, now: i64) -> Option<&Tested> {
         self.tested.as_ref().filter(|t| t.valid(now))
     }
-    pub fn bit_rate(&self) -> u32 {
-        self.bit_rate.unwrap_or(BIT_RATES[0])
+    pub fn quality(&self) -> Quality {
+        let usual = Quality::default();
+        Quality {
+            bit_rate: self.bit_rate.unwrap_or(usual.bit_rate),
+            frame_rate: self.frame_rate.unwrap_or(usual.frame_rate),
+        }
     }
 }
 
@@ -129,8 +153,8 @@ impl Profiles {
     pub fn get(&self, key: &str) -> Option<&Profile> {
         self.devices.get(key)
     }
-    pub fn bit_rate(&self, key: &str) -> u32 {
-        self.get(key).map_or(BIT_RATES[0], Profile::bit_rate)
+    pub fn quality(&self, key: &str) -> Quality {
+        self.get(key).map(Profile::quality).unwrap_or_default()
     }
     /// Another firmware or device under a known key: its old answers are gone.
     pub fn meet(&mut self, key: &str, receiver: &str) {
@@ -162,7 +186,12 @@ impl Profiles {
                 "counts": t.valid(now), "composited": t.composited,
                 "size_change": t.size_change, "live": t.live, "file": t.file, "mp4": t.mp4})
         });
-        serde_json::json!({"tested": test, "anyway": profile.anyway, "bit_rate": profile.bit_rate(), "transitions": profile.transitions})
+        let Quality {
+            bit_rate,
+            frame_rate,
+        } = profile.quality();
+        serde_json::json!({"tested": test, "anyway": profile.anyway, "bit_rate": bit_rate,
+            "frame_rate": frame_rate, "transitions": profile.transitions})
     }
 
     /// For the Host page: answers that still count, by receiver.
@@ -172,8 +201,9 @@ impl Profiles {
                 serde_json::json!({"at": t.at, "composited": t.composited,
                     "size_change": t.size_change, "live": t.live, "file": t.file, "mp4": t.mp4})
             });
-            let row = serde_json::json!({"tested": test, "bit_rate": profile.bit_rate(),
-                "refused": profile.refused(now), "anyway": profile.anyway});
+            let quality = profile.quality();
+            let row = serde_json::json!({"tested": test, "bit_rate": quality.bit_rate,
+                "frame_rate": quality.frame_rate, "refused": profile.refused(now), "anyway": profile.anyway});
             (key.clone(), row)
         });
         serde_json::Value::Object(rows.collect())
@@ -196,7 +226,10 @@ impl Profiles {
         let mut bytes = Vec::new();
         File::open(path)?.take(256 * 1024).read_to_end(&mut bytes)?;
         let profiles: Self = serde_json::from_slice(&bytes)?;
-        let known = |p: &Profile| p.bit_rate.is_none_or(|rate| BIT_RATES.contains(&rate));
+        let known = |p: &Profile| {
+            let quality = p.quality();
+            BIT_RATES.contains(&quality.bit_rate) && FRAME_RATES.contains(&quality.frame_rate)
+        };
         if profiles.schema_version != 1
             || profiles.devices.len() > KEPT
             || !(profiles.devices.iter()).all(|(key, p)| super::valid_key(key) && known(p))
@@ -275,7 +308,7 @@ mod tests {
         profiles.save(&directory).unwrap();
         let again = Profiles::load(&directory);
         assert_eq!(again.get(KEY), profiles.get(KEY));
-        assert_eq!(again.get(KEY).unwrap().bit_rate(), 12_000);
+        assert_eq!(again.quality(KEY).bit_rate, 12_000);
         assert_eq!(again.get(OTHER), None);
         for bad in [
             "{",

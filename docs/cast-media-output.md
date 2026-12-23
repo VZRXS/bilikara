@@ -431,12 +431,15 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
 未知字段会放弃整个文件，所以分开）：
 
 - 内容只有稳定设备 key、五项能力（合成画面、中途换尺寸、直播、文件、MP4；没有结论的不写）、测试时间、
-  接收端自述（厂商、型号、说明和 Server 头）的摘要、码率、“仅切歌合成”和“仍要使用”。不保存名称或地址。没有 UDN 的设备只在本次运行内有效。
+  接收端自述（厂商、型号、说明和 Server 头）的摘要、码率、帧率、“仅切歌合成”和“仍要使用”。不保存名称或地址。没有 UDN 的设备只在本次运行内有效。
 - 结果保留 180 天。接收端自述变化（换了固件或设备）时作废。“仍要使用”在下次测试或自述变化时取消。
 - `refused` 由 Rust 给出，页面据此停用选项。合成画面被测出放不了时，连接直接使用纯媒体，
   原因 `composite_reason` 为 `receiver_tested`，不改动用户保存的画面选择。
 - `cast.set_device_bit_rate` 接受 4000、8000（默认）、12000 kbit/s，`cast.use_anyway` 忽略测试结果。
   正在投合成画面时立即重建这段输出。没有 H.264 编码器而使用 720p MPEG-2 时，对应 5、7.5、12 Mbps。
+- `cast.set_device_frame_rate` 接受 30（默认）或 60，是歌曲每秒画面数的上限，同样立即重建输出。只有合成画面预计为 H.264 的机器才提供（`frame_rates`）。
+  1080p60 需要 H.264 级别 4.2，部分电视不支持。选了 60 而合成失败、或电视没有播放时，本次连接先改用 30 帧（`composite_slower`），
+  仍不行才改用纯媒体；保存的选择不变，重新连接或再选一次时重试。“出问题了”先提供 30 帧。
 - 最多 128 台，最久未用的先淘汰。写盘失败返回 `persistence_error`，内存不变。文件损坏或版本未知时按没有结果处理。
 
 投屏会话的结束摘要另存于同目录的 `cast-session-ends.json`，只用于诊断，进程重启后仍能导出（运行时诊断 `diagnostics.cast_session_ends`）：
@@ -973,7 +976,8 @@ Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面
     已知风险：硬件 MFT 是异步的，FFmpeg 的 `mfenc.c` 在 `IMFMediaEventGenerator_GetEvent` 中无期限等待，驱动不再发出事件时，
     取消和 5 秒卡死期限都无法中断。该开关会让一些机器首次真正用上硬件 MFT，因此真机验证（含播放中停止和切歌）之前保持关闭。
   - **companion 的 GPU 路径**（`media-libav/composite_gpu.h`）：见下方“GPU 合成”。macOS 和 iOS 用 `composite_metal.m`，Windows 用 `composite_d3d11.c`，后者尚未在任何真实显卡上运行。其他平台没有后端，打开开关只会记录 `unavailable`。
-  - 帧率上限 30 fps：歌曲按源帧率（高于 30 时减半），定格和卡片为 30 fps。
+  - 帧率上限默认 30 fps，可选 60（见“投屏偏好”）：歌曲按源帧率，高于上限时减半；定格和卡片始终为 30 fps。
+    上限为 60 时，后面片段的级别最高可到 4.2，即使首个片段较低。
     输出时刻从某一源帧开始计，和源帧时刻各自取整到微秒，取帧时留四分之一源帧的余量。没有余量时，
     从歌曲中间开始（继续、跳转）会每三帧重复一帧、漏掉一帧。
 - **覆盖层接口**：Host 页面在合成投屏期间 `POST /api/cast/overlay`，只在内容变化时发送；Remote 调用为 403。
@@ -1022,7 +1026,7 @@ Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面
 | 电视画面 | 哪些歌原样通过 | 何时合成 |
 | --- | --- | --- |
 | 仅切歌合成 | 所有能直播的 H.264 歌曲。测试发现电视换尺寸后没有画面时，只有与合成画面同尺寸的歌 | 切歌、暂停和等待画面；从两个关键帧之间开始时，合成到下一个关键帧 |
-| 合成 | 只在测试确认电视能跟上中途变化后启用，并且歌曲与合成画面同尺寸、8 位有限范围、没有旋转、档次为 Baseline／Main／High、级别不高于 4.1 | 除上述情况外，还有点歌提示、操作反馈或整屏画面还在屏幕上时 |
+| 合成 | 只在测试确认电视能跟上中途变化后启用，并且歌曲与合成画面同尺寸、8 位有限范围、没有旋转、档次为 Baseline／Main／High、级别不高于 4.1（帧率上限选 60 时为 4.2） | 除上述情况外，还有点歌提示、操作反馈或整屏画面还在屏幕上时 |
 
 - **仅切歌合成**的卡片采用下一首歌的尺寸（普通宽屏歌曲），其他形状用平台的标准尺寸，所以每两首歌之间最多变一次尺寸。
   歌曲中间没有提示。没有 H.264 编码器时返回 `composite_unavailable`，改用纯媒体。
@@ -1269,9 +1273,10 @@ node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 20 --output 
 node tests/run_cast_l2_endurance.mjs --scenario switching --rounds 10 --output <目录>
 node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 8 --slow-disk 200-1600 --output <目录>
 node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 6 --picture transitions --output <目录>
+node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 6 --picture passing --frames 60 --output <目录>
 ```
 
-`--picture transitions`（仅切歌合成）和 `--picture passing`（测试过的电视上的“合成”）需要 `ffmpeg` 命令代替平台的 H.264 编码器。
+`--picture transitions`（仅切歌合成）、`--picture passing`（测试过的电视上的“合成”）和 `--frames 60` 需要 `ffmpeg` 命令代替平台的 H.264 编码器。
 
 真实 Host 通过 HTTP 接受 Host 页面、Remote 和模拟电视三方操作。片源的每帧画面写有歌曲号和帧号，声音写有歌曲、
 源时间、变调和音轨，因此脚本从解码后的实际码流判断断流、音画偏差、定格静音、重复播放和切换位置，不依赖 Host 自报的位置。

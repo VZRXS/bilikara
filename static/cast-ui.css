@@ -149,17 +149,17 @@ html[data-host-layout="portrait"] #cast-settings #ktv-host-room-status {flex:1 1
 #cast-safer-text {margin:0;flex:1 1 160px;font-size:13px;line-height:1.45;}
 .cast-device + .cast-device {padding-top:12px;border-top:1px solid var(--line);}
 #cast-empty {text-align:center;padding-block:8px;}
-.cast-modes, .cast-pictures, .cast-rates {display:flex;min-width:0;}
-:root :is(.cast-modes,.cast-pictures,.cast-rates) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
+.cast-modes, .cast-pictures, .cast-rates, .cast-frames {display:flex;min-width:0;}
+:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
 /* Longer names: as wide as each needs, on two lines when that is not enough. */
 :root .cast-pictures > button {min-width:min-content;flex-basis:auto;padding-block:0;line-height:18px;white-space:normal;}
-:root :is(.cast-modes,.cast-pictures,.cast-rates) > button[aria-pressed="true"] {
+:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button[aria-pressed="true"] {
   background-color:var(--remote-segmented-control-active-bg);
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);
 }
 /* An unavailable choice (busy, or a delivery fixed by the picture) looks it. */
-:root :is(.cast-modes,.cast-pictures,.cast-rates) > button:disabled {opacity:0.48;cursor:not-allowed;}
+:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button:disabled {opacity:0.48;cursor:not-allowed;}
 .cast-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:13px;line-height:1.45;}
 .cast-confirm-address input {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-device .cast-action {white-space:normal;line-height:18px;padding-inline:12px;}

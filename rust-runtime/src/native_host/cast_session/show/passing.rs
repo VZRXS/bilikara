@@ -13,6 +13,8 @@ pub(crate) struct Passes {
     pub one_size: bool,
     /// Requests and feedback are drawn over the song.
     pub notices: bool,
+    /// Composed pictures may need the level of 60 a second.
+    pub fast: bool,
 }
 
 impl Passes {
@@ -25,7 +27,7 @@ impl Passes {
             && !song.full_range
             && song.rotation == 0
             && matches!(song.profile, 66 | 77 | 100)
-            && song.level <= 41;
+            && song.level <= if self.fast { 42 } else { 41 };
         if self.one_size && !same_size {
             Err("size")
         } else if self.notices && !like_ours {
@@ -623,7 +625,11 @@ mod tests {
             rotation: 90,
             ..wide
         };
-        let passes = |one_size, notices| Passes { one_size, notices };
+        let passes = |one_size, notices| Passes {
+            one_size,
+            notices,
+            fast: false,
+        };
         let (size, format) = (Err("size"), Err("format"));
         for (rule, admitted) in [
             (passes(false, false), [Ok(()); 4]),
@@ -633,6 +639,11 @@ mod tests {
             let found = [wide, small, fast, turned].map(|song| rule.admits(&song, screen));
             assert_eq!(found, admitted, "{rule:?}");
         }
+        let faster = Passes {
+            fast: true,
+            ..passes(true, true)
+        };
+        assert_eq!(faster.admits(&fast, screen), Ok(()));
     }
 
     #[test]

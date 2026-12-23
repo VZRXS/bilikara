@@ -190,6 +190,7 @@ async function startShow() {
   device = (await state()).cast.selected;
   await f.client.api('/api/player/advance-delay', {delay_seconds: 3});
   if (KIND === 'passing') await ask({follows: true});
+  if (process.env.BILIKARA_ENDURANCE_FRAMES === '60') await f.client.api('/api/cast/command', {command: 'cast.set_device_frame_rate', device_key: device, revision: (await state()).revision, frame_rate: 60});
   await choosePicture(SHOW);
   const s = await settled('the composited show', onShow, 30000);
   assert.ok(onShow(s), 'the composited show started');

@@ -389,18 +389,23 @@ pub(super) async fn run(
     let since = begin(generation, Stage::S5);
     // First and alone: it also measures this machine.
     let cards = if control.is_some() {
-        let bit_rate = target.as_ref().map_or(profiles::BIT_RATES[0], |r| {
+        // The numbers stay at the usual picture rate: whether songs may have
+        // more is another question than whether anything arrives.
+        let chosen = target.as_ref().and_then(|r| {
             let key = renderer_key(r);
-            let rate = with_app(|app| Ok(app.native().cast.profiles.bit_rate(&key)));
-            rate.unwrap_or(profiles::BIT_RATES[0])
+            with_app(|app| Ok(app.native().cast.profiles.quality(&key))).ok()
         });
+        let quality = Quality {
+            frame_rate: FRAME_RATES[0],
+            ..chosen.unwrap_or_default()
+        };
         let receiver = super::super::State {
             protocol_state: Some(protocol),
             sink_protocols: sinks.clone(),
             ..Default::default()
         };
         let mpeg2 = receiver.receiver_capabilities()["declared"]["mpeg2"] != "no";
-        samples::cards(context.clone(), bit_rate, mpeg2, &cancel).await
+        samples::cards(context.clone(), quality, mpeg2, &cancel).await
     } else {
         Err(SkipReason::NoReceiver)
     };

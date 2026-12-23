@@ -6,7 +6,7 @@
 //   node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 20
 //   node tests/run_cast_l2_endurance.mjs --scenario switching --rounds 10
 //   node tests/run_cast_l2_endurance.mjs --scenario operations --picture transitions
-//   node tests/run_cast_l2_endurance.mjs --scenario operations --picture passing
+//   node tests/run_cast_l2_endurance.mjs --scenario operations --picture passing --frames 60
 //
 // `--slow-disk 200-1600` makes every sync of a saved state take that long
 // (milliseconds). `--output` keeps the captures, samples and report; `--analyze` reads one
@@ -28,7 +28,7 @@ const lines = file => readFileSync(file, 'utf8').split('\n').filter(Boolean).map
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const round = (value, digits = 3) => value === null || value === undefined ? null : +value.toFixed(digits);
 
-async function runScenario({scenario, minutes, rounds, slowDisk, picture, output, songsDirectory}) {
+async function runScenario({scenario, minutes, rounds, slowDisk, picture, frames, output, songsDirectory}) {
   const companion = process.env.BILIKARA_TEST_LIBAV_COMPANION;
   assert.ok(companion && path.isAbsolute(companion) && existsSync(companion), 'BILIKARA_TEST_LIBAV_COMPANION: actual L2 companion is required');
   const songs = await makeSongs(songsDirectory), home = mkdtempSync(path.join(tmpdir(), 'bilikara-l2-endurance-'));
@@ -36,14 +36,14 @@ async function runScenario({scenario, minutes, rounds, slowDisk, picture, output
     const binary = await buildNativeHostTests(), environment = isolatedEnvironment(home), data = path.join(home, 'cast-data');
     mkdirSync(data);
     Object.assign(environment, {BILIKARA_TEST_LIBAV_COMPANION: companion, BILIKARA_LIBAV_COMPANION: companion, BILIKARA_TEST_CAST_HOME: data, BILIKARA_TEST_NODE: process.execPath,
-      BILIKARA_CF_API_URL: '', BILIKARA_CATALOG_SHEETS_URL: '', BILIKARA_ENDURANCE_SCENARIO: scenario, BILIKARA_ENDURANCE_MINUTES: String(minutes), BILIKARA_ENDURANCE_ROUNDS: String(rounds), BILIKARA_ENDURANCE_SLOW_DISK: slowDisk, BILIKARA_ENDURANCE_PICTURE: picture,
+      BILIKARA_CF_API_URL: '', BILIKARA_CATALOG_SHEETS_URL: '', BILIKARA_ENDURANCE_SCENARIO: scenario, BILIKARA_ENDURANCE_MINUTES: String(minutes), BILIKARA_ENDURANCE_ROUNDS: String(rounds), BILIKARA_ENDURANCE_SLOW_DISK: slowDisk, BILIKARA_ENDURANCE_PICTURE: picture, BILIKARA_ENDURANCE_FRAMES: frames,
       BILIKARA_ENDURANCE_OUTPUT: output, BILIKARA_ENDURANCE_SONGS: JSON.stringify(songs)});
     // Songs in their own pictures need H.264 between them, which Linux has only as a command.
-    if (picture !== 'composited') {
+    if (picture !== 'composited' || frames !== '30') {
       const command = process.env.PATH.split(path.delimiter).map(directory => path.join(directory, 'ffmpeg')).find(existsSync);
       Object.assign(environment, {BILIKARA_TEST_CAST_X264: '1', BILIKARA_TEST_FIXTURE_FFMPEG: process.env.BILIKARA_TEST_FIXTURE_FFMPEG || command});
     }
-    writeFileSync(path.join(output, 'run.json'), JSON.stringify({scenario, picture, minutes, rounds, slow_disk_ms: slowDisk || null, started: new Date().toISOString(), binary, companion_sha256: createHash('sha256').update(readFileSync(companion)).digest('hex')}, null, 1));
+    writeFileSync(path.join(output, 'run.json'), JSON.stringify({scenario, picture, frames, minutes, rounds, slow_disk_ms: slowDisk || null, started: new Date().toISOString(), binary, companion_sha256: createHash('sha256').update(readFileSync(companion)).digest('hex')}, null, 1));
     const status = await new Promise((resolve, reject) => {
       const child = spawn(binary, ['--exact', 'native_host::node_receiver_tests::node_receiver_endurance_host', '--ignored', '--nocapture'], {cwd: root, env: environment, stdio: ['ignore', 'inherit', 'inherit']});
       child.on('error', reject); child.on('close', resolve);
@@ -84,8 +84,8 @@ function soundLead(capture, run, from = run.start, to = run.end) {
 const loudest = (audio, from, to) => within(audio, from, to).reduce((most, r) => Math.max(most, r.rms), 0);
 
 /** Songs whose pictures do not advance evenly: every run has a frame or two at its cut, not dozens. */
-function uneven(runs) {
-  return runs.filter(run => run.kind === 'play').map(run => ({song: SONGS[run.song].name, at: round(run.start, 1), from: round(run.from, 3), ...cadence(run)}))
+function uneven(runs, most) {
+  return runs.filter(run => run.kind === 'play').map(run => ({song: SONGS[run.song].name, at: round(run.start, 1), from: round(run.from, 3), ...cadence(run, most)}))
     .filter(run => run.repeated + run.skipped > 4 + run.pictures * 0.01);
 }
 /** Least squares slope per minute. */
@@ -119,6 +119,7 @@ function longestShow(output, result) {
   return result.pulls.filter(pull => shows.has(pull.n)).reduce((a, b) => b.received.bytes > a.received.bytes ? b : a);
 }
 async function continuousReport(output, result) {
+  const most = Number(json(path.join(output, 'run.json')).frames ?? 30);
   const show = longestShow(output, result), capture = await readCapture(output, show);
   const plays = capture.runs.filter(run => run.kind === 'play' && run.end - run.start > 4);
   const measured = plays.map(run => {
@@ -126,7 +127,7 @@ async function continuousReport(output, result) {
     return {song: SONGS[run.song].name, start: round(run.start, 1), seconds: round(run.end - run.start, 1), from: round(run.from, 2), to: round(run.to, 2), sound_lead_ms: round(soundLead(capture, run, run.start + 1), 1), first_ms: round(head, 1), last_ms: round(tail, 1)};
   });
   const leads = measured.filter(m => m.sound_lead_ms !== null).map(m => [m.start, m.sound_lead_ms]);
-  const problems = uneven(capture.runs).map(run => ({what: 'uneven pictures', ...run}));
+  const problems = uneven(capture.runs, most).map(run => ({what: 'uneven pictures', ...run}));
   // A television with a second of buffer is dry when less than nothing is ahead.
   if (show.least_ahead < 0) problems.push({what: 'the television ran dry', least_ahead_s: round(show.least_ahead), at: show.least_ahead_at, longest_wait_ms: round(show.longest_wait_ms, 0)});
   const steps = capture.pictures.slice(1).map((p, i) => (p.pts - capture.pictures[i].pts) * 1000);
@@ -157,6 +158,7 @@ function resumption(capture, held) {
 }
 
 async function operationsReport(output, result) {
+  const most = Number(json(path.join(output, 'run.json')).frames ?? 30);
   const events = lines(path.join(output, 'events.jsonl')), show = longestShow(output, result), capture = await readCapture(output, show);
   const {runs, audio} = capture, problems = [], rows = [], of = (kind, n) => events.find(e => e.kind === kind && e.round === n);
   const settings = (from, to, wanted, what) => { // the last edit is what the television hears
@@ -189,7 +191,7 @@ async function operationsReport(output, result) {
     }
     rows.push(row);
   }
-  for (const run of uneven(runs)) problems.push({what: 'uneven pictures', ...run});
+  for (const run of uneven(runs, most)) problems.push({what: 'uneven pictures', ...run});
   if (show.least_ahead < 0) problems.push({what: 'the television ran dry', least_ahead_s: round(show.least_ahead), longest_wait_ms: round(show.longest_wait_ms, 0)});
   const all = key => spread(rows.map(row => row[key]).filter(value => value !== null && value !== undefined));
   return {stream: capture.received, longest_wait_ms: round(show.longest_wait_ms, 0), least_ahead_s: round(show.least_ahead), rounds: rows.length, problems,
@@ -201,6 +203,7 @@ async function operationsReport(output, result) {
 async function switchingReport(output, result) {
   // Songs in their own pictures keep their own decoding order.
   const encodesAll = (json(path.join(output, 'run.json')).picture ?? 'composited') === 'composited';
+  const most = Number(json(path.join(output, 'run.json')).frames ?? 30);
   const events = lines(path.join(output, 'events.jsonl')), problems = [], rows = [], captures = new Map();
   for (const pull of result.pulls) captures.set(pull.n, await readCapture(output, pull));
   const shown = n => { const run = captures.get(n)?.runs.find(run => run.kind !== 'card'); return run && {song: SONGS[run.song].name, from: run.from}; };
@@ -221,7 +224,7 @@ async function switchingReport(output, result) {
     const capture = captures.get(pull.n), numbers = [...new Set(capture.runs.filter(run => run.song !== null).map(run => run.song))];
     const strange = capture.audio.filter(r => r.song !== null && !numbers.includes(r.song)).length;
     if (strange > 3) problems.push({what: 'sound of a song without its picture', pull: pull.n, readings: strange, numbers});
-    for (const run of composited.has(pull.n) ? uneven(capture.runs) : []) problems.push({what: 'uneven pictures', pull: pull.n, ...run});
+    for (const run of composited.has(pull.n) ? uneven(capture.runs, most) : []) problems.push({what: 'uneven pictures', pull: pull.n, ...run});
     // Pure media keeps the song's own reordered pictures and grouped audio frames.
     if (composited.has(pull.n) && (capture.received.audio_gaps.length || (encodesAll && capture.received.pictures_backwards) || capture.received.pictures_ahead_of_audio)) problems.push({what: 'a stream has a gap', pull: pull.n, received: capture.received});
   }
@@ -239,15 +242,16 @@ async function analyze(output) {
   return result.problems.length + (report.problems?.length ?? 0) === 0;
 }
 
-const {values} = parseArgs({options: {scenario: {type: 'string'}, minutes: {type: 'string', default: '30'}, rounds: {type: 'string'}, 'slow-disk': {type: 'string', default: ''}, picture: {type: 'string', default: 'composited'}, output: {type: 'string'}, songs: {type: 'string'}, analyze: {type: 'string'}}});
+const {values} = parseArgs({options: {scenario: {type: 'string'}, minutes: {type: 'string', default: '30'}, rounds: {type: 'string'}, 'slow-disk': {type: 'string', default: ''}, picture: {type: 'string', default: 'composited'}, frames: {type: 'string', default: '30'}, output: {type: 'string'}, songs: {type: 'string'}, analyze: {type: 'string'}}});
 if (values.analyze) process.exitCode = await analyze(path.resolve(values.analyze)) ? 0 : 1;
 else {
   assert.ok(['continuous', 'operations', 'switching'].includes(values.scenario), '--scenario continuous | operations | switching');
   const output = path.resolve(values.output ?? mkdtempSync(path.join(tmpdir(), `bilikara-l2-${values.scenario}-`)));
   mkdirSync(output, {recursive: true});
   assert.ok(['composited', 'transitions', 'passing'].includes(values.picture), '--picture composited | transitions | passing');
+  assert.ok(['30', '60'].includes(values.frames), '--frames 30 | 60');
   assert.match(values['slow-disk'], /^(\d+-\d+)?$/, '--slow-disk <shortest>-<longest> milliseconds');
   assert.ok(!existsSync(path.join(output, 'result.json')), `${output} already holds a run`);
-  const status = await runScenario({scenario: values.scenario, minutes: Number(values.minutes), rounds: Number(values.rounds ?? (values.scenario === 'operations' ? 20 : 10)), slowDisk: values['slow-disk'], picture: values.picture, output, songsDirectory: path.resolve(values.songs ?? path.join(tmpdir(), 'bilikara-l2-songs'))});
+  const status = await runScenario({scenario: values.scenario, minutes: Number(values.minutes), rounds: Number(values.rounds ?? (values.scenario === 'operations' ? 20 : 10)), slowDisk: values['slow-disk'], picture: values.picture, frames: values.frames, output, songsDirectory: path.resolve(values.songs ?? path.join(tmpdir(), 'bilikara-l2-songs'))});
   process.exitCode = await analyze(output) && status === 0 ? 0 : 1;
 }

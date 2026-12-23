@@ -35,6 +35,7 @@ native_host::cast_session::tests::endpoint::l2_picture_pause_reverse_during_pure
 native_host::cast_session::tests::endpoint::l2_picture_pause_reverse_ignores_pre_cast_play_intent
 native_host::cast_session::tests::endpoint::l2_playing_rebinds_without_pause_grace
 native_host::cast_session::tests::endpoint::l2_producer_exit_with_healthy_listener_only_disables_output
+native_host::cast_session::tests::endpoint::l2_refused_pictures_are_halved_before_the_show_is_given_up
 native_host::cast_session::tests::endpoint::l2_reopen_detects_closed_endpoint_before_publish
 native_host::cast_session::tests::endpoint::l2_short_pause_rebinds_to_a_still
 native_host::cast_session::tests::endpoint::live_pause_rebinds_without_play

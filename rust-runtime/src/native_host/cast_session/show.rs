@@ -5,7 +5,7 @@
 //! Host pause, seek, next and settings retarget this generator; the TV sees
 //! the change after the lead plus its own buffer, like a screen mirror.
 use super::*;
-use crate::app_state::cast::profiles::BIT_RATES;
+use crate::app_state::cast::profiles::Quality;
 use crate::app_state::{AppStateRequest, PlaylistItem, native_session::try_with_app};
 use crate::cast_compositor::{
     self, Compositor, Failure, FailureKind, Session, frame::Track, telemetry,
@@ -38,6 +38,8 @@ use host::{LISTED, Link};
 use passing::{Compose, Composer, Passes, Passing, screen_size};
 
 pub(super) const FPS: (u32, u32) = (30, 1);
+/// H.264 level of 1080p with up to 60 pictures a second.
+const FAST_LEVEL: u8 = 42;
 /// Data is produced this far ahead of the session clock. Besides the
 /// receiver's start, it absorbs each segment's decoder/encoder setup.
 const LEAD: Duration = Duration::from_millis(2_500);
@@ -105,6 +107,8 @@ pub(super) struct Plan {
     pub width: u32,
     pub height: u32,
     pub bit_rate: u32,
+    /// The most pictures a second of a song. The screens have `FPS`.
+    pub fps: (u32, u32),
     fallback: Option<&'static str>,
 }
 enum Video {
@@ -146,15 +150,18 @@ pub(super) fn plan(
     kinds: u32,
     platform: Option<Arc<dyn Compositor>>,
 ) -> Result<Plan, &'static str> {
-    plan_at(kinds, platform, BIT_RATES[0])
+    plan_at(kinds, platform, Quality::default())
 }
 
-/// With one of the offered rates, in kbit/s. MPEG-2 needs more for the same
-/// picture and stays at 720p.
+/// With one of the offered rates. MPEG-2 needs more bits for the same picture
+/// and stays at 720p and 30 pictures.
 fn plan_at(
     kinds: u32,
     platform: Option<Arc<dyn Compositor>>,
-    bit_rate: u32,
+    Quality {
+        bit_rate,
+        frame_rate,
+    }: Quality,
 ) -> Result<Plan, &'static str> {
     let mpeg2 = match bit_rate {
         4_000 => 5_000_000,
@@ -174,6 +181,10 @@ fn plan_at(
             }
             None => return Err("composite_unavailable"),
         };
+    let fps = match video {
+        Video::Transcode(TranscodeCodec::Mpeg2) => FPS,
+        _ => (frame_rate, 1),
+    };
     // Receiver tests capture small pictures at a small rate.
     #[cfg(test)]
     let (width, height, bit_rate) = std::env::var("BILIKARA_TEST_CAST_SHOW_SIZE")
@@ -192,6 +203,7 @@ fn plan_at(
         width,
         height,
         bit_rate,
+        fps,
         fallback: None,
     })
 }
@@ -203,7 +215,7 @@ fn confirm_plan(
     mut selected: Plan,
     kinds: u32,
     permits_mpeg2: bool,
-    bit_rate: u32,
+    quality: Quality,
     stop: &AtomicBool,
     probe_h264: impl FnOnce(&Plan) -> bool,
 ) -> Result<Plan, &'static str> {
@@ -220,7 +232,7 @@ fn confirm_plan(
     if !permits_mpeg2 || kinds & composite::KIND_MPEG2 == 0 {
         return Err("composite_unavailable");
     }
-    selected = plan_at(composite::KIND_MPEG2, None, bit_rate)?;
+    selected = plan_at(composite::KIND_MPEG2, None, quality)?;
     selected.fallback = Some("h264_encoder_unavailable");
     Ok(selected)
 }
@@ -509,8 +521,7 @@ impl Show {
 /// What the user and the receiver decide about a show, for all of it.
 pub(super) struct Wanted {
     pub permits_mpeg2: bool,
-    /// In kbit/s.
-    pub bit_rate: u32,
+    pub quality: Quality,
     pub passes: Option<Passes>,
 }
 
@@ -526,7 +537,7 @@ pub(super) async fn start(
 ) -> Result<Show, ApiError> {
     let Wanted {
         permits_mpeg2,
-        bit_rate,
+        quality,
         passes,
     } = wanted;
     let (stream, producer) = LiveStream::external(LiveOptions::default())
@@ -554,10 +565,10 @@ pub(super) async fn start(
                     } else {
                         kinds
                     };
-                let plan = plan_at(kinds, cast_compositor::installed(), bit_rate)
+                let plan = plan_at(kinds, cast_compositor::installed(), quality)
                     .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 let stop = stream.cancellation();
-                let plan = confirm_plan(plan, kinds, permits_mpeg2, bit_rate, stop, |plan| {
+                let plan = confirm_plan(plan, kinds, permits_mpeg2, quality, stop, |plan| {
                     h264_usable(&shared.session, |nv12| {
                         probe_transcode(&probe, plan, stop, nv12)
                     })
@@ -572,6 +583,9 @@ pub(super) async fn start(
                 let passes = passes.filter(|_| !mpeg2);
                 if passes.is_some() {
                     shared.session.each_segment_stands_alone();
+                } else if plan.fps != FPS {
+                    // A slower song or a screen may have started the stream.
+                    shared.session.expect_level(FAST_LEVEL);
                 }
                 Ok((probe, plan, passes))
             })();
@@ -594,7 +608,7 @@ pub(super) async fn start(
                 }),
                 width: Some(plan.width),
                 height: Some(plan.height),
-                fps_milli: Some(FPS.0 * 1000 / FPS.1),
+                fps_milli: Some(plan.fps.0 * 1000 / plan.fps.1),
                 video_bitrate_bps: Some(u64::from(plan.bit_rate)),
                 ..Default::default()
             };
@@ -1310,7 +1324,7 @@ impl<'a> Workshop<'a> {
         transcode: &'a TranscodeRecorder<'a>,
         stop: &'a AtomicBool,
     ) -> Compose<'a> {
-        let (session, bit_rate) = (&self.shared.session, self.plan.bit_rate);
+        let (session, bit_rate, fps) = (&self.shared.session, self.plan.bit_rate, self.plan.fps);
         let codec = match &self.plan.video {
             Video::External(compositor) => {
                 return Box::new(move |start_us, end_us| {
@@ -1321,7 +1335,7 @@ impl<'a> Workshop<'a> {
                         end_us,
                         width,
                         height,
-                        fps: FPS,
+                        fps,
                         bit_rate,
                         generation: session.recorder.begin_segment(),
                     };
@@ -1350,7 +1364,7 @@ impl<'a> Workshop<'a> {
                     codec,
                     width,
                     height,
-                    fps: FPS,
+                    fps,
                     bit_rate,
                     start_us,
                     end_us,
@@ -1574,10 +1588,10 @@ fn next_card(
     }
 }
 
-/// The companion outputs the source rate, halved until it is at most `FPS`.
+/// The companion outputs the source rate, halved until it is at most `most`.
 /// A container's packet count is only close to it.
-fn picture_us(packets: u64, duration_us: i64) -> u32 {
-    let shortest = 1_000_000 * u64::from(FPS.1) / u64::from(FPS.0);
+fn picture_us(packets: u64, duration_us: i64, most: (u32, u32)) -> u32 {
+    let shortest = 1_000_000 * u64::from(most.1) / u64::from(most.0);
     let duration = u64::try_from(duration_us).unwrap_or(0);
     let mut us = duration.checked_div(packets).unwrap_or(0);
     if !(1_000_000 / 240..=1_000_000).contains(&us) {
@@ -1964,7 +1978,11 @@ impl Generator {
                 {
                     Ok(facts) => {
                         let end_us = facts.source_start_us.max(0) + facts.duration_us;
-                        view.set_frame_time(picture_us(facts.packets, facts.duration_us));
+                        view.set_frame_time(picture_us(
+                            facts.packets,
+                            facts.duration_us,
+                            self.plan.fps,
+                        ));
                         *self
                             .shared
                             .duration
@@ -2042,6 +2060,10 @@ impl Generator {
         let mut mark_error = None;
         let link = &self.link;
         let plan = &self.plan;
+        let fps = match segment.source {
+            CompositeSource::Play => plan.fps,
+            _ => FPS,
+        };
         let generation = self.shared.session.recorder.begin_segment();
         let (width, height) = copied_facts.map_or(self.screen, |f| (f.width, f.height));
         let bit_rate = (plan.bit_rate).max(copied_facts.map_or(0, |f| f.bit_rate));
@@ -2057,7 +2079,7 @@ impl Generator {
                 end_us,
                 width,
                 height,
-                fps: FPS,
+                fps,
                 bit_rate: plan.bit_rate,
                 generation,
             }),
@@ -2070,7 +2092,7 @@ impl Generator {
             session: &session,
             opened,
             source: segment.source,
-            fps_milli: FPS.0 * 1000 / FPS.1,
+            fps_milli: fps.0 * 1000 / fps.1,
             last: Default::default(),
             first_us: Default::default(),
             replaced: Default::default(),
@@ -2377,7 +2399,7 @@ impl Generator {
                 Composite {
                     video,
                     source,
-                    fps: FPS,
+                    fps,
                     bit_rate,
                     end_us,
                     overlay: (!external).then_some(&*view as _),
@@ -2531,6 +2553,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::cast::profiles::{BIT_RATES, FRAME_RATES};
     use crate::cast_compositor::Rect;
     use crate::cast_compositor::frame::Copy as CopyKind;
     use crate::cast_compositor::switches::Switches;
@@ -2569,16 +2592,25 @@ mod tests {
     }
 
     #[test]
-    fn the_chosen_bit_rate_reaches_either_encoder() {
-        let rate = |kind, rate| plan_at(kind, None, rate).unwrap().bit_rate;
-        for (chosen, h264, mpeg2) in [
+    fn the_chosen_quality_reaches_either_encoder() {
+        for (bit_rate, h264, mpeg2) in [
             (4_000, 4_000_000, 5_000_000),
             (8_000, 8_000_000, 7_500_000),
             (12_000, 12_000_000, 12_000_000),
         ] {
-            assert!(BIT_RATES.contains(&chosen));
-            assert_eq!(rate(composite::KIND_H264, chosen), h264);
-            assert_eq!(rate(composite::KIND_MPEG2, chosen), mpeg2);
+            assert!(BIT_RATES.contains(&bit_rate));
+            for frame_rate in FRAME_RATES {
+                let quality = Quality {
+                    bit_rate,
+                    frame_rate,
+                };
+                let made = |kind| {
+                    let plan = plan_at(kind, None, quality).unwrap();
+                    (plan.bit_rate, plan.fps)
+                };
+                assert_eq!(made(composite::KIND_H264), (h264, (frame_rate, 1)));
+                assert_eq!(made(composite::KIND_MPEG2), (mpeg2, FPS));
+            }
         }
     }
 
@@ -2934,7 +2966,10 @@ mod tests {
             (0, 30, 33_333),
             (900, 0, 33_333),
         ] {
-            assert_eq!(picture_us(packets, seconds * 1_000_000), expected);
+            assert_eq!(picture_us(packets, seconds * 1_000_000, FPS), expected);
+        }
+        for (packets, expected) in [(1800, 16_666), (900, 33_333), (3600, 16_666)] {
+            assert_eq!(picture_us(packets, 30_000_000, (60, 1)), expected);
         }
     }
 
@@ -2960,7 +2995,7 @@ mod tests {
             plan(kinds, None).unwrap(),
             kinds,
             true,
-            BIT_RATES[0],
+            Quality::default(),
             &stop,
             |p| {
                 assert_eq!(p.encoder(), "companion_h264");
@@ -2976,7 +3011,7 @@ mod tests {
                 plan(kinds, None).unwrap(),
                 kinds,
                 false,
-                BIT_RATES[0],
+                Quality::default(),
                 &stop,
                 |_| false
             )
@@ -2987,7 +3022,7 @@ mod tests {
             plan(kinds, None).unwrap(),
             kinds,
             false,
-            BIT_RATES[0],
+            Quality::default(),
             &stop,
             |_| true,
         )
@@ -3000,7 +3035,7 @@ mod tests {
                 plan(kinds, None).unwrap(),
                 kinds,
                 true,
-                BIT_RATES[0],
+                Quality::default(),
                 &stop,
                 |_| {
                     stop.store(true, Ordering::Release);
@@ -4344,7 +4379,7 @@ mod tests {
             plan(kinds, None).unwrap(),
             kinds,
             true,
-            BIT_RATES[0],
+            Quality::default(),
             &stop,
             |plan| {
                 h264_usable(&session, |switches| {

@@ -77,7 +77,7 @@ impl OverlaySource for Number {
 /// Blocking; the companion handle stays on this thread.
 pub(in crate::native_host::cast_session) fn record(
     context: &HostContext,
-    bit_rate: u32,
+    quality: Quality,
     permits_mpeg2: bool,
     stop: &AtomicBool,
 ) -> Result<Cards, &'static str> {
@@ -87,8 +87,8 @@ pub(in crate::native_host::cast_session) fn record(
     }
     let kinds = probe.composite_kinds();
     let session = Arc::new(Session::default());
-    let plan = plan_at(kinds, cast_compositor::installed(), bit_rate)?;
-    let plan = confirm_plan(plan, kinds, permits_mpeg2, bit_rate, stop, |plan| {
+    let plan = plan_at(kinds, cast_compositor::installed(), quality)?;
+    let plan = confirm_plan(plan, kinds, permits_mpeg2, quality, stop, |plan| {
         h264_usable(&session, |nv12| probe_transcode(&probe, plan, stop, nv12))
     })?;
     let song = cached_song(context, &probe, stop);
