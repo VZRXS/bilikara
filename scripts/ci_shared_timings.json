@@ -147,6 +147,7 @@
   "estimatedSeconds": 8.64,
   "estimatedFiles": [
     "tests/android_webview83.test.mjs",
-    "tests/android_webview_legacy.test.mjs"
+    "tests/android_webview_legacy.test.mjs",
+    "tests/cast_stage_browser.test.mjs"
   ]
 }

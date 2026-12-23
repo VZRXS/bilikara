@@ -46,10 +46,12 @@ try{
   // The Host's notices and the card labels; invalid models are refused.
   await assert.rejects(f.client.api('/api/cast/overlay',{toast:{key:'k',label:'x',title:'t',expires_at:Date.now()+3_600_000}}),
     e=>e.status===400&&/expiry/i.test(e.data?.error));
+  await assert.rejects(f.client.api('/api/cast/overlay',{toast:null,theme:'sepia'}),e=>e.status===400);
   await assert.rejects(f.remote.api('/api/cast/overlay',{toast:null,feedback:[]}));
   const now=Date.now();
   await f.client.api('/api/cast/overlay',{toast:{key:'k',label:'新点歌',title:'Composited fixture',expires_at:now+55_000},
-    feedback:[{key:'v',label:'变调',value:'+2',expires_at:now+55_000}],labels:{paused:'Paused',next:'Up next'}});
+    feedback:[{key:'v',kind:'pitch',label:'变调',value:'+2',expires_at:now+55_000}],labels:{paused:'Paused',next:'Up next'},
+    theme:'light',motion:true});
   await delay(1500);
   // Switching to this URI already applied the picture change. A duplicate
   // Restart cuts the opening AAC even when it misses the 440 Hz sample window.

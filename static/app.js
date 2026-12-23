@@ -1127,15 +1127,21 @@ function publishCastOverlay() {
       title: castOverlayText(toast.title, 300), expires_at: Math.round(toast.expiresAt),
     } : null,
     feedback: entries.filter(entry => entry.expiresAt > now).slice(-2).map(entry => ({
-      key: castOverlayText(entry.key, 200),
+      key: castOverlayText(entry.key, 200), kind: entry.kind,
       label: castOverlayText(t(`presentation.feedback.${entry.kind}`), 40),
       value: castOverlayText(entry.kind === "muted" ? "" : entry.kind === "delay-lock"
         ? t(`presentation.feedback.${entry.value}`) : entry.value, 40),
       expires_at: Math.round(entry.expiresAt),
     })),
-    // Text of the TV's own cards (next song, waiting, paused) in this UI's language.
-    labels: Object.fromEntries(["next", "later", "requester", "countdown", "waiting", "caching", "paused", "failed", "finished"]
-      .map(key => [key, castOverlayText(t(`cast.tv.${key}`), 40)])),
+    // The TV's own cards say what the up-next and cache screens say.
+    labels: Object.fromEntries(Object.entries({
+      next: t("player.upNext"), later: t("player.followingQueue"), later_empty: t("player.followingQueueEmpty"),
+      remaining: t("player.remainingQueue"), total: t("player.totalSongs"), countdown: "{n}s",
+      caching: t("status.caching"), waiting: t("cast.tv.waiting"), paused: t("cast.tv.paused"),
+      failed: t("cast.tv.failed"), finished: t("cast.tv.finished"),
+    }).map(([key, label]) => [key, castOverlayText(label, ["later_empty", "remaining"].includes(key) ? 80 : 40)])),
+    theme: state.theme,
+    motion: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
   });
   if (body === state.castOverlayPosted) return;
   state.castOverlayPosted = body;
@@ -1377,8 +1383,9 @@ function applyTheme(theme) {
   publishHostAppearance();
   renderThemeSwitch();
   syncNativeWindowTheme();
-  // The audience output follows the theme even while the Host stays idle.
+  // The audience and cast outputs follow the theme even while the Host is idle.
   publishPresentationOutputState();
+  publishCastOverlay();
 }
 
 // Optional cover art and cover-tinted backdrop on the up-next screen and the

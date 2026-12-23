@@ -610,6 +610,30 @@ test('cast overlay eligibility and Unicode text respect the Runtime boundary', (
   assert.equal(helpers.text(null,40),'');
 });
 
+test('the cast overlay carries the page\'s own up-next words, operation, theme and motion choice', () => {
+  const source=appSection('function castCompositedActive()', 'function renderPresentationFeedback()');
+  for(const language of ['zh','en','ja'])for(const [theme,reduced] of [['light',false],['blue',true]]){
+    const posts=[],words=dictionary[language];
+    const state={theme,data:{media_output:{picture:'composited',target:'purek'}},castOverlayPosted:'',presentationIncomingRequest:null,
+      presentationActionFeedback:{entries:[{key:'a',kind:'delay-lock',value:'locked',expiresAt:Date.now()+2000}]}};
+    const publish=vm.runInNewContext(source+'publishCastOverlay',{state,t:key=>words[key]??assert.fail(`${language}: ${key}`),
+      window:{matchMedia:()=>({matches:reduced})},apiPost:(path,body)=>{posts.push([path,structuredClone(body)]);return Promise.resolve();}});
+    publish();publish();
+    assert.equal(posts.length,1,'unchanged content is posted once');
+    const [path,body]=posts[0];
+    assert.equal(path,'/api/cast/overlay');
+    assert.deepEqual([body.theme,body.motion],[theme,!reduced]);
+    assert.deepEqual([body.feedback[0].kind,body.feedback[0].value],['delay-lock',words['presentation.feedback.locked']]);
+    // Complete sentences and placeholders reach the television unshortened.
+    assert.deepEqual(body.labels,{next:words['player.upNext'],later:words['player.followingQueue'],later_empty:words['player.followingQueueEmpty'],
+      remaining:words['player.remainingQueue'],total:words['player.totalSongs'],countdown:'{n}s',caching:words['status.caching'],
+      waiting:words['cast.tv.waiting'],paused:words['cast.tv.paused'],failed:words['cast.tv.failed'],finished:words['cast.tv.finished']});
+    assert.match(body.labels.remaining,/\{count\}/);assert.match(body.labels.total,/\{count\}/);
+    state.theme='dark';publish();
+    assert.equal(posts[1][1].theme,'dark','a theme change alone is posted');
+  }
+});
+
 test('Manage active-session text follows actual output in every language',async t=>{
   const page=await openManage(t);
   for(const language of ['zh','en','ja']){

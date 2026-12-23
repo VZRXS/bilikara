@@ -173,6 +173,7 @@ dependencies = [
  "webpki-root-certs",
  "windows",
  "windows-sys 0.61.2",
+ "zeno",
  "zip",
 ]
 

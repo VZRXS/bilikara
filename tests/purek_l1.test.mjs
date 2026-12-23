@@ -306,7 +306,8 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   assert.ok(seconds(resumed)<6,`seeked song ${seconds(resumed)}`);
   // Host notices ride on the video, also after the next song began.
   assert.ok(blue(opening.end,toast)<0.2&&blue(next.end,toast)<0.2,'request toast');
-  assert.ok(blue(opening.end,[297,85,312,96])<0.2,'right-edge operation feedback');
+  // A single card stands in the first slot, whose lower edge is above the middle.
+  assert.ok(blue(opening.end,[297,64,312,86])<0.2,'right-edge operation feedback');
   assert.ok(blue(next.end,[120,120,200,170])>0.95,'video elsewhere');
   // Audio on the same clock: 440 Hz, then +2 semitones, silence while held
   // and on the card, and the next song.
