@@ -1169,9 +1169,10 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
     }
     fn retry(&self, delivered: bool) -> Option<Retry> {
         // Pauses, cards and MPEG-2 have no parts to replace.
-        let (encoder, lacks) = {
+        let (encoder, lacks, adapter, other_adapter) = {
             let facts = self.last.borrow();
-            (facts.encoder, facts.gpu_lacks)
+            let other = facts.other_adapter;
+            (facts.encoder, facts.gpu_lacks, facts.gpu_adapter, other)
         };
         if self.source != CompositeSource::Play || encoder == Encoder::Mpeg2 {
             return None;
@@ -1181,8 +1182,10 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
             hurried: !delivered && self.opened.elapsed() > LEVEL_TRIALS,
             // Nothing measures it yet.
             compose_pays: false,
+            other_adapter,
+            proved: false, // the session knows
         };
-        let level = self.session.step_down(self.cause()?, lacks, now)?;
+        let place = self.session.step_down(self.cause()?, lacks, adapter, now)?;
         if delivered {
             self.replaced.set(true);
             return None;
@@ -1190,7 +1193,7 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
         self.first_us.set([None; 2]);
         self.session.recorder.segment_finished(0);
         Some(Retry {
-            level,
+            place,
             generation: self.session.recorder.begin_segment(),
         })
     }
@@ -2070,7 +2073,7 @@ impl Generator {
                         stall_ms: ENCODER_STALL_MS,
                         generation,
                         nv12: session.nv12(),
-                        level: session.level(),
+                        place: session.place(),
                         observer: (!external).then_some(&transcode as _),
                     },
                 },
@@ -2658,7 +2661,7 @@ mod tests {
                 answer(nv12)
             }
         };
-        let state = |s: &Session| (s.nv12(), s.level());
+        let state = |s: &Session| (s.nv12(), s.place().level);
         const HARDWARE: Option<Encoder> = Some(Encoder::MediaFoundationHardware);
         const SOFTWARE: Option<Encoder> = Some(Encoder::MediaFoundationSoftware);
         let output = session(on);
@@ -2868,6 +2871,8 @@ mod tests {
         const ENCODER_STALLS: u32 = 18;
         /// The next device works again.
         const ONCE: u32 = 256;
+        /// There is a second adapter, and nothing is wrong with it.
+        const TWO: u32 = 512;
         fn accept(&self, encoders: u32) {
             type Set = unsafe extern "C" fn(u32);
             // SAFETY: only the same-build test companion exports it.
@@ -3160,7 +3165,7 @@ mod tests {
                     observer: Some(&observer),
                     generation,
                     nv12: session.nv12(),
-                    level: session.level(),
+                    place: session.place(),
                     ..options
                 },
             },
@@ -3590,6 +3595,11 @@ mod tests {
                 &[(GpuCompose, "resources", GpuCompose), (GpuCompose, "resources", CpuHardwareEncode)]),
             (None, StandIn::EVERY, StandIn::NEVER_DONE,
                 &[(GpuFull, "device_timeout", GpuFull), (GpuFull, "device_timeout", CpuHardwareEncode)]),
+            // Another adapter has what the first one lacks.
+            (None, StandIn::EVERY, StandIn::DECODER_FALLS_BACK | StandIn::TWO, &[(GpuFull, "decoder", GpuFull)]),
+            (None, StandIn::EVERY, StandIn::ABSENT | StandIn::TWO, &[(GpuFull, "unavailable", GpuFull)]),
+            (None, no_textures, StandIn::FINE | StandIn::TWO, &[(GpuFull, "encoder_texture", GpuFull)]),
+            (None, StandIn::EVERY, StandIn::DEVICE_LOST | StandIn::TWO, &[(GpuFull, LOST, GpuFull), (GpuFull, LOST, GpuFull)]),
             // The hardware encoder opens and gives nothing.
             (None, StandIn::EVERY, StandIn::ENCODER_BREAKS,
                 &[(GpuFull, "encoder_texture", GpuReadback), (GpuReadback, "encoder_failed", CpuSoftwareEncode)]),
@@ -3624,8 +3634,20 @@ mod tests {
             assert!(report.frame_faults.is_empty(), "{:?}", report.frame_faults);
             assert_eq!(
                 report.level_steps[0].lacks,
-                (*fault == StandIn::ABSENT).then_some("shaders")
+                (*fault & 255 == StandIn::ABSENT).then_some("shaders")
             );
+            // The step says whose failure it was, the report who worked.
+            let changed = *fault & StandIn::TWO != 0;
+            let last = report.level_steps.last().unwrap();
+            assert_eq!(last.to_second_adapter, changed);
+            if changed {
+                assert_eq!(report.gpu_adapter, Some([0x1414, 0x8d]));
+            }
+            // It names the adapter wherever one was at work, and only there.
+            for (step, (from, ..)) in report.level_steps.iter().zip(*steps) {
+                let vendor = step.adapter.map(|ids| ids[0]);
+                assert_eq!(vendor, from.uses_gpu().then_some(0x1414), "{expected:?}");
+            }
             assert_eq!(
                 report.encoder.unwrap().name,
                 if ran == CpuSoftwareEncode {

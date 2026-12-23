@@ -694,7 +694,7 @@ impl LibavMetadataProbe {
             let Some(retry) = retry.filter(|_| !delivered) else {
                 return result;
             };
-            options.level = retry.level;
+            options.place = retry.place;
             options.generation = retry.generation;
         }
     }

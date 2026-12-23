@@ -336,6 +336,10 @@ pub struct LevelStep {
     pub cause: &'static str,
     /// The feature a missing device lacks.
     pub lacks: Option<&'static str>,
+    /// PCI ids of the adapter that failed, and whether the machine's second
+    /// one is tried next.
+    pub adapter: Option<[u32; 2]>,
+    pub to_second_adapter: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -507,15 +511,17 @@ impl Recorder {
             self.sample(sample);
         }
     }
-    pub fn stepped(&self, step: Step, lacks: Option<&'static str>) {
+    pub fn stepped(&self, step: Step, lacks: Option<&'static str>, adapter: Option<[u32; 2]>) {
         self.with(|s| {
             let at_ms = Self::now(s);
             s.report.level_steps.push(LevelStep {
                 at_ms,
-                from: step.from.name(),
-                to: step.to.name(),
+                from: step.from.level.name(),
+                to: step.to.level.name(),
                 cause: step.cause.name(),
                 lacks,
+                adapter,
+                to_second_adapter: step.to.second,
             });
         });
     }

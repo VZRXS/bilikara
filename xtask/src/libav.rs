@@ -205,6 +205,7 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         "composite.c",
         "composite_blur.h",
         "composite_gpu.h",
+        "composite_d3d11.c",
         "composite_metal.m",
         "cast_mux.c",
         "cast_audio.c",

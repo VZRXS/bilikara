@@ -6,9 +6,9 @@
 //! arrangement; the processor composes only when no graphics device is left.
 //! The companion runs the level it is asked for and says what failed.
 
-/// Runs of one start, the first included: every level below another once, and
-/// one repetition on a new device.
-pub const MAX_ATTEMPTS: usize = 6;
+/// Runs of one start, the first included: every level below another once, one
+/// repetition on a new device and one on another adapter.
+pub const MAX_ATTEMPTS: usize = 7;
 
 /// Best first. An output only ever moves down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -112,11 +112,28 @@ impl Cause {
     }
 }
 
-/// One move, or the repetition on a new device where both levels are equal.
+/// A level on one of the machine's graphics adapters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub level: Level,
+    /// The second hardware adapter instead of the first. At most two are ever
+    /// asked, and a level without a device has none.
+    pub second: bool,
+}
+impl From<Level> for Place {
+    fn from(level: Level) -> Self {
+        Self {
+            level,
+            second: false,
+        }
+    }
+}
+
+/// One move, or the repetition on a new device where both places are equal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step {
-    pub from: Level,
-    pub to: Level,
+    pub from: Place,
+    pub to: Place,
     pub cause: Cause,
 }
 
@@ -129,17 +146,65 @@ pub struct Situation {
     /// `GpuCompose` was measured on this machine and is not slower than
     /// `CpuHardwareEncode`. Without a measurement the processor composes.
     pub compose_pays: bool,
+    /// The machine has another hardware adapter.
+    pub other_adapter: bool,
+    /// Pictures of this output already came out at the place that failed.
+    pub proved: bool,
 }
 
 /// Where an output begins: at the best level, or the one a test asks for, but
 /// never above what last worked in this process.
-pub fn start(asked: Option<Level>, worked: Option<Level>) -> Level {
-    asked.max(worked).unwrap_or(Level::GpuFull)
+pub fn start(asked: Option<Level>, worked: Option<Place>) -> Place {
+    let level = asked.max(worked.map(|place| place.level));
+    let level = level.unwrap_or(Level::GpuFull);
+    Place {
+        level,
+        second: level.uses_gpu() && worked.is_some_and(|place| place.second),
+    }
 }
 
-/// The level to run after `level` failed, or `None` when only the rules for a
+/// The place to run after `at` failed, or `None` when only the rules for a
 /// failed song are left. `taken` are the steps of this output so far.
-pub fn next(level: Level, cause: Cause, taken: &[Step], now: Situation) -> Option<Level> {
+///
+/// Before a level that needs a device is given up for a reason that may be the
+/// adapter's, the other adapter gets the same level once. Unless that works,
+/// the first one's failure counts as if the other had never been asked.
+pub fn next(at: Place, cause: Cause, taken: &[Step], now: Situation) -> Option<Place> {
+    let trial = taken
+        .last()
+        .filter(|step| !now.proved && step.to.second && !step.from.second);
+    let (at, cause) = trial.map_or((at, cause), |step| (step.from, step.cause));
+    let level = below(at.level, cause, taken, now)?;
+    let of_adapter = matches!(
+        cause,
+        Cause::Unavailable
+            | Cause::Decoder
+            | Cause::Texture
+            | Cause::DeviceLost
+            | Cause::Resources
+            | Cause::DeviceTimeout
+    );
+    if at.level.uses_gpu()
+        && level != at.level
+        && of_adapter
+        && now.other_adapter
+        && !now.hurried
+        && !at.second
+        && !taken.iter().any(|step| step.to.second)
+    {
+        return Some(Place {
+            level: at.level,
+            second: true,
+        });
+    }
+    Some(Place {
+        level,
+        second: at.second && level.uses_gpu(),
+    })
+}
+
+/// The level for whatever adapter is left.
+fn below(level: Level, cause: Cause, taken: &[Step], now: Situation) -> Option<Level> {
     use Level::*;
     let compose = if now.compose_pays {
         GpuCompose
@@ -199,6 +264,8 @@ mod tests {
         published: false,
         hurried: false,
         compose_pays: false,
+        other_adapter: false,
+        proved: false,
     };
     const PAYS: Situation = Situation {
         compose_pays: true,
@@ -208,6 +275,16 @@ mod tests {
         published: true,
         ..NEW
     };
+
+    const TWO: Situation = Situation {
+        other_adapter: true,
+        ..NEW
+    };
+    fn after(level: Level, cause: Cause, taken: &[Step], now: Situation) -> Option<Level> {
+        let to = next(level.into(), cause, taken, now)?;
+        assert!(!to.second, "nobody spoke of a second adapter");
+        Some(to.level)
+    }
 
     /// Every cell of the first move of an output, by level from the best.
     #[test]
@@ -263,7 +340,7 @@ mod tests {
         ] {
             for (level, expected) in Level::ALL.into_iter().zip(expected) {
                 assert_eq!(
-                    next(level, cause, &[], now),
+                    after(level, cause, &[], now),
                     expected,
                     "{level:?} {cause:?} {now:?}"
                 );
@@ -271,7 +348,7 @@ mod tests {
         }
         for cause in CAUSES {
             for now in [NEW, PAYS, PUBLISHED] {
-                assert_eq!(next(CpuSoftwareEncode, cause, &[], now), None);
+                assert_eq!(after(CpuSoftwareEncode, cause, &[], now), None);
             }
         }
     }
@@ -280,41 +357,104 @@ mod tests {
     fn a_device_is_recreated_once_per_output() {
         for cause in [DeviceLost, Resources, DeviceTimeout] {
             for level in [GpuFull, GpuReadback, GpuUpload, GpuCompose] {
-                assert_eq!(next(level, cause, &[], NEW), Some(level));
+                assert_eq!(after(level, cause, &[], NEW), Some(level));
                 let again = Step {
-                    from: level,
-                    to: level,
+                    from: level.into(),
+                    to: level.into(),
                     cause,
                 };
-                assert_eq!(next(level, cause, &[again], NEW), Some(CpuHardwareEncode));
+                assert_eq!(after(level, cause, &[again], NEW), Some(CpuHardwareEncode));
                 // Another level does not earn a second one.
                 let moved = Step {
-                    from: GpuFull,
-                    to: GpuUpload,
+                    from: GpuFull.into(),
+                    to: GpuUpload.into(),
                     cause: Decoder,
                 };
-                assert_eq!(next(GpuUpload, cause, &[moved], NEW), Some(GpuUpload));
+                assert_eq!(after(GpuUpload, cause, &[moved], NEW), Some(GpuUpload));
                 assert_eq!(
-                    next(GpuUpload, cause, &[again, moved], NEW),
+                    after(GpuUpload, cause, &[again, moved], NEW),
                     Some(CpuHardwareEncode)
                 );
             }
         }
     }
 
+    /// The other adapter gets the same level once. If it does not work there
+    /// either, the way down is the first one's; if it does, it stays.
+    #[test]
+    fn a_second_adapter_is_asked_once_before_a_level_is_given_up() {
+        let second = |level| Place {
+            level,
+            second: true,
+        };
+        let step = |from: Place, to: Place, cause| Step { from, to, cause };
+        for (cause, below) in [
+            (Unavailable, CpuHardwareEncode),
+            (Decoder, GpuUpload),
+            (Texture, GpuReadback),
+        ] {
+            let trial = second(GpuFull);
+            assert_eq!(next(GpuFull.into(), cause, &[], TWO), Some(trial));
+            let taken = [step(GpuFull.into(), trial, cause)];
+            for failed in CAUSES {
+                assert_eq!(next(trial, failed, &taken, TWO), Some(below.into()));
+            }
+            let proved = Situation {
+                proved: true,
+                ..TWO
+            };
+            assert_eq!(
+                next(trial, Decoder, &taken, proved),
+                Some(second(GpuUpload))
+            );
+            assert_eq!(
+                next(trial, Unavailable, &taken, proved),
+                Some(CpuHardwareEncode.into()),
+                "a level without a device has no adapter"
+            );
+        }
+        // A lost device is recreated on its own adapter first.
+        let first: Place = GpuUpload.into();
+        let again = step(first, first, DeviceLost);
+        assert_eq!(next(first, DeviceLost, &[], TWO), Some(first));
+        assert_eq!(
+            next(first, DeviceLost, &[again], TWO),
+            Some(second(GpuUpload))
+        );
+        let trial = step(first, second(GpuUpload), DeviceLost);
+        assert_eq!(
+            next(second(GpuUpload), DeviceLost, &[again, trial], TWO),
+            Some(CpuHardwareEncode.into())
+        );
+        // The encoder's own failures are not an adapter's, nor is there time.
+        assert_eq!(
+            next(GpuFull.into(), EncoderStalled, &[], TWO),
+            Some(GpuReadback.into())
+        );
+        let late = Situation {
+            hurried: true,
+            ..TWO
+        };
+        assert_eq!(
+            next(GpuFull.into(), Decoder, &[], late),
+            Some(CpuHardwareEncode.into())
+        );
+    }
+
     /// Whatever fails in whatever order, an output never moves up and ends
     /// within the attempts of one start.
     #[test]
     fn every_order_of_failures_ends() {
-        fn walk(level: Level, taken: &mut Vec<Step>, now: Situation, longest: &mut usize) {
+        fn walk(at: Place, taken: &mut Vec<Step>, now: Situation, longest: &mut usize) {
             *longest = (*longest).max(taken.len() + 1);
             for cause in CAUSES {
-                let Some(to) = next(level, cause, taken, now) else {
+                let Some(to) = next(at, cause, taken, now) else {
                     continue;
                 };
-                assert!(to >= level, "{level:?} {cause:?} {to:?}");
+                assert!(to.level >= at.level, "{at:?} {cause:?} {to:?}");
+                assert!(to.level.uses_gpu() || !to.second);
                 taken.push(Step {
-                    from: level,
+                    from: at,
                     to,
                     cause,
                 });
@@ -322,19 +462,19 @@ mod tests {
                 taken.pop();
             }
         }
-        for published in [false, true] {
-            for compose_pays in [false, true] {
-                let mut longest = 0;
-                let now = Situation {
-                    published,
-                    hurried: false,
-                    compose_pays,
-                };
-                walk(GpuFull, &mut Vec::new(), now, &mut longest);
-                assert!(longest <= MAX_ATTEMPTS, "{now:?}: {longest}");
-                if compose_pays && !published {
-                    assert_eq!(longest, MAX_ATTEMPTS, "the bound is exact");
-                }
+        for bits in 0..16 {
+            let now = Situation {
+                published: bits & 1 != 0,
+                hurried: false,
+                compose_pays: bits & 2 != 0,
+                other_adapter: bits & 4 != 0,
+                proved: bits & 8 != 0,
+            };
+            let mut longest = 0;
+            walk(GpuFull.into(), &mut Vec::new(), now, &mut longest);
+            assert!(longest <= MAX_ATTEMPTS, "{now:?}: {longest}");
+            if now.compose_pays && now.other_adapter && !now.published {
+                assert_eq!(longest, MAX_ATTEMPTS, "the bound is exact");
             }
         }
     }
@@ -344,29 +484,39 @@ mod tests {
         let late = Situation {
             hurried: true,
             compose_pays: true,
-            published: false,
+            ..TWO
         };
         for level in Level::ALL {
             for cause in CAUSES {
-                assert!(next(level, cause, &[], late).is_none_or(|to| !to.uses_gpu()));
+                assert!(after(level, cause, &[], late).is_none_or(|to| !to.uses_gpu()));
             }
         }
         assert_eq!(
-            next(CpuHardwareEncode, EncoderStalled, &[], late),
+            after(CpuHardwareEncode, EncoderStalled, &[], late),
             Some(CpuSoftwareEncode)
         );
     }
 
     #[test]
     fn an_output_starts_no_better_than_the_last_one_that_worked() {
-        assert_eq!(start(None, None), GpuFull);
-        assert_eq!(start(Some(GpuUpload), None), GpuUpload);
-        assert_eq!(start(None, Some(GpuReadback)), GpuReadback);
-        assert_eq!(start(Some(GpuFull), Some(GpuUpload)), GpuUpload);
-        assert_eq!(
-            start(Some(CpuSoftwareEncode), Some(GpuFull)),
-            CpuSoftwareEncode
-        );
+        let at = |level, second| Place { level, second };
+        for (asked, worked, begins) in [
+            (None, None, at(GpuFull, false)),
+            (Some(GpuUpload), None, at(GpuUpload, false)),
+            (None, Some(at(GpuReadback, true)), at(GpuReadback, true)),
+            (
+                Some(GpuFull),
+                Some(at(GpuUpload, false)),
+                at(GpuUpload, false),
+            ),
+            (
+                Some(CpuSoftwareEncode),
+                Some(at(GpuFull, true)),
+                at(CpuSoftwareEncode, false),
+            ),
+        ] {
+            assert_eq!(start(asked, worked), begins);
+        }
     }
 
     #[test]

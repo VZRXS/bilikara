@@ -47,6 +47,12 @@ native `--help` checks. Its MIT license is included under `third_party/`.
 This command needs neither libav nor the application Runtime and is optional
 for rebuilding the C libraries/companion.
 
+The Windows companion includes `composite_d3d11.c` and needs no further import
+library: `d3d11.dll`, `dxgi.dll` and `d3dcompiler_47.dll` are loaded from System32
+when a test build uses the GPU. `--test` also compares its shaders with
+`composite.c` on Microsoft's software adapter; `BILIKARA_REQUIRE_D3D11=1` makes a
+missing one an error instead of a reported skip.
+
 ## Android
 
 The Android APK uses the same C/C++ companion with a small LGPL-only codec
