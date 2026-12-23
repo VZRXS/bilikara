@@ -242,6 +242,13 @@ in a release build.
 `composite_pipeline` diagnostics are typed, bounded aggregates: unknown stays
 `null`, hardware needs a platform flag, and measuring never changes the output.
 
+The show's generator never waits for the AppState lock, which a commit holds
+until the checkpoint is on disk. It decides from its last copy; its own
+start/finish/advance commits go through one bounded, ordered queue
+(`cast_session/show/host.rs`) that rechecks output identity and program under the
+lock. The right to send is the lock-free `Authority` flag, never a copy. The end
+of a show joins that thread and returns every media lease.
+
 ### LAN ear-monitor authority
 
 The user-facing name is 耳机原唱垫音 (English and Japanese follow `static/i18n.json`); code identifiers, routes, protocol fields, stored keys and test names keep `ear_monitor`.

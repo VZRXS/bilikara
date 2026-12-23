@@ -143,6 +143,50 @@ fn unchanged_stream_after_15_and_74_seconds() {
 }
 
 #[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; pure media during a slow state commit"]
+fn a_live_song_does_not_wait_for_a_commit() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(180);
+    let snapshot = host.wait(|s| s["current_item_started"] == true);
+    assert_eq!(snapshot["media_output"]["pipeline_level"], "L1");
+    assert_eq!(snapshot["media_output"]["delivery_mode"], "live");
+    // A commit keeps the state locked until the disk has it.
+    let commit = thread::spawn(|| {
+        with_app(|_| {
+            thread::sleep(Duration::from_secs(6));
+            Ok(())
+        })
+        .unwrap()
+    });
+    // The lead is used up by now.
+    thread::sleep(Duration::from_secs(4));
+    let early = receiver.state.lock().unwrap().bytes;
+    thread::sleep(Duration::from_secs(1));
+    let late = receiver.state.lock().unwrap().bytes;
+    assert!(late > early, "the stream stopped at {early} bytes");
+    commit.join().unwrap();
+    // And the settings arrive again afterwards.
+    assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+}
+
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; pure media during several slow state commits"]
+fn a_busy_host_does_not_take_the_receiver_for_silent() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = setup(180);
+    host.wait(|s| s["current_item_started"] == true);
+    show_state::commits_in_a_row(&receiver);
+    let snapshot = host.snapshot();
+    assert_eq!(snapshot["cast"]["phase"], "active", "{}", snapshot["cast"]);
+    let state = receiver.state.lock().unwrap();
+    assert!(!state.actions.iter().any(|a| a == "SetAVTransportURI"));
+}
+
+#[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; hardware Pause and DSP"]
 fn remote_pause_and_dsp_edit_defer_rebuild_until_play() {
     let _serial = GLOBAL_APP_TEST_LOCK

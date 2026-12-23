@@ -485,6 +485,8 @@ impl NativeHostStorage {
                         .truncate(true)
                         .open(&pending)
                         .map_err(|e| NativeStorageError::io("Create record", e))?;
+                    #[cfg(all(test, feature = "native-host"))]
+                    slow_disk::sync();
                     output
                         .write_all(chunk)
                         .and_then(|_| output.sync_all())
@@ -665,6 +667,8 @@ impl NativeHostStorage {
             writer
                 .flush()
                 .map_err(|error| NativeStorageError::io("Flush checkpoint", error))?;
+            #[cfg(all(test, feature = "native-host"))]
+            slow_disk::sync();
             writer
                 .inner
                 .get_ref()
@@ -692,7 +696,46 @@ impl NativeHostStorage {
     }
 }
 
+/// Lets a test make every sync of a save as slow as a busy disk makes it.
+#[cfg(all(test, feature = "native-host"))]
+pub(crate) mod slow_disk {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SHORTEST: AtomicU64 = AtomicU64::new(0);
+    static LONGEST: AtomicU64 = AtomicU64::new(0);
+    static SYNCS: AtomicU64 = AtomicU64::new(0);
+
+    /// Until this is dropped every sync takes between the two (milliseconds).
+    pub(crate) struct SlowDisk;
+    impl SlowDisk {
+        pub(crate) fn between(shortest: u64, longest: u64) -> Self {
+            SHORTEST.store(shortest, Ordering::SeqCst);
+            LONGEST.store(longest.max(shortest), Ordering::SeqCst);
+            Self
+        }
+    }
+    impl Drop for SlowDisk {
+        fn drop(&mut self) {
+            SHORTEST.store(0, Ordering::SeqCst);
+            LONGEST.store(0, Ordering::SeqCst);
+        }
+    }
+    pub(super) fn sync() {
+        let (from, to) = (
+            SHORTEST.load(Ordering::SeqCst),
+            LONGEST.load(Ordering::SeqCst),
+        );
+        if to > 0 {
+            // Spread evenly, and the same in every run.
+            let step = SYNCS.fetch_add(1, Ordering::SeqCst).wrapping_mul(618_033);
+            let ms = from + step % 1_000_000 * (to - from) / 1_000_000;
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+}
+
 pub(crate) fn sync_directory(directory: &Path) -> Result<(), NativeStorageError> {
+    #[cfg(all(test, feature = "native-host"))]
+    slow_disk::sync();
     #[cfg(unix)]
     File::open(directory)
         .and_then(|file| file.sync_all())

@@ -424,6 +424,16 @@ fn node_receiver_endurance_host() {
         .lock()
         .unwrap();
     let (_, host) = receiver_host(true);
+    // "200-1600": how long every sync of a save takes (milliseconds).
+    let _slow = std::env::var("BILIKARA_ENDURANCE_SLOW_DISK")
+        .ok()
+        .and_then(|range| {
+            let (from, to) = range.split_once('-')?;
+            Some(crate::native_host_storage::slow_disk::SlowDisk::between(
+                from.parse().ok()?,
+                to.parse().ok()?,
+            ))
+        });
     let mut child = std::process::Command::new(
         std::env::var_os("BILIKARA_TEST_NODE").expect("Node executable"),
     )

@@ -65,13 +65,15 @@ try{
   await f.command('pause');s=await f.status('paused');mark('pause');
   assert.equal(s.player_status.is_paused,true);
   await delay(2500);
-  await f.command('play');await f.status('streaming');mark('play');
+  mark('resume');await f.command('play');await f.status('streaming');mark('play');
   await delay(1500);
-  // A seek near the end: the song ends, the 3 s card, then the next song.
+  // A seek near the end: the song ends, the 3 s card, then the next song. The
+  // songs last 30 s: about 20 s of delays fit in before the first one would
+  // end by itself, show a card of its own and be re-entered by this seek.
   const first=(await f.state()).current_item.id;
   const open = await waitFor(() => savedPlayback()?.played.find(entry =>
     entry.item_id === first && entry.ended_at == null), 'outgoing playback was persisted');
-  await f.command('seek-absolute',{target_seconds:7});mark('seek');
+  await f.command('seek-absolute',{target_seconds:27});mark('seek');
   const ended = await waitFor(() => {
     const saved = savedPlayback();
     if (!saved) return false;
@@ -81,6 +83,9 @@ try{
   }, 'ended_at committed during the L2 transition', 15000);
   assert.equal(ended.played_at, open.played_at);
   assert.ok(ended.ended_at >= open.played_at);
+  // The end is saved ahead of the picture. The receiver still shows the last
+  // seconds, and with them the part of the song that makes it count as played.
+  const times = ({threshold_reached, ...entry}) => entry;
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id!==first&&s;},'the show advances to the next song',30000);
   mark('next-song');
   assert.equal(s.media_output.pipeline_level,'L2');
@@ -88,11 +93,12 @@ try{
     waitFor(() => {
       const saved = savedPlayback();
       if (!saved) return false;
-      assert.deepEqual(saved.played.filter(entry => entry.item_id === first), [ended]);
+      assert.deepEqual(saved.played.filter(entry => entry.item_id === first).map(times), [times(ended)]);
       return saved.played.find(entry => entry.item_id === s.current_item.id);
     }, 'incoming playback is confirmed on the same live URI'),
     delay(3000),
   ]);
+  assert.equal(savedPlayback().played.find(entry => entry.item_id === first).threshold_reached, true, 'the first song was shown to its end');
   assert.ok(started.played_at > ended.ended_at);
   assert.equal(started.ended_at, null);
   const second = s.current_item.id, third = s.playlist[0].id;

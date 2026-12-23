@@ -73,6 +73,8 @@ native_host::cast_session::tests::l0_file_track_playing_seeks_before_learning_re
 native_host::cast_session::tests::l0_file_track_retry_seeks_and_pauses_without_intervening_queries
 native_host::cast_session::tests::l0_file_track_two_missed_deliveries_restore_original_body_and_selection
 native_host::cast_session::tests::learned_live_mode_pause_resume_mode_switch_and_connect_cancellation
+native_host::cast_session::tests::live_pause::a_busy_host_does_not_take_the_receiver_for_silent
+native_host::cast_session::tests::live_pause::a_live_song_does_not_wait_for_a_commit
 native_host::cast_session::tests::live_pause::exit_deferred_playing_without_uri_requires_progress
 native_host::cast_session::tests::live_pause::exit_reconnect_paused_waits_for_play_and_keeps_seek
 native_host::cast_session::tests::live_pause::exit_reconnect_playing_starts_without_host_command
@@ -154,6 +156,10 @@ native_host::cast_session::tests::self_test_scenarios::self_test_success_and_dec
 native_host::cast_session::tests::self_test_scenarios::self_test_ui_order_disconnect_revokes_session_but_keeps_room_for_purek_test
 native_host::cast_session::tests::self_test_scenarios::self_test_unmatched_room_is_reported_and_handoff_owns_only_the_tested_device
 native_host::cast_session::tests::settings_restart_compensation_does_not_carry_into_the_next_song
+native_host::cast_session::tests::show_state::l2_a_busy_host_does_not_take_the_receiver_for_silent
+native_host::cast_session::tests::show_state::l2_a_busy_state_cannot_keep_a_show_sending
+native_host::cast_session::tests::show_state::l2_a_slow_disk_does_not_use_up_the_lead
+native_host::cast_session::tests::show_state::l2_names_an_unsupported_codec_as_pure_media_does
 native_host::cast_session::tests::show_state::l2_new_song_has_no_position_before_it_is_shown
 native_host::cast_session::tests::show_state::l2_new_track_continues_the_song
 native_host::cast_session::tests::show_state::l2_output_on_accepts_controls_again

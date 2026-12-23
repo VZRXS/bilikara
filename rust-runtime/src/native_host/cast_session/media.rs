@@ -12,16 +12,84 @@ pub(super) struct Inputs {
     pub(super) video: PathBuf,
     pub(super) audio: PathBuf,
     pub(super) tracks: Vec<(String, PathBuf)>,
-    leases: Vec<String>,
+    _leases: Arc<Leases>,
 }
-impl Drop for Inputs {
+
+/// Leases given back while the state lock was busy.
+#[derive(Default)]
+pub(super) struct Returned(std::sync::Mutex<Vec<String>>);
+impl Returned {
+    /// Waits for the state lock when there is something to release.
+    pub(super) fn release(&self) {
+        let handles = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        if !handles.is_empty() {
+            unpin(&handles);
+        }
+    }
+}
+fn unpin(handles: &[String]) {
+    let _ = with_app(|app| {
+        for handle in handles {
+            app.native_unpin_media(handle);
+        }
+        Ok(())
+    });
+}
+
+/// Readers of one item's cached files, which stay on disk until this is
+/// dropped. Every route is admitted by AppState when it is pinned.
+#[derive(Default)]
+pub(super) struct Leases {
+    routes: Vec<String>,
+    handles: Vec<String>,
+    /// Where a holder that must not wait for the state lock leaves them.
+    returned: Option<Arc<Returned>>,
+}
+impl Leases {
+    pub(super) fn returning(returned: Arc<Returned>) -> Self {
+        Self {
+            routes: Vec::new(),
+            handles: Vec::new(),
+            returned: Some(returned),
+        }
+    }
+    /// Pins the files of `item`; with `l1` also the tracks L1 can switch to.
+    pub(super) fn pin(
+        &mut self,
+        app: &mut crate::app_state::AppState,
+        item: &PlaylistItem,
+        l1: bool,
+    ) -> Result<(), ApiError> {
+        for route in routes(item, l1)? {
+            self.handles.push(app.native_pin_media(&route)?);
+            self.routes.push(route);
+        }
+        Ok(())
+    }
+    pub(super) fn cover(&self, item: &PlaylistItem) -> bool {
+        routes(item, true).is_ok_and(|routes| routes == self.routes)
+    }
+}
+impl Drop for Leases {
     fn drop(&mut self) {
-        let _ = with_app(|app| {
-            for lease in &self.leases {
-                app.native_unpin_media(lease);
+        let handles = std::mem::take(&mut self.handles);
+        let Some(returned) = &self.returned else {
+            unpin(&handles);
+            return;
+        };
+        let release = |app: &mut crate::app_state::AppState| {
+            for handle in &handles {
+                app.native_unpin_media(handle);
             }
             Ok(())
-        });
+        };
+        if crate::app_state::native_session::try_with_app(release).is_err() {
+            returned
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(handles);
+        }
     }
 }
 
@@ -105,13 +173,14 @@ fn l1_refusal(probe: &LibavMetadataProbe) -> Option<&'static str> {
     }
     (!probe.live_l1_available()).then_some("l1_unavailable")
 }
+pub(super) const UNSUPPORTED_CODEC: &str = "cast_media_unsupported_codec";
 /// Source-codec refusals are the user's actionable case (re-cache as H.264);
 /// every other preparation failure keeps the generic code.
 pub(super) fn prepare_error(error: ProbeError, message: &'static str) -> ApiError {
     match error {
         ProbeError::Media(e) if e.kind == crate::MediaErrorKind::UnsupportedCodec => ApiError::new(
             409,
-            "cast_media_unsupported_codec",
+            UNSUPPORTED_CODEC,
             "Casting needs H.264 video; re-cache this song as H.264",
         ),
         _ => ApiError::new(409, "cast_prepare_failed", message),
@@ -122,56 +191,65 @@ pub(super) fn inputs_for(
     item: &PlaylistItem,
     l1: bool,
 ) -> Result<Inputs, ApiError> {
-    let audio = item
-        .audio_variants
+    let mut leases = Leases::default();
+    with_app(|app| leases.pin(app, item, l1))?;
+    leased_inputs(context, item, Arc::new(leases), l1)
+}
+
+fn audio_route<'a>(item: &'a PlaylistItem, track: &str) -> Option<&'a str> {
+    item.audio_variants
         .iter()
-        .find(|v| v["id"] == item.selected_audio_variant_id)
-        .and_then(|v| v["audio_url"].as_str())
-        .ok_or_else(|| {
-            ApiError::new(
-                409,
-                "cast_media_unavailable",
-                "Cache the selected audio first",
-            )
-        })?;
-    let mut input = Inputs {
-        video: PathBuf::new(),
-        audio: PathBuf::new(),
-        tracks: Vec::new(),
-        leases: Vec::new(),
-    };
-    with_app(|app| {
-        input
-            .leases
-            .push(app.native_pin_media(&item.video_media_url)?);
-        input.leases.push(app.native_pin_media(audio)?);
-        Ok(())
+        .find(|v| v.get("id").and_then(Value::as_str) == Some(track))
+        .and_then(|v| v.get("audio_url").and_then(Value::as_str))
+}
+/// The tracks L1 opens, in item order.
+fn l1_routes(item: &PlaylistItem) -> Result<Vec<(String, String)>, ApiError> {
+    l1_track_ids(&item.audio_variants, &item.selected_audio_variant_id)
+        .into_iter()
+        .map(|id| {
+            let route = audio_route(item, &id)
+                .ok_or_else(|| ApiError::invalid("Uncached L1 track"))?
+                .to_owned();
+            Ok((id, route))
+        })
+        .collect()
+}
+fn routes(item: &PlaylistItem, l1: bool) -> Result<Vec<String>, ApiError> {
+    let audio = audio_route(item, &item.selected_audio_variant_id).ok_or_else(|| {
+        ApiError::new(
+            409,
+            "cast_media_unavailable",
+            "Cache the selected audio first",
+        )
     })?;
-    input.video = path(&context.cache_root, &item.video_media_url)?;
-    input.audio = path(&context.cache_root, audio)?;
+    let mut routes = vec![item.video_media_url.clone(), audio.to_owned()];
     if l1 {
-        let ids = l1_track_ids(&item.audio_variants, &item.selected_audio_variant_id);
-        for variant in &item.audio_variants {
-            let Some(id) = variant
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| ids.iter().any(|t| t == id))
-            else {
-                continue;
-            };
-            let route = variant
-                .get("audio_url")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ApiError::invalid("Uncached L1 track"))?;
-            input
-                .leases
-                .push(with_app(|app| app.native_pin_media(route))?);
-            input
-                .tracks
-                .push((id.to_owned(), path(&context.cache_root, route)?));
-        }
+        routes.extend(l1_routes(item)?.into_iter().map(|(_, route)| route));
     }
-    Ok(input)
+    Ok(routes)
+}
+
+/// The files of `item` that `leases` keep. Only what was pinned can be opened.
+pub(super) fn leased_inputs(
+    context: &HostContext,
+    item: &PlaylistItem,
+    leases: Arc<Leases>,
+    l1: bool,
+) -> Result<Inputs, ApiError> {
+    let wanted = routes(item, l1)?;
+    if !wanted.iter().all(|route| leases.routes.contains(route)) {
+        return Err(ApiError::new(404, "stale_media", "媒体已过期"));
+    }
+    let tracks = if l1 { l1_routes(item)? } else { Vec::new() };
+    Ok(Inputs {
+        video: path(&context.cache_root, &wanted[0])?,
+        audio: path(&context.cache_root, &wanted[1])?,
+        tracks: tracks
+            .into_iter()
+            .map(|(id, route)| Ok((id, path(&context.cache_root, &route)?)))
+            .collect::<Result<_, ApiError>>()?,
+        _leases: leases,
+    })
 }
 fn open_companion() -> Result<LibavMetadataProbe, &'static str> {
     #[cfg(test)]

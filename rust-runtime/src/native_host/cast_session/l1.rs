@@ -1,6 +1,7 @@
 //! next 3057fb7 L1 DSP feeding R1/P4's unique, bounded T4 producer.
 //! T5 remains the network session authority; local/Audience L1 is independent.
 use super::*;
+use crate::app_state::native_session::try_with_app;
 use crate::dlna::cast_http::{LiveProducer, LiveStream};
 use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
@@ -83,7 +84,11 @@ pub(super) fn generate(
                 // A program transition is retired by T5, not by this callback.
                 // Keep only the last control for the old program until joined
                 // cleanup, never apply a new song's settings to the old stream.
-                if let Some(control) = with_app(|app| read_control(app, input, item, identity))
+                // A commit holds the state until the disk has it, longer than
+                // the receiver can play on: then the last control stands.
+                let read = try_with_app(|app| read_control(app, input, item, identity));
+                if let Some(control) = read
+                    .unwrap_or(Ok(None))
                     .map_err(|_| ProbeError::BackendFailure("L1 output context changed".into()))?
                 {
                     last = control;
@@ -122,9 +127,20 @@ pub(super) fn read_control(
         Err(error) => return Err(error),
     };
     let s = &app.native().cast;
-    if (s.operation, s.generation) != identity
-        || s.cancel.is_cancelled()
-        || facts.source.0 != item.id
+    if (s.operation, s.generation) != identity || s.cancel.is_cancelled() {
+        return Ok(None);
+    }
+    control_of(&facts, s.offset_mode, input, item)
+}
+
+/// The Host's sound settings for `item`, unless it is no longer current.
+pub(super) fn control_of(
+    facts: &crate::app_state::native_session::OutputAudioFacts,
+    mode: bilikara_rust::output_audio::OffsetMode,
+    input: &media::Inputs,
+    item: &crate::app_state::PlaylistItem,
+) -> Result<Option<Control>, ApiError> {
+    if facts.source.0 != item.id
         || facts.source.1 != item.item_incarnation_id
         || facts.source.2 != item.artifact_set_id
     {
@@ -141,7 +157,7 @@ pub(super) fn read_control(
         volume_percent: facts.settings.volume_percent,
         muted: facts.settings.is_muted,
         track,
-        mode: s.offset_mode,
+        mode,
     }))
 }
 

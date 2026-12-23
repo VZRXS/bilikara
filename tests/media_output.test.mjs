@@ -72,6 +72,16 @@ test('IOS-R2-04b retry success clears local failure while server failures retain
   assert.equal(f.node('.media-output-error').hidden,false,'navigation does not erase authoritative backend errors');
 });
 
+test('a composited cast that passes over an unsupported song says why and offers no output retry',()=>{
+  const f=fixture();
+  f.output({target:'purek',requested_target:'purek',status:'streaming',pipeline_level:'L2',last_error:'cast_media_unsupported_codec'});
+  assert.equal(f.node('.media-output-error').hidden,false);
+  assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_media_unsupported_codec');
+  assert.equal(f.node('.media-output-retry').hidden,true,'the output itself goes on');
+  f.output({last_error:null});
+  assert.equal(f.node('.media-output-error').hidden,true);
+});
+
 test('IOS-R2-04b closing/re-entering a group and disabling output retire only its temporary error',async()=>{
   const f=fixture();await f.fail();f.page.hidden=true;f.visibility();f.page.hidden=false;f.sync();
   assert.equal(f.node('.media-output-error').hidden,true);assert.notEqual(f.status(),'mediaOutput.actionFailed');
