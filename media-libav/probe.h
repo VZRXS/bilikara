@@ -320,8 +320,13 @@ typedef struct { uint64_t count, bytes; } BmTransfer;
 /* One panel with a CSS backdrop filter. Before the overlay is blended, the
  * picture inside the rounded box becomes
  *   mix(picture, saturate(blur(picture)), coverage(box, corner) * opacity)
- * in gamma-encoded values. The blur reads only pixels of the box itself,
- * mirrored at its edges. Panels never overlap. */
+ * in gamma-encoded values. Panels never overlap. Every compositor agrees on:
+ *  - the blur reads the whole samples that the box touches, no others, and
+ *    mirrors them at their edges; chroma positions are halved outwards
+ *  - the Gaussian reaches three standard deviations
+ *  - a chroma sample is covered by the mean of its four luma positions
+ *  - the saturation acts on the chroma alone
+ * and comes within one level of the exact result. */
 #define BM_L2_PANELS 4
 typedef struct {
     BmRect area;        /* even-aligned, inside the image, holds the whole box */
@@ -334,8 +339,7 @@ typedef struct {
 typedef struct {
     uint32_t damaged, visible;
     BmRect damage[BM_L2_RECTS], content[BM_L2_RECTS];
-    /* Of the returned generation, until the next one. Of the compositors
-     * here only composite_metal.m draws them so far. */
+    /* Of the returned generation, until the next one. */
     uint32_t panels;    /* 0: no backdrop filter */
     BmPanel panel[BM_L2_PANELS];
 } BmOverlayRegions;

@@ -4,6 +4,7 @@
 //! equal output. Without a step everything is where it ends.
 
 use super::{Model, Rect, layers::Layer, stage::Icon, theme::Theme};
+use crate::experimental_libav::live_audio::composite::Panel;
 use std::sync::Arc;
 
 /// What a notice's pixels depend on. Expiry times are not part of it: an
@@ -111,6 +112,23 @@ impl Pose {
         offset: [0, 0],
         opacity: 255,
     };
+    /// A panel at rest as it is now. None where it would leave the frame.
+    pub fn panel(&self, panel: Panel, frame: (u32, u32)) -> Option<Panel> {
+        let [x, y, w, h] = panel.bounds;
+        let [dx, dy] = self.offset.map(|d| d as f32);
+        let bounds = [x + dx, y + dy, w, h];
+        let inside = bounds[0] >= 0.
+            && bounds[1] >= 0.
+            && bounds[0] + w <= frame.0 as f32
+            && bounds[1] + h <= frame.1 as f32;
+        let area = Rect::around(bounds, frame);
+        (inside && !area.is_empty()).then_some(Panel {
+            area: [area.x, area.y, area.width, area.height],
+            bounds,
+            opacity: self.opacity as f32 / 255.,
+            ..panel
+        })
+    }
 }
 impl Sprite {
     pub fn posed(&self, pose: Pose, frame: (u32, u32)) -> Self {
@@ -162,6 +180,8 @@ pub(super) struct Actor {
     category: String,
     pub notice: Notice,
     pub sprite: Option<Sprite>,
+    /// Of the sprite, at its resting place.
+    pub panel: Option<Panel>,
     leaving: bool,
     level: Tween,
     /// The icon and the words of a card that shows another operation now.
@@ -175,6 +195,7 @@ impl Actor {
             category,
             notice,
             sprite: None,
+            panel: None,
             leaving: false,
             level: Tween::still(0.),
             ink: Tween::still(1.),
@@ -195,7 +216,7 @@ impl Actor {
             self.ink.advance(step);
         }
         if self.notice != notice {
-            (self.notice, self.sprite) = (notice, None);
+            (self.notice, self.sprite, self.panel) = (notice, None, None);
         }
         self.leaving = false;
     }
@@ -226,7 +247,13 @@ impl Actor {
     pub fn layer<K>(&self, key: K, s: f32, slot: f32, frame: (u32, u32)) -> Option<Layer<K>> {
         let (sprite, pose) = (self.sprite.as_ref()?, self.pose(s, slot)?);
         let Sprite { rect, pixels } = sprite.posed(pose, frame);
-        Some(Layer { key, rect, pixels })
+        let panel = self.panel.and_then(|panel| pose.panel(panel, frame));
+        Some(Layer {
+            key,
+            rect,
+            pixels,
+            panel,
+        })
     }
 }
 

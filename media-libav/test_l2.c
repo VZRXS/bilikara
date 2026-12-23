@@ -4,6 +4,7 @@
  * equal exactly when their pictures are. The GPU backend draws in ordinary
  * memory and fails on request. This is evidence about the choice, lifetime
  * and failure handling of such components, not about any real one. */
+#include "composite_blur.h"
 #include "composite_gpu.h"
 #include <libavcodec/avcodec.h>
 #include <libavutil/avassert.h>
@@ -320,6 +321,7 @@ typedef struct {
     L2GpuPicture picture;
     BmFrame info;
     BmRect overlay[BM_L2_RECTS];
+    BmPanel panel[BM_L2_PANELS];
     uint32_t used;           /* of the output texture when it was submitted */
     uint8_t *planes[5];      /* the uploaded overlay */
     int width, height;
@@ -342,6 +344,58 @@ static int test_sample(const uint8_t *plane, int stride, int step, int width, in
 #undef AT
     return (top * (256 - wy) + bottom * wy + 32768) >> 16;
 }
+/* BmPanel as probe.h says it, in double precision, with a Gaussian that
+ * reaches twice as far as the compositors' and is summed without any texture. */
+static double test_covered(const BmPanel *p, double x, double y) {
+    const double qx = fabs(x - p->box[0] - p->box[2] / 2.) - p->box[2] / 2. + p->corner, qy = fabs(y - p->box[1] - p->box[3] / 2.) - p->box[3] / 2. + p->corner;
+    const double outside = hypot(FFMAX(qx, 0), FFMAX(qy, 0)) + FFMIN(FFMAX(qx, qy), 0) - p->corner;
+    return av_clipd(0.5 - outside, 0, 1) * p->opacity;
+}
+static void test_gaussian(const double *from, double *to, int size, int step, double sigma) {
+    const int reach = (int)ceil(6 * sigma);
+    for (int i = 0; i < size; ++i) {
+        double sum = 0, weights = 0;
+        for (int k = -reach; k <= reach; ++k) {
+            int at = (i + k) % (2 * size);
+            if (at < 0) at += 2 * size;
+            const double weight = k ? exp(-(double)k * k / (2 * sigma * sigma)) : 1;
+            sum += weight * from[(at < size ? at : 2 * size - 1 - at) * step]; weights += weight;
+        }
+        to[i * step] = sum / weights;
+    }
+}
+static void test_backdrop(AVFrame *f, const BmPanel *p) {
+    for (int plane = 0; plane < 3; ++plane) {
+        const int half = plane > 0, stride = f->linesize[plane];
+        const int left = (int)floor(p->box[0] + 1e-3) >> half, top = (int)floor(p->box[1] + 1e-3) >> half;
+        const int width = (((int)ceil(p->box[0] + p->box[2] - 1e-3) + half) >> half) - left, height = (((int)ceil(p->box[1] + p->box[3] - 1e-3) + half) >> half) - top;
+        uint8_t *samples = f->data[plane] + top * stride + left;
+        double *a = av_malloc_array((size_t)width * height, sizeof(*a)), *b = av_malloc_array((size_t)width * height, sizeof(*b));
+        av_assert0(a && b);
+        for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) a[j * width + i] = samples[j * stride + i];
+        for (int j = 0; j < height; ++j) test_gaussian(a + j * width, b + j * width, width, 1, p->sigma / (1. + half));
+        for (int i = 0; i < width; ++i) test_gaussian(b + i, a + i, height, width, p->sigma / (1. + half));
+        for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) {
+            double behind = a[j * width + i], alpha = 0;
+            if (half) behind = av_clipd(128 + (behind - 128) * p->saturation, 0, 255);
+            for (int n = 0; n < (half ? 4 : 1); ++n)
+                alpha += test_covered(p, ((left + i) << half) + 0.5 + n % 2, ((top + j) << half) + 0.5 + n / 2) / (half ? 4 : 1);
+            samples[j * stride + i] = (uint8_t)lrint(samples[j * stride + i] * (1 - alpha) + behind * alpha);
+        }
+        av_free(a); av_free(b);
+    }
+}
+/* The page's request notice and three cards at 1080p, scaled to the output:
+ * boxes between pixels, one still fading, and extremes at small sizes. */
+static BmPanel test_panel(int n, int width, int height) {
+    static const float boxes[BM_L2_PANELS][4] = {{0.6771f, 0.0372f, 0.3021f, 0.1223f}, {0.05f, 0.3f, 0.12f, 0.2f}, {0.2f, 0.55f, 0.3127f, 0.25f}, {0.7f, 0.6f, 0.2f, 0.3f}};
+    const float unit = height / 1080.f, sigma[BM_L2_PANELS] = {27 * unit, 18 * unit, 0, 130 * unit};
+    BmPanel p = {.corner = (n ? 14 : 27) * unit, .sigma = sigma[n], .saturation = n == 1 ? 1 : n == 3 ? 3 : 1.12f, .opacity = n == 1 ? 0.37f : 1};
+    for (int k = 0; k < 4; ++k) p.box[k] = boxes[n][k] * (k & 1 ? height : width);
+    p.area.x = (uint32_t)p.box[0] & ~1u; p.area.y = (uint32_t)p.box[1] & ~1u;
+    p.area.width = (((uint32_t)ceil(p.box[0] + p.box[2]) + 1) & ~1u) - p.area.x; p.area.height = (((uint32_t)ceil(p.box[1] + p.box[3]) + 1) & ~1u) - p.area.y;
+    return p;
+}
 /* What the shaders have to compute, from nothing but the backend's inputs. */
 static void test_draw(const TestJob *job) {
     const TestTexture *in = (const TestTexture *)job->source->data[0];
@@ -359,6 +413,15 @@ static void test_draw(const TestJob *job) {
             *to = i < x0 || j < y0 || i >= x0 + fw || j >= y0 + fh ? (chroma ? 128 : 16) :
                 (uint8_t)test_level(test_sample(from + c, in->stride, step, sw, sh, i - x0, j - y0, fw, fh), chroma, job->info.range == BM_RANGE_FULL);
         }
+    }
+    /* The compositor's own blur: this stands in for a device, and what a real
+     * one makes of a panel is compared with test_backdrop. */
+    L2Blur blur = {0};
+    const L2BlurPlane planes[3] = {{out->planes[0], out->stride, 1}, {out->planes[1], out->stride, 2}, {out->planes[1] + 1, out->stride, 2}};
+    av_assert0(l2_blur_panels(&blur, planes, job->panel, p->panels) >= 0);
+    av_free(blur.memory);
+    for (int chroma = 0; chroma < 2; ++chroma) {
+        const int w = out->width >> chroma, step = 1 + chroma;
         for (uint32_t n = 0; n < p->overlays; ++n) {
             const BmRect *r = &job->overlay[n];
             for (int j = r->y >> chroma; j < (int)(r->y + r->height) >> chroma; ++j)
@@ -404,6 +467,7 @@ static int test_gpu_compose(L2Gpu *gpu, const L2GpuPicture *picture, AVFrame *ou
     av_assert0((int)job->info.width == ((TestTexture *)picture->source->data[0])->width);
     memcpy(job->overlay, picture->overlay, picture->overlays * sizeof(*job->overlay));
     test_l2_seen.panels = picture->panels;
+    memcpy(job->panel, picture->panel, picture->panels * sizeof(*job->panel));
     job->source = av_frame_clone(picture->source); job->out = av_frame_clone(out);
     av_assert0(job->source && job->out);
     job->used = ((TestTexture *)out->data[0])->used;

@@ -82,17 +82,7 @@ pub(super) struct Placed {
 impl Placed {
     /// The blurred panel where it is now.
     pub fn panel(&self, size: (u32, u32)) -> Option<Panel> {
-        let panel = self.panel?;
-        let [x, y, w, h] = panel.bounds;
-        let [dx, dy] = self.pose.offset.map(|d| d as f32);
-        let bounds = [x + dx, y + dy, w, h];
-        let area = Rect::around(bounds, size);
-        (!area.is_empty()).then_some(Panel {
-            area: [area.x, area.y, area.width, area.height],
-            bounds,
-            opacity: self.pose.opacity as f32 / 255.,
-            ..panel
-        })
+        self.panel.and_then(|panel| self.pose.panel(panel, size))
     }
 }
 
@@ -371,7 +361,13 @@ impl Software {
                     Some(same) => same.clone(),
                     None => {
                         let Sprite { rect, pixels } = sprite.posed(placed.pose, scene.size);
-                        Layer { key, rect, pixels }
+                        let panel = placed.panel(scene.size);
+                        Layer {
+                            key,
+                            rect,
+                            pixels,
+                            panel,
+                        }
                     }
                 };
                 self.sprites[slot] = Some((ops, sprite));
@@ -389,6 +385,7 @@ impl Software {
                 key: (0, Pose::REST),
                 rect,
                 pixels,
+                panel: None,
             });
         }
         self.layers.replace(next)
@@ -669,5 +666,53 @@ mod tests {
         assert_eq!(moved.opacity, 0.2);
         assert_eq!(moved.bounds[1], toast.bounds[1] - 9.);
         assert!(moved.area[1] < toast.area[1] && moved.area[1].is_multiple_of(2));
+    }
+
+    #[test]
+    fn the_companion_is_told_the_same_panels_at_every_step() {
+        use crate::experimental_libav::live_audio::{OverlayRegions, OverlaySource};
+        for (width, height) in [(1280, 720), (1920, 1080)] {
+            let view = View::new(Arc::default(), Arc::new(|_| None), width, height).animated();
+            let scenes = View::new(Arc::default(), Arc::new(|_| None), width, height).animated();
+            let feedback = [(Icon::Volume, "80%"), (Icon::Pitch, "+1")];
+            let mut rgba = vec![0; (width * height * 4) as usize];
+            let (mut generation, mut most, mut faded) = (0, 0, false);
+            let mut state = scenes.state.lock().unwrap();
+            for step in 0..60 {
+                let model = match step {
+                    0..20 => model(Some("晴天"), &feedback, Theme::Dark),
+                    20..40 => model(None, &feedback[1..], Theme::Dark),
+                    _ => Model::default(),
+                };
+                view.hub().set(model.clone());
+                scenes.hub().set(model);
+                let mut regions = OverlayRegions::default();
+                let known = generation;
+                view.read(&mut generation, &mut rgba, width, height, &mut regions)
+                    .unwrap();
+                scenes.advance(&mut state).unwrap();
+                if generation == known {
+                    continue;
+                }
+                let told = &regions.panel[..regions.panels as usize];
+                let scene = state.scene.as_ref().unwrap();
+                let expected: Vec<Panel> = (scene.layers.iter().flatten())
+                    .filter_map(|placed| placed.panel(scene.size))
+                    .collect();
+                assert_eq!(told, expected, "step {step}");
+                most = most.max(told.len());
+                faded |= told.iter().any(|panel| panel.opacity < 1.);
+            }
+            assert!(most == 3 && faded, "{most} panels");
+            assert!(
+                state
+                    .scene
+                    .as_ref()
+                    .unwrap()
+                    .layers
+                    .iter()
+                    .all(Option::is_none)
+            );
+        }
     }
 }

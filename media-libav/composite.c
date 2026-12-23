@@ -6,6 +6,7 @@
  * time, so the L1 audio, pacing and T4 timestamps stay unchanged. HOLD repeats
  * one source frame and BLANK one black frame (pause and full-frame cards of a
  * continuous cast). Rust owns the overlay image and all policy. */
+#include "composite_blur.h"
 #include "composite_gpu.h"
 #include <libavutil/avstring.h>
 #include <libavutil/csp.h>
@@ -82,6 +83,7 @@ typedef struct {
     uint32_t boxes;
     BmPanel panel[BM_L2_PANELS];
     uint32_t panels;
+    L2Blur blur;
     AVFrame *still;      /* the composed picture of a pause or card */
     uint64_t still_generation;
 } L2Video;
@@ -107,7 +109,7 @@ static void l2_release(LiveInput *in) {
         av_buffer_unref(&s->gpu->outputs); av_buffer_unref(&s->gpu->device);
         av_freep(&s->gpu);
     }
-    av_freep(&s->columns);
+    av_freep(&s->columns); av_freep(&s->blur.memory);
     av_buffer_pool_uninit(&s->chroma); av_buffer_pool_uninit(&s->copies);
     live_close(&s->source);
     av_freep(&s->config);
@@ -364,9 +366,13 @@ static int l2_overlay_update(L2Video *s, int width, int height) {
 static inline uint8_t l2_mix(uint8_t base, uint8_t alpha, uint8_t add) {
     return (uint8_t)FFMIN(255, (base * (255 - alpha) + 127) / 255 + add);
 }
-static void l2_blend(L2Video *s, AVFrame *f) {
+/* The panels' backdrop filters, and the overlay over them. */
+static int l2_blend(L2Video *s, AVFrame *f) {
     const int width = f->width, cw = width / 2;
     const int64_t since = l2_clock(s);
+    const L2BlurPlane planes[3] = {{f->data[0], f->linesize[0], 1}, {f->data[1], f->linesize[1], 1}, {f->data[2], f->linesize[2], 1}};
+    const int ret = l2_blur_panels(&s->blur, planes, s->panel, s->panels);
+    if (ret < 0) return ret;
     for (uint32_t n = 0; n < s->boxes; ++n) {
         const BmRect *box = &s->box[n];
         const int x0 = box->x, y0 = box->y, x1 = x0 + box->width, y1 = y0 + box->height;
@@ -384,6 +390,7 @@ static void l2_blend(L2Video *s, AVFrame *f) {
         }
     }
     l2_observe(s, BM_L2_STAGE_COMPOSE, since);
+    return 0;
 }
 
 /* Contain-fit (black bars) of a source picture in the output, even-aligned. */
@@ -436,7 +443,7 @@ static int l2_output(L2Video *s, const L2Picture *picture) {
         ret = av_frame_ref(s->out, src);
         if (ret < 0) return ret;
         s->out->format = AV_PIX_FMT_YUV420P;
-        return s->boxes ? l2_writable(s, s->out) : 0;
+        return s->boxes || s->panels ? l2_writable(s, s->out) : 0;
     }
     if (sw != s->fitted[0] || sh != s->fitted[1] || full != s->fitted[2]) {
         ret = l2_refit(s, sw, sh, full);
@@ -738,8 +745,8 @@ static int l2_transcode_next(LiveInput *in) {
         } else {
             ret = l2_output(s, &s->current);
             if (ret < 0) return ret;
-            if (s->boxes) l2_blend(s, s->out);
-            ret = l2_encoder_layout(s, s->out);
+            ret = s->boxes || s->panels ? l2_blend(s, s->out) : 0;
+            if (ret >= 0) ret = l2_encoder_layout(s, s->out);
             if (ret < 0) return ret;
             if (still) {
                 av_frame_unref(s->still);

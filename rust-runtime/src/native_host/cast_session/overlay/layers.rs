@@ -5,6 +5,7 @@
 //! the encoder path learns which rectangles to convert and which to blend.
 
 pub(crate) use crate::cast_compositor::area::{Rect, disjoint};
+use crate::experimental_libav::live_audio::composite::{OverlayRegions, Panel};
 
 /// One layer's own premultiplied RGBA, `rect.width * rect.height` pixels.
 #[derive(Clone)]
@@ -13,6 +14,8 @@ pub(crate) struct Layer<K> {
     pub key: K,
     pub rect: Rect,
     pub pixels: std::sync::Arc<Vec<u8>>,
+    /// The blurred picture behind it, in its present place.
+    pub panel: Option<Panel>,
 }
 
 /// Bottom to top. `K` identifies content; slots identify layers.
@@ -64,6 +67,26 @@ impl<K: PartialEq> Layers<K> {
     /// Where the composed image is not empty.
     pub fn visible(&self) -> Vec<Rect> {
         disjoint(self.slots.iter().flatten().map(|layer| layer.rect))
+    }
+
+    /// What the encoder path blurs before it blends the image. It accepts a
+    /// few, and none that overlap: then the lower layer keeps its blur.
+    pub fn panels(&self) -> impl Iterator<Item = Panel> {
+        let mut kept: Vec<Panel> = Vec::new();
+        for panel in self.slots.iter().flatten().filter_map(|layer| layer.panel) {
+            let area = |[x, y, width, height]: [u32; 4]| Rect {
+                x,
+                y,
+                width,
+                height,
+            };
+            let free =
+                |other: &Panel| (area(other.area).intersection(&area(panel.area))).is_empty();
+            if kept.len() < OverlayRegions::MAX_PANELS && kept.iter().all(free) {
+                kept.push(panel);
+            }
+        }
+        kept.into_iter()
     }
 
     /// Draws the layers in `slots` onto `target`, an image of exactly `window`.
@@ -162,6 +185,7 @@ mod tests {
             key,
             rect,
             pixels: Arc::new([value, value, value, alpha].repeat(rect.area() as usize)),
+            panel: None,
         })
     }
     /// Composing everything from nothing is the reference for every repair.

@@ -3193,10 +3193,11 @@ mod tests {
     }
     /// A corner toast, then one or two operation cards at the far edge.
     fn notice_model(count: usize, volume: &str) -> overlay::Model {
-        let entry = |key: &str, value: &str| overlay::Feedback {
+        // Operations of one label would share a card.
+        let entry = |key: &str, label: &str, value: &str| overlay::Feedback {
             key: key.into(),
             kind: None,
-            label: "音量".into(),
+            label: label.into(),
             value: value.into(),
             expires_at_ms: u64::MAX,
         };
@@ -3207,10 +3208,13 @@ mod tests {
                 title: "性能基线 Baseline ベースライン".into(),
                 expires_at_ms: u64::MAX,
             }),
-            feedback: [entry("volume", volume), entry("pitch", "+2")]
-                .into_iter()
-                .take(count.saturating_sub(1))
-                .collect(),
+            feedback: [
+                entry("volume", "音量", volume),
+                entry("pitch", "升降调", "+2"),
+            ]
+            .into_iter()
+            .take(count.saturating_sub(1))
+            .collect(),
             ..Default::default()
         }
     }
@@ -3281,9 +3285,9 @@ mod tests {
             assert_eq!(report.frame_storage, Some("cpu_planes"));
             assert!(report.newest_decoded_us >= report.newest_sent_us);
             if script == Script::Moving {
-                // The toast takes 16 pictures in and 15 out, half a second each;
+                // The toast takes 15 pictures in and 15 out, half a second each;
                 // the cards move within those.
-                assert_eq!(report.counters.overlay_updates, 31);
+                assert_eq!(report.counters.overlay_updates, 30);
             } else if changing {
                 assert!(report.counters.overlay_updates > 5);
             } else {
@@ -3766,6 +3770,38 @@ mod tests {
         assert!(result >= 0, "{song:?}: {result}");
         result == 1
     }
+    /// Where notices blur what is behind them once they stand still.
+    fn panels_of(count: usize, (width, height): (u32, u32)) -> Vec<[u32; 4]> {
+        use crate::experimental_libav::live_audio::{OverlayRegions, OverlaySource};
+        let view = overlay::View::new(notices(count), Arc::new(|_| None), width, height);
+        let mut regions = OverlayRegions::default();
+        let mut rgba = vec![0; (width * height * 4) as usize];
+        view.read(&mut 0, &mut rgba, width, height, &mut regions)
+            .unwrap();
+        let panels = &regions.panel[..regions.panels as usize];
+        assert_eq!(panels.len(), count);
+        panels.iter().map(|panel| panel.area).collect()
+    }
+    /// The largest difference between two samples, inside `areas` and
+    /// elsewhere, of planar 4:2:0 pictures.
+    fn worst(a: &[u8], b: &[u8], (width, height): (u32, u32), areas: &[[u32; 4]]) -> [u8; 2] {
+        assert_eq!(a.len(), b.len());
+        let luma = (width * height) as usize;
+        let mut worst = [0; 2];
+        for (n, (a, b)) in a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b) {
+            let at = n % (luma * 3 / 2);
+            let (at, row, scale) = match at.checked_sub(luma) {
+                None => (at, width, 1),
+                Some(chroma) => (chroma % (luma / 4), width / 2, 2),
+            };
+            let (x, y) = (at as u32 % row * scale, at as u32 / row * scale);
+            let inside = (areas.iter())
+                .any(|[ax, ay, w, h]| (*ax..ax + w).contains(&x) && (*ay..ay + h).contains(&y));
+            let slot = &mut worst[usize::from(!inside)];
+            *slot = (*slot).max(a.abs_diff(*b));
+        }
+        worst
+    }
     /// How far pictures are from the composed ones, in levels: the mean over
     /// all samples and the 16x16 block whose mean is furthest off, with its
     /// place in its plane and both means.
@@ -4027,9 +4063,14 @@ mod tests {
                 uncompressed.level_steps,
                 ts == expected_ts
             );
+            let panels = panels_of(3, SIZE);
             if ts != expected_ts {
+                // The blur behind a panel is worked out in floating point.
                 let gpu = shown(&keep("exact-switched-on", &ts));
-                panic!(
+                let [inside, outside] = worst(&gpu_reference, &gpu, SIZE, &panels);
+                println!("REAL-GPU {name} worst sample: panels={inside} elsewhere={outside}");
+                assert!(
+                    inside <= 1 && outside == 0,
                     "{name}: composed differently: {}",
                     distance(&gpu_reference, &gpu, SIZE)
                 );
