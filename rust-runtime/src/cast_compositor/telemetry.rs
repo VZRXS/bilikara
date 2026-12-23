@@ -3,6 +3,7 @@
 //! logs per frame, reads the GPU back or waits for it to take a sample.
 //! What a platform cannot measure stays `null`, never zero.
 use super::failure::{Failure, FailureKind, component_name, side_code};
+use super::frame::{Copies, Copy as CopyKind, Track, Watch};
 use bilikara_rust::codec_selection::{Acceleration, CodecCandidate, Evidence, acceleration};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -28,9 +29,11 @@ pub enum Stage {
     /// CPU time blocked handing a picture to the GPU or the encoder queue.
     Submit,
     Encode,
+    /// CPU time until the GPU finished a picture the encoder will read.
+    GpuWait,
 }
 impl Stage {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Decode,
         Self::Scale,
         Self::OverlayRaster,
@@ -39,6 +42,7 @@ impl Stage {
         Self::Compose,
         Self::Submit,
         Self::Encode,
+        Self::GpuWait,
     ];
     pub fn from_wire(value: u32) -> Option<Self> {
         Self::ALL.get(value as usize).copied()
@@ -53,6 +57,7 @@ impl Stage {
             Self::Compose => "compose",
             Self::Submit => "submit",
             Self::Encode => "encode",
+            Self::GpuWait => "gpu_wait",
         }
     }
 }
@@ -158,9 +163,7 @@ pub struct Counters {
     /// Overlay pixels converted or uploaded, and blended on the CPU.
     pub overlay_pixels: u64,
     pub blended_pixels: Option<u64>,
-    /// Explicit copies of whole pictures made by this application.
-    pub full_frame_copies: Option<u64>,
-    pub gpu_readbacks: Option<u64>,
+    pub copies: Copies,
 }
 impl Counters {
     fn plus(self, other: Self) -> Self {
@@ -178,20 +181,39 @@ impl Counters {
             overlay_updates: self.overlay_updates + other.overlay_updates,
             overlay_pixels: self.overlay_pixels + other.overlay_pixels,
             blended_pixels: sum(self.blended_pixels, other.blended_pixels),
-            full_frame_copies: sum(self.full_frame_copies, other.full_frame_copies),
-            gpu_readbacks: sum(self.gpu_readbacks, other.gpu_readbacks),
+            copies: self.copies.plus(other.copies),
         }
     }
 }
 
+/// What is shown of a picture, as the report spells it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct VideoFacts {
     pub width: u32,
     pub height: u32,
+    /// Of the resource behind it, where that is larger.
+    pub stored: Option<[u32; 2]>,
+    pub rotation: u32,
     pub fps_milli: Option<u32>,
     pub pixel_format: Option<&'static str>,
     pub range: Option<&'static str>,
     pub matrix: Option<&'static str>,
+}
+impl From<&Track> for VideoFacts {
+    fn from(Track { frame, fps_milli }: &Track) -> Self {
+        let [_, _, width, height] = frame.visible;
+        Self {
+            width,
+            height,
+            stored: ((width, height) != (frame.width, frame.height))
+                .then_some([frame.width, frame.height]),
+            rotation: frame.rotation,
+            fps_milli: *fps_milli,
+            pixel_format: frame.format.map(|f| f.name()),
+            range: frame.range.map(|r| r.name()),
+            matrix: frame.matrix.map(|m| m.name()),
+        }
+    }
 }
 
 /// Microseconds since the stream was opened.
@@ -210,9 +232,10 @@ pub struct StreamFacts {
     pub counters: Counters,
     pub marks: Marks,
     pub gpu_api: Option<&'static str>,
-    pub storage: Option<&'static str>,
-    pub input: Option<VideoFacts>,
-    pub output: Option<VideoFacts>,
+    /// The newest decoded picture, or what the file announced.
+    pub input: Option<Track>,
+    /// The newest picture handed to the encoder.
+    pub output: Option<Track>,
     /// The decoder of an in-companion transcode.
     pub decoder: Option<Component>,
 }
@@ -300,7 +323,16 @@ pub struct Report {
     pub decoder: Option<Component>,
     pub encoder: Option<Component>,
     pub gpu_api: Option<&'static str>,
+    /// Of the newest decoded picture, with the two rules of that storage:
+    /// when it may be read and when its memory is written again.
     pub frame_storage: Option<&'static str>,
+    pub frame_readable: Option<&'static str>,
+    pub frame_reusable: Option<&'static str>,
+    /// Broken promises between the stages, by kind; empty when none.
+    pub frame_faults: BTreeMap<&'static str, u64>,
+    /// Source times in the running segment.
+    pub newest_decoded_us: Option<i64>,
+    pub newest_sent_us: Option<i64>,
     pub input: Option<VideoFacts>,
     pub output: Option<VideoFacts>,
     pub milestones: Milestones,
@@ -312,6 +344,9 @@ pub struct Report {
     pub timings: BTreeMap<&'static str, Option<StageReport>>,
     pub lost_samples: u64,
     pub counters: Counters,
+    /// `none` when only bundled software touched the pictures. System codecs
+    /// and drivers do not say what they copy: `unknown`.
+    pub system_copies: Option<&'static str>,
     pub encoded_fps_milli: Option<u64>,
     /// Generated audio end minus the newest picture's time.
     pub audio_minus_video_min_us: Option<i64>,
@@ -328,6 +363,7 @@ struct State {
     stages: BTreeMap<Stage, [Histogram; 2]>,
     finished: Counters,
     current: Counters,
+    watch: Watch,
     media_us: i64,
 }
 
@@ -357,6 +393,7 @@ impl Recorder {
                 stages: BTreeMap::new(),
                 finished: Counters::default(),
                 current: Counters::default(),
+                watch: Watch::default(),
                 media_us: 0,
             }),
         }
@@ -384,12 +421,23 @@ impl Recorder {
             });
         }
     }
+    /// Names the next segment; its pictures carry this generation.
+    pub fn begin_segment(&self) -> u64 {
+        self.with(|s| s.watch.begin())
+    }
+    /// A copy made outside the stream that reports its own counters.
+    pub fn copied(&self, kind: CopyKind, bytes: usize) {
+        self.with(|s| s.finished.copies.add(kind, 1, bytes as u64));
+    }
     /// Facts of the running stream; `opened` places its marks in this output.
     pub fn absorb(&self, facts: StreamFacts, opened: Instant, decode_basis: &'static str) {
-        for sample in &facts.samples {
-            self.sample(*sample);
-        }
-        self.with(|s| {
+        let samples = self.with(|s| {
+            let picture = |track: &Option<Track>| track.as_ref().map(|t| t.frame.clone());
+            let (input, output) = (picture(&facts.input), picture(&facts.output));
+            // Counters of an earlier segment already joined the finished ones.
+            if !s.watch.accept(input.as_ref(), output.as_ref()) {
+                return Vec::new();
+            }
             let at = |us: Option<u64>| {
                 us.map(|us| {
                     opened.saturating_duration_since(s.epoch).as_millis() as u64 + us / 1000
@@ -407,18 +455,26 @@ impl Recorder {
             r.lost_samples += facts.lost_samples;
             r.decode_time_basis = Some(decode_basis);
             r.gpu_api = facts.gpu_api.or(r.gpu_api);
-            r.frame_storage = facts.storage.or(r.frame_storage);
-            if facts.input.is_some() {
-                r.input = facts.input;
+            if let Some(storage) = input.or(output).and_then(|frame| frame.storage) {
+                r.frame_storage = Some(storage.name());
+                r.frame_readable = Some(storage.readable());
+                r.frame_reusable = Some(storage.reusable());
             }
-            if facts.output.is_some() {
-                r.output = facts.output;
+            if let Some(track) = &facts.input {
+                r.input = Some(track.into());
+            }
+            if let Some(track) = &facts.output {
+                r.output = Some(track.into());
             }
             if facts.decoder.is_some() {
                 r.decoder = facts.decoder;
             }
             s.current = facts.counters;
+            facts.samples
         });
+        for sample in samples {
+            self.sample(sample);
+        }
     }
     /// The segment ended: its counters join the finished ones.
     pub fn segment_finished(&self, media_us: i64) {
@@ -518,6 +574,18 @@ impl Recorder {
                 })
                 .collect();
             report.counters = s.finished.plus(s.current);
+            report.frame_faults = s.watch.faults();
+            [report.newest_decoded_us, report.newest_sent_us] = s.watch.newest();
+            // Only a component known to be this application's own library
+            // rules out copies nobody here can see.
+            report.system_copies = report.encoder.as_ref().map(|encoder| {
+                let bundled = |c: &Component| c.evidence == "library";
+                if bundled(encoder) && report.decoder.as_ref().is_none_or(bundled) {
+                    "none"
+                } else {
+                    "unknown"
+                }
+            });
             report.encoded_fps_milli =
                 (s.media_us > 0).then(|| s.finished.frames * 1_000_000_000 / s.media_us as u64);
             report
@@ -527,6 +595,7 @@ impl Recorder {
 
 #[cfg(test)]
 mod tests {
+    use super::super::frame::{Frame, Storage, Transfer};
     use super::*;
     use bilikara_rust::codec_selection::CodecSide;
 
@@ -563,19 +632,35 @@ mod tests {
             startup: true,
             us: 900,
         });
-        let facts = |frames, copies| StreamFacts {
+        let facts = |generation, frames, copies: Option<u64>| StreamFacts {
             counters: Counters {
                 frames,
-                full_frame_copies: copies,
+                copies: copies.map_or_else(Copies::default, |n| {
+                    Copies::default().known(CopyKind::Picture, n, n * 100)
+                }),
                 encoder_queue_max: frames,
                 ..Default::default()
             },
+            output: Some(Track {
+                frame: Frame {
+                    generation,
+                    pts_us: Some(frames as i64),
+                    storage: Some(Storage::CpuPlanes),
+                    ..Frame::whole(1280, 720)
+                },
+                fps_milli: Some(30_000),
+            }),
             ..Default::default()
         };
-        recorder.absorb(facts(10, None), Instant::now(), "call");
-        recorder.absorb(facts(60, Some(2)), Instant::now(), "call");
+        let first = recorder.begin_segment();
+        recorder.absorb(facts(first, 10, None), Instant::now(), "call");
+        recorder.absorb(facts(first, 60, Some(2)), Instant::now(), "call");
+        recorder.copied(CopyKind::Overlay, 400);
         recorder.segment_finished(2_000_000);
-        recorder.absorb(facts(5, None), Instant::now(), "call");
+        let second = recorder.begin_segment();
+        // Late facts of the finished segment would count its pictures twice.
+        recorder.absorb(facts(first, 60, Some(2)), Instant::now(), "call");
+        recorder.absorb(facts(second, 5, None), Instant::now(), "call");
         let report = recorder.report();
         let encode = report.timings["encode"].unwrap();
         assert_eq!(encode.startup.unwrap().samples, 1);
@@ -584,8 +669,22 @@ mod tests {
         assert_eq!(report.timings.len(), Stage::ALL.len());
         assert_eq!(report.counters.frames, 65);
         assert_eq!(report.counters.encoder_queue_max, 60);
-        assert_eq!(report.counters.full_frame_copies, Some(2));
-        assert_eq!(report.counters.gpu_readbacks, None);
+        let copies = report.counters.copies;
+        assert_eq!(
+            copies.get(CopyKind::Picture),
+            Some(Transfer {
+                count: 2,
+                bytes: 200
+            })
+        );
+        assert_eq!(copies.get(CopyKind::Overlay).unwrap().bytes, 400);
+        assert_eq!(copies.get(CopyKind::PictureReadback), None);
+        assert_eq!(report.frame_faults, BTreeMap::from([("stale", 1)]));
+        assert_eq!(report.newest_sent_us, Some(5));
+        assert_eq!(report.frame_storage, Some("cpu_planes"));
+        assert_eq!(report.frame_reusable, Some("last_reference_dropped"));
+        assert_eq!(report.output.unwrap().stored, None);
+        assert_eq!(report.system_copies, None, "no component yet");
         assert_eq!(report.encoded_fps_milli, Some(30_000));
         let silent = Recorder::new(false);
         silent.sample(Sample {

@@ -52,6 +52,22 @@ class HostCastTelemetryTest {
     assertTrue(facts[Telemetry.TOTALS] > 0)
   }
 
+  @Test fun copiesAndNewestTimesAreCumulative() {
+    telemetry.copied(100)
+    telemetry.copied(117)
+    telemetry.set(Telemetry.DECODED_PTS, 66_666)
+    telemetry.submitted(33_333)
+    telemetry.submitted(66_666)
+    repeat(2) {
+      val facts = telemetry.take()
+      assertEquals(2, facts[Telemetry.ENCODED_COPIES])
+      assertEquals(217, facts[Telemetry.ENCODED_BYTES])
+      assertEquals(66_666, facts[Telemetry.DECODED_PTS])
+      assertEquals(66_666, facts[Telemetry.SENT_PTS])
+      assertEquals(0, facts[Telemetry.UPLOADS])
+    }
+  }
+
   @Test fun failuresNameTheSideAndKeepAnExistingReason() {
     val refused = HostCastCompositor.codecFailure(IllegalArgumentException("size"), "encoder", "c2.vendor", false)
     assertEquals("codec-failure|initialization|encoder|c2.vendor|size", refused.message)

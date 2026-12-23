@@ -114,6 +114,12 @@ class HostCastCompositorTest {
     assertEquals(units.toLong(), facts[HostCastCompositor.Telemetry.PACKETS])
     assertEquals(1, facts[HostCastCompositor.Telemetry.OVERLAYS])
     assertTrue(facts[HostCastCompositor.Telemetry.FIRST_DECODED] > 0)
+    assertEquals(1, facts[HostCastCompositor.Telemetry.UPLOADS])
+    // Codecs may round a surface timestamp by a microsecond.
+    assertTrue(kotlin.math.abs(last - facts[HostCastCompositor.Telemetry.SENT_PTS]) <= 1)
+    assertTrue(facts[HostCastCompositor.Telemetry.DECODED_PTS] >= last - 1)
+    assertTrue("each unit is copied out and packed",
+      facts[HostCastCompositor.Telemetry.ENCODED_COPIES] >= 2 * units)
     assertTrue("stage samples", facts.size > HostCastCompositor.Telemetry.TOTALS + 1)
     assertTrue("about 60 frames, got $units", units in 55..61)
     assertTrue("one-second GOP, got $keys keys", keys >= 2)

@@ -6,7 +6,9 @@
 //! the change after the lead plus its own buffer, like a screen mirror.
 use super::*;
 use crate::app_state::{AppStateRequest, PlaylistItem};
-use crate::cast_compositor::{self, Compositor, Failure, FailureKind, Session, telemetry};
+use crate::cast_compositor::{
+    self, Compositor, Failure, FailureKind, Session, frame::Track, telemetry,
+};
 use crate::dlna::cast_http::{LiveOptions, LiveProducer, LiveStream};
 use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
@@ -805,7 +807,7 @@ struct TranscodeRecorder<'a> {
     session: &'a Session,
     opened: Instant,
     source: CompositeSource,
-    output: telemetry::VideoFacts,
+    fps_milli: u32,
     /// Its last counters and fault, read after the call returned.
     last: std::cell::RefCell<TranscodeFacts>,
     first_us: std::cell::Cell<[Option<u64>; 2]>,
@@ -819,6 +821,8 @@ impl TranscodeRecorder<'_> {
             TranscodeFault::Encoder => (FailureKind::Initialization, CodecSide::Encoder),
             TranscodeFault::Timeout => (FailureKind::Stalled, CodecSide::Encoder),
             TranscodeFault::Parameters => (FailureKind::IncompatibleParameters, CodecSide::Encoder),
+            TranscodeFault::Device => (FailureKind::GpuContextLost, CodecSide::Pipeline),
+            TranscodeFault::Resources => (FailureKind::Resources, CodecSide::Pipeline),
         };
         let mut failure = Failure::new(kind, side, "companion transcode");
         if side == CodecSide::Encoder {
@@ -866,9 +870,8 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
                     overlay_updates: facts.overlays,
                     overlay_pixels: facts.converted_pixels,
                     blended_pixels: Some(facts.blended_pixels),
-                    full_frame_copies: Some(facts.copies),
-                    // Pictures stay in system memory on this path.
-                    gpu_readbacks: None,
+                    // The overlay's own copy is counted where it is made.
+                    copies: facts.copies,
                 },
                 marks: telemetry::Marks {
                     configured_us: None,
@@ -876,20 +879,14 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
                     // One pass: a packet out proves the composed picture.
                     first_composited_us: encoded,
                 },
-                storage: Some("cpu_yuv420p"),
-                input: (facts.source_width > 0).then(|| telemetry::VideoFacts {
-                    width: facts.source_width,
-                    height: facts.source_height,
+                input: facts.input.clone().map(|frame| Track {
+                    frame,
                     fps_milli: (facts.source_fps_milli > 0).then_some(facts.source_fps_milli),
-                    pixel_format: Some("yuv420p"),
-                    range: Some(if facts.source_full_range {
-                        "full"
-                    } else {
-                        "limited"
-                    }),
-                    matrix: None,
                 }),
-                output: Some(self.output.clone()),
+                output: facts.output.clone().map(|frame| Track {
+                    frame,
+                    fps_milli: Some(self.fps_milli),
+                }),
                 decoder: (!facts.decoder.is_empty())
                     .then(|| telemetry::Component::software_library(&facts.decoder)),
                 ..Default::default()
@@ -1285,6 +1282,7 @@ impl Generator {
         let mut mark_error = None;
         let started_generation = &mut self.started_generation;
         let plan = &self.plan;
+        let generation = self.shared.session.recorder.begin_segment();
         let platform_request = match &plan.video {
             Video::External(_) => Some(cast_compositor::Request {
                 video: input.as_ref().map(|i| i.video.clone()),
@@ -1299,6 +1297,7 @@ impl Generator {
                 height: plan.height,
                 fps: FPS,
                 bit_rate: plan.bit_rate,
+                generation,
             }),
             Video::Transcode(_) => None,
         };
@@ -1309,14 +1308,7 @@ impl Generator {
             session: &session,
             opened,
             source: segment.source,
-            output: telemetry::VideoFacts {
-                width: plan.width,
-                height: plan.height,
-                fps_milli: Some(FPS.0 * 1000 / FPS.1),
-                pixel_format: Some("yuv420p"),
-                range: Some("limited"),
-                matrix: None,
-            },
+            fps_milli: FPS.0 * 1000 / FPS.1,
             last: Default::default(),
             first_us: Default::default(),
         };
@@ -1592,6 +1584,7 @@ impl Generator {
                         encoder: shared.transcoder.get().copied(),
                         sps: session.signature().map_or(0, |s| s.wire()),
                         stall_ms: ENCODER_STALL_MS,
+                        generation,
                         observer: (!external).then_some(&transcode as _),
                     },
                 },
@@ -1713,6 +1706,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cast_compositor::frame::Copy as CopyKind;
 
     fn program(generation: u64, position_us: i64) -> Option<Machine> {
         Some(Machine::Program {
@@ -2128,7 +2122,7 @@ mod tests {
     /// One transcode of `video` with the given notices, as the show runs it.
     fn measured(
         probe: &LibavMetadataProbe,
-        [video, audio]: [&std::path::Path; 2],
+        (source, [video, audio]): (CompositeSource, [&std::path::Path; 2]),
         (width, height): (u32, u32),
         end_us: i64,
         (count, changing): (usize, bool),
@@ -2149,19 +2143,20 @@ mod tests {
         let observer = TranscodeRecorder {
             session: &session,
             opened: Instant::now(),
-            source: CompositeSource::Play,
-            output: telemetry::VideoFacts {
-                width,
-                height,
-                ..Default::default()
-            },
+            source,
+            fps_milli: 30_000,
             last: Default::default(),
             first_us: Default::default(),
         };
         let mut ts = Vec::new();
+        let generation = session.recorder.begin_segment();
         let result = probe.render_composited_ts_with_events(
-            Some(video),
-            &[audio],
+            (source != CompositeSource::Blank).then_some(video),
+            if source == CompositeSource::Play {
+                std::slice::from_ref(&audio)
+            } else {
+                &[]
+            },
             0,
             &AtomicBool::new(false),
             &mut |event| {
@@ -2182,13 +2177,14 @@ mod tests {
                     width,
                     height,
                 },
-                source: CompositeSource::Play,
+                source,
                 fps: FPS,
                 bit_rate: 7_500_000,
                 end_us,
                 overlay: Some(view),
                 options: TranscodeOptions {
                     observer: Some(&observer),
+                    generation,
                     ..options
                 },
             },
@@ -2255,7 +2251,7 @@ mod tests {
                 let begun = Instant::now();
                 let (result, ts, report, failure) = measured(
                     &probe,
-                    [&video, &audio],
+                    (CompositeSource::Play, [&video, &audio]),
                     size,
                     seconds * 1_000_000,
                     (count, changing),
@@ -2275,11 +2271,10 @@ mod tests {
                     "report": report,
                 })
             );
-            assert!(report.counters.full_frame_copies.is_some());
-            assert_eq!(
-                report.counters.gpu_readbacks, None,
-                "not applicable, not zero"
-            );
+            assert_copies(&report, size);
+            assert!(report.frame_faults.is_empty(), "{:?}", report.frame_faults);
+            assert_eq!(report.frame_storage, Some("cpu_planes"));
+            assert!(report.newest_decoded_us >= report.newest_sent_us);
             if changing {
                 assert!(report.counters.overlay_updates > 5);
             } else {
@@ -2307,12 +2302,17 @@ mod tests {
                 }
                 assert!(silent.timings.values().all(Option::is_none));
                 assert_eq!(silent.counters.frames, report.counters.frames);
+                assert_eq!(
+                    silent.counters.copies.get(CopyKind::Picture),
+                    report.counters.copies.get(CopyKind::Picture),
+                    "stopping the clocks does not stop the counting"
+                );
             }
         }
         // Media the companion cannot read is named as such, not as a codec.
         let (result, ts, _, failure) = measured(
             &probe,
-            [&audio, &audio],
+            (CompositeSource::Play, [&audio, &audio]),
             size,
             1_000_000,
             (0, false),
@@ -2321,6 +2321,75 @@ mod tests {
         );
         assert!(result.is_err() && ts.is_empty());
         assert_eq!(failure.unwrap().kind, FailureKind::Source);
+        if real {
+            return;
+        }
+        // Every way a picture reaches the encoder, with the copies it needs:
+        // scaled into its own buffer, shown as decoded, held, or black. Only
+        // blending into a picture the decoder still reads copies it first.
+        let decoded = (160, 90);
+        for (source, size, notices, copied) in [
+            (CompositeSource::Play, (320, 180), 3, 0),
+            (CompositeSource::Play, decoded, 0, 0),
+            (CompositeSource::Play, decoded, 3, 60),
+            (CompositeSource::Hold, decoded, 3, 1),
+            (CompositeSource::Hold, (320, 180), 3, 0),
+            (CompositeSource::Blank, (320, 180), 3, 1),
+        ] {
+            let run = |timing| {
+                let (result, ts, report, failure) = measured(
+                    &probe,
+                    (source, [&video, &audio]),
+                    size,
+                    2_000_000,
+                    (notices, false),
+                    (timing, true),
+                    TranscodeOptions::default(),
+                );
+                result.unwrap();
+                assert_eq!(failure, None);
+                (ts, report)
+            };
+            let ((ts, report), (untimed, _)) = (run(true), run(false));
+            let case = (source, size, notices);
+            assert!(ts == untimed, "measuring changed {case:?}");
+            assert_copies(&report, size);
+            assert_eq!(report.counters.frames, 60, "{case:?}");
+            let copies = report.counters.copies;
+            assert_eq!(
+                copies.get(CopyKind::Picture).unwrap().count,
+                copied,
+                "{case:?}"
+            );
+            let overlay = copies.get(CopyKind::Overlay).map_or(0, |c| c.bytes);
+            assert_eq!(overlay, report.counters.overlay_pixels * 4, "{case:?}");
+            assert!(report.frame_faults.is_empty(), "{case:?}");
+            assert_eq!(report.input.is_none(), source == CompositeSource::Blank);
+            let output = report.output.unwrap();
+            assert_eq!((output.width, output.height), size);
+            assert_eq!(output.range, Some("limited"));
+            assert_eq!(report.newest_sent_us, Some(1_966_667), "{case:?}");
+        }
+    }
+    /// What the companion can say about its copies, and what it must not.
+    fn assert_copies(report: &telemetry::Report, (width, height): (u32, u32)) {
+        let copies = report.counters.copies;
+        let pictures = copies.get(CopyKind::Picture).unwrap();
+        assert_eq!(
+            pictures.bytes,
+            pictures.count * u64::from(width * height * 3 / 2)
+        );
+        assert!(copies.get(CopyKind::Encoded).is_some());
+        for kind in [
+            CopyKind::PictureUpload,
+            CopyKind::PictureReadback,
+            CopyKind::PictureGpu,
+            CopyKind::OverlayUpload,
+            // The MPEG-2 encoder decides itself whether to keep its input.
+            CopyKind::EncoderInput,
+        ] {
+            assert_eq!(copies.get(kind), None, "{kind:?}: unknown, not zero");
+        }
     }
 
     #[test]

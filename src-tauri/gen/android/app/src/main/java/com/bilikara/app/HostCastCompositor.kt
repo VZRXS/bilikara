@@ -35,7 +35,9 @@ import kotlin.math.roundToInt
 /**
  * Composited cast video (L2, external units): MediaCodec decode into a
  * SurfaceTexture, GLES draws the frame and Rust's overlay into the H.264
- * encoder's input Surface, MediaCodec encodes. Pixels never reach the CPU.
+ * encoder's input Surface, MediaCodec encodes. Pictures never reach the CPU:
+ * a decoded one belongs to the texture's queue until the next updateTexImage,
+ * a drawn one to the encoder's from the swap on (Rust: live_audio/frame.rs).
  * Rust pulls encoded units through JNI and muxes them with the L1 audio.
  * Times are source microseconds; played frames keep their source timestamps.
  * A held stream repeats the frame at the start, a blank one draws only the
@@ -267,7 +269,13 @@ object HostCastCompositor {
 
     @Synchronized fun add(total: Int, value: Long = 1) { totals[total] += value }
 
-    @Synchronized fun max(total: Int, value: Long) { totals[total] = maxOf(totals[total], value) }
+    @Synchronized fun set(total: Int, value: Long) { totals[total] = value }
+
+    /** Encoded bytes this code moves once more. */
+    @Synchronized fun copied(bytes: Int) {
+      totals[ENCODED_COPIES]++
+      totals[ENCODED_BYTES] += bytes.toLong()
+    }
 
     /** First time only, as microseconds since the session was opened, at least 1. */
     @Synchronized fun mark(total: Int) {
@@ -280,6 +288,7 @@ object HostCastCompositor {
       sentAt[cursor] = clock()
       cursor = (cursor + 1) % INFLIGHT
       totals[FRAMES]++
+      totals[SENT_PTS] = pts
       totals[QUEUE_MAX] = maxOf(totals[QUEUE_MAX], totals[FRAMES] - totals[PACKETS])
     }
 
@@ -320,7 +329,14 @@ object HostCastCompositor {
       const val CONFIGURED = 8
       const val FIRST_DECODED = 9
       const val FIRST_COMPOSITED = 10
-      const val TOTALS = 11
+      /** Texture uploads; each also stages its pixels in a direct buffer. */
+      const val UPLOADS = 11
+      const val ENCODED_COPIES = 12
+      const val ENCODED_BYTES = 13
+      /** Newest picture times: valid after FIRST_DECODED, and once FRAMES counts. */
+      const val DECODED_PTS = 14
+      const val SENT_PTS = 15
+      const val TOTALS = 16
       const val STARTUP_FRAMES = 30
       private const val CAPACITY = 1024
       private const val INFLIGHT = 64
@@ -450,6 +466,7 @@ object HostCastCompositor {
         var config: ByteArray? = null
         if (source == SOURCE_HOLD) {
           val held = holdFirst(extractor, decoder, ready, texture, matrix, info) ?: return
+          telemetry.set(Telemetry.DECODED_PTS, held)
           telemetry.mark(Telemetry.FIRST_DECODED)
           side = "encoder"
           still(encoder, gl, held, Pair(matrix, Pair(sourceWidth, sourceHeight)))
@@ -485,6 +502,7 @@ object HostCastCompositor {
           val pts = info.presentationTimeUs
           val ended = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
           if (info.size > 0) {
+            telemetry.set(Telemetry.DECODED_PTS, pts)
             telemetry.mark(Telemetry.FIRST_DECODED)
             submitted.take(pts)?.let { telemetry.sample(Telemetry.STAGE_DECODE, it) }
           }
@@ -669,6 +687,7 @@ object HostCastCompositor {
         val bytes = ByteArray(info.size)
         buffer.position(info.offset)
         buffer.get(bytes)
+        telemetry.copied(bytes.size)
         val flags = info.flags
         encoder.releaseOutputBuffer(index, false)
         if (flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
@@ -677,7 +696,10 @@ object HostCastCompositor {
         }
         if (bytes.isNotEmpty()) {
           val key = flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-          val data = if (key && !hasSps(bytes)) (config ?: error("missing SPS/PPS")) + bytes else bytes
+          val joined = key && !hasSps(bytes)
+          val data = if (joined) (config ?: error("missing SPS/PPS")) + bytes else bytes
+          if (joined) telemetry.copied(data.size)
+          telemetry.copied(data.size) // into the packed unit
           telemetry.encoded(info.presentationTimeUs)
           put(pack(if (key) 1 else 0, info.presentationTimeUs, data))
         }
@@ -860,6 +882,7 @@ object HostCastCompositor {
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
       GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
         GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.overlay(rgba))
+      telemetry.add(Telemetry.UPLOADS)
       telemetry.add(Telemetry.OVERLAY_PIXELS, width.toLong() * height)
       telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
     }
@@ -870,6 +893,7 @@ object HostCastCompositor {
       GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, card.top, width, card.rows,
         GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.countdown(card, index))
       telemetry.add(Telemetry.OVERLAYS)
+      telemetry.add(Telemetry.UPLOADS)
       telemetry.add(Telemetry.OVERLAY_PIXELS, width.toLong() * card.rows)
       telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
     }

@@ -968,11 +968,39 @@ Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.r
 | 字段 | 含义 |
 | --- | --- |
 | `decoder`、`encoder` | 实际组件名、`acceleration`（`hardware`、`software`、`unknown`）和 `evidence`（判断依据）。平台名称和配置成功不算硬件证据。 |
-| `gpu_api`、`frame_storage`、`input`、`output` | 图形接口、画面存储位置、片源和输出的尺寸、帧率、色彩范围。无法得知为 `null`。 |
+| `gpu_api`、`input`、`output` | 图形接口，片源和输出的可见尺寸、帧率、像素格式、色彩矩阵与范围、尚未应用的旋转角度。`stored` 只在底层资源比可见画面大时出现。无法得知为 `null`。 |
+| `frame_storage`、`frame_readable`、`frame_reusable` | 解码画面存放在哪里，下一阶段何时可读，内存何时可以再写。见下节。 |
+| `frame_faults` | 阶段之间违反帧契约的次数，正常为空：`stale`（旧片段的画面晚到，整份报告丢弃）、`time_reversed`、`geometry`、`not_upright`（送编码器的画面没有转正，companion 路径不应用旋转）。只计数，不中断播放。 |
+| `newest_decoded_us`、`newest_sent_us` | 当前片段最新解码画面和最新送编码画面的片源时间。 |
 | `milestones` | 相对规划时刻的毫秒数：配置、首个解码帧、首个合成帧、首个关键帧、地址发布、请求停止、释放完成。电视首次拉流见同一输出的 `first_get_ms`，用户确认见 `user_answers`，三者互不替代。 |
 | `timings` | 各阶段的样本数、P50、P95、P99 和最大值（微秒），每个片段的前 30 帧计入 `startup`，其余为 `steady`。未测量的阶段为 `null`。分位数取四分之一倍频程的上沿，最多偏高 25%。 |
-| `counters` | 输出帧、计划降帧、意外丢帧、重复帧、定格帧、编码队列峰值、覆盖层像素、混合像素、整帧复制和 GPU 回读。不适用为 `null`。 |
+| `counters` | 输出帧、计划降帧、意外丢帧、重复帧、定格帧、编码队列峰值、覆盖层像素、混合像素。 |
+| `counters.copies` | 本应用和随包 libav 从解码画面到编码包之间的显式复制，每类给出次数和字节。见下节。 |
+| `system_copies` | 只有随包软件碰过画面时为 `none`，用到系统编解码器时为 `unknown`：系统和驱动内部是否复制无法得知，不能据此称为零拷贝。 |
 | `attempts`、`failures` | 各次启动的组件、结果和释放耗时，以及片段失败的类别、出错一侧和处理方式（`retry`、`skip`、`stop`）。各保留 12 条。 |
+
+### 帧契约与复制计数
+
+一帧画面在解码、合成、编码之间的约定在 `rust-runtime/src/experimental_libav/live_audio/frame.rs`（`cast_compositor` 再导出），companion 的对应结构是 `probe.h` 的 `BmFrame`。
+它包含片段代次、时间、时长、存储位置、像素格式、矩阵、范围、资源尺寸、可见区域和旋转。未知就是未知，不填默认值。
+
+| 存储 | 拥有者 | 何时可读 | 何时可再写 |
+| --- | --- | --- | --- |
+| `cpu_planes`（companion） | `AVFrame` 的缓冲引用 | 产生它的调用返回 | 最后一个引用释放；等不到就先整帧复制 |
+| `surface_texture`（Android） | Surface 的缓冲队列 | `updateTexImage` 之后 | 下一次 `updateTexImage` |
+
+新增硬件路径时增加存储种类和取值，不改结构。暂不包含同步句柄（现有两种存储交付时都已完成）和画面 Alpha（解码画面不透明，覆盖层固定为预乘）。
+
+| `copies` | companion | Android |
+| --- | --- | --- |
+| `picture` | 往解码器仍在引用的画面上混合前复制整帧：输出与片源同尺寸且有覆盖层时每帧一次，定格和卡片每次覆盖层变化一次 | 0 |
+| `picture_upload`、`picture_readback`、`picture_gpu` | `null`，没有 GPU 资源 | 0 |
+| `encoder_input` | VideoToolbox 每帧一次；Media Foundation 每帧至少一次，编码器忙而重送时 libav 会再复制且不报告；MPEG-2 为 `null`，由编码器内部布局决定 | `null`，由系统决定 |
+| `overlay` | Rust 图层到 companion 缓冲，只计实际写入的矩形；倒计时另有预先画好的各秒条带 | JNI 数组、直接缓冲各一次，首次启动前另保留一份；倒计时条带同左 |
+| `overlay_upload` | `null` | 每次纹理上传 |
+| `encoded` | 只在关键帧缺少参数集、需要拼接时 | 取出、打包和 JNI 传递 |
+
+缩放、颜色转换和混合是计算，不算复制，见 `timings` 和像素计数。编码包交给封装器之后的复制和几十字节的参数集缓存不在统计范围内。
 
 覆盖层按点歌提示、每张操作卡、暂停标签和整屏卡片分层缓存像素，见 `cast_session/overlay/layers.rs`。
 内容不变的层不重画，移动和消失只修复新旧位置；companion 只转换变化的矩形，只混合可见的矩形，矩形按 2×2 色度对齐且互不重叠。
