@@ -173,6 +173,34 @@ mod tests {
             );
         }
     }
+    /// Only the first picture of such a file is an IDR.
+    #[test]
+    #[ignore = "requires the actual companion and an open-GOP file; npm run test:cast-output supplies them"]
+    fn a_start_inside_an_open_gop_carries_the_parameter_sets() {
+        let given = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+        // SAFETY: explicitly supplied test-owned native build.
+        let probe =
+            unsafe { LibavMetadataProbe::load(&given("BILIKARA_TEST_LIBAV_COMPANION")) }.unwrap();
+        for start_us in [0, 2_500_000] {
+            let mut bytes = Vec::new();
+            probe
+                .copy_live_ts(
+                    &given("BILIKARA_TEST_OPEN_GOP_VIDEO"),
+                    &given("BILIKARA_TEST_OPEN_GOP_AUDIO"),
+                    start_us,
+                    &AtomicBool::new(false),
+                    &mut |chunk, _, _| {
+                        bytes.extend_from_slice(chunk);
+                        true
+                    },
+                )
+                .unwrap();
+            let sets = |kind: u8| bytes.windows(4).filter(|v| **v == [0, 0, 1, kind]).count();
+            assert_eq!((sets(0x67), sets(0x68)), (1, 1), "from {start_us}");
+            let output = given("BILIKARA_TEST_CAST_TS").with_extension(format!("{start_us}.ts"));
+            std::fs::write(output, &bytes).unwrap();
+        }
+    }
     use std::path::PathBuf;
 }
 

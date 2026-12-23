@@ -122,10 +122,35 @@ fn write_timestamp(b: &mut [u8], value: i64) {
     b[4] = ((value & 0x7f) as u8) << 1 | 1;
 }
 
+/// The newest PCR of the whole stream. A segment ends at its audio, but its
+/// PCR runs ahead with the last picture's bytes, so the next one can start
+/// behind it. A receiver takes a step back for a new clock and waits.
+#[derive(Clone, Copy, Default)]
+pub(super) struct StreamClock(Option<i64>);
+
+impl StreamClock {
+    fn advance(&mut self, base: i64) -> bool {
+        let ahead = self.0.is_none_or(|last| {
+            let step = (base - last).rem_euclid(WRAP);
+            step != 0 && step < WRAP / 2
+        });
+        if ahead {
+            self.0 = Some(base);
+        }
+        ahead
+    }
+}
+
 /// Shifts every PCR and PES PTS/DTS in whole TS packets by `offset` 90 kHz
-/// ticks. PSI and payload bytes are untouched. Returns false for bytes that
-/// are not whole, synchronized packets.
-pub(super) fn shift(bytes: &mut [u8], offset: i64, clock: &mut SegmentClock) -> bool {
+/// ticks and drops a PCR that would not advance the stream. PSI and payload
+/// bytes are untouched. Returns false for bytes that are not whole,
+/// synchronized packets.
+pub(super) fn shift(
+    bytes: &mut [u8],
+    offset: i64,
+    clock: &mut SegmentClock,
+    stream: &mut StreamClock,
+) -> bool {
     if !bytes.len().is_multiple_of(PACKET) {
         return false;
     }
@@ -153,6 +178,11 @@ pub(super) fn shift(bytes: &mut [u8], offset: i64, clock: &mut SegmentClock) -> 
                 p[8] = (base >> 9) as u8;
                 p[9] = (base >> 1) as u8;
                 p[10] = (p[10] & 0x7f) | ((base & 1) as u8) << 7;
+                // Our muxer writes no other optional field that would move up.
+                if !stream.advance(base) && p[5] & 0x0f == 0 {
+                    p[5] &= !0x10;
+                    p[6..12].fill(0xff);
+                }
             }
             payload = 5 + length;
         }
@@ -192,7 +222,44 @@ mod tests {
     use super::*;
 
     fn shift(bytes: &mut [u8], offset: i64) -> bool {
-        super::shift(bytes, offset, &mut SegmentClock::default())
+        super::shift(
+            bytes,
+            offset,
+            &mut SegmentClock::default(),
+            &mut StreamClock::default(),
+        )
+    }
+
+    #[test]
+    fn a_clock_behind_the_stream_is_left_out_until_it_catches_up() {
+        let mut stream = StreamClock::default();
+        let mut run = |pcr: i64, offset: i64| {
+            let mut bytes = packets(pcr + 9_000, pcr + 9_000, pcr);
+            let (mut expected, mut clock) = (bytes.clone(), SegmentClock::default());
+            assert!(super::shift(&mut bytes, offset, &mut clock, &mut stream));
+            assert!(shift(&mut expected, offset));
+            let kept = bytes[5] & 0x10 != 0;
+            // Only the clock's own bytes ever differ.
+            assert_eq!(bytes[..5], expected[..5]);
+            assert_eq!(bytes[12..], expected[12..]);
+            assert_eq!(
+                bytes[6..12],
+                *if kept {
+                    &expected[6..12]
+                } else {
+                    &[0xff; 6][..]
+                }
+            );
+            kept
+        };
+        assert!(run(90_000, 0) && run(91_800, 0));
+        // The next segment starts 2.5 ms behind the last picture's bytes.
+        assert!(!run(0, 91_575) && !run(225, 91_575));
+        assert!(run(1_800, 91_575));
+        // The 33-bit clock wraps forward, not back.
+        assert!(run(WRAP / 2, 91_575 - WRAP / 2 + 45_000));
+        let mut wrapping = StreamClock(Some(WRAP - 900));
+        assert!(wrapping.advance(900) && !wrapping.advance(WRAP - 900) && !wrapping.advance(900));
     }
 
     #[test]

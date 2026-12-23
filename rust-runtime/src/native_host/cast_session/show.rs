@@ -581,6 +581,7 @@ pub(super) async fn start(
                 stream,
                 producer: Some(producer),
                 offset_us: 0,
+                pcr: Default::default(),
                 seen: None,
                 announce: false,
                 announced: None,
@@ -1255,6 +1256,7 @@ struct Generator {
     producer: Option<LiveProducer>,
     /// Session microseconds where the next segment starts.
     offset_us: i64,
+    pcr: splice::StreamClock,
     /// The Host's current song at the last decision: id and incarnation.
     seen: Option<(String, String)>,
     /// It is new, and gets the up-next screen once it is cached.
@@ -1755,6 +1757,9 @@ impl Generator {
             return Outcome::Ended;
         }
         let stop = AtomicBool::new(false);
+        // Ends the segment at the next packet, whatever is still uncovered.
+        let forced = std::cell::Cell::new(false);
+        let mut pcr = self.pcr;
         let reopen = std::cell::Cell::new(false);
         let mut clock = splice::SegmentClock::default();
         let mut retarget = false;
@@ -1995,7 +2000,7 @@ impl Generator {
                         let mut bytes = bytes.to_vec();
                         let mut next = clock;
                         let shift = splice::ticks(offset_us) - splice::ticks(first);
-                        if !splice::shift(&mut bytes, shift, &mut next) {
+                        if !splice::shift(&mut bytes, shift, &mut next, &mut pcr) {
                             push_failed = true;
                             return false;
                         }
@@ -2007,8 +2012,13 @@ impl Generator {
                         if let Some(skew) = clock.audio_minus_video_us() {
                             session.recorder.skew(skew);
                         }
-                        if retarget && (source == CompositeSource::Play || clock.drain_silence()) {
-                            stop.store(true, Ordering::Release);
+                        // One packet can come in several chunks, and the
+                        // first need not have its time yet. The companion
+                        // looks between packets, so the last chunk decides.
+                        if !forced.get() {
+                            let enough = retarget
+                                && (source == CompositeSource::Play || clock.drain_silence());
+                            stop.store(enough, Ordering::Release);
                         }
                         if let Some(end) = clock.end_us(offset_us) {
                             shared.generated_us.store(end, Ordering::Release);
@@ -2062,9 +2072,13 @@ impl Generator {
                             if e.code == "invalid_request" || e.message == "Uncached L1 track" =>
                         {
                             reopen.set(true);
+                            forced.set(true);
                             stop.store(true, Ordering::Release);
                         }
-                        Err(_) => stop.store(true, Ordering::Release),
+                        Err(_) => {
+                            forced.set(true);
+                            stop.store(true, Ordering::Release);
+                        }
                     }
                     Ok(last_control.unwrap_or_else(neutral_control))
                 },
@@ -2125,6 +2139,7 @@ impl Generator {
                 .unwrap_or_else(|e| e.into_inner()) = Some(encoder);
         }
         self.producer = Some(producer);
+        self.pcr = pcr;
         // The next segment joins at the accepted AAC end. Keep the existing
         // Play retarget position on the source DTS watermark, not the end of
         // the AAC frame or the DSP/encoder's input lookahead.

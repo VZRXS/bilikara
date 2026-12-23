@@ -130,6 +130,11 @@ test('P2 native Signalsmith, AAC/FLAC L1, independent TS and live Host edits',{t
     ],process.env,30000);
     assert.equal(audio.status,0,audio.stderr);
   }
+  env.BILIKARA_TEST_L1_LATE_VIDEO=await makeVideo(home,'late.mp4',600);env.BILIKARA_TEST_L1_LATE_AUDIO=path.join(home,'late.m4a');
+  const late=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=25','-ac','2','-c:a','aac',env.BILIKARA_TEST_L1_LATE_AUDIO],process.env,30000);
+  assert.equal(late.status,0,late.stderr);
+  const before=await runNative(binary,['--exact','experimental_libav::live_audio::tests::real_l1_reads_sound_from_before_its_start','--ignored','--nocapture'],env,30000,root);
+  assert.equal(before.status,0,before.stdout+before.stderr);assert.match(before.stdout,/1 passed; 0 failed; 0 ignored/);
   env.BILIKARA_TEST_L1_T4='1';
   env.BILIKARA_TEST_CAST_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
   const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,90000,root);
