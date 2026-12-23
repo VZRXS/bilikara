@@ -12,6 +12,11 @@ on:
         description: 'Sign iOS for registered devices — adds Ad Hoc IPA; unsigned IPA is always built. Requires Apple credentials/profile; not App Store.'
         type: boolean
         default: false
+      cast_gpu:
+        description: 'Test build — composite the cast on the GPU by default (unconfirmed; manual builds of a branch only, never a release)'
+        type: boolean
+        default: false
+  # A caller, such as Release, has no cast_gpu input and cannot enable it.
   workflow_call:
     inputs:
       target:
@@ -78,6 +83,7 @@ jobs:
     timeout-minutes: 120
     env:
       BILIKARA_EXPECT_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      BILIKARA_CAST_GPU_DEFAULT: ${{ inputs.cast_gpu && github.ref_type == 'branch' && 'on' || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -114,6 +120,8 @@ jobs:
     runs-on: xcode-27
     permissions:
       contents: read
+    env:
+      BILIKARA_CAST_GPU_DEFAULT: ${{ inputs.cast_gpu && github.ref_type == 'branch' && 'on' || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5

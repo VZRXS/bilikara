@@ -483,6 +483,20 @@ pub fn companion_commands(
             out.join("stretch.o").into(),
             arg("-L", &prefix.join("lib")),
         ];
+        if platform.os == Os::Macos {
+            result.push(out.join("composite_metal.o").into());
+            // Metal offers a command line process no default device unless it
+            // also links CoreGraphics.
+            for framework in [
+                "Metal",
+                "CoreVideo",
+                "CoreFoundation",
+                "Foundation",
+                "CoreGraphics",
+            ] {
+                result.extend(["-framework".into(), framework.into()]);
+            }
+        }
         if platform.os == Os::Linux {
             result.extend([
                 arg("-Wl,--disable-new-dtags,-rpath,", &prefix.join("lib")),
@@ -601,6 +615,49 @@ pub fn stretch_command(config: &Config, out: &Path, sanitize: bool) -> Vec<OsStr
         command
     }
 }
+/// The composited cast's Metal backend, macOS only; the iOS recipe compiles
+/// the same file itself.
+pub fn metal_command(
+    config: &Config,
+    prefix: &Path,
+    out: &Path,
+    sanitize: bool,
+) -> Option<Vec<OsString>> {
+    if config.platform.os != Os::Macos {
+        return None;
+    }
+    let mut include = OsString::from("-I");
+    include.push(prefix.join("include"));
+    let mut command: Vec<OsString> = vec![
+        config
+            .env
+            .get("CC")
+            .filter(|value| !value.is_empty())
+            .unwrap_or(OsStr::new("cc"))
+            .to_owned(),
+        "-std=gnu11".into(),
+        "-fobjc-arc".into(),
+        "-O2".into(),
+        "-g".into(),
+        "-fPIC".into(),
+        "-fvisibility=hidden".into(),
+        "-Wall".into(),
+        "-Wextra".into(),
+        "-Werror".into(),
+        include,
+        "-c".into(),
+        config.root.join("media-libav/composite_metal.m").into(),
+        "-o".into(),
+        out.join("composite_metal.o").into(),
+    ];
+    if sanitize {
+        command.extend([
+            "-fsanitize=address,undefined".into(),
+            "-fno-omit-frame-pointer".into(),
+        ]);
+    }
+    Some(command)
+}
 pub fn companion(
     config: &Config,
     prefix: &Path,
@@ -630,17 +687,26 @@ pub fn companion(
         )
         .as_bytes(),
     )?;
-    let object = out.join(if config.platform.os == Os::Windows {
+    let mut objects = vec![out.join(if config.platform.os == Os::Windows {
         "stretch.obj"
     } else {
         "stretch.o"
-    });
-    if object.is_symlink() || (object.exists() && !object.is_file()) {
-        return Err("Unsafe native DSP object destination".into());
+    })];
+    let mut compile = vec![stretch_command(config, &out, sanitize)];
+    if let Some(metal) = metal_command(config, prefix, &out, sanitize) {
+        objects.push(out.join("composite_metal.o"));
+        compile.push(metal);
     }
-    run_companion_commands(&out, &[stretch_command(config, &out, sanitize)])?;
+    for object in &objects {
+        if object.is_symlink() || (object.exists() && !object.is_file()) {
+            return Err("Unsafe native object destination".into());
+        }
+    }
+    run_companion_commands(&out, &compile)?;
     run_companion_commands(&out, &commands)?;
-    fs::remove_file(object)?;
+    for object in objects {
+        fs::remove_file(object)?;
+    }
     libav::binary_imports(&out.join(config.platform.companion()), config.platform)?;
     atomic_json(&info, &facts)?;
     println!("{}", out.join(config.platform.companion()).display());

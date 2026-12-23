@@ -5,7 +5,7 @@
 //! Windows). Times are source microseconds, as for L1.
 use super::ProbeError;
 use super::frame::{Copies, Frame};
-use crate::cast_compositor::switches::Switches;
+use bilikara_rust::composite_ladder::Level;
 
 /// Caller-encoded H.264 units.
 pub const KIND_EXTERNAL: u32 = 1;
@@ -62,7 +62,7 @@ pub struct Panel {
 
 /// Rectangles `[x, y, width, height]`, even-aligned and inside the image.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OverlayRegions {
     /// Zero: the whole image may have changed.
     damaged: u32,
@@ -70,9 +70,15 @@ pub struct OverlayRegions {
     visible: u32,
     damage: [[u32; 4]; Self::MAX],
     content: [[u32; 4]; Self::MAX],
+    /// Backdrop filters of the returned image, never overlapping. The
+    /// companion checks them; so far only its Metal backend draws them.
+    pub panels: u32,
+    pub panel: [Panel; Self::MAX_PANELS],
 }
+const _: () = assert!(size_of::<Panel>() == 48 && size_of::<OverlayRegions>() == 460);
 impl OverlayRegions {
     pub const MAX: usize = 8;
+    pub const MAX_PANELS: usize = 4;
     /// Where the image changed since the reader's generation, and where it is
     /// visible; the latter must not overlap. More than `MAX` of either, or an
     /// image without any, falls back to the whole one.
@@ -111,6 +117,11 @@ pub trait OverlaySource {
         height: u32,
         regions: &mut OverlayRegions,
     ) -> Result<(), ProbeError>;
+    /// A run of pictures begins. With `again` it takes the place of the last
+    /// one, which nobody saw: whatever moves starts over where that one did.
+    fn begin(&self, again: bool) {
+        let _ = again;
+    }
 }
 
 /// What the video shows. `Hold` and `Blank` carry silence and need no audio
@@ -140,7 +151,7 @@ pub struct Composite<'a> {
 
 /// Continuity and observation of an in-companion transcode; external units
 /// bring their own. The default is one standalone, unobserved run.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct TranscodeOptions<'a> {
     /// The published stream's encoder, tried before the default order.
     pub encoder: Option<Encoder>,
@@ -148,11 +159,34 @@ pub struct TranscodeOptions<'a> {
     pub sps: u32,
     /// Longest wait for the encoder to accept a picture; 0 waits forever.
     pub stall_ms: u32,
-    /// Unconfirmed paths, off unless an internal switch asks for them.
-    pub switches: Switches,
+    /// Offer NV12 to Windows' hardware H.264 encoder; off unless an internal
+    /// switch asks for it.
+    pub nv12: bool,
+    /// Where a moving picture is decoded, composed and encoded.
+    pub level: Level,
     /// Stamped on every picture the observer hears about.
     pub generation: u64,
     pub observer: Option<&'a dyn TranscodeObserver>,
+}
+impl Default for TranscodeOptions<'_> {
+    fn default() -> Self {
+        Self {
+            encoder: None,
+            sps: 0,
+            stall_ms: 0,
+            nv12: false,
+            level: Level::CpuHardwareEncode,
+            generation: 0,
+            observer: None,
+        }
+    }
+}
+
+/// How to run the same request again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retry {
+    pub level: Level,
+    pub generation: u64,
 }
 
 /// Runs on the transcoding thread and must return quickly.
@@ -162,6 +196,12 @@ pub trait TranscodeObserver {
     fn stage(&self, stage: u32, startup: bool, us: u32);
     /// The counters so far, about twice a second and once at the end.
     fn facts(&self, facts: TranscodeFacts);
+    /// The run just reported has failed; `delivered` once anybody got data of
+    /// it. Only a run nobody saw can be repeated.
+    fn retry(&self, delivered: bool) -> Option<Retry> {
+        let _ = delivered;
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,10 +215,18 @@ pub enum TranscodeFault {
     Timeout,
     /// Profile or level differs from the required one.
     Parameters,
-    /// The graphics device was lost or never finished a picture.
+    /// The graphics device was lost.
     Device,
     /// No memory, or no free picture in a pool.
     Resources,
+    /// No hardware decoder for this video, or the device cannot read it.
+    Decoder,
+    /// No encoder took one of the GPU's own pictures.
+    Texture,
+    /// No usable graphics device.
+    Unavailable,
+    /// The device did not finish a picture in time.
+    DeviceTimeout,
 }
 impl TranscodeFault {
     pub(super) fn from_wire(value: u32) -> Self {
@@ -189,6 +237,10 @@ impl TranscodeFault {
             4 => Self::Parameters,
             5 => Self::Device,
             6 => Self::Resources,
+            7 => Self::Decoder,
+            8 => Self::Texture,
+            9 => Self::Unavailable,
+            10 => Self::DeviceTimeout,
             _ => Self::None,
         }
     }
@@ -210,6 +262,14 @@ pub struct TranscodeFacts {
     pub sps: u32,
     pub source_fps_milli: u32,
     pub decoder: String,
+    /// The level that runs, once its encoder has opened.
+    pub level: Option<Level>,
+    /// What composed the pictures, `None` for system memory.
+    pub gpu_api: Option<&'static str>,
+    /// What an unavailable device was missing.
+    pub gpu_lacks: Option<&'static str>,
+    /// PCI vendor and device of the adapter that was asked.
+    pub gpu_adapter: Option<[u32; 2]>,
     /// The newest decoded picture, or what the file announced; `None` for a
     /// blank segment.
     pub input: Option<Frame>,

@@ -7,19 +7,20 @@
 use super::*;
 use crate::app_state::{AppStateRequest, PlaylistItem, native_session::try_with_app};
 use crate::cast_compositor::{
-    self, Compositor, Failure, FailureKind, Session, frame::Track, switches::Switches, telemetry,
+    self, Compositor, Failure, FailureKind, Session, frame::Track, telemetry,
 };
 use crate::dlna::cast_http::{LiveOptions, LiveProducer, LiveStream};
 use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
     cast_mux::CastStart,
     live_audio::{
-        Composite, CompositeSource, CompositeVideo, Control, EncodedUnit, Encoder, Event,
+        Composite, CompositeSource, CompositeVideo, Control, EncodedUnit, Encoder, Event, Retry,
         TranscodeCodec, TranscodeFacts, TranscodeFault, TranscodeObserver, TranscodeOptions,
         composite,
     },
 };
 use bilikara_rust::codec_selection::CodecSide;
+use bilikara_rust::composite_ladder::{Cause, Level, Situation};
 use bilikara_rust::output_audio::OffsetMode;
 use overlay::{Cache, Card, Song};
 use std::collections::VecDeque;
@@ -64,6 +65,9 @@ const MAX_PROGRAM_RETRIES: u32 = 1;
 const RECOVERED_US: i64 = 30_000_000;
 /// The encoder must take a picture within this time, or the segment fails.
 const ENCODER_STALL_MS: u32 = 5_000;
+/// A song that has produced nothing for so long is not tried on another GPU
+/// arrangement: what is left of the start has to do for the processor.
+const LEVEL_TRIALS: Duration = Duration::from_secs(4);
 /// Behind the session clock by this much, the receiver's buffer is empty.
 const BEHIND: Duration = Duration::from_secs(2);
 /// How long a late generator may take to start catching up.
@@ -203,33 +207,31 @@ fn confirm_plan(
 
 /// Whether the system's H.264 encoder works at all. One that only fails with
 /// the unconfirmed input layout must not cost the output its H.264.
-fn h264_usable(session: &Session, probe: impl Fn(Switches) -> Option<Encoder>) -> bool {
-    let usable = |switches| {
-        matches!(
-            probe(switches),
-            Some(
-                Encoder::VideoToolbox
-                    | Encoder::MediaFoundationHardware
-                    | Encoder::MediaFoundationSoftware
-            )
-        )
+fn h264_usable(session: &Session, probe: impl Fn(bool) -> Option<Encoder>) -> bool {
+    let usable = |nv12| match probe(nv12) {
+        Some(Encoder::VideoToolbox | Encoder::MediaFoundationHardware) => true,
+        Some(Encoder::MediaFoundationSoftware) => {
+            session.no_hardware_encoder();
+            true
+        }
+        _ => false,
     };
-    let switches = session.switches();
-    if usable(switches) {
+    let nv12 = session.nv12();
+    if usable(nv12) {
         return true;
     }
-    if switches == Switches::default() {
+    if !nv12 {
         return false;
     }
-    session.restrict(|s| *s = Switches::default());
-    usable(Switches::default())
+    session.refuse_nv12();
+    usable(false)
 }
 
 fn probe_transcode(
     probe: &LibavMetadataProbe,
     plan: &Plan,
     stop: &AtomicBool,
-    switches: Switches,
+    nv12: bool,
 ) -> Option<Encoder> {
     let Video::Transcode(codec) = plan.video else {
         return None;
@@ -263,7 +265,7 @@ fn probe_transcode(
                 end_us: 500_000,
                 overlay: None,
                 options: TranscodeOptions {
-                    switches,
+                    nv12,
                     ..Default::default()
                 },
             },
@@ -523,8 +525,8 @@ pub(super) async fn start(
                     .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 let stop = stream.cancellation();
                 let plan = confirm_plan(plan, kinds, permits_mpeg2, stop, |plan| {
-                    h264_usable(&shared.session, |switches| {
-                        probe_transcode(&probe, plan, stop, switches)
+                    h264_usable(&shared.session, |nv12| {
+                        probe_transcode(&probe, plan, stop, nv12)
                     })
                 })
                 .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
@@ -810,10 +812,16 @@ enum Outcome {
 struct SegmentFailure {
     failure: Failure,
     error: ApiError,
+    /// The next attempt has another part in place of the one that failed.
+    replaced: bool,
 }
 impl SegmentFailure {
     fn new(failure: Failure, error: ApiError) -> Self {
-        Self { failure, error }
+        Self {
+            failure,
+            error,
+            replaced: false,
+        }
     }
     /// The song's files or state cannot be used.
     fn source(error: ApiError) -> Self {
@@ -880,7 +888,9 @@ struct Finished {
 /// A song that cannot be decoded is passed over at once. A broken pipeline
 /// says nothing about the song: the same program continues where it stopped,
 /// and is passed over only when it fails again before it played for
-/// `RECOVERED_US`.
+/// `RECOVERED_US`. A failure whose part has just been replaced
+/// (`composite_ladder`) counts for neither: the new arrangement has not failed
+/// yet, and an output has only so many of them.
 fn conclude(
     machine: &mut Option<Machine>,
     failures: &mut u32,
@@ -973,7 +983,14 @@ fn conclude(
             }
             Step::Continue
         }
-        Outcome::Failed(SegmentFailure { failure, error }, position) => {
+        Outcome::Failed(
+            SegmentFailure {
+                failure,
+                error,
+                replaced,
+            },
+            position,
+        ) => {
             // The song gets its own chance; its card stands on black.
             if let Some(Machine::Transition { behind, .. } | Machine::Promoting { behind, .. }) =
                 machine.as_mut()
@@ -993,7 +1010,7 @@ fn conclude(
                 *failures = 0;
                 *retries = 0;
             }
-            *failures += 1;
+            *failures += u32::from(!replaced);
             // Starting over does not make a device faster.
             if *failures >= MAX_FAILURES || failure.kind == FailureKind::Overloaded {
                 return (Step::Stop(error), Some((failure, "stop")));
@@ -1011,16 +1028,15 @@ fn conclude(
                 {
                     *position_us = position;
                 }
-                if (failure.kind == FailureKind::Source || *retries >= MAX_PROGRAM_RETRIES)
-                    && finished.song
-                {
+                let given_up = !replaced && *retries >= MAX_PROGRAM_RETRIES;
+                if (failure.kind == FailureKind::Source || given_up) && finished.song {
                     action = "skip";
                     *machine = Some(Machine::Failed {
                         program: *program,
                         until_us: finished.offset_us + FAILED_CARD_US,
                     });
                 } else {
-                    *retries += 1;
+                    *retries += u32::from(!replaced);
                 }
             }
             return (Step::Continue, Some((failure, action)));
@@ -1046,6 +1062,8 @@ struct TranscodeRecorder<'a> {
     /// Its last counters and fault, read after the call returned.
     last: std::cell::RefCell<TranscodeFacts>,
     first_us: std::cell::Cell<[Option<u64>; 2]>,
+    /// The failure that ended the segment already has its replacement.
+    replaced: std::cell::Cell<bool>,
 }
 impl TranscodeRecorder<'_> {
     fn failure(&self) -> Option<Failure> {
@@ -1058,12 +1076,35 @@ impl TranscodeRecorder<'_> {
             TranscodeFault::Parameters => (FailureKind::IncompatibleParameters, CodecSide::Encoder),
             TranscodeFault::Device => (FailureKind::GpuContextLost, CodecSide::Pipeline),
             TranscodeFault::Resources => (FailureKind::Resources, CodecSide::Pipeline),
+            TranscodeFault::Decoder => (FailureKind::Initialization, CodecSide::Decoder),
+            TranscodeFault::Texture => (FailureKind::Initialization, CodecSide::Encoder),
+            TranscodeFault::Unavailable | TranscodeFault::DeviceTimeout => {
+                (FailureKind::GpuContextLost, CodecSide::Pipeline)
+            }
         };
         let mut failure = Failure::new(kind, side, "companion transcode");
         if side == CodecSide::Encoder {
             failure.component = Some(facts.encoder.name().to_owned());
         }
         Some(failure)
+    }
+    /// What the ladder has to replace; `None` when the video is at fault or
+    /// nothing named a part.
+    fn cause(&self) -> Option<Cause> {
+        let facts = self.last.borrow();
+        Some(match facts.fault {
+            TranscodeFault::None | TranscodeFault::Source => return None,
+            TranscodeFault::Encoder if facts.level.is_none() => Cause::EncoderRefused,
+            TranscodeFault::Encoder => Cause::EncoderFailed,
+            TranscodeFault::Timeout => Cause::EncoderStalled,
+            TranscodeFault::Parameters => Cause::Parameters,
+            TranscodeFault::Device => Cause::DeviceLost,
+            TranscodeFault::Resources => Cause::Resources,
+            TranscodeFault::Decoder => Cause::Decoder,
+            TranscodeFault::Texture => Cause::Texture,
+            TranscodeFault::Unavailable => Cause::Unavailable,
+            TranscodeFault::DeviceTimeout => Cause::DeviceTimeout,
+        })
     }
 }
 impl TranscodeObserver for TranscodeRecorder<'_> {
@@ -1122,8 +1163,11 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
                     frame,
                     fps_milli: Some(self.fps_milli),
                 }),
+                level: facts.level.filter(|_| play),
+                gpu_api: facts.gpu_api,
+                gpu_adapter: facts.gpu_adapter,
                 decoder: (!facts.decoder.is_empty())
-                    .then(|| telemetry::Component::software_library(&facts.decoder)),
+                    .then(|| transcode_decoder(&facts.decoder, facts.level)),
                 ..Default::default()
             },
             self.opened,
@@ -1131,15 +1175,60 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
         );
         *self.last.borrow_mut() = facts;
     }
+    fn retry(&self, delivered: bool) -> Option<Retry> {
+        // Pauses, cards and MPEG-2 have no parts to replace.
+        let (encoder, lacks) = {
+            let facts = self.last.borrow();
+            (facts.encoder, facts.gpu_lacks)
+        };
+        if self.source != CompositeSource::Play || encoder == Encoder::Mpeg2 {
+            return None;
+        }
+        let now = Situation {
+            published: delivered || self.session.signature().is_some(),
+            hurried: !delivered && self.opened.elapsed() > LEVEL_TRIALS,
+            // Nothing measures it yet.
+            compose_pays: false,
+        };
+        let level = self.session.step_down(self.cause()?, lacks, now)?;
+        if delivered {
+            self.replaced.set(true);
+            return None;
+        }
+        self.first_us.set([None; 2]);
+        self.session.recorder.segment_finished(0);
+        Some(Retry {
+            level,
+            generation: self.session.recorder.begin_segment(),
+        })
+    }
 }
 
-/// The encoder a transcode really used. The two system frameworks do not say
-/// here whether silicon did the work, only which mode was requested.
+/// The decoder a transcode really used: libavcodec's own, or the platform's
+/// behind it where the pictures arrived as textures. libavcodec asks both
+/// platforms for hardware there and accepts nothing else.
+fn transcode_decoder(name: &str, level: Option<Level>) -> telemetry::Component {
+    let software = telemetry::Component::software_library(name);
+    if !level.is_some_and(Level::decodes_in_hardware) {
+        return software;
+    }
+    telemetry::Component {
+        acceleration: "hardware",
+        evidence: "required_by_library",
+        vendor: None,
+        ..software
+    }
+}
+
+/// The encoder a transcode really used. Media Foundation's hardware mode only
+/// lists transforms the system registered as hardware, and on a Mac
+/// libavcodec requires a hardware session; iOS offers no such statement.
 fn transcode_component(encoder: Encoder) -> telemetry::Component {
     let (acceleration, evidence) = match encoder {
         Encoder::Mpeg2 => ("software", "library"),
-        Encoder::MediaFoundationHardware => ("unknown", "hardware_mode_requested"),
+        Encoder::MediaFoundationHardware => ("hardware", "platform_flag"),
         Encoder::MediaFoundationSoftware => ("unknown", "software_mode_requested"),
+        Encoder::VideoToolbox if cfg!(target_os = "macos") => ("hardware", "required_by_library"),
         _ => ("unknown", "none"),
     };
     telemetry::Component {
@@ -1711,6 +1800,7 @@ impl Generator {
             fps_milli: FPS.0 * 1000 / FPS.1,
             last: Default::default(),
             first_us: Default::default(),
+            replaced: Default::default(),
         };
         let mut platform_stream = match (&plan.video, &platform_request) {
             (Video::External(compositor), Some(request)) => {
@@ -1987,7 +2077,8 @@ impl Generator {
                         sps: session.signature().map_or(0, |s| s.wire()),
                         stall_ms: ENCODER_STALL_MS,
                         generation,
-                        switches: session.switches(),
+                        nv12: session.nv12(),
+                        level: session.level(),
                         observer: (!external).then_some(&transcode as _),
                     },
                 },
@@ -2002,6 +2093,13 @@ impl Generator {
         // decides, not how the segment ended.
         let sent = {
             let facts = transcode.last.borrow();
+            if started
+                && segment.source == CompositeSource::Play
+                && matches!(self.plan.video, Video::Transcode(TranscodeCodec::H264))
+                && let Some(level) = facts.level
+            {
+                session.proved(level);
+            }
             (started && matches!(self.plan.video, Video::Transcode(_)))
                 .then_some((facts.encoder, facts.sps))
         };
@@ -2079,9 +2177,10 @@ impl Generator {
                     .or_else(|| transcode.failure());
                 Outcome::Failed(
                     match failure {
-                        Some(failure) if failure.kind != FailureKind::Source => {
-                            SegmentFailure::pipeline(failure)
-                        }
+                        Some(failure) if failure.kind != FailureKind::Source => SegmentFailure {
+                            replaced: transcode.replaced.get(),
+                            ..SegmentFailure::pipeline(failure)
+                        },
                         // A named or plain media error belongs to the song.
                         Some(_) => SegmentFailure::source(media::prepare_error(
                             e,
@@ -2114,6 +2213,7 @@ mod tests {
     use super::*;
     use crate::cast_compositor::Rect;
     use crate::cast_compositor::frame::Copy as CopyKind;
+    use crate::cast_compositor::switches::Switches;
 
     fn program(program: u64, position_us: i64) -> Option<Machine> {
         Some(Machine::Program {
@@ -2224,6 +2324,35 @@ mod tests {
             panic!("{step:?}");
         };
         assert_eq!(error.message, "composite_timeout");
+    }
+
+    /// Another device, then the processor: neither says anything about the
+    /// song, which used to be passed over at the second loss.
+    #[test]
+    fn a_song_goes_on_while_the_failed_part_has_a_replacement() {
+        let mut machine = program(7, 0);
+        let mut failures = 0;
+        let mut fail = |replaced| {
+            let Outcome::Failed(failure, position) = broken(Some(1_000_000)) else {
+                unreachable!()
+            };
+            let outcome = Outcome::Failed(
+                SegmentFailure {
+                    replaced,
+                    ..failure
+                },
+                position,
+            );
+            let play = after(CompositeSource::Play, None);
+            let (step, failed) = conclude(&mut machine, &mut failures, play, outcome, || 0);
+            assert!(matches!(step, Step::Continue), "{step:?}");
+            failed.unwrap().1
+        };
+        for _ in 0..4 {
+            assert_eq!(fail(true), "retry");
+        }
+        // What is left has its own chances, as without a graphics device.
+        assert_eq!([fail(false), fail(false)], ["retry", "skip"]);
     }
 
     #[test]
@@ -2522,31 +2651,47 @@ mod tests {
 
     #[test]
     fn an_encoder_that_only_fails_with_the_new_input_keeps_its_h264() {
-        let on = Switches { mf_nv12: true };
+        let on = Switches {
+            gpu: true,
+            mf_nv12: true,
+            level: None,
+        };
         let session = |switches| Session::with_switches(telemetry::Recorder::new(false), switches);
         let asked = std::cell::RefCell::new(Vec::new());
-        let encoder = |works: fn(Switches) -> bool| {
+        let encoder = |answer: fn(bool) -> Option<Encoder>| {
             asked.borrow_mut().clear();
             let asked = &asked;
-            move |switches| {
-                asked.borrow_mut().push(switches);
-                works(switches).then_some(Encoder::MediaFoundationHardware)
+            move |nv12| {
+                asked.borrow_mut().push(nv12);
+                answer(nv12)
             }
         };
+        let state = |s: &Session| (s.nv12(), s.level());
+        const HARDWARE: Option<Encoder> = Some(Encoder::MediaFoundationHardware);
+        const SOFTWARE: Option<Encoder> = Some(Encoder::MediaFoundationSoftware);
         let output = session(on);
-        assert!(h264_usable(&output, encoder(|_| true)));
-        assert_eq!((asked.borrow().len(), output.switches()), (1, on));
-        assert!(h264_usable(&output, encoder(|s| !s.mf_nv12)));
-        assert_eq!(*asked.borrow(), [on, Switches::default()]);
-        assert_eq!(output.switches(), Switches::default(), "off for good");
-        assert!(!h264_usable(&session(on), encoder(|_| false)));
-        assert_eq!(asked.borrow().len(), 2);
-        // Without a switch there is nothing else to try.
-        assert!(!h264_usable(
-            &session(Switches::default()),
-            encoder(|_| false)
+        assert!(h264_usable(&output, encoder(|_| HARDWARE)));
+        assert_eq!(*asked.borrow(), [true]);
+        assert_eq!(state(&output), (true, Level::GpuFull));
+        // Cards of a GPU output come from memory and could not follow it.
+        assert!(h264_usable(
+            &output,
+            encoder(|nv12| (!nv12).then_some(HARDWARE).flatten())
         ));
+        assert_eq!(*asked.borrow(), [true, false]);
+        assert_eq!(state(&output), (false, Level::CpuHardwareEncode));
+        assert!(!h264_usable(&session(on), encoder(|_| None)));
+        assert_eq!(asked.borrow().len(), 2);
+        // A software encoder reads no textures at all.
+        let output = session(on);
+        assert!(h264_usable(&output, encoder(|_| SOFTWARE)));
+        assert_eq!(state(&output), (true, Level::CpuSoftwareEncode));
+        // Without a switch there is nothing else to try, and no level moves.
+        let off = session(Switches::default());
+        assert!(!h264_usable(&off, encoder(|_| None)));
         assert_eq!(asked.borrow().len(), 1);
+        assert!(h264_usable(&off, encoder(|_| SOFTWARE)));
+        assert_eq!(state(&off), (false, Level::CpuHardwareEncode));
     }
 
     // Test-only decoder, independent of OverlaySource::read. Count actual
@@ -2716,12 +2861,37 @@ mod tests {
         const HARDWARE_NV12: u32 = 1;
         const HARDWARE_I420: u32 = 2;
         const SOFTWARE_I420: u32 = 4;
+        const TEXTURE: u32 = 8;
+        const EVERY: u32 = 15;
+        /// `TEST_GPU_*` of the stand-in backend.
+        const FINE: u32 = 0;
+        const ABSENT: u32 = 1;
+        const DECODER_FALLS_BACK: u32 = 3;
+        const DEVICE_LOST: u32 = 7;
+        const NO_MEMORY: u32 = 8;
+        const NEVER_DONE: u32 = 10;
+        const UPLOAD_LOST: u32 = 14;
+        const READBACK_LOST: u32 = 15;
+        const ENCODER_BREAKS: u32 = 17;
+        const ENCODER_STALLS: u32 = 18;
+        /// The next device works again.
+        const ONCE: u32 = 256;
         fn accept(&self, encoders: u32) {
             type Set = unsafe extern "C" fn(u32);
             // SAFETY: only the same-build test companion exports it.
             unsafe {
                 let set: Set = std::mem::transmute(self.0.test_symbol(c"bm_test_l2_v1"));
                 set(encoders);
+            }
+        }
+        /// Adds a GPU that breaks this way after so many more pictures.
+        /// Returns how many requests have opened it.
+        fn gpu(&self, fault: u32, after: u32) -> u32 {
+            type Set = unsafe extern "C" fn(u32, u32) -> u32;
+            // SAFETY: as above.
+            unsafe {
+                let set: Set = std::mem::transmute(self.0.test_symbol(c"bm_test_l2_gpu_v1"));
+                set(fault, after)
             }
         }
     }
@@ -2897,14 +3067,48 @@ mod tests {
         (start_us, end_us): (i64, i64),
         (count, script): (usize, Script),
         (timing, regional): (bool, bool),
-        options: TranscodeOptions<'_>,
+        switches: Switches,
     ) -> (
         Result<(), ProbeError>,
         Vec<u8>,
         telemetry::Report,
         Option<Failure>,
     ) {
-        let session = Arc::new(Session::new(telemetry::Recorder::new(timing)));
+        measured_at(
+            probe,
+            (codec, source, [video, audio]),
+            (width, height),
+            (start_us, end_us, 7_500_000),
+            (count, script),
+            (timing, regional),
+            (
+                switches,
+                TranscodeOptions {
+                    stall_ms: 300,
+                    ..Default::default()
+                },
+            ),
+        )
+    }
+    /// The same with another bit rate, or as a part of a published stream.
+    fn measured_at(
+        probe: &LibavMetadataProbe,
+        (codec, source, [video, audio]): (TranscodeCodec, CompositeSource, [&std::path::Path; 2]),
+        (width, height): (u32, u32),
+        (start_us, end_us, bit_rate): (i64, i64, u32),
+        (count, script): (usize, Script),
+        (timing, regional): (bool, bool),
+        (switches, options): (Switches, TranscodeOptions<'_>),
+    ) -> (
+        Result<(), ProbeError>,
+        Vec<u8>,
+        telemetry::Report,
+        Option<Failure>,
+    ) {
+        let session = Arc::new(Session::with_switches(
+            telemetry::Recorder::new(timing),
+            switches,
+        ));
         let view = overlay::View::new(notices(count), Arc::new(|_| None), width, height)
             .observed_by(session.clone())
             .regional(regional);
@@ -2921,6 +3125,7 @@ mod tests {
             fps_milli: 30_000,
             last: Default::default(),
             first_us: Default::default(),
+            replaced: Default::default(),
         };
         let mut ts = Vec::new();
         let generation = session.recorder.begin_segment();
@@ -2956,16 +3161,25 @@ mod tests {
                 },
                 source,
                 fps: FPS,
-                bit_rate: 7_500_000,
+                bit_rate,
                 end_us,
                 overlay: Some(view),
                 options: TranscodeOptions {
                     observer: Some(&observer),
                     generation,
+                    nv12: session.nv12(),
+                    level: session.level(),
                     ..options
                 },
             },
         );
+        if let Some(level) = observer.last.borrow().level
+            && result.is_ok()
+            && codec == TranscodeCodec::H264
+            && source == CompositeSource::Play
+        {
+            session.proved(level);
+        }
         session.recorder.segment_finished(end_us - start_us);
         let encoder = observer.last.borrow().encoder;
         session.recorder.running(None, transcode_component(encoder));
@@ -3047,7 +3261,7 @@ mod tests {
                     (0, seconds * 1_000_000),
                     (count, script),
                     (timing, regional),
-                    TranscodeOptions::default(),
+                    Switches::default(),
                 );
                 result.unwrap();
                 assert_eq!(failure, None);
@@ -3116,7 +3330,7 @@ mod tests {
             (0, 1_000_000),
             (0, Script::Still),
             (true, true),
-            TranscodeOptions::default(),
+            Switches::default(),
         );
         assert!(result.is_err() && ts.is_empty());
         assert_eq!(failure.unwrap().kind, FailureKind::Source);
@@ -3143,7 +3357,7 @@ mod tests {
                     (0, 2_000_000),
                     (notices, Script::Still),
                     (timing, true),
-                    TranscodeOptions::default(),
+                    Switches::default(),
                 );
                 result.unwrap();
                 assert_eq!(failure, None);
@@ -3187,8 +3401,8 @@ mod tests {
                 (0, 1_000_000),
                 (2, Script::Still),
                 (true, true),
-                TranscodeOptions {
-                    switches: Switches { mf_nv12 },
+                Switches {
+                    mf_nv12,
                     ..Default::default()
                 },
             );
@@ -3229,6 +3443,832 @@ mod tests {
         assert_eq!(encoder(&silent), "media_foundation_software");
         assert_eq!(encoder(&chosen), "media_foundation_hardware");
     }
+
+    /// A moving song through the test companion's stand-ins, at a level or
+    /// from the best one down.
+    fn laddered(
+        probe: &LibavMetadataProbe,
+        (gpu, level): (bool, Option<Level>),
+    ) -> (
+        Result<(), ProbeError>,
+        Vec<u8>,
+        telemetry::Report,
+        Option<Failure>,
+    ) {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures");
+        let inputs = ["keyframes-30s.mp4", "audio-30s.m4a"].map(|name| fixtures.join(name));
+        measured(
+            probe,
+            (
+                TranscodeCodec::H264,
+                CompositeSource::Play,
+                [&inputs[0], &inputs[1]],
+            ),
+            (240, 136),
+            (0, 2_000_000),
+            // Entering cards change small parts of the overlay.
+            (3, Script::Moving),
+            (true, true),
+            Switches {
+                gpu,
+                mf_nv12: true,
+                level,
+            },
+        )
+    }
+
+    /// The whole way of a picture at every level: request, companion, muxer
+    /// and report. The GPU and the encoder are stand-ins, so this says nothing
+    /// about a real driver.
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn a_gpu_composed_song_is_reported_and_keeps_every_byte() {
+        let probe = media::probe().unwrap();
+        let system = StandIn(&probe);
+        system.accept(StandIn::EVERY);
+        let opened = system.gpu(StandIn::FINE, 0);
+        let (result, memory, before, _) = laddered(&probe, (false, None));
+        result.unwrap();
+        assert_eq!(before.gpu_api, None);
+        assert_eq!(before.level, Some("cpu_hw_encode"));
+        assert_eq!(before.level_steps, []);
+        assert_eq!(system.gpu(StandIn::FINE, 0), opened, "off means untouched");
+
+        for level in Level::ALL {
+            let (result, ts, report, failure) = laddered(&probe, (true, Some(level)));
+            result.unwrap();
+            assert_eq!(failure, None);
+            assert!(ts == memory, "{level:?}: the same pictures and stream");
+            assert_eq!(report.level, Some(level.name()));
+            assert_eq!(report.level_steps, []);
+            assert!(report.frame_faults.is_empty(), "{:?}", report.frame_faults);
+            let hardware = level.decodes_in_hardware();
+            let textures = matches!(level, Level::GpuFull | Level::GpuUpload);
+            assert_eq!(
+                report.decoder.as_ref().unwrap().acceleration,
+                if hardware { "hardware" } else { "software" }
+            );
+            assert_eq!(
+                report.frame_storage,
+                Some(if hardware {
+                    "d3d11_texture"
+                } else {
+                    "cpu_planes"
+                })
+            );
+            let input = report.input.as_ref().unwrap();
+            assert_eq!((input.width, input.height), (160, 90));
+            assert_eq!(input.stored.is_some(), hardware, "a texture is larger");
+            // What a level costs is counted where it happens and nowhere else.
+            let copies = report.counters.copies;
+            let count = |kind| copies.get(kind).map(|total| total.count);
+            if !level.uses_gpu() {
+                assert_eq!((report.gpu_api, report.gpu_adapter), (None, None));
+                assert_eq!(count(CopyKind::PictureUpload), None);
+                assert_eq!(count(CopyKind::EncoderInput), Some(60));
+                continue;
+            }
+            assert_eq!(report.gpu_api, Some("d3d11_warp"));
+            assert_eq!(report.gpu_adapter, Some([0x1414, 0x8c]));
+            let [up, back] = [!hardware, !textures].map(|copied| Some(u64::from(copied) * 60));
+            assert_eq!(count(CopyKind::Picture), up, "chroma for the upload");
+            assert_eq!(count(CopyKind::PictureUpload), up);
+            assert_eq!(count(CopyKind::PictureReadback), back);
+            assert_eq!(count(CopyKind::PictureGpu), Some(60));
+            assert_eq!(count(CopyKind::EncoderInput), back.filter(|n| *n > 0));
+            assert!(copies.get(CopyKind::OverlayUpload).unwrap().bytes > 0);
+            assert_eq!(report.system_copies, Some("unknown"));
+            for (stage, timed) in [
+                ("overlay_upload", true),
+                ("compose", true),
+                ("gpu_wait", true),
+                ("encode", true),
+                ("picture_upload", !hardware),
+                ("picture_readback", !textures),
+                ("scale", false),
+                ("submit", false),
+            ] {
+                assert_eq!(report.timings[stage].is_some(), timed, "{level:?} {stage}");
+            }
+        }
+    }
+
+    /// Whatever part is missing or breaks before the first packet, only that
+    /// part is replaced, nobody hears of it and no byte changes.
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn a_failing_part_is_replaced_before_anything_is_published() {
+        use Level::*;
+        let probe = media::probe().unwrap();
+        let system = StandIn(&probe);
+        system.accept(StandIn::EVERY);
+        let (result, memory, _, _) = laddered(&probe, (false, None));
+        result.unwrap();
+        let no_textures = StandIn::EVERY & !StandIn::TEXTURE;
+        const LOST: &str = "device_lost";
+        /// First level, encoders, fault, and what has to happen.
+        type Way = (
+            Option<Level>,
+            u32,
+            u32,
+            &'static [(Level, &'static str, Level)],
+        );
+        #[rustfmt::skip]
+        let cases: &[Way] = &[
+            (None, StandIn::EVERY, StandIn::DECODER_FALLS_BACK, &[(GpuFull, "decoder", GpuUpload)]),
+            (None, no_textures, StandIn::FINE, &[(GpuFull, "encoder_texture", GpuReadback)]),
+            // Both are missing: nobody measured the fourth level, a test asks for it.
+            (None, no_textures, StandIn::DECODER_FALLS_BACK,
+                &[(GpuFull, "decoder", GpuUpload), (GpuUpload, "encoder_texture", CpuHardwareEncode)]),
+            (Some(GpuFull), no_textures, StandIn::DECODER_FALLS_BACK,
+                &[(GpuFull, "decoder", GpuUpload), (GpuUpload, "encoder_texture", GpuCompose)]),
+            (Some(GpuReadback), StandIn::EVERY, StandIn::DECODER_FALLS_BACK, &[(GpuReadback, "decoder", GpuCompose)]),
+            (None, StandIn::EVERY, StandIn::ABSENT, &[(GpuFull, "unavailable", CpuHardwareEncode)]),
+            // A device that works again, and one that does not.
+            (None, StandIn::EVERY, StandIn::DEVICE_LOST | StandIn::ONCE, &[(GpuFull, LOST, GpuFull)]),
+            (None, StandIn::EVERY, StandIn::DEVICE_LOST, &[(GpuFull, LOST, GpuFull), (GpuFull, LOST, CpuHardwareEncode)]),
+            (Some(GpuReadback), StandIn::EVERY, StandIn::READBACK_LOST | StandIn::ONCE, &[(GpuReadback, LOST, GpuReadback)]),
+            (Some(GpuUpload), StandIn::EVERY, StandIn::UPLOAD_LOST, &[(GpuUpload, LOST, GpuUpload), (GpuUpload, LOST, CpuHardwareEncode)]),
+            (Some(GpuCompose), StandIn::EVERY, StandIn::NO_MEMORY,
+                &[(GpuCompose, "resources", GpuCompose), (GpuCompose, "resources", CpuHardwareEncode)]),
+            (None, StandIn::EVERY, StandIn::NEVER_DONE,
+                &[(GpuFull, "device_timeout", GpuFull), (GpuFull, "device_timeout", CpuHardwareEncode)]),
+            // The hardware encoder opens and gives nothing.
+            (None, StandIn::EVERY, StandIn::ENCODER_BREAKS,
+                &[(GpuFull, "encoder_texture", GpuReadback), (GpuReadback, "encoder_failed", CpuSoftwareEncode)]),
+            (None, StandIn::EVERY, StandIn::ENCODER_STALLS,
+                &[(GpuFull, "encoder_stalled", GpuReadback), (GpuReadback, "encoder_stalled", CpuSoftwareEncode)]),
+            (Some(CpuHardwareEncode), StandIn::EVERY, StandIn::ENCODER_BREAKS, &[(CpuHardwareEncode, "encoder_failed", CpuSoftwareEncode)]),
+            // There is none at all.
+            (None, StandIn::SOFTWARE_I420, StandIn::FINE, &[
+                (GpuFull, "encoder_texture", GpuReadback), (GpuReadback, "encoder_refused", CpuHardwareEncode),
+                (CpuHardwareEncode, "no_hardware_encoder", CpuSoftwareEncode),
+            ]),
+        ];
+        for (level, encoders, fault, steps) in cases {
+            system.accept(*encoders);
+            system.gpu(*fault, 0);
+            let (result, ts, report, failure) = laddered(&probe, (true, *level));
+            let taken: Vec<_> = report
+                .level_steps
+                .iter()
+                .map(|step| (step.from, step.cause, step.to))
+                .collect();
+            let expected: Vec<_> = steps
+                .iter()
+                .map(|(from, cause, to)| (from.name(), *cause, to.name()))
+                .collect();
+            assert_eq!(taken, expected, "{level:?} {encoders} {fault}: {failure:?}");
+            result.unwrap();
+            assert_eq!(failure, None);
+            assert!(ts == memory, "{expected:?}");
+            let ran = steps.last().unwrap().2;
+            assert_eq!(report.level, Some(ran.name()));
+            assert!(report.frame_faults.is_empty(), "{:?}", report.frame_faults);
+            assert_eq!(
+                report.level_steps[0].lacks,
+                (*fault == StandIn::ABSENT).then_some("shaders")
+            );
+            assert_eq!(
+                report.encoder.unwrap().name,
+                if ran == CpuSoftwareEncode {
+                    "media_foundation_software"
+                } else {
+                    "media_foundation_hardware"
+                }
+            );
+        }
+    }
+
+    /// Once somebody has seen the song, its failure is typed and never the
+    /// song's own; the next attempt already has its level.
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn a_part_that_breaks_in_mid_song_is_a_typed_failure() {
+        use Level::*;
+        let probe = media::probe().unwrap();
+        let system = StandIn(&probe);
+        system.accept(StandIn::EVERY);
+        let (result, memory, _, _) = laddered(&probe, (false, None));
+        result.unwrap();
+        let (gpu, encoder) = (CodecSide::Pipeline, CodecSide::Encoder);
+        for (fault, kind, side, cause, to) in [
+            (
+                StandIn::DEVICE_LOST,
+                FailureKind::GpuContextLost,
+                gpu,
+                "device_lost",
+                GpuFull,
+            ),
+            (
+                StandIn::NEVER_DONE,
+                FailureKind::GpuContextLost,
+                gpu,
+                "device_timeout",
+                GpuFull,
+            ),
+            (
+                StandIn::NO_MEMORY,
+                FailureKind::Resources,
+                gpu,
+                "resources",
+                GpuFull,
+            ),
+            (
+                StandIn::ENCODER_BREAKS,
+                FailureKind::Initialization,
+                encoder,
+                "encoder_failed",
+                GpuReadback,
+            ),
+        ] {
+            system.gpu(fault, 20);
+            let (result, ts, report, failure) = laddered(&probe, (true, None));
+            assert!(result.is_err());
+            assert!(!ts.is_empty() && memory.starts_with(&ts), "{cause}");
+            let failure = failure.unwrap();
+            assert_eq!((failure.kind, failure.side), (kind, side), "{cause}");
+            let steps = &report.level_steps;
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert_eq!((steps[0].cause, steps[0].to), (cause, to.name()));
+        }
+    }
+    /// Test pattern songs of three seconds, H.264 with reordered pictures.
+    /// `BILIKARA_TEST_SONGS` names a directory that already has them, for
+    /// machines without a fixture FFmpeg.
+    const SONGS: [(&str, &str, &str); 2] = [
+        // Padded decoder rows with matching size, then bars and full range.
+        ("1080p", "testsrc2=s=1920x1080:r=30:d=3", "yuv420p"),
+        ("4x3-full-range", "testsrc2=s=960x720:r=30:d=3", "yuvj420p"),
+    ];
+    fn song(directory: &std::path::Path, (name, source, format): (&str, &str, &str)) {
+        let song = directory.join("song.mp4");
+        if let Some(songs) = std::env::var_os("BILIKARA_TEST_SONGS") {
+            let ready = std::path::Path::new(&songs).join(format!("{name}.mp4"));
+            std::fs::copy(ready, song).expect("a prepared song");
+            return;
+        }
+        let ffmpeg =
+            std::env::var_os("BILIKARA_TEST_FIXTURE_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+        let status = std::process::Command::new(ffmpeg)
+            .args(["-nostdin", "-hide_banner", "-v", "error", "-y"])
+            .args(["-f", "lavfi", "-i", source])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-bf", "2"])
+            .args(["-pix_fmt", format])
+            .arg(song)
+            .status()
+            .expect("test fixture FFmpeg");
+        assert!(status.success(), "fixture FFmpeg with libx264");
+    }
+    /// The pictures of a stream as planar samples, one after another.
+    fn shown(
+        probe: &LibavMetadataProbe,
+        stream: &std::path::Path,
+        (width, height): (u32, u32),
+    ) -> Vec<u8> {
+        type Pictures =
+            unsafe extern "C" fn(*const std::ffi::c_char, u32, u32, *mut u8, u64) -> i32;
+        let path = std::ffi::CString::new(stream.to_str().unwrap()).unwrap();
+        let size = (width * height * 3 / 2) as usize;
+        let mut pictures = vec![0; 100 * size];
+        // SAFETY: only the same-build test companion exports it, and it writes
+        // no more than the given number of bytes.
+        let count = unsafe {
+            let read: Pictures = std::mem::transmute(probe.test_symbol(c"bm_test_pictures_v1"));
+            read(
+                path.as_ptr(),
+                width,
+                height,
+                pictures.as_mut_ptr(),
+                pictures.len() as u64,
+            )
+        };
+        assert!((1..=100).contains(&count), "{stream:?}: {count}");
+        pictures.truncate(count as usize * size);
+        pictures
+    }
+    /// Writes `copy`, whose pictures are those that this system's own decoder
+    /// hands over, without compression. False where it has none: then they are
+    /// the software decoder's.
+    fn platform_song(
+        probe: &LibavMetadataProbe,
+        song: &std::path::Path,
+        copy: &std::path::Path,
+    ) -> bool {
+        type Copy = unsafe extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char) -> i32;
+        let paths = [song, copy].map(|p| std::ffi::CString::new(p.to_str().unwrap()).unwrap());
+        // SAFETY: only the same-build test companion exports it.
+        let result = unsafe {
+            let write: Copy = std::mem::transmute(probe.test_symbol(c"bm_test_platform_song_v1"));
+            write(paths[0].as_ptr(), paths[1].as_ptr())
+        };
+        assert!(result >= 0, "{song:?}: {result}");
+        result == 1
+    }
+    /// How far pictures are from the composed ones, in levels: the mean over
+    /// all samples and the 16x16 block whose mean is furthest off, with its
+    /// place in its plane and both means.
+    #[derive(Debug, Default)]
+    struct Distance {
+        mean: f64,
+        block: f64,
+        picture: usize,
+        plane: &'static str,
+        place: (usize, usize),
+        means: (f64, f64),
+    }
+    impl std::fmt::Display for Distance {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(
+                f,
+                "mean={:.3} worst-block={:.3} at picture {} plane {} x,y {:?}: composed {:.1}, shown {:.1}",
+                self.mean,
+                self.block,
+                self.picture,
+                self.plane,
+                self.place,
+                self.means.0,
+                self.means.1
+            )
+        }
+    }
+    fn distance(composed: &[u8], shown: &[u8], (width, height): (u32, u32)) -> Distance {
+        assert_eq!(composed.len(), shown.len(), "pictures");
+        let (width, height) = (width as usize, height as usize);
+        let planes = [
+            ("Y", 0, width, height),
+            ("U", width * height, width / 2, height / 2),
+            ("V", width * height * 5 / 4, width / 2, height / 2),
+        ];
+        let (mut total, mut count) = (0u64, 0u64);
+        let mut worst = Distance::default();
+        let size = width * height * 3 / 2;
+        for (picture, (composed, shown)) in
+            composed.chunks(size).zip(shown.chunks(size)).enumerate()
+        {
+            for (plane, start, w, h) in planes {
+                for y in (0..h / 16 * 16).step_by(16) {
+                    for x in (0..w / 16 * 16).step_by(16) {
+                        let mut sums = [0u32; 2];
+                        for row in y..y + 16 {
+                            let at = start + row * w + x;
+                            for (a, b) in composed[at..at + 16].iter().zip(&shown[at..at + 16]) {
+                                sums[0] += u32::from(*a);
+                                sums[1] += u32::from(*b);
+                                total += u64::from(a.abs_diff(*b));
+                            }
+                        }
+                        count += 256;
+                        let means = (f64::from(sums[0]) / 256., f64::from(sums[1]) / 256.);
+                        let block = (means.0 - means.1).abs();
+                        if block > worst.block {
+                            worst = Distance {
+                                mean: 0.,
+                                block,
+                                picture,
+                                plane,
+                                place: (x, y),
+                                means,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        worst.mean = total as f64 / count as f64;
+        worst
+    }
+    #[test]
+    fn the_worst_block_is_named_where_it_is() {
+        const SIZE: usize = 64 * 48 * 3 / 2;
+        let composed = vec![100u8; SIZE * 3];
+        let mut other = composed.clone();
+        assert_eq!(distance(&composed, &other, (64, 48)).block, 0.);
+        // One block of V in the second picture, and less in the third's Y.
+        let v = 64 * 48 * 5 / 4;
+        for row in 0..16 {
+            other[SIZE + v + row * 32 + 16..][..16].fill(107);
+            other[SIZE * 2 + row * 64..][..16].fill(104);
+        }
+        let found = distance(&composed, &other, (64, 48));
+        assert_eq!(
+            (found.block, found.picture, found.plane, found.place),
+            (7., 1, "V", (16, 0))
+        );
+        assert_eq!(found.means, (100., 107.));
+        let samples = 3. * f64::from(64 * 48 + 2 * 32 * 16);
+        assert!((found.mean - 256. * 11. / samples).abs() < 1e-9);
+    }
+
+    /// How a song was really composed, by what the report counted: the decoder,
+    /// the way in and the way out of the GPU, and the encoder.
+    fn level_that_ran(report: &telemetry::Report) -> &'static str {
+        let moved = |kind| {
+            report
+                .counters
+                .copies
+                .get(kind)
+                .is_some_and(|c| c.count > 0)
+        };
+        let hardware_encoder = report
+            .encoder
+            .as_ref()
+            .is_some_and(|encoder| encoder.acceleration == "hardware");
+        match (
+            report.gpu_api.is_some(),
+            moved(CopyKind::PictureUpload),
+            moved(CopyKind::PictureReadback),
+        ) {
+            (true, false, false) => "gpu_full",
+            (true, false, true) => "gpu_readback",
+            (true, true, false) => "gpu_upload",
+            (true, true, true) => "gpu_compose",
+            _ if hardware_encoder => "cpu_hw_encode",
+            _ => "cpu_sw_encode",
+        }
+    }
+
+    /// The same song through what this machine really has, with the GPU
+    /// switched off and on. `BILIKARA_CAST_GPU_LEVEL` starts lower than the
+    /// best way and `BILIKARA_TEST_EXPECT_LEVEL` names the one that must have
+    /// run. The encoder is chosen as the product chooses it, so a machine
+    /// without a usable one shows the way back instead. A virtual machine's
+    /// result says nothing about speed or real devices.
+    #[test]
+    #[ignore = "requires the same-build cast companion and fixture FFmpeg"]
+    fn a_real_gpu_shows_the_same_song_as_system_memory() {
+        // The rate a receiver gets, and one at which an encoder leaves the
+        // pictures nearly alone. Limits in levels out of 255, for the latter.
+        const PUBLISHED: u32 = 7_500_000;
+        const AMPLE: u32 = 40_000_000;
+        const MEAN: f64 = 1.5;
+        const BLOCK: f64 = 6.;
+        const SIZE: (u32, u32) = (1280, 720);
+        const PICTURE: usize = 1280 * 720 * 3 / 2;
+        let probe = media::probe().unwrap();
+        let expected = std::env::var("BILIKARA_TEST_EXPECT_LEVEL").ok();
+        // Whatever a failure leaves here explains it.
+        let directory = std::env::var_os("BILIKARA_TEST_STREAMS").map_or_else(
+            || std::env::temp_dir().join(format!("bilikara-real-gpu-{}", std::process::id())),
+            std::path::PathBuf::from,
+        );
+        std::fs::create_dir_all(&directory).unwrap();
+        let audio = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures/audio-30s.m4a");
+        // Read, because a test may be told where to start.
+        let mut on = Switches::read();
+        (on.gpu, on.mf_nv12) = (true, true);
+        let stop = AtomicBool::new(false);
+        let session = Session::with_switches(telemetry::Recorder::new(false), on);
+        let kinds = probe.composite_kinds();
+        let plan = confirm_plan(plan(kinds, None).unwrap(), kinds, true, &stop, |plan| {
+            h264_usable(&session, |switches| {
+                probe_transcode(&probe, plan, &stop, switches)
+            })
+        })
+        .unwrap();
+        let Video::Transcode(codec) = plan.video else {
+            panic!("no platform compositor in this test");
+        };
+        println!(
+            "REAL-GPU encoder={} fallback={:?}",
+            plan.encoder(),
+            plan.fallback
+        );
+        let system = StandIn(&probe);
+        let shown = |stream: &std::path::Path| shown(&probe, stream, SIZE);
+        for source in SONGS {
+            let name = source.0;
+            song(&directory, source);
+            let video = directory.join("song.mp4");
+            let run_song = |video: &std::path::Path, codec, bit_rate, source, notices, how| {
+                measured_at(
+                    &probe,
+                    (codec, source, [video, &audio]),
+                    SIZE,
+                    (0, 3_000_000, bit_rate),
+                    (notices, Script::Still),
+                    (true, true),
+                    how,
+                )
+            };
+            let run = |codec, bit_rate, source, notices, how| {
+                run_song(&video, codec, bit_rate, source, notices, how)
+            };
+            let switched = |switches: Switches| {
+                let options = TranscodeOptions {
+                    stall_ms: 5_000,
+                    ..Default::default()
+                };
+                (switches, options)
+            };
+            let keep = |name: &str, ts: &[u8]| {
+                let path = directory.join(format!("{name}.ts"));
+                std::fs::write(&path, ts).unwrap();
+                path
+            };
+
+            // First without compression: an encoder of the test library
+            // writes every sample as it is. The real decoder and the real GPU
+            // must give the very bytes that system memory does.
+            let play = |rate, switches| {
+                let (result, ts, report, failure) =
+                    run(codec, rate, CompositeSource::Play, 3, switched(switches));
+                result.unwrap();
+                assert_eq!(failure, None, "{name}");
+                assert!(report.frame_faults.is_empty(), "{:?}", report.frame_faults);
+                assert_eq!(report.counters.frames, 90);
+                (ts, report)
+            };
+            let exact = |video: &std::path::Path, switches| {
+                system.accept(StandIn::EVERY);
+                let (result, ts, report, failure) = run_song(
+                    video,
+                    TranscodeCodec::H264,
+                    PUBLISHED,
+                    CompositeSource::Play,
+                    3,
+                    switched(switches),
+                );
+                system.accept(0);
+                result.unwrap();
+                assert_eq!(failure, None, "{name}");
+                (ts, report)
+            };
+            let (composed, _) = exact(&video, Switches::default());
+            let reference = shown(&keep("exact-memory", &composed));
+            assert_eq!(reference.len(), 90 * PICTURE);
+            let (ts, uncompressed) = exact(&video, on);
+            // Some systems convert what their decoder hands over: the virtual
+            // Macs of GitHub resample the chroma. Memory composes the same
+            // pictures, so that only the composition is compared.
+            let hardware = (uncompressed.decoder.as_ref())
+                .is_some_and(|decoder| decoder.acceleration == "hardware");
+            let delivered = directory.join("delivered.mp4");
+            let platform = platform_song(&probe, &video, &delivered);
+            let given = exact(&delivered, Switches::default()).0;
+            println!(
+                "REAL-GPU {name} platform decoder={platform} exact={}",
+                given == composed
+            );
+            assert!(platform || given == composed, "the copy keeps every sample");
+            assert!(platform || !hardware);
+            let expected_ts = if hardware { given } else { composed };
+            let gpu_reference = shown(&keep("exact-delivered", &expected_ts));
+            println!(
+                "REAL-GPU {name} what the decoder changed: {}",
+                distance(&reference, &gpu_reference, SIZE)
+            );
+            println!(
+                "REAL-GPU {name} uncompressed: level={} api={:?} steps={:?} equal={}",
+                level_that_ran(&uncompressed),
+                uncompressed.gpu_api,
+                uncompressed.level_steps,
+                ts == expected_ts
+            );
+            if ts != expected_ts {
+                let gpu = shown(&keep("exact-switched-on", &ts));
+                panic!(
+                    "{name}: composed differently: {}",
+                    distance(&gpu_reference, &gpu, SIZE)
+                );
+            }
+            drop((ts, expected_ts));
+            // The song and the compressed streams are enough to repeat this.
+            for name in ["exact-memory.ts", "exact-delivered.ts", "delivered.mp4"] {
+                std::fs::remove_file(directory.join(name)).unwrap();
+            }
+
+            // Then through the encoder that the product picks. Both ways are
+            // measured against the composed pictures, so that a difference
+            // has a side, and once more to see how much the encoder varies.
+            let mut kept = None;
+            for rate in [PUBLISHED, AMPLE] {
+                let (memory, before) = play(rate, Switches::default());
+                assert_eq!((before.gpu_api, before.level_steps.len()), (None, 0));
+                assert_eq!(before.frame_storage, Some("cpu_planes"));
+                let (again, _) = play(rate, Switches::default());
+                let (ts, report) = play(rate, on);
+                let mbit = rate / 1_000_000;
+                println!("REAL-GPU {name} memory {}", serde_json::json!(before));
+                println!("REAL-GPU {name} switched on {}", serde_json::json!(report));
+                let [memory_shown, again_shown, gpu_shown] = [
+                    ("memory", &memory),
+                    ("memory-again", &again),
+                    ("switched-on", &ts),
+                ]
+                .map(|(way, ts)| shown(&keep(&format!("{way}-{mbit}M"), ts)));
+                let ways = [
+                    ("memory", distance(&reference, &memory_shown, SIZE)),
+                    ("switched on", distance(&gpu_reference, &gpu_shown, SIZE)),
+                ];
+                for (way, found) in &ways {
+                    println!("REAL-GPU {name} {mbit} Mbit/s {way}: {found}");
+                }
+                println!(
+                    "REAL-GPU {name} {mbit} Mbit/s memory twice: same bytes={} {}",
+                    memory == again,
+                    distance(&memory_shown, &again_shown, SIZE)
+                );
+                println!(
+                    "REAL-GPU {name} {mbit} Mbit/s memory to switched on: {}",
+                    distance(&memory_shown, &gpu_shown, SIZE)
+                );
+                if rate == AMPLE {
+                    for (way, found) in &ways {
+                        assert!(
+                            found.mean <= MEAN && found.block <= BLOCK,
+                            "{name}, {way}: {found}"
+                        );
+                    }
+                }
+                kept = Some((memory, ts, report));
+            }
+            let (memory, ts, report) = kept.unwrap();
+            // The measure would notice missing notices.
+            let (result, bare, ..) = run(
+                codec,
+                AMPLE,
+                CompositeSource::Play,
+                0,
+                switched(Switches::default()),
+            );
+            result.unwrap();
+            let missing = distance(&reference, &shown(&keep("bare", &bare)), SIZE);
+            assert!(missing.block > 3. * BLOCK, "{name}: {missing}");
+
+            let level = level_that_ran(&report);
+            println!("REAL-GPU {name} level={level} api={:?}", report.gpu_api);
+            if let Some(expected) = &expected {
+                assert_eq!(level, expected, "{name}: {:?}", report.level_steps);
+            }
+            if codec == TranscodeCodec::H264 {
+                assert_eq!(report.level, Some(level), "{name}");
+            }
+            // The uncompressed run must have been the same path.
+            assert!(report.gpu_api.is_none() || uncompressed.gpu_api == report.gpu_api);
+            if report.gpu_api.is_none() {
+                println!(
+                    "REAL-GPU {name} GPU NOT EXECUTED on this machine: {:?}",
+                    report.level_steps
+                );
+                assert_eq!(report.frame_storage, Some("cpu_planes"));
+                assert!(codec == TranscodeCodec::H264 || ts == memory);
+                continue;
+            }
+            // Every picture takes the way the level names, and no other.
+            let count = |kind| report.counters.copies.get(kind).map(|c| c.count);
+            let uploads = matches!(level, "gpu_upload" | "gpu_compose");
+            let reads = matches!(level, "gpu_readback" | "gpu_compose");
+            assert!(count(CopyKind::PictureUpload) >= Some(if uploads { 90 } else { 0 }));
+            assert_eq!(
+                count(CopyKind::PictureReadback),
+                Some(if reads { 90 } else { 0 })
+            );
+            assert_eq!(
+                report.decoder.as_ref().unwrap().acceleration == "hardware",
+                !uploads
+            );
+            assert!(count(CopyKind::OverlayUpload) > Some(0));
+            assert!(report.timings["gpu_wait"].is_some());
+            if level == "gpu_full" {
+                let storage = match report.gpu_api {
+                    Some("metal") => "cv_pixel_buffer",
+                    _ => "d3d11_texture",
+                };
+                assert_eq!(report.frame_storage, Some(storage));
+                assert_eq!(count(CopyKind::Picture), Some(0), "known, none");
+                assert_eq!(count(CopyKind::EncoderInput), None);
+            }
+            // A pause comes from system memory and must continue this stream.
+            let published = cast_compositor::select::Signature::parse(&ts).unwrap();
+            let encoder = [
+                Encoder::VideoToolbox,
+                Encoder::MediaFoundationHardware,
+                Encoder::MediaFoundationSoftware,
+            ]
+            .into_iter()
+            .find(|e| Some(e.name()) == report.encoder.as_ref().map(|c| &*c.name));
+            assert!(encoder.is_some());
+            let (result, still, held, failure) = run(
+                codec,
+                AMPLE,
+                CompositeSource::Hold,
+                3,
+                (
+                    on,
+                    TranscodeOptions {
+                        encoder,
+                        sps: published.wire(),
+                        ..switched(on).1
+                    },
+                ),
+            );
+            assert_eq!(failure, None, "{name}: the pause fits the stream");
+            result.unwrap();
+            assert_eq!(held.gpu_api, None);
+            let still = shown(&keep("pause", &still));
+            let found = distance(&reference[..PICTURE], &still[..PICTURE], SIZE);
+            println!("REAL-GPU {name} pause: {found}");
+            assert!(
+                found.mean <= MEAN && found.block <= BLOCK,
+                "{name}: pause {found}"
+            );
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// The real backend of the test library loses its device mid-song, with
+    /// the GPU still at work: a typed failure, then the same encoder goes on
+    /// from system memory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a Mac with Metal, the test companion and fixture FFmpeg"]
+    fn a_lost_metal_device_is_typed_and_the_song_goes_on() {
+        let probe = media::probe().unwrap();
+        // SAFETY: only the same-build test companion exports it.
+        let lose = |at: u32| unsafe {
+            let set: unsafe extern "C" fn(u32) =
+                std::mem::transmute(probe.test_symbol(c"bm_test_l2_metal_v1"));
+            set(at);
+        };
+        let directory =
+            std::env::temp_dir().join(format!("bilikara-lost-metal-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        song(&directory, SONGS[0]);
+        let video = directory.join("song.mp4");
+        let audio = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures/audio-30s.m4a");
+        let run = |switches: Switches, options: TranscodeOptions<'_>| {
+            measured_at(
+                &probe,
+                (
+                    TranscodeCodec::H264,
+                    CompositeSource::Play,
+                    [&video, &audio],
+                ),
+                (1280, 720),
+                (0, 3_000_000, 7_500_000),
+                (3, Script::Still),
+                (true, true),
+                (
+                    switches,
+                    TranscodeOptions {
+                        stall_ms: 5_000,
+                        ..options
+                    },
+                ),
+            )
+        };
+        let on = Switches {
+            gpu: true,
+            ..Default::default()
+        };
+        // Again and again: a lost run must leave nothing behind.
+        for at in [1, 20, 45] {
+            lose(at);
+            let (result, ts, report, failure) = run(on, TranscodeOptions::default());
+            let steps: Vec<_> = (report.level_steps.iter())
+                .map(|step| (step.from, step.cause, step.to))
+                .collect();
+            assert_eq!(steps, [("gpu_full", "device_lost", "gpu_full")], "{at}");
+            if at == 1 {
+                // Nobody saw anything yet: another device starts over.
+                assert_eq!(failure, None);
+                result.unwrap();
+                assert_eq!(
+                    (report.gpu_api, report.counters.frames),
+                    (Some("metal"), 90)
+                );
+                continue;
+            }
+            assert!(result.is_err(), "lost at {at}");
+            let failure = failure.unwrap();
+            assert_eq!(
+                (failure.kind, failure.side),
+                (FailureKind::GpuContextLost, CodecSide::Pipeline)
+            );
+            assert_eq!(report.gpu_api, Some("metal"));
+            println!("REAL-GPU lost at {at}: {} bytes were out", ts.len());
+            lose(0);
+            let sps = cast_compositor::select::Signature::parse(&ts).map_or(0, |s| s.wire());
+            let (result, rest, report, failure) = run(
+                Switches::default(),
+                TranscodeOptions {
+                    encoder: Some(Encoder::VideoToolbox),
+                    sps,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(failure, None);
+            result.unwrap();
+            assert_eq!((report.gpu_api, report.counters.frames), (None, 90));
+            assert!(!rest.is_empty());
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     /// What the companion can say about its copies, and what it must not.
     fn assert_copies(report: &telemetry::Report, (width, height): (u32, u32)) {
         let copies = report.counters.copies;
@@ -3276,7 +4316,7 @@ mod tests {
                 (start_us, start_us + 3_000_000),
                 (0, Script::Still),
                 (true, true),
-                TranscodeOptions::default(),
+                Switches::default(),
             );
             result.unwrap();
             let counters = report.counters;
@@ -3295,7 +4335,7 @@ mod tests {
         let probe = media::probe().unwrap();
         let plan = plan(composite::KIND_MPEG2, None).unwrap();
         let stop = AtomicBool::new(false);
-        let probed = || probe_transcode(&probe, &plan, &stop, Switches::default());
+        let probed = || probe_transcode(&probe, &plan, &stop, false);
         assert_eq!(probed(), Some(Encoder::Mpeg2));
         stop.store(true, Ordering::Release);
         assert_eq!(probed(), None);

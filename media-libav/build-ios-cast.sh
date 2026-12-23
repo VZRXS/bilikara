@@ -31,12 +31,14 @@ flags=(-target "$target" -isysroot "$sdk" -O2 -fPIC -fvisibility=hidden "-ffile-
 framework="$work/BilikaraMedia.framework"
 mkdir -p "$framework/Licenses"
 xcrun --sdk iphoneos clang "${flags[@]}" -std=c11 -I"$prefix/include" -I"$work" -c "$repo/probe.c" -o "$work/probe.o"
+xcrun --sdk iphoneos clang "${flags[@]}" -std=gnu11 -fobjc-arc -Wall -Wextra -Werror -I"$prefix/include" -c "$repo/composite_metal.m" -o "$work/composite_metal.o"
 xcrun --sdk iphoneos clang++ "${flags[@]}" -std=c++17 -c "$repo/stretch.cpp" -o "$work/stretch.o"
 xcrun --sdk iphoneos clang++ "${flags[@]}" -dynamiclib -Wl,-no_adhoc_codesign \
   -Wl,-install_name,@rpath/BilikaraMedia.framework/BilikaraMedia '-Wl,-exported_symbol,_bm_*' \
-  "$work/probe.o" "$work/stretch.o" "$prefix/lib/libavformat.a" "$prefix/lib/libavcodec.a" \
+  "$work/probe.o" "$work/composite_metal.o" "$work/stretch.o" "$prefix/lib/libavformat.a" "$prefix/lib/libavcodec.a" \
   "$prefix/lib/libswresample.a" "$prefix/lib/libavutil.a" \
   -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox \
+  -framework Foundation -framework Metal \
   -o "$framework/BilikaraMedia"
 cat >"$framework/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

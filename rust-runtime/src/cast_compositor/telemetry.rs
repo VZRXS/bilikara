@@ -5,6 +5,7 @@
 use super::failure::{Failure, FailureKind, component_name, side_code};
 use super::frame::{Copies, Copy as CopyKind, Track, Watch};
 use bilikara_rust::codec_selection::{Acceleration, CodecCandidate, Evidence, acceleration};
+use bilikara_rust::composite_ladder::{Level, Step};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -32,9 +33,11 @@ pub enum Stage {
     Encode,
     /// CPU time until the GPU finished a picture the encoder will read.
     GpuWait,
+    PictureUpload,
+    PictureReadback,
 }
 impl Stage {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Decode,
         Self::Scale,
         Self::OverlayRaster,
@@ -44,6 +47,8 @@ impl Stage {
         Self::Submit,
         Self::Encode,
         Self::GpuWait,
+        Self::PictureUpload,
+        Self::PictureReadback,
     ];
     pub fn from_wire(value: u32) -> Option<Self> {
         Self::ALL.get(value as usize).copied()
@@ -59,6 +64,8 @@ impl Stage {
             Self::Submit => "submit",
             Self::Encode => "encode",
             Self::GpuWait => "gpu_wait",
+            Self::PictureUpload => "picture_upload",
+            Self::PictureReadback => "picture_readback",
         }
     }
 }
@@ -232,7 +239,10 @@ pub struct StreamFacts {
     pub lost_samples: u64,
     pub counters: Counters,
     pub marks: Marks,
+    /// Of a moving picture in the companion's transcoder.
+    pub level: Option<Level>,
     pub gpu_api: Option<&'static str>,
+    pub gpu_adapter: Option<[u32; 2]>,
     /// The newest decoded picture, or what the file announced.
     pub input: Option<Track>,
     /// The newest picture handed to the encoder.
@@ -317,13 +327,31 @@ pub struct FailureFacts {
     pub action: &'static str,
 }
 
+/// At most `composite_ladder::MAX_ATTEMPTS` per output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LevelStep {
+    pub at_ms: u64,
+    pub from: &'static str,
+    pub to: &'static str,
+    pub cause: &'static str,
+    /// The feature a missing device lacks.
+    pub lacks: Option<&'static str>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub backend: Option<&'static str>,
     pub fallback: Option<&'static str>,
     pub decoder: Option<Component>,
     pub encoder: Option<Component>,
+    /// Where the companion last decoded, composed and encoded a song.
+    pub level: Option<&'static str>,
+    /// Every move to another level, and the device recreated at the same one.
+    pub level_steps: Vec<LevelStep>,
+    /// What composed on a GPU, if anything did.
     pub gpu_api: Option<&'static str>,
+    /// PCI vendor and device ids.
+    pub gpu_adapter: Option<[u32; 2]>,
     /// Of the newest decoded picture, with the two rules of that storage:
     /// when it may be read and when its memory is written again.
     pub frame_storage: Option<&'static str>,
@@ -456,6 +484,8 @@ impl Recorder {
             r.lost_samples += facts.lost_samples;
             r.decode_time_basis = Some(decode_basis);
             r.gpu_api = facts.gpu_api.or(r.gpu_api);
+            r.level = facts.level.map(Level::name).or(r.level);
+            r.gpu_adapter = facts.gpu_adapter.or(r.gpu_adapter);
             if let Some(storage) = input.or(output).and_then(|frame| frame.storage) {
                 r.frame_storage = Some(storage.name());
                 r.frame_readable = Some(storage.readable());
@@ -476,6 +506,18 @@ impl Recorder {
         for sample in samples {
             self.sample(sample);
         }
+    }
+    pub fn stepped(&self, step: Step, lacks: Option<&'static str>) {
+        self.with(|s| {
+            let at_ms = Self::now(s);
+            s.report.level_steps.push(LevelStep {
+                at_ms,
+                from: step.from.name(),
+                to: step.to.name(),
+                cause: step.cause.name(),
+                lacks,
+            });
+        });
     }
     /// The segment ended: its counters join the finished ones.
     pub fn segment_finished(&self, media_us: i64) {

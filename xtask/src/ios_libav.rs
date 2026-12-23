@@ -5,6 +5,8 @@ use std::{env, ffi::OsString, fs, path::PathBuf, process::Command};
 // L0/L1 reuse the identical Android/iOS codec profile. iOS additionally
 // admits the shared L2 VideoToolbox H.264 encoder with a software MPEG-2
 // fallback, without duplicating session, mux, overlay or audio implementation.
+// Under --disable-everything, naming the VideoToolbox library enables no
+// decoder: the H.264 hardware one is a component of its own.
 fn ios_cast_configure() -> Vec<&'static str> {
     media::CAST_CONFIGURE
         .iter()
@@ -12,7 +14,10 @@ fn ios_cast_configure() -> Vec<&'static str> {
             "--enable-encoder=aac" => "--enable-encoder=aac,h264_videotoolbox,mpeg2video",
             other => other,
         })
-        .chain(std::iter::once("--enable-videotoolbox"))
+        .chain([
+            "--enable-videotoolbox",
+            "--enable-hwaccel=h264_videotoolbox",
+        ])
         .collect()
 }
 
@@ -104,7 +109,8 @@ mod tests {
         );
         assert!(ios.contains(&"--enable-encoder=aac,h264_videotoolbox,mpeg2video"));
         assert!(ios.contains(&"--enable-videotoolbox"));
+        assert!(ios.contains(&"--enable-hwaccel=h264_videotoolbox"));
         assert!(ios.contains(&"--enable-decoder=aac,flac,h264,eac3,ac3,mp3,opus"));
-        assert_eq!(ios.len(), media::CAST_CONFIGURE.len() + 1);
+        assert_eq!(ios.len(), media::CAST_CONFIGURE.len() + 2);
     }
 }

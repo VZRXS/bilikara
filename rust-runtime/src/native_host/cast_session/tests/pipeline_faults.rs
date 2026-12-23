@@ -320,6 +320,168 @@ fn l2_stall_while_playing_resumes_the_same_song_on_the_same_address() {
     assert_eq!(injected.device.lock().unwrap().live, 0);
 }
 
+/// The switch, the show, the worker and a receiver around a GPU that works,
+/// is paused, and is then lost twice while the song plays. The companion's stand-ins
+/// script the device only. The switch is read from the environment, so this
+/// runs in its own process.
+#[test]
+#[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; stand-in GPU and encoder"]
+fn l2_lost_gpu_is_replaced_once_and_then_done_without() {
+    if std::env::var_os("BILIKARA_TEST_CAST_GPU_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "native_host::cast_session::tests::pipeline_faults::l2_lost_gpu_is_replaced_once_and_then_done_without",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("BILIKARA_TEST_CAST_GPU_CHILD", "1")
+            .env("BILIKARA_CAST_GPU", "on")
+            // The stand-in encoder does not compress.
+            .env("BILIKARA_TEST_CAST_SHOW_SIZE", "64x36")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let companion = media::probe().unwrap();
+    // SAFETY: only the same-build test companion exports these.
+    let (encoders, gpu) = unsafe {
+        (
+            std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(u32)>(
+                companion.test_symbol(c"bm_test_l2_v1"),
+            ),
+            std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn(u32, u32) -> u32>(
+                companion.test_symbol(c"bm_test_l2_gpu_v1"),
+            ),
+        )
+    };
+    const DEVICE_LOST: u32 = 7;
+    unsafe {
+        encoders(15);
+        gpu(0, 0);
+    }
+    let host = Host::with_duration(30);
+    let (receiver, uri) = start_l2(&host, false, false);
+    let before = host.snapshot();
+    let report = pipeline(&host);
+    assert_eq!(report["gpu_api"], "d3d11_warp", "{report}");
+    assert_eq!(report["level"], "gpu_full", "{report}");
+    assert_eq!(report["level_steps"], json!([]), "{report}");
+    // The song is short: wait for what has to happen, not for a time.
+    let until = |what: &str, happened: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let report = pipeline(&host);
+            if happened(&report) {
+                return report;
+            }
+            assert!(Instant::now() < deadline, "{what}: {report}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let count_of = |report: &Value, name: &str| report["counters"][name].as_u64().unwrap();
+    let pause = || {
+        let held = count_of(&pipeline(&host), "held");
+        host.command("pause");
+        until("a pause", &|report| count_of(report, "held") > held)
+    };
+    let play = || {
+        let moving = |report: &Value| count_of(report, "frames") - count_of(report, "held");
+        let shown = moving(&pipeline(&host));
+        host.command("play");
+        until("playing", &|report| moving(report) > shown + 15)
+    };
+    // A pause is composed in system memory for the same encoder, and the song
+    // returns to the GPU.
+    let paused = pause();
+    assert_eq!(paused["frame_storage"], "cpu_planes", "{paused}");
+    let resumed = play();
+    assert_eq!(resumed["frame_storage"], "d3d11_texture", "{resumed}");
+    assert_eq!(resumed["failures"], json!([]), "{resumed}");
+
+    // Lost once: a new device continues the song at the same level.
+    let opened = unsafe { gpu(DEVICE_LOST | 256, 30) };
+    assert!(opened >= 2, "opened again after the pause: {opened}");
+    let steps_taken = |report: &Value| report["level_steps"].as_array().unwrap().len();
+    until("the first loss", &|report| steps_taken(report) == 1);
+    let frames = count_of(&pipeline(&host), "frames");
+    let replaced = until("the new device", &|report| {
+        count_of(report, "frames") > frames + 15
+    });
+    assert_eq!(replaced["level"], "gpu_full", "{replaced}");
+    assert_eq!(replaced["frame_storage"], "d3d11_texture", "{replaced}");
+    // Lost again: the processor composes from here on.
+    let opened = opened + 1;
+    assert_eq!(unsafe { gpu(DEVICE_LOST, 30) }, opened);
+    until("the second loss", &|report| {
+        report["level"] == "cpu_hw_encode"
+    });
+    // The device would work again; this output does not ask any more.
+    pause();
+    play();
+    assert_eq!(unsafe { gpu(0, 0) }, opened, "off for this output");
+    let after = host.snapshot();
+    assert_eq!(after["media_output"]["pipeline_level"], "L2");
+    assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
+    assert_eq!(after["playback_generation"], before["playback_generation"]);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0, "no new address");
+    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
+    let report = pipeline(&host);
+    let failures = report["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{report}");
+    for failure in failures {
+        assert_eq!(failure["kind"], "gpu_context_lost");
+        assert_eq!(failure["side"], "pipeline");
+        assert_eq!(failure["segment"], "play");
+        assert_eq!(failure["action"], "retry");
+    }
+    let steps = |report: &Value| -> Vec<[String; 3]> {
+        let steps = report["level_steps"].as_array().unwrap();
+        let text = |step: &Value, key: &str| step[key].as_str().unwrap().to_owned();
+        steps
+            .iter()
+            .map(|step| ["from", "cause", "to"].map(|key| text(step, key)))
+            .collect()
+    };
+    assert_eq!(
+        steps(&report),
+        [
+            ["gpu_full", "device_lost", "gpu_full"],
+            ["gpu_full", "device_lost", "cpu_hw_encode"],
+        ]
+    );
+    assert_eq!(report["level"], "cpu_hw_encode");
+    assert_eq!(report["frame_storage"], "cpu_planes");
+    assert_eq!(report["encoder"]["name"], "media_foundation_hardware");
+    assert_eq!(report["output"]["pixel_format"], "nv12");
+    // The next output does not start above what last worked in this process.
+    let key = before["cast"]["selected"].clone();
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    host.wait(|s| {
+        s["media_output"]["pipeline_level"] == "L2" && s["cast"]["receiver_state"] == "playing"
+    });
+    let next = pipeline(&host);
+    assert_eq!(next["level"], "cpu_hw_encode", "{next}");
+    assert_eq!(next["level_steps"], json!([]), "{next}");
+    assert_eq!(unsafe { gpu(0, 0) }, opened, "and asks for no device");
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
+    unsafe { encoders(0) };
+}
+
 #[test]
 #[ignore = "real composited cast with an injected platform"]
 fn l2_cancelled_starts_release_the_device_for_the_next_one() {

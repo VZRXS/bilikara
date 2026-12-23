@@ -49,8 +49,9 @@ export function iosInvocation(action, args, apple, inherited = process.env) {
       '--config', `env.${JSON.stringify(key)}.force = true`);
   }
   // The Xcode build phase loses these for the same reason, and the application
-  // would then record a packaging branch instead of its declared source.
-  for (const key of ['BILIKARA_SOURCE_COMMIT', 'BILIKARA_BUILD_CHECKOUT_COMMIT']) {
+  // would then record a packaging branch instead of its declared source, or a
+  // test build would keep the ordinary defaults.
+  for (const key of ['BILIKARA_SOURCE_COMMIT', 'BILIKARA_BUILD_CHECKOUT_COMMIT', 'BILIKARA_CAST_GPU_DEFAULT']) {
     if (env[key] !== undefined) cargoConfig.push('--config', `env.${key} = ${JSON.stringify(env[key])}`);
   }
   const separator = args.indexOf('--');

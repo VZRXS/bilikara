@@ -1,20 +1,64 @@
 //! Internal switches for transcode paths that no device has confirmed yet.
 //! Rust reads them once per published output; the companion only sees what
 //! the request allows.
+use bilikara_rust::composite_ladder::Level;
+use std::ffi::OsStr;
 
+/// Transcode paths no device has confirmed yet; all off by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Switches {
-    /// Offer NV12 to Windows' hardware H.264 encoder.
+    /// Work on the GPU where the platform has a backend, one level after the
+    /// other (`composite_ladder`).
+    pub gpu: bool,
+    /// Offer NV12 to Windows' hardware H.264 encoder. The GPU needs it too:
+    /// pauses and cards of the same stream come from system memory and must
+    /// reach the same encoder.
     pub mf_nv12: bool,
+    /// The level a test begins at instead of the best one.
+    pub level: Option<Level>,
 }
 impl Switches {
     pub fn read() -> Self {
+        let on = |name: &str, built| enabled(std::env::var_os(name).as_deref(), built);
+        // Phones and an application started from a file manager have no handy
+        // environment: a test build can carry the default.
+        let gpu = on(
+            "BILIKARA_CAST_GPU",
+            option_env!("BILIKARA_CAST_GPU_DEFAULT"),
+        );
         Self {
-            mf_nv12: std::env::var_os("BILIKARA_CAST_MF_NV12").is_some_and(|v| v == "on"),
+            gpu,
+            mf_nv12: gpu || on("BILIKARA_CAST_MF_NV12", None),
+            level: std::env::var("BILIKARA_CAST_GPU_LEVEL")
+                .ok()
+                .and_then(|name| Level::from_name(&name)),
         }
     }
-    /// `BmL2Request.allow`.
-    pub(crate) fn wire(self) -> u32 {
-        u32::from(self.mf_nv12)
+}
+/// `on` and `off` decide; anything else keeps what the build says.
+fn enabled(value: Option<&OsStr>, built: Option<&str>) -> bool {
+    match value.and_then(OsStr::to_str) {
+        Some("on") => true,
+        Some("off") => false,
+        _ => built == Some("on"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_explicit_off_wins_and_nothing_is_on_by_itself() {
+        let on = Some(OsStr::new("on"));
+        let off = Some(OsStr::new("off"));
+        assert!(!enabled(None, None));
+        assert!(enabled(on, None) && enabled(None, Some("on")));
+        assert!(!enabled(off, None) && !enabled(off, Some("on")));
+        for unknown in ["", "1", "ON", "true"] {
+            assert!(!enabled(Some(OsStr::new(unknown)), None), "{unknown}");
+            assert!(!enabled(None, Some(unknown)), "{unknown}");
+            assert!(enabled(Some(OsStr::new(unknown)), Some("on")), "{unknown}");
+        }
     }
 }

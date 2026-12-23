@@ -10,6 +10,7 @@
 //! a run (`telemetry`).
 pub mod area;
 pub mod failure;
+mod ladder;
 pub mod select;
 pub mod switches;
 pub mod telemetry;

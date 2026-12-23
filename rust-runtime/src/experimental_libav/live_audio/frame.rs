@@ -4,7 +4,7 @@
 //! its pipeline reports; [`Watch`] checks it and the report shows it.
 //!
 //! Left out on purpose until something produces them: a fence or semaphore
-//! handle (both present storages are complete when they are handed over) and
+//! handle (every present storage is complete when it is handed over) and
 //! an alpha mode (decoded pictures are opaque, and overlays are always
 //! premultiplied RGBA, see `Stream::set_overlay`).
 use serde::ser::{Serialize, SerializeMap, Serializer};
@@ -18,15 +18,27 @@ pub enum Storage {
     CpuPlanes,
     /// An Android decoder's output buffer, owned by the surface's queue.
     SurfaceTexture,
+    /// Apple's decoder and compositor outputs, owned by buffer references.
+    CvPixelBuffer,
+    /// Windows textures of one device: an array slice of the decoder's pool
+    /// or a texture of the compositor's, both owned by buffer references.
+    D3d11Texture,
 }
 impl Storage {
     pub fn from_wire(value: u32) -> Option<Self> {
-        (value == 1).then_some(Self::CpuPlanes)
+        match value {
+            1 => Some(Self::CpuPlanes),
+            2 => Some(Self::CvPixelBuffer),
+            3 => Some(Self::D3d11Texture),
+            _ => None,
+        }
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::CpuPlanes => "cpu_planes",
             Self::SurfaceTexture => "surface_texture",
+            Self::CvPixelBuffer => "cv_pixel_buffer",
+            Self::D3d11Texture => "d3d11_texture",
         }
     }
     /// When the next stage may read it.
@@ -35,6 +47,12 @@ impl Storage {
             Self::CpuPlanes => "on_return",
             // The queue's own fence makes the GPU wait, not this code.
             Self::SurfaceTexture => "after_surface_update",
+            // Decoded: when the decoder's callback returned. Composed: the
+            // companion first waits for the command buffer.
+            Self::CvPixelBuffer => "on_return",
+            // Decoding and drawing share one device context. The encoder is
+            // not on it: the companion waits for the drawing first.
+            Self::D3d11Texture => "in_submission_order",
         }
     }
     /// When its memory may be written again.
@@ -43,6 +61,9 @@ impl Storage {
             // The companion copies the picture when it cannot wait.
             Self::CpuPlanes => "last_reference_dropped",
             Self::SurfaceTexture => "next_surface_update",
+            // An encoder may read on after dropping its frame reference, so
+            // the companion holds one until the picture's packet is out.
+            Self::CvPixelBuffer | Self::D3d11Texture => "after_encoded_packet",
         }
     }
 }
@@ -420,7 +441,12 @@ mod tests {
             assert_eq!(Matrix::from_wire(value), None);
             assert_eq!(Range::from_wire(value), None);
         }
-        for storage in [Storage::CpuPlanes, Storage::SurfaceTexture] {
+        for storage in [
+            Storage::CpuPlanes,
+            Storage::SurfaceTexture,
+            Storage::CvPixelBuffer,
+            Storage::D3d11Texture,
+        ] {
             assert!(!storage.readable().is_empty() && !storage.reusable().is_empty());
         }
     }

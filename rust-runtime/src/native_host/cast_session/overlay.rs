@@ -426,6 +426,7 @@ impl Reader {
 }
 
 /// The up-next screen on stage.
+#[derive(Clone)]
 struct UpNext {
     content: Box<(Card, Labels, Theme)>,
     piece: Arc<stage::UpNext>,
@@ -461,6 +462,13 @@ pub(crate) struct View {
     card: Mutex<Option<Card>>,
     state: Mutex<ViewState>,
 }
+/// What moves by itself, as a run found it.
+#[derive(Clone)]
+struct Start {
+    screen: Option<UpNext>,
+    begun: Option<Option<i64>>,
+    notices: Notices,
+}
 struct ViewState {
     screen: Option<UpNext>,
     /// A segment that has begun and is not drawn yet, with the output time
@@ -474,6 +482,8 @@ struct ViewState {
     frame_us: u32,
     shown: Option<Frame>,
     notices: Notices,
+    /// For a run that replaces one nobody saw.
+    start: Option<Start>,
     generation: u64,
     /// The rectangles in which this generation differs from the last one.
     damage: Vec<Rect>,
@@ -515,6 +525,7 @@ impl View {
                     ..Frame::default()
                 }),
                 notices: Notices::default(),
+                start: None,
                 generation: 0,
                 damage: Vec::new(),
                 layers: Layers::new((width, height), SLOTS),
@@ -815,6 +826,22 @@ impl ViewState {
     }
 }
 impl OverlaySource for View {
+    fn begin(&self, again: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        if !again {
+            state.start = Some(Start {
+                screen: state.screen.clone(),
+                begun: state.begun,
+                notices: state.notices.clone(),
+            });
+        } else if let Some(start) = &state.start {
+            let start = start.clone();
+            (state.screen, state.begun, state.notices) = (start.screen, start.begun, start.notices);
+            // The layers still hold what the lost run drew last.
+            state.shown = None;
+        }
+    }
     fn read(
         &self,
         generation: &mut u64,
@@ -1616,6 +1643,53 @@ mod tests {
         assert!(levels[134..].iter().all(|alpha| *alpha == 0));
         let whole = u64::from(SIZE.0 * SIZE.1);
         assert!(damaged < whole * 2, "{} pictures redrawn", damaged / whole);
+    }
+
+    /// Pictures of a failed attempt that nobody saw used to move the notices
+    /// and the countdown on: the attempt after it began too late in both.
+    #[test]
+    fn a_run_that_replaces_an_unseen_one_draws_the_same_pictures() {
+        const SIZE: (u32, u32) = (320, 180);
+        let hub = Arc::new(Hub::default());
+        hub.set(Model {
+            feedback: vec![Feedback {
+                kind: Some(Icon::Pitch),
+                label: "升降调".into(),
+                value: "+2".into(),
+                expires_at_ms: u64::MAX,
+                ..Feedback::default()
+            }],
+            ..Model::default()
+        });
+        let assets: AssetSource = Arc::new(|_| None);
+        let view = View::with_clock(hub, assets, SIZE.0, SIZE.1, Box::new(|| 100)).animated();
+        let run = |again: bool, pictures: usize| -> Vec<Vec<u8>> {
+            view.begin(again);
+            let (mut generation, mut rgba) = (0, vec![0; (SIZE.0 * SIZE.1 * 4) as usize]);
+            (0..pictures)
+                .map(|_| {
+                    let regions = &mut Default::default();
+                    view.read(&mut generation, &mut rgba, SIZE.0, SIZE.1, regions)
+                        .unwrap();
+                    rgba.clone()
+                })
+                .collect()
+        };
+        for (card, remaining) in [
+            (next_card("新曲", 3, "B"), Some(4_000_000)),
+            // The screen leaves while the lost attempts run.
+            (None, None),
+        ] {
+            view.begin_segment(card, remaining);
+            let lost = run(false, 7);
+            assert!(lost.windows(2).any(|pair| pair[0] != pair[1]), "it moves");
+            assert!(run(true, 3) == lost[..3]);
+            let shown = run(true, 45);
+            assert!(shown[..7] == lost[..]);
+            // The next segment goes on from what was shown.
+            let next = run(false, 1);
+            assert!(next[0] == *shown.last().unwrap() || remaining.is_some());
+        }
     }
 
     /// The page lets the up-next screen cover the request toast, not the

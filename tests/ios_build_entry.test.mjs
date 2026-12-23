@@ -59,6 +59,7 @@ test('the declared source commit reaches the Cargo build that Xcode starts', () 
   const forwarded = env => iosInvocation('build', [], apple, env).args.filter(arg => /^env\.BILIKARA_/.test(arg));
   assert.deepEqual(forwarded({BILIKARA_SOURCE_COMMIT: sha}), [`env.BILIKARA_SOURCE_COMMIT = "${sha}"`]);
   assert.deepEqual(forwarded({BILIKARA_BUILD_CHECKOUT_COMMIT: sha}), [`env.BILIKARA_BUILD_CHECKOUT_COMMIT = "${sha}"`]);
+  assert.deepEqual(forwarded({BILIKARA_CAST_GPU_DEFAULT: 'on'}), ['env.BILIKARA_CAST_GPU_DEFAULT = "on"']);
   assert.deepEqual(forwarded({}), []);
   const cargoArgs = iosInvocation('build', [], apple, {BILIKARA_SOURCE_COMMIT: sha}).args;
   const result = spawnSync('cargo', ['metadata', '--manifest-path', 'rust/Cargo.toml', '--format-version', '1', '--no-deps', '--offline',
@@ -112,6 +113,11 @@ test('iOS L2 extends the shared mobile codec profile instead of forking Cast Ses
   assert.match(shared, /--enable-encoder=aac/);
   assert.match(ios, /--enable-encoder=aac,h264_videotoolbox,mpeg2video/);
   assert.match(ios, /--enable-videotoolbox/);
+  assert.match(ios, /--enable-hwaccel=h264_videotoolbox/);
+  const recipe = readFileSync(new URL('../media-libav/build-ios-cast.sh', import.meta.url), 'utf8');
+  assert.match(recipe, /-fobjc-arc .*composite_metal\.m/);
+  assert.match(recipe, /"\$work\/composite_metal\.o"/);
+  assert.match(recipe, /-framework Metal/);
   for (const symbol of ['bm_l2_info_v1', 'bm_live_l2_v1',
     'bm_local_pcm_open_v1', 'bm_local_pcm_read_v1', 'bm_local_pcm_end_v1', 'bm_local_pcm_close_v1']) {
     assert.ok(exports.includes(symbol), symbol);

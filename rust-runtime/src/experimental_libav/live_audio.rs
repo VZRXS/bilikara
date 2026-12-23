@@ -9,7 +9,7 @@ mod events;
 pub mod frame;
 pub use composite::{
     Composite, CompositeReport, CompositeSource, CompositeVideo, EncodedUnit, Encoder,
-    OverlayRegions, OverlaySource, TranscodeCodec, TranscodeFacts, TranscodeFault,
+    OverlayRegions, OverlaySource, Retry, TranscodeCodec, TranscodeFacts, TranscodeFault,
     TranscodeObserver, TranscodeOptions,
 };
 
@@ -630,16 +630,73 @@ impl LibavMetadataProbe {
         controls: &mut dyn FnMut() -> Result<Control, ProbeError>,
         composite: Composite<'_>,
     ) -> Result<CompositeReport, ProbeError> {
-        self.events_run(
-            video,
-            audio,
-            start_us,
-            stop,
-            visit,
-            controls,
-            Some(composite),
-        )
-        .map(|report| report.unwrap_or_default())
+        let Composite {
+            video: kind,
+            source,
+            fps,
+            bit_rate,
+            end_us,
+            overlay,
+            mut options,
+        } = composite;
+        let mut run = |visit: &mut dyn FnMut(Event<'_>) -> bool, kind, options| {
+            let composite = Composite {
+                video: kind,
+                source,
+                fps,
+                bit_rate,
+                end_us,
+                overlay,
+                options,
+            };
+            self.events_run(
+                video,
+                audio,
+                start_us,
+                stop,
+                visit,
+                controls,
+                Some(composite),
+            )
+            .map(|report| report.unwrap_or_default())
+        };
+        let CompositeVideo::Transcode {
+            codec,
+            width,
+            height,
+        } = kind
+        else {
+            return run(visit, kind, options);
+        };
+        // A run that fails before anybody got its data can be repeated from
+        // the same place with other parts.
+        let mut again = false;
+        loop {
+            if let Some(overlay) = overlay {
+                overlay.begin(again);
+            }
+            again = true;
+            let mut delivered = false;
+            let mut seen = |event: Event<'_>| {
+                delivered = true;
+                visit(event)
+            };
+            let kind = CompositeVideo::Transcode {
+                codec,
+                width,
+                height,
+            };
+            let result = run(&mut seen, kind, options);
+            let retry = match (&result, options.observer) {
+                (Err(_), Some(observer)) => observer.retry(delivered),
+                _ => None,
+            };
+            let Some(retry) = retry.filter(|_| !delivered) else {
+                return result;
+            };
+            options.level = retry.level;
+            options.generation = retry.generation;
+        }
     }
 
     /// T4 event adapter for the existing descriptor-only L1 ABI. The native

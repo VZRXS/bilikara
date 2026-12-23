@@ -232,6 +232,14 @@ A picture between the stages follows `experimental_libav/live_audio/frame.rs`
 (`BmFrame` in the companion). A new hardware path adds a storage kind with its
 owner, readable and reusable rules and counts its explicit copies in
 `counters.copies`.
+The companion's GPU path (`media-libav/composite_gpu.h`) is off unless
+`BILIKARA_CAST_GPU` or a test build asks for it; Rust passes the choice and C never
+reads the environment. A platform adds one backend file behind that header.
+`rust/src/composite_ladder.rs` alone decides which level replaces a failed part:
+other GPU arrangements first, the processor last, and never back up within an
+output. The companion runs the requested level or names the part that failed. An
+output texture stays referenced until its packet is out. Never enable the default
+in a release build.
 `composite_pipeline` diagnostics are typed, bounded aggregates: unknown stays
 `null`, hardware needs a platform flag, and measuring never changes the output.
 
