@@ -130,6 +130,9 @@ export function checkCiGate(results) {
   return plan;
 }
 
+// GitHub answers 502 for 100 jobs with their steps once a run has several attempts.
+const JOBS_PAGE = 25;
+
 export async function verifyCiPlatformJobs({github, context, runAttempt}) {
   assert.ok(Number.isSafeInteger(context.runId) && context.runId > 0, 'Invalid workflow run ID');
   assert.ok(Number.isSafeInteger(runAttempt) && runAttempt > 0, 'Invalid workflow run attempt');
@@ -139,14 +142,14 @@ export async function verifyCiPlatformJobs({github, context, runAttempt}) {
     // Read all attempts: a partial rerun legitimately reuses successful jobs
     // from older attempts. Select each exact job name's latest attempt below.
     const {status, data} = await github.rest.actions.listJobsForWorkflowRun({
-      ...context.repo, run_id: context.runId, filter: 'all', per_page: 100, page,
+      ...context.repo, run_id: context.runId, filter: 'all', per_page: JOBS_PAGE, page,
     });
     assert.equal(status, 200, 'Cannot read workflow jobs');
     assert.ok(Number.isSafeInteger(data?.total_count) && data.total_count >= 0
       && Array.isArray(data.jobs), 'Malformed workflow jobs response');
     total ??= data.total_count;
     assert.equal(data.total_count, total, 'Workflow jobs changed during pagination');
-    assert.equal(data.jobs.length, Math.min(100, total - jobs.length), 'Incomplete workflow jobs page');
+    assert.equal(data.jobs.length, Math.min(JOBS_PAGE, total - jobs.length), 'Incomplete workflow jobs page');
     jobs.push(...data.jobs);
   }
   const ids = new Set();

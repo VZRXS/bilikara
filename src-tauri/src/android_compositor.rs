@@ -1,13 +1,19 @@
 //! JNI bridge to HostCastCompositor (composited cast, L2 external video).
 //! Retains only the packaged class and the JVM; each stream is a Kotlin
-//! session id that Drop closes.
-use bilikara_runtime::cast_compositor::{self, Compositor, Countdown, Request, Stream, Unit};
+//! session id that Drop closes. The Runtime chooses the components and bounds
+//! every wait; this file only carries its calls and their results.
+use bilikara_runtime::cast_compositor::{
+    self, CodecCandidate, CodecSide, Countdown, Failure, FailureKind, Request, Unit,
+    select::{Candidates, CodecPlatform, CodecStream, Poll, Selecting},
+    telemetry::{StreamFacts, VideoFacts},
+    wire,
+};
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue},
+    objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JString, JValue},
 };
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::Manager;
 
 struct Bridge {
@@ -47,40 +53,105 @@ fn describe(env: &mut JNIEnv<'_>, error: jni::errors::Error) -> String {
         .collect()
 }
 
-struct AndroidCompositor(Arc<Bridge>);
-impl Compositor for AndroidCompositor {
+struct AndroidCompositor {
+    bridge: Arc<Bridge>,
+    /// The track of the latest request, for the facts of its stream.
+    input: Mutex<Option<VideoFacts>>,
+}
+fn media_path(request: &Request) -> Result<String, Failure> {
+    match &request.video {
+        Some(video) => video.to_str().map(str::to_owned).ok_or_else(|| {
+            Failure::new(
+                FailureKind::Source,
+                CodecSide::Decoder,
+                "non-UTF-8 media path",
+            )
+        }),
+        None => Ok(String::new()),
+    }
+}
+impl CodecPlatform for AndroidCompositor {
     fn name(&self) -> &'static str {
         "android_mediacodec"
     }
-    fn open(&self, request: &Request) -> Result<Box<dyn Stream>, String> {
-        let path = match &request.video {
-            Some(video) => video.to_str().ok_or("non-UTF-8 media path")?.to_owned(),
-            None => String::new(),
-        };
-        let id = self.0.call(|env, class| {
-            let path = env.new_string(&path)?;
-            env.call_static_method(
-                class,
-                "open",
-                "(Ljava/lang/String;IJJIIIII)J",
-                &[
-                    JValue::Object(&path),
-                    JValue::Int(request.source.code()),
-                    JValue::Long(request.start_us),
-                    JValue::Long(request.end_us),
-                    JValue::Int(request.width as i32),
-                    JValue::Int(request.height as i32),
-                    JValue::Int(request.fps.0 as i32),
-                    JValue::Int(request.fps.1 as i32),
-                    JValue::Int(request.bit_rate as i32),
-                ],
-            )?
-            .j()
-        })?;
+    fn candidates(&self, request: &Request) -> Result<Candidates, Failure> {
+        let path = media_path(request)?;
+        let text = self
+            .bridge
+            .call(|env, class| {
+                let path = env.new_string(&path)?;
+                let value = env
+                    .call_static_method(
+                        class,
+                        "candidates",
+                        "(Ljava/lang/String;IIIIII)Ljava/lang/String;",
+                        &[
+                            JValue::Object(&path),
+                            JValue::Int(request.source.code()),
+                            JValue::Int(request.width as i32),
+                            JValue::Int(request.height as i32),
+                            JValue::Int(request.fps.0 as i32),
+                            JValue::Int(request.fps.1 as i32),
+                            JValue::Int(request.bit_rate as i32),
+                        ],
+                    )?
+                    .l()?;
+                env.get_string(&JString::from(value)).map(String::from)
+            })
+            .map_err(|text| Failure::parse(&text))?;
+        let (list, input) = wire::candidates(&text)?;
+        *self.input.lock().unwrap_or_else(|e| e.into_inner()) = input;
+        Ok(list)
+    }
+    fn start(
+        &self,
+        request: &Request,
+        decoder: Option<&CodecCandidate>,
+        encoder: &CodecCandidate,
+    ) -> Result<Box<dyn CodecStream>, Failure> {
+        let path = media_path(request)?;
+        let id = self
+            .bridge
+            .call(|env, class| {
+                let path = env.new_string(&path)?;
+                let decoder = env.new_string(decoder.map_or("", |codec| &codec.name))?;
+                let encoder = env.new_string(&encoder.name)?;
+                env.call_static_method(
+                    class,
+                    "open",
+                    "(Ljava/lang/String;IJJIIIIILjava/lang/String;Ljava/lang/String;)J",
+                    &[
+                        JValue::Object(&path),
+                        JValue::Int(request.source.code()),
+                        JValue::Long(request.start_us),
+                        JValue::Long(request.end_us),
+                        JValue::Int(request.width as i32),
+                        JValue::Int(request.height as i32),
+                        JValue::Int(request.fps.0 as i32),
+                        JValue::Int(request.fps.1 as i32),
+                        JValue::Int(request.bit_rate as i32),
+                        JValue::Object(&decoder),
+                        JValue::Object(&encoder),
+                    ],
+                )?
+                .j()
+            })
+            .map_err(|text| Failure::parse(&text))?;
         Ok(Box::new(AndroidStream {
-            bridge: self.0.clone(),
+            bridge: self.bridge.clone(),
             id,
-            ended: false,
+            input: self
+                .input
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .filter(|_| decoder.is_some()),
+            output: VideoFacts {
+                width: request.width,
+                height: request.height,
+                fps_milli: Some(request.fps.0 * 1000 / request.fps.1),
+                ..Default::default()
+            },
         }))
     }
 }
@@ -88,64 +159,49 @@ impl Compositor for AndroidCompositor {
 struct AndroidStream {
     bridge: Arc<Bridge>,
     id: i64,
-    ended: bool,
+    input: Option<VideoFacts>,
+    output: VideoFacts,
 }
-impl Stream for AndroidStream {
-    fn next(&mut self, cancelled: &AtomicBool) -> Result<Option<Unit>, String> {
-        if self.ended {
-            return Ok(None);
-        }
-        loop {
-            if cancelled.load(Ordering::Acquire) {
-                return Err("cancelled".into());
-            }
-            let packed = self.bridge.call(|env, class| {
+impl CodecStream for AndroidStream {
+    fn poll(&mut self, wait: Duration) -> Result<Poll, Failure> {
+        let packed = self
+            .bridge
+            .call(|env, class| {
                 let value = env
                     .call_static_method(
                         class,
                         "next",
                         "(JI)[B",
-                        &[JValue::Long(self.id), JValue::Int(200)],
+                        &[JValue::Long(self.id), JValue::Int(wait.as_millis() as i32)],
                     )?
                     .l()?;
                 if value.is_null() {
                     return Ok(None);
                 }
                 env.convert_byte_array(JByteArray::from(value)).map(Some)
-            })?;
-            let Some(packed) = packed else { continue };
-            if packed.len() < 17 {
-                return Err("short compositor unit".into());
-            }
-            let flags = packed[0];
-            if flags & 2 != 0 {
-                self.ended = true;
-                return Ok(None);
-            }
-            let pts = i64::from_be_bytes(packed[1..9].try_into().unwrap());
-            let dts = i64::from_be_bytes(packed[9..17].try_into().unwrap());
-            return Ok(Some(Unit {
-                data: packed[17..].to_vec(),
-                key: flags & 1 != 0,
-                pts_us: pts,
-                dts_us: dts,
-            }));
-        }
-    }
-    fn encoder(&self) -> String {
-        self.bridge
-            .call(|env, class| {
-                let value = env
-                    .call_static_method(
-                        class,
-                        "encoderName",
-                        "(J)Ljava/lang/String;",
-                        &[JValue::Long(self.id)],
-                    )?
-                    .l()?;
-                env.get_string(&JString::from(value)).map(String::from)
             })
-            .unwrap_or_default()
+            .map_err(|text| Failure::parse(&text))?;
+        let Some(packed) = packed else {
+            return Ok(Poll::Pending);
+        };
+        if packed.len() < 17 {
+            return Err(Failure::new(
+                FailureKind::Backend,
+                CodecSide::Pipeline,
+                "short compositor unit",
+            ));
+        }
+        let flags = packed[0];
+        if flags & 2 != 0 {
+            return Ok(Poll::Ended);
+        }
+        let time = |at: usize| i64::from_be_bytes(packed[at..at + 8].try_into().unwrap());
+        Ok(Poll::Unit(Unit {
+            data: packed[17..].to_vec(),
+            key: flags & 1 != 0,
+            pts_us: time(1),
+            dts_us: time(9),
+        }))
     }
     fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String> {
         self.bridge.call(|env, class| {
@@ -177,13 +233,31 @@ impl Stream for AndroidStream {
             .v()
         })
     }
+    fn facts(&mut self) -> StreamFacts {
+        let values = self.bridge.call(|env, class| {
+            let value = env
+                .call_static_method(class, "facts", "(J)[J", &[JValue::Long(self.id)])?
+                .l()?;
+            let array = JLongArray::from(value);
+            let mut values = vec![0; env.get_array_length(&array)? as usize];
+            env.get_long_array_region(&array, 0, &mut values)?;
+            Ok(values)
+        });
+        values.map_or_else(
+            |_| StreamFacts::default(),
+            |values| wire::facts(&values, self.input.clone(), self.output.clone()),
+        )
+    }
 }
 impl Drop for AndroidStream {
     fn drop(&mut self) {
-        let _ = self.bridge.call(|env, class| {
-            env.call_static_method(class, "close", "(J)V", &[JValue::Long(self.id)])?
-                .v()
+        let released = self.bridge.call(|env, class| {
+            env.call_static_method(class, "close", "(J)Z", &[JValue::Long(self.id)])?
+                .z()
         });
+        if released != Ok(true) {
+            eprintln!("cast_compositor_release_incomplete");
+        }
     }
 }
 
@@ -234,7 +308,11 @@ pub(super) fn initialize(app: &tauri::App) {
     }
     match receiver.recv_timeout(std::time::Duration::from_secs(5)) {
         Ok(Some(bridge)) => {
-            if cast_compositor::install(Arc::new(AndroidCompositor(Arc::new(bridge)))).is_err() {
+            let platform = AndroidCompositor {
+                bridge: Arc::new(bridge),
+                input: Mutex::default(),
+            };
+            if cast_compositor::install(Arc::new(Selecting::new(platform))).is_err() {
                 eprintln!("cast_compositor_already_installed");
             } else {
                 eprintln!("cast_compositor_ready android_mediacodec");

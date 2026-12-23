@@ -48,6 +48,11 @@ export function iosInvocation(action, args, apple, inherited = process.env) {
     cargoConfig.push('--config', `env.${JSON.stringify(key)}.value = ${JSON.stringify(env[key])}`,
       '--config', `env.${JSON.stringify(key)}.force = true`);
   }
+  // The Xcode build phase loses these for the same reason, and the application
+  // would then record a packaging branch instead of its declared source.
+  for (const key of ['BILIKARA_SOURCE_COMMIT', 'BILIKARA_BUILD_CHECKOUT_COMMIT']) {
+    if (env[key] !== undefined) cargoConfig.push('--config', `env.${key} = ${JSON.stringify(env[key])}`);
+  }
   const separator = args.indexOf('--');
   const tauriArgs = separator < 0 ? [...args] : args.slice(0, separator);
   const cargoArgs = separator < 0 ? [] : args.slice(separator + 1);

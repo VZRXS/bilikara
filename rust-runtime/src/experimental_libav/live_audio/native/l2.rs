@@ -1,7 +1,8 @@
 //! FFI for `bm_live_l2_v1`: the L1 request plus the composited video source.
 use super::super::composite::{
     CompositeReport, CompositeSource, CompositeVideo, EncodedUnit, Encoder, KIND_EXTERNAL,
-    KIND_H264, KIND_MPEG2, OverlaySource, TranscodeCodec,
+    KIND_H264, KIND_MPEG2, OverlayRegions, OverlaySource, TranscodeCodec, TranscodeFacts,
+    TranscodeFault, TranscodeObserver, TranscodeOptions,
 };
 use super::*;
 use std::cell::RefCell;
@@ -22,7 +23,8 @@ pub(crate) struct Unit {
     dts_us: i64,
 }
 type Next = extern "C" fn(*mut c_void, *mut Unit) -> i32;
-type Overlay = extern "C" fn(*mut c_void, *mut u64, *mut u8, u32, u32) -> i32;
+type Overlay = extern "C" fn(*mut c_void, *mut u64, *mut u8, u32, u32, *mut OverlayRegions) -> i32;
+type Observe = extern "C" fn(*mut c_void, u32, u32, u32, *const ResultData);
 #[repr(C)]
 pub(crate) struct L2Request {
     l1: Request,
@@ -33,22 +35,39 @@ pub(crate) struct L2Request {
     fps_den: u32,
     bit_rate: u32,
     source: u32,
-    reserved: u32,
+    encoder: u32,
+    sps: u32,
+    stall_ms: u32,
     end_us: i64,
     next: Option<Next>,
     video: *mut c_void,
     overlay: Option<Overlay>,
     overlay_opaque: *mut c_void,
+    observe: Option<Observe>,
+    observe_opaque: *mut c_void,
 }
 #[repr(C)]
 #[derive(Default)]
 pub(crate) struct ResultData {
     live: super::ResultData,
     encoder: u32,
-    reserved: u32,
+    fault: u32,
     frames: u64,
     video_packets: u64,
     overlays: u64,
+    repeated: u64,
+    planned_drops: u64,
+    unexpected_drops: u64,
+    copies: u64,
+    converted_pixels: u64,
+    blended_pixels: u64,
+    queue_max: u32,
+    sps: u32,
+    source_width: u32,
+    source_height: u32,
+    source_fps_milli: u32,
+    source_full_range: u32,
+    decoder: [u8; 32],
 }
 impl ResultData {
     pub(super) fn live(&self) -> super::ResultData {
@@ -65,6 +84,29 @@ impl ResultData {
             frames: self.frames,
             video_packets: self.video_packets,
             overlays: self.overlays,
+        }
+    }
+    pub(super) fn facts(&self) -> TranscodeFacts {
+        let end = self.decoder.iter().position(|b| *b == 0).unwrap_or(0);
+        TranscodeFacts {
+            encoder: Encoder::from_wire(self.encoder),
+            fault: TranscodeFault::from_wire(self.fault),
+            frames: self.frames,
+            video_packets: self.video_packets,
+            overlays: self.overlays,
+            repeated: self.repeated,
+            planned_drops: self.planned_drops,
+            unexpected_drops: self.unexpected_drops,
+            copies: self.copies,
+            converted_pixels: self.converted_pixels,
+            blended_pixels: self.blended_pixels,
+            queue_max: self.queue_max,
+            sps: self.sps,
+            source_width: self.source_width,
+            source_height: self.source_height,
+            source_fps_milli: self.source_fps_milli,
+            source_full_range: self.source_full_range != 0,
+            decoder: String::from_utf8_lossy(&self.decoder[..end]).into_owned(),
         }
     }
 }
@@ -218,17 +260,21 @@ extern "C" fn overlay_read(
     rgba: *mut u8,
     width: u32,
     height: u32,
+    regions: *mut OverlayRegions,
 ) -> i32 {
     let state = unsafe { &*(opaque as *const OverlayState<'_>) };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if generation.is_null() || rgba.is_null() || width == 0 || height == 0 {
+        if generation.is_null() || rgba.is_null() || regions.is_null() || width == 0 || height == 0
+        {
             return Err(backend_error("invalid L2 overlay request"));
         }
         let len = width as usize * height as usize * 4;
         let rgba = unsafe { std::slice::from_raw_parts_mut(rgba, len) };
         state
             .source
-            .read(unsafe { &mut *generation }, rgba, width, height)
+            .read(unsafe { &mut *generation }, rgba, width, height, unsafe {
+                &mut *regions
+            })
     }))
     .unwrap_or_else(|_| Err(backend_error("L2 overlay panic")));
     match result {
@@ -241,6 +287,30 @@ extern "C" fn overlay_read(
     }
 }
 
+/// Counters accompany an encoded picture, not every stage of it.
+const FACTS_EVERY: u64 = 15;
+const STAGE_ENCODE: u32 = 7;
+extern "C" fn observe(
+    opaque: *mut c_void,
+    stage: u32,
+    startup: u32,
+    us: u32,
+    so_far: *const ResultData,
+) {
+    let observer = unsafe { *(opaque as *const &dyn TranscodeObserver) };
+    // A panic must not cross into C; an observer never stops the output.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        observer.stage(stage, startup != 0, us);
+        if stage == STAGE_ENCODE
+            && let Some(so_far) = unsafe { so_far.as_ref() }
+            && so_far.video_packets % FACTS_EVERY == 1
+        {
+            observer.facts(so_far.facts());
+        }
+    }));
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn request(
     l1: Request,
     video: &mut VideoState<'_, '_>,
@@ -249,6 +319,7 @@ pub(super) fn request(
     bit_rate: u32,
     source: CompositeSource,
     end_us: i64,
+    options: &TranscodeOptions<'_>,
 ) -> Result<L2Request, ProbeError> {
     if fps.0 == 0 || fps.1 == 0 || bit_rate == 0 || !(1..=21_600_000_000).contains(&end_us) {
         return Err(backend_error("invalid L2 request"));
@@ -267,7 +338,9 @@ pub(super) fn request(
             CompositeSource::Hold => 1,
             CompositeSource::Blank => 2,
         },
-        reserved: 0,
+        encoder: options.encoder.map_or(0, Encoder::wire),
+        sps: options.sps,
+        stall_ms: options.stall_ms,
         end_us,
         next: external.then_some(video_next as Next),
         video: (video as *mut VideoState<'_, '_>).cast(),
@@ -275,5 +348,17 @@ pub(super) fn request(
         overlay_opaque: overlay.map_or(std::ptr::null_mut(), |o| {
             (o as *const OverlayState<'_>).cast_mut().cast()
         }),
+        observe: options
+            .observer
+            .filter(|observer| !external && observer.timing())
+            .map(|_| observe as Observe),
+        observe_opaque: options
+            .observer
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |observer| {
+                (observer as *const &dyn TranscodeObserver)
+                    .cast_mut()
+                    .cast()
+            }),
     })
 }

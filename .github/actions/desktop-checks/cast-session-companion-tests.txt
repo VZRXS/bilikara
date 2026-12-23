@@ -2,6 +2,7 @@ native_host::cast_session::media::android_tests::android_media_startup_cache_and
 native_host::cast_session::media::android_tests::android_media_startup_child
 native_host::cast_session::show::tests::countdown_blank_uses_three_overlays_for_ninety_libav_frames
 native_host::cast_session::show::tests::mpeg2_encoder_preflight_requires_muxed_video_packets
+native_host::cast_session::show::tests::pipeline_facts_describe_a_real_transcode_without_changing_it
 native_host::cast_session::tests::a_failed_keyframe_cut_keeps_the_checked_seek
 native_host::cast_session::tests::a_keyframe_start_past_a_fast_receiver_is_prepared_again_and_sought
 native_host::cast_session::tests::android_output::android_output_restart_set_and_play_faults_release_failed_session
@@ -97,6 +98,9 @@ native_host::cast_session::tests::live_pause::unchanged_stream_after_15_and_74_s
 native_host::cast_session::tests::long_gop_keyframe_resume_beyond_the_deviation_limit_seeks_instead
 native_host::cast_session::tests::long_gop_live_keeps_l1_dsp_and_keyframe_seeks
 native_host::cast_session::tests::pacing_l1_worker_counts_the_rebuilt_file_origin_once
+native_host::cast_session::tests::pipeline_faults::l2_cancelled_starts_release_the_device_for_the_next_one
+native_host::cast_session::tests::pipeline_faults::l2_stall_while_playing_resumes_the_same_song_on_the_same_address
+native_host::cast_session::tests::pipeline_faults::l2_without_a_first_picture_uses_pure_media_and_can_be_chosen_again
 native_host::cast_session::tests::purek_disconnect_and_replacement_await_enable_zero
 native_host::cast_session::tests::rebuild_past_the_media_end_starts_at_the_final_keyframe
 native_host::cast_session::tests::receiver_failures_recover_to_local_and_unsupported_monitors_keep_session

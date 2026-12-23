@@ -8,7 +8,8 @@ pub mod composite;
 mod events;
 pub use composite::{
     Composite, CompositeReport, CompositeSource, CompositeVideo, EncodedUnit, Encoder,
-    OverlaySource, TranscodeCodec,
+    OverlayRegions, OverlaySource, TranscodeCodec, TranscodeFacts, TranscodeFault,
+    TranscodeObserver, TranscodeOptions,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -259,6 +260,7 @@ mod tests {
             rgba: &mut [u8],
             width: u32,
             _: u32,
+            _: &mut OverlayRegions,
         ) -> Result<(), ProbeError> {
             self.0.set(self.0.get() + 1);
             if *generation == 1 {
@@ -351,6 +353,7 @@ mod tests {
                 bit_rate: 2_000_000,
                 end_us: 2_000_000,
                 overlay: Some(&square),
+                options: Default::default(),
             },
             "composited-mpeg2.ts",
         );
@@ -373,6 +376,7 @@ mod tests {
                 bit_rate: 2_000_000,
                 end_us: 2_000_000,
                 overlay: None,
+                options: Default::default(),
             },
             "composited-mpeg2-half.ts",
         );
@@ -392,6 +396,7 @@ mod tests {
                 bit_rate: 2_000_000,
                 end_us: 1_000_000,
                 overlay: Some(&square),
+                options: Default::default(),
             },
             "composited-fitted.ts",
         );
@@ -413,6 +418,7 @@ mod tests {
                 bit_rate: 2_000_000,
                 end_us: 2_000_000,
                 overlay: None,
+                options: Default::default(),
             },
             "composited-hold.ts",
         );
@@ -435,6 +441,7 @@ mod tests {
                 bit_rate: 2_000_000,
                 end_us: 1_000_000,
                 overlay: Some(&square),
+                options: Default::default(),
             },
             "composited-blank.ts",
         );
@@ -460,6 +467,7 @@ mod tests {
                     bit_rate: 8_000_000,
                     end_us: 20_000_000,
                     overlay: None,
+                    options: Default::default(),
                 },
                 "composited-rate.ts",
             );
@@ -481,6 +489,7 @@ mod tests {
                 bit_rate: 2_000_000,
                 end_us: 2_000_000,
                 overlay: None,
+                options: Default::default(),
             },
             "composited-external.ts",
         );
@@ -515,6 +524,7 @@ mod tests {
                     bit_rate: 2_000_000,
                     end_us: 2_000_000,
                     overlay: None,
+                    options: Default::default(),
                 },
             )
             .unwrap_err();
@@ -1418,11 +1428,15 @@ mod native {
                     composite.bit_rate,
                     composite.source,
                     composite.end_us,
+                    &composite.options,
                 )?;
                 let mut result = l2::ResultData::default();
                 // SAFETY: as for L1; the video/overlay states outlive the call.
                 let status = unsafe { (composited.run)(&request, &mut result) };
                 let report = result.report();
+                if let Some(observer) = composite.options.observer {
+                    observer.facts(result.facts());
+                }
                 let error = video
                     .error
                     .take()

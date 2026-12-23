@@ -3,6 +3,7 @@ package com.bilikara.app
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.opengl.EGL14
@@ -18,6 +19,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
 import androidx.annotation.Keep
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -39,6 +41,10 @@ import kotlin.math.roundToInt
  * A held stream repeats the frame at the start, a blank one draws only the
  * overlay on black; both run on the capped frame grid (pause and cards of a
  * continuous cast).
+ *
+ * Rust chooses the components: [candidates] lists what this device reports for
+ * the actual input format, [open] runs exactly the named pair, and a failure
+ * says which side failed and how ([CodecFailure]).
  */
 @Keep
 object HostCastCompositor {
@@ -49,16 +55,139 @@ object HostCastCompositor {
   const val SOURCE_HOLD = 1
   const val SOURCE_BLANK = 2
 
+  /**
+   * One failure in the form Rust parses: kind, side, component, detail. The
+   * detail is for the local log only.
+   */
+  internal class CodecFailure(
+    kind: String, side: String, component: String, detail: String?, cause: Throwable? = null,
+  ) : IllegalStateException("codec-failure|$kind|$side|$component|${detail.orEmpty()}", cause)
+
+  /** Refused parameters, a missing instance and a dead component differ. */
+  internal fun codecFailure(error: Throwable, side: String, component: String, started: Boolean): CodecFailure {
+    if (error is CodecFailure) return error
+    val kind = when {
+      error is MediaCodec.CodecException && (
+        error.errorCode == MediaCodec.CodecException.ERROR_INSUFFICIENT_RESOURCE ||
+          error.errorCode == MediaCodec.CodecException.ERROR_RECLAIMED || error.isTransient) -> "resources"
+      started -> "backend"
+      else -> "initialization"
+    }
+    val detail = (error as? MediaCodec.CodecException)?.diagnosticInfo ?: error.message ?: error.javaClass.simpleName
+    return CodecFailure(kind, side, component, detail, error)
+  }
+
+  /**
+   * Lines of tab-separated fields. `D` and `E` are decoders and encoders in the
+   * platform's order: name, canonical name, hardware, software only, vendor,
+   * accepts the format, surface, restricted (1, 0 or empty when the system
+   * does not say). `I` is the input track: width, height, frame rate in
+   * thousandths, rotation, color range and standard.
+   */
+  @JvmStatic @Keep
+  fun candidates(
+    path: String, source: Int, width: Int, height: Int, fpsNum: Int, fpsDen: Int, bitRate: Int,
+  ): String {
+    val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+    val lines = ArrayList<String>()
+    if (source != SOURCE_BLANK) {
+      val input = inputFormat(path)
+      val mime = input.getString(MediaFormat.KEY_MIME)!!
+      lines += listOf(
+        "I", number(input, MediaFormat.KEY_WIDTH), number(input, MediaFormat.KEY_HEIGHT),
+        frameRate(input)?.let { (it * 1000).roundToInt() } ?: "", number(input, MediaFormat.KEY_ROTATION),
+        number(input, MediaFormat.KEY_COLOR_RANGE), number(input, MediaFormat.KEY_COLOR_STANDARD),
+      ).joinToString("\t")
+      val wanted = decoderQuery(input, mime)
+      codecs.filter { !it.isEncoder && supports(it, mime) }.forEach { lines += describe("D", it, mime, wanted) }
+    }
+    val avc = MediaFormat.MIMETYPE_VIDEO_AVC
+    val wanted = MediaFormat.createVideoFormat(avc, width, height).apply {
+      setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+      setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+      setInteger(MediaFormat.KEY_FRAME_RATE, maxOf(1, (fpsNum.toDouble() / fpsDen).roundToInt()))
+    }
+    codecs.filter { it.isEncoder && supports(it, avc) }.forEach { lines += describe("E", it, avc, wanted) }
+    return lines.joinToString("\n")
+  }
+
+  private fun number(format: MediaFormat, key: String): Any =
+    if (format.containsKey(key)) runCatching { format.getInteger(key) }.getOrNull() ?: "" else ""
+
+  private fun frameRate(format: MediaFormat): Double? {
+    if (!format.containsKey(MediaFormat.KEY_FRAME_RATE)) return null
+    val rate = runCatching { format.getInteger(MediaFormat.KEY_FRAME_RATE).toDouble() }.getOrNull()
+      ?: runCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE).toDouble() }.getOrNull()
+    return rate?.takeIf { it > 0 && it < 1000 }
+  }
+
+  private fun inputFormat(path: String): MediaFormat {
+    val extractor = MediaExtractor()
+    try {
+      extractor.setDataSource(path)
+      return extractor.getTrackFormat(videoTrack(extractor))
+    } catch (error: IOException) {
+      throw CodecFailure("source", "decoder", "", error.message, error)
+    } finally {
+      extractor.release()
+    }
+  }
+
+  private fun videoTrack(extractor: MediaExtractor): Int = (0 until extractor.trackCount).firstOrNull {
+    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+  } ?: throw CodecFailure("source", "decoder", "", "no video track")
+
+  /**
+   * Only fields every supported system can match: the container's private
+   * keys make isFormatSupported reject or throw. A float frame rate does so
+   * before Android 10, and profiles are matched since Android 7.
+   */
+  private fun decoderQuery(input: MediaFormat, mime: String): MediaFormat =
+    MediaFormat.createVideoFormat(
+      mime, input.getInteger(MediaFormat.KEY_WIDTH), input.getInteger(MediaFormat.KEY_HEIGHT)).apply {
+      frameRate(input)?.let { setInteger(MediaFormat.KEY_FRAME_RATE, maxOf(1, it.roundToInt())) }
+      for (key in listOf(MediaFormat.KEY_PROFILE, MediaFormat.KEY_LEVEL)) {
+        (number(input, key) as? Int)?.let { setInteger(key, it) }
+      }
+    }
+
+  private fun supports(info: MediaCodecInfo, mime: String) =
+    info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+
+  private fun describe(role: String, info: MediaCodecInfo, mime: String, wanted: MediaFormat): String {
+    fun flag(value: Boolean) = if (value) "1" else "0"
+    val capabilities = runCatching { info.getCapabilitiesForType(mime) }.getOrNull()
+    val modern = Build.VERSION.SDK_INT >= 29
+    val surface = when {
+      capabilities == null -> false
+      role == "D" -> true
+      else -> MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface in capabilities.colorFormats
+    }
+    val restricted = capabilities != null && role == "D" && (
+      capabilities.isFeatureRequired(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) ||
+        capabilities.isFeatureRequired(MediaCodecInfo.CodecCapabilities.FEATURE_TunneledPlayback))
+    return listOf(
+      role, info.name, if (modern) info.canonicalName else "",
+      if (modern) flag(info.isHardwareAccelerated) else "",
+      if (modern) flag(info.isSoftwareOnly) else "",
+      if (modern) flag(info.isVendor) else "",
+      flag(runCatching { capabilities!!.isFormatSupported(wanted) }.getOrDefault(false)),
+      flag(surface), flag(restricted),
+    ).joinToString("\t")
+  }
+
   @JvmStatic @Keep
   fun open(
     path: String, source: Int, startUs: Long, endUs: Long, width: Int, height: Int,
-    fpsNum: Int, fpsDen: Int, bitRate: Int,
+    fpsNum: Int, fpsDen: Int, bitRate: Int, decoder: String, encoder: String,
   ): Long {
     require(width in 16..4096 && height in 16..4096 && width % 2 == 0 && height % 2 == 0)
     require(fpsNum > 0 && fpsDen > 0 && bitRate > 0 && endUs > startUs)
-    require(source in SOURCE_PLAY..SOURCE_BLANK && (source == SOURCE_BLANK || path.isNotEmpty()))
+    require(source in SOURCE_PLAY..SOURCE_BLANK && encoder.isNotEmpty())
+    require(source == SOURCE_BLANK || (path.isNotEmpty() && decoder.isNotEmpty()))
     val id = ids.getAndIncrement()
-    val session = Session(path, source, startUs, endUs, width, height, fpsNum, fpsDen, bitRate)
+    val session = Session(
+      path, source, startUs, endUs, width, height, fpsNum, fpsDen, bitRate, decoder, encoder)
     sessions[id] = session
     // Rust publishes a blank card and its complete schedule before next().
     // Never let the GL thread draw frame zero before that publication.
@@ -100,12 +229,102 @@ object HostCastCompositor {
 
   private class Overlay(val rgba: ByteArray, val countdown: Countdown?)
 
+  /**
+   * Facts since the last call, see [Telemetry.take]. Samples are handed over
+   * once; everything else is cumulative.
+   */
   @JvmStatic @Keep
-  fun encoderName(id: Long): String = sessions[id]?.encoderName ?: ""
+  fun facts(id: Long): LongArray = sessions[id]?.telemetry?.take() ?: LongArray(0)
 
+  /** False when the pipeline did not end in time and still holds its codecs. */
   @JvmStatic @Keep
-  fun close(id: Long) {
-    sessions.remove(id)?.close()
+  fun close(id: Long): Boolean = sessions.remove(id)?.close() ?: true
+
+  /**
+   * Bounded measurements of one session. Stage numbers are shared with Rust.
+   * Codec times run from handing a picture over to getting it back; drawing
+   * and submitting are CPU time. When the GPU finished stays unknown: waiting
+   * for it here would change what is measured.
+   */
+  internal class Telemetry(private val clock: () -> Long = System::nanoTime) {
+    private val opened = clock()
+    private val samples = LongArray(CAPACITY)
+    private var count = 0
+    private var lost = 0L
+    private val totals = LongArray(TOTALS)
+    private val sent = LongArray(INFLIGHT) { Long.MIN_VALUE }
+    private val sentAt = LongArray(INFLIGHT)
+    private var cursor = 0
+
+    fun now(): Long = clock()
+
+    @Synchronized fun sample(stage: Int, since: Long) {
+      val us = ((clock() - since) / 1_000).coerceIn(0, 0xffff_ffffL)
+      if (count == CAPACITY) { lost++; return }
+      val startup = if (totals[FRAMES] <= STARTUP_FRAMES) 1L else 0L
+      samples[count++] = stage.toLong() shl 40 or (startup shl 32) or us
+    }
+
+    @Synchronized fun add(total: Int, value: Long = 1) { totals[total] += value }
+
+    @Synchronized fun max(total: Int, value: Long) { totals[total] = maxOf(totals[total], value) }
+
+    /** First time only, as microseconds since the session was opened, at least 1. */
+    @Synchronized fun mark(total: Int) {
+      if (totals[total] == 0L) totals[total] = maxOf(1, (clock() - opened) / 1_000)
+    }
+
+    /** A picture entered the encoder at its presentation time. */
+    @Synchronized fun submitted(pts: Long) {
+      sent[cursor] = pts
+      sentAt[cursor] = clock()
+      cursor = (cursor + 1) % INFLIGHT
+      totals[FRAMES]++
+      totals[QUEUE_MAX] = maxOf(totals[QUEUE_MAX], totals[FRAMES] - totals[PACKETS])
+    }
+
+    @Synchronized fun encoded(pts: Long) {
+      totals[PACKETS]++
+      // Surface timestamps may come back rounded to the codec's clock.
+      val index = sent.indices.firstOrNull { sent[it] != Long.MIN_VALUE && kotlin.math.abs(sent[it] - pts) <= 1 }
+        ?: return
+      sample(STAGE_ENCODE, sentAt[index])
+      sent[index] = Long.MIN_VALUE
+    }
+
+    /** [TOTALS] cumulative values, lost samples, then packed samples. */
+    @Synchronized fun take(): LongArray {
+      val result = LongArray(TOTALS + 1 + count)
+      totals.copyInto(result)
+      result[TOTALS] = lost
+      samples.copyInto(result, TOTALS + 1, 0, count)
+      count = 0
+      lost = 0
+      return result
+    }
+
+    companion object {
+      const val STAGE_DECODE = 0
+      const val STAGE_OVERLAY_UPLOAD = 4
+      const val STAGE_COMPOSE = 5
+      const val STAGE_SUBMIT = 6
+      const val STAGE_ENCODE = 7
+      const val FRAMES = 0
+      const val PACKETS = 1
+      const val HELD = 2
+      const val PLANNED_DROPS = 3
+      const val UNEXPECTED_DROPS = 4
+      const val QUEUE_MAX = 5
+      const val OVERLAYS = 6
+      const val OVERLAY_PIXELS = 7
+      const val CONFIGURED = 8
+      const val FIRST_DECODED = 9
+      const val FIRST_COMPOSITED = 10
+      const val TOTALS = 11
+      const val STARTUP_FRAMES = 30
+      private const val CAPACITY = 1024
+      private const val INFLIGHT = 64
+    }
   }
 
   private class Session(
@@ -118,14 +337,16 @@ object HostCastCompositor {
     private val fpsNum: Int,
     private val fpsDen: Int,
     private val bitRate: Int,
+    private val decoderName: String,
+    private val encoderName: String,
   ) {
+    val telemetry = Telemetry()
     private val queue = ArrayBlockingQueue<ByteArray>(24)
     private val slotUs = 1_000_000L * fpsDen / fpsNum
     private val outputFps = maxOf(1, (fpsNum.toDouble() / fpsDen).roundToInt())
-    @Volatile private var failure: Throwable? = null
+    @Volatile private var failure: CodecFailure? = null
     @Volatile private var closed = false
     private val pendingOverlay = AtomicReference<Overlay?>(null)
-    @Volatile var encoderName = ""
     private val thread = Thread({ run() }, "cast-compositor")
 
     fun start() = thread.start()
@@ -137,9 +358,8 @@ object HostCastCompositor {
         }
       }
       queue.poll()?.let { return it }
-      failure?.let { throw IllegalStateException(it.message ?: it.javaClass.simpleName, it) }
-      return queue.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-        ?: failure?.let { throw IllegalStateException(it.message ?: it.javaClass.simpleName, it) }
+      failure?.let { throw it }
+      return queue.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS) ?: failure?.let { throw it }
     }
 
     fun overlay(rgba: ByteArray, countdown: Countdown? = null) {
@@ -152,9 +372,10 @@ object HostCastCompositor {
       pendingOverlay.set(Overlay(rgba, countdown))
     }
 
-    fun close() {
+    fun close(): Boolean {
       closed = true
       thread.join(3000)
+      return !thread.isAlive
     }
 
     private fun put(unit: ByteArray) {
@@ -168,26 +389,36 @@ object HostCastCompositor {
       var gl: Gl? = null
       var texture: SurfaceTexture? = null
       var decoderSurface: Surface? = null
+      var encoderSurface: Surface? = null
       var frames: HandlerThread? = null
+      // What the current step depends on, for an exception that names nothing.
+      var side = "encoder"
+      var running = false
       try {
-        encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        encoderName = encoder.name
+        encoder = MediaCodec.createByCodecName(encoderName)
         configure(encoder)
-        val encoderSurface = encoder.createInputSurface()
+        val target = encoder.createInputSurface().also { encoderSurface = it }
         encoder.start()
-        gl = Gl(encoderSurface, width, height)
+        side = "pipeline"
+        gl = Gl(target, width, height, telemetry)
         if (source == SOURCE_BLANK) {
+          telemetry.mark(Telemetry.CONFIGURED)
+          side = "encoder"
+          running = true
           still(encoder, gl, startUs, null)
           return
         }
 
-        extractor = MediaExtractor().apply { setDataSource(path) }
-        val track = (0 until extractor.trackCount).firstOrNull {
-          extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-        } ?: error("no video track")
+        side = "decoder"
+        extractor = MediaExtractor()
+        try {
+          extractor.setDataSource(path)
+        } catch (error: IOException) {
+          throw CodecFailure("source", "decoder", decoderName, error.message, error)
+        }
+        val track = videoTrack(extractor)
         extractor.selectTrack(track)
         val input = extractor.getTrackFormat(track)
-        val mime = input.getString(MediaFormat.KEY_MIME)!!
         extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
         val ready = Semaphore(0)
@@ -196,12 +427,20 @@ object HostCastCompositor {
           setOnFrameAvailableListener({ ready.release() }, Handler(frames.looper))
         }
         decoderSurface = Surface(texture)
-        decoder = MediaCodec.createDecoderByType(mime).apply {
+        decoder = MediaCodec.createByCodecName(decoderName).apply {
           configure(input, decoderSurface, null, 0)
           start()
         }
-        val sourceWidth = input.getInteger(MediaFormat.KEY_WIDTH)
-        val sourceHeight = input.getInteger(MediaFormat.KEY_HEIGHT)
+        telemetry.mark(Telemetry.CONFIGURED)
+        running = true
+        // The surface transform applies the track's rotation, so a quarter
+        // turn swaps the picture that is fitted into the output.
+        val turned = (number(input, MediaFormat.KEY_ROTATION) as? Int ?: 0) % 180 != 0
+        val sourceWidth = input.getInteger(if (turned) MediaFormat.KEY_HEIGHT else MediaFormat.KEY_WIDTH)
+        val sourceHeight = input.getInteger(if (turned) MediaFormat.KEY_WIDTH else MediaFormat.KEY_HEIGHT)
+        // A source above the output rate loses pictures by design.
+        val capped = (frameRate(input) ?: 0.0) > fpsNum.toDouble() / fpsDen * 1.01
+        val submitted = DecodeTimes()
         val matrix = FloatArray(16)
         val info = MediaCodec.BufferInfo()
         var inputDone = false
@@ -211,6 +450,8 @@ object HostCastCompositor {
         var config: ByteArray? = null
         if (source == SOURCE_HOLD) {
           val held = holdFirst(extractor, decoder, ready, texture, matrix, info) ?: return
+          telemetry.mark(Telemetry.FIRST_DECODED)
+          side = "encoder"
           still(encoder, gl, held, Pair(matrix, Pair(sourceWidth, sourceHeight)))
           return
         }
@@ -224,6 +465,7 @@ object HostCastCompositor {
                 decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 inputDone = true
               } else {
+                submitted.put(extractor.sampleTime, telemetry.now())
                 decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
                 extractor.advance()
               }
@@ -231,26 +473,36 @@ object HostCastCompositor {
           }
           // Drain the encoder before drawing more; a full queue back-pressures here.
           // Once decoding ended only the encoder's tail remains: wait for it.
+          side = "encoder"
           when (val drained = drain(encoder, info, config, if (decoderDone) 10_000 else 0)) {
             null -> return
             else -> config = drained.config.also { if (drained.ended) return }
           }
+          side = "decoder"
           if (decoderDone) continue
           val index = decoder.dequeueOutputBuffer(info, 2_000)
           if (index < 0) continue
           val pts = info.presentationTimeUs
           val ended = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+          if (info.size > 0) {
+            telemetry.mark(Telemetry.FIRST_DECODED)
+            submitted.take(pts)?.let { telemetry.sample(Telemetry.STAGE_DECODE, it) }
+          }
           // Constant-rate cap: keep a frame once its slot has (nearly) come.
           val keep = info.size > 0 && pts in startUs until endUs && pts > lastPts &&
             (nextSlot == Long.MIN_VALUE || pts >= nextSlot - slotUs / 4)
+          if (!keep && info.size > 0 && pts in startUs until endUs) {
+            telemetry.add(if (capped) Telemetry.PLANNED_DROPS else Telemetry.UNEXPECTED_DROPS)
+          }
           decoder.releaseOutputBuffer(index, keep)
           if (keep) {
-            if (!ready.tryAcquire(2_500, TimeUnit.MILLISECONDS)) error("decoder frame timeout")
+            if (!ready.tryAcquire(2_500, TimeUnit.MILLISECONDS)) throw frameTimeout()
+            side = "pipeline"
             texture.updateTexImage()
             texture.getTransformMatrix(matrix)
             pendingOverlay.getAndSet(null)?.let { gl.overlay(it.rgba) }
             gl.draw(matrix, sourceWidth, sourceHeight)
-            gl.present(pts * 1_000)
+            present(gl, pts)
             nextSlot = pts + slotUs
             lastPts = pts
           }
@@ -261,7 +513,8 @@ object HostCastCompositor {
           }
         }
       } catch (error: Throwable) {
-        if (!closed) failure = error
+        val component = when (side) { "decoder" -> decoderName; "encoder" -> encoderName; else -> "" }
+        if (!closed) failure = codecFailure(error, side, component, running)
       } finally {
         runCatching { decoder?.stop() }
         runCatching { decoder?.release() }
@@ -270,8 +523,39 @@ object HostCastCompositor {
         runCatching { decoderSurface?.release() }
         runCatching { texture?.release() }
         runCatching { gl?.release() }
+        runCatching { encoderSurface?.release() }
         runCatching { frames?.quitSafely() }
         runCatching { extractor?.release() }
+      }
+    }
+
+    private fun frameTimeout() =
+      CodecFailure("stalled", "decoder", decoderName, "decoded picture never reached its surface")
+
+    private fun present(gl: Gl, pts: Long) {
+      val since = telemetry.now()
+      // Before the swap: the encoder may return the picture at once.
+      telemetry.submitted(pts)
+      gl.present(pts * 1_000)
+      telemetry.sample(Telemetry.STAGE_SUBMIT, since)
+      telemetry.mark(Telemetry.FIRST_COMPOSITED)
+    }
+
+    /** When recent access units were queued, by presentation time. */
+    private class DecodeTimes {
+      private val pts = LongArray(64) { Long.MIN_VALUE }
+      private val at = LongArray(64)
+      private var next = 0
+      fun put(time: Long, now: Long) {
+        pts[next] = time
+        at[next] = now
+        next = (next + 1) % pts.size
+      }
+      fun take(time: Long): Long? {
+        val index = pts.indexOf(time)
+        if (index < 0) return null
+        pts[index] = Long.MIN_VALUE
+        return at[index]
       }
     }
 
@@ -303,13 +587,13 @@ object HostCastCompositor {
         if (index < 0) continue
         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 && info.size == 0) {
           decoder.releaseOutputBuffer(index, false)
-          error("no frame at the hold position")
+          throw CodecFailure("source", "decoder", decoderName, "no frame at the hold position")
         }
         val pts = info.presentationTimeUs
         val keep = info.size > 0 && pts >= startUs
         decoder.releaseOutputBuffer(index, keep)
         if (!keep) continue
-        if (!ready.tryAcquire(2_500, TimeUnit.MILLISECONDS)) error("decoder frame timeout")
+        if (!ready.tryAcquire(2_500, TimeUnit.MILLISECONDS)) throw frameTimeout()
         texture.updateTexImage()
         texture.getTransformMatrix(matrix)
         return pts
@@ -354,7 +638,8 @@ object HostCastCompositor {
           }
         }
         if (video != null) gl.draw(video.first, video.second.first, video.second.second) else gl.drawBlank()
-        gl.present(pts * 1_000)
+        present(gl, pts)
+        telemetry.add(Telemetry.HELD)
         frame++
       }
     }
@@ -393,6 +678,7 @@ object HostCastCompositor {
         if (bytes.isNotEmpty()) {
           val key = flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
           val data = if (key && !hasSps(bytes)) (config ?: error("missing SPS/PPS")) + bytes else bytes
+          telemetry.encoded(info.presentationTimeUs)
           put(pack(if (key) 1 else 0, info.presentationTimeUs, data))
         }
         if (flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
@@ -442,7 +728,7 @@ object HostCastCompositor {
         }
         encoder.reset()
       }
-      throw IllegalStateException("encoder rejected every configuration", failure)
+      throw codecFailure(failure ?: IllegalStateException("no configuration"), "encoder", encoderName, false)
     }
   }
 
@@ -501,7 +787,9 @@ object HostCastCompositor {
   }
 
   /** EGL on the encoder's input Surface: video quad, then the overlay. */
-  private class Gl(surface: Surface, private val width: Int, private val height: Int) {
+  private class Gl(
+    surface: Surface, private val width: Int, private val height: Int, private val telemetry: Telemetry,
+  ) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val context: EGLContext
     private val target: EGLSurface
@@ -562,6 +850,8 @@ object HostCastCompositor {
     }
 
     fun overlay(rgba: ByteArray) {
+      val since = telemetry.now()
+      telemetry.add(Telemetry.OVERLAYS)
       var visible = false
       var i = 3
       while (i < rgba.size) { if (rgba[i].toInt() != 0) { visible = true; break }; i += 4 }
@@ -570,15 +860,22 @@ object HostCastCompositor {
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
       GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
         GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.overlay(rgba))
+      telemetry.add(Telemetry.OVERLAY_PIXELS, width.toLong() * height)
+      telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
     }
 
     fun countdown(card: Countdown, index: Int) {
+      val since = telemetry.now()
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
       GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, card.top, width, card.rows,
         GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.countdown(card, index))
+      telemetry.add(Telemetry.OVERLAYS)
+      telemetry.add(Telemetry.OVERLAY_PIXELS, width.toLong() * card.rows)
+      telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
     }
 
     fun draw(transform: FloatArray, sourceWidth: Int, sourceHeight: Int) {
+      val since = telemetry.now()
       GLES20.glDisable(GLES20.GL_BLEND)
       GLES20.glViewport(0, 0, width, height)
       GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -595,6 +892,7 @@ object HostCastCompositor {
         buffers.transform(transform))
       quad(videoProgram)
       drawOverlay()
+      telemetry.sample(Telemetry.STAGE_COMPOSE, since)
     }
 
     private fun drawOverlay() {
@@ -608,16 +906,27 @@ object HostCastCompositor {
     }
 
     fun drawBlank() {
+      val since = telemetry.now()
       GLES20.glDisable(GLES20.GL_BLEND)
       GLES20.glViewport(0, 0, width, height)
       GLES20.glClearColor(0f, 0f, 0f, 1f)
       GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
       drawOverlay()
+      telemetry.sample(Telemetry.STAGE_COMPOSE, since)
     }
 
     fun present(nanos: Long) {
       EGLExt.eglPresentationTimeANDROID(display, target, nanos)
-      check(EGL14.eglSwapBuffers(display, target)) { "eglSwapBuffers" }
+      if (EGL14.eglSwapBuffers(display, target)) return
+      val code = EGL14.eglGetError()
+      // A lost context can be created again. A dead native window means the
+      // encoder behind it went away.
+      throw when (code) {
+        EGL14.EGL_CONTEXT_LOST -> CodecFailure("gpu_context_lost", "pipeline", "", "eglSwapBuffers")
+        EGL14.EGL_BAD_NATIVE_WINDOW, EGL14.EGL_BAD_SURFACE ->
+          CodecFailure("backend", "encoder", "", "eglSwapBuffers $code")
+        else -> CodecFailure("backend", "pipeline", "", "eglSwapBuffers $code")
+      }
     }
 
     fun release() {

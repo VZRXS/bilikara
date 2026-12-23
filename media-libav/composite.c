@@ -6,6 +6,7 @@
  * time, so the L1 audio, pacing and T4 timestamps stay unchanged. HOLD repeats
  * one source frame and BLANK one black frame (pause and full-frame cards of a
  * continuous cast). Rust owns the overlay image and all policy. */
+#include <libavutil/avstring.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/time.h>
 
@@ -14,6 +15,8 @@
 #define L2_MAX_SOURCE_WIDTH 4096
 #define L2_MAX_SOURCE_HEIGHT 2304
 #define L2_MAX_UNIT (8 * 1024 * 1024)
+#define L2_STARTUP_FRAMES 30
+#define L2_INFLIGHT 64 /* power of two; only bounds the timing ring */
 
 typedef struct {
     const BmL2Request *request;
@@ -24,6 +27,7 @@ typedef struct {
     AVFrame *current, *next, *out;
     AVFrame *scaled;     /* output-size picture for fitted or full-range sources */
     int has_current, has_next, decoder_eof, flushed, pending;
+    int opened;          /* the source is usable: later errors are not its */
     int width, height;   /* output size */
     int fit[4];          /* x, y, width, height of the picture in the output */
     int fitted[3];       /* source width, height and full range the fit is for */
@@ -33,19 +37,26 @@ typedef struct {
     int64_t origin_us;   /* source time of output frame 0 */
     int64_t slot;        /* next output frame index */
     int64_t frame_us;    /* nominal source frame duration */
+    int capped;          /* the output rate is below the source rate */
+    int shown;           /* s->current was output at least once */
+    int64_t sent[L2_INFLIGHT]; /* when each slot was handed to the encoder */
+    int64_t refused_since; /* the encoder has not taken s->out since */
     int h264;
     uint8_t *config;     /* last in-band SPS/PPS, prepended to keys lacking it */
     int config_size;
     /* overlay, converted once per generation */
     uint64_t generation;
     uint8_t *rgba, *y, *a, *u, *v, *ac;
-    int box[4];          /* even-aligned x0, y0, x1, y1; empty when x1 <= x0 */
+    BmRect box[BM_L2_RECTS]; /* visible, even-aligned, never overlapping */
+    uint32_t boxes;
+    AVFrame *still;      /* the composed picture of a pause or card */
+    uint64_t still_generation;
 } L2Video;
 
 static void l2_release(LiveInput *in) {
     L2Video *s = in->state;
     if (!s) return;
-    av_frame_free(&s->current); av_frame_free(&s->next); av_frame_free(&s->out); av_frame_free(&s->scaled);
+    av_frame_free(&s->current); av_frame_free(&s->next); av_frame_free(&s->out); av_frame_free(&s->scaled); av_frame_free(&s->still);
     av_freep(&s->columns);
     avcodec_free_context(&s->decoder); avcodec_free_context(&s->encoder);
     live_close(&s->source);
@@ -54,10 +65,39 @@ static void l2_release(LiveInput *in) {
     av_free(s); in->state = NULL;
 }
 
+/* 0 when nobody observes: the clock is then never read. */
+static int64_t l2_clock(const L2Video *s) {
+    return s->request->observe ? av_gettime_relative() : 0;
+}
+static void l2_observe(L2Video *s, uint32_t stage, int64_t since) {
+    if (!since) return;
+    const int64_t us = av_clip64(av_gettime_relative() - since, 0, UINT32_MAX);
+    s->request->observe(s->request->observe_opaque, stage, s->slot <= L2_STARTUP_FRAMES, (uint32_t)us, s->result);
+}
+/* The first cause wins; a cancelled call is not a failure. */
+static int l2_fault(L2Video *s, uint32_t fault, int ret) {
+    if (ret < 0 && ret != AVERROR_EXIT && s->result && !s->result->fault) s->result->fault = fault;
+    return ret;
+}
+
 static int l2_has_nal(const uint8_t *p, int size, int type) {
     for (int i = 0; i + 3 < size; ++i)
         if (!p[i] && !p[i + 1] && p[i + 2] == 1 && (p[i + 3] & 0x1f) == type) return 1;
     return 0;
+}
+/* 0xPPLL of the first SPS, 0 without one. */
+static uint32_t l2_sps(const uint8_t *p, int size) {
+    for (int i = 0; i + 6 < size; ++i)
+        if (!p[i] && !p[i + 1] && p[i + 2] == 1 && (p[i + 3] & 0x1f) == 7) return (uint32_t)p[i + 4] << 8 | p[i + 6];
+    return 0;
+}
+/* A receiver keeps the decoder it set up for the first key picture: the same
+ * profile at no higher level. */
+static int l2_same_stream(L2Video *s, uint32_t sps) {
+    if (s->result && !s->result->sps) s->result->sps = sps;
+    const uint32_t published = s->request->sps;
+    if (!published || (sps >> 8 == published >> 8 && (sps & 255) <= (published & 255))) return 0;
+    return l2_fault(s, BM_L2_FAULT_PARAMETERS, AVERROR_INVALIDDATA);
 }
 /* Every IDR must be decodable by a receiver joining at it. Encoders that emit
  * SPS/PPS only once get the last seen parameter sets prepended. */
@@ -75,7 +115,7 @@ static int l2_parameter_sets(L2Video *s, AVPacket *p) {
             if (!copy) return AVERROR(ENOMEM);
             av_free(s->config); s->config = copy; s->config_size = end;
         }
-        return 0;
+        return l2_same_stream(s, l2_sps(p->data, p->size));
     }
     const uint8_t *config = s->config;
     int size = s->config_size;
@@ -84,6 +124,8 @@ static int l2_parameter_sets(L2Video *s, AVPacket *p) {
         config = s->encoder->extradata; size = s->encoder->extradata_size;
     }
     if (!config) return AVERROR_INVALIDDATA;
+    int same = l2_same_stream(s, l2_sps(config, size));
+    if (same < 0) return same;
     AVPacket *joined = av_packet_alloc();
     if (!joined) return AVERROR(ENOMEM);
     int ret = av_new_packet(joined, size + p->size);
@@ -97,22 +139,21 @@ static int l2_parameter_sets(L2Video *s, AVPacket *p) {
 
 /* Premultiplied RGBA -> premultiplied Y'CbCr contributions and alpha. With
  * a = alpha/255: Y = Y_src * (1 - a) + y_p, likewise for chroma. */
-static void l2_convert_overlay(L2Video *s, int width, int height) {
+static void l2_convert_overlay(L2Video *s, int width, int height, const BmRect *rect) {
     const int bt709 = height >= 600;
     const double kr = bt709 ? 0.2126 : 0.299, kb = bt709 ? 0.0722 : 0.114, kg = 1 - kr - kb;
-    int x0 = width, y0 = height, x1 = 0, y1 = 0;
-    for (int j = 0; j < height; ++j)
-        for (int i = 0; i < width; ++i) {
+    const int x0 = rect->x, y0 = rect->y, x1 = x0 + rect->width, y1 = y0 + rect->height;
+    for (int j = y0; j < y1; ++j)
+        for (int i = x0; i < x1; ++i) {
             const uint8_t *p = s->rgba + ((size_t)j * width + i) * 4;
             int alpha = FFMIN(p[3], 255), r = FFMIN(p[0], alpha), g = FFMIN(p[1], alpha), b = FFMIN(p[2], alpha);
             double luma = kr * r + kg * g + kb * b;
             s->y[(size_t)j * width + i] = (uint8_t)lrint(16.0 * alpha / 255 + 219.0 / 255 * luma);
             s->a[(size_t)j * width + i] = (uint8_t)alpha;
-            if (alpha) { x0 = FFMIN(x0, i); y0 = FFMIN(y0, j); x1 = FFMAX(x1, i + 1); y1 = FFMAX(y1, j + 1); }
         }
-    const int cw = width / 2, ch = height / 2;
-    for (int j = 0; j < ch; ++j)
-        for (int i = 0; i < cw; ++i) {
+    const int cw = width / 2;
+    for (int j = y0 / 2; j < y1 / 2; ++j)
+        for (int i = x0 / 2; i < x1 / 2; ++i) {
             double r = 0, g = 0, b = 0, alpha = 0;
             for (int n = 0; n < 4; ++n) {
                 const uint8_t *p = s->rgba + ((size_t)(j * 2 + n / 2) * width + i * 2 + n % 2) * 4;
@@ -127,39 +168,77 @@ static void l2_convert_overlay(L2Video *s, int width, int height) {
             s->v[(size_t)j * cw + i] = (uint8_t)av_clip(lrint(cr), 0, 255);
             s->ac[(size_t)j * cw + i] = (uint8_t)lrint(alpha);
         }
-    if (x1 <= x0) { s->box[0] = s->box[1] = s->box[2] = s->box[3] = 0; return; }
-    s->box[0] = x0 & ~1; s->box[1] = y0 & ~1;
-    s->box[2] = FFMIN(width, (x1 + 1) & ~1); s->box[3] = FFMIN(height, (y1 + 1) & ~1);
+    if (s->result) s->result->converted_pixels += (uint64_t)rect->width * rect->height;
+}
+/* The bounding box of everything visible, for a reader that names no regions. */
+static uint32_t l2_scan_overlay(const L2Video *s, int width, int height, BmRect *box) {
+    int x0 = width, y0 = height, x1 = 0, y1 = 0;
+    for (int j = 0; j < height; ++j)
+        for (int i = 0; i < width; ++i)
+            if (s->a[(size_t)j * width + i]) { x0 = FFMIN(x0, i); y0 = FFMIN(y0, j); x1 = FFMAX(x1, i + 1); y1 = FFMAX(y1, j + 1); }
+    if (x1 <= x0) return 0;
+    x0 &= ~1; y0 &= ~1;
+    *box = (BmRect){x0, y0, FFMIN(width, (x1 + 1) & ~1) - x0, FFMIN(height, (y1 + 1) & ~1) - y0};
+    return 1;
+}
+static int l2_valid_rects(const BmRect *rects, uint32_t count, uint32_t width, uint32_t height, int disjoint) {
+    if (count > BM_L2_RECTS) return 0;
+    for (uint32_t n = 0; n < count; ++n) {
+        const BmRect *r = &rects[n];
+        if (!r->width || !r->height || ((r->x | r->y | r->width | r->height) & 1) || r->x >= width || r->y >= height ||
+            r->width > width - r->x || r->height > height - r->y) return 0;
+        for (uint32_t m = 0; disjoint && m < n; ++m) {
+            const BmRect *o = &rects[m];
+            if (r->x < o->x + o->width && o->x < r->x + r->width && r->y < o->y + o->height && o->y < r->y + r->height) return 0;
+        }
+    }
+    return 1;
 }
 static int l2_overlay_update(L2Video *s, int width, int height) {
     const BmL2Request *q = s->request;
     if (!q->overlay) return 0;
     uint64_t generation = s->generation;
-    int32_t status = q->overlay(q->overlay_opaque, &generation, s->rgba, (uint32_t)width, (uint32_t)height);
+    BmOverlayRegions regions = {0};
+    int32_t status = q->overlay(q->overlay_opaque, &generation, s->rgba, (uint32_t)width, (uint32_t)height, &regions);
     if (status) return status == BM_CANCELLED ? AVERROR_EXIT : AVERROR_INVALIDDATA;
     if (generation == s->generation) return 0;
+    if (!l2_valid_rects(regions.damage, regions.damaged, width, height, 0) ||
+        !l2_valid_rects(regions.content, regions.visible, width, height, 1)) return AVERROR_INVALIDDATA;
     s->generation = generation;
-    l2_convert_overlay(s, width, height);
+    const int64_t since = l2_clock(s);
+    const BmRect whole = {0, 0, (uint32_t)width, (uint32_t)height};
+    if (!regions.damaged) l2_convert_overlay(s, width, height, &whole);
+    for (uint32_t n = 0; n < regions.damaged; ++n) l2_convert_overlay(s, width, height, &regions.damage[n]);
+    /* Only a reader that named its damage can say that nothing is left. */
+    if (regions.damaged) { s->boxes = regions.visible; memcpy(s->box, regions.content, sizeof(s->box)); }
+    else s->boxes = l2_scan_overlay(s, width, height, s->box);
     if (s->result) ++s->result->overlays;
+    l2_observe(s, BM_L2_STAGE_CONVERT, since);
     return 0;
 }
 static inline uint8_t l2_mix(uint8_t base, uint8_t alpha, uint8_t add) {
     return (uint8_t)FFMIN(255, (base * (255 - alpha) + 127) / 255 + add);
 }
 static void l2_blend(L2Video *s, AVFrame *f) {
-    const int width = f->width;
-    for (int j = s->box[1]; j < s->box[3]; ++j) {
-        uint8_t *row = f->data[0] + (ptrdiff_t)j * f->linesize[0];
-        const uint8_t *y = s->y + (size_t)j * width, *a = s->a + (size_t)j * width;
-        for (int i = s->box[0]; i < s->box[2]; ++i) if (a[i]) row[i] = l2_mix(row[i], a[i], y[i]);
+    const int width = f->width, cw = width / 2;
+    const int64_t since = l2_clock(s);
+    for (uint32_t n = 0; n < s->boxes; ++n) {
+        const BmRect *box = &s->box[n];
+        const int x0 = box->x, y0 = box->y, x1 = x0 + box->width, y1 = y0 + box->height;
+        if (s->result) s->result->blended_pixels += (uint64_t)box->width * box->height;
+        for (int j = y0; j < y1; ++j) {
+            uint8_t *row = f->data[0] + (ptrdiff_t)j * f->linesize[0];
+            const uint8_t *y = s->y + (size_t)j * width, *a = s->a + (size_t)j * width;
+            for (int i = x0; i < x1; ++i) if (a[i]) row[i] = l2_mix(row[i], a[i], y[i]);
+        }
+        for (int j = y0 / 2; j < y1 / 2; ++j) {
+            uint8_t *u = f->data[1] + (ptrdiff_t)j * f->linesize[1], *v = f->data[2] + (ptrdiff_t)j * f->linesize[2];
+            const uint8_t *pu = s->u + (size_t)j * cw, *pv = s->v + (size_t)j * cw, *a = s->ac + (size_t)j * cw;
+            for (int i = x0 / 2; i < x1 / 2; ++i)
+                if (a[i]) { u[i] = l2_mix(u[i], a[i], pu[i]); v[i] = l2_mix(v[i], a[i], pv[i]); }
+        }
     }
-    const int cw = width / 2;
-    for (int j = s->box[1] / 2; j < s->box[3] / 2; ++j) {
-        uint8_t *u = f->data[1] + (ptrdiff_t)j * f->linesize[1], *v = f->data[2] + (ptrdiff_t)j * f->linesize[2];
-        const uint8_t *pu = s->u + (size_t)j * cw, *pv = s->v + (size_t)j * cw, *a = s->ac + (size_t)j * cw;
-        for (int i = s->box[0] / 2; i < s->box[2] / 2; ++i)
-            if (a[i]) { u[i] = l2_mix(u[i], a[i], pu[i]); v[i] = l2_mix(v[i], a[i], pv[i]); }
-    }
+    l2_observe(s, BM_L2_STAGE_COMPOSE, since);
 }
 
 /* Contain-fit (black bars) of a source picture in the output, even-aligned. */
@@ -210,12 +289,15 @@ static int l2_output(L2Video *s, const AVFrame *src) {
         ret = av_frame_ref(s->out, src);
         if (ret < 0) return ret;
         s->out->format = AV_PIX_FMT_YUV420P;
-        return s->box[2] > s->box[0] ? av_frame_make_writable(s->out) : 0;
+        if (!s->boxes) return 0;
+        if (s->result && !av_frame_is_writable(s->out)) ++s->result->copies;
+        return av_frame_make_writable(s->out);
     }
     if (src->width != s->fitted[0] || src->height != s->fitted[1] || full != s->fitted[2]) {
         ret = l2_refit(s, src->width, src->height, full);
         if (ret < 0) return ret;
     }
+    const int64_t since = l2_clock(s);
     ret = av_frame_make_writable(s->scaled);
     if (ret < 0) return ret;
     AVFrame *f = s->scaled;
@@ -229,11 +311,13 @@ static int l2_output(L2Video *s, const AVFrame *src) {
         l2_scale_plane(src->data[plane], src->linesize[plane], (src->width + 1) / 2, (src->height + 1) / 2,
                        f->data[plane] + y / 2 * f->linesize[plane] + x / 2, f->linesize[plane], w / 2, h / 2,
                        s->columns + w, s->range[1]);
+    l2_observe(s, BM_L2_STAGE_SCALE, since);
     return av_frame_ref(s->out, f);
 }
 
 /* One decoded frame into s->next; 0 at the end of the source. */
 static int l2_decode(L2Video *s) {
+    const int64_t since = l2_clock(s);
     for (;;) {
         if (interrupted(&s->source.call)) return AVERROR_EXIT;
         int ret = avcodec_receive_frame(s->decoder, s->next);
@@ -245,6 +329,7 @@ static int l2_decode(L2Video *s) {
                 av_frame_unref(f); return AVERROR_INVALIDDATA;
             }
             f->pts = live_time(&s->source, f->pts);
+            l2_observe(s, BM_L2_STAGE_DECODE, since);
             return 1;
         }
         if (ret == AVERROR_EOF) return 0;
@@ -266,14 +351,26 @@ static int l2_frame_at(L2Video *s, int64_t t) {
         }
         if (s->has_next && (!s->has_current || s->next->pts <= t)) {
             if (s->has_current && s->next->pts <= s->current->pts) return AVERROR_INVALIDDATA;
+            if (s->has_current && !s->shown && s->result) {
+                if (s->capped) ++s->result->planned_drops; else ++s->result->unexpected_drops;
+            }
             av_frame_unref(s->current); av_frame_move_ref(s->current, s->next);
-            s->has_current = 1; s->has_next = 0;
+            s->has_current = 1; s->has_next = 0; s->shown = 0;
             continue;
         }
         if (!s->has_current) return 0;
         int64_t shown = s->current->duration > 0 ? av_rescale_q(s->current->duration, s->source.format->streams[0]->time_base, AV_TIME_BASE_Q) : s->frame_us;
         return s->has_next || t < s->current->pts + FFMAX(shown, 1) ? 1 : 0;
     }
+}
+/* The encoder took s->out. */
+static void l2_sent(L2Video *s) {
+    s->refused_since = 0;
+    s->sent[s->out->pts & (L2_INFLIGHT - 1)] = l2_clock(s);
+    if (!s->result) return;
+    ++s->result->frames;
+    const uint64_t queued = s->result->frames - s->result->video_packets;
+    if (queued > s->result->queue_max) s->result->queue_max = (uint32_t)queued;
 }
 static int64_t l2_slot_time(const L2Video *s, int64_t slot) {
     return s->origin_us + av_rescale_q(slot, av_inv_q(s->rate), AV_TIME_BASE_Q);
@@ -285,48 +382,71 @@ static int l2_transcode_next(LiveInput *in) {
         int ret = avcodec_receive_packet(s->encoder, in->packet);
         if (ret >= 0) {
             AVPacket *p = in->packet;
-            if (p->pts == AV_NOPTS_VALUE || p->dts == AV_NOPTS_VALUE) return AVERROR_INVALIDDATA;
-            p->pts = l2_slot_time(s, av_rescale_q(p->pts, s->encoder->time_base, av_inv_q(s->rate)));
+            if (p->pts == AV_NOPTS_VALUE || p->dts == AV_NOPTS_VALUE) return l2_fault(s, BM_L2_FAULT_ENCODER, AVERROR_INVALIDDATA);
+            const int64_t slot = av_rescale_q(p->pts, s->encoder->time_base, av_inv_q(s->rate));
+            p->pts = l2_slot_time(s, slot);
             p->dts = l2_slot_time(s, av_rescale_q(p->dts, s->encoder->time_base, av_inv_q(s->rate)));
             p->duration = av_rescale_q(1, av_inv_q(s->rate), AV_TIME_BASE_Q);
             ret = l2_parameter_sets(s, p);
-            if (ret < 0) return ret;
+            if (ret < 0) return l2_fault(s, BM_L2_FAULT_ENCODER, ret);
             if (s->result) ++s->result->video_packets;
+            if (slot >= 0) l2_observe(s, BM_L2_STAGE_ENCODE, s->sent[slot & (L2_INFLIGHT - 1)]);
             return 1;
         }
         if (ret == AVERROR_EOF) { in->eof = 1; return 0; }
-        if (ret != AVERROR(EAGAIN) || s->flushed) return ret < 0 ? ret : AVERROR_BUG;
+        if (ret != AVERROR(EAGAIN) || s->flushed) return l2_fault(s, BM_L2_FAULT_ENCODER, ret < 0 ? ret : AVERROR_BUG);
         /* An encoder may refuse input until it has emitted output (async
          * Media Foundation transforms); keep the frame and retry. */
         if (s->pending) {
             ret = avcodec_send_frame(s->encoder, s->out);
-            if (ret == AVERROR(EAGAIN)) { av_usleep(1000); continue; }
-            if (ret < 0) return ret;
+            if (ret == AVERROR(EAGAIN)) {
+                /* Never wait forever on a transform that stopped working. */
+                if (s->request->stall_ms && av_gettime_relative() - s->refused_since > (int64_t)s->request->stall_ms * 1000)
+                    return l2_fault(s, BM_L2_FAULT_TIMEOUT, AVERROR(ETIMEDOUT));
+                av_usleep(1000); continue;
+            }
+            if (ret < 0) return l2_fault(s, BM_L2_FAULT_ENCODER, ret);
             s->pending = 0;
-            if (s->result) ++s->result->frames;
+            l2_sent(s);
             continue;
         }
         /* HOLD and BLANK repeat their one picture until the end. */
         ret = s->request->source == BM_L2_SOURCE_PLAY ? l2_frame_at(s, l2_slot_time(s, s->slot)) : s->has_current;
-        if (ret < 0) return ret;
+        if (ret < 0) return l2_fault(s, BM_L2_FAULT_SOURCE, ret);
         if (!ret || l2_slot_time(s, s->slot) >= s->request->end_us) {
             s->flushed = 1; ret = avcodec_send_frame(s->encoder, NULL);
-            if (ret < 0) return ret;
+            if (ret < 0) return l2_fault(s, BM_L2_FAULT_ENCODER, ret);
             continue;
         }
         ret = l2_overlay_update(s, s->width, s->height);
         if (ret < 0) return ret;
-        ret = l2_output(s, s->current);
-        if (ret < 0) return ret;
+        if (s->shown && s->request->source == BM_L2_SOURCE_PLAY && s->result) ++s->result->repeated;
+        s->shown = 1;
+        /* A pause or card repeats one picture: compose it once per overlay. */
+        const int still = s->request->source != BM_L2_SOURCE_PLAY;
+        if (still && s->still->buf[0] && s->still_generation == s->generation) {
+            av_frame_unref(s->out);
+            ret = av_frame_ref(s->out, s->still);
+            if (ret < 0) return ret;
+        } else {
+            ret = l2_output(s, s->current);
+            if (ret < 0) return ret;
+            if (s->boxes) l2_blend(s, s->out);
+            if (still) {
+                av_frame_unref(s->still);
+                ret = av_frame_ref(s->still, s->out);
+                if (ret < 0) return ret;
+                s->still_generation = s->generation;
+            }
+        }
         s->out->pict_type = AV_PICTURE_TYPE_NONE;
-        if (s->box[2] > s->box[0]) l2_blend(s, s->out);
         s->out->pts = s->slot++;
         s->out->duration = 1;
         s->out->time_base = av_inv_q(s->rate);
         ret = avcodec_send_frame(s->encoder, s->out);
-        if (ret == AVERROR(EAGAIN)) { s->pending = 1; continue; }
-        if (ret < 0) return ret;
-        if (s->result) ++s->result->frames;
+        if (ret == AVERROR(EAGAIN)) { s->pending = 1; s->refused_since = av_gettime_relative(); continue; }
+        if (ret < 0) return l2_fault(s, BM_L2_FAULT_ENCODER, ret);
+        l2_sent(s);
     }
 }
 
@@ -350,7 +470,11 @@ static uint32_t l2_encoder(L2Video *s, const AVCodecParameters *color) {
     const int count = q->kind == BM_L2_H264 ? FF_ARRAY_ELEMS(h264) : FF_ARRAY_ELEMS(mpeg2);
     const int hd = s->height >= 600;
     int ret = AVERROR_ENCODER_NOT_FOUND;
-    for (int n = 0; n < count; ++n) {
+    /* First pass: only the encoder the published stream already uses. */
+    for (int step = q->encoder ? -count : 0; step < count; ++step) {
+        const int n = step < 0 ? step + count : step;
+        const uint32_t id = q->kind == BM_L2_H264 ? h264[n].id : mpeg2[n].id;
+        if (q->encoder && (step < 0) != (id == q->encoder)) continue;
         const char *name = q->kind == BM_L2_H264 ? h264[n].name : mpeg2[n].name;
         const char *options = q->kind == BM_L2_H264 ? h264[n].options : mpeg2[n].options;
         const AVCodec *codec = avcodec_find_encoder_by_name(name);
@@ -382,7 +506,7 @@ static uint32_t l2_encoder(L2Video *s, const AVCodecParameters *color) {
         ret = av_dict_parse_string(&dict, options, "=", ":", 0);
         if (ret >= 0) ret = avcodec_open2(e, codec, &dict);
         av_dict_free(&dict);
-        if (ret >= 0) { s->encoder = e; s->h264 = q->kind == BM_L2_H264; if (s->result) s->result->encoder = q->kind == BM_L2_H264 ? h264[n].id : mpeg2[n].id; return BM_OK; }
+        if (ret >= 0) { s->encoder = e; s->h264 = q->kind == BM_L2_H264; if (s->result) s->result->encoder = id; return BM_OK; }
         avcodec_free_context(&e);
     }
     return ret == AVERROR_ENCODER_NOT_FOUND ? BM_UNAVAILABLE : error_status(ret);
@@ -398,8 +522,8 @@ static uint32_t l2_transcode_open(LiveInput *in, L2Video *s, const BmL2Request *
     if (q->width < 16 || q->height < 16 || q->width > L2_MAX_WIDTH || q->height > L2_MAX_HEIGHT ||
         (q->width & 1) || (q->height & 1)) return BM_UNSUPPORTED_LAYOUT;
     s->width = (int)q->width; s->height = (int)q->height;
-    s->current = av_frame_alloc(); s->next = av_frame_alloc(); s->out = av_frame_alloc(); s->scaled = av_frame_alloc();
-    if (!s->current || !s->next || !s->out || !s->scaled || l2_frame_buffer(s->scaled, s->width, s->height))
+    s->current = av_frame_alloc(); s->next = av_frame_alloc(); s->out = av_frame_alloc(); s->scaled = av_frame_alloc(); s->still = av_frame_alloc();
+    if (!s->current || !s->next || !s->out || !s->scaled || !s->still || l2_frame_buffer(s->scaled, s->width, s->height))
         return BM_BACKEND_FAILURE;
     const AVCodecParameters *color = NULL;
     int64_t start_time = 0;
@@ -419,12 +543,17 @@ static uint32_t l2_transcode_open(LiveInput *in, L2Video *s, const BmL2Request *
         if (par->width <= 0 || par->height <= 0 || par->width > L2_MAX_SOURCE_WIDTH || par->height > L2_MAX_SOURCE_HEIGHT)
             return BM_UNSUPPORTED_LAYOUT;
         color = par;
+        if (s->result) {
+            s->result->source_width = par->width; s->result->source_height = par->height;
+            s->result->source_full_range = par->color_range == AVCOL_RANGE_JPEG || par->format == AV_PIX_FMT_YUVJ420P;
+        }
         if (q->l1.live.start_us > 0) {
             int ret = av_seek_frame(s->source.format, 0, av_rescale_q(q->l1.live.start_us, AV_TIME_BASE_Q, source->time_base), AVSEEK_FLAG_BACKWARD);
             if (ret < 0) return error_status(ret);
         }
         const AVCodec *codec = avcodec_find_decoder(par->codec_id);
         if (!codec) return BM_UNSUPPORTED_CODEC;
+        if (s->result) av_strlcpy(s->result->decoder, codec->name, sizeof(s->result->decoder));
         s->decoder = avcodec_alloc_context3(codec);
         if (!s->decoder) return BM_BACKEND_FAILURE;
         int ret = avcodec_parameters_to_context(s->decoder, par);
@@ -436,6 +565,8 @@ static uint32_t l2_transcode_open(LiveInput *in, L2Video *s, const BmL2Request *
         if (ret < 0) return error_status(ret);
         AVRational source_rate = source->avg_frame_rate.num > 0 ? source->avg_frame_rate : source->r_frame_rate;
         s->rate = l2_rate(source_rate, (AVRational){(int)q->fps_num, (int)q->fps_den});
+        s->capped = source_rate.num > 0 && av_cmp_q(source_rate, s->rate) > 0;
+        if (s->result && source_rate.num > 0) s->result->source_fps_milli = (uint32_t)av_clip64(av_rescale(source_rate.num, 1000, source_rate.den), 0, UINT32_MAX);
         s->frame_us = source_rate.num > 0 ? av_rescale_q(1, av_inv_q(source_rate), AV_TIME_BASE_Q) : 33333;
         /* Drop frames before the requested start; frame 0 is the first one at or after it. */
         for (;;) {
@@ -453,8 +584,9 @@ static uint32_t l2_transcode_open(LiveInput *in, L2Video *s, const BmL2Request *
         }
         start_time = source->start_time == AV_NOPTS_VALUE ? 0 : av_rescale_q(source->start_time, source->time_base, AV_TIME_BASE_Q);
     }
+    s->opened = 1;
     uint32_t status = l2_encoder(s, color);
-    if (status) return status;
+    if (status) { if (s->result) s->result->fault = BM_L2_FAULT_ENCODER; return status; }
     const size_t pixels = (size_t)s->width * s->height;
     s->rgba = av_mallocz(pixels * 4);
     s->y = av_mallocz(pixels); s->a = av_mallocz(pixels);
@@ -518,7 +650,11 @@ static uint32_t l2_video_open(LiveInput *in, const BmL2Request *q, BmL2Result *r
     in->packet = av_packet_alloc();
     in->format = avformat_alloc_context();
     if (!in->packet || !in->format) return BM_BACKEND_FAILURE;
-    return q->kind == BM_L2_EXTERNAL ? l2_external_open(in, q) : l2_transcode_open(in, s, q);
+    if (q->kind == BM_L2_EXTERNAL) return l2_external_open(in, q);
+    const uint32_t status = l2_transcode_open(in, s, q);
+    /* Everything before the encoder is the source file. */
+    if (status && status != BM_CANCELLED && !s->opened && result) result->fault = BM_L2_FAULT_SOURCE;
+    return status;
 }
 
 uint32_t bm_l2_info_v1(uint32_t size, BmL2Info *info) {
@@ -535,7 +671,7 @@ uint32_t bm_live_l2_v1(const BmL2Request *q, BmL2Result *r) {
     if (!r) return BM_INVALID_REQUEST;
     memset(r, 0, sizeof(*r));
     if (!q || !q->l1.render || q->l1.tracks > 2 || (!q->l1.tracks && q->source == BM_L2_SOURCE_PLAY) ||
-        q->source > BM_L2_SOURCE_BLANK || q->reserved || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
+        q->source > BM_L2_SOURCE_BLANK || q->sps > 0xffff || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
         !q->bit_rate || q->bit_rate > 100000000 || !q->fps_num || !q->fps_den || q->fps_num > 240 * q->fps_den ||
         (q->kind != BM_L2_EXTERNAL && q->kind != BM_L2_H264 && q->kind != BM_L2_MPEG2)) return BM_INVALID_REQUEST;
     if (bm_l2_info_v1(sizeof(info), &info)) return BM_UNAVAILABLE;

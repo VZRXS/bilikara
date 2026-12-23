@@ -37,6 +37,8 @@ pub(super) struct Output {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composite_timing: Option<CompositeTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub composite_pipeline: Option<crate::cast_compositor::telemetry::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_restart: Option<FileRestart>,
     pub started_ms: u64,
     pub protocol_info_state: ProtocolState,
@@ -103,6 +105,7 @@ impl Output {
             live_consumption: None,
             live_pause: None,
             composite_timing: None,
+            composite_pipeline: None,
             file_restart: None,
             started_ms: at,
             protocol_info_state: ProtocolState::NotChecked,
@@ -335,6 +338,9 @@ impl Output {
         }
         if let Some(timing) = &self.composite_timing {
             summary["composite_timing"] = json!(timing);
+        }
+        if let Some(pipeline) = &self.composite_pipeline {
+            summary["composite_pipeline"] = json!(pipeline);
         }
         if let Some(restart) = &self.file_restart {
             summary["file_restart"] = json!(restart);

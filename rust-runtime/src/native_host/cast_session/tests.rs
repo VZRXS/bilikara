@@ -504,6 +504,8 @@ fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receive
 mod endpoint;
 #[path = "tests/live_pause.rs"]
 mod live_pause;
+#[path = "tests/pipeline_faults.rs"]
+mod pipeline_faults;
 
 struct ReceiverState {
     ignore_pause: bool,
@@ -1577,18 +1579,34 @@ impl Host {
             .join(format!("cast-session-{}", token().unwrap()));
         std::fs::create_dir_all(&directory).unwrap();
         let seed=serde_json::from_value(json!({"session_users":["Alice"],"session_started_at":1,"session_played_file":"session.json","updated_at":1})).unwrap();
-        let initialized = if let Some(corrupt) = storage {
-            if corrupt {
-                std::fs::write(directory.join("cast-devices.json"), b"{broken").unwrap();
+        if storage == Some(true) {
+            std::fs::write(directory.join("cast-devices.json"), b"{broken").unwrap();
+        }
+        let seed: crate::app_state::AppStateSeed = seed;
+        // A render thread of the previous Host keeps its media until it ends,
+        // and AppState refuses to start before that. Only a further request
+        // collects the media it released.
+        let drained = Instant::now() + Duration::from_secs(20);
+        loop {
+            let initialized = if storage.is_some() {
+                crate::app_state::initialize_native_host(&directory, seed.clone())
+            } else {
+                crate::execute_app_state(AppStateRequest::Initialize {
+                    schema_version: 1,
+                    state: Box::new(seed.clone()),
+                })
+            };
+            match initialized.error() {
+                None => break,
+                Some(error)
+                    if error.kind == "artifact_drain_pending" && Instant::now() < drained =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                    crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+                }
+                Some(error) => panic!("{error:?}"),
             }
-            crate::app_state::initialize_native_host(&directory, seed)
-        } else {
-            crate::execute_app_state(AppStateRequest::Initialize {
-                schema_version: 1,
-                state: Box::new(seed),
-            })
-        };
-        assert!(initialized.error().is_none());
+        }
         let context = Arc::new(HostContext {
             directory: directory.clone(),
             cache_root: directory.join("media"),

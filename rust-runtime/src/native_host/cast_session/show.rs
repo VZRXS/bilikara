@@ -6,16 +6,18 @@
 //! the change after the lead plus its own buffer, like a screen mirror.
 use super::*;
 use crate::app_state::{AppStateRequest, PlaylistItem};
-use crate::cast_compositor::{self, Compositor};
+use crate::cast_compositor::{self, Compositor, Failure, FailureKind, Session, telemetry};
 use crate::dlna::cast_http::{LiveOptions, LiveProducer, LiveStream};
 use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
     cast_mux::CastStart,
     live_audio::{
         Composite, CompositeSource, CompositeVideo, Control, EncodedUnit, Encoder, Event,
-        TranscodeCodec, composite,
+        TranscodeCodec, TranscodeFacts, TranscodeFault, TranscodeObserver, TranscodeOptions,
+        composite,
     },
 };
+use bilikara_rust::codec_selection::CodecSide;
 use bilikara_rust::output_audio::OffsetMode;
 use overlay::Card;
 use std::collections::VecDeque;
@@ -34,6 +36,33 @@ const STILL_US: i64 = 600_000_000;
 const FAILED_CARD_US: i64 = 3_000_000;
 /// Consecutive failed segments that stop the show.
 const MAX_FAILURES: u32 = 3;
+/// Pipeline failures of one program before its song is passed over.
+const MAX_PROGRAM_RETRIES: u32 = 1;
+/// The encoder must take a picture within this time, or the segment fails.
+const ENCODER_STALL_MS: u32 = 5_000;
+/// Behind the session clock by this much, the receiver's buffer is empty.
+const BEHIND: Duration = Duration::from_secs(2);
+/// How long a late generator may take to start catching up.
+const CATCH_UP: Duration = Duration::from_secs(10);
+
+/// Tells a generator that is too slow for its song from one that was held up
+/// (a busy start, a suspended device) and is catching up again.
+#[derive(Default)]
+struct Pace(Option<(Instant, Duration)>);
+impl Pace {
+    fn overloaded(&mut self, behind: Duration, now: Instant) -> bool {
+        if behind < BEHIND {
+            self.0 = None;
+            return false;
+        }
+        let (since, then) = *self.0.get_or_insert((now, behind));
+        if now.saturating_duration_since(since) < CATCH_UP {
+            return false;
+        }
+        self.0 = Some((now, behind));
+        behind >= then
+    }
+}
 
 /// How every segment of one show is encoded; fixed for the connection so
 /// the receiver's decoder never sees a new size.
@@ -172,6 +201,7 @@ fn probe_transcode(probe: &LibavMetadataProbe, plan: &Plan, stop: &AtomicBool) -
                 bit_rate: plan.bit_rate,
                 end_us: 500_000,
                 overlay: None,
+                options: Default::default(),
             },
         )
         .ok()?;
@@ -200,6 +230,10 @@ pub(super) struct Shared {
     timing: Mutex<diagnostics::CompositeTiming>,
     began: std::sync::OnceLock<Instant>,
     encoder: Mutex<Option<String>>,
+    /// The companion encoder the published stream uses.
+    transcoder: std::sync::OnceLock<Encoder>,
+    /// Components, continuity and bounded facts of this published output.
+    pub session: Arc<Session>,
     /// The media length of an item (seconds), from its preflight.
     duration: Mutex<Option<(String, f64)>>,
 }
@@ -218,6 +252,10 @@ impl Shared {
             }
         }
         *timing
+    }
+
+    pub fn pipeline(&self) -> telemetry::Report {
+        self.session.recorder.report()
     }
 
     /// The Host changed pause, settings or program: re-decide now.
@@ -314,10 +352,12 @@ impl Show {
         Ok(())
     }
     pub async fn stop(mut self) {
+        self.shared.session.recorder.stop_requested();
         self.stream.cancel();
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+        self.shared.session.recorder.released();
     }
 }
 
@@ -328,11 +368,11 @@ pub(super) async fn start(
     identity: (u64, u64),
     hub: Arc<overlay::Hub>,
     permits_mpeg2: bool,
+    shared: Arc<Shared>,
     cancel: &CancellationToken,
 ) -> Result<Show, ApiError> {
     let (stream, producer) = LiveStream::external(LiveOptions::default())
         .map_err(|_| ApiError::invalid("Invalid live options"))?;
-    let shared = Arc::new(Shared::default());
     let (ready, planned) = tokio::sync::oneshot::channel();
     let task = {
         let stream = stream.clone();
@@ -379,6 +419,10 @@ pub(super) async fn start(
                     return Ok(());
                 }
             };
+            shared
+                .session
+                .recorder
+                .planned(plan.encoder(), plan.fallback);
             let preflight = diagnostics::MediaPreflight {
                 video_codec: Some(match plan.video {
                     Video::Transcode(TranscodeCodec::Mpeg2) => diagnostics::Codec::Mpeg2,
@@ -445,11 +489,16 @@ pub(super) async fn start(
     // Starting the muxer is not evidence that the encoder emitted a frame.
     while show.stream.snapshot().keyframes == 0 {
         if cancel.is_cancelled() || tokio::time::Instant::now() >= deadline {
+            let timed_out = !cancel.is_cancelled();
             show.stop().await;
             return Err(ApiError::new(
                 409,
                 "cast_prepare_failed",
-                "Composited start unavailable",
+                if timed_out {
+                    "composite_timeout"
+                } else {
+                    "Composited start unavailable"
+                },
             ));
         }
         if let Err(error) = show.check().await {
@@ -458,6 +507,7 @@ pub(super) async fn start(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    show.shared.session.recorder.first_keyframe();
     Ok(show)
 }
 
@@ -471,6 +521,8 @@ enum Machine {
         generation: u64,
         item: String,
         position_us: i64,
+        /// Pipeline failures since this program last produced output.
+        retries: u32,
     },
     /// An inter-song card. Natural EOS advances when the card ends. Manual
     /// Next has already promoted a song through the queue authority.
@@ -529,10 +581,341 @@ enum Outcome {
     Ended,
     /// Stopped for a new decision; the last source microsecond generated.
     Retarget(Option<i64>),
-    /// The track set must be reopened at this source microsecond.
-    Reopen(i64),
+    /// The track set must be reopened, at the last microsecond generated.
+    Reopen(Option<i64>),
     Cancelled,
-    Failed(ApiError),
+    /// Why, and the last source microsecond generated before it.
+    Failed(SegmentFailure, Option<i64>),
+}
+
+/// A failed segment: the media, or the pipeline that should show it.
+#[derive(Debug)]
+struct SegmentFailure {
+    failure: Failure,
+    error: ApiError,
+}
+impl SegmentFailure {
+    fn new(failure: Failure, error: ApiError) -> Self {
+        Self { failure, error }
+    }
+    /// The song's files or state cannot be used.
+    fn source(error: ApiError) -> Self {
+        Self::new(
+            Failure::new(
+                FailureKind::Source,
+                CodecSide::Pipeline,
+                error.message.clone(),
+            ),
+            error,
+        )
+    }
+    /// The producer broke without naming a component.
+    fn backend(error: ApiError) -> Self {
+        Self::new(
+            Failure::new(
+                FailureKind::Backend,
+                CodecSide::Pipeline,
+                error.message.clone(),
+            ),
+            error,
+        )
+    }
+    /// A typed pipeline failure; its reason explains a refused picture.
+    fn pipeline(failure: Failure) -> Self {
+        let message = failure
+            .kind
+            .refusal()
+            .unwrap_or("Cannot generate composited media");
+        Self::new(failure, ApiError::new(409, "cast_prepare_failed", message))
+    }
+}
+
+/// What the run loop does after a segment.
+#[derive(Debug)]
+enum Step {
+    Continue,
+    /// The song ended naturally: record it, then show the countdown.
+    Finish(u64),
+    /// Move the queue past this program generation. The queue authority
+    /// checks it, so a stale generation never advances twice.
+    Advance(u64),
+    Stop(ApiError),
+    Cancelled,
+}
+
+/// The facts of a finished segment that decide the next step.
+struct Finished {
+    source: CompositeSource,
+    /// The program's title, for a failed card.
+    title: Option<String>,
+    until_us: Option<i64>,
+    /// Session microseconds after the segment.
+    offset_us: i64,
+}
+
+/// Program transitions and failure accounting after a segment.
+///
+/// Only program media clears the count of consecutive failures: a song or
+/// pause that ended or generated output. A failed song's card reaching its
+/// time does not, so failed songs separated by their cards still stop the
+/// show at `MAX_FAILURES`.
+///
+/// A song that cannot be decoded is passed over at once. A broken pipeline
+/// says nothing about the song: the same program continues where it stopped,
+/// and is passed over only when it fails again.
+fn conclude(
+    machine: &mut Option<Machine>,
+    failures: &mut u32,
+    finished: Finished,
+    outcome: Outcome,
+    advance_delay_seconds: impl FnOnce() -> i64,
+) -> (Step, Option<(Failure, &'static str)>) {
+    let program = finished.source != CompositeSource::Blank;
+    let mut progress = |machine: &mut Option<Machine>, position: Option<i64>| {
+        if program && position.is_some() {
+            *failures = 0;
+            if let Some(Machine::Program { retries, .. }) = machine {
+                *retries = 0;
+            }
+        }
+        if finished.source == CompositeSource::Play
+            && let (Some(position), Some(Machine::Program { position_us, .. })) =
+                (position, machine.as_mut())
+        {
+            *position_us = position;
+        }
+    };
+    let step = match outcome {
+        Outcome::Cancelled => Step::Cancelled,
+        Outcome::Ended => {
+            if program {
+                *failures = 0;
+            }
+            match (finished.source, machine.as_ref()) {
+                (CompositeSource::Play, Some(Machine::Program { generation, .. })) => {
+                    let generation = *generation;
+                    let delay_seconds = advance_delay_seconds().max(0);
+                    if delay_seconds == 0 {
+                        *machine = None;
+                        Step::Advance(generation)
+                    } else {
+                        *machine = Some(Machine::Transition {
+                            generation,
+                            until_us: finished.offset_us + delay_seconds * 1_000_000,
+                            advance: true,
+                        });
+                        Step::Finish(generation)
+                    }
+                }
+                // A card reached its time: move to the next song.
+                (
+                    CompositeSource::Blank,
+                    Some(
+                        Machine::Transition {
+                            generation,
+                            advance: true,
+                            ..
+                        }
+                        | Machine::Failed { generation, .. },
+                    ),
+                ) if finished.until_us.is_some() => {
+                    let generation = *generation;
+                    *machine = None;
+                    Step::Advance(generation)
+                }
+                (CompositeSource::Blank, Some(Machine::Transition { advance: false, .. }))
+                    if finished.until_us.is_some() =>
+                {
+                    *machine = None;
+                    Step::Continue
+                }
+                _ => Step::Continue,
+            }
+        }
+        Outcome::Retarget(position) => {
+            progress(machine, position);
+            Step::Continue
+        }
+        Outcome::Reopen(position) => {
+            progress(machine, position);
+            if position.is_none() {
+                // Reopening that never plays anything must not spin.
+                *failures += 1;
+                if *failures >= MAX_FAILURES {
+                    return (
+                        Step::Stop(ApiError::new(
+                            409,
+                            "cast_prepare_failed",
+                            "Composited tracks unavailable",
+                        )),
+                        None,
+                    );
+                }
+            }
+            Step::Continue
+        }
+        Outcome::Failed(SegmentFailure { failure, error }, position) => {
+            *failures += 1;
+            // Starting over does not make a device faster.
+            if *failures >= MAX_FAILURES || failure.kind == FailureKind::Overloaded {
+                return (Step::Stop(error), Some((failure, "stop")));
+            }
+            let mut action = "retry";
+            if let Some(Machine::Program {
+                generation,
+                position_us,
+                retries,
+                ..
+            }) = machine.as_mut()
+            {
+                if finished.source == CompositeSource::Play
+                    && let Some(position) = position
+                {
+                    *position_us = position;
+                }
+                if (failure.kind == FailureKind::Source || *retries >= MAX_PROGRAM_RETRIES)
+                    && let Some(title) = finished.title
+                {
+                    action = "skip";
+                    *machine = Some(Machine::Failed {
+                        generation: *generation,
+                        title,
+                        until_us: finished.offset_us + FAILED_CARD_US,
+                    });
+                } else {
+                    *retries += 1;
+                }
+            }
+            return (Step::Continue, Some((failure, action)));
+        }
+    };
+    (step, None)
+}
+
+fn source_name(source: CompositeSource) -> &'static str {
+    match source {
+        CompositeSource::Play => "play",
+        CompositeSource::Hold => "hold",
+        CompositeSource::Blank => "blank",
+    }
+}
+
+/// The companion's own transcoder, reported like a platform pipeline.
+struct TranscodeRecorder<'a> {
+    session: &'a Session,
+    opened: Instant,
+    source: CompositeSource,
+    output: telemetry::VideoFacts,
+    /// Its last counters and fault, read after the call returned.
+    last: std::cell::RefCell<TranscodeFacts>,
+    first_us: std::cell::Cell<[Option<u64>; 2]>,
+}
+impl TranscodeRecorder<'_> {
+    fn failure(&self) -> Option<Failure> {
+        let facts = self.last.borrow();
+        let (kind, side) = match facts.fault {
+            TranscodeFault::None => return None,
+            TranscodeFault::Source => (FailureKind::Source, CodecSide::Decoder),
+            TranscodeFault::Encoder => (FailureKind::Initialization, CodecSide::Encoder),
+            TranscodeFault::Timeout => (FailureKind::Stalled, CodecSide::Encoder),
+            TranscodeFault::Parameters => (FailureKind::IncompatibleParameters, CodecSide::Encoder),
+        };
+        let mut failure = Failure::new(kind, side, "companion transcode");
+        if side == CodecSide::Encoder {
+            failure.component = Some(facts.encoder.name().to_owned());
+        }
+        Some(failure)
+    }
+}
+impl TranscodeObserver for TranscodeRecorder<'_> {
+    fn timing(&self) -> bool {
+        self.session.recorder.timing()
+    }
+    fn stage(&self, stage: u32, startup: bool, us: u32) {
+        let Some(stage) = telemetry::Stage::from_wire(stage) else {
+            return;
+        };
+        let mut first = self.first_us.get();
+        let slot = match stage {
+            telemetry::Stage::Decode => Some(0),
+            telemetry::Stage::Encode => Some(1),
+            _ => None,
+        };
+        if let Some(slot) = slot
+            && first[slot].is_none()
+        {
+            first[slot] = Some(self.opened.elapsed().as_micros() as u64);
+            self.first_us.set(first);
+        }
+        self.session
+            .recorder
+            .sample(telemetry::Sample { stage, startup, us });
+    }
+    fn facts(&self, facts: TranscodeFacts) {
+        let play = self.source == CompositeSource::Play;
+        let [decoded, encoded] = self.first_us.get();
+        self.session.recorder.absorb(
+            telemetry::StreamFacts {
+                counters: telemetry::Counters {
+                    frames: facts.frames,
+                    repeated: facts.repeated,
+                    held: if play { 0 } else { facts.frames },
+                    planned_drops: facts.planned_drops,
+                    unexpected_drops: facts.unexpected_drops,
+                    encoder_queue_max: u64::from(facts.queue_max),
+                    overlay_updates: facts.overlays,
+                    overlay_pixels: facts.converted_pixels,
+                    blended_pixels: Some(facts.blended_pixels),
+                    full_frame_copies: Some(facts.copies),
+                    // Pictures stay in system memory on this path.
+                    gpu_readbacks: None,
+                },
+                marks: telemetry::Marks {
+                    configured_us: None,
+                    first_decoded_us: decoded,
+                    // One pass: a packet out proves the composed picture.
+                    first_composited_us: encoded,
+                },
+                storage: Some("cpu_yuv420p"),
+                input: (facts.source_width > 0).then(|| telemetry::VideoFacts {
+                    width: facts.source_width,
+                    height: facts.source_height,
+                    fps_milli: (facts.source_fps_milli > 0).then_some(facts.source_fps_milli),
+                    pixel_format: Some("yuv420p"),
+                    range: Some(if facts.source_full_range {
+                        "full"
+                    } else {
+                        "limited"
+                    }),
+                    matrix: None,
+                }),
+                output: Some(self.output.clone()),
+                decoder: (!facts.decoder.is_empty())
+                    .then(|| telemetry::Component::software_library(&facts.decoder)),
+                ..Default::default()
+            },
+            self.opened,
+            "call",
+        );
+        *self.last.borrow_mut() = facts;
+    }
+}
+
+/// The encoder a transcode really used. The two system frameworks do not say
+/// here whether silicon did the work, only which mode was requested.
+fn transcode_component(encoder: Encoder) -> telemetry::Component {
+    let (acceleration, evidence) = match encoder {
+        Encoder::Mpeg2 => ("software", "library"),
+        Encoder::MediaFoundationHardware => ("unknown", "hardware_mode_requested"),
+        Encoder::MediaFoundationSoftware => ("unknown", "software_mode_requested"),
+        _ => ("unknown", "none"),
+    };
+    telemetry::Component {
+        name: encoder.name().to_owned(),
+        acceleration,
+        evidence,
+        vendor: None,
+    }
 }
 
 struct Generator {
@@ -597,12 +980,15 @@ impl Generator {
     }
 
     fn run(mut self) -> Result<(), ApiError> {
-        let view = Arc::new(overlay::View::new(
-            self.hub.clone(),
-            self.context.assets.clone(),
-            self.plan.width,
-            self.plan.height,
-        ));
+        let view = Arc::new(
+            overlay::View::new(
+                self.hub.clone(),
+                self.context.assets.clone(),
+                self.plan.width,
+                self.plan.height,
+            )
+            .observed_by(self.shared.session.clone()),
+        );
         overlay::prewarm(self.context.assets.clone());
         self.view = Some(view);
         let mut machine: Option<Machine> = None;
@@ -616,103 +1002,57 @@ impl Generator {
                 Err(e) => break Err(e),
             };
             let outcome = self.segment(&segment);
-            match outcome {
-                Outcome::Cancelled => break Ok(()),
-                Outcome::Ended => {
-                    failures = 0;
-                    match (&segment.source, &machine) {
-                        (CompositeSource::Play, Some(Machine::Program { generation, .. })) => {
-                            let delay = with_app(|app| app.native_cast_queue(0))
-                                .map_or(0, |q| q.advance_delay_seconds.max(0));
-                            if delay == 0 {
-                                let _ = worker::advance(self.identity.0, *generation);
-                                machine = None;
-                            } else {
-                                let ended = with_app(|app| {
-                                    let cast = &app.native().cast;
-                                    if cast.room_held()
-                                        || (cast.operation, cast.generation) != self.identity
-                                        || self.cancelled()
-                                    {
-                                        return Err(ApiError::new(
-                                            409,
-                                            "cancelled",
-                                            "Cast output replaced",
-                                        ));
-                                    }
-                                    app.native_execute(AppStateRequest::FinalizeCurrentPlayback {
-                                        schema_version: 1,
-                                        expected_playback_generation: *generation,
-                                        now: now(),
-                                    })
-                                });
-                                match ended {
-                                    Err(error) if error.code == "playback_generation_mismatch" => {
-                                        machine = None;
-                                        continue;
-                                    }
-                                    Err(error) => break Err(error),
-                                    Ok(_) => {}
-                                }
-                                machine = Some(Machine::Transition {
-                                    generation: *generation,
-                                    until_us: self.offset_us + i64::from(delay) * 1_000_000,
-                                    advance: true,
-                                });
-                            }
+            let (step, failed) = conclude(
+                &mut machine,
+                &mut failures,
+                Finished {
+                    source: segment.source,
+                    title: segment.item.as_ref().map(item_title),
+                    until_us: segment.until_us,
+                    offset_us: self.offset_us,
+                },
+                outcome,
+                || {
+                    with_app(|app| app.native_cast_queue(0))
+                        .map_or(0, |q| i64::from(q.advance_delay_seconds))
+                },
+            );
+            if let Some((failure, action)) = failed {
+                eprintln!("[cast] composited segment failed, {action}: {failure}");
+                self.shared
+                    .session
+                    .recorder
+                    .failure(&failure, source_name(segment.source), action);
+            }
+            match step {
+                Step::Continue => {}
+                Step::Cancelled => break Ok(()),
+                Step::Stop(error) => break Err(error),
+                Step::Advance(generation) => {
+                    let _ = worker::advance(self.identity.0, generation);
+                }
+                Step::Finish(generation) => {
+                    let ended = with_app(|app| {
+                        let cast = &app.native().cast;
+                        if cast.room_held()
+                            || (cast.operation, cast.generation) != self.identity
+                            || self.cancelled()
+                        {
+                            return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
                         }
-                        // A card reached its time: move to the next song.
-                        (
-                            CompositeSource::Blank,
-                            Some(
-                                Machine::Transition {
-                                    generation,
-                                    advance: true,
-                                    ..
-                                }
-                                | Machine::Failed { generation, .. },
-                            ),
-                        ) if segment.until_us.is_some() => {
-                            let _ = worker::advance(self.identity.0, *generation);
+                        app.native_execute(AppStateRequest::FinalizeCurrentPlayback {
+                            schema_version: 1,
+                            expected_playback_generation: generation,
+                            now: now(),
+                        })
+                    });
+                    match ended {
+                        // The Host moved on meanwhile: decide again.
+                        Err(error) if error.code == "playback_generation_mismatch" => {
                             machine = None;
                         }
-                        (
-                            CompositeSource::Blank,
-                            Some(Machine::Transition { advance: false, .. }),
-                        ) if segment.until_us.is_some() => {
-                            machine = None;
-                        }
-                        _ => {}
-                    }
-                }
-                Outcome::Retarget(position) => {
-                    failures = 0;
-                    if let (Some(position), Some(Machine::Program { position_us, .. })) =
-                        (position, machine.as_mut())
-                        && segment.source == CompositeSource::Play
-                    {
-                        *position_us = position;
-                    }
-                }
-                Outcome::Reopen(position) => {
-                    if let Some(Machine::Program { position_us, .. }) = machine.as_mut() {
-                        *position_us = position;
-                    }
-                }
-                Outcome::Failed(error) => {
-                    failures += 1;
-                    eprintln!("[cast] composited segment failed: {}", error.code);
-                    if failures >= MAX_FAILURES {
-                        break Err(error);
-                    }
-                    if let (Some(item), Some(Machine::Program { generation, .. })) =
-                        (&segment.item, &machine)
-                    {
-                        machine = Some(Machine::Failed {
-                            generation: *generation,
-                            title: item_title(item),
-                            until_us: self.offset_us + FAILED_CARD_US,
-                        });
+                        Err(error) => break Err(error),
+                        Ok(_) => {}
                     }
                 }
             }
@@ -790,6 +1130,7 @@ impl Generator {
                 generation: snap.playback_generation,
                 item: c.item_incarnation_id.clone(),
                 position_us: (position.max(0.0) * 1_000_000.0) as i64,
+                retries: 0,
             });
         } else if program_changed
             && matches!(
@@ -886,7 +1227,7 @@ impl Generator {
                 segment.source == CompositeSource::Play,
             ) {
                 Ok(input) => Some(input),
-                Err(e) => return Outcome::Failed(e),
+                Err(e) => return Outcome::Failed(SegmentFailure::source(e), None),
             },
             None => None,
         };
@@ -908,10 +1249,13 @@ impl Generator {
                     }
                     Err(_) if self.cancelled() => return Outcome::Cancelled,
                     Err(e) => {
-                        return Outcome::Failed(media::prepare_error(
-                            e,
-                            "Cannot inspect composited media",
-                        ));
+                        return Outcome::Failed(
+                            SegmentFailure::source(media::prepare_error(
+                                e,
+                                "Cannot inspect composited media",
+                            )),
+                            None,
+                        );
                     }
                 }
             }
@@ -928,6 +1272,8 @@ impl Generator {
         let mut watermark = 0;
         let mut origin_us = segment.start_us;
         let mut pacing_error = None;
+        let mut pace = Pace::default();
+        let mut overloaded = false;
         let mut started = false;
         let mut last_watch = Instant::now();
         let mut push_failed = false;
@@ -956,19 +1302,34 @@ impl Generator {
             }),
             Video::Transcode(_) => None,
         };
-        let mut platform_stream = match (&plan.video, &platform_request) {
-            (Video::External(compositor), Some(request)) => match compositor.open(request) {
-                Ok(stream) => Some(stream),
-                Err(e) => {
-                    self.producer = Some(producer);
-                    eprintln!("[cast] compositor open failed: {e}");
-                    return Outcome::Failed(ApiError::new(
-                        409,
-                        "cast_prepare_failed",
-                        "Compositor unavailable",
-                    ));
-                }
+        let session = self.shared.session.clone();
+        let opened = Instant::now();
+        let platform_failure = std::cell::RefCell::new(None);
+        let transcode = TranscodeRecorder {
+            session: &session,
+            opened,
+            source: segment.source,
+            output: telemetry::VideoFacts {
+                width: plan.width,
+                height: plan.height,
+                fps_milli: Some(FPS.0 * 1000 / FPS.1),
+                pixel_format: Some("yuv420p"),
+                range: Some("limited"),
+                matrix: None,
             },
+            last: Default::default(),
+            first_us: Default::default(),
+        };
+        let mut platform_stream = match (&plan.video, &platform_request) {
+            (Video::External(compositor), Some(request)) => {
+                match compositor.open(request, &session) {
+                    Ok(stream) => Some(stream),
+                    Err(failure) => {
+                        self.producer = Some(producer);
+                        return Outcome::Failed(SegmentFailure::pipeline(failure), None);
+                    }
+                }
+            }
             _ => None,
         };
         let card_until = segment.until_us;
@@ -978,6 +1339,7 @@ impl Generator {
         let result = {
             let view_ref = &view;
             let mut overlay_generation = 0;
+            let mut observed = Instant::now();
             let mut next = || -> Result<Option<EncodedUnit>, ProbeError> {
                 let platform = platform_stream.as_mut().expect("external video");
                 if stop.load(Ordering::Acquire) || stream.cancellation().load(Ordering::Acquire) {
@@ -987,13 +1349,20 @@ impl Generator {
                     .publish(platform.as_mut(), overlay_generation)
                     .map_err(ProbeError::BackendFailure)?;
                 let cancelled = &stop;
-                Ok(platform
-                    .next(cancelled)
-                    .map_err(|e| {
+                let unit = platform.next(cancelled);
+                if observed.elapsed() >= Duration::from_millis(500) || !matches!(unit, Ok(Some(_)))
+                {
+                    observed = Instant::now();
+                    platform.observe();
+                }
+                Ok(unit
+                    .map_err(|failure| {
                         if cancelled.load(Ordering::Acquire) {
                             ProbeError::Cancelled
                         } else {
-                            ProbeError::BackendFailure(e)
+                            let error = ProbeError::BackendFailure(failure.to_string());
+                            *platform_failure.borrow_mut() = Some(failure);
+                            error
                         }
                     })?
                     .map(|u| EncodedUnit {
@@ -1111,6 +1480,16 @@ impl Generator {
                             );
                         }
 
+                        let behind = began
+                            .elapsed()
+                            .saturating_sub(Duration::from_micros(session_us.max(0) as u64));
+                        if source == CompositeSource::Play
+                            && pace.overloaded(behind, Instant::now())
+                        {
+                            overloaded = true;
+                            return false;
+                        }
+
                         let mut bytes = bytes.to_vec();
                         let mut next = clock;
                         let shift = splice::ticks(offset_us) - splice::ticks(first);
@@ -1123,6 +1502,9 @@ impl Generator {
                             return false;
                         }
                         clock = next;
+                        if let Some(skew) = clock.audio_minus_video_us() {
+                            session.recorder.skew(skew);
+                        }
                         if retarget && (source == CompositeSource::Play || clock.drain_silence()) {
                             stop.store(true, Ordering::Release);
                         }
@@ -1206,10 +1588,31 @@ impl Generator {
                     bit_rate: plan.bit_rate,
                     end_us,
                     overlay: (!external).then_some(&*view as _),
+                    options: TranscodeOptions {
+                        encoder: shared.transcoder.get().copied(),
+                        sps: session.signature().map_or(0, |s| s.wire()),
+                        stall_ms: ENCODER_STALL_MS,
+                        observer: (!external).then_some(&transcode as _),
+                    },
                 },
             )
         };
+        if let Some(stream) = &mut platform_stream {
+            stream.observe();
+        }
         drop(platform_stream);
+        if let (Ok(report), Video::Transcode(_)) = (&result, &self.plan.video) {
+            // The next segments continue this stream's decoder setup.
+            let _ = shared.transcoder.set(report.encoder);
+            session
+                .recorder
+                .running(None, transcode_component(report.encoder));
+        }
+        if let Some(signature) =
+            cast_compositor::select::Signature::from_wire(transcode.last.borrow().sps)
+        {
+            session.admit(signature);
+        }
         if let Some(encoder) = match (&result, &self.plan.video) {
             (Ok(report), Video::Transcode(_)) => Some(report.encoder.name().to_owned()),
             (_, Video::External(c)) => Some(c.name().to_owned()),
@@ -1238,32 +1641,70 @@ impl Generator {
             timing.total_audio_gap_us += timing.last_audio_gap_us;
             origin_us + first_audio_us.unwrap_or_default() + watermark
         });
+        session.recorder.segment_finished(watermark);
         if self.cancelled() {
             return Outcome::Cancelled;
         }
         if let Some(error) = mark_error {
-            return Outcome::Failed(error);
+            return Outcome::Failed(SegmentFailure::backend(error), generated);
+        }
+        if overloaded {
+            let failure = Failure::new(
+                FailureKind::Overloaded,
+                CodecSide::Pipeline,
+                "slower than the song",
+            );
+            return Outcome::Failed(SegmentFailure::pipeline(failure), generated);
         }
         if push_failed {
-            return Outcome::Failed(ApiError::new(
+            let error = ApiError::new(
                 409,
                 "cast_prepare_failed",
                 "Composited stream rejected data",
-            ));
+            );
+            return Outcome::Failed(SegmentFailure::backend(error), generated);
         }
         if let Some(error) = pacing_error {
-            return Outcome::Failed(error);
+            return Outcome::Failed(SegmentFailure::backend(error), generated);
         }
         match result {
             Ok(_) => Outcome::Ended,
             Err(_) if deadline.get() => Outcome::Ended,
-            Err(_) if reopen.get() => Outcome::Reopen(generated.unwrap_or(segment.start_us)),
+            Err(_) if reopen.get() => Outcome::Reopen(generated),
             Err(ProbeError::Cancelled) | Err(_) if stop.load(Ordering::Acquire) => {
                 Outcome::Retarget(generated)
             }
             Err(e) => {
-                eprintln!("[cast] composited producer failed: {e}");
-                Outcome::Failed(media::prepare_error(e, "Cannot generate composited media"))
+                let failure = platform_failure
+                    .into_inner()
+                    .or_else(|| transcode.failure());
+                Outcome::Failed(
+                    match failure {
+                        Some(failure) if failure.kind != FailureKind::Source => {
+                            SegmentFailure::pipeline(failure)
+                        }
+                        // A named or plain media error belongs to the song.
+                        Some(_) => SegmentFailure::source(media::prepare_error(
+                            e,
+                            "Cannot generate composited media",
+                        )),
+                        None if matches!(
+                            e,
+                            ProbeError::Media(_) | ProbeError::UnsupportedFormat(_)
+                        ) =>
+                        {
+                            SegmentFailure::source(media::prepare_error(
+                                e,
+                                "Cannot generate composited media",
+                            ))
+                        }
+                        None => SegmentFailure::backend(media::prepare_error(
+                            e,
+                            "Cannot generate composited media",
+                        )),
+                    },
+                    generated,
+                )
             }
         }
     }
@@ -1272,6 +1713,220 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn program(generation: u64, position_us: i64) -> Option<Machine> {
+        Some(Machine::Program {
+            generation,
+            item: "song".into(),
+            position_us,
+            retries: 0,
+        })
+    }
+    fn after(source: CompositeSource, until_us: Option<i64>) -> Finished {
+        Finished {
+            source,
+            title: (source != CompositeSource::Blank).then(|| "Song".into()),
+            until_us,
+            offset_us: 10_000_000,
+        }
+    }
+    fn undecodable() -> Outcome {
+        Outcome::Failed(
+            SegmentFailure::source(ApiError::new(409, "cast_prepare_failed", "bad media")),
+            None,
+        )
+    }
+    fn broken(position: Option<i64>) -> Outcome {
+        Outcome::Failed(
+            SegmentFailure::pipeline(Failure::new(
+                FailureKind::Stalled,
+                CodecSide::Encoder,
+                "no output",
+            )),
+            position,
+        )
+    }
+
+    /// Every card used to clear the count, so a device that could decode
+    /// nothing drained the whole queue, one failed card at a time.
+    #[test]
+    fn failed_songs_separated_by_their_cards_stop_at_the_third() {
+        let mut failures = 0;
+        let mut advanced = Vec::new();
+        for generation in 1.. {
+            let mut machine = program(generation, 0);
+            let play = after(CompositeSource::Play, None);
+            let (step, failed) = conclude(&mut machine, &mut failures, play, undecodable(), || 0);
+            if matches!(step, Step::Stop(_)) {
+                assert_eq!(failed.unwrap().1, "stop");
+                break;
+            }
+            assert_eq!(failed.unwrap().1, "skip");
+            let Some(Machine::Failed { until_us, .. }) = machine else {
+                panic!("failed card");
+            };
+            assert_eq!(until_us, 13_000_000);
+            let card = after(CompositeSource::Blank, Some(until_us));
+            let (step, _) = conclude(&mut machine, &mut failures, card, Outcome::Ended, || 0);
+            let Step::Advance(generation) = step else {
+                panic!("{step:?}");
+            };
+            assert!(machine.is_none());
+            advanced.push(generation);
+            assert!(generation < 10, "the queue drains without end");
+        }
+        assert_eq!(advanced, [1, 2]);
+    }
+
+    #[test]
+    fn a_broken_pipeline_resumes_the_same_song_before_passing_it_over() {
+        let mut machine = program(7, 1_000_000);
+        let mut failures = 0;
+        let play = || after(CompositeSource::Play, None);
+        let (step, failed) = conclude(
+            &mut machine,
+            &mut failures,
+            play(),
+            broken(Some(42_000_000)),
+            || 0,
+        );
+        assert!(matches!(step, Step::Continue));
+        assert_eq!(failed.unwrap().1, "retry");
+        assert_eq!(
+            machine,
+            Some(Machine::Program {
+                generation: 7,
+                item: "song".into(),
+                position_us: 42_000_000,
+                retries: 1
+            }),
+            "continues where the output stopped, without advancing the queue"
+        );
+        // Output after the restart settles both counts.
+        conclude(
+            &mut machine,
+            &mut failures,
+            play(),
+            Outcome::Retarget(Some(43_000_000)),
+            || 0,
+        );
+        assert_eq!(failures, 0);
+        for expected in ["retry", "skip"] {
+            let (_, failed) = conclude(&mut machine, &mut failures, play(), broken(None), || 0);
+            assert_eq!(failed.unwrap().1, expected);
+        }
+        assert!(matches!(
+            machine,
+            Some(Machine::Failed { generation: 7, .. })
+        ));
+        // The card itself fails: nothing works any more.
+        let card = after(CompositeSource::Blank, Some(13_000_000));
+        let (step, _) = conclude(&mut machine, &mut failures, card, broken(None), || 0);
+        let Step::Stop(error) = step else {
+            panic!("{step:?}");
+        };
+        assert_eq!(error.message, "composite_timeout");
+    }
+
+    #[test]
+    fn only_a_generator_that_keeps_falling_behind_is_overloaded() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let behind = Duration::from_secs;
+        // Too slow: later and later.
+        let mut pace = Pace::default();
+        assert!(!pace.overloaded(behind(0), at(0)));
+        assert!(!pace.overloaded(behind(3), at(10)));
+        assert!(!pace.overloaded(behind(4), at(19)));
+        assert!(pace.overloaded(behind(4), at(20)));
+        // A device that slept for a minute catches up and is left alone.
+        let mut pace = Pace::default();
+        for step in 0..8 {
+            let left = 60_u64.saturating_sub(step * 9);
+            assert!(!pace.overloaded(behind(left), at(100 + step * 10)));
+        }
+        // Restarting would not help: the show stops with its reason at once.
+        let mut machine = program(1, 0);
+        let failure = Failure::new(FailureKind::Overloaded, CodecSide::Pipeline, "slow");
+        let (step, _) = conclude(
+            &mut machine,
+            &mut 0,
+            after(CompositeSource::Play, None),
+            Outcome::Failed(SegmentFailure::pipeline(failure), Some(5)),
+            || 0,
+        );
+        assert!(matches!(step, Step::Stop(e) if e.message == "composite_overload"));
+    }
+
+    #[test]
+    fn cards_neither_clear_failures_nor_advance_when_retargeted() {
+        let mut failures = 2;
+        let mut machine = Some(Machine::Failed {
+            generation: 3,
+            title: "Song".into(),
+            until_us: 13_000_000,
+        });
+        let card = after(CompositeSource::Blank, Some(13_000_000));
+        let (step, _) = conclude(
+            &mut machine,
+            &mut failures,
+            card,
+            Outcome::Retarget(Some(1)),
+            || 0,
+        );
+        assert!(matches!(step, Step::Continue));
+        assert_eq!(failures, 2);
+        assert!(machine.is_some());
+        // Reopening a track that never plays is bounded as well.
+        let mut machine = program(3, 0);
+        let play = after(CompositeSource::Play, None);
+        let (step, _) = conclude(
+            &mut machine,
+            &mut failures,
+            play,
+            Outcome::Reopen(None),
+            || 0,
+        );
+        assert!(matches!(step, Step::Stop(_)));
+    }
+
+    #[test]
+    fn a_finished_song_counts_down_once_and_advances_once() {
+        let mut failures = 1;
+        let mut machine = program(5, 0);
+        let play = after(CompositeSource::Play, None);
+        let (step, _) = conclude(&mut machine, &mut failures, play, Outcome::Ended, || 4);
+        assert!(matches!(step, Step::Finish(5)));
+        assert_eq!(failures, 0);
+        assert_eq!(
+            machine,
+            Some(Machine::Transition {
+                generation: 5,
+                until_us: 14_000_000,
+                advance: true
+            })
+        );
+        let card = after(CompositeSource::Blank, Some(14_000_000));
+        let (step, _) = conclude(&mut machine, &mut failures, card, Outcome::Ended, || 4);
+        assert!(matches!(step, Step::Advance(5)));
+        assert!(machine.is_none());
+        // Without a delay the song advances directly; a manual countdown
+        // already did, and a waiting card without a deadline never does.
+        let mut machine = program(6, 0);
+        let play = after(CompositeSource::Play, None);
+        let (step, _) = conclude(&mut machine, &mut failures, play, Outcome::Ended, || 0);
+        assert!(matches!(step, Step::Advance(6)));
+        for (advance, until_us) in [(false, Some(1)), (true, None)] {
+            let mut machine = Some(Machine::Transition {
+                generation: 6,
+                until_us: 1,
+                advance,
+            });
+            let card = after(CompositeSource::Blank, until_us);
+            let (step, _) = conclude(&mut machine, &mut failures, card, Outcome::Ended, || 0);
+            assert!(matches!(step, Step::Continue));
+        }
+    }
 
     #[test]
     fn countdown_starts_at_remaining_seconds_before_mux_and_never_flashes_zero() {
@@ -1457,6 +2112,7 @@ mod tests {
                     bit_rate: 600_000,
                     end_us: 3_000_000,
                     overlay: Some(&view),
+                    options: Default::default(),
                 },
             )
             .unwrap();
@@ -1467,6 +2123,204 @@ mod tests {
             decoded_countdown_changes(ts, &references),
             [(0, 3), (30, 2), (60, 1)]
         );
+    }
+
+    /// One transcode of `video` with the given notices, as the show runs it.
+    fn measured(
+        probe: &LibavMetadataProbe,
+        [video, audio]: [&std::path::Path; 2],
+        (width, height): (u32, u32),
+        end_us: i64,
+        (count, changing): (usize, bool),
+        (timing, regional): (bool, bool),
+        options: TranscodeOptions<'_>,
+    ) -> (
+        Result<(), ProbeError>,
+        Vec<u8>,
+        telemetry::Report,
+        Option<Failure>,
+    ) {
+        let session = Arc::new(Session::new(telemetry::Recorder::new(timing)));
+        let view = &overlay::View::new(notices(count), Arc::new(|_| None), width, height)
+            .observed_by(session.clone())
+            .regional(regional);
+        let hub = view.hub().clone();
+        let mut packets = 0;
+        let observer = TranscodeRecorder {
+            session: &session,
+            opened: Instant::now(),
+            source: CompositeSource::Play,
+            output: telemetry::VideoFacts {
+                width,
+                height,
+                ..Default::default()
+            },
+            last: Default::default(),
+            first_us: Default::default(),
+        };
+        let mut ts = Vec::new();
+        let result = probe.render_composited_ts_with_events(
+            Some(video),
+            &[audio],
+            0,
+            &AtomicBool::new(false),
+            &mut |event| {
+                if let Event::Data { bytes, .. } = event {
+                    ts.extend_from_slice(bytes);
+                    // Someone keeps turning the volume: one card changes.
+                    packets += 1;
+                    if changing && packets % 8 == 0 {
+                        hub.set(notice_model(count, &format!("{}%", packets / 8 % 100)));
+                    }
+                }
+                true
+            },
+            &mut || Ok(neutral_control()),
+            Composite {
+                video: CompositeVideo::Transcode {
+                    codec: TranscodeCodec::Mpeg2,
+                    width,
+                    height,
+                },
+                source: CompositeSource::Play,
+                fps: FPS,
+                bit_rate: 7_500_000,
+                end_us,
+                overlay: Some(view),
+                options: TranscodeOptions {
+                    observer: Some(&observer),
+                    ..options
+                },
+            },
+        );
+        session.recorder.segment_finished(end_us);
+        let failure = observer.failure();
+        (result.map(|_| ()), ts, session.recorder.report(), failure)
+    }
+    fn notices(count: usize) -> Arc<overlay::Hub> {
+        let hub = Arc::new(overlay::Hub::default());
+        hub.set(notice_model(count, "80%"));
+        hub
+    }
+    /// A corner toast, then one or two operation cards at the far edge.
+    fn notice_model(count: usize, volume: &str) -> overlay::Model {
+        let entry = |key: &str, value: &str| overlay::Feedback {
+            key: key.into(),
+            label: "音量".into(),
+            value: value.into(),
+            expires_at_ms: u64::MAX,
+        };
+        overlay::Model {
+            toast: (count > 0).then(|| overlay::Toast {
+                key: "toast".into(),
+                label: "新点歌".into(),
+                title: "性能基线 Baseline ベースライン".into(),
+                expires_at_ms: u64::MAX,
+            }),
+            feedback: [entry("volume", volume), entry("pitch", "+2")]
+                .into_iter()
+                .take(count.saturating_sub(1))
+                .collect(),
+            labels: None,
+        }
+    }
+
+    /// Also the repeatable baseline of this path: `BILIKARA_BASELINE_VIDEO`,
+    /// `_AUDIO`, `_SIZE` (1280x720) and `_SECONDS` measure a real song, and
+    /// every run prints one JSON line. See docs/purek-media-output.md.
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn pipeline_facts_describe_a_real_transcode_without_changing_it() {
+        let probe = media::probe().unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures");
+        let input = |name: &str, fixture: &str| {
+            std::env::var_os(name).map_or_else(|| fixtures.join(fixture), Into::into)
+        };
+        let video = input("BILIKARA_BASELINE_VIDEO", "keyframes-30s.mp4");
+        let audio = input("BILIKARA_BASELINE_AUDIO", "audio-30s.m4a");
+        let real = std::env::var_os("BILIKARA_BASELINE_VIDEO").is_some();
+        let size = std::env::var("BILIKARA_BASELINE_SIZE").ok().and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        });
+        let size = size.unwrap_or(if real { (1280, 720) } else { (320, 180) });
+        let seconds = std::env::var("BILIKARA_BASELINE_SECONDS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(4);
+        let regional = std::env::var_os("BILIKARA_CAST_LAYERS").is_none_or(|v| v != "off");
+        for (count, changing) in [(0, false), (1, false), (3, false), (3, true)] {
+            let run = |timing, regional| {
+                let begun = Instant::now();
+                let (result, ts, report, failure) = measured(
+                    &probe,
+                    [&video, &audio],
+                    size,
+                    seconds * 1_000_000,
+                    (count, changing),
+                    (timing, regional),
+                    TranscodeOptions::default(),
+                );
+                result.unwrap();
+                assert_eq!(failure, None);
+                (ts, report, begun.elapsed())
+            };
+            let (ts, report, elapsed) = run(true, regional);
+            println!(
+                "BASELINE {}",
+                serde_json::json!({
+                    "notices": count, "changing": changing, "size": [size.0, size.1], "media_ms": seconds * 1000,
+                    "wall_ms": elapsed.as_millis() as u64, "profile": if cfg!(debug_assertions) {"debug"} else {"release"},
+                    "report": report,
+                })
+            );
+            assert!(report.counters.full_frame_copies.is_some());
+            assert_eq!(
+                report.counters.gpu_readbacks, None,
+                "not applicable, not zero"
+            );
+            if changing {
+                assert!(report.counters.overlay_updates > 5);
+            } else {
+                assert_eq!(report.counters.overlay_updates, u64::from(count > 0));
+            }
+            assert!(report.timings["encode"].unwrap().steady.unwrap().samples > 0);
+            assert!(report.timings["decode"].unwrap().startup.unwrap().samples > 0);
+            assert_eq!(report.timings["compose"].is_some(), count > 0);
+            assert_eq!(report.timings["overlay_raster"].is_some(), count > 0);
+            assert_eq!(report.timings["submit"], None);
+            assert!(report.input.unwrap().width > 0);
+            assert_eq!(report.decoder.unwrap().acceleration, "software");
+            if !real {
+                assert_eq!(report.counters.frames, seconds as u64 * 30);
+                assert_eq!(report.counters.unexpected_drops, 0);
+                assert_eq!(report.encoded_fps_milli, Some(30_000));
+                let (untimed, silent, _) = run(false, true);
+                assert!(ts == untimed, "measuring must not change one byte");
+                let (whole, full, _) = run(true, false);
+                assert!(ts == whole, "regions must not change one byte");
+                if count > 1 {
+                    let (few, all) = (report.counters, full.counters);
+                    assert!(few.overlay_pixels * 4 < all.overlay_pixels);
+                    assert!(few.blended_pixels.unwrap() * 4 < all.blended_pixels.unwrap());
+                }
+                assert!(silent.timings.values().all(Option::is_none));
+                assert_eq!(silent.counters.frames, report.counters.frames);
+            }
+        }
+        // Media the companion cannot read is named as such, not as a codec.
+        let (result, ts, _, failure) = measured(
+            &probe,
+            [&audio, &audio],
+            size,
+            1_000_000,
+            (0, false),
+            (true, true),
+            TranscodeOptions::default(),
+        );
+        assert!(result.is_err() && ts.is_empty());
+        assert_eq!(failure.unwrap().kind, FailureKind::Source);
     }
 
     #[test]

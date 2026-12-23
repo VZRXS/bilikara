@@ -56,6 +56,13 @@ impl SegmentClock {
         }
     }
 
+    /// Audio already sent minus the newest picture's time. Positive while the
+    /// audio that belongs to a picture precedes it, as L2 requires.
+    pub(super) fn audio_minus_video_us(&self) -> Option<i64> {
+        self.first_audio?;
+        Some(micros(self.audio_end - self.video_pts?))
+    }
+
     pub(super) fn end_us(&self, offset_us: i64) -> Option<i64> {
         // L2 sends priming AAC before the first picture; Events keeps that
         // whole prefix. Without AAC no playable picture was committed (e.g.

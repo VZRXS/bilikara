@@ -1,0 +1,542 @@
+//! Runs a platform codec pipeline with the shared component policy: starts
+//! the best pair, requires a real key picture, and on a typed failure
+//! releases everything before the next bounded attempt. The platform only
+//! lists its codecs and runs the pair it is given.
+use super::failure::{Failure, FailureKind, component_name, side_code};
+use super::telemetry::{AttemptFacts, Component, Recorder, StreamFacts};
+use super::{Compositor, Countdown, Request, Source, Stream, Unit};
+use bilikara_rust::codec_selection::{
+    Attempt, CodecCandidate, CodecFault, CodecSide, next_pair, rank,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Codecs for one request, in the platform's own order.
+#[derive(Clone, Debug, Default)]
+pub struct Candidates {
+    pub decoders: Vec<CodecCandidate>,
+    pub encoders: Vec<CodecCandidate>,
+}
+
+#[derive(Debug)]
+pub enum Poll {
+    Unit(Unit),
+    Ended,
+    /// Nothing within the wait.
+    Pending,
+}
+
+/// One started pipeline. Dropping it releases its codecs and surfaces.
+pub trait CodecStream: Send {
+    fn poll(&mut self, wait: Duration) -> Result<Poll, Failure>;
+    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String>;
+    fn facts(&mut self) -> StreamFacts {
+        StreamFacts::default()
+    }
+}
+
+pub trait CodecPlatform: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn candidates(&self, request: &Request) -> Result<Candidates, Failure>;
+    fn start(
+        &self,
+        request: &Request,
+        decoder: Option<&CodecCandidate>,
+        encoder: &CodecCandidate,
+    ) -> Result<Box<dyn CodecStream>, Failure>;
+}
+
+/// Profile and level of an H.264 stream; the size is fixed per output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Signature {
+    pub profile: u8,
+    pub level: u8,
+}
+impl Signature {
+    /// From the first SPS of an Annex B key unit.
+    pub(crate) fn parse(unit: &[u8]) -> Option<Self> {
+        unit.windows(7)
+            .find(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7)
+            .map(|w| Self {
+                profile: w[4],
+                level: w[6],
+            })
+    }
+    /// A decoder set up for `published` also decodes this: the same profile
+    /// at no higher level.
+    fn continues(self, published: Self) -> bool {
+        self.profile == published.profile && self.level <= published.level
+    }
+    /// The companion's `0xPPLL`; zero means it has none.
+    pub(crate) fn from_wire(value: u32) -> Option<Self> {
+        (value != 0).then_some(Self {
+            profile: (value >> 8) as u8,
+            level: value as u8,
+        })
+    }
+    pub(crate) fn wire(self) -> u32 {
+        u32::from(self.profile) << 8 | u32::from(self.level)
+    }
+}
+
+/// What one published output has to remember between its segments.
+#[derive(Default)]
+pub struct Session {
+    pub recorder: Recorder,
+    state: Mutex<Memory>,
+}
+#[derive(Default)]
+struct Memory {
+    /// Of the first key picture: the receiver's decoder was set up with it.
+    signature: Option<Signature>,
+    encoder: Option<String>,
+    suspects: Vec<String>,
+}
+impl Session {
+    pub fn new(recorder: Recorder) -> Self {
+        Self {
+            recorder,
+            state: Mutex::default(),
+        }
+    }
+    fn with<T>(&self, action: impl FnOnce(&mut Memory) -> T) -> T {
+        action(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    pub(crate) fn signature(&self) -> Option<Signature> {
+        self.with(|m| m.signature)
+    }
+    /// Records the first signature; later ones must continue it.
+    pub(crate) fn admit(&self, signature: Signature) -> bool {
+        self.with(|m| signature.continues(*m.signature.get_or_insert(signature)))
+    }
+    fn suspect(&self, component: &str) {
+        self.with(|m| {
+            if m.suspects.len() < 16 && !m.suspects.iter().any(|name| name == component) {
+                m.suspects.push(component.to_owned());
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Longest single wait; cancellation is observed between waits.
+    pub poll: Duration,
+    /// Until one pair's first key picture.
+    pub first: Duration,
+    /// All attempts of one stream together.
+    pub start: Duration,
+    /// Without output once a stream is running.
+    pub stall: Duration,
+    /// Before repeating a pair that lacked resources.
+    pub backoff: Duration,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            poll: Duration::from_millis(200),
+            first: Duration::from_secs(4),
+            start: Duration::from_secs(8),
+            stall: Duration::from_secs(5),
+            backoff: Duration::from_millis(250),
+        }
+    }
+}
+
+pub struct Selecting<P> {
+    platform: Arc<P>,
+    limits: Limits,
+}
+impl<P: CodecPlatform + 'static> Selecting<P> {
+    pub fn new(platform: P) -> Self {
+        Self::with_limits(platform, Limits::default())
+    }
+    pub fn with_limits(platform: P, limits: Limits) -> Self {
+        Self {
+            platform: Arc::new(platform),
+            limits,
+        }
+    }
+}
+impl<P: CodecPlatform + 'static> Compositor for Selecting<P> {
+    fn name(&self) -> &'static str {
+        self.platform.name()
+    }
+    fn open(&self, request: &Request, session: &Arc<Session>) -> Result<Box<dyn Stream>, Failure> {
+        let Candidates { decoders, encoders } = self.platform.candidates(request)?;
+        let (suspects, pinned) = session.with(|m| (m.suspects.clone(), m.encoder.clone()));
+        let mut order = rank(&encoders, &suspects);
+        // The published stream continues on its own encoder when it can.
+        if let Some(at) = pinned.and_then(|name| {
+            order
+                .iter()
+                .position(|i| encoders[*i].name == name && !suspects.contains(&name))
+        }) {
+            order[..=at].rotate_right(1);
+        }
+        let pick = |list: Vec<CodecCandidate>, order: Vec<usize>| -> Vec<CodecCandidate> {
+            order.into_iter().map(|i| list[i].clone()).collect()
+        };
+        let encoders = pick(encoders, order);
+        let decoders = (request.source != Source::Blank).then(|| {
+            let order = rank(&decoders, &suspects);
+            pick(decoders, order)
+        });
+        if encoders.is_empty() {
+            return Err(Failure::new(
+                FailureKind::Initialization,
+                CodecSide::Encoder,
+                "no usable encoder",
+            ));
+        }
+        if decoders.as_ref().is_some_and(Vec::is_empty) {
+            // Nothing here decodes this file; other songs may still play.
+            return Err(Failure::new(
+                FailureKind::Source,
+                CodecSide::Decoder,
+                "no usable decoder",
+            ));
+        }
+        Ok(Box::new(SelectingStream {
+            platform: self.platform.clone(),
+            request: request.clone(),
+            session: session.clone(),
+            limits: self.limits,
+            decoders,
+            encoders,
+            attempts: Vec::new(),
+            opened: Instant::now(),
+            overlay: None,
+            active: None,
+            ended: false,
+            failure: None,
+        }))
+    }
+}
+
+struct Active {
+    stream: Box<dyn CodecStream>,
+    decoder: Option<usize>,
+    encoder: usize,
+    started: Instant,
+    /// Time spent waiting for output; the muxer's own pauses do not count.
+    waited: Duration,
+    confirmed: bool,
+}
+
+struct SelectingStream<P> {
+    platform: Arc<P>,
+    request: Request,
+    session: Arc<Session>,
+    limits: Limits,
+    decoders: Option<Vec<CodecCandidate>>,
+    encoders: Vec<CodecCandidate>,
+    attempts: Vec<Attempt>,
+    opened: Instant,
+    /// Kept only until a pair is confirmed, to replay it on the next one.
+    overlay: Option<(Vec<u8>, Option<Countdown>)>,
+    active: Option<Active>,
+    ended: bool,
+    failure: Option<Failure>,
+}
+
+fn sleep(duration: Duration, cancelled: &AtomicBool) {
+    let until = Instant::now() + duration;
+    while !cancelled.load(Ordering::Acquire) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
+    }
+}
+
+impl<P: CodecPlatform> SelectingStream<P> {
+    fn component(&self, side: CodecSide, decoder: Option<usize>, encoder: usize) -> Option<String> {
+        match side {
+            CodecSide::Decoder => Some(self.decoders.as_ref()?[decoder?].name.clone()),
+            CodecSide::Encoder => Some(self.encoders[encoder].name.clone()),
+            CodecSide::Pipeline => None,
+        }
+    }
+
+    fn record(&self, decoder: Option<usize>, encoder: usize, started: Instant) -> AttemptFacts {
+        let name = |side| {
+            self.component(side, decoder, encoder)
+                .map(|name| component_name(&name))
+        };
+        AttemptFacts {
+            at_ms: 0,
+            decoder: name(CodecSide::Decoder),
+            encoder: name(CodecSide::Encoder).unwrap_or_default(),
+            outcome: "running",
+            side: None,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            release_ms: None,
+        }
+    }
+
+    /// An attempt ended before it was usable: release it, then remember why.
+    fn retire(
+        &mut self,
+        failure: Failure,
+        decoder: Option<usize>,
+        encoder: usize,
+        started: Instant,
+        stream: Option<Box<dyn CodecStream>>,
+    ) {
+        let mut facts = self.record(decoder, encoder, started);
+        facts.outcome = failure.kind.code();
+        facts.side = Some(side_code(failure.side));
+        if let Some(stream) = stream {
+            let releasing = Instant::now();
+            drop(stream);
+            facts.release_ms = Some(releasing.elapsed().as_millis() as u64);
+        }
+        self.session.recorder.attempt(facts);
+        // Later segments of this output start with its peers instead.
+        if !matches!(
+            failure.kind,
+            FailureKind::Resources | FailureKind::GpuContextLost | FailureKind::Source
+        ) && let Some(name) = self.component(failure.side, decoder, encoder)
+        {
+            self.session.suspect(&name);
+        }
+        eprintln!("[cast] compositor attempt failed: {failure}");
+        self.attempts.push(Attempt {
+            decoder,
+            encoder,
+            side: failure.side,
+            fault: failure.kind.fault(),
+        });
+        self.failure = Some(failure);
+    }
+
+    fn start(&mut self, cancelled: &AtomicBool) -> Result<(), Failure> {
+        let exhausted = |failure: &mut Option<Failure>| {
+            failure.take().unwrap_or_else(|| {
+                Failure::new(
+                    FailureKind::Initialization,
+                    CodecSide::Pipeline,
+                    "no codec pair",
+                )
+            })
+        };
+        if !self.attempts.is_empty() && self.opened.elapsed() >= self.limits.start {
+            return Err(exhausted(&mut self.failure));
+        }
+        let Some((decoder, encoder)) = next_pair(
+            self.decoders.as_ref().map(Vec::len),
+            self.encoders.len(),
+            &self.attempts,
+        ) else {
+            return Err(exhausted(&mut self.failure));
+        };
+        if self.attempts.last().is_some_and(|last| {
+            matches!(last.fault, CodecFault::Resources | CodecFault::ContextLost)
+        }) {
+            sleep(self.limits.backoff, cancelled);
+            if cancelled.load(Ordering::Acquire) {
+                return Err(Failure::cancelled());
+            }
+        }
+        let started = Instant::now();
+        let opened = self.platform.start(
+            &self.request,
+            decoder.map(|i| &self.decoders.as_ref().expect("decoders")[i]),
+            &self.encoders[encoder],
+        );
+        let mut stream = match opened {
+            Ok(stream) => stream,
+            Err(failure) => {
+                self.retire(failure, decoder, encoder, started, None);
+                return Ok(());
+            }
+        };
+        if let Some((rgba, countdown)) = &self.overlay
+            && let Err(detail) = stream.set_overlay(rgba, countdown.as_ref())
+        {
+            let failure = Failure::new(FailureKind::Backend, CodecSide::Pipeline, detail);
+            self.retire(failure, decoder, encoder, started, Some(stream));
+            return Ok(());
+        }
+        self.active = Some(Active {
+            stream,
+            decoder,
+            encoder,
+            started,
+            waited: Duration::ZERO,
+            confirmed: false,
+        });
+        Ok(())
+    }
+
+    /// The first key picture of a pair, or a later one: is it continuable?
+    fn admit(&mut self, unit: &Unit) -> Result<(), Failure> {
+        let active = self.active.as_mut().expect("active pair");
+        if !unit.key {
+            return if active.confirmed {
+                Ok(())
+            } else {
+                Err(Failure::new(
+                    FailureKind::Backend,
+                    CodecSide::Encoder,
+                    "stream does not start with a key picture",
+                ))
+            };
+        }
+        let signature = Signature::parse(&unit.data).ok_or_else(|| {
+            Failure::new(
+                FailureKind::Backend,
+                CodecSide::Encoder,
+                "key picture without parameter sets",
+            )
+        })?;
+        if !self.session.admit(signature) {
+            return Err(Failure::new(
+                FailureKind::IncompatibleParameters,
+                CodecSide::Encoder,
+                "another profile or a higher level than the published stream",
+            ));
+        }
+        if !active.confirmed {
+            active.confirmed = true;
+            let (decoder, encoder, started) = (active.decoder, active.encoder, active.started);
+            self.overlay = None;
+            let name = self.encoders[encoder].name.clone();
+            self.session.with(|m| m.encoder = Some(name));
+            self.session.recorder.running(
+                decoder.map(|i| Component::from(&self.decoders.as_ref().expect("decoders")[i])),
+                Component::from(&self.encoders[encoder]),
+            );
+            self.session
+                .recorder
+                .attempt(self.record(decoder, encoder, started));
+        }
+        Ok(())
+    }
+
+    /// Ends the pair: the next attempt when it never worked, otherwise a
+    /// failure of the segment, whose next start avoids this component.
+    fn fail(&mut self, mut failure: Failure) -> Result<(), Failure> {
+        let mut active = self.active.take().expect("active pair");
+        let facts = active.stream.facts();
+        if failure.side == CodecSide::Pipeline
+            && matches!(
+                failure.kind,
+                FailureKind::FirstFrameTimeout | FailureKind::Stalled
+            )
+        {
+            // Nothing decoded yet points at the decoder, otherwise at the
+            // encoder. A running pipeline does not say which side stopped.
+            if !active.confirmed {
+                failure.side = if active.decoder.is_some() && facts.marks.first_decoded_us.is_none()
+                {
+                    CodecSide::Decoder
+                } else {
+                    CodecSide::Encoder
+                };
+            }
+        }
+        if failure.component.is_none() {
+            failure.component = self
+                .component(failure.side, active.decoder, active.encoder)
+                .map(|name| component_name(&name));
+        }
+        self.session
+            .recorder
+            .absorb(facts, active.started, "latency");
+        if !active.confirmed && failure.kind != FailureKind::Cancelled {
+            self.retire(
+                failure,
+                active.decoder,
+                active.encoder,
+                active.started,
+                Some(active.stream),
+            );
+            return Ok(());
+        }
+        drop(active.stream);
+        if !matches!(
+            failure.kind,
+            FailureKind::Resources | FailureKind::Source | FailureKind::Cancelled
+        ) && let Some(name) = self.component(failure.side, active.decoder, active.encoder)
+        {
+            self.session.suspect(&name);
+        }
+        Err(failure)
+    }
+}
+
+impl<P: CodecPlatform> Stream for SelectingStream<P> {
+    fn next(&mut self, cancelled: &AtomicBool) -> Result<Option<Unit>, Failure> {
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(Failure::cancelled());
+            }
+            if self.ended {
+                return Ok(None);
+            }
+            let Some(active) = self.active.as_mut() else {
+                self.start(cancelled)?;
+                continue;
+            };
+            let polled = Instant::now();
+            let result = active.stream.poll(self.limits.poll);
+            active.waited += polled.elapsed();
+            let (waited, confirmed) = (active.waited, active.confirmed);
+            match result {
+                Ok(Poll::Unit(unit)) => {
+                    active.waited = Duration::ZERO;
+                    let admitted = self.admit(&unit);
+                    match admitted {
+                        Ok(()) => return Ok(Some(unit)),
+                        Err(failure) => self.fail(failure)?,
+                    }
+                }
+                Ok(Poll::Ended) => self.ended = true,
+                Ok(Poll::Pending) => {
+                    let (limit, kind) = if confirmed {
+                        (self.limits.stall, FailureKind::Stalled)
+                    } else {
+                        let left = self.limits.start.saturating_sub(self.opened.elapsed());
+                        (
+                            self.limits.first.min(left.max(self.limits.poll)),
+                            FailureKind::FirstFrameTimeout,
+                        )
+                    };
+                    if waited >= limit {
+                        self.fail(Failure::new(
+                            kind,
+                            CodecSide::Pipeline,
+                            format!("no output for {} ms", waited.as_millis()),
+                        ))?;
+                    }
+                }
+                Err(failure) => self.fail(failure)?,
+            }
+        }
+    }
+    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String> {
+        if !self.active.as_ref().is_some_and(|a| a.confirmed) {
+            self.overlay = Some((rgba.to_vec(), countdown.cloned()));
+        }
+        match &mut self.active {
+            Some(active) => active.stream.set_overlay(rgba, countdown),
+            None => Ok(()),
+        }
+    }
+    fn observe(&mut self) {
+        if let Some(active) = &mut self.active {
+            let facts = active.stream.facts();
+            self.session
+                .recorder
+                .absorb(facts, active.started, "latency");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "select_tests.rs"]
+mod tests;
