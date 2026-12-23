@@ -22,6 +22,7 @@ enum {
     TEST_GPU_FINE, TEST_GPU_ABSENT, TEST_GPU_NO_DECODER, TEST_GPU_SOFTWARE_DECODER, TEST_GPU_DEEP_DECODER,
     TEST_GPU_UPLOAD_LOST, TEST_GPU_COMPOSE_LOST, TEST_GPU_FINISH_LOST, TEST_GPU_COMPOSE_MEMORY,
     TEST_GPU_POOL_EMPTY, TEST_GPU_LATE, TEST_GPU_CANCELLED,
+    TEST_GPU_SOURCE_REFUSED, TEST_GPU_NO_INPUTS, TEST_GPU_TO_LOST, TEST_GPU_FROM_LOST, TEST_ENCODER_REFUSES, TEST_ENCODER_BREAKS, TEST_ENCODER_STALLS,
 };
 typedef struct {
     uint32_t encoders; /* TEST_L2_* that open; 0 leaves the real registry alone */
@@ -29,7 +30,8 @@ typedef struct {
     uint32_t delay;    /* pictures kept inside before the first packet */
     uint32_t delay_us; /* and time until a picture's packet is out */
     uint32_t gpu;      /* the backend exists */
-    uint32_t fault, fault_at;
+    uint32_t fault, fault_at, once; /* once: the next device works */
+    uint32_t decoded_at;            /* fault_at in decoded pictures */
     uint32_t crop;     /* left and top cropping of decoded textures */
     int *cancel;
 } TestL2;
@@ -40,6 +42,7 @@ typedef struct {
     uint32_t gpu_opened, composed, decoded, uploads, waits;
     uint32_t most_outputs;    /* textures of the output pool in use at once */
     uint32_t panels;          /* of the picture composed last */
+    uint32_t sent_up, read_back, pools; /* whole pictures, input pools made */
 } TestL2Seen;
 static TestL2 test_l2;
 static TestL2Seen test_l2_seen;
@@ -52,13 +55,14 @@ typedef struct {
     uint8_t *planes[2];
 } TestTexture;
 static int test_outputs, test_decoded; /* alive */
+static int test_gpu_faulty(uint32_t fault);
 
 typedef struct {
     AVPacket *queue[64];
     const TestTexture *textures[64]; /* not a frame reference: see test_send_frame */
     int64_t pts[64], since[64];
     unsigned head, tail;
-    int draining;
+    int draining, hardware;
     uint32_t sps, pictures;
 } TestEncoder;
 static const AVCodec test_encoder = {.name = "h264_mf", .type = AVMEDIA_TYPE_VIDEO, .id = AV_CODEC_ID_H264};
@@ -91,7 +95,7 @@ static int test_open_codec(AVCodecContext *c, const AVCodec *codec, AVDictionary
     TestEncoder *e = test_encoder_of(c);
     if (!e) return avcodec_open2(c, codec, options);
     const int hardware = av_dict_get(*options, "hw_encoding", NULL, 0) != NULL;
-    const uint32_t kind = !hardware ? TEST_L2_SOFTWARE_I420 : c->pix_fmt == AV_PIX_FMT_D3D11 ? TEST_L2_HARDWARE_TEXTURE :
+    const uint32_t kind = !hardware ? TEST_L2_SOFTWARE_I420 : c->pix_fmt == AV_PIX_FMT_D3D11 || c->pix_fmt == AV_PIX_FMT_VIDEOTOOLBOX ? TEST_L2_HARDWARE_TEXTURE :
         c->pix_fmt == AV_PIX_FMT_NV12 ? TEST_L2_HARDWARE_NV12 : TEST_L2_HARDWARE_I420;
     av_assert0(hardware || c->pix_fmt == AV_PIX_FMT_YUV420P);
     av_assert0((kind == TEST_L2_HARDWARE_TEXTURE) == (c->hw_frames_ctx && c->sw_pix_fmt == AV_PIX_FMT_NV12));
@@ -99,7 +103,7 @@ static int test_open_codec(AVCodecContext *c, const AVCodec *codec, AVDictionary
     ++test_l2_seen.tried;
     if (!(test_l2.encoders & kind)) return AVERROR_EXTERNAL; /* "format negotiation failed" */
     test_l2_seen.opened = kind;
-    e->sps = test_l2.sps ? test_l2.sps : 100u << 8 | 40;
+    e->sps = test_l2.sps ? test_l2.sps : 100u << 8 | 40; e->hardware = hardware;
     return 0;
 }
 
@@ -175,11 +179,25 @@ static AVPacket *test_encode(uint32_t sps, uint32_t number, const AVFrame *f) {
     p->pts = p->dts = f->pts; p->duration = 1; p->flags = AV_PKT_FLAG_KEY;
     return p;
 }
+/* A picture of a real backend, which only libavutil can read here. */
+static AVPacket *test_encode_real(uint32_t sps, uint32_t number, const AVFrame *f) {
+    AVFrame *memory = av_frame_alloc();
+    av_assert0(memory);
+    memory->format = AV_PIX_FMT_NV12;
+    av_assert0(av_hwframe_transfer_data(memory, f, 0) >= 0 && av_frame_copy_props(memory, f) >= 0);
+    AVPacket *p = test_encode(sps, number, memory);
+    av_frame_free(&memory);
+    return p;
+}
 static int test_send_frame(AVCodecContext *c, const AVFrame *f) {
     TestEncoder *e = test_encoder_of(c);
     if (!e) return avcodec_send_frame(c, f);
     if (e->draining) return AVERROR_EOF;
     if (!f) { e->draining = 1; return 0; }
+    /* Only the hardware encoder does any of this. */
+    if (e->hardware && test_l2.fault == TEST_ENCODER_REFUSES && !e->pictures) return AVERROR_EXTERNAL;
+    if (e->hardware && test_gpu_faulty(TEST_ENCODER_BREAKS)) return AVERROR_EXTERNAL;
+    if (e->hardware && test_l2.fault == TEST_ENCODER_STALLS) return AVERROR(EAGAIN);
     if ((!test_l2.delay_us && e->tail - e->head > test_l2.delay) || e->tail - e->head == 64) return AVERROR(EAGAIN);
     av_assert0(f->format == c->pix_fmt && f->width == c->width && f->height == c->height);
     const unsigned n = e->tail++ % 64;
@@ -187,7 +205,7 @@ static int test_send_frame(AVCodecContext *c, const AVFrame *f) {
      * only named to the transform, which reads it later, and the frame that
      * keeps it out of the pool is dropped at once. */
     if (f->format == AV_PIX_FMT_D3D11) { e->textures[n] = (const TestTexture *)f->data[0]; e->pts[n] = f->pts; }
-    else e->queue[n] = test_encode(e->sps, e->pictures++, f);
+    else e->queue[n] = (f->format == AV_PIX_FMT_VIDEOTOOLBOX ? test_encode_real : test_encode)(e->sps, e->pictures++, f);
     e->since[n] = av_gettime_relative();
     ++test_l2_seen.pictures;
     return 0;
@@ -229,7 +247,8 @@ static AVBufferRef *test_texture(int width, int height, int output) {
     av_assert0(ref);
     return ref;
 }
-typedef struct { int width, height; AVBufferRef *free[16]; int idle; } TestPool;
+/* The library's context first, so that a frame of either pool describes itself. */
+typedef struct { AVHWFramesContext frames; int width, height, output; AVBufferRef *free[16]; int idle; } TestPool;
 typedef struct { AVBufferRef *pool, *texture; } TestLease;
 static void test_pool_free(void *opaque, uint8_t *data) {
     TestPool *pool = (TestPool *)data;
@@ -242,27 +261,57 @@ static void test_lease_free(void *opaque, uint8_t *data) {
     TestLease *lease = opaque;
     TestPool *pool = (TestPool *)lease->pool->data;
     (void)data;
-    --test_outputs;
+    --*(pool->output ? &test_outputs : &test_decoded);
     av_assert0(pool->idle < 16);
     pool->free[pool->idle++] = lease->texture;
     av_buffer_unref(&lease->pool);
     av_free(lease);
 }
+static AVBufferRef *test_pool(int width, int height, int output) {
+    TestPool *pool = av_mallocz(sizeof(*pool));
+    av_assert0(pool);
+    pool->width = pool->frames.width = width; pool->height = pool->frames.height = height; pool->output = output;
+    pool->frames.format = AV_PIX_FMT_D3D11; pool->frames.sw_format = AV_PIX_FMT_NV12;
+    AVBufferRef *ref = av_buffer_create((uint8_t *)pool, sizeof(*pool), test_pool_free, NULL, 0);
+    av_assert0(ref);
+    return ref;
+}
 static int test_frame_buffer(AVBufferRef *outputs, AVFrame *f, int flags) {
-    if (test_l2.fault == TEST_GPU_POOL_EMPTY && test_l2_seen.composed == test_l2.fault_at) return AVERROR(ENOMEM);
+    if (!test_l2.gpu) return av_hwframe_get_buffer(outputs, f, flags);
     TestPool *pool = (TestPool *)outputs->data;
+    if (pool->output && test_l2.fault == TEST_GPU_POOL_EMPTY && test_l2_seen.composed == test_l2.fault_at) return AVERROR(ENOMEM);
     TestLease *lease = av_mallocz(sizeof(*lease));
     (void)flags;
     av_assert0(lease);
     lease->pool = av_buffer_ref(outputs);
     /* Oldest first would hide an early return; take the newest. */
-    lease->texture = pool->idle ? pool->free[--pool->idle] : test_texture(pool->width, pool->height, 1);
+    lease->texture = pool->idle ? pool->free[--pool->idle] : test_texture(pool->width, pool->height, pool->output);
     TestTexture *t = (TestTexture *)lease->texture->data;
     ++t->used;
     f->buf[0] = av_buffer_create((uint8_t *)t, sizeof(*t), test_lease_free, lease, 0);
-    av_assert0(lease->pool && f->buf[0]);
+    f->hw_frames_ctx = av_buffer_ref(outputs);
+    av_assert0(lease->pool && f->buf[0] && f->hw_frames_ctx);
     f->data[0] = (uint8_t *)t; f->format = AV_PIX_FMT_D3D11; f->width = pool->width; f->height = pool->height;
-    if ((uint32_t)++test_outputs > test_l2_seen.most_outputs) test_l2_seen.most_outputs = (uint32_t)test_outputs;
+    if (!pool->output) ++test_decoded;
+    else if ((uint32_t)++test_outputs > test_l2_seen.most_outputs) test_l2_seen.most_outputs = (uint32_t)test_outputs;
+    return 0;
+}
+/* libavutil's rules: one side is a frame of a pool, the other one memory in
+ * exactly the pool's layout and no larger. */
+static int test_transfer(AVFrame *to, const AVFrame *from, int flags) {
+    if (!test_l2.gpu) return av_hwframe_transfer_data(to, from, flags);
+    const int up = to->format == AV_PIX_FMT_D3D11;
+    const AVFrame *texture = up ? to : from, *memory = up ? from : to;
+    TestTexture *t = (TestTexture *)texture->data[0];
+    (void)flags;
+    av_assert0(texture->format == AV_PIX_FMT_D3D11 && texture->hw_frames_ctx && to->buf[0]);
+    av_assert0(memory->format == AV_PIX_FMT_NV12 && !memory->hw_frames_ctx && memory->width <= t->width && memory->height <= t->height);
+    if (test_gpu_faulty(up ? TEST_GPU_TO_LOST : TEST_GPU_FROM_LOST)) return AVERROR_UNKNOWN;
+    uint8_t *planes[4] = {t->planes[0], t->planes[1]};
+    int strides[4] = {t->stride, t->stride};
+    if (up) av_image_copy2(planes, strides, memory->data, memory->linesize, AV_PIX_FMT_NV12, memory->width, memory->height);
+    else av_image_copy2(to->data, to->linesize, planes, strides, AV_PIX_FMT_NV12, memory->width, memory->height);
+    ++*(up ? &test_l2_seen.sent_up : &test_l2_seen.read_back);
     return 0;
 }
 
@@ -328,7 +377,9 @@ static void test_job_free(TestJob **job) {
     av_freep(job);
 }
 static int test_gpu_faulty(uint32_t fault) {
-    return test_l2.fault == fault && test_l2_seen.composed >= test_l2.fault_at;
+    if (test_l2.fault != fault || test_l2_seen.composed < test_l2.fault_at) return 0;
+    if (test_l2.once) test_l2.fault = TEST_GPU_FINE;
+    return 1;
 }
 static int test_gpu_upload(L2Gpu *gpu, const BmRect *changed, uint32_t count) {
     TestJob *job = gpu->state;
@@ -347,6 +398,7 @@ static int test_gpu_compose(L2Gpu *gpu, const L2GpuPicture *picture, AVFrame *ou
     av_assert0(!job->source && picture->source->format == gpu->format && out->format == gpu->format);
     if (test_gpu_faulty(TEST_GPU_COMPOSE_LOST)) return AVERROR_EXTERNAL;
     if (test_gpu_faulty(TEST_GPU_COMPOSE_MEMORY)) return AVERROR(ENOMEM);
+    if (test_gpu_faulty(TEST_GPU_SOURCE_REFUSED)) return AVERROR_DECODER_NOT_FOUND;
     job->picture = *picture; job->info = *picture->info;
     av_assert0(job->info.storage == gpu->storage && job->info.format == BM_PIXEL_NV12);
     av_assert0((int)job->info.width == ((TestTexture *)picture->source->data[0])->width);
@@ -388,28 +440,41 @@ static void test_gpu_release(L2Gpu *gpu) {
     else test_job_free(&job);
     gpu->state = NULL;
 }
+static AVBufferRef *test_gpu_inputs(L2Gpu *gpu, int width, int height) {
+    (void)gpu;
+    if (test_l2.fault == TEST_GPU_NO_INPUTS) return NULL;
+    ++test_l2_seen.pools;
+    /* Larger than asked, as drivers align. */
+    return test_pool(FFALIGN(width, 16) + 16, FFALIGN(height, 2) + 2, 0);
+}
 /* The GPU gets to its last picture after everything else is gone. */
 static void test_gpu_complete_late(void) {
     if (!test_late) return;
     test_draw(test_late);
     test_job_free(&test_late);
 }
+#ifdef __APPLE__
+static int test_metal_open(L2Gpu *gpu);
+#endif
 static int test_gpu_open(L2Gpu *gpu) {
+#ifdef __APPLE__
+    if (!test_l2.gpu) return test_metal_open(gpu); /* the real one */
+#else
     if (!test_l2.gpu) { gpu->lacks = BM_L2_LACKS_BACKEND; return AVERROR(ENOSYS); }
+#endif
     if (test_l2.fault == TEST_GPU_ABSENT) { gpu->vendor = 0x1414; gpu->lacks = BM_L2_LACKS_SHADERS; return AVERROR(ENOSYS); }
     test_gpu_complete_late(); /* at the latest before the next one opens */
     TestJob *job = av_mallocz(sizeof(*job));
-    TestPool *pool = av_mallocz(sizeof(*pool));
-    av_assert0(job && pool);
-    pool->width = gpu->width; pool->height = gpu->height;
+    av_assert0(job);
     for (int n = 0; n < 5; ++n) av_assert0((job->planes[n] = av_mallocz((size_t)gpu->width * gpu->height)));
     gpu->format = AV_PIX_FMT_D3D11; gpu->storage = BM_FRAME_D3D11_TEXTURE; gpu->api = BM_L2_GPU_D3D11_WARP;
     gpu->vendor = 0x1414; gpu->adapter = 0x8c;
     gpu->device = av_buffer_allocz(1);
-    gpu->outputs = av_buffer_create((uint8_t *)pool, sizeof(*pool), test_pool_free, NULL, 0);
-    av_assert0(gpu->device && gpu->outputs);
+    gpu->outputs = test_pool(gpu->width, gpu->height, 1);
+    av_assert0(gpu->device);
     gpu->timeout_us = 20000;
     gpu->state = job;
+    gpu->inputs = test_gpu_inputs;
     gpu->upload = test_gpu_upload; gpu->compose = test_gpu_compose; gpu->finish = test_gpu_finish; gpu->release = test_gpu_release;
     ++test_l2_seen.gpu_opened;
     return 0;
@@ -429,7 +494,7 @@ static void test_decoded_free(void *opaque, uint8_t *data) {
 }
 static int test_receive_frame(AVCodecContext *c, AVFrame *f) {
     int ret = avcodec_receive_frame(c, f);
-    if (ret < 0 || !c->hw_device_ctx || (test_l2.fault == TEST_GPU_SOFTWARE_DECODER && test_l2_seen.decoded >= test_l2.fault_at)) return ret;
+    if (ret < 0 || !test_l2.gpu || !c->hw_device_ctx || (test_l2.fault == TEST_GPU_SOFTWARE_DECODER && test_l2_seen.decoded >= test_l2.decoded_at)) return ret;
     const int crop = (int)test_l2.crop, width = f->width, height = f->height;
     /* Surfaces hold whole macroblocks; the rest stays the texture's fill. */
     AVBufferRef *ref = test_texture(FFALIGN(width + crop, 16), FFALIGN(height + crop, 16) + 16, 0);

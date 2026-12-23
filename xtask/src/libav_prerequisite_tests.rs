@@ -268,6 +268,32 @@ fn all_native_companion_commands_preserve_flags_paths_and_private_outputs() {
             let commands = prepare::companion_commands(&c, &prefix, &out, true, false).unwrap();
             let cpp = prepare::stretch_command(&c, &out, false);
             assert!(cpp.contains(&c.root.join("media-libav/stretch.cpp").into_os_string()));
+            let metal = prepare::metal_command(&c, &prefix, &out, false);
+            assert_eq!(metal.is_some(), os == "macos");
+            let object = out.join("composite_metal.o").into_os_string();
+            let mut include = OsString::from("-I");
+            include.push(prefix.join("include"));
+            for command in metal.iter() {
+                for flag in ["-fobjc-arc", "-fvisibility=hidden", "-Werror", "-c"] {
+                    assert!(command.contains(&OsString::from(flag)), "{command:?}");
+                }
+                assert!(command.contains(&include) && command.contains(&object));
+                assert!(
+                    command.contains(
+                        &c.root
+                            .join("media-libav/composite_metal.m")
+                            .into_os_string()
+                    )
+                );
+            }
+            // The library, the shim and the test library, not the shim's run.
+            for (n, command) in commands.iter().enumerate() {
+                let linked = command.contains(&object)
+                    && command
+                        .windows(2)
+                        .any(|pair| pair[0] == "-framework" && pair[1] == "CoreGraphics");
+                assert_eq!(linked, os == "macos" && n != 2, "{command:?}");
+            }
             assert!(
                 !cpp.iter()
                     .any(|arg| arg.to_string_lossy().contains("python"))

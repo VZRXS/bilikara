@@ -6,6 +6,7 @@ use super::super::composite::{
 };
 use super::super::frame::{Copies, Copy, Frame, Matrix, PixelFormat, Range, Storage};
 use super::*;
+use bilikara_rust::composite_ladder::Level;
 use std::cell::RefCell;
 
 #[repr(C)]
@@ -40,6 +41,7 @@ pub(crate) struct L2Request {
     sps: u32,
     stall_ms: u32,
     allow: u32,
+    level: u32,
     end_us: i64,
     generation: u64,
     next: Option<Next>,
@@ -108,8 +110,8 @@ pub(crate) struct ResultData {
     sps: u32,
     source_fps_milli: u32,
     counted: u32,
+    level: u32,
     gpu_api: u32,
-    gpu_fallback: u32,
     gpu_vendor: u32,
     gpu_device: u32,
     gpu_lacks: u32,
@@ -159,17 +161,11 @@ impl ResultData {
             sps: self.sps,
             source_fps_milli: self.source_fps_milli,
             decoder: String::from_utf8_lossy(&self.decoder[..end]).into_owned(),
+            level: Level::from_wire(self.level),
             gpu_api: match self.gpu_api {
                 1 => Some("metal"),
                 2 => Some("d3d11"),
                 3 => Some("d3d11_warp"),
-                _ => None,
-            },
-            gpu_fallback: match self.gpu_fallback {
-                1 => Some("unavailable"),
-                2 => Some("unsuitable"),
-                3 => Some("decoder"),
-                4 => Some("encoder"),
                 _ => None,
             },
             gpu_lacks: match self.gpu_lacks {
@@ -418,7 +414,8 @@ pub(super) fn request(
         encoder: options.encoder.map_or(0, Encoder::wire),
         sps: options.sps,
         stall_ms: options.stall_ms,
-        allow: options.switches.wire(),
+        allow: u32::from(options.nv12),
+        level: options.level.wire(),
         end_us,
         generation: options.generation,
         next: external.then_some(video_next as Next),

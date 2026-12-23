@@ -53,6 +53,7 @@ static int test_write_trailer(AVFormatContext *s) {
 #define avcodec_receive_frame test_receive_frame
 #define avcodec_get_hw_config test_hw_config
 #define av_hwframe_get_buffer test_frame_buffer
+#define av_hwframe_transfer_data test_transfer
 #include "probe.c"
 #undef av_read_frame
 #undef av_interleaved_write_frame
@@ -66,8 +67,12 @@ static int test_write_trailer(AVFormatContext *s) {
 #undef avcodec_receive_frame
 #undef avcodec_get_hw_config
 #undef av_hwframe_get_buffer
+#undef av_hwframe_transfer_data
 #include <assert.h>
 #include <stdio.h>
+#ifdef __APPLE__
+#include "test_metal.c"
+#endif
 
 static int cancelled(void *opaque) { return *(int *)opaque; }
 
@@ -455,56 +460,69 @@ static void l2_gpu_tests(void) {
     int flag = 0;
     uint64_t asked = 0;
     BmL2Request q = {
-        .l1.live.video = {.cancelled = cancelled, .opaque = &flag}, .kind = BM_L2_H264, .bit_rate = 1000000,
+        .l1.live.video = {.cancelled = cancelled, .opaque = &flag}, .kind = BM_L2_H264, .bit_rate = 1000000, .allow = BM_L2_ALLOW_NV12,
         .fps_num = 30, .fps_den = 1, .end_us = 10000000, .stall_ms = 5000, .overlay_opaque = &asked,
     };
-    const uint32_t every = TEST_L2_HARDWARE_TEXTURE | TEST_L2_HARDWARE_NV12 | TEST_L2_HARDWARE_I420 | TEST_L2_SOFTWARE_I420;
-    /* Every picture equals the one composed in system memory. */
+    const uint32_t memory = TEST_L2_HARDWARE_NV12 | TEST_L2_HARDWARE_I420 | TEST_L2_SOFTWARE_I420, every = TEST_L2_HARDWARE_TEXTURE | memory;
+    /* Every picture of every level equals the one composed in system memory. */
     const struct { int width, height, full, out_width, out_height; uint32_t fps, crop, delay, delay_us; int64_t start_us; int overlay; } same[] = {
         {64, 48, 0, 64, 48, 30, 0, 0, 0, 0, 0},      {64, 48, 0, 64, 48, 30, 0, 3, 0, 0, 1},
         {64, 48, 0, 98, 54, 30, 2, 7, 0, 400000, 1}, {98, 54, 1, 64, 48, 30, 0, 1, 0, 0, 1},
         {64, 48, 1, 64, 48, 15, 4, 2, 0, 0, 1},      {64, 48, 0, 64, 48, 30, 0, 0, 25000, 0, 1},
     };
     L2Run reference = {0};
-    for (unsigned n = 0; n < sizeof(same) / sizeof(same[0]); ++n) {
-        av_free(reference.bytes);
-        l2_test_movie(path, same[n].width, same[n].height, 40, same[n].full);
+    for (unsigned n = 0; n < sizeof(same) / sizeof(same[0]); ++n) for (uint32_t level = 0; level <= BM_L2_LEVEL_CPU_SOFTWARE; ++level) {
+        const int hardware = level == BM_L2_LEVEL_GPU_FULL || level == BM_L2_LEVEL_GPU_READBACK;
+        const int textures = level == BM_L2_LEVEL_GPU_FULL || level == BM_L2_LEVEL_GPU_UPLOAD;
+        if (!level) l2_test_movie(path, same[n].width, same[n].height, 40, same[n].full);
         q.l1.live.video.fd = l2_test_open(path);
         q.l1.live.start_us = same[n].start_us; q.fps_num = same[n].fps;
         q.width = same[n].out_width; q.height = same[n].out_height; q.overlay = same[n].overlay ? l2_test_overlay : NULL;
-        test_l2 = (TestL2){.encoders = every, .gpu = 1, .delay = same[n].delay};
-        asked = 0;
-        q.allow = BM_L2_ALLOW_NV12;
-        reference = l2_run(&q);
-        assert(!reference.status && !reference.error && reference.packets && !test_l2_seen.gpu_opened);
-        test_l2.crop = same[n].crop; test_l2.delay_us = same[n].delay_us;
-        asked = 0;
-        q.allow = BM_L2_ALLOW_NV12 | BM_L2_ALLOW_GPU;
+        test_l2 = (TestL2){.encoders = every, .gpu = 1, .delay = same[n].delay, .crop = same[n].crop, .delay_us = level ? same[n].delay_us : 0};
+        asked = 0; q.level = level;
         L2Run run = l2_run(&q);
-        assert(!run.status && !run.error && !run.result.fault && !run.result.gpu_fallback);
-        assert(test_l2_seen.opened == TEST_L2_HARDWARE_TEXTURE && test_l2_seen.composed == (unsigned)run.packets);
-        assert(run.result.encoder == BM_L2_ENCODER_MF_HARDWARE && test_l2_seen.most_outputs <= L2_GPU_OUTPUTS + 1);
-        /* What is said about the pictures: a larger texture around the decoded
-         * one, and no copy through memory on the way to the encoder. */
+        assert(!run.status && !run.error && !run.result.fault && run.packets);
+        assert(run.result.level == (level ? level : BM_L2_LEVEL_CPU_HARDWARE));
+        assert(run.result.encoder == (level == BM_L2_LEVEL_CPU_SOFTWARE ? BM_L2_ENCODER_MF_SOFTWARE : BM_L2_ENCODER_MF_HARDWARE));
+        assert(test_l2_seen.opened == (textures ? TEST_L2_HARDWARE_TEXTURE : level == BM_L2_LEVEL_CPU_SOFTWARE ? TEST_L2_SOFTWARE_I420 : TEST_L2_HARDWARE_NV12));
+        const int gpu = level && level < BM_L2_LEVEL_CPU_HARDWARE;
+        const unsigned shown = (unsigned)(run.result.frames - run.result.repeated);
+        assert(test_l2_seen.gpu_opened == (unsigned)gpu && test_l2_seen.composed == (gpu ? (unsigned)run.packets : 0));
+        assert(test_l2_seen.most_outputs <= (textures ? L2_GPU_OUTPUTS + 1 : 1));
+        if (!level) av_free(reference.bytes);
+        else assert(run.packets == reference.packets && run.size == reference.size && !memcmp(run.bytes, reference.bytes, run.size));
+        /* What is said about the pictures: a larger texture around a decoded
+         * one, and which of them went through memory on the way. */
         const BmFrame *in = &run.result.input, *out = &run.result.output;
-        assert(in->storage == BM_FRAME_D3D11_TEXTURE && in->format == BM_PIXEL_NV12 && in->range == (same[n].full ? BM_RANGE_FULL : BM_RANGE_LIMITED));
-        assert(in->width % 16 == 0 && in->height > (uint32_t)same[n].height && in->visible.x == same[n].crop && in->visible.y == same[n].crop);
-        assert(in->visible.width == (uint32_t)same[n].width && in->visible.height == (uint32_t)same[n].height);
-        assert(out->storage == BM_FRAME_D3D11_TEXTURE && out->format == BM_PIXEL_NV12 && out->range == BM_RANGE_LIMITED);
-        assert(out->width == q.width && out->height == q.height && out->pts_us == reference.result.output.pts_us);
-        assert(run.result.gpu_api == BM_L2_GPU_D3D11_WARP && run.result.gpu_vendor == 0x1414 && run.result.gpu_device == 0x8c);
-        const uint32_t counted = run.result.counted, known = 1u << BM_COPY_PICTURE | 1u << BM_COPY_UPLOAD | 1u << BM_COPY_READBACK;
+        const uint32_t counted = run.result.counted;
         const BmTransfer *moved = run.result.copies;
-        assert((counted & known) == known && !(counted & 1u << BM_COPY_ENCODER) && !moved[BM_COPY_ENCODER].count);
-        assert(!moved[BM_COPY_PICTURE].count && !moved[BM_COPY_UPLOAD].count && !moved[BM_COPY_READBACK].count);
-        assert(counted & 1u << BM_COPY_GPU && moved[BM_COPY_GPU].count == (unsigned)run.packets);
-        assert(moved[BM_COPY_OVERLAY_UPLOAD].count == run.result.overlays && test_l2_seen.uploads == run.result.overlays);
-        assert(moved[BM_COPY_OVERLAY_UPLOAD].bytes * 4 == run.result.converted_pixels * L2_GPU_OVERLAY_BYTES);
-        assert(run.packets == reference.packets && run.size == reference.size && !memcmp(run.bytes, reference.bytes, run.size));
-        av_free(run.bytes);
+        assert(in->range == (same[n].full ? BM_RANGE_FULL : BM_RANGE_LIMITED) && out->range == BM_RANGE_LIMITED);
+        assert(in->visible.width == (uint32_t)same[n].width && in->visible.height == (uint32_t)same[n].height);
+        assert(in->storage == (hardware ? BM_FRAME_D3D11_TEXTURE : BM_FRAME_CPU) && out->storage == (textures ? BM_FRAME_D3D11_TEXTURE : BM_FRAME_CPU));
+        if (hardware) {
+            assert(in->format == BM_PIXEL_NV12 && in->width % 16 == 0 && in->height > (uint32_t)same[n].height);
+            assert(in->visible.x == same[n].crop && in->visible.y == same[n].crop);
+        }
+        assert((moved[BM_COPY_ENCODER].count > 0) != textures && (counted >> BM_COPY_ENCODER & 1) != (unsigned)textures);
+        if (gpu) {
+            const uint32_t known = 1u << BM_COPY_PICTURE | 1u << BM_COPY_UPLOAD | 1u << BM_COPY_READBACK | 1u << BM_COPY_GPU;
+            const size_t source = (size_t)same[n].width * same[n].height, output = (size_t)q.width * q.height;
+            assert((counted & known) == known && moved[BM_COPY_GPU].count == (unsigned)run.packets);
+            assert(run.result.gpu_api == BM_L2_GPU_D3D11_WARP && run.result.gpu_vendor == 0x1414 && run.result.gpu_device == 0x8c);
+            assert(out->format == BM_PIXEL_NV12 && out->width == q.width && out->height == q.height && out->pts_us == reference.result.output.pts_us);
+            /* A picture shown twice is uploaded once; its chroma was rearranged. */
+            assert(moved[BM_COPY_UPLOAD].count == (hardware ? 0 : shown) && moved[BM_COPY_UPLOAD].bytes == moved[BM_COPY_UPLOAD].count * source * 3 / 2);
+            assert(moved[BM_COPY_PICTURE].count == moved[BM_COPY_UPLOAD].count && moved[BM_COPY_PICTURE].bytes * 3 == moved[BM_COPY_UPLOAD].bytes);
+            assert(moved[BM_COPY_READBACK].count == (textures ? 0 : (unsigned)run.packets) && moved[BM_COPY_READBACK].bytes == moved[BM_COPY_READBACK].count * output * 3 / 2);
+            assert(test_l2_seen.sent_up == moved[BM_COPY_UPLOAD].count && test_l2_seen.read_back == moved[BM_COPY_READBACK].count);
+            assert(test_l2_seen.pools == (unsigned)!hardware);
+            assert(moved[BM_COPY_OVERLAY_UPLOAD].count == run.result.overlays && test_l2_seen.uploads == run.result.overlays);
+            assert(moved[BM_COPY_OVERLAY_UPLOAD].bytes * 4 == run.result.converted_pixels * L2_GPU_OVERLAY_BYTES);
+        } else assert(!run.result.gpu_api && !moved[BM_COPY_UPLOAD].count && !moved[BM_COPY_READBACK].count);
+        if (!level) reference = run; else av_free(run.bytes);
         /* A backend hears about the backdrop filters of the overlay it draws,
          * and a wrong one ends the request. */
-        if (same[n].overlay) {
+        if (level == BM_L2_LEVEL_GPU_FULL && same[n].overlay) {
             l2_test_panels.panel[0] = (BmPanel){.area = {8, 6, 20, 18}, .box = {8, 6, 20, 18}, .corner = 4, .sigma = 2, .saturation = 1, .opacity = 1};
             l2_test_panels.count = 1; asked = 0;
             run = l2_run(&q);
@@ -520,81 +538,110 @@ static void l2_gpu_tests(void) {
     }
     av_free(reference.bytes);
 
+    /* Without one of its parts a level does not start. It names the part, has
+     * delivered nothing, and nothing of it stays allocated. */
+    enum { FULL = BM_L2_LEVEL_GPU_FULL, READBACK, UPLOAD, COMPOSE, HARDWARE, SOFTWARE };
     l2_test_movie(path, 64, 48, 40, 0);
     q.l1.live.start_us = 0; q.fps_num = 30; q.width = 98; q.height = 54; q.overlay = l2_test_overlay;
-    test_l2 = (TestL2){.encoders = every, .gpu = 1};
-    asked = 0;
     q.l1.live.video.fd = l2_test_open(path);
-    q.allow = BM_L2_ALLOW_NV12;
+    test_l2 = (TestL2){.encoders = every, .gpu = 1};
+    asked = 0; q.level = 0;
     reference = l2_run(&q);
     assert(!reference.status && reference.packets == 40);
-    /* Whatever is missing at the start, the request runs in system memory,
-     * byte for byte as if the GPU had never been asked for. */
-    const struct { uint32_t fault, encoders, published, source, reason, used, opened; } fallbacks[] = {
-        {TEST_GPU_ABSENT, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_UNAVAILABLE, TEST_L2_HARDWARE_NV12, 0},
-        {TEST_GPU_NO_DECODER, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_DECODER, TEST_L2_HARDWARE_NV12, 1},
-        {TEST_GPU_SOFTWARE_DECODER, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_DECODER, TEST_L2_HARDWARE_NV12, 1},
-        {TEST_GPU_DEEP_DECODER, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_DECODER, TEST_L2_HARDWARE_NV12, 1},
-        /* No encoder takes the textures: the same one in system memory. */
-        {TEST_GPU_FINE, every & ~TEST_L2_HARDWARE_TEXTURE, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_ENCODER, TEST_L2_HARDWARE_NV12, 1},
-        /* The published stream comes from an encoder that reads no texture. */
-        {TEST_GPU_FINE, every, BM_L2_ENCODER_MF_SOFTWARE, BM_L2_SOURCE_PLAY, BM_L2_GPU_UNSUITABLE, TEST_L2_SOFTWARE_I420, 0},
-        /* Still pictures are composed once and stay in system memory. */
-        {TEST_GPU_FINE, every, BM_L2_ENCODER_MF_HARDWARE, BM_L2_SOURCE_HOLD, 0, TEST_L2_HARDWARE_NV12, 0},
-        {TEST_GPU_FINE, every, BM_L2_ENCODER_MF_HARDWARE, BM_L2_SOURCE_BLANK, 0, TEST_L2_HARDWARE_NV12, 0},
+    const struct { uint32_t level, fault, encoders, published, code, opened; } refused[] = {
+        {FULL, TEST_GPU_ABSENT, every, 0, BM_L2_FAULT_UNAVAILABLE, 0},
+        {READBACK, TEST_GPU_ABSENT, every, 0, BM_L2_FAULT_UNAVAILABLE, 0},
+        {UPLOAD, TEST_GPU_ABSENT, every, 0, BM_L2_FAULT_UNAVAILABLE, 0},
+        {COMPOSE, TEST_GPU_ABSENT, every, 0, BM_L2_FAULT_UNAVAILABLE, 0},
+        {FULL, TEST_GPU_NO_DECODER, every, 0, BM_L2_FAULT_DECODER, 1},
+        {READBACK, TEST_GPU_NO_DECODER, every, 0, BM_L2_FAULT_DECODER, 1},
+        {FULL, TEST_GPU_SOFTWARE_DECODER, every, 0, BM_L2_FAULT_DECODER, 1},
+        {READBACK, TEST_GPU_DEEP_DECODER, every, 0, BM_L2_FAULT_DECODER, 1},
+        {FULL, TEST_GPU_SOURCE_REFUSED, every, 0, BM_L2_FAULT_DECODER, 1},
+        {UPLOAD, TEST_GPU_SOURCE_REFUSED, every, 0, BM_L2_FAULT_DECODER, 1},
+        {FULL, TEST_GPU_FINE, memory, 0, BM_L2_FAULT_TEXTURE, 1},
+        {UPLOAD, TEST_GPU_FINE, memory, 0, BM_L2_FAULT_TEXTURE, 1},
+        {FULL, TEST_ENCODER_REFUSES, every, 0, BM_L2_FAULT_TEXTURE, 1},
+        {UPLOAD, TEST_ENCODER_REFUSES, every, 0, BM_L2_FAULT_TEXTURE, 1},
+        /* Not the encoder's software sibling: that is another level. */
+        {READBACK, TEST_GPU_FINE, TEST_L2_HARDWARE_TEXTURE | TEST_L2_SOFTWARE_I420, 0, BM_L2_FAULT_ENCODER, 1},
+        {COMPOSE, TEST_ENCODER_REFUSES, every, 0, BM_L2_FAULT_ENCODER, 1},
+        /* A published encoder is never replaced by another one on a GPU. */
+        {FULL, TEST_GPU_FINE, every, BM_L2_ENCODER_VIDEOTOOLBOX, BM_L2_FAULT_TEXTURE, 1},
+        {READBACK, TEST_GPU_FINE, every, BM_L2_ENCODER_MF_SOFTWARE, BM_L2_FAULT_ENCODER, 1},
+        {UPLOAD, TEST_GPU_NO_INPUTS, every, 0, BM_L2_FAULT_RESOURCES, 1},
+        {HARDWARE, TEST_ENCODER_REFUSES, every, 0, BM_L2_FAULT_ENCODER, 0},
+        {SOFTWARE, TEST_GPU_FINE, every & ~TEST_L2_SOFTWARE_I420, 0, BM_L2_FAULT_ENCODER, 0},
     };
-    for (unsigned n = 0; n < sizeof(fallbacks) / sizeof(fallbacks[0]); ++n) {
-        test_l2 = (TestL2){.encoders = fallbacks[n].encoders, .gpu = 1, .fault = fallbacks[n].fault};
-        q.encoder = fallbacks[n].published; q.source = fallbacks[n].source;
-        q.end_us = q.source == BM_L2_SOURCE_PLAY ? 10000000 : 1000000;
-        asked = 0; q.allow = BM_L2_ALLOW_NV12;
-        L2Run plain = l2_run(&q);
-        assert(!plain.status && !plain.error && plain.packets == (q.source == BM_L2_SOURCE_PLAY ? 40 : 30));
-        asked = 0;
-        q.allow = BM_L2_ALLOW_NV12 | BM_L2_ALLOW_GPU;
+    for (unsigned n = 0; n < sizeof(refused) / sizeof(refused[0]); ++n) {
+        test_l2 = (TestL2){.encoders = refused[n].encoders, .gpu = 1, .fault = refused[n].fault};
+        q.level = refused[n].level; q.encoder = refused[n].published; asked = 0;
         L2Run run = l2_run(&q);
-        assert(!run.status && !run.error && !run.result.fault && run.result.gpu_fallback == fallbacks[n].reason);
-        assert(run.result.gpu_lacks == (fallbacks[n].fault == TEST_GPU_ABSENT ? BM_L2_LACKS_SHADERS : 0));
-        assert(test_l2_seen.opened == fallbacks[n].used && test_l2_seen.gpu_opened == fallbacks[n].opened && !test_l2_seen.composed);
-        assert(run.packets == plain.packets && run.size == plain.size && !memcmp(run.bytes, plain.bytes, run.size));
-        /* Nor does the description keep anything of the attempt. */
-        assert(!run.result.gpu_api && run.result.input.storage == plain.result.input.storage && run.result.output.format == plain.result.output.format);
-        assert(run.result.counted == plain.result.counted && !memcmp(run.result.copies, plain.result.copies, sizeof(plain.result.copies)));
-        av_free(plain.bytes); av_free(run.bytes);
+        assert((run.status || run.error) && !run.packets && !run.result.video_packets && run.result.fault == refused[n].code);
+        assert(run.result.gpu_lacks == (refused[n].fault == TEST_GPU_ABSENT ? BM_L2_LACKS_SHADERS : 0) && test_l2_seen.gpu_opened == refused[n].opened);
+        av_free(run.bytes);
     }
-    /* A published encoder is never replaced by another one that reads textures. */
-    q.source = BM_L2_SOURCE_PLAY; q.end_us = 10000000; q.encoder = BM_L2_ENCODER_VIDEOTOOLBOX;
-    test_l2 = (TestL2){.encoders = every, .gpu = 1};
-    asked = 0;
-    L2Run other = l2_run(&q);
-    assert(!other.status && !other.error && other.result.gpu_fallback == BM_L2_GPU_ENCODER && !test_l2_seen.composed);
-    av_free(other.bytes);
     q.encoder = 0;
+    /* No level plays a file that is no video: that is at fault, not a part. */
+    static const char *junk = "test_shim.txt";
+    FILE *text = fopen(junk, "wb");
+    assert(text && fwrite(junk, 1, 13, text) == 13 && !fclose(text));
+    test_l2 = (TestL2){.encoders = every, .gpu = 1};
+    const int movie = q.l1.live.video.fd;
+    for (q.level = FULL; q.level <= SOFTWARE; ++q.level) {
+        q.l1.live.video.fd = l2_test_open(junk);
+        L2Run run = l2_run(&q);
+        assert(run.status && run.result.fault == BM_L2_FAULT_SOURCE && !test_l2_seen.gpu_opened);
+        close(q.l1.live.video.fd);
+    }
+    q.l1.live.video.fd = movie;
+    remove(junk);
+    /* Still pictures are composed once and need no device; neither does MPEG-2. */
+    const struct { uint32_t source, kind, level, ran; } still[] = {
+        {BM_L2_SOURCE_HOLD, BM_L2_H264, FULL, HARDWARE}, {BM_L2_SOURCE_BLANK, BM_L2_H264, COMPOSE, HARDWARE},
+        {BM_L2_SOURCE_BLANK, BM_L2_H264, SOFTWARE, SOFTWARE}, {BM_L2_SOURCE_PLAY, BM_L2_MPEG2, FULL, SOFTWARE},
+    };
+    for (unsigned n = 0; n < sizeof(still) / sizeof(still[0]); ++n) {
+        q.source = still[n].source; q.kind = still[n].kind; q.level = still[n].level; q.end_us = 1000000; asked = 0;
+        L2Run run = l2_run(&q);
+        assert(!run.status && !run.error && run.packets == 30 && run.result.level == still[n].ran && !test_l2_seen.gpu_opened);
+        av_free(run.bytes);
+    }
+    q.source = BM_L2_SOURCE_PLAY; q.kind = BM_L2_H264; q.end_us = 10000000;
 
     /* Afterwards a failure ends the segment with its own cause. Everything
      * delivered before it is unchanged, and nothing stays allocated. */
-    const struct { uint32_t fault, delay, code; int error; } faults[] = {
-        {TEST_GPU_UPLOAD_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL},
-        {TEST_GPU_COMPOSE_LOST, 2, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL},
-        {TEST_GPU_FINISH_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL},
-        {TEST_GPU_COMPOSE_MEMORY, 0, BM_L2_FAULT_RESOURCES, AVERROR(ENOMEM)},
-        {TEST_GPU_POOL_EMPTY, 3, BM_L2_FAULT_RESOURCES, AVERROR(ENOMEM)},
-        {TEST_GPU_SOFTWARE_DECODER, 0, BM_L2_FAULT_DEVICE, AVERROR_INVALIDDATA},
-        {TEST_GPU_LATE, 2, BM_L2_FAULT_DEVICE, AVERROR(ETIMEDOUT)},
-        {TEST_GPU_CANCELLED, 1, 0, AVERROR_EXIT},
-        /* An encoder that keeps every texture is stuck, not out of memory. */
-        {TEST_GPU_FINE, 40, BM_L2_FAULT_TIMEOUT, AVERROR(ETIMEDOUT)},
+    enum { ALL = 1 << FULL | 1 << READBACK | 1 << UPLOAD | 1 << COMPOSE, TEXTURES = 1 << FULL | 1 << UPLOAD, MEMORY = 1 << READBACK | 1 << COMPOSE };
+    const struct { uint32_t fault, delay, code; int error, levels; } faults[] = {
+        {TEST_GPU_UPLOAD_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL, ALL},
+        {TEST_GPU_COMPOSE_LOST, 2, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL, ALL},
+        {TEST_GPU_FINISH_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL, ALL},
+        {TEST_GPU_TO_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_UNKNOWN, 1 << UPLOAD | 1 << COMPOSE},
+        {TEST_GPU_FROM_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_UNKNOWN, MEMORY},
+        {TEST_GPU_COMPOSE_MEMORY, 0, BM_L2_FAULT_RESOURCES, AVERROR(ENOMEM), ALL},
+        {TEST_GPU_POOL_EMPTY, 3, BM_L2_FAULT_RESOURCES, AVERROR(ENOMEM), ALL},
+        {TEST_GPU_SOURCE_REFUSED, 0, BM_L2_FAULT_DECODER, AVERROR_DECODER_NOT_FOUND, ALL},
+        {TEST_GPU_SOFTWARE_DECODER, 0, BM_L2_FAULT_DECODER, AVERROR_DECODER_NOT_FOUND, 1 << FULL | 1 << READBACK},
+        {TEST_GPU_LATE, 2, BM_L2_FAULT_DEVICE_TIMEOUT, AVERROR(ETIMEDOUT), ALL},
+        {TEST_GPU_CANCELLED, 1, 0, AVERROR_EXIT, ALL},
+        /* Whether it refused the textures or broke shows in what came out. */
+        {TEST_ENCODER_BREAKS, 0, BM_L2_FAULT_ENCODER, AVERROR_EXTERNAL, ALL},
+        /* An encoder that keeps every picture is stuck, not out of memory. */
+        {TEST_GPU_FINE, 40, BM_L2_FAULT_TIMEOUT, AVERROR(ETIMEDOUT), TEXTURES},
+        {TEST_ENCODER_STALLS, 0, BM_L2_FAULT_TIMEOUT, AVERROR(ETIMEDOUT), ALL},
     };
-    for (unsigned n = 0; n < sizeof(faults) / sizeof(faults[0]); ++n) for (unsigned at = 0; at < 20; at += 5) {
-        if (faults[n].fault == TEST_GPU_FINE && at) break;
+    for (unsigned n = 0; n < sizeof(faults) / sizeof(faults[0]); ++n) for (unsigned at = 0; at < 20; at += 5) for (q.level = FULL; q.level <= COMPOSE; ++q.level) {
+        if (((faults[n].fault == TEST_GPU_FINE || faults[n].fault == TEST_ENCODER_STALLS) && at) || !(faults[n].levels & 1 << q.level)) continue;
         test_l2 = (TestL2){.encoders = every, .gpu = 1, .delay = faults[n].delay, .fault = faults[n].fault, .fault_at = at, .cancel = &flag};
-        if (faults[n].fault == TEST_GPU_SOFTWARE_DECODER) ++test_l2.fault_at;
+        if (faults[n].fault == TEST_ENCODER_BREAKS) test_l2.fault_at += 2;
+        test_l2.decoded_at = at + 2;
         q.stall_ms = 50; flag = 0; asked = 0;
         L2Run run = l2_run(&q);
-        assert(!run.status && run.error == faults[n].error && run.result.fault == faults[n].code && !run.result.gpu_fallback);
+        assert(!run.status && run.error == faults[n].error && run.result.fault == faults[n].code && run.result.level == q.level);
         /* Twenty waits of a millisecond are the stand-in's whole patience. */
         assert(test_l2_seen.waits == (faults[n].fault == TEST_GPU_LATE || faults[n].fault == TEST_GPU_CANCELLED ? 20u : 0));
-        assert(run.packets == FFMAX(0, (int)test_l2_seen.composed - (int)faults[n].delay));
+        const int taken = (int)test_l2_seen.composed - (faults[n].fault == TEST_GPU_FROM_LOST || faults[n].fault == TEST_ENCODER_BREAKS || faults[n].fault == TEST_ENCODER_STALLS);
+        assert(run.packets == FFMAX(0, taken - (int)faults[n].delay));
         assert(run.size < reference.size && (!run.size || !memcmp(run.bytes, reference.bytes, run.size)));
         av_free(run.bytes);
     }
@@ -658,6 +705,129 @@ failed:
     r->status=error_status(ret);
 done:
     cast_close(&in);return BM_OK;
+}
+
+/* Test-only decoder of a finished video: its 8-bit 4:2:0 pictures of one size,
+ * packed one after another as Y, U, V. Returns how many there are, also beyond
+ * `capacity`, or an AVERROR. Machines without a fixture FFmpeg need it. */
+BM_EXPORT int32_t bm_test_pictures_v1(const char *path, uint32_t width, uint32_t height, uint8_t *to, uint64_t capacity) {
+    AVFormatContext *format = NULL;
+    AVCodecContext *decoder = NULL;
+    AVPacket *packet = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    const uint64_t size = (uint64_t)width * height * 3 / 2;
+    int pictures = 0, stream = -1, eof = 0, ret = !packet || !f ? AVERROR(ENOMEM) : avformat_open_input(&format, path, NULL, NULL);
+    if (ret >= 0) ret = avformat_find_stream_info(format, NULL);
+    const AVCodec *codec = NULL;
+    if (ret >= 0) ret = stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
+    if (ret >= 0) ret = (decoder = avcodec_alloc_context3(codec)) ? avcodec_parameters_to_context(decoder, format->streams[stream]->codecpar) : AVERROR(ENOMEM);
+    if (ret >= 0) { decoder->thread_count = 4; ret = avcodec_open2(decoder, codec, NULL); }
+    while (ret >= 0) {
+        ret = avcodec_receive_frame(decoder, f);
+        if (ret >= 0) {
+            if (f->format != AV_PIX_FMT_YUV420P || f->width != (int)width || f->height != (int)height || f->flags & AV_FRAME_FLAG_CORRUPT) { ret = AVERROR_INVALIDDATA; break; }
+            if ((uint64_t)(pictures + 1) * size <= capacity)
+                ret = av_image_copy_to_buffer(to + pictures * size, (int)size, (const uint8_t *const *)f->data, f->linesize, f->format, f->width, f->height, 1);
+            ++pictures;
+            continue;
+        }
+        if (ret == AVERROR_EOF) { ret = 0; break; }
+        if (ret != AVERROR(EAGAIN) || eof) break;
+        ret = av_read_frame(format, packet);
+        if (ret == AVERROR_EOF) { eof = 1; ret = avcodec_send_packet(decoder, NULL); continue; }
+        if (ret >= 0 && packet->stream_index == stream) ret = avcodec_send_packet(decoder, packet);
+        av_packet_unref(packet);
+    }
+    av_frame_free(&f); av_packet_free(&packet); avcodec_free_context(&decoder); avformat_close_input(&format);
+    return ret < 0 ? ret : pictures;
+}
+
+/* Test-only copy of a video whose pictures are those that the platform's own
+ * decoder hands over, kept sample by sample as I_PCM; without such a decoder
+ * here, those of the software decoder. Some systems convert the pictures on
+ * their way out, and a compositor can only be held to what it is given.
+ * Returns 1 for the platform's decoder, 0 for the other, or an AVERROR. */
+static enum AVPixelFormat test_platform_format(AVCodecContext *c, const enum AVPixelFormat *offered) {
+    const enum AVPixelFormat *wanted = c->opaque;
+    /* A Mac names a device without having the hardware: its format is then
+     * offered once, fails, and is missing when this is asked again. */
+    if (c->hw_device_ctx) for (int n = 0; offered[n] != AV_PIX_FMT_NONE; ++n) if (offered[n] == *wanted) return *wanted;
+    for (int n = 0; offered[n] != AV_PIX_FMT_NONE; ++n) if (!(av_pix_fmt_desc_get(offered[n])->flags & AV_PIX_FMT_FLAG_HWACCEL)) return offered[n];
+    return AV_PIX_FMT_NONE;
+}
+BM_EXPORT int32_t bm_test_platform_song_v1(const char *path, const char *copy) {
+#ifdef _WIN32
+    const enum AVHWDeviceType type = AV_HWDEVICE_TYPE_D3D11VA;
+    enum AVPixelFormat wanted = AV_PIX_FMT_D3D11;
+#else
+    const enum AVHWDeviceType type = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+    enum AVPixelFormat wanted = AV_PIX_FMT_VIDEOTOOLBOX;
+#endif
+    AVFormatContext *format = NULL, *out = NULL;
+    AVCodecContext *decoder = NULL;
+    AVBufferRef *device = NULL;
+    AVPacket *packet = av_packet_alloc(), *coded = NULL;
+    AVFrame *f = av_frame_alloc(), *memory = av_frame_alloc();
+    AVStream *from = NULL, *to = NULL;
+    const AVCodec *codec = NULL;
+    uint32_t number = 0;
+    int stream = -1, eof = 0, ret = !packet || !f || !memory ? AVERROR(ENOMEM) : avformat_open_input(&format, path, NULL, NULL);
+    int platform = 0;
+    (void)av_hwdevice_ctx_create(&device, type, NULL, NULL, 0);
+    if (ret >= 0) ret = avformat_find_stream_info(format, NULL);
+    if (ret >= 0) ret = stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0);
+    if (ret >= 0) from = format->streams[stream];
+    if (ret >= 0) ret = (decoder = avcodec_alloc_context3(codec)) ? avcodec_parameters_to_context(decoder, from->codecpar) : AVERROR(ENOMEM);
+    if (ret >= 0) {
+        decoder->opaque = &wanted; decoder->get_format = test_platform_format;
+        if (device && !(decoder->hw_device_ctx = av_buffer_ref(device))) ret = AVERROR(ENOMEM);
+    }
+    if (ret >= 0) ret = avcodec_open2(decoder, codec, NULL);
+    if (ret >= 0) ret = avformat_alloc_output_context2(&out, NULL, "mp4", copy);
+    while (ret >= 0) {
+        ret = avcodec_receive_frame(decoder, f);
+        if (ret >= 0) {
+            const AVFrame *picture = f;
+            if (!number) platform = f->format == wanted;
+            if (platform != (f->format == wanted)) { ret = AVERROR_INVALIDDATA; break; }
+            if (platform) {
+                av_frame_unref(memory);
+                memory->format = AV_PIX_FMT_NV12;
+                if ((ret = av_hwframe_transfer_data(memory, f, 0)) < 0 || (ret = av_frame_copy_props(memory, f)) < 0) break;
+                picture = memory;
+            }
+            AVFrame plain = *picture; /* the writer knows two layouts; the range is a tag of its own */
+            if (plain.format == AV_PIX_FMT_YUVJ420P) { plain.format = AV_PIX_FMT_YUV420P; plain.color_range = AVCOL_RANGE_JPEG; }
+            coded = test_encode(100u << 8 | 40, number++, &plain);
+            if (!to) { /* the parameter sets are in front of every picture */
+                const uint8_t *slice = coded->data;
+                while (slice < coded->data + coded->size - 5 && !(!slice[0] && !slice[1] && !slice[2] && slice[3] == 1 && slice[4] == 0x65)) ++slice;
+                const int sets = (int)(slice - coded->data);
+                if (!(to = avformat_new_stream(out, NULL)) || !(to->codecpar->extradata = av_mallocz((size_t)sets + AV_INPUT_BUFFER_PADDING_SIZE))) { ret = AVERROR(ENOMEM); break; }
+                memcpy(to->codecpar->extradata, coded->data, (size_t)sets); to->codecpar->extradata_size = sets;
+                to->codecpar->codec_type = AVMEDIA_TYPE_VIDEO; to->codecpar->codec_id = AV_CODEC_ID_H264;
+                to->codecpar->width = plain.width; to->codecpar->height = plain.height;
+                to->time_base = from->time_base; to->avg_frame_rate = from->avg_frame_rate;
+                if ((ret = avio_open(&out->pb, copy, AVIO_FLAG_WRITE)) < 0 || (ret = avformat_write_header(out, NULL)) < 0) break;
+            }
+            coded->pts = coded->dts = av_rescale_q(f->pts, from->time_base, to->time_base);
+            coded->duration = av_rescale_q(f->duration, from->time_base, to->time_base);
+            coded->stream_index = 0;
+            ret = av_write_frame(out, coded);
+            av_packet_free(&coded);
+            continue;
+        }
+        if (ret == AVERROR_EOF) { ret = to ? av_write_trailer(out) : AVERROR_INVALIDDATA; break; }
+        if (ret != AVERROR(EAGAIN) || eof) break;
+        ret = av_read_frame(format, packet);
+        if (ret == AVERROR_EOF) { eof = 1; ret = avcodec_send_packet(decoder, NULL); continue; }
+        if (ret >= 0 && packet->stream_index == stream) ret = avcodec_send_packet(decoder, packet);
+        av_packet_unref(packet);
+    }
+    av_packet_free(&coded); av_packet_free(&packet); av_frame_free(&f); av_frame_free(&memory);
+    avcodec_free_context(&decoder); av_buffer_unref(&device); avformat_close_input(&format);
+    if (out) { if (out->pb) avio_closep(&out->pb); avformat_free_context(out); }
+    return ret < 0 ? ret : platform;
 }
 
 /* Test-only repeated H.264 fixture: original encoded samples, three GOPs.
@@ -769,9 +939,10 @@ done:
 /* The stand-in encoders of test_l2.c for the runs that follow; 0 ends it. */
 BM_EXPORT void bm_test_l2_v1(uint32_t encoders) { test_l2 = (TestL2){.encoders = encoders}; }
 /* Adds the stand-in GPU, which fails with TEST_GPU_* after so many more
- * pictures. Returns how often a request has opened it so far. */
+ * pictures, always or (plus 256) once. Returns how often a request has opened
+ * it so far. */
 BM_EXPORT uint32_t bm_test_l2_gpu_v1(uint32_t fault, uint32_t after) {
-    test_l2.gpu = 1; test_l2.fault = fault; test_l2.fault_at = test_l2_seen.composed + after;
+    test_l2.gpu = 1; test_l2.fault = fault & 255; test_l2.once = fault >> 8; test_l2.fault_at = test_l2_seen.composed + after; test_l2.decoded_at = test_l2_seen.decoded + after;
     return test_l2_seen.gpu_opened;
 }
 
@@ -877,6 +1048,9 @@ int main(void) {
     l2_encoder_tests();
     l2_panel_tests();
     l2_gpu_tests();
+#ifdef __APPLE__
+    if (metal_tests()) return 1;
+#endif
     puts("shim: 6 groups passed (error mapping, negotiation, cancellation/cleanup, subordinate-open denial, bounded L1 PCM history, L2 encoder choice, layout and GPU lifetime with stand-ins)");
     return 0;
 }

@@ -1,7 +1,7 @@
-/* The GPU half of a transcode: decoded textures are fitted, overlaid and
- * handed to the encoder without leaving the GPU. composite.c keeps the
- * timeline, the overlay conversion, the parameter-set checks, every limit and
- * the way back to system memory. One file per platform supplies a backend
+/* The GPU half of a transcode: pictures are fitted and overlaid as textures.
+ * composite.c keeps the timeline, the overlay conversion, the parameter-set
+ * checks, every limit, and the way of a picture to and from system memory
+ * where the decoder or the encoder needs one. One file per platform supplies a backend
  * (composite_d3d11.c, composite_metal.m); it sees nothing but this header.
  *
  * All calls come from the transcoding thread. A negative return ends the use
@@ -29,7 +29,7 @@
 #define L2_GPU_OVERLAY_BYTES 11
 
 typedef struct {
-    const AVFrame *source;   /* a decoder output in L2Gpu.format, NV12 */
+    const AVFrame *source;   /* from the decoder or from inputs(), NV12 */
     /* Its picture is info->visible: textures also hold cropped rows. Levels
      * are converted for BM_RANGE_FULL only, as l2_refit does. */
     const BmFrame *info;

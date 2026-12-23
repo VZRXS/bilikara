@@ -2,6 +2,7 @@
 import hashlib
 import io
 import plistlib
+import re
 import struct
 import tempfile
 import zipfile
@@ -126,10 +127,18 @@ class IosCastPackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'lacks a code signature'):
             self.verify_fixture(expects_signed=True)
 
+    def test_the_gate_admits_exactly_the_frameworks_that_the_build_links(self):
+        recipe = (Path(__file__).resolve().parents[1] / 'media-libav/build-ios-cast.sh').read_text(encoding='utf-8')
+        linked = {f'/System/Library/Frameworks/{name}.framework/{name}'
+                  for name in re.findall(r'-framework (\w+)', recipe)}
+        self.assertEqual(linked, {name for name in ipa_verifier.CAST_SYSTEM_LIBRARIES if '.framework/' in name})
+        for name in ipa_verifier.CAST_SYSTEM_LIBRARIES:
+            self.assertTrue(self.verify_fixture(dependency=name)['exports_checked'])
+
     def test_missing_codec_export_wrong_dependency_and_tampered_kit_fail_closed(self):
         for arguments, message in (
             ({'omit_export': True}, 'Missing L0/L1'),
-            ({'dependency': '@rpath/libavcodec.dylib'}, 'Unexpected cast companion dependency'),
+            ({'dependency': '@rpath/libavcodec.dylib'}, 'Unexpected cast companion dependency: @rpath/libavcodec.dylib'),
             ({'tamper_kit': True}, 'source kit binding mismatch'),
             ({'omit_encoder': True}, 'AAC_ENCODER'),
         ):

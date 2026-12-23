@@ -952,7 +952,7 @@ Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面
     发布地址前的短编码若因此失败，本次输出关闭该路径并重试原顺序。默认关闭，尚无真机结果。
     已知风险：硬件 MFT 是异步的，FFmpeg 的 `mfenc.c` 在 `IMFMediaEventGenerator_GetEvent` 中无期限等待，驱动不再发出事件时，
     取消和 5 秒卡死期限都无法中断。该开关会让一些机器首次真正用上硬件 MFT，因此真机验证（含播放中停止和切歌）之前保持关闭。
-  - **companion 的 GPU 路径**（`media-libav/composite_gpu.h`）：见下方“GPU 合成”。公共部分已有，目前没有任何平台后端，打开开关也只会记录 `unavailable`。
+  - **companion 的 GPU 路径**（`media-libav/composite_gpu.h`）：见下方“GPU 合成”。macOS 和 iOS 有 Metal 后端，其他平台打开开关也只会记录 `unavailable`。
   - 帧率上限 30 fps：歌曲按源帧率（高于 30 时减半），定格和卡片为 30 fps。
     输出时刻从某一源帧开始计，和源帧时刻各自取整到微秒，取帧时留四分之一源帧的余量。没有余量时，
     从歌曲中间开始（继续、跳转）会每三帧重复一帧、漏掉一帧。
@@ -1018,22 +1018,61 @@ Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面
 
 ### GPU 合成（companion，默认关闭）
 
-解码、合成和编码都使用纹理，画面不经过系统内存。时间轴、覆盖层转换、参数集检查、期限和回退在 `composite.c`，
-每个平台只提供一个后端文件，接口为 `media-libav/composite_gpu.h`。Android 不使用这条路径。
+解码器、合成器和编码器输入分开选择，哪一部分不可用就只换哪一部分，先换兼容性更好的 GPU 组合，最后才由 CPU 合成。
+时间轴、覆盖层转换、参数集检查和期限在 `composite.c`，每个平台只提供一个后端文件，接口为 `media-libav/composite_gpu.h`。
+Android 不使用这条路径，见“Android 组件选择”。
 
+| 级别 | 解码 | 合成 | 编码器输入 | 每帧的整帧传输 |
+| --- | --- | --- | --- | --- |
+| 1 `gpu_full` | 硬件 | GPU | 纹理 | 无 |
+| 2 `gpu_readback` | 硬件 | GPU | 输出尺寸读回内存（NV12），硬件编码器 | 读回一次 |
+| 3 `gpu_upload` | 软件 | 上传后 GPU | 纹理 | 上传一次（先交织色度） |
+| 4 `gpu_compose` | 软件 | 上传后 GPU | 读回内存，硬件编码器 | 上传和读回各一次 |
+| 5 `cpu_hw_encode` | 软件 | CPU | 内存，硬件编码器优先，没有时用系统软件编码器 | 见“帧契约与复制计数” |
+| 6 `cpu_sw_encode` | 软件 | CPU | 内存，只用软件编码器 | 同上 |
+
+- **选择**：`rust/src/composite_ladder.rs` 是纯函数，由当前级别、失败原因和已走过的步骤得出下一级；companion 只执行请求的级别并说明哪一部分失败。
+
+  | 原因 | 处理 |
+  | --- | --- |
+  | `unavailable`：没有可用的图形设备 | 5 |
+  | `decoder`：硬件解码器或设备不接受片源 | 1 → 3；2 → 4 或 5 |
+  | `encoder_texture`：编码器从未接受纹理 | 1 → 2；3 → 4 或 5 |
+  | `device_lost`、`resources`、`device_timeout`（单帧 500 毫秒内没有完成） | 每次输出在原级别重建设备一次，再次发生转 5 |
+  | `encoder_failed`、`encoder_stalled`：编码器出过错或 5 秒不收画面 | 1 → 2，3 → 4 或 5，2、4、5 → 6 |
+  | `encoder_refused`：没有能打开的硬件编码器 | 2、4 → 5 |
+  | `parameters`：与已发布的档次不符 | 1 至 4 → 5 |
+  | `encoder_memory_input`、`no_hardware_encoder` | 5；6 |
+
+  第 4 级只有在本机测得不慢于第 5 级时才值得使用。目前没有这项测量，所以直接转第 5 级，只有用 `BILIKARA_CAST_GPU_LEVEL` 指定级别时才会进入。
+  已发布的流不换编码器：原定转 6 的情形改为 5，第 5 级再失败时按失败歌曲的规则处理。
+- **只降不升**：一次输出内不回到更高的级别。之后的输出不高于本进程最近一次成功的级别，直到 Host 重启。
+- **尝试次数**：每级要真正编出第一帧才算成功。数据送出之前的降级不会被接收端看到，由同一请求从原位置重来；一次开始最多 6 次尝试，
+  满 4 秒后不再尝试 GPU 组合。数据送出之后，同一首歌从当前位置以新级别继续，并计入 `failures`。已经换掉失败部分的这次重来不占用这首歌的重试次数，因此显卡连续丢失只会降级，不会跳过歌曲。片源错误只由软件解码认定，不触发降级。
 - **开关**：`BILIKARA_CAST_GPU=on` 开启，`off` 关闭。未设置或为其他值时取编译期默认值：构建时设置
   `BILIKARA_CAST_GPU_DEFAULT=on` 才为开启，只供测试包使用，见 [CI 说明](ci.md)。明确的 `off` 始终优先。Rust 每次输出读取一次并放进请求，companion 不读环境变量。
-  开启时同时允许硬件编码器接收 NV12，因为同一连续流的定格和卡片仍在系统内存合成，必须能进入同一编码器。
+  关闭时不使用级别，输出与以前逐字节相同。开启时同时允许硬件编码器接收 NV12，因为同一连续流的定格和卡片仍在系统内存合成，必须能进入同一编码器。
+  `BILIKARA_CAST_GPU_LEVEL=<级别名>` 只在开启时有效，让测试从指定级别开始；仍不高于本进程最近成功的级别。
 - **范围**：只有播放中的 H.264 输出，片源为 8 位 4:2:0。定格和卡片每次变化只合成一次，保留在系统内存。
-- **开始时缺少条件**：不算失败，本片段从头改用系统内存，字节与关闭开关时相同。原因写入 `gpu_fallback`：
-  `unavailable`（缺少的条件见 `gpu_lacks`：`backend`、`device`、`hardware_adapter`、`nv12` 或 `shaders`）、`unsuitable`（片源格式不符，或已发布的编码器不接收纹理）、
-  `decoder`（解码器不输出 NV12 纹理）、`encoder`（编码器拒收纹理）。
-- **运行中失败**：`gpu_context_lost`（设备丢失、解码器中途退回软件，或单帧 500 毫秒内没有完成）或 `resources`（内存或纹理不足）。
-  同一首歌从当前位置继续，本次输出不再使用 GPU，`gpu_fallback` 记为 `failed`。GPU 解码报错不归咎于片源，由软件解码再判断一次。
 - **纹理回收**：系统编码器可能在释放帧引用后仍在读取纹理，因此 companion 为每帧保留一个引用，直到该帧的编码包返回。
-  同时最多 8 张输出纹理，用满时按编码器忙处理，等待受同一个 5 秒期限约束。
+  同时最多 8 张输出纹理，用满时按编码器忙处理，等待受同一个 5 秒期限约束。读回内存的级别不需要保留。
 
-Linux 的测试 companion 用替身后端和不压缩的替身编码器检查以上规则和逐字节一致，不能证明任何真实驱动的行为。
+**Metal 后端**（macOS、iOS，`media-libav/composite_metal.m`）：VideoToolbox 解码到像素缓冲区，每个平面用一个计算核完成缩放、
+电平换算和覆盖层叠加，结果交给 VideoToolbox 编码。两端的像素缓冲区都直接映射为 Metal 纹理，`picture_gpu` 为 0。
+计算核重复 `composite.c` 的整数运算，与系统内存路径逐样本相同；改动其中一边时必须同时改动另一边。计算核随源码由系统在首次使用时编译，
+每个进程一次，不附带 metallib。输出缓冲区由后端自己的缓冲池分配，因为 libav 的缓冲池不要求与 Metal 兼容。
+面板背后的模糊（`BmPanel`）也由后端绘制：只读取面板框内的样本，按边缘镜像，以三倍标准差为半径做两次一维高斯，再乘饱和度，
+按圆角覆盖率和不透明度混合，之后才叠加覆盖层。饱和度只放大色度，亮度不变，在 BT.709 流上与 CSS 一致，BT.601 流的亮度略有偏差。
+模糊使用浮点运算，与双精度高斯最多相差 1 级；面板以外仍逐样本相同。
+VideoToolbox 不提供硬件 H.264 编码的 Mac 改用 MPEG-2，这时不使用 GPU。
+硬件解码不可用时，画面可以上传到后端提供的缓冲池；编码器不接收纹理时，输出可以读回系统内存。Metal 报错后不再沿用原设备，下次打开时重新创建。
+macOS 的 companion 测试程序在有 Metal 设备的机器上逐样本比较两条路径，包括上传和读回的四种组合，没有设备时输出 `NOT EXECUTED`，
+设置 `BILIKARA_TEST_REQUIRE_METAL` 后视为失败。`a_real_gpu_shows_the_same_song_as_system_memory` 先用测试 companion 的不压缩编码器，要求真实 GPU 与系统内存路径合成同样的画面时字节完全相同。
+有的系统在交出硬件解码的画面前会自行转换：GitHub 的虚拟 Mac 会把色度重采样，偏移四分之一个采样，亮度不变。因此系统内存路径这时合成的是同一个解码器交出的画面，两种解码器之间的差异另行输出；
+再用真实编码器，分别与合成后的原始画面比较两条路径，并指出误差最大的块在哪一张、哪个平面、什么位置。
+`BILIKARA_TEST_EXPECT_LEVEL` 指定必须实际运行的级别，由报告中的复制次数和编码器判断。虚拟机上的结果只说明行为和画面正确，不说明速度，也不能代替真实 Mac 或 iPhone。
+
+Linux 的测试 companion 用替身后端和不压缩的替身编码器检查每一种降级、六个级别逐字节一致和资源释放，不能证明任何真实驱动的行为。
 
 ### Android 组件选择
 
@@ -1059,7 +1098,8 @@ Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.r
 | 字段 | 含义 |
 | --- | --- |
 | `decoder`、`encoder` | 实际组件名、`acceleration`（`hardware`、`software`、`unknown`）和 `evidence`（判断依据）。平台名称和配置成功不算硬件证据。 |
-| `gpu_fallback`、`gpu_adapter` | 允许使用 GPU 却在系统内存合成的原因，见“GPU 合成”；显卡的 PCI 厂商和设备编号。 |
+| `level`、`level_steps` | 当前歌曲运行的级别，以及本次输出的每一步（起点、终点、原因），见“GPU 合成”。没有可用设备时 `lacks` 写明缺少的条件：`backend`、`device`、`hardware_adapter`、`nv12` 或 `shaders`。只有 companion 路径。 |
+| `gpu_adapter` | 显卡的 PCI 厂商和设备编号。 |
 | `gpu_api`、`input`、`output` | 图形接口，片源和输出的可见尺寸、帧率、像素格式、色彩矩阵与范围、尚未应用的旋转角度。`stored` 只在底层资源比可见画面大时出现。无法得知为 `null`。 |
 | `frame_storage`、`frame_readable`、`frame_reusable` | 解码画面存放在哪里，下一阶段何时可读，内存何时可以再写。见下节。 |
 | `frame_faults` | 阶段之间违反帧契约的次数，正常为空：`stale`（旧片段的画面晚到，整份报告丢弃）、`time_reversed`、`geometry`、`not_upright`（送编码器的画面没有转正）。只计数，不中断播放。 |
@@ -1080,7 +1120,7 @@ Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.r
 | --- | --- | --- | --- |
 | `cpu_planes`（companion） | `AVFrame` 的缓冲引用 | 产生它的调用返回 | 最后一个引用释放；等不到就先整帧复制 |
 | `surface_texture`（Android） | Surface 的缓冲队列 | `updateTexImage` 之后 | 下一次 `updateTexImage` |
-| `cv_pixel_buffer`（Apple，尚无后端） | `AVFrame` 的缓冲引用 | 解码回调返回；合成结果等命令缓冲完成 | 该帧编码包返回之后 |
+| `cv_pixel_buffer`（Apple） | `AVFrame` 的缓冲引用 | 解码回调返回；合成结果等命令缓冲完成 | 该帧编码包返回之后 |
 | `d3d11_texture`（Windows，尚无后端） | `AVFrame` 的缓冲引用（纹理和数组下标） | 同一设备上下文按提交顺序；合成结果等 GPU 完成 | 该帧编码包返回之后 |
 
 已知限制：companion 路径不应用片源的旋转标记，这类视频会横着播放并记为 `not_upright`；Android 会转正。
@@ -1097,8 +1137,8 @@ Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.r
 | `overlay_upload` | `null` | 每个上传的矩形，倒计时的每张圆环也算一个 |
 | `encoded` | 只在关键帧缺少参数集、需要拼接时 | 取出、打包和 JNI 传递 |
 
-companion 的 GPU 路径上，`picture`、`picture_upload` 和 `picture_readback` 为 0，`picture_gpu` 由后端计数，`overlay_upload` 计变化矩形，
-`encoder_input` 为 `null`：编码器直接读取纹理。
+companion 的 GPU 级别上，`picture_gpu` 由后端计数，`overlay_upload` 计变化矩形。软件解码的画面每张上传一次，重复显示时不再上传，
+`picture` 只计上传前交织的色度；`picture_readback` 每个输出帧一次。没有发生的传输为 0。`encoder_input` 在编码器直接读取纹理时为 `null`，读回后与上表相同。
 
 缩放、颜色转换和混合是计算，不算复制，见 `timings` 和像素计数。编码包交给封装器之后的复制和几十字节的参数集缓存不在统计范围内。
 

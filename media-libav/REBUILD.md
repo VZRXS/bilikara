@@ -8,6 +8,11 @@ the repository Rust toolchain, C/C++17 compilers, shell/make, GPG and platform u
 Windows uses MSYS2 only for shell/make and native MSVC `/MD` for C compilation
 and `/std:c++17 /MD /EHsc` for the companion DSP. POSIX builds honor `CXX`
 (default `c++`) and link the OS C++ runtime; all platforms also link swresample.
+macOS and iOS also compile `composite_metal.m`, the Metal half of the composited
+cast, and link the Metal, CoreVideo and Foundation frameworks. Its kernels are
+compiled from source by the system when first used: no metallib is built or
+shipped. macOS links CoreGraphics too, without which Metal gives a command line
+process no default device.
 
 From the source-kit root (the directory containing `media-libav/` and `xtask/`),
 select an absolute private generated prefix and an independent work directory:

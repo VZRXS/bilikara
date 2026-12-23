@@ -50,7 +50,7 @@ try{
   await assert.rejects(f.remote.api('/api/cast/overlay',{toast:null,feedback:[]}));
   const now=Date.now();
   await f.client.api('/api/cast/overlay',{toast:{key:'k',label:'新点歌',title:'Composited fixture',expires_at:now+55_000},
-    feedback:[{key:'v',kind:'pitch',label:'变调',value:'+2',expires_at:now+55_000}],labels:{paused:'Paused',next:'Up next'},
+    feedback:[{key:'v',kind:'pitch',label:'变调',value:'+2',expires_at:now+55_000}],labels:{empty:'No songs yet',next:'Up next'},
     theme:'light',motion:true});
   await delay(1500);
   // Switching to this URI already applied the picture change. A duplicate

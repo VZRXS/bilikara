@@ -52,10 +52,13 @@ async function verifyCastAudio(directory){
   assert.ok(Math.abs(after.rms/before.rms-0.35)<0.035,`live 35% gain: ${after.rms/before.rms}`);
 }
 
-async function makeVideo(home,name,frames){
-  const output=path.join(home,name);
+// With a `marker`, a white mark moves 3 pixels a picture: a picture that stands
+// still can be told from one that plays.
+async function makeVideo(home,name,frames,marker=false){
+  const output=path.join(home,name),rate='r=24000/1001',plain=`color=c=blue:s=320x180:${rate}`;
+  const source=marker?`${plain}[v];color=c=white:s=12x8:${rate}[m];[v][m]overlay=x=64+mod(3*n\\,204):y=40`:plain;
   const fixture=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',[
-    '-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=blue:s=320x180:r=24000/1001',
+    '-hide_banner','-loglevel','error','-y','-f','lavfi','-i',source,
     '-frames:v',String(frames),'-c:v','libx264','-preset','ultrafast','-g','24','-keyint_min','24','-sc_threshold','0','-pix_fmt','yuv420p',
     '-movflags','+faststart',output,
   ],process.env,30000);
@@ -209,7 +212,7 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
     assert.deepEqual(p.length,320*240*3);
     for(const [x,y] of [[160,10],[160,229]])assert.ok(at(x,y).every(v=>v<8),`letterbox bar at ${x},${y}: ${at(x,y)}`);
   }
-  env.BILIKARA_TEST_PUREK_VIDEO=await makeVideo(home,'l2-video.mp4',720);
+  env.BILIKARA_TEST_PUREK_VIDEO=await makeVideo(home,'l2-video.mp4',720,true);
   for(const [key,name,frequency,codec] of [
     ['BILIKARA_TEST_PUREK_AUDIO','tone.m4a',440,['-c:a','aac']],
     ['BILIKARA_TEST_PUREK_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']],
@@ -262,23 +265,49 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
     for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){const i=frame*size+(y*320+x)*3;if(pixels[i+2]>150&&pixels[i]<100)shown++;}
     return shown/((x1-x0)*(y1-y0));
   };
-  const corner=[8,150,40,172],center=[140,82,180,98],toast=[6,8,60,16];
-  const kind=frame=>blue(frame,corner)<0.1?'card':blue(frame,center)<0.5?'paused':'video';
-  const runs=[];
-  for(let i=0;i<count;i++){const k=kind(i);if(runs.at(-1)?.kind===k)runs.at(-1).end=i;else runs.push({kind:k,start:i,end:i});}
+  const corner=[8,150,40,172],toast=[6,8,60,16];
+  // Where the moving mark is, or null under a card.
+  const mark=frame=>{
+    if(blue(frame,corner)<0.1)return null;
+    let sum=0,shown=0;
+    for(let y=42;y<46;y++)for(let x=60;x<284;x++)if(pixels[frame*size+(y*320+x)*3]>150){sum+=x;shown++;}
+    return shown?sum/shown:null;
+  };
+  const marks=Array.from({length:count},(_,frame)=>mark(frame)),runs=[];
+  for(let i=0;i<count;i++){
+    const still=i>0&&marks[i]!==null&&marks[i-1]!==null&&Math.abs(marks[i]-marks[i-1])<1;
+    const k=marks[i]===null?'card':still?'held':'video';
+    if(runs.at(-1)?.kind===k)runs.at(-1).end=i;else runs.push({kind:k,start:i,end:i});
+  }
+  // The up-next screen fades in over the first picture of its song.
+  for(let i=runs.length-1;i>0;i--)if(runs[i].kind==='card'&&runs[i-1].kind==='held'){runs[i].start=runs[i-1].start;runs.splice(i-1,1);}
   const seconds=run=>pts[run.end]-pts[run.start]+(pts[run.end+1]??pts[run.end]+1/30)-pts[run.end];
-  assert.deepEqual(runs.map(r=>r.kind),['video','paused','video','card','video','card','video'],JSON.stringify(runs.map(r=>[r.kind,seconds(r).toFixed(2)])));
+  assert.deepEqual(runs.map(r=>r.kind),['video','held','video','card','video','card','video'],JSON.stringify(runs.map(r=>[r.kind,seconds(r).toFixed(2)])));
   const [opening,held,resumed,card,next,manualCard]=runs;
+  // It also fades out over the song that already plays, and a song goes on with
+  // the picture it was held at. Every new AAC encoder emits one priming frame
+  // before its first picture, which tells where Play starts.
+  for(const silent of [held,card,manualCard]){
+    const shown=silent.end;
+    let first=shown+1;
+    while(!aac.some(p=>Math.abs(p.pts-(Math.round(pts[first]*90000)-1920))<=1)){
+      first--;assert.ok(first>shown-15,`no start of Play near ${pts[shown]} s`);
+    }
+    silent.end=first-1;
+    if(silent===held)assert.ok(first>=shown,`held to the end: ${shown-first} pictures`);
+    // Its eased exit lets the blue through after four or five; a cut, at once.
+    else assert.ok(shown-first>=2,`the song plays under the leaving screen: ${shown-first+1} pictures`);
+  }
   // Use the decoded pixels to identify each silent segment independently of
   // the producer. Compare in 90 kHz ticks. Each new AAC encoder emits one
   // priming frame before the first picture, including on the following Play.
   const failures=[];
   for(const silent of [held,card,manualCard]){
     const start=Math.round(pts[silent.start]*90000);
-    // Hold retains the 24000/1001 source cadence; Blank runs at 30 fps.
+    // A held picture keeps its source's 24000/1001 cadence, also behind a card.
     const last=Math.round(pts[silent.end]*90000);
     const duration=last-Math.round(pts[silent.end-1]*90000);
-    assert.ok(Math.abs(duration-(silent===held?90000*1001/24000:3000))<=1);
+    assert.ok(Math.abs(duration-90000*1001/24000)<=1,`${silent.kind} cadence ${duration}`);
     const videoEnd=last+duration;
     const nextAudio=Math.round(pts[silent.end+1]*90000)-1920;
     const boundary=aac.findIndex(p=>p.pts>=nextAudio-1);
@@ -298,13 +327,14 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   }
   checkCompositedSplices(readFileSync(ts));
   assert.ok(seconds(held)>1.8&&seconds(held)<3.6,`held picture ${seconds(held)}`);
-  assert.ok(Math.abs(seconds(card)-3)<0.4,`3 s card ${seconds(card)}`);
-  assert.ok(Math.abs(seconds(manualCard)-3)<0.4,`3 s manual Next card ${seconds(manualCard)}`);
+  // The interval of 3 s and, as on the page, half a second on either side.
+  assert.ok(Math.abs(seconds(card)-4)<0.2,`3 s card ${seconds(card)}`);
+  assert.ok(Math.abs(seconds(manualCard)-4)<0.2,`3 s manual Next card ${seconds(manualCard)}`);
   assert.ok(seconds(next)>2,`next song ${seconds(next)}`);
   // The seek skipped ahead: the resumed song shows what passed between the two
   // requests and then its last 3 s, not the rest of its 30 s.
-  const marks=new Map(JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_PUREK_HOME,'composited-timeline.json'),'utf8')));
-  const untilSeek=marks.get('seek')-marks.get('resume');
+  const timeline=new Map(JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_PUREK_HOME,'composited-timeline.json'),'utf8')));
+  const untilSeek=timeline.get('seek')-timeline.get('resume');
   assert.ok(seconds(resumed)<untilSeek+3+0.5,`seeked song ${seconds(resumed)} after ${untilSeek} s`);
   // Host notices ride on the video, also after the next song began.
   assert.ok(blue(opening.end,toast)<0.2&&blue(next.end,toast)<0.2,'request toast');

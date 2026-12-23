@@ -25,10 +25,12 @@ CAST_SOURCE_KIT = 'BilikaraMedia-source-kit.zip'
 CAST_EXPORTS = {'_' + name for name in
                 (Path(__file__).resolve().parents[1] / 'media-libav/cast-exports.txt').read_text().splitlines()}
 CAST_SYSTEM_LIBRARIES = {
-    '/usr/lib/libSystem.B.dylib', '/usr/lib/libc++.1.dylib',
+    '/usr/lib/libSystem.B.dylib', '/usr/lib/libc++.1.dylib', '/usr/lib/libobjc.A.dylib',
     '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation',
     '/System/Library/Frameworks/CoreMedia.framework/CoreMedia',
     '/System/Library/Frameworks/CoreVideo.framework/CoreVideo',
+    '/System/Library/Frameworks/Foundation.framework/Foundation',
+    '/System/Library/Frameworks/Metal.framework/Metal',
     '/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox',
 }
 
@@ -153,7 +155,8 @@ def verify_cast_companion(ipa, app, temporary, objdump=None, signed=False):
         require(kind not in (0xe, 0x8000001c, 0x8000001f, 0x20, 0x80000023),
                 'Unexpected cast companion loader command')
         if kind in (0xc, 0x80000018):
-            require(dylib_name(command) in CAST_SYSTEM_LIBRARIES, 'Unexpected cast companion dependency')
+            name = dylib_name(command)
+            require(name in CAST_SYSTEM_LIBRARIES, f'Unexpected cast companion dependency: {name}')
         if kind == 0x32:
             minimum, = struct.unpack_from('<I', command, 12)
             require(minimum == 0x000f0000, 'Expected iOS cast companion deployment target 15.0')

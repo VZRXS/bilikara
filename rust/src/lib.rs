@@ -8,6 +8,7 @@ pub mod automatic_volume;
 mod av_delay;
 mod cache_planning;
 pub mod codec_selection;
+pub mod composite_ladder;
 pub mod dlna_policy;
 mod download_candidate_planning;
 pub mod download_pacing;

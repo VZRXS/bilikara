@@ -113,6 +113,11 @@ test('iOS L2 extends the shared mobile codec profile instead of forking Cast Ses
   assert.match(shared, /--enable-encoder=aac/);
   assert.match(ios, /--enable-encoder=aac,h264_videotoolbox,mpeg2video/);
   assert.match(ios, /--enable-videotoolbox/);
+  assert.match(ios, /--enable-hwaccel=h264_videotoolbox/);
+  const recipe = readFileSync(new URL('../media-libav/build-ios-cast.sh', import.meta.url), 'utf8');
+  assert.match(recipe, /-fobjc-arc .*composite_metal\.m/);
+  assert.match(recipe, /"\$work\/composite_metal\.o"/);
+  assert.match(recipe, /-framework Metal/);
   for (const symbol of ['bm_l2_info_v1', 'bm_live_l2_v1',
     'bm_local_pcm_open_v1', 'bm_local_pcm_read_v1', 'bm_local_pcm_end_v1', 'bm_local_pcm_close_v1']) {
     assert.ok(exports.includes(symbol), symbol);

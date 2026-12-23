@@ -156,6 +156,7 @@ impl Sprite {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Actor {
     /// Notices of one category replace each other in place.
     category: String,
@@ -231,7 +232,7 @@ impl Actor {
 
 /// The notices on stage: at most one toast and two operation cards, plus a
 /// card that waits for an old one to leave.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Notices {
     pub toast: Option<Actor>,
     pub cards: Vec<Actor>,

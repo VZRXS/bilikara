@@ -224,17 +224,18 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 /* Paths no device has confirmed yet. NV12: offer Media Foundation's hardware
  * encoder that layout first; many list no other. */
 #define BM_L2_ALLOW_NV12 1u
-/* GPU: decode, compose and encode a moving picture in textures where the
- * platform has a backend. Whatever is missing, .gpu_fallback says so and the
- * request runs in system memory; what breaks later is a fault. */
-#define BM_L2_ALLOW_GPU 2u
+/* Where the parts of PLAY into H.264 run, best first. Everything else runs as
+ * the fifth level. Rust chooses (rust/src/composite_ladder.rs): a request runs
+ * at its level or fails and says on what. */
+#define BM_L2_LEVEL_GPU_FULL 1u     /* hardware decoder, GPU, textures into a hardware encoder */
+#define BM_L2_LEVEL_GPU_READBACK 2u /* the same with the composed picture read back for it */
+#define BM_L2_LEVEL_GPU_UPLOAD 3u   /* software decoder, uploaded, textures into the encoder */
+#define BM_L2_LEVEL_GPU_COMPOSE 4u  /* uploaded and read back */
+#define BM_L2_LEVEL_CPU_HARDWARE 5u /* also 0: memory only, a hardware encoder before a software one */
+#define BM_L2_LEVEL_CPU_SOFTWARE 6u /* no hardware encoder either */
 #define BM_L2_GPU_METAL 1u
 #define BM_L2_GPU_D3D11 2u
 #define BM_L2_GPU_D3D11_WARP 3u     /* a software adapter, for tests */
-#define BM_L2_GPU_UNAVAILABLE 1u    /* no backend, device or usable format */
-#define BM_L2_GPU_UNSUITABLE 2u     /* not 8-bit 4:2:0, or continues another encoder */
-#define BM_L2_GPU_DECODER 3u        /* no decoder that fills textures */
-#define BM_L2_GPU_ENCODER 4u        /* no encoder that reads them */
 /* What a backend that could not open was missing. */
 #define BM_L2_LACKS_BACKEND 1u      /* none in this build */
 #define BM_L2_LACKS_DEVICE 2u       /* no graphics device, or not one that decodes */
@@ -252,13 +253,19 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 #define BM_L2_STAGE_SUBMIT 6u  /* bringing a picture into the encoder's layout */
 #define BM_L2_STAGE_ENCODE 7u  /* from handing a picture over to its packet */
 #define BM_L2_STAGE_GPU_WAIT 8u /* waiting for the GPU before the encoder reads */
+#define BM_L2_STAGE_PICTURE_UPLOAD 9u    /* a decoded picture to the GPU */
+#define BM_L2_STAGE_PICTURE_READBACK 10u /* the composed one back to memory */
 /* What a failed request failed on; 0 when nothing names a side. */
 #define BM_L2_FAULT_SOURCE 1u     /* the video cannot be read or decoded */
 #define BM_L2_FAULT_ENCODER 2u    /* the encoder refused or failed */
 #define BM_L2_FAULT_TIMEOUT 3u    /* the encoder stopped taking pictures */
 #define BM_L2_FAULT_PARAMETERS 4u /* another profile or a higher level than .sps */
-#define BM_L2_FAULT_DEVICE 5u     /* the graphics device was lost or never finished */
+#define BM_L2_FAULT_DEVICE 5u     /* the graphics device was lost */
 #define BM_L2_FAULT_RESOURCES 6u  /* no memory or no free picture in a pool */
+#define BM_L2_FAULT_DECODER 7u    /* no hardware decoder for this video, or the GPU cannot read its pictures */
+#define BM_L2_FAULT_TEXTURE 8u    /* no encoder took one of the GPU's own pictures */
+#define BM_L2_FAULT_UNAVAILABLE 9u /* no usable graphics device: .gpu_lacks */
+#define BM_L2_FAULT_DEVICE_TIMEOUT 10u /* the graphics device did not finish a picture */
 typedef struct { uint32_t schema, request_size, result_size, kinds; } BmL2Info;
 typedef struct {
     const uint8_t *data; /* Annex B; SPS/PPS precede every key unit */
@@ -327,8 +334,8 @@ typedef struct {
 typedef struct {
     uint32_t damaged, visible;
     BmRect damage[BM_L2_RECTS], content[BM_L2_RECTS];
-    /* Of the returned generation, until the next one; no compositor draws
-     * them yet. */
+    /* Of the returned generation, until the next one. Of the compositors
+     * here only composite_metal.m draws them so far. */
     uint32_t panels;    /* 0: no backdrop filter */
     BmPanel panel[BM_L2_PANELS];
 } BmOverlayRegions;
@@ -344,9 +351,9 @@ typedef struct {
     uint32_t queue_max;           /* most pictures inside the encoder */
     uint32_t sps;                 /* 0xPPLL of the H.264 output */
     uint32_t source_fps_milli, counted; /* counted: 1 << BM_COPY_* */
-    uint32_t gpu_api, gpu_fallback;     /* BM_L2_GPU_*: what composed, why it did not */
+    uint32_t level, gpu_api;            /* BM_L2_LEVEL_* that runs, 0: none yet; BM_L2_GPU_* */
     uint32_t gpu_vendor, gpu_device;    /* PCI ids of the adapter asked, 0: not known */
-    uint32_t gpu_lacks, unused;         /* BM_L2_LACKS_* with BM_L2_GPU_UNAVAILABLE */
+    uint32_t gpu_lacks, unused;         /* BM_L2_LACKS_* with BM_L2_FAULT_UNAVAILABLE */
     char decoder[32];
     BmFrame input, output;        /* newest decoded picture, newest one sent to the encoder */
     BmTransfer copies[BM_COPY_KINDS];
@@ -364,6 +371,7 @@ typedef struct {
     uint32_t sps;                 /* 0xPPLL of the stream this continues, 0: none */
     uint32_t stall_ms;            /* longest wait for the encoder to take a picture */
     uint32_t allow;               /* BM_L2_ALLOW_*: paths off by default */
+    uint32_t level;               /* BM_L2_LEVEL_*, 0: BM_L2_LEVEL_CPU_HARDWARE */
     int64_t end_us;               /* program end, bounds L1 audio */
     uint64_t generation;          /* stamped on every picture of this request */
     BmVideoNext next; void *video;                /* EXTERNAL */

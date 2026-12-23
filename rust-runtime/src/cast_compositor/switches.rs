@@ -1,9 +1,22 @@
 //! Internal switches for transcode paths that no device has confirmed yet.
 //! Rust reads them once per published output; the companion only sees what
 //! the request allows.
-pub use crate::experimental_libav::live_audio::composite::Switches;
+use bilikara_rust::composite_ladder::Level;
 use std::ffi::OsStr;
 
+/// Transcode paths no device has confirmed yet; all off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Switches {
+    /// Work on the GPU where the platform has a backend, one level after the
+    /// other (`composite_ladder`).
+    pub gpu: bool,
+    /// Offer NV12 to Windows' hardware H.264 encoder. The GPU needs it too:
+    /// pauses and cards of the same stream come from system memory and must
+    /// reach the same encoder.
+    pub mf_nv12: bool,
+    /// The level a test begins at instead of the best one.
+    pub level: Option<Level>,
+}
 impl Switches {
     pub fn read() -> Self {
         let on = |name: &str, built| enabled(std::env::var_os(name).as_deref(), built);
@@ -16,6 +29,9 @@ impl Switches {
         Self {
             gpu,
             mf_nv12: gpu || on("BILIKARA_CAST_MF_NV12", None),
+            level: std::env::var("BILIKARA_CAST_GPU_LEVEL")
+                .ok()
+                .and_then(|name| Level::from_name(&name)),
         }
     }
 }

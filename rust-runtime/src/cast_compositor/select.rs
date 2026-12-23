@@ -4,12 +4,14 @@
 //! lists its codecs and runs the pair it is given.
 use super::failure::{Failure, FailureKind, component_name, side_code};
 use super::frame::Copy as CopyKind;
+use super::ladder::{self, Ladder, Worked};
 use super::switches::Switches;
 use super::telemetry::{AttemptFacts, Component, Recorder, StreamFacts};
 use super::{Compositor, Countdown, Overlay, Rect, Request, Source, Stream, Unit, area};
 use bilikara_rust::codec_selection::{
     Attempt, CodecCandidate, CodecFault, CodecSide, next_pair, rank,
 };
+use bilikara_rust::composite_ladder::{Cause, Level, Situation};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -95,12 +97,14 @@ pub struct Session {
 }
 impl Default for Session {
     fn default() -> Self {
-        Self::with_switches(Recorder::default(), Switches::read())
+        Self::remembering(Recorder::default(), Switches::read(), ladder::process())
     }
 }
 #[derive(Default)]
 struct Memory {
-    switches: Switches,
+    /// Offer NV12 to Media Foundation's hardware encoder.
+    nv12: bool,
+    ladder: Ladder,
     /// Of the first key picture: the receiver's decoder was set up with it.
     signature: Option<Signature>,
     encoder: Option<String>,
@@ -110,11 +114,16 @@ impl Session {
     pub fn new(recorder: Recorder) -> Self {
         Self::with_switches(recorder, Switches::default())
     }
+    /// An output on its own: nothing worked before it.
     pub(crate) fn with_switches(recorder: Recorder, switches: Switches) -> Self {
+        Self::remembering(recorder, switches, Worked::default())
+    }
+    fn remembering(recorder: Recorder, switches: Switches, worked: Worked) -> Self {
         Self {
             recorder,
             state: Mutex::new(Memory {
-                switches,
+                nv12: switches.mf_nv12,
+                ladder: Ladder::new(switches, worked),
                 ..Default::default()
             }),
         }
@@ -122,18 +131,43 @@ impl Session {
     fn with<T>(&self, action: impl FnOnce(&mut Memory) -> T) -> T {
         action(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()))
     }
-    /// The unconfirmed paths this output may still use.
-    pub(crate) fn switches(&self) -> Switches {
-        self.with(|m| m.switches)
+    pub(crate) fn nv12(&self) -> bool {
+        self.with(|m| m.nv12)
     }
-    /// A path that failed stays off for the rest of this output.
-    pub(crate) fn restrict(&self, action: impl FnOnce(&mut Switches)) {
-        self.with(|m| action(&mut m.switches));
+    /// The hardware encoder does not work with NV12 from memory, so pauses and
+    /// cards could not continue a GPU's stream either.
+    pub(crate) fn refuse_nv12(&self) {
+        self.with(|m| m.nv12 = false);
+        self.step(Cause::MemoryInput, None);
     }
-    /// The GPU path broke: this output's remaining segments use system memory.
-    pub(crate) fn abandon_gpu(&self) {
-        self.restrict(|switches| switches.gpu = false);
-        self.recorder.gpu_abandoned();
+    /// The level of the next song segment.
+    pub(crate) fn level(&self) -> Level {
+        self.with(|m| m.ladder.level())
+    }
+    /// A song segment failed on `cause`. The next level, unless only the rules
+    /// for a failed song are left.
+    pub(crate) fn step_down(
+        &self,
+        cause: Cause,
+        lacks: Option<&'static str>,
+        now: Situation,
+    ) -> Option<Level> {
+        let step = self.with(|m| m.ladder.step(cause, now))?;
+        self.recorder.stepped(step, lacks);
+        Some(step.to)
+    }
+    fn step(&self, cause: Cause, lacks: Option<&'static str>) {
+        self.step_down(cause, lacks, Situation::default());
+    }
+    /// Only the system's software encoder opened.
+    pub(crate) fn no_hardware_encoder(&self) {
+        self.step(Cause::NoHardwareEncoder, None);
+    }
+    /// A song's pictures came out at this level.
+    pub(crate) fn proved(&self, level: Level) {
+        if let Some(step) = self.with(|m| m.ladder.proved(level)) {
+            self.recorder.stepped(step, None);
+        }
     }
     pub(crate) fn signature(&self) -> Option<Signature> {
         self.with(|m| m.signature)

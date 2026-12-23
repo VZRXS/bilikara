@@ -197,8 +197,7 @@ pub fn facts(values: &[i64], input: Option<Track>, output: Track, bridge: Copies
             first_composited_us: mark(10),
         },
         gpu_api: Some("gles2"),
-        gpu_fallback: None,
-        gpu_lacks: None,
+        level: None,
         gpu_adapter: None,
         input: input.map(|track| at(track, values[9] > 0, 14, Some(Storage::SurfaceTexture))),
         // The encoder's input surface: its buffers belong to the codec.
