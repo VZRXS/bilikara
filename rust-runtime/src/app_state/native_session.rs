@@ -1955,9 +1955,6 @@ impl AppState {
         body: &Value,
     ) -> Result<Value, ApiError> {
         self.native_authorize(identity, true)?;
-        if !self.native_session.desktop {
-            return Ok(json!({"profile":"avc-aac-720p","hevc_available":false}));
-        }
         if identity.client.is_empty() || identity.client.len() > 128 {
             return Err(ApiError::invalid("Missing Host player identity"));
         }
@@ -1974,12 +1971,22 @@ impl AppState {
             ));
         }
         let next = crate::native_host::preferences::PlayerMedia::reported(body)?;
-        if next != self.native_session.player_media
-            || self.native_session.media_client != identity.client
-        {
-            self.native_session.player_media = next;
-            self.native_session.media_client = identity.client.clone();
-            self.native_session.revision += 1;
+        let session = &mut self.native_session;
+        if next != session.player_media || session.media_client != identity.client {
+            // A phone's snapshot does not contain the report: every page would
+            // read the whole state again for nothing.
+            let selection = |player| {
+                crate::native_host::preferences::MediaSelection::for_output(
+                    &session.cache_policy,
+                    player,
+                    session.desktop,
+                    session.cast.connected,
+                )
+            };
+            let shown = session.desktop || selection(&next) != selection(&session.player_media);
+            session.player_media = next;
+            session.media_client = identity.client.clone();
+            session.revision += u64::from(shown);
         }
         Ok(self.native_session.player_media.snapshot())
     }

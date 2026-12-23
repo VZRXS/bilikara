@@ -1256,6 +1256,37 @@ fn native_sync_decision_measurements_reject_text_and_objects() {
 }
 
 #[test]
+fn a_phones_decoder_limits_its_downloads_but_never_stops_them() {
+    let (mut app, host) = setup();
+    let quality = |app: &mut AppState| {
+        let session = app.native();
+        assert!(!session.desktop);
+        crate::native_host::preferences::MediaSelection::for_output(
+            &session.cache_policy,
+            &session.player_media,
+            false,
+            false,
+        )
+        .quality
+    };
+    assert_eq!(quality(&mut app), "1080P 高帧率");
+    for (index, expected) in [(0, "1080P 高帧率"), (1, "1080P 高清"), (2, "720P 高清")] {
+        let report =
+            json!({"hevc_supported":false,"avc_supported":true,"max_avc_quality_index":index});
+        let revision = app.native().revision;
+        app.native_media_capabilities(&host, &report).unwrap();
+        assert_eq!(quality(&mut app), expected);
+        // Pages hear about a limit, not about every report.
+        assert_eq!(app.native().revision, revision + u64::from(index > 0));
+    }
+    let none = json!({"hevc_supported":false,"avc_supported":false,"max_avc_quality_index":4});
+    app.native_media_capabilities(&host, &none).unwrap();
+    assert_eq!(quality(&mut app), "1080P 高帧率");
+    let state = app.native_snapshot(true).unwrap();
+    assert_ne!(state["cache_policy"]["enabled"], false);
+}
+
+#[test]
 fn desktop_player_facts_are_host_owned_transient_and_separate_from_backend_support() {
     let (mut app, host) = setup();
     app.native().desktop = true;
