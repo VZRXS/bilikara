@@ -73,6 +73,8 @@ mod ios_fullscreen;
 #[cfg(target_os = "ios")]
 mod ios_http;
 #[cfg(target_os = "ios")]
+mod ios_lifecycle;
+#[cfg(target_os = "ios")]
 mod ios_platform;
 #[cfg(target_os = "ios")]
 mod ios_presentation;

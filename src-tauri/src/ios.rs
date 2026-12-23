@@ -210,6 +210,9 @@ pub(crate) fn run() {
                         HostNavigation::new(None).expect("empty startup navigation policy")
                     }
                 };
+            if let Some(host) = &host {
+                crate::ios_lifecycle::install(host.lifecycle());
+            }
             crate::ios_platform::keep_awake(host.is_some());
             app.manage(IosBootstrap { host, error });
             create_main_if_ready(app.handle())?;
