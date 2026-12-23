@@ -44,7 +44,7 @@ use std::{
 const DEVICES: usize = 128;
 const CONNECTIONS: usize = 6;
 const OUTPUTS: usize = 2;
-const CELLS: usize = 5;
+const CELLS: usize = 6;
 const DROPPED_DEVICE_KEYS: usize = 4096;
 const CANCEL_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
@@ -859,6 +859,16 @@ impl SessionTrace {
             o.position_advanced = position_advanced.or(o.position_advanced);
         }
     }
+    /// The receiver's own word that it cannot play this.
+    pub fn transport_error(&self, output: u64) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.transport_error = true;
+        }
+    }
+    /// What the cells so far say about the receiver.
+    pub fn evidence(&self) -> bilikara_rust::cast_capability::Evidence {
+        output::evidence(&self.lock().cells, ms(self.elapsed()))
+    }
     /// The worker has resolved per-request failures against the receiver and
     /// this publication's complete delivery. Late HTTP closes remain in the log.
     pub fn receiver_end(&self, output: u64, reason: ReceiverEnd) {
@@ -873,7 +883,7 @@ impl SessionTrace {
             o.finish(ms(self.elapsed()));
         }
     }
-    /// Freeze one matrix cell before starting the next. At most five unique cells.
+    /// Freeze one cell before starting the next. At most `CELLS` unique ones.
     pub fn complete_output(&self, output: u64, answers: UserAnswers) {
         let mut s = self.lock();
         let Some(o) = s.outputs.iter_mut().find(|o| o.id == output) else {
@@ -1002,13 +1012,15 @@ impl SessionTrace {
             "dropped_devices_lower_bound":s.dropped_device_keys.len() + usize::from(s.dropped_device_keys_overflow),
             "dropped_device_observations":s.dropped_device_observations,
             "dropped_connections":s.dropped_connections,"dropped_outputs":s.dropped_outputs});
-        let self_test = json!({"schema_version":1,"metadata":metadata,"environment":s.environment,"steps":s.steps,
+        let evidence = output::evidence(&s.cells, now);
+        let self_test = json!({"schema_version":2,"metadata":metadata,"environment":s.environment,"steps":s.steps,
             "discovery":{"count":s.discovered.len(),"connections":s.connections,"devices":devices},
             "purek":events.iter().filter(|e| e.stage.starts_with("purek_")).collect::<Vec<_>>(),
             "capabilities":s.outputs.back().map(|o| json!({"protocol_info_state":o.protocol_info_state,"sink_mime_classes":o.sink_mime_classes,
                 "transport_baseline":o.transport_baseline,"av_transport_present":o.av_transport_present,"rendering_control_present":o.rendering_control_present})),
             "preflight":{"sample_a":s.samples[0],"sample_b":s.samples[1]},
-            "cells":s.cells.iter().map(|o| o.snapshot(now)).collect::<Vec<_>>(),"conclusion":conclusion});
+            "cells":s.cells.iter().map(|o| o.snapshot(now)).collect::<Vec<_>>(),"conclusion":conclusion,
+            "receiver":{"composited":evidence.composited,"size_change":evidence.size_change,"live":evidence.live,"file":evidence.file,"mp4":evidence.mp4}});
         let mut text = format!(
             "DLNA diagnostics schema v1\n{}\nDevices: {}; elapsed: {} ms; cancelled: {}\nDropped: collector={}, source={}, broadcast={}\n",
             self.started_at,
@@ -1060,8 +1072,9 @@ impl SessionTrace {
             }
             if !s.steps.is_empty() {
                 text.push_str(&format!(
-                    "  {:?}: video={:?}; audio={:?}; sync={:?}; skip={:?}\n",
+                    "  {:?}: numbers={:?}; video={:?}; audio={:?}; sync={:?}; skip={:?}\n",
                     o.cell,
+                    o.user_answers.numbers,
                     o.user_answers.video,
                     o.user_answers.audio,
                     o.user_answers.synchronized,

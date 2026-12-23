@@ -2,6 +2,7 @@
 // Copyright (c) 2026 bilikara contributors), including 0870f2b. Stop tolerance
 // follows bilikara's T2 contract, not next's narrower tolerated-701 exception.
 use super::{Event, model::*};
+use bilikara_rust::cast_capability::Evidence;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -69,6 +70,8 @@ pub(super) struct Output {
     pub transport_states: Vec<Transport>,
     pub dropped_transport_states: usize,
     pub position_advanced: Option<bool>,
+    /// The receiver said once that it cannot play this (ERROR_OCCURRED).
+    pub transport_error: bool,
     pub user_answers: UserAnswers,
     pub actions: Vec<Event>,
     pub dropped_actions: usize,
@@ -134,6 +137,7 @@ impl Output {
             transport_states: vec![],
             dropped_transport_states: 0,
             position_advanced: None,
+            transport_error: false,
             user_answers: UserAnswers::default(),
             actions: vec![],
             dropped_actions: 0,
@@ -367,6 +371,57 @@ impl Output {
     }
 }
 
+impl Output {
+    /// Whether the receiver plays this kind of output. Without media there,
+    /// or with nobody who could tell, it stays open: a firewall must not
+    /// count as a missing ability.
+    fn verdict(&self, now: u64) -> Option<bool> {
+        use VideoAnswer::*;
+        if self.skip_reason.is_some() {
+            return None;
+        }
+        let refused =
+            self.transport_error
+                || self.actions.iter().any(|a| {
+                    matches!(a.stage, "SetAVTransportURI" | "Play") && a.upnp_code.is_some()
+                }) && self.play_ms.is_none();
+        // Without a cached song the numbered pictures have no sound.
+        let silent = self.cell == Some(Cell::Composited) && self.preflight.audio_codec.is_none();
+        let audio = if silent {
+            Answer::Yes
+        } else {
+            self.user_answers.audio
+        };
+        let seen = match (self.user_answers.video, audio) {
+            (Normal | Stuttering, Answer::Yes) => return Some(true),
+            (Black | Unsupported, _) | (Normal | Stuttering, Answer::No) => true,
+            _ => false,
+        };
+        let arrived =
+            self.classification(now).0 == "delivered_unverified" || self.bytes_written > 0;
+        (refused || seen && arrived).then_some(false)
+    }
+}
+
+pub(super) fn evidence(outputs: &[Output], now: u64) -> Evidence {
+    let verdict = |cell| outputs.iter().find(|o| o.cell == Some(cell))?.verdict(now);
+    let numbers = outputs
+        .iter()
+        .find(|o| o.cell == Some(Cell::Composited))
+        .and_then(|o| o.user_answers.numbers);
+    let composited = verdict(Cell::Composited);
+    Evidence {
+        composited,
+        size_change: numbers
+            .filter(|_| composited == Some(true))
+            .map(|highest| highest > 1),
+        live: verdict(Cell::LiveA).or_else(|| verdict(Cell::LiveB)),
+        file: verdict(Cell::FileA).or_else(|| verdict(Cell::FileB)),
+        mp4: verdict(Cell::FileMp4A),
+    }
+}
+
+/// The first kind that works, in the order of the test.
 pub(super) fn conclusion(outputs: &[Output]) -> Conclusion {
     let works = |cell| {
         outputs.iter().any(|o| {
@@ -378,29 +433,19 @@ pub(super) fn conclusion(outputs: &[Output]) -> Conclusion {
                 && o.user_answers.audio == Answer::Yes
         })
     };
-    // Plan §7.6 row 3 says F×B OR L×B, which would swallow row 4. Interpret
-    // row 3 as F×B works (with/without L×B), and row 4 as only L×B works.
-    // This preserves the useful distinction: video recoding vs mandatory live
-    // delivery plus recoding. A successful A cell still wins rows 1/2 first.
-    let selection = if works(Cell::FileA) {
-        Some((Mode::File, Variant::A, 1))
-    } else if works(Cell::LiveA) {
-        Some((Mode::Live, Variant::A, 2))
-    } else if works(Cell::FileB) {
-        Some((Mode::File, Variant::B, 3))
-    } else if works(Cell::LiveB) {
-        Some((Mode::Live, Variant::B, 4))
-    } else if works(Cell::FileMp4A) {
-        Some((Mode::FileMp4, Variant::A, 5))
-    } else {
-        None
-    };
-    if let Some((mode, variant, row)) = selection {
-        return Conclusion {
-            learned_mode: Some(mode),
-            learned_variant: Some(variant),
-            decision_row: Some(row),
-        };
-    }
-    Conclusion::default()
+    // The row numbers are older than this order.
+    [
+        (Cell::LiveA, Mode::Live, Variant::A, 2),
+        (Cell::FileA, Mode::File, Variant::A, 1),
+        (Cell::FileMp4A, Mode::FileMp4, Variant::A, 5),
+        (Cell::LiveB, Mode::Live, Variant::B, 4),
+        (Cell::FileB, Mode::File, Variant::B, 3),
+    ]
+    .into_iter()
+    .find(|(cell, ..)| works(*cell))
+    .map_or_else(Conclusion::default, |(_, mode, variant, row)| Conclusion {
+        learned_mode: Some(mode),
+        learned_variant: Some(variant),
+        decision_row: Some(row),
+    })
 }

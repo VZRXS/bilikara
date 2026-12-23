@@ -58,7 +58,17 @@ enum Source {
         input: media::Inputs,
         transport: Box<RecordedTs>,
     },
+    /// Numbered pictures of this machine's own encoder; live only.
+    Cards(Box<RecordedTs>),
     Uniform(Arc<[u8]>),
+}
+impl Source {
+    fn recorded(&self) -> Option<&RecordedTs> {
+        match self {
+            Self::Cached { transport, .. } | Self::Cards(transport) => Some(transport),
+            Self::Uniform(_) => None,
+        }
+    }
 }
 struct RecordedTs {
     start: CastStart,
@@ -351,6 +361,76 @@ pub(in crate::native_host::cast_session) async fn prepare(
         result=&mut task=>result.unwrap_or(Err(SkipReason::SamplePreparationFailed)),
     }
 }
+/// The numbered pictures, and how fast this machine made them.
+pub(in crate::native_host::cast_session) async fn cards(
+    context: Arc<HostContext>,
+    bit_rate: u32,
+    permits_mpeg2: bool,
+    cancel: &CancellationToken,
+) -> Result<(Arc<Sample>, u8, diag::MachineCheck), SkipReason> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let mut task = tokio::task::spawn_blocking(move || {
+        let began = std::time::Instant::now();
+        let cards = show::cards::record(&context, bit_rate, permits_mpeg2, &worker_stop)?;
+        Ok::<_, &'static str>((cards, began.elapsed()))
+    });
+    let made = tokio::select! {biased;
+        _ = cancel.cancelled() => {
+            stop.store(true, Ordering::Release);
+            let _ = task.await;
+            return Err(SkipReason::Cancelled);
+        },
+        made = &mut task => made,
+    };
+    let (cards, elapsed) = match made {
+        Ok(Ok(made)) => made,
+        Ok(Err("companion_not_available" | "l1_unavailable")) => {
+            return Err(SkipReason::PlatformUnavailable);
+        }
+        _ => return Err(SkipReason::SamplePreparationFailed),
+    };
+    let (numbers, machine) = (cards.numbers, cards.machine);
+    let summary = CastSummary {
+        packets: (cards.bytes.len() / 188) as u64,
+        bytes: cards.bytes.len() as u64,
+        profile: cards.start.profile,
+        level: cards.start.level,
+        width: machine.width,
+        height: machine.height,
+        has_b_frames: false,
+        audio_transcoded: true,
+        source_start_us: 0,
+        duration_us: cards.duration_us,
+        gop_us: None,
+    };
+    let facts = diag::MediaPreflight {
+        video_codec: Some(if cards.mpeg2 {
+            diag::Codec::Mpeg2
+        } else {
+            diag::Codec::H264
+        }),
+        width: Some(machine.width),
+        height: Some(machine.height),
+        fps_milli: Some(machine.fps * 1000),
+        video_bitrate_bps: Some(u64::from(machine.bit_rate)),
+        audio_codec: machine.with_song.then_some(diag::Codec::Aac),
+        synthesis_ms: Some(elapsed.as_millis() as u64),
+        ..Default::default()
+    };
+    let transport = RecordedTs {
+        start: cards.start,
+        bytes: cards.bytes,
+        chunks: cards.chunks,
+        summary: summary.clone(),
+    };
+    let sample = Sample {
+        source: Source::Cards(Box::new(transport)),
+        summary,
+        facts,
+    };
+    Ok((Arc::new(sample), numbers, machine))
+}
 pub(in crate::native_host::cast_session) async fn remux(
     session: Arc<CastSession>,
     sample: Arc<Sample>,
@@ -363,7 +443,7 @@ pub(in crate::native_host::cast_session) async fn remux(
         Source::Uniform(bytes) if format == CastFormat::Ts => session
             .retain_ts(bytes, SAMPLE_HASH, sample.summary.clone())
             .map_err(|_| SkipReason::SamplePreparationFailed),
-        Source::Uniform(_) => Err(SkipReason::SamplePreparationFailed),
+        Source::Uniform(_) | Source::Cards(_) => Err(SkipReason::SamplePreparationFailed),
         Source::Cached { input, transport } => match format {
             CastFormat::Mp4 => {
                 #[cfg(test)]
@@ -431,12 +511,10 @@ pub(super) async fn live(
                 let _ = producer.finish(ok);
             })
         }
-        Source::Cached { .. } => {
+        Source::Cached { .. } | Source::Cards(_) => {
             let stopping = stop.clone();
             tokio::spawn(async move {
-                let Source::Cached { transport, .. } = &sample.source else {
-                    unreachable!()
-                };
+                let transport = sample.source.recorded().expect("matched above");
                 let ok: Result<(), ()> = async {
                     producer.start(transport.start).map_err(|_| ())?;
                     let began = tokio::time::Instant::now();

@@ -499,6 +499,8 @@ pub(super) fn capture(
             diagnostics.events["network"]["lifecycle"] = context.network.lifecycle.report();
             diagnostics.events["network"]["discovery_outcome"] =
                 json!(app.native().cast.discovery_outcome);
+            // What tests found out: this receiver, and this machine's speed.
+            diagnostics.events["cast_abilities"] = app.native().cast.abilities();
             let snapshot = app.native_core_snapshot()?;
             let native = session::snapshot(app.native(), snapshot.current_item.as_ref());
             Ok((

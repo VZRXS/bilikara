@@ -64,12 +64,16 @@ choices!(StageOutcome {
     Skipped,
     Cancelled
 });
+// In the order of the test: this machine's own pictures, a song's stream, the
+// ways out when that fails, and a neutral sample that tells song and receiver
+// apart.
 choices!(Cell {
-    FileA,
-    FileB,
+    Composited,
     LiveA,
+    FileA,
+    FileMp4A,
     LiveB,
-    FileMp4A
+    FileB
 });
 choices!(Variant { A, B });
 choices!(Mode {
@@ -178,6 +182,7 @@ pub struct Environment {
     /// Self-test only: a prepared Pure K room was (false) or was not (true)
     /// the tested device. None when no room was prepared.
     pub purek_room_unmatched: Option<bool>,
+    pub machine: Option<MachineCheck>,
 }
 choices!(NetworkProfileReason {
     NoReceiverRoute,
@@ -210,6 +215,9 @@ pub struct UserAnswers {
     pub video: VideoAnswer,
     pub audio: Answer,
     pub synchronized: Answer,
+    /// The highest number seen, for pictures that carry numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numbers: Option<u8>,
 }
 impl Default for UserAnswers {
     fn default() -> Self {
@@ -217,6 +225,7 @@ impl Default for UserAnswers {
             video: VideoAnswer::Unanswered,
             audio: Answer::Unanswered,
             synchronized: Answer::Unanswered,
+            numbers: None,
         }
     }
 }
@@ -246,6 +255,21 @@ pub struct OutputConfig {
     pub reason: DeliveryReason,
     pub mime: Mime,
     pub preflight: MediaPreflight,
+}
+
+/// A short run of this machine's own composited pipeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MachineCheck {
+    pub encoder: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bit_rate: u32,
+    /// Media time per wall time, in thousandths; decoding included when a
+    /// song was cached.
+    pub speed_milli: u32,
+    pub speed: &'static str,
+    pub with_song: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

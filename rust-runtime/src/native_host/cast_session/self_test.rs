@@ -18,6 +18,10 @@ pub(crate) struct State {
     question_id: u64,
     question_deadline_ms: Option<i64>,
     ask_sync: bool,
+    /// How many numbers this machine's own pictures show.
+    numbers: u8,
+    /// They are black, without a song's sound.
+    silent: bool,
     registered: bool,
     registration_attempted: bool,
     preferences_persisted: bool,
@@ -32,7 +36,7 @@ pub(crate) struct State {
 impl State {
     pub fn snapshot(&self) -> Value {
         json!({"generation":self.generation,"running":self.running,"stage":self.stage,
-            "cell":self.cell,"question":self.question,"ask_sync":self.ask_sync,
+            "cell":self.cell,"question":self.question,"ask_sync":self.ask_sync,"numbers":self.numbers,"silent":self.silent,
             "question_id":self.question_id,"question_deadline_ms":self.question_deadline_ms,
             "handoff_available":self.handoff.is_some(),
             "registered":self.registered,"purek_room_unmatched":self.purek_room_unmatched,"registration_attempted":self.registration_attempted,"preferences_persisted":self.preferences_persisted,
@@ -448,7 +452,8 @@ fn complete(generation: u64, trace: &SessionTrace, cancelled: bool) {
     });
 }
 
-fn learn(generation: u64, renderer: &Renderer, trace: &SessionTrace) {
+fn learn(directory: &std::path::Path, generation: u64, renderer: &Renderer, trace: &SessionTrace) {
+    let evidence = trace.evidence();
     let report = trace.report();
     let conclusion = &report.diagnostics()["cast_self_test"]["conclusion"];
     let mode = match conclusion["learned_mode"].as_str() {
@@ -465,6 +470,22 @@ fn learn(generation: u64, renderer: &Renderer, trace: &SessionTrace) {
         (_, Some("b")) => Some(Variant::Uniform),
         _ => None,
     };
+    let key = renderer_key(renderer);
+    let persistent = preference_key(renderer).is_some();
+    if evidence == Default::default() {
+        return;
+    }
+    let _ = with_app(|app| {
+        if app.native().cast.self_test.generation != generation {
+            return Ok(());
+        }
+        let receiver = receiver_fingerprint(renderer);
+        app.cast_change_profile(directory, &key, |profile, now| {
+            profile.transient = !persistent;
+            profile.anyway = false;
+            profile.tested = Some(profiles::Tested::new(&evidence, receiver, now));
+        })
+    });
     if mode.is_none() {
         return;
     }
@@ -472,8 +493,6 @@ fn learn(generation: u64, renderer: &Renderer, trace: &SessionTrace) {
         if app.native().cast.self_test.generation != generation {
             return Ok(());
         }
-        let key = renderer_key(renderer);
-        let persistent = preference_key(renderer).is_some();
         let mut device = app
             .cast_preferences()?
             .devices

@@ -448,7 +448,10 @@ async fn discover(
                 trace.discovery(connection, &event);
                 match event {
                     discovery::DiscoveryUpdate::Renderers(renderers) => {
-                        update(id, |s| s.renderers = renderers);
+                        update(id, |s| {
+                            renderers.iter().for_each(|r| s.meet(r));
+                            s.renderers = renderers;
+                        });
                     }
                     discovery::DiscoveryUpdate::AuthorizationRequired(gated) => {
                         update(id, |s| s.authorization_required = gated);
@@ -470,6 +473,7 @@ async fn discover(
                 !s.authorization_required.is_empty(),
             );
             if let Ok(r) = result {
+                r.iter().for_each(|r| s.meet(r));
                 s.renderers = r;
             } else if let Err(e) = result {
                 s.error_code = Some(e.code);
@@ -2103,7 +2107,7 @@ async fn play_session(
             state.seek_unreliable = false;
             state.t3_prep = None;
         }
-        state.composite_refusal = None;
+        state.composite_refusal = state.tested_refusal();
         state.configure_delivery(&device);
         if let Some(key) = &key {
             device.last_used = chrono::Utc::now().timestamp_millis().max(0) as u64;
@@ -2453,7 +2457,7 @@ async fn play_session(
             }
             if output.is_none() {
                 drain_http(trace, &mut events, &output_ids, None);
-                let PictureDispatch::Ready(start) = with_picture_dispatch(id, Picture::Pure, |app| {
+                let PictureDispatch::Ready(start) = with_picture_dispatch(id, None, |app| {
                     let input = app.native_cast_input()?;
                     check_session(&input, session_generation)?;
                     let ready = input.current_item.is_some_and(|item| item.cache_status == "ready");
@@ -2567,7 +2571,7 @@ async fn play_session(
                 TEST_PURE_DISPATCH_HELD.store(true, Ordering::Release);
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let dispatch = with_picture_dispatch(id, Picture::Pure, |app| {
+            let dispatch = with_picture_dispatch(id, None, |app| {
                 Ok((
                     app.native_cast_input()?,
                     app.native().cast.control.take(),
@@ -3555,18 +3559,18 @@ async fn room_health(
     Ok(())
 }
 
-fn target_picture(s: &State) -> Picture {
-    if s.composite_refusal.is_some() {
-        Picture::Pure
-    } else {
-        s.picture
-    }
+/// The show that should run: its picture and bit rate, `None` for pure media.
+/// Another one cannot continue a published stream.
+type ShowKind = Option<(Picture, u32)>;
+fn target_show(s: &State) -> ShowKind {
+    (s.composite_refusal.is_none() && s.picture == Picture::Composited)
+        .then(|| (s.picture, s.bit_rate()))
 }
 
 fn wants_show(id: u64) -> bool {
     with_app(|app| {
         let s = &app.native().cast;
-        Ok(s.operation == id && target_picture(s) == Picture::Composited)
+        Ok(s.operation == id && target_show(s).is_some())
     })
     .unwrap_or(false)
 }
@@ -3581,14 +3585,14 @@ enum PictureDispatch<T> {
 // Recheck skips even the old pipeline's normal no-command polling.
 fn with_picture_dispatch<T>(
     id: u64,
-    current: Picture,
+    current: ShowKind,
     dispatch: impl FnOnce(&mut crate::app_state::AppState) -> Result<T, ApiError>,
 ) -> Result<PictureDispatch<T>, ApiError> {
     with_app(|app| {
         let s = &app.native().cast;
         if s.operation == id
             && matches!(s.control, Some(Control::Restart))
-            && target_picture(s) != current
+            && target_show(s) != current
         {
             return Ok(PictureDispatch::Recheck);
         }
@@ -3647,6 +3651,7 @@ async fn play_show(
         clock: show::ReceiverClock,
     }
     let mut running: Option<Running> = None;
+    let mut shown: ShowKind = None;
     let mut monitor = TransportMonitor::default();
     let mut poll_failures = 0u8;
     let mut last_response = Since::now();
@@ -3728,12 +3733,23 @@ async fn play_show(
                 .await;
                 update(id, |s| s.control_busy = s.control.is_some());
             }
-            let (enabled, picture, refused) = with_app(|app| {
+            let (enabled, wanted) = with_app(|app| {
                 let s = &app.native().cast;
-                Ok((s.output_enabled, s.picture, s.composite_refusal))
+                Ok((s.output_enabled, target_show(s)))
             })?;
-            if picture != crate::app_state::cast::Picture::Composited || refused.is_some() {
+            if wanted.is_none() {
                 return Ok(ShowExit::Pure);
+            }
+            if wanted != shown {
+                if let Some(r) = running.take() {
+                    if !endpoint.is_closed() {
+                        let stopped = soap(client.stop(cancel)).await;
+                        let _ = record(trace, connection, Some(r.output), stopped);
+                    }
+                    endpoint.clear_generation();
+                    teardown(Some(r)).await;
+                }
+                shown = wanted;
             }
             if !enabled {
                 if let Some(r) = running.take() {
@@ -3848,11 +3864,12 @@ async fn play_show(
                 output_ids.insert(generation, output);
                 let sinks =
                     query_capabilities(client, id, trace, connection, Some(output), cancel).await;
-                let (hub, permits_mpeg2) = with_app(|app| {
+                let (hub, permits_mpeg2, bit_rate) = with_app(|app| {
                     let cast = &app.native().cast;
                     Ok((
                         cast.overlay.clone(),
                         cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
+                        cast.bit_rate(),
                     ))
                 })?;
                 let shared = Arc::new(show::Shared::default());
@@ -3861,6 +3878,7 @@ async fn play_show(
                     (id, generation),
                     hub,
                     permits_mpeg2,
+                    bit_rate,
                     shared.clone(),
                     cancel,
                 )
@@ -3972,7 +3990,7 @@ async fn play_show(
                     // Keep a switch back to pure or a replacement control intact.
                     if picture_restart
                         && s.playback_generation == playback_generation
-                        && s.picture == crate::app_state::cast::Picture::Composited
+                        && target_show(s) == shown
                         && matches!(s.control, Some(Control::Restart))
                     {
                         s.control = None;
@@ -4023,7 +4041,7 @@ async fn play_show(
             let delivered = endpoint.diagnostics().bytes_written > r.bytes_before;
             // Host controls retarget the generator; the receiver keeps playing.
             // Each command belongs to the song it was accepted for.
-            let dispatch = with_picture_dispatch(id, Picture::Composited, |app| {
+            let dispatch = with_picture_dispatch(id, shown, |app| {
                 let program = app.native_cast_input()?.program_epoch;
                 Ok(app.native().cast.control.take().map(|control| (control, program)))
             })?;

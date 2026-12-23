@@ -16,9 +16,18 @@ pub(super) async fn run(context: Arc<HostContext>, cancel: &CancellationToken) -
         Err(crate::dlna::diagnostics::SkipReason::SampleIntegrityFailed) => "integrity_failed",
         Err(_) => "unavailable",
     };
-    let result = check(context, cancel).await;
+    let result = check(context.clone(), cancel).await;
     match result {
-        Ok(()) => json!({"ok":true,"first_byte":true,"sample_b":sample_b}),
+        Ok(()) => {
+            // Beside the local preview, so the measured speed is a cautious one.
+            let rate = profiles::BIT_RATES[0];
+            let made = self_test::samples::cards(context, rate, true, cancel).await;
+            if cancel.is_cancelled() {
+                return json!({"ok":false,"code":"cast_cancelled","sample_b":sample_b});
+            }
+            let machine = made.ok().map(|(_, _, machine)| machine);
+            json!({"ok":true,"first_byte":true,"sample_b":sample_b,"machine":machine})
+        }
         Err(code) => json!({"ok":false,"code":code,"sample_b":sample_b}),
     }
 }

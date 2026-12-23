@@ -5,6 +5,7 @@
 //! Host pause, seek, next and settings retarget this generator; the TV sees
 //! the change after the lead plus its own buffer, like a screen mirror.
 use super::*;
+use crate::app_state::cast::profiles::BIT_RATES;
 use crate::app_state::{AppStateRequest, PlaylistItem, native_session::try_with_app};
 use crate::cast_compositor::{
     self, Compositor, Failure, FailureKind, Session, frame::Track, telemetry,
@@ -28,6 +29,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 use std::time::Instant;
 
+pub(super) mod cards;
 pub(crate) mod host;
 use host::{LISTED, Link};
 
@@ -140,19 +142,32 @@ pub(super) fn plan(
     kinds: u32,
     platform: Option<Arc<dyn Compositor>>,
 ) -> Result<Plan, &'static str> {
+    plan_at(kinds, platform, BIT_RATES[0])
+}
+
+/// With one of the offered rates, in kbit/s. MPEG-2 needs more for the same
+/// picture and stays at 720p.
+fn plan_at(
+    kinds: u32,
+    platform: Option<Arc<dyn Compositor>>,
+    bit_rate: u32,
+) -> Result<Plan, &'static str> {
+    let mpeg2 = match bit_rate {
+        4_000 => 5_000_000,
+        12_000 => 12_000_000,
+        _ => 7_500_000,
+    };
     let (video, (width, height), bit_rate) =
         match platform.filter(|_| kinds & composite::KIND_EXTERNAL != 0) {
-            Some(platform) => (Video::External(platform), (1920, 1080), 8_000_000),
+            Some(platform) => (Video::External(platform), (1920, 1080), bit_rate * 1000),
             None if kinds & composite::KIND_H264 != 0 => (
                 Video::Transcode(TranscodeCodec::H264),
                 (1920, 1080),
-                8_000_000,
+                bit_rate * 1000,
             ),
-            None if kinds & composite::KIND_MPEG2 != 0 => (
-                Video::Transcode(TranscodeCodec::Mpeg2),
-                (1280, 720),
-                7_500_000,
-            ),
+            None if kinds & composite::KIND_MPEG2 != 0 => {
+                (Video::Transcode(TranscodeCodec::Mpeg2), (1280, 720), mpeg2)
+            }
             None => return Err("composite_unavailable"),
         };
     // Receiver tests capture small pictures at a small rate.
@@ -184,6 +199,7 @@ fn confirm_plan(
     mut selected: Plan,
     kinds: u32,
     permits_mpeg2: bool,
+    bit_rate: u32,
     stop: &AtomicBool,
     probe_h264: impl FnOnce(&Plan) -> bool,
 ) -> Result<Plan, &'static str> {
@@ -200,7 +216,7 @@ fn confirm_plan(
     if !permits_mpeg2 || kinds & composite::KIND_MPEG2 == 0 {
         return Err("composite_unavailable");
     }
-    selected = plan(composite::KIND_MPEG2, None)?;
+    selected = plan_at(composite::KIND_MPEG2, None, bit_rate)?;
     selected.fallback = Some("h264_encoder_unavailable");
     Ok(selected)
 }
@@ -493,6 +509,7 @@ pub(super) async fn start(
     identity: (u64, u64),
     hub: Arc<overlay::Hub>,
     permits_mpeg2: bool,
+    bit_rate: u32,
     shared: Arc<Shared>,
     cancel: &CancellationToken,
 ) -> Result<Show, ApiError> {
@@ -521,10 +538,10 @@ pub(super) async fn start(
                     } else {
                         kinds
                     };
-                let plan = plan(kinds, cast_compositor::installed())
+                let plan = plan_at(kinds, cast_compositor::installed(), bit_rate)
                     .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
                 let stop = stream.cancellation();
-                let plan = confirm_plan(plan, kinds, permits_mpeg2, stop, |plan| {
+                let plan = confirm_plan(plan, kinds, permits_mpeg2, bit_rate, stop, |plan| {
                     h264_usable(&shared.session, |nv12| {
                         probe_transcode(&probe, plan, stop, nv12)
                     })
@@ -2266,6 +2283,20 @@ mod tests {
         )
     }
 
+    #[test]
+    fn the_chosen_bit_rate_reaches_either_encoder() {
+        let rate = |kind, rate| plan_at(kind, None, rate).unwrap().bit_rate;
+        for (chosen, h264, mpeg2) in [
+            (4_000, 4_000_000, 5_000_000),
+            (8_000, 8_000_000, 7_500_000),
+            (12_000, 12_000_000, 12_000_000),
+        ] {
+            assert!(BIT_RATES.contains(&chosen));
+            assert_eq!(rate(composite::KIND_H264, chosen), h264);
+            assert_eq!(rate(composite::KIND_MPEG2, chosen), mpeg2);
+        }
+    }
+
     /// Every card used to clear the count, so a device that could decode
     /// nothing drained the whole queue, one failed card at a time.
     #[test]
@@ -2640,28 +2671,57 @@ mod tests {
     fn h264_preflight_falls_back_before_publication_only_when_mpeg2_is_eligible() {
         let kinds = composite::KIND_H264 | composite::KIND_MPEG2;
         let stop = AtomicBool::new(false);
-        let selected = confirm_plan(plan(kinds, None).unwrap(), kinds, true, &stop, |p| {
-            assert_eq!(p.encoder(), "companion_h264");
-            false
-        })
+        let selected = confirm_plan(
+            plan(kinds, None).unwrap(),
+            kinds,
+            true,
+            BIT_RATES[0],
+            &stop,
+            |p| {
+                assert_eq!(p.encoder(), "companion_h264");
+                false
+            },
+        )
         .unwrap();
         assert_eq!(selected.encoder(), "companion_mpeg2");
         assert_eq!(selected.fallback, Some("h264_encoder_unavailable"));
 
         assert_eq!(
-            confirm_plan(plan(kinds, None).unwrap(), kinds, false, &stop, |_| false).err(),
+            confirm_plan(
+                plan(kinds, None).unwrap(),
+                kinds,
+                false,
+                BIT_RATES[0],
+                &stop,
+                |_| false
+            )
+            .err(),
             Some("composite_unavailable")
         );
-        let selected =
-            confirm_plan(plan(kinds, None).unwrap(), kinds, false, &stop, |_| true).unwrap();
+        let selected = confirm_plan(
+            plan(kinds, None).unwrap(),
+            kinds,
+            false,
+            BIT_RATES[0],
+            &stop,
+            |_| true,
+        )
+        .unwrap();
         assert_eq!(selected.encoder(), "companion_h264");
         assert_eq!(selected.fallback, None);
 
         assert_eq!(
-            confirm_plan(plan(kinds, None).unwrap(), kinds, true, &stop, |_| {
-                stop.store(true, Ordering::Release);
-                false
-            })
+            confirm_plan(
+                plan(kinds, None).unwrap(),
+                kinds,
+                true,
+                BIT_RATES[0],
+                &stop,
+                |_| {
+                    stop.store(true, Ordering::Release);
+                    false
+                }
+            )
             .err(),
             Some("cancelled")
         );
@@ -3995,11 +4055,18 @@ mod tests {
         let stop = AtomicBool::new(false);
         let session = Session::with_switches(telemetry::Recorder::new(false), on);
         let kinds = probe.composite_kinds();
-        let plan = confirm_plan(plan(kinds, None).unwrap(), kinds, true, &stop, |plan| {
-            h264_usable(&session, |switches| {
-                probe_transcode(&probe, plan, &stop, switches)
-            })
-        })
+        let plan = confirm_plan(
+            plan(kinds, None).unwrap(),
+            kinds,
+            true,
+            BIT_RATES[0],
+            &stop,
+            |plan| {
+                h264_usable(&session, |switches| {
+                    probe_transcode(&probe, plan, &stop, switches)
+                })
+            },
+        )
         .unwrap();
         let Video::Transcode(codec) = plan.video else {
             panic!("no platform compositor in this test");

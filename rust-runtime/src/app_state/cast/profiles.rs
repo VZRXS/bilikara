@@ -1,0 +1,298 @@
+//! What a test found out about each receiver, and how its composited picture
+//! is encoded. `cast-profiles.json` lies beside `cast-devices.json`: versions
+//! without it refuse that whole file for one unknown field.
+use bilikara_rust::cast_capability::Evidence;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs::File, io, io::Read, path::Path};
+
+const FILE: &str = "cast-profiles.json";
+const KEPT: usize = 128;
+/// Raised when the test's own stream changes what an answer means.
+const TEST: u32 = 1;
+/// A television gets new firmware, and people forget why something is off.
+const VALID_SECONDS: i64 = 180 * 24 * 3600;
+/// kbit/s of the composited picture; the first is the default.
+pub(crate) const BIT_RATES: [u32; 3] = [8_000, 4_000, 12_000];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Tested {
+    pub test: u32,
+    pub at: i64,
+    /// Of the receiver's own description of itself; another one is another
+    /// device or another firmware.
+    pub receiver: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composited: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_change: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mp4: Option<bool>,
+}
+impl Tested {
+    pub fn new(evidence: &Evidence, receiver: String, at: i64) -> Self {
+        Self {
+            test: TEST,
+            at,
+            receiver,
+            composited: evidence.composited,
+            size_change: evidence.size_change,
+            live: evidence.live,
+            file: evidence.file,
+            mp4: evidence.mp4,
+        }
+    }
+    pub fn evidence(&self) -> Evidence {
+        Evidence {
+            composited: self.composited,
+            size_change: self.size_change,
+            live: self.live,
+            file: self.file,
+            mp4: self.mp4,
+        }
+    }
+    fn valid(&self, now: i64) -> bool {
+        self.test == TEST && (0..VALID_SECONDS).contains(&now.saturating_sub(self.at))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Profile {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tested: Option<Tested>,
+    /// "Use anyway": answers can be wrong. The next test ends it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub anyway: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<u32>,
+    pub used: i64,
+    /// The receiver has no lasting identity: for this run only.
+    #[serde(skip)]
+    pub transient: bool,
+}
+impl Profile {
+    /// What the Host page offers no longer: it did not play in the test, and
+    /// nobody insists on it.
+    pub fn refused(&self, now: i64) -> Vec<&'static str> {
+        let Some(evidence) = self
+            .test(now)
+            .filter(|_| !self.anyway)
+            .map(Tested::evidence)
+        else {
+            return Vec::new();
+        };
+        [
+            ("composited", evidence.composited),
+            ("live", evidence.any_live()),
+            ("file", evidence.file),
+        ]
+        .into_iter()
+        .filter_map(|(what, works)| (works == Some(false)).then_some(what))
+        .collect()
+    }
+    pub fn refuses_composited(&self, now: i64) -> bool {
+        self.refused(now).contains(&"composited")
+    }
+    pub fn test(&self, now: i64) -> Option<&Tested> {
+        self.tested.as_ref().filter(|t| t.valid(now))
+    }
+    pub fn bit_rate(&self) -> u32 {
+        self.bit_rate.unwrap_or(BIT_RATES[0])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Profiles {
+    schema_version: u32,
+    devices: BTreeMap<String, Profile>,
+}
+impl Default for Profiles {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            devices: BTreeMap::new(),
+        }
+    }
+}
+impl Profiles {
+    pub fn get(&self, key: &str) -> Option<&Profile> {
+        self.devices.get(key)
+    }
+    pub fn bit_rate(&self, key: &str) -> u32 {
+        self.get(key).map_or(BIT_RATES[0], Profile::bit_rate)
+    }
+    /// Another firmware or device under a known key: its old answers are gone.
+    pub fn meet(&mut self, key: &str, receiver: &str) {
+        if let Some(profile) = self.devices.get_mut(key)
+            && (profile.tested.as_ref()).is_some_and(|t| t.receiver != receiver)
+        {
+            profile.tested = None;
+            profile.anyway = false;
+        }
+    }
+    pub fn change(&mut self, key: &str, now: i64, change: impl FnOnce(&mut Profile)) {
+        if !self.devices.contains_key(key) && self.devices.len() >= KEPT {
+            let oldest = self.devices.iter().min_by_key(|(_, p)| p.used);
+            let oldest = oldest.map(|(key, _)| key.clone()).expect("not empty");
+            self.devices.remove(&oldest);
+        }
+        let profile = self.devices.entry(key.to_owned()).or_default();
+        profile.used = now;
+        change(profile);
+    }
+
+    /// For a report: no receiver is named.
+    pub fn report(&self, key: &str, now: i64) -> serde_json::Value {
+        let Some(profile) = self.get(key) else {
+            return serde_json::Value::Null;
+        };
+        let test = profile.tested.as_ref().map(|t| {
+            serde_json::json!({"days_ago": now.saturating_sub(t.at) / (24 * 3600),
+                "counts": t.valid(now), "composited": t.composited,
+                "size_change": t.size_change, "live": t.live, "file": t.file, "mp4": t.mp4})
+        });
+        serde_json::json!({"tested": test, "anyway": profile.anyway, "bit_rate": profile.bit_rate()})
+    }
+
+    /// For the Host page: answers that still count, by receiver.
+    pub fn snapshot(&self, now: i64) -> serde_json::Value {
+        let rows = self.devices.iter().map(|(key, profile)| {
+            let test = profile.test(now).map(|t| {
+                serde_json::json!({"at": t.at, "composited": t.composited,
+                    "size_change": t.size_change, "live": t.live, "file": t.file, "mp4": t.mp4})
+            });
+            let row = serde_json::json!({"tested": test, "bit_rate": profile.bit_rate(),
+                "refused": profile.refused(now), "anyway": profile.anyway});
+            (key.clone(), row)
+        });
+        serde_json::Value::Object(rows.collect())
+    }
+
+    pub fn load(directory: &Path) -> Self {
+        match Self::read(directory) {
+            Ok(profiles) => profiles,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("[cast] unreadable receiver profiles; starting without them");
+                }
+                Self::default()
+            }
+        }
+    }
+    fn read(directory: &Path) -> io::Result<Self> {
+        let path = directory.join(FILE);
+        crate::native_host_storage::regular_sidecar(&path)?;
+        let mut bytes = Vec::new();
+        File::open(path)?.take(256 * 1024).read_to_end(&mut bytes)?;
+        let profiles: Self = serde_json::from_slice(&bytes)?;
+        let known = |p: &Profile| p.bit_rate.is_none_or(|rate| BIT_RATES.contains(&rate));
+        if profiles.schema_version != 1
+            || profiles.devices.len() > KEPT
+            || !(profiles.devices.iter()).all(|(key, p)| super::valid_key(key) && known(p))
+        {
+            return Err(io::Error::other("Invalid receiver profiles"));
+        }
+        Ok(profiles)
+    }
+    pub fn save(&self, directory: &Path) -> io::Result<()> {
+        let mut lasting = self.clone();
+        lasting.devices.retain(|_, p| !p.transient);
+        crate::native_host_storage::publish_sidecar(
+            directory,
+            &directory.join(FILE),
+            &serde_json::to_vec(&lasting)?,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210";
+
+    fn refused() -> Evidence {
+        Evidence {
+            composited: Some(false),
+            live: Some(true),
+            ..Evidence::default()
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_until_it_ages_the_receiver_changes_or_someone_insists() {
+        let mut profiles = Profiles::default();
+        let day = 24 * 3600;
+        profiles.change(KEY, 10 * day, |p| {
+            p.tested = Some(Tested::new(&refused(), "tv/1".into(), 10 * day));
+        });
+        let refuses = |p: &Profiles, now| p.get(KEY).unwrap().refuses_composited(now);
+        assert!(refuses(&profiles, 11 * day));
+        assert!(!refuses(&profiles, 190 * day), "too old");
+        assert!(!refuses(&profiles, 9 * day), "the clock was wrong");
+        profiles.meet(KEY, "tv/1");
+        assert!(refuses(&profiles, 11 * day));
+        assert_eq!(profiles.report(KEY, 13 * day)["tested"]["days_ago"], 3);
+        assert_eq!(profiles.report(KEY, 190 * day)["tested"]["counts"], false);
+        assert!(profiles.report(OTHER, 0).is_null());
+        profiles.change(KEY, 11 * day, |p| p.anyway = true);
+        assert!(!refuses(&profiles, 11 * day));
+        // New firmware: neither the answer nor the insistence survives.
+        profiles.meet(KEY, "tv/2");
+        assert_eq!(profiles.get(KEY).unwrap().test(11 * day), None);
+        assert!(!profiles.get(KEY).unwrap().anyway);
+        // Nobody could tell, or nobody asked: nothing is refused.
+        profiles.change(KEY, 12 * day, |p| {
+            p.tested = Some(Tested::new(&Evidence::default(), "tv/2".into(), 12 * day));
+        });
+        assert!(!refuses(&profiles, 12 * day));
+    }
+
+    #[test]
+    fn lasting_receivers_survive_a_restart_and_a_damaged_file_is_no_obstacle() {
+        let directory =
+            std::env::temp_dir().join(format!("bilikara-profiles-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        assert_eq!(Profiles::load(&directory), Profiles::default());
+        let mut profiles = Profiles::default();
+        profiles.change(KEY, 5, |p| {
+            p.bit_rate = Some(12_000);
+            p.tested = Some(Tested::new(&refused(), "tv/1".into(), 5));
+        });
+        profiles.change(OTHER, 6, |p| p.transient = true);
+        profiles.save(&directory).unwrap();
+        let again = Profiles::load(&directory);
+        assert_eq!(again.get(KEY), profiles.get(KEY));
+        assert_eq!(again.get(KEY).unwrap().bit_rate(), 12_000);
+        assert_eq!(again.get(OTHER), None);
+        for bad in [
+            "{",
+            r#"{"schema_version":2,"devices":{}}"#,
+            r#"{"schema_version":1,"devices":{"x":{}}}"#,
+            r#"{"schema_version":1,"devices":{"0123456789abcdef0123456789abcdef":{"bit_rate":9}}}"#,
+        ] {
+            std::fs::write(directory.join(FILE), bad).unwrap();
+            assert_eq!(Profiles::load(&directory), Profiles::default(), "{bad}");
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn the_longest_unused_receiver_makes_room() {
+        let mut profiles = Profiles::default();
+        for index in 0..KEPT as i64 {
+            profiles.change(&format!("{index:032x}"), 100 - index.min(50), |_| {});
+        }
+        profiles.change(KEY, 200, |_| {});
+        assert_eq!(profiles.devices.len(), KEPT);
+        assert!(profiles.get(KEY).is_some() && profiles.get(&format!("{:032x}", 0)).is_some());
+        assert_eq!(profiles.get(&format!("{:032x}", 50)), None);
+    }
+}

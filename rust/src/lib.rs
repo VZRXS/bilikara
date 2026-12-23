@@ -7,6 +7,7 @@ mod audio_stream_ranking;
 pub mod automatic_volume;
 mod av_delay;
 mod cache_planning;
+pub mod cast_capability;
 pub mod codec_selection;
 pub mod composite_ladder;
 pub mod dlna_policy;

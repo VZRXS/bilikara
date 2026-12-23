@@ -627,6 +627,16 @@ fn soap_status_position_and_faults_remain_structured() {
         );
     }
     assert!(parse_transport_info(&response("GetTransportInfo", "")).is_err());
+    for (status, error) in [("ERROR_OCCURRED", true), ("OK", false), ("", false)] {
+        let body = response(
+            "GetTransportInfo",
+            &format!(
+                "<CurrentTransportState>STOPPED</CurrentTransportState><CurrentTransportStatus>{status}</CurrentTransportStatus>"
+            ),
+        );
+        assert_eq!(transport_error(&body), error, "{status}");
+    }
+    assert!(!transport_error(&response("GetTransportInfo", "")));
     let position = parse_position_info(&response(
         "GetPositionInfo",
         "<RelTime>0:01:02.250</RelTime><TrackDuration>NOT_IMPLEMENTED</TrackDuration>",

@@ -1,6 +1,20 @@
 /* R1 T8 (45a2e8dc, retained through b49e1ae). Rust owns timing, generations and conclusions. */
 (() => {
   "use strict";
+  /** What a test found out about a receiver; unknown abilities are left out. */
+  function findings(translate, receiver) {
+    return ["composited", "size_change", "live", "file", "mp4"]
+      .filter(name => typeof receiver?.[name] === "boolean")
+      .map(name => translate(`cast.found.${receiver[name] ? "works" : "fails"}`, { name: translate(`cast.found.${name}`) }))
+      .join(" · ");
+  }
+  /** How fast this machine makes the composited picture, with advice. */
+  function machine(translate, value) {
+    if (!value) return translate("cast.machine.none");
+    const kind = translate(`cast.machine.${/software/.test(value.encoder) ? "software" : "hardware"}`);
+    const speed = (value.speed_milli / 1000).toFixed(1);
+    return `${translate("cast.machine.measured", { kind, height: value.height, fps: value.fps, speed })}${translate(`cast.machine.${value.speed}`)}`;
+  }
   function create(adapter) {
     const triggers = () => document.querySelectorAll("[data-cast-compatibility-test]");
     const labelText = key => adapter.translate(`cast.test.${key}`);
@@ -16,12 +30,13 @@
       <p data-test-retention hidden></p><p data-test-registration hidden></p><p data-test-room hidden></p><p data-test-status role="status" aria-live="polite" tabindex="-1"></p>
       <form data-test-questions hidden>
         <p data-test-countdown hidden><span data-test-countdown-text aria-hidden="true"></span><span data-test-countdown-live role="status" aria-live="polite" class="cast-test-announcement"></span></p>
+        <fieldset data-answer="numbers"><legend data-test-text="numbers"></legend></fieldset>
         <fieldset data-answer="video"><legend data-test-text="video"></legend></fieldset>
         <fieldset data-answer="audio"><legend data-test-text="audio"></legend></fieldset>
         <fieldset data-answer="synchronized"><legend data-test-text="sync"></legend></fieldset>
         <button type="submit" class="next-button" data-test-submit data-test-text="submit"></button>
       </form>
-      <p data-test-result></p><p data-test-platform hidden></p><pre data-test-summary data-copyable hidden></pre>
+      <p data-test-result></p><p data-test-found hidden></p><p data-test-machine hidden></p><p data-test-platform hidden></p><pre data-test-summary data-copyable hidden></pre>
       <div data-test-handoff hidden><p data-test-text="handoffHint"></p><div class="cast-actions"><button type="button" class="toolbar-button" data-test-finish data-test-text="finish"></button><button type="button" class="next-button" data-test-continue data-test-text="continue"></button></div></div>
       <p data-test-export-status role="status" aria-live="polite"></p>
       <footer><button type="button" class="toolbar-button" data-test-cancel data-test-text="cancel"></button><button type="button" class="toolbar-button" data-test-copy data-test-text="copy"></button><button type="button" class="toolbar-button" data-test-share data-test-text="share" hidden></button><button type="button" class="next-button" data-test-start data-test-text="start"></button><button type="button" class="next-button" data-test-save data-test-text="save"></button></footer>`;
@@ -50,7 +65,11 @@
       const text = adapter.translate(key);
       return text === key ? adapter.translate('cast.error.unknown') : text;
     }
+    // The composited picture carries large numbers, the second in another size.
+    const seen = { both: ["normal", 2], one: ["normal", 1], broken: ["stuttering", null], none: ["black", null], unsure: ["uncertain", null] };
+    const counting = test => test.cell === "composited";
     const choices = {
+      numbers: Object.keys(seen),
       video: ["normal", "stuttering", "black", "unsupported", "uncertain"],
       audio: ["yes", "no", "uncertain"], synchronized: ["yes", "no", "uncertain"],
     };
@@ -108,9 +127,10 @@
     el("[data-test-questions]").addEventListener("submit", event => {
       event.preventDefault();
       const test = current(), cell = test.cell, question_id = test.question_id;
-      action(el("[data-test-submit]"), () => post("answer", { cell, question_id, answers: {
-        video: draft.video, audio: draft.audio, synchronized: test.ask_sync ? draft.synchronized || "uncertain" : "unanswered",
-      } }));
+      const [video, numbers] = counting(test) ? seen[draft.numbers] : [draft.video, null];
+      const answers = { video, audio: draft.audio || "unanswered", synchronized: test.ask_sync ? draft.synchronized || "uncertain" : "unanswered" };
+      if (numbers !== null) answers.numbers = numbers;
+      action(el("[data-test-submit]"), () => post("answer", { cell, question_id, answers }));
     });
     function exportReport(button, failure, work) {
       return action(button, async () => {
@@ -194,8 +214,15 @@
       el("[data-test-questions]").hidden = !running || !test.question;
       el('[data-test-handoff]').hidden = !running || !test.handoff_available;
       for (const name of ['continue', 'finish']) el(`[data-test-${name}]`).disabled = buttons.size > 0;
+      const counts = counting(test);
+      el('[data-answer="numbers"]').hidden = !counts;
+      el('[data-answer="video"]').hidden = counts;
+      el('[data-answer="audio"]').hidden = counts && test.silent === true;
+      // With a single number there is no second one to miss.
+      el('[data-answer="numbers"] [value="both"]').parentElement.hidden = !(test.numbers > 1);
       el('[data-answer="synchronized"]').hidden = !test.ask_sync || !["normal", "stuttering"].includes(draft.video);
-      el("[data-test-submit]").disabled = !draft.video || !draft.audio || !test.question;
+      const answered = counts ? draft.numbers && (draft.audio || test.silent) : draft.video && draft.audio;
+      el("[data-test-submit]").disabled = !answered || !test.question;
       el("[data-test-cancel]").hidden = !running || test.handoff_available;
       el("footer").hidden = running && test.handoff_available;
       el("[data-test-start]").hidden = running;
@@ -208,6 +235,12 @@
       if (test.report_available && !running && reportKey !== String(test.generation) && !loadingReport) void loadReport(test.generation);
       const row = report?.diagnostics?.cast_self_test?.conclusion?.decision_row;
       el("[data-test-result]").textContent = report ? labelText(row ? `result.${row}` : "inconclusive") : "";
+      const found = findings(adapter.translate, report?.diagnostics?.cast_self_test?.receiver);
+      el("[data-test-found]").textContent = found;
+      el("[data-test-found]").hidden = !found;
+      const measured = report?.diagnostics?.cast_self_test?.environment?.machine;
+      el("[data-test-machine]").textContent = measured ? machine(adapter.translate, measured) : "";
+      el("[data-test-machine]").hidden = !measured;
       const cells = report?.diagnostics?.cast_self_test?.cells || [];
       const unavailable = cells.filter(cell => cell.skip_reason === 'platform_unavailable');
       const platformMessages = unavailable.map(cell => `${labelText(`cell.${cell.cell}`)}: ${labelText('platformUnavailable')}`);
@@ -235,5 +268,5 @@
     render();
     return { render, open, busy: () => buttons.size > 0 };
   }
-  globalThis.BilikaraCastSelfTest = { create };
+  globalThis.BilikaraCastSelfTest = { create, findings, machine };
 })();

@@ -97,7 +97,7 @@ R8 §14.3 将设备入口与播放输出开关分开，AGENTS §5.3 的职责边
 无论 companion 是否存在；开关从不打开 Scan/Manage，也不自动尝试独立管线。
 已连接设备仍通过现有请求由 Rust 检查资格、能力和格式，缺少真实 companion
 时返回明确不可用，保持 Web 播放；不伪造设备或房台授权。
-独立管线通过输出组单独的“管线测试”动作启动：仅在未连接设备、当前本地
+独立管线通过输出组单独的“检测本机”动作启动：仅在未连接设备、当前本地
 播放、companion 和本地解码器均可用时显示。按钮沿用异步操作守卫，明确发送
 `{target:"native",experimental:true}`，复用真实 Rust L1 管线及本机／Audience
 接收，不需要纯 K 授权或接收端。启动前 DLNA 开关仍关闭、禁用并显示
@@ -387,7 +387,7 @@ Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行�
 
 ## Manage 弹窗与设备行
 
-共享输出组（DLNA 开关、添加设备、管线测试）从桌面「工具设备」或手机「我的 → 设置」顶部进入；
+共享输出组（DLNA 开关、添加设备、检测本机）从桌面「工具设备」或手机「我的 → 设置」顶部进入；
 双屏菜单没有投屏面板，手机“我的”也没有第二张投屏卡片。`#cast-modal`（Scan/Manage）在原有的扫码、纯 K
 授权和协助流程之外，增加发现得到的稳定设备行、临时／保存的偏好标签、`auto`／`file`／`live`
 交付方式、取消发现，以及带展开箭头的手动地址输入。设备行按稳定 key 渲染；偏好修订冲突只重试一次，
@@ -403,7 +403,11 @@ Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行�
 从设备行重新连接时，仅同一设备 key 且描述地址与准备好的房间一致才复用该房间。新的连接仍执行
 完整登记和设备校验。扫码区未开启相机时整块可点击，图片选择仍是独立操作。
 
-快照包含 `cast.self_test` 时，设备行显示兼容性测试入口（见“门店自检”）。
+快照包含 `cast.self_test` 时，设备行显示兼容性测试入口（见“门店自检”）。测试结果也显示在设备行：
+测试中放不了的选项停用，并给出“仍要使用”。选择合成画面时可选码率。
+
+“出问题了”在诊断里标记当前投屏和时间，并返回更省力的方式 `safer`：合成画面改为纯媒体，直播改为文件，
+文件则没有。页面只在这段输出期间提供这个按钮，点了才切换。
 
 ## 投屏偏好
 
@@ -421,6 +425,18 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
 - 每段输出的 `transition.states` 保留从 Stop 到接收端首次有效 GET 的最近 64 次传输状态观察。时间以 Stop 为零点，`dropped_states` 记录覆盖数，`first_get_since_stop_ms` 为空表示尚未观察到 GET。Play 成功后单独读取一次 GetMediaInfo，`uri_check` 只包含 URI 是否相等、主机是否相同及路径类型。比较使用接收端返回的原始 URI 字符串；`different` 也可能只是转义或大小写等 URL 规范化差异。回读失败不影响播放或 1.5 秒 Stop 确认。
 - 电视画面 `picture`：`pure`（默认，纯媒体）或 `composited`（合成，见“合成投屏（L2，连续流）”）。合成总是直播交付，
   交付方式的选择仍保存，切回纯媒体后生效。`pure` 不写入文件，旧版本仍能读取。
+
+每台设备的测试结果和合成码率另存于同目录的 `cast-profiles.json`（旧版遇到 `cast-devices.json` 里的
+未知字段会放弃整个文件，所以分开）：
+
+- 内容只有稳定设备 key、五项能力（合成画面、中途换尺寸、直播、文件、MP4；没有结论的不写）、测试时间、
+  接收端自述（厂商、型号、说明和 Server 头）的摘要、码率和“仍要使用”。不保存名称或地址。没有 UDN 的设备只在本次运行内有效。
+- 结果保留 180 天。接收端自述变化（换了固件或设备）时作废。“仍要使用”在下次测试或自述变化时取消。
+- `refused` 由 Rust 给出，页面据此停用选项。合成画面被测出放不了时，连接直接使用纯媒体，
+  原因 `composite_reason` 为 `receiver_tested`，不改动用户保存的画面选择。
+- `cast.set_device_bit_rate` 接受 4000、8000（默认）、12000 kbit/s，`cast.use_anyway` 忽略测试结果。
+  正在投合成画面时立即重建这段输出。没有 H.264 编码器而使用 720p MPEG-2 时，对应 5、7.5、12 Mbps。
+- 最多 128 台，最久未用的先淘汰。写盘失败返回 `persistence_error`，内存不变。文件损坏或版本未知时按没有结果处理。
 
 投屏会话的结束摘要另存于同目录的 `cast-session-ends.json`，只用于诊断，进程重启后仍能导出（运行时诊断 `diagnostics.cast_session_ends`）：
 
@@ -944,9 +960,9 @@ Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面
 - **编码**：会话画面在整场内固定，接收端解码器不会遇到尺寸变化。
   - **平台编码器**（外部单元）：Android 用 MediaCodec 解码到 SurfaceTexture，OpenGL ES 画视频和覆盖层到
     H.264 编码器的输入 Surface，MediaCodec 硬件编码；画面不经过 CPU。定格和卡片也走同一条 GPU 管线
-    （`HostCastCompositor` 的 `SOURCE_HOLD`／`SOURCE_BLANK`）。1920×1080，8 Mbps。
+    （`HostCastCompositor` 的 `SOURCE_HOLD`／`SOURCE_BLANK`）。1920×1080，默认 8 Mbps（见“投屏偏好”）。
   - **companion 转码**（`media-libav/composite.c`）：Windows 的 FFmpeg 构建开启 Media Foundation，用系统
-    H.264 编码器 `h264_mf`（先硬件 MFT，再软件 MFT），1920×1080，8 Mbps；其他桌面没有随包的 H.264
+    H.264 编码器 `h264_mf`（先硬件 MFT，再软件 MFT），1920×1080，默认 8 Mbps；其他桌面没有随包的 H.264
     编码器，用软件 MPEG-2，1280×720，7.5 Mbps。companion 自带双线性缩放和全范围到有限范围的转换
     （构建不含 swscale），源最大 4096×2304。`BmL2Request.source` 选择 `PLAY`／`HOLD`／`BLANK`；
     `HOLD`、`BLANK` 可以没有音轨，由 Rust 渲染静音。
@@ -1307,13 +1323,30 @@ Host 可在投屏管理面板点“出问题了”。`session_evidence.problem_m
 | 阶段 | 内容 |
 | --- | --- |
 | S0 环境 | 平台、网卡与出口地址类别、是否同一 /24、Windows 网络类型、VPN/TUN、Android 网络事实、companion 能力、样片 B 校验；只记录，永远继续 |
-| S1 授权前发现 | 逐网卡 M-SEARCH 和 NOTIFY，15 秒；记录设备数量、厂商类别和目标是否在列 |
+| S1 授权前发现 | 逐网卡 M-SEARCH 和 NOTIFY，15 秒，已从设备行选定设备时 4 秒；记录设备数量、厂商类别和目标是否在列 |
 | S2 纯 K 解析和路由 | 二维码字段是否存在（不记值）、地址类别、出口路由 |
 | S3 纯 K 登记 | 授权前后描述、`SetDeviceAuthorization` 的 HTTP 状态和 Fault 码、UDN 是否相同、服务是否变化，再做 5 秒发现；登记失败照样继续 S4、S5，标为未登记试播 |
 | S4 能力 | GetProtocolInfo 状态与 sink 类别、GetTransportInfo 基线、服务是否存在；失败只记录 |
-| S5 媒体预检 | 样片 A（由缓存歌曲合流）与随包样片 B 的编码参数和校验 |
-| S6 矩阵 | 文件／直播 × 样片 A／B 四格，每格 20 秒：Stop、Set、Play，记录拉流和传输状态，再问用户画面、声音和同步（60 秒内未回答记为未回答，不伪造）；四格都没有画面时追加 faststart MP4 × A |
+| S5 媒体预检 | 本机合成的数字画面及合成速度，样片 A（由缓存歌曲合流）与随包样片 B 的编码参数和校验 |
+| S6 播放 | 依次播放下表各项，每项 20 秒：Stop、Set、Play，记录拉流和传输状态，再问用户（60 秒内未回答记为未回答，不伪造） |
 | S7 收尾 | Stop；按用户选择交接或撤销纯 K 登记；写回学到的交付方式和变体；生成报告。取消时也执行 |
+
+S6 的顺序（`cells`）。歌曲一旦有画面也有声音，后面的都记为 `not_needed`，所以通常只问两次：
+
+| 项 | 内容 | 用途 |
+| --- | --- | --- |
+| `composited` | 直播，本机编码器现场合成的两段画面：1080p 上的大号“1”，换成 720p 的“2”，用正式投屏的方法接成一个流 | 电视能不能放 L2，中途换尺寸后是否还有画面 |
+| `live_a` | 直播，缓存歌曲 | 普通投屏的默认方式 |
+| `file_a`、`file_mp4_a` | 文件 TS、faststart MP4，同一首歌 | 直播不行时的退路 |
+| `live_b`、`file_b` | 样片 B | 这首歌怎样都放不了时，区分是歌还是电视 |
+
+- 数字画面取自一首已缓存歌曲的中段。没有合适的歌曲时是黑底、没有声音，此时不问声音。它走完整的 L2 编码路径，
+  因此同时测出本机速度 `environment.machine.speed_milli`（媒体时长与耗时之比，千分数）：低于 1 倍为 `too_slow`，
+  低于 1.5 倍为 `tight`，达到 4 倍为 `ample`。第二段做不出来时只问“1”，换尺寸没有结论。
+- 能力结论在报告的 `cast_self_test.receiver`，规则在 `rust/src/cast_capability.rs` 和 `dlna/diagnostics/output.rs`。
+  只有媒体确实送到接收端、用户说没有画面或声音，或者接收端自己拒绝（SOAP 错误、`CurrentTransportStatus` 为
+  `ERROR_OCCURRED`）才算“放不了”。没有拉流可能是防火墙，不下结论。
+- 自动交付方式优先直播：文件也能放不是改用文件的理由，直播失败才学到文件。
 
 - 报告在交接前冻结（`finished_at`），之后的普通播放和取消不改变已完成的报告。
   报告经 `/api/cast/self-test/report` 读取、`/download` 下载；Android 可通过系统分享发送，iOS 可保存 JSON 到「文件」或通过 UIKit 分享。内容按“诊断”的规则脱敏；原生面板、取消、iPad 弹出位置与清理仍需设备验证。
@@ -1326,7 +1359,7 @@ Host 可在投屏管理面板点“出问题了”。`session_evidence.problem_m
 - 样片 B 使用 Kirakara Show 投屏参数的合成测试片（`resources/cast-samples/SOURCE.md`），桌面随包资源目录分发
   （不进前端 dist），Android 作为 APK 资产，iOS 作为只读 `.app` 资源并经现有校验和/范围读取逻辑提供。iOS 样片不得写入可清理的歌曲缓存；IPA 资源检查与接收端实测是不同门禁。对比样片 A 可判断失败来自原片编码还是交付方式。
 
-## 无接收设备的独立管线测试
+## 无接收设备的独立管线测试（检测本机）
 
 `POST /api/player/output` 的 `target: "native", experimental: true` 是 Host-only
 的明确操作；它复用 Rust AppState、L1 libav 音频处理、控制 generation、曲目／
@@ -1337,7 +1370,9 @@ Host 可在投屏管理面板点“出问题了”。`session_evidence.problem_m
 `target: "native"` 同时运行一次无接收端的 R1 链路检查（R1 的链路检查并入 next 的管线测试，`cast_session/pipeline.rs`）：把当前缓存歌曲
 经 T3 合流成文件 TS，由 T4 发布到回环端点，读取首个 TS 包（同步字节 0x47），并校验随包样片 B。结果在
 `cast.pipeline_result`，由设置输出组提供与当前曲目、接收端相关的运行状态（检查中／
-缺少缓存歌曲／未通过：原因）。检查通过使用短暂通知。它代替 R2 的“家里预检”，不需要接收端或房间授权；接收端兼容性由设备行上的门店自检负责。
+缺少缓存歌曲／未通过：原因）。检查通过使用短暂通知。链路通过后再合成一次上面的数字画面，
+结果 `pipeline_result.machine`（没有可用的合成编码时为 `null`）留在同一位置，说明本机能否使用合成画面。
+它与本机试播同时进行，测得的速度偏保守。它代替 R2 的“家里预检”，不需要接收端或房间授权；接收端兼容性由设备行上的门店自检负责。
 companion 不具备投屏合流时报告 `cast_backend_unavailable`，没有缓存歌曲时报告 `cast_no_media`，
 平台未集成样片时报告 `cast_sample_not_integrated`。
 
