@@ -82,58 +82,6 @@ static AVFrame *metal_read_back(const AVFrame *out) {
     av_frame_free(&memory);
     return f;
 }
-/* BmPanel as probe.h says it, in double precision, with a Gaussian that
- * reaches twice as far as the kernels' and is summed without any texture. */
-static double metal_covered(const BmPanel *p, double x, double y) {
-    const double qx = fabs(x - p->box[0] - p->box[2] / 2.) - p->box[2] / 2. + p->corner, qy = fabs(y - p->box[1] - p->box[3] / 2.) - p->box[3] / 2. + p->corner;
-    const double outside = hypot(FFMAX(qx, 0), FFMAX(qy, 0)) + FFMIN(FFMAX(qx, qy), 0) - p->corner;
-    return av_clipd(0.5 - outside, 0, 1) * p->opacity;
-}
-static void metal_gaussian(const double *from, double *to, int size, int step, double sigma) {
-    const int reach = (int)ceil(6 * sigma);
-    for (int i = 0; i < size; ++i) {
-        double sum = 0, weights = 0;
-        for (int k = -reach; k <= reach; ++k) {
-            int at = (i + k) % (2 * size);
-            if (at < 0) at += 2 * size;
-            const double weight = k ? exp(-(double)k * k / (2 * sigma * sigma)) : 1;
-            sum += weight * from[(at < size ? at : 2 * size - 1 - at) * step]; weights += weight;
-        }
-        to[i * step] = sum / weights;
-    }
-}
-static void metal_backdrop(AVFrame *f, const BmPanel *p) {
-    for (int plane = 0; plane < 3; ++plane) {
-        const int half = plane > 0, stride = f->linesize[plane];
-        const int left = (int)floor(p->box[0] + 1e-3) >> half, top = (int)floor(p->box[1] + 1e-3) >> half;
-        const int width = (((int)ceil(p->box[0] + p->box[2] - 1e-3) + half) >> half) - left, height = (((int)ceil(p->box[1] + p->box[3] - 1e-3) + half) >> half) - top;
-        uint8_t *samples = f->data[plane] + top * stride + left;
-        double *a = av_malloc_array((size_t)width * height, sizeof(*a)), *b = av_malloc_array((size_t)width * height, sizeof(*b));
-        av_assert0(a && b);
-        for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) a[j * width + i] = samples[j * stride + i];
-        for (int j = 0; j < height; ++j) metal_gaussian(a + j * width, b + j * width, width, 1, p->sigma / (1. + half));
-        for (int i = 0; i < width; ++i) metal_gaussian(b + i, a + i, height, width, p->sigma / (1. + half));
-        for (int j = 0; j < height; ++j) for (int i = 0; i < width; ++i) {
-            double behind = a[j * width + i], alpha = 0;
-            if (half) behind = av_clipd(128 + (behind - 128) * p->saturation, 0, 255);
-            for (int n = 0; n < (half ? 4 : 1); ++n)
-                alpha += metal_covered(p, ((left + i) << half) + 0.5 + n % 2, ((top + j) << half) + 0.5 + n / 2) / (half ? 4 : 1);
-            samples[j * stride + i] = (uint8_t)lrint(samples[j * stride + i] * (1 - alpha) + behind * alpha);
-        }
-        av_free(a); av_free(b);
-    }
-}
-/* The page's request notice and three cards at 1080p, scaled to the output:
- * boxes between pixels, one still fading, and extremes at small sizes. */
-static BmPanel metal_panel(int n, int width, int height) {
-    static const float boxes[BM_L2_PANELS][4] = {{0.6771f, 0.0372f, 0.3021f, 0.1223f}, {0.05f, 0.3f, 0.12f, 0.2f}, {0.2f, 0.55f, 0.3127f, 0.25f}, {0.7f, 0.6f, 0.2f, 0.3f}};
-    const float unit = height / 1080.f, sigma[BM_L2_PANELS] = {27 * unit, 18 * unit, 0, 130 * unit};
-    BmPanel p = {.corner = (n ? 14 : 27) * unit, .sigma = sigma[n], .saturation = n == 1 ? 1 : n == 3 ? 3 : 1.12f, .opacity = n == 1 ? 0.37f : 1};
-    for (int k = 0; k < 4; ++k) p.box[k] = boxes[n][k] * (k & 1 ? height : width);
-    p.area.x = (uint32_t)p.box[0] & ~1u; p.area.y = (uint32_t)p.box[1] & ~1u;
-    p.area.width = (((uint32_t)ceil(p.box[0] + p.box[2]) + 1) & ~1u) - p.area.x; p.area.height = (((uint32_t)ceil(p.box[1] + p.box[3]) + 1) & ~1u) - p.area.y;
-    return p;
-}
 static int metal_never(void *opaque) { (void)opaque; return 0; }
 
 /* The real backend inside the test library, reporting its device lost at the
@@ -202,7 +150,7 @@ static int metal_tests(void) {
         s.boxes = cases[n].boxes;
         av_assert0(l2_refit(&s, cases[n].width, cases[n].height, cases[n].full) >= 0 && l2_output(&s, &picture) >= 0);
         BmPanel panels[BM_L2_PANELS];
-        for (uint32_t b = 0; b < cases[n].panels; ++b) { panels[b] = metal_panel((int)b, s.width, s.height); metal_backdrop(s.out, &panels[b]); }
+        for (uint32_t b = 0; b < cases[n].panels; ++b) { panels[b] = test_panel((int)b, s.width, s.height); test_backdrop(s.out, &panels[b]); }
         if (s.boxes) l2_blend(&s, s.out);
 
         BmFrame info = picture.info;

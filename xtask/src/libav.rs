@@ -203,6 +203,7 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         "live_ts.c",
         "live_audio.c",
         "composite.c",
+        "composite_blur.h",
         "composite_gpu.h",
         "composite_metal.m",
         "cast_mux.c",

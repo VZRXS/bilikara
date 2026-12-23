@@ -422,6 +422,41 @@ static void l2_panel_tests(void) {
 #undef WITH
 }
 
+/* The processor's blur against the exact one, on light and dark blocks and on
+ * noise: one level apart at most, and no sample outside the boxes touched. */
+static void l2_blur_tests(void) {
+    static const int sizes[][2] = {{1920, 1080}, {1280, 720}, {320, 180}, {322, 182}};
+    L2Blur blur = {0};
+    uint32_t seed = 1;
+    for (size_t n = 0; n < sizeof(sizes) / sizeof(*sizes); ++n) for (int noise = 0; noise < 2; ++noise) {
+        const int width = sizes[n][0], height = sizes[n][1];
+        AVFrame *f = l2_test_picture(width, height, 0), *exact = l2_test_picture(width, height, 0), *before = l2_test_picture(width, height, 0);
+        for (int plane = 0; plane < 3; ++plane) for (int j = 0; j < height >> !!plane; ++j) for (int i = 0; i < width >> !!plane; ++i) {
+            seed = seed * 1103515245u + 12345u;
+            const uint8_t value = noise ? (uint8_t)(seed >> 16) : (i / (23 >> !!plane) + j / (17 >> !!plane) + plane) & 1 ? 235 : 16;
+            f->data[plane][j * f->linesize[plane] + i] = exact->data[plane][j * exact->linesize[plane] + i] = before->data[plane][j * before->linesize[plane] + i] = value;
+        }
+        BmPanel panels[BM_L2_PANELS];
+        for (int p = 0; p < BM_L2_PANELS; ++p) { panels[p] = test_panel(p, width, height); test_backdrop(exact, &panels[p]); }
+        assert(l2_valid_panels(panels, BM_L2_PANELS, (uint32_t)width, (uint32_t)height));
+        const L2BlurPlane planes[3] = {{f->data[0], f->linesize[0], 1}, {f->data[1], f->linesize[1], 1}, {f->data[2], f->linesize[2], 1}};
+        assert(l2_blur_panels(&blur, planes, panels, BM_L2_PANELS) >= 0);
+        unsigned changed = 0;
+        for (int plane = 0; plane < 3; ++plane) for (int j = 0; j < height >> !!plane; ++j) for (int i = 0; i < width >> !!plane; ++i) {
+            const int x = i << !!plane, y = j << !!plane, at = j * f->linesize[plane] + i;
+            int inside = 0;
+            for (int p = 0; p < BM_L2_PANELS; ++p) inside |= x >= (int)panels[p].area.x && y >= (int)panels[p].area.y &&
+                x < (int)(panels[p].area.x + panels[p].area.width) && y < (int)(panels[p].area.y + panels[p].area.height);
+            assert(abs(f->data[plane][at] - exact->data[plane][at]) <= (inside ? 1 : 0));
+            assert(inside || f->data[plane][at] == before->data[plane][at]);
+            changed += f->data[plane][at] != before->data[plane][at];
+        }
+        assert(changed > (unsigned)(width * height / 20));
+        av_frame_free(&f); av_frame_free(&exact); av_frame_free(&before);
+    }
+    av_free(blur.memory);
+}
+
 /* A short MP4 of distinct pictures at 30 fps, written beside the program. */
 static void l2_test_movie(const char *path, int width, int height, int count, int full) {
     AVFormatContext *out = NULL;
@@ -1047,10 +1082,11 @@ int main(void) {
     l2_layout_tests();
     l2_encoder_tests();
     l2_panel_tests();
+    l2_blur_tests();
     l2_gpu_tests();
 #ifdef __APPLE__
     if (metal_tests()) return 1;
 #endif
-    puts("shim: 6 groups passed (error mapping, negotiation, cancellation/cleanup, subordinate-open denial, bounded L1 PCM history, L2 encoder choice, layout and GPU lifetime with stand-ins)");
+    puts("shim: 6 groups passed (error mapping, negotiation, cancellation/cleanup, subordinate-open denial, bounded L1 PCM history, L2 encoder choice, layout, blur and GPU lifetime with stand-ins)");
     return 0;
 }

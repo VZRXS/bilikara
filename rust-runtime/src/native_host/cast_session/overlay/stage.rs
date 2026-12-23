@@ -10,6 +10,7 @@ use super::theme::{
     TOAST_SHADOW, TRACK, Theme,
 };
 use super::{Card, Labels, Rect, screen::Count};
+use crate::experimental_libav::live_audio::composite::Panel;
 
 /// CSS pixels of the reference viewport's height.
 const VIEWPORT: f32 = 720.;
@@ -214,14 +215,13 @@ impl Piece {
         }
     }
     /// The CSS `backdrop-filter` of a floating surface.
-    #[cfg(any(test, feature = "cast-skia"))]
-    pub fn panel(&self) -> Option<super::scene::Panel> {
+    pub fn panel(&self) -> Option<Panel> {
         let (at, bounds, corner, [sigma, saturation]) = match self {
             Self::Toast(p) => (p.at, p.card, p.radius(), TOAST_FILTER),
             Self::Feedback(p) => (p.at, p.card, p.at.px(CARD_RADIUS), SURFACE_FILTER),
             Self::Status(_) | Self::Alert(_) => return None,
         };
-        Some(super::scene::Panel {
+        Some(Panel {
             bounds,
             corner,
             sigma: at.px(sigma),
@@ -242,9 +242,7 @@ impl Piece {
 
 /// `backdrop-filter` blur radius and saturation of the operation cards
 /// (`ui-surfaces.css`) and of the request toast (`incoming-request.css`).
-#[cfg(any(test, feature = "cast-skia"))]
 const SURFACE_FILTER: [f32; 2] = [12., 1.];
-#[cfg(any(test, feature = "cast-skia"))]
 const TOAST_FILTER: [f32; 2] = [18., 1.12];
 
 fn surface(canvas: &mut Canvas, card: [f32; 4], palette: &Palette, at: Scale) {

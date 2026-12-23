@@ -896,6 +896,10 @@ impl OverlaySource for View {
             let wire = |r: &Rect| [r.x, r.y, r.width, r.height];
             *regions = OverlayRegions::new(damage.iter().map(wire), visible.iter().map(wire));
         }
+        for (slot, panel) in regions.panel.iter_mut().zip(state.layers.panels()) {
+            *slot = panel;
+            regions.panels += 1;
+        }
         *generation = state.generation;
         Ok(())
     }
@@ -1055,7 +1059,14 @@ fn layers_of(
 ) -> Result<Vec<Option<Layer<Content>>>, String> {
     let mut next: Vec<Option<Layer<Content>>> = (0..SLOTS).map(|_| None).collect();
     let mut hidden = false;
-    let layer = |key, Sprite { rect, pixels }| Some(Layer { key, rect, pixels });
+    let layer = |key, Sprite { rect, pixels }| {
+        Some(Layer {
+            key,
+            rect,
+            pixels,
+            panel: None,
+        })
+    };
     if let Some(screen) = screen {
         let (theme, piece) = (screen.content.2, &screen.piece);
         let stands = Backdrop::UpNext(theme);
@@ -1120,7 +1131,7 @@ fn layers_of(
     let mut place = |actor: &mut motion::Actor| {
         if actor.sprite.is_none() {
             let piece = notice_piece(fonts, &actor.notice, actor.ink(), at);
-            actor.sprite = Some(element(fonts, &piece));
+            (actor.sprite, actor.panel) = (Some(element(fonts, &piece)), piece.panel());
         }
         let key = Content::Notice(actor.notice.clone(), actor.ink());
         actor.layer(key, at.px(1.), at.slot(), size)

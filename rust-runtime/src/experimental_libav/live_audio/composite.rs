@@ -71,7 +71,7 @@ pub struct OverlayRegions {
     damage: [[u32; 4]; Self::MAX],
     content: [[u32; 4]; Self::MAX],
     /// Backdrop filters of the returned image, never overlapping. The
-    /// companion checks them; so far only its Metal backend draws them.
+    /// companion checks them.
     pub panels: u32,
     pub panel: [Panel; Self::MAX_PANELS],
 }
