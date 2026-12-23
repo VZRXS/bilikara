@@ -335,6 +335,11 @@ runs:
         ios_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$ios_app/Info.plist")"
         case "$ios_executable" in ''|*/*|.|..) exit 1 ;; esac
         test "$(xcrun lipo -archs "$ios_app/$ios_executable")" = arm64
+        ios_source_commit="${BILIKARA_SOURCE_COMMIT:-${BILIKARA_BUILD_CHECKOUT_COMMIT:?}}"
+        if ! LC_ALL=C grep -aqF "$ios_source_commit" "$ios_app/$ios_executable"; then
+          echo "The iOS application does not record its source commit $ios_source_commit" >&2
+          exit 1
+        fi
         xcrun otool -L "$ios_app/$ios_executable" > "$ios_stage/system-frameworks.txt"
         test "$(awk '$1 == "/System/Library/Frameworks/AVFAudio.framework/AVFAudio" {count++} END {print count+0}' "$ios_stage/system-frameworks.txt")" = 1
         xcrun vtool -show-build "$ios_app/$ios_executable" > "$ios_stage/build-platform.txt"

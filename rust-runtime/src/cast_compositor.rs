@@ -4,7 +4,17 @@
 //! overlay -> MediaCodec encode) installs one compositor at startup. The cast
 //! producer opens one stream per program and pulls encoded H.264 units from
 //! it; the companion muxes them with the L1 audio. Platforms without one use
-//! the companion's own transcoder instead. Rust owns the overlay pixels.
+//! the companion's own transcoder instead. Rust owns the overlay pixels, the
+//! choice of components (`select`), the failure classes and the bounded
+//! facts reported about a run (`telemetry`).
+pub mod failure;
+pub mod select;
+pub mod telemetry;
+pub mod wire;
+
+pub use bilikara_rust::codec_selection::{CodecCandidate, CodecSide};
+pub use failure::{Failure, FailureKind};
+pub use select::Session;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
@@ -83,24 +93,24 @@ impl Countdown {
 
 pub trait Stream: Send {
     /// Blocks until the next unit; `None` ends the program. Waits observe
-    /// `cancelled` at least every 250 ms and then fail.
-    fn next(&mut self, cancelled: &AtomicBool) -> Result<Option<Unit>, String>;
-    /// The platform encoder actually used, for diagnostics.
-    fn encoder(&self) -> String {
-        String::new()
-    }
+    /// `cancelled` at least every 250 ms and never last forever: a pipeline
+    /// without output fails with a typed reason.
+    fn next(&mut self, cancelled: &AtomicBool) -> Result<Option<Unit>, Failure>;
     /// Premultiplied RGBA at the output size; applies to frames encoded
     /// after this call. An all-transparent image clears the overlay.
     /// For blank streams install the first overlay and any countdown
     /// together before drawing frame zero. Replacements keep the same PTS.
     fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String>;
+    /// Hands the facts gathered so far to the session's recorder.
+    fn observe(&mut self) {}
 }
 
 /// Implementations must not call AppState synchronously.
 pub trait Compositor: Send + Sync {
     /// Short stable name for diagnostics, e.g. `android_mediacodec`.
     fn name(&self) -> &'static str;
-    fn open(&self, request: &Request) -> Result<Box<dyn Stream>, String>;
+    /// `session` lasts for one published output, across its segments.
+    fn open(&self, request: &Request, session: &Arc<Session>) -> Result<Box<dyn Stream>, Failure>;
 }
 
 static COMPOSITOR: OnceLock<Arc<dyn Compositor>> = OnceLock::new();
@@ -113,10 +123,34 @@ pub fn install(compositor: Arc<dyn Compositor>) -> Result<(), &'static str> {
 }
 
 pub fn installed() -> Option<Arc<dyn Compositor>> {
+    #[cfg(test)]
+    if let Some(replacement) = &*tests::REPLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(replacement.clone());
+    }
     COMPOSITOR.get().cloned()
 }
 
 /// The installed platform compositor's name, if any.
 pub fn capability() -> Option<&'static str> {
     COMPOSITOR.get().map(|c| c.name())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Session tests swap the platform; they are serialized by their App lock.
+    pub(super) static REPLACEMENT: Mutex<Option<Arc<dyn Compositor>>> = Mutex::new(None);
+
+    pub(crate) struct Replaced;
+    pub(crate) fn replace(compositor: Arc<dyn Compositor>) -> Replaced {
+        *REPLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(compositor);
+        Replaced
+    }
+    impl Drop for Replaced {
+        fn drop(&mut self) {
+            *REPLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
 }

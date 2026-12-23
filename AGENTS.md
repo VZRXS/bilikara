@@ -218,6 +218,19 @@ IPv4/port credential parser, distinct from KTV wrappers. Scanning only prepares
 the room; an explicit connection check registers the Host's own routed IP.
 Preserve UTF-8/GBK byte decoding and the existing assistance grant bindings.
 
+### Composited cast pipeline (L2)
+
+Rust owns component choice, retries, watchdogs and failure classes:
+`rust/src/codec_selection.rs` is the pure policy, `cast_compositor/select.rs` runs
+it over a platform that only lists codecs and executes the named pair. Every wait
+is bounded and a failed pair is fully released before the next attempt. A song
+that cannot be decoded is passed over; a broken pipeline first resumes the same
+song. Only generated program media clears the consecutive-failure count. Segments
+of one published URI prefer its encoder and keep its H.264 profile at no higher
+level, or fail.
+`composite_pipeline` diagnostics are typed, bounded aggregates: unknown stays
+`null`, hardware needs a platform flag, and measuring never changes the output.
+
 ### LAN ear-monitor authority
 
 The user-facing name is 耳机原唱垫音 (English and Japanese follow `static/i18n.json`); code identifiers, routes, protocol fields, stored keys and test names keep `ear_monitor`.

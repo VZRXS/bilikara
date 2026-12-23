@@ -199,7 +199,11 @@ test('PUREK-YIELD real Host: yield, held controls, read-only Remote, then resume
   await until(view, () => state.data.media_output.room_handoff?.state === 'active', 'Host back to active');
   await busyFree(view);
   await labelsRestored(view);
-  assert.equal(await yieldButton.isEnabled(), true);
+  const canYield = await yieldButton.isEnabled();
+  assert.equal(canYield, true, JSON.stringify(await view.evaluate(() => {
+    const {status, busy, last_error, room_handoff} = state.data.media_output;
+    return {status, busy, last_error, room_handoff};
+  })));
   assert.equal(await group.locator('.media-output-toggle').isEnabled(), true);
   assert.equal(await view.evaluate(() => elements.nextButton.disabled), false);
   await until(remote.view, () => document.querySelector('[data-media-output="remote"] .media-output-handoff')?.hidden === true, 'Remote clears the state');

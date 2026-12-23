@@ -200,8 +200,8 @@ function jobsFixture(prefix = '', runAttempt = 1) {
   const calls = [];
   const github = {rest: {actions: {listJobsForWorkflowRun: async args => {
     calls.push(args);
-    assert.deepEqual(args, {...context.repo, run_id: 777, filter: 'all', per_page: 100, page: calls.length});
-    return {status: 200, data: {total_count: jobs.length, jobs: jobs.slice((args.page - 1) * 100, args.page * 100)}};
+    assert.deepEqual(args, {...context.repo, run_id: 777, filter: 'all', per_page: 25, page: calls.length});
+    return {status: 200, data: {total_count: jobs.length, jobs: jobs.slice((args.page - 1) * 25, args.page * 25)}};
   }}}};
   return {github, context, runAttempt, jobs, job, calls};
 }
@@ -335,7 +335,7 @@ test('Jobs API paginates past unrelated jobs and catches failures and duplicate 
   const f = jobsFixture();
   f.jobs.unshift(...Array.from({length: 200}, (_, index) => f.job(`Other ${index}`, index + 100)));
   await evaluateGate(healthy(ciPlan()), f);
-  assert.deepEqual(f.calls.map(call => call.page), [1, 2, 3]);
+  assert.deepEqual(f.calls.map(call => call.page), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   f.jobs.find(job => job.name === 'iOS').conclusion = 'failure'; f.calls.length = 0;
   await assert.rejects(evaluateGate(healthy(ciPlan()), f), /iOS: latest execution/);
   f.jobs.find(job => job.name === 'iOS').conclusion = 'success';
@@ -365,12 +365,12 @@ test('Jobs API errors, malformed responses, inconsistent pagination and invalid 
   }
   const pages = jobsFixture();
   pages.github.rest.actions.listJobsForWorkflowRun = async ({page}) => ({status: 200,
-    data: page === 1 ? {total_count: 101, jobs: Array.from({length: 100}, (_, i) => pages.job(`Other ${i}`, i + 100))}
-      : {total_count: 100, jobs: []}});
+    data: page === 1 ? {total_count: 26, jobs: Array.from({length: 25}, (_, i) => pages.job(`Other ${i}`, i + 100))}
+      : {total_count: 25, jobs: []}});
   await assert.rejects(verifyCiPlatformJobs(pages), /changed during pagination/);
   pages.github.rest.actions.listJobsForWorkflowRun = async ({page}) => {
     if (page > 1) throw Error('page unavailable');
-    return {status: 200, data: {total_count: 101, jobs: Array.from({length: 100}, (_, i) => pages.job(`Other ${i}`, i + 100))}};
+    return {status: 200, data: {total_count: 26, jobs: Array.from({length: 25}, (_, i) => pages.job(`Other ${i}`, i + 100))}};
   };
   await assert.rejects(verifyCiPlatformJobs(pages), /page unavailable/);
 });

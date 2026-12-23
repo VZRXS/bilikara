@@ -3438,6 +3438,22 @@ enum ShowExit {
     Refused(&'static str),
 }
 
+/// A composited start or run that failed for a reason of this device, not of
+/// the media, the receiver or the user.
+fn composite_refusal(error: &ApiError) -> Option<&'static str> {
+    [
+        "composite_unavailable",
+        "composite_encoder_failed",
+        "composite_resources",
+        "composite_timeout",
+        "composite_gpu",
+        "composite_overload",
+        "l1_unavailable",
+    ]
+    .into_iter()
+    .find(|reason| error.code == "cast_prepare_failed" && error.message == *reason)
+}
+
 /// Keeps a Pure K room's lease and health; shared by both playback loops.
 async fn room_health(
     room: &mut Option<purek::Session>,
@@ -3601,6 +3617,7 @@ async fn play_show(
             let shared = r.show.shared.clone();
             r.show.stop().await;
             trace.composite_timing(r.output, shared.timing());
+            trace.composite_pipeline(r.output, shared.pipeline());
             trace.complete_output(r.output, Default::default());
         }
     };
@@ -3792,11 +3809,13 @@ async fn play_show(
                         cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
                     ))
                 })?;
+                let shared = Arc::new(show::Shared::default());
                 let show = match show::start(
                     context.clone(),
                     (id, generation),
                     hub,
                     permits_mpeg2,
+                    shared.clone(),
                     cancel,
                 )
                 .await
@@ -3804,14 +3823,14 @@ async fn play_show(
                     Ok(show) => show,
                     Err(e) if cancel.is_cancelled() => return Err(e),
                     Err(e) => {
+                        // What was tried is the only trace of a failed start.
+                        trace.composite_pipeline(output, shared.pipeline());
                         trace.complete_output(output, Default::default());
                         check_endpoint(endpoint, cancel)?;
-                        // The companion cannot composite here (no encoder or
-                        // no L1): pure media still works.
-                        let reason = match e.message.as_str() {
-                            "composite_unavailable" => "composite_unavailable",
-                            "l1_unavailable" => "l1_unavailable",
-                            _ => return Err(e),
+                        // This device cannot composite now (no encoder, no
+                        // L1 or no working pipeline): pure media still works.
+                        let Some(reason) = composite_refusal(&e) else {
+                            return Err(e);
                         };
                         if with_app(|app|Ok(app.native().cast.handoff.restarting))?{return Err(e);}
                         return Ok(ShowExit::Refused(reason));
@@ -3832,6 +3851,7 @@ async fn play_show(
                     show.stop().await;
                     return Err(error("stale_player"));
                 }
+                shared.session.recorder.published();
                 let bytes_before = endpoint.diagnostics().bytes_written;
                 let started = record(
                     trace,
@@ -3930,7 +3950,17 @@ async fn play_show(
             if endpoint.is_closed() {
                 continue;
             }
-            producer?;
+            if let Err(e) = producer {
+                // The published stream cannot continue. A broken video
+                // pipeline leaves pure media usable on this connection; other
+                // failures keep the local playback fallback.
+                return match composite_refusal(&e) {
+                    Some(reason) if !with_app(|app| Ok(app.native().cast.handoff.restarting))? => {
+                        Ok(ShowExit::Refused(reason))
+                    }
+                    _ => Err(e),
+                };
+            }
             drain_http(trace, events, output_ids, None);
             let delivered = endpoint.diagnostics().bytes_written > r.bytes_before;
             // Host controls retarget the generator; the receiver keeps playing.
@@ -3992,6 +4022,7 @@ async fn play_show(
             if Instant::now() >= next_observation {
                 next_observation = Instant::now() + Duration::from_millis(500);
                 trace.composite_timing(r.output, r.show.shared.timing());
+                trace.composite_pipeline(r.output, r.show.shared.pipeline());
                 let snap = with_app(|app| app.native_cast_input())?;
                 update(id, |s| s.delivered |= delivered);
                 if let Some(item) = &snap.current_item {

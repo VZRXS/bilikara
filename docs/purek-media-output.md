@@ -860,8 +860,11 @@ iOS 和桌面均由 Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提
     发送端在进入卡片时持久化上一首的结束时间。下一首在已接纳的投屏流生成首个可播放关键帧后才记为开始，
     电视侧的额外缓冲时间另计。
   - 等待：没有当前歌曲时显示“等待点歌”，当前歌曲还在缓存时显示缓存进度；歌曲就绪后自动开始。
-  - 播放失败：一首歌无法生成时显示 3 秒“无法播放”卡片，然后切到下一首；连续三个片段失败则停止输出并
-    回到本地播放（与其他本地管线失败相同）。
+  - 播放失败：歌曲文件无法读取或解码时显示 3 秒“无法播放”卡片，然后切到下一首。视频管线自身失败
+    （编解码器、图形上下文、超时）不代表歌曲有问题：先从中断位置重试同一首，再次失败才跳过。
+    连续三个片段失败则停止合成。失败卡片正常显示完不清零计数，只有歌曲或定格画面真正生成内容才清零，
+    因此设备完全不能解码时最多跳过两首，不会把整个队列播完。
+    管线失败时改用纯媒体继续投屏，歌曲都无法播放时停止输出并回到本地播放。
   - 卡片文字由 Host 页面按界面语言随覆盖层一起下发（`labels`），未下发时用中文默认值。
 - **Host 操作**：暂停、继续、跳转、下一首、变调、延迟、音量和换音轨都只改变生成内容，不向电视发送 Pause、
   Seek 或新的地址。电视遥控器上的暂停会让 Host 也暂停（随后发送端让电视继续读取定格画面）。
@@ -871,7 +874,7 @@ iOS 和桌面均由 Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提
   L2 每帧 AAC 独立成 PES，每包排空复用器。先发覆盖视频呈现时刻的音频，再发该画面。
   取消定格或卡片时，继续送出整帧静音，直到覆盖最后一帧的显示区间（按实际帧间距估计，最多多等约 100 ms 媒体时间）。
   切换只在包之间生效，按直播缓冲区已接收的 AAC 末端续接，新片段的音频有短暂淡入。断开整个直播仍立即取消。
-- **诊断**：`diagnostics.cast.output` 和 `recent_outputs` 中的 `composite_timing` 只含数字。
+- **诊断**：组件、阶段耗时和失败记录见下方“合成管线诊断”。`diagnostics.cast.output` 和 `recent_outputs` 中的 `composite_timing` 只含数字。
   `lead_ms` 是已生成音频末端相对会话时钟的领先量（不含电视缓冲），`min_lead_ms` 是约每 500 ms 采样的最小值。
   最小值跳过起步的 2.5 秒和首帧音频前的采样，尚无有效采样时为 `null`。
   `segments_finished` 统计已送出音频的结束片段，`last_audio_gap_us` 和 `total_audio_gap_us` 记录最近片段及累计的
@@ -901,10 +904,14 @@ iOS 和桌面均由 Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提
   和设备行显示说明；重新选择电视画面会再次尝试合成：
   - `composite_unavailable`：本机没有可用的视频编码器；`l1_unavailable`：缺少 L1 音频处理；
   - `receiver_rejected`：电视拒绝了直播地址（`SetAVTransportURI`／`Play` 失败）；
-  - `receiver_live_unsupported`：20 秒内电视既未进入播放也未读取数据，或在播放前连续报告停止。
+  - `receiver_live_unsupported`：20 秒内电视既未进入播放也未读取数据，或在播放前连续报告停止；
+  - `composite_encoder_failed`、`composite_resources`、`composite_timeout`、`composite_gpu`：组件初始化或参数不符、
+    编解码器被占用、限时内没有输出、图形上下文丢失。发布前后都适用，全部候选用尽后才出现；
+  - `composite_overload`：生成进度落后会话时钟 2 秒以上，且 10 秒内没有追近。短暂落后后能追上的不算。
   companion 注册了 H.264 时，先以投屏尺寸短编码，检查关键帧和视频包。如果失败且接收端未明确排除 MPEG-2，
   选用 720p MPEG-2，`pipeline_reason` 记录 `h264_encoder_unavailable`，继续使用 L2。没有合适的编码器时
-  按 `composite_unavailable` 改用纯媒体。投屏地址在实际首段缓冲出关键帧后发布，发布后不在同一地址切换编码器。
+  按 `composite_unavailable` 改用纯媒体。投屏地址在实际首段缓冲出关键帧后发布。发布后的片段优先沿用同一编码器，
+  并核对关键帧里的 H.264 档次和级别：档次不同或级别更高则拒绝输出，不在同一地址静默切换参数。
   已播放后电视连续三次报告停止时，发送端重新下发一次同一地址；仍失败则按接收端不可达处理。
 - **切换**：纯媒体与合成可在连接中随时切换（设备行的“电视画面”），保持同一个接收端连接和纯 K 注册：
   切到合成时结束当前单曲输出、发布连续流；切回纯媒体时结束连续流、从当前位置重新发布单曲输出。关闭输出
@@ -939,6 +946,55 @@ iOS 和桌面均由 Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提
 | Windows | `h264_mf`（硬件 MFT 优先） | 需要 Windows 机器或 CI；本机只能确认构建配置 |
 | Linux | 软件 MPEG-2 720p | 本机端到端测试（模拟接收端） |
 | macOS、iOS | 共享 libav VideoToolbox H.264 1080p；兼容 MPEG-2 720p 回退 | Apple 构建及真实接收端尚未验证 |
+
+### Android 组件选择
+
+Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.rs`，执行与看门狗在
+`rust-runtime/src/cast_compositor/select.rs`，桌面测试用替身覆盖全部失败路径。
+
+- 用实际输入轨的尺寸、帧率、档次和级别查询 `MediaCodecList`，按名称创建组件。硬件优先，未知其次，软件最后，
+  同类保持系统顺序。声明不支持该格式的组件排在最后而不是排除，部分设备会少报能力。
+- 去除别名、必须安全播放或隧道播放的解码器，以及不支持 Surface 输入的编码器。每侧最多 4 个候选，每个片段最多启动 6 次。
+- Android 10 起读取硬件、软件和厂商标志。更早的系统显示未知；名称只用来识别 Google 软件组件，不用来证明硬件。
+- 每次启动都要拿到带 SPS/PPS 的真实关键帧才算成功：单次 4 秒，全部尝试共 8 秒。运行中 5 秒没有输出按卡死处理。
+- 资源不足或上下文丢失先完全释放，再用同一组件重试一次；仍然失败时先换解码器，软件解码可以让出一个硬件实例。
+  其他失败换掉出错的一侧。出过错的组件在本次输出中排到同类之后。
+- 取消立即返回并释放资源，不再尝试下一个候选。
+
+### 合成管线诊断
+
+`composite_pipeline` 与 `composite_timing` 位置相同，启动失败的输出也会保留。内容有界，不逐帧记录，也不为采样等待或读回 GPU。
+
+| 字段 | 含义 |
+| --- | --- |
+| `decoder`、`encoder` | 实际组件名、`acceleration`（`hardware`、`software`、`unknown`）和 `evidence`（判断依据）。平台名称和配置成功不算硬件证据。 |
+| `gpu_api`、`frame_storage`、`input`、`output` | 图形接口、画面存储位置、片源和输出的尺寸、帧率、色彩范围。无法得知为 `null`。 |
+| `milestones` | 相对规划时刻的毫秒数：配置、首个解码帧、首个合成帧、首个关键帧、地址发布、请求停止、释放完成。电视首次拉流见同一输出的 `first_get_ms`，用户确认见 `user_answers`，三者互不替代。 |
+| `timings` | 各阶段的样本数、P50、P95、P99 和最大值（微秒），每个片段的前 30 帧计入 `startup`，其余为 `steady`。未测量的阶段为 `null`。分位数取四分之一倍频程的上沿，最多偏高 25%。 |
+| `counters` | 输出帧、计划降帧、意外丢帧、重复帧、定格帧、编码队列峰值、覆盖层像素、混合像素、整帧复制和 GPU 回读。不适用为 `null`。 |
+| `attempts`、`failures` | 各次启动的组件、结果和释放耗时，以及片段失败的类别、出错一侧和处理方式（`retry`、`skip`、`stop`）。各保留 12 条。 |
+
+覆盖层按点歌提示、每张操作卡、暂停标签和整屏卡片分层缓存像素，见 `cast_session/overlay/layers.rs`。
+内容不变的层不重画，移动和消失只修复新旧位置；companion 只转换变化的矩形，只混合可见的矩形，矩形按 2×2 色度对齐且互不重叠。
+定格和卡片每次覆盖层变化只合成一次。`BILIKARA_CAST_LAYERS=off` 恢复整幅转换和联合包围盒混合，两种方式输出字节相同。
+Android 仍整幅上传覆盖层，先用 `overlay_upload` 的真机数据判断是否需要分层纹理。
+
+`submit` 是把画面交给编码器 Surface 时 CPU 被阻塞的时间，不是 GPU 完成时间。编码耗时从提交画面算到取回数据，包含编码器自身延迟。
+环境变量 `BILIKARA_CAST_PIPELINE_TIMING=off` 停止计时，只用于对照，输出字节不变。
+
+采集基线（Linux、Windows、macOS 的 companion 路径）：
+
+```sh
+BILIKARA_TEST_CAST_COMPANION=<测试 companion> \
+BILIKARA_BASELINE_VIDEO=<视频> BILIKARA_BASELINE_AUDIO=<音频> \
+BILIKARA_BASELINE_SIZE=1280x720 BILIKARA_BASELINE_SECONDS=20 \
+cargo test --release --manifest-path rust-runtime/Cargo.toml --features native-host --lib -- \
+  --ignored --exact --nocapture \
+  native_host::cast_session::show::tests::pipeline_facts_describe_a_real_transcode_without_changing_it
+```
+
+每行 `BASELINE` 是一份 JSON，依次为无提示、单提示和三提示。对照时固定机器、片源、尺寸和构建方式。
+Android 从正常投屏的诊断报告取同一组字段。
 
 模拟接收端测试和本机 MPEG-2 结果不能当作电视兼容性证据：电视是否接受 MPEG-2 TS、长时间连续流和片段边界
 的时间戳跳变、硬件编码器的码率控制，都需要真机验证。

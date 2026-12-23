@@ -812,6 +812,16 @@ impl SessionTrace {
             o.composite_timing = Some(facts);
         }
     }
+    /// Components, stage times and failures of a composited output.
+    pub(crate) fn composite_pipeline(
+        &self,
+        output: u64,
+        facts: crate::cast_compositor::telemetry::Report,
+    ) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.composite_pipeline = Some(facts);
+        }
+    }
     pub(crate) fn file_restart(&self, output: u64, facts: FileRestart) {
         if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
             o.file_restart = Some(facts);

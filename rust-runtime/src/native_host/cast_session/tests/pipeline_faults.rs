@@ -1,0 +1,323 @@
+//! Injected platform failures through the whole cast session: the selecting
+//! compositor, the show, the worker and a loopback receiver. The platform
+//! emits real H.264 units, so only its behaviour is scripted.
+use super::endpoint::{count, preference, start_l2};
+use super::*;
+use crate::cast_compositor::{
+    self, CodecCandidate, CodecSide, Countdown, Failure, FailureKind, Request, Unit,
+    select::{Candidates, CodecPlatform, CodecStream, Limits, Poll, Selecting},
+    telemetry::{Marks, StreamFacts},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Behaviour {
+    Work,
+    /// Never a picture.
+    Silent,
+    /// Works, then stops without an error.
+    StallAfter(u32),
+}
+#[derive(Default)]
+struct Device {
+    started: usize,
+    live: usize,
+    most_live: usize,
+}
+struct Platform {
+    picture: Arc<Vec<u8>>,
+    /// For each start in order; the last one repeats.
+    script: Arc<Mutex<Vec<Behaviour>>>,
+    device: Arc<Mutex<Device>>,
+}
+fn codec(name: &str) -> CodecCandidate {
+    CodecCandidate {
+        name: name.into(),
+        hardware: Some(true),
+        software_only: Some(false),
+        supports_format: true,
+        surface: true,
+        ..Default::default()
+    }
+}
+/// The fixture's first picture as one Annex B unit with its parameter sets.
+fn picture() -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/native_host/cast_session/fixtures/keyframes-30s.mp4");
+    let file = std::fs::File::open(path).unwrap();
+    let size = file.metadata().unwrap().len();
+    let mut reader = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).unwrap();
+    let (id, track) = reader
+        .tracks()
+        .iter()
+        .find(|(_, t)| t.track_type().ok() == Some(mp4::TrackType::Video))
+        .map(|(id, t)| (*id, t))
+        .unwrap();
+    let mut unit = Vec::new();
+    for set in [
+        track.sequence_parameter_set().unwrap(),
+        track.picture_parameter_set().unwrap(),
+    ] {
+        unit.extend_from_slice(&[0, 0, 0, 1]);
+        unit.extend_from_slice(set);
+    }
+    let sample = reader.read_sample(id, 1).unwrap().unwrap();
+    let mut rest = &sample.bytes[..];
+    while rest.len() >= 4 {
+        let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        unit.extend_from_slice(&[0, 0, 0, 1]);
+        unit.extend_from_slice(&rest[4..4 + len]);
+        rest = &rest[4 + len..];
+    }
+    unit
+}
+struct Stream {
+    picture: Arc<Vec<u8>>,
+    behaviour: Behaviour,
+    request: Request,
+    frame: u32,
+    device: Arc<Mutex<Device>>,
+}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.device.lock().unwrap().live -= 1;
+    }
+}
+impl CodecStream for Stream {
+    fn poll(&mut self, wait: Duration) -> Result<Poll, Failure> {
+        let limit = match self.behaviour {
+            Behaviour::Work => u32::MAX,
+            Behaviour::Silent => 0,
+            Behaviour::StallAfter(frames) => frames,
+        };
+        if self.frame >= limit {
+            thread::sleep(wait);
+            return Ok(Poll::Pending);
+        }
+        let time = self.request.start_us + i64::from(self.frame) * 1_000_000 / 30;
+        if time >= self.request.end_us {
+            return Ok(Poll::Ended);
+        }
+        self.frame += 1;
+        Ok(Poll::Unit(Unit {
+            data: self.picture.to_vec(),
+            key: true,
+            pts_us: time,
+            dts_us: time,
+        }))
+    }
+    fn set_overlay(&mut self, _: &[u8], _: Option<&Countdown>) -> Result<(), String> {
+        Ok(())
+    }
+    fn facts(&mut self) -> StreamFacts {
+        StreamFacts {
+            marks: Marks {
+                first_decoded_us: (self.frame > 0).then_some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+impl CodecPlatform for Platform {
+    fn name(&self) -> &'static str {
+        "test_platform"
+    }
+    fn candidates(&self, _: &Request) -> Result<Candidates, Failure> {
+        Ok(Candidates {
+            decoders: vec![codec("test.decoder")],
+            encoders: vec![codec("test.encoder")],
+        })
+    }
+    fn start(
+        &self,
+        request: &Request,
+        _: Option<&CodecCandidate>,
+        _: &CodecCandidate,
+    ) -> Result<Box<dyn CodecStream>, Failure> {
+        let behaviour = {
+            let mut script = self.script.lock().unwrap();
+            if script.len() > 1 {
+                script.remove(0)
+            } else {
+                script[0]
+            }
+        };
+        let mut device = self.device.lock().unwrap();
+        device.started += 1;
+        device.live += 1;
+        device.most_live = device.most_live.max(device.live);
+        // A single hardware instance, like a small device.
+        if device.live > 1 {
+            device.live -= 1;
+            return Err(Failure::new(
+                FailureKind::Resources,
+                CodecSide::Encoder,
+                "one instance",
+            ));
+        }
+        Ok(Box::new(Stream {
+            picture: self.picture.clone(),
+            behaviour,
+            request: request.clone(),
+            frame: 0,
+            device: self.device.clone(),
+        }))
+    }
+}
+struct Injected {
+    script: Arc<Mutex<Vec<Behaviour>>>,
+    device: Arc<Mutex<Device>>,
+    _replaced: cast_compositor::tests::Replaced,
+}
+fn inject(script: &[Behaviour]) -> Injected {
+    let platform = Platform {
+        picture: Arc::new(picture()),
+        script: Arc::new(Mutex::new(script.to_vec())),
+        device: Arc::default(),
+    };
+    let (script, device) = (platform.script.clone(), platform.device.clone());
+    let compositor = Selecting::with_limits(
+        platform,
+        Limits {
+            poll: Duration::from_millis(20),
+            first: Duration::from_millis(300),
+            start: Duration::from_millis(900),
+            stall: Duration::from_millis(400),
+            backoff: Duration::from_millis(20),
+        },
+    );
+    Injected {
+        script,
+        device,
+        _replaced: cast_compositor::tests::replace(Arc::new(compositor)),
+    }
+}
+fn pipeline(host: &Host) -> Value {
+    let report = api::dispatch(
+        &host.context,
+        &host.identity,
+        true,
+        &Method::GET,
+        "/api/cast/report",
+        "",
+        json!({}),
+    )
+    .unwrap();
+    report["diagnostics"]["cast"]["output"]["composite_pipeline"].clone()
+}
+
+#[test]
+#[ignore = "real composited cast with an injected platform"]
+fn l2_without_a_first_picture_uses_pure_media_and_can_be_chosen_again() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let injected = inject(&[Behaviour::Work]);
+    let host = Host::with_duration(30);
+    let (receiver, _) = start_l2(&host, false, false);
+    assert_eq!(
+        host.snapshot()["media_output"]["composite_encoder"],
+        "test_platform"
+    );
+    preference(&host, "picture", "pure");
+    host.wait(|s| s["media_output"]["pipeline_level"] != "L2" && s["cast"]["busy"] == false);
+    // The encoder stops working between two uses.
+    *injected.script.lock().unwrap() = vec![Behaviour::Silent];
+    let song = host.snapshot()["current_item"]["id"].clone();
+    let begun = Instant::now();
+    preference(&host, "picture", "composited");
+    let refused = host.wait(|s| {
+        s["media_output"]["composite_reason"] == "composite_timeout"
+            && s["cast"]["receiver_state"] == "playing"
+            && s["cast"]["busy"] == false
+    });
+    assert!(begun.elapsed() < Duration::from_secs(15), "bounded");
+    assert_eq!(refused["cast"]["connected"], true);
+    assert_eq!(refused["cast"]["output_enabled"], true);
+    assert_ne!(refused["media_output"]["pipeline_level"], "L2");
+    assert_eq!(
+        refused["current_item"]["id"], song,
+        "no song was passed over"
+    );
+    assert_eq!(injected.device.lock().unwrap().live, 0);
+    assert_eq!(injected.device.lock().unwrap().most_live, 1);
+    // Choosing it again after the device recovered works.
+    *injected.script.lock().unwrap() = vec![Behaviour::Work];
+    preference(&host, "picture", "pure");
+    host.wait(|s| s["media_output"]["composite_reason"].is_null() && s["cast"]["busy"] == false);
+    preference(&host, "picture", "composited");
+    host.wait(|s| {
+        s["media_output"]["pipeline_level"] == "L2" && s["cast"]["receiver_state"] == "playing"
+    });
+    assert!(receiver.state.lock().unwrap().bytes > 0);
+}
+
+#[test]
+#[ignore = "real composited cast with an injected platform"]
+fn l2_stall_while_playing_resumes_the_same_song_on_the_same_address() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let injected = inject(&[Behaviour::StallAfter(150), Behaviour::Work]);
+    let host = Host::with_duration(30);
+    let (receiver, uri) = start_l2(&host, false, false);
+    let before = host.snapshot();
+    let until = Instant::now() + Duration::from_secs(15);
+    while pipeline(&host)["failures"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        assert!(Instant::now() < until, "the stall is noticed");
+        thread::sleep(Duration::from_millis(100));
+    }
+    thread::sleep(Duration::from_secs(3));
+    let after = host.snapshot();
+    assert_eq!(after["media_output"]["pipeline_level"], "L2");
+    assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
+    assert_eq!(after["playback_generation"], before["playback_generation"]);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0, "no new address");
+    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
+    let report = pipeline(&host);
+    let failure = &report["failures"][0];
+    assert_eq!(failure["kind"], "stalled", "{report}");
+    assert_eq!(failure["segment"], "play");
+    assert_eq!(failure["action"], "retry");
+    assert_eq!(report["failures"].as_array().unwrap().len(), 1);
+    assert_eq!(report["encoder"]["name"], "test.encoder");
+    for mark in ["first_keyframe_ms", "published_ms"] {
+        assert!(report["milestones"][mark].is_u64(), "{mark}: {report}");
+    }
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
+    assert_eq!(injected.device.lock().unwrap().live, 0);
+}
+
+#[test]
+#[ignore = "real composited cast with an injected platform"]
+fn l2_cancelled_starts_release_the_device_for_the_next_one() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let injected = inject(&[Behaviour::Work]);
+    let host = Host::with_duration(30);
+    let (_receiver, _) = start_l2(&host, false, false);
+    let key = host.snapshot()["cast"]["selected"].clone();
+    for _ in 0..3 {
+        *injected.script.lock().unwrap() = vec![Behaviour::Silent];
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["phase"] == "idle");
+        host.post("/api/cast/connect", json!({"device_key":key}))
+            .unwrap();
+        thread::sleep(Duration::from_millis(150));
+    }
+    host.post("/api/cast/disconnect", json!({})).unwrap();
+    host.wait(|s| s["cast"]["phase"] == "idle");
+    assert_eq!(injected.device.lock().unwrap().live, 0);
+    *injected.script.lock().unwrap() = vec![Behaviour::Work];
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    host.wait(|s| {
+        s["media_output"]["pipeline_level"] == "L2" && s["cast"]["receiver_state"] == "playing"
+    });
+    assert_eq!(injected.device.lock().unwrap().most_live, 1);
+}

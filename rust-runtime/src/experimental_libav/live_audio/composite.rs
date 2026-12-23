@@ -42,9 +42,48 @@ pub struct EncodedUnit {
     pub dts_us: i64,
 }
 
+/// Rectangles `[x, y, width, height]`, even-aligned and inside the image.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OverlayRegions {
+    /// Zero: the whole image may have changed.
+    damaged: u32,
+    /// Zero: the reader looks for visible pixels itself.
+    visible: u32,
+    damage: [[u32; 4]; Self::MAX],
+    content: [[u32; 4]; Self::MAX],
+}
+impl OverlayRegions {
+    pub const MAX: usize = 8;
+    /// Where the image changed since the reader's generation, and where it is
+    /// visible; the latter must not overlap. More than `MAX` of either, or an
+    /// image without any, falls back to the whole one.
+    pub fn new(
+        damage: impl Iterator<Item = [u32; 4]>,
+        visible: impl Iterator<Item = [u32; 4]>,
+    ) -> Self {
+        let mut regions = Self::default();
+        let fill = |list: &mut [[u32; 4]; Self::MAX], rects: &mut dyn Iterator<Item = [u32; 4]>| {
+            let mut count = 0;
+            for rect in rects {
+                if count == Self::MAX {
+                    return 0;
+                }
+                list[count] = rect;
+                count += 1;
+            }
+            count as u32
+        };
+        regions.damaged = fill(&mut regions.damage, &mut { damage });
+        regions.visible = fill(&mut regions.content, &mut { visible });
+        regions
+    }
+}
+
 /// The latest overlay. `read` copies premultiplied RGBA of exactly
 /// `width * height * 4` bytes and advances `generation` only when the image
-/// differs from the one the caller holds (all zero clears the overlay).
+/// differs from the one the caller holds (all zero clears the overlay). It may
+/// then narrow `regions` and copy only the damaged pixels.
 pub trait OverlaySource {
     fn read(
         &self,
@@ -52,6 +91,7 @@ pub trait OverlaySource {
         rgba: &mut [u8],
         width: u32,
         height: u32,
+        regions: &mut OverlayRegions,
     ) -> Result<(), ProbeError>;
 }
 
@@ -77,6 +117,75 @@ pub struct Composite<'a> {
     /// Program end (source microseconds), which bounds the output.
     pub end_us: i64,
     pub overlay: Option<&'a dyn OverlaySource>,
+    pub options: TranscodeOptions<'a>,
+}
+
+/// Continuity and observation of an in-companion transcode; external units
+/// bring their own. The default is one standalone, unobserved run.
+#[derive(Clone, Copy, Default)]
+pub struct TranscodeOptions<'a> {
+    /// The published stream's encoder, tried before the default order.
+    pub encoder: Option<Encoder>,
+    /// Its H.264 profile and level (`0xPPLL`); another one is refused.
+    pub sps: u32,
+    /// Longest wait for the encoder to accept a picture; 0 waits forever.
+    pub stall_ms: u32,
+    pub observer: Option<&'a dyn TranscodeObserver>,
+}
+
+/// Runs on the transcoding thread and must return quickly.
+pub trait TranscodeObserver {
+    /// Whether the companion should read its clock for `stage`.
+    fn timing(&self) -> bool;
+    fn stage(&self, stage: u32, startup: bool, us: u32);
+    /// The counters so far, about twice a second and once at the end.
+    fn facts(&self, facts: TranscodeFacts);
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TranscodeFault {
+    #[default]
+    None,
+    /// The video cannot be read or decoded.
+    Source,
+    Encoder,
+    /// The encoder stopped accepting pictures.
+    Timeout,
+    /// Profile or level differs from the required one.
+    Parameters,
+}
+impl TranscodeFault {
+    pub(super) fn from_wire(value: u32) -> Self {
+        match value {
+            1 => Self::Source,
+            2 => Self::Encoder,
+            3 => Self::Timeout,
+            4 => Self::Parameters,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscodeFacts {
+    pub encoder: Encoder,
+    pub fault: TranscodeFault,
+    pub frames: u64,
+    pub video_packets: u64,
+    pub overlays: u64,
+    pub repeated: u64,
+    pub planned_drops: u64,
+    pub unexpected_drops: u64,
+    pub copies: u64,
+    pub converted_pixels: u64,
+    pub blended_pixels: u64,
+    pub queue_max: u32,
+    pub sps: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub source_fps_milli: u32,
+    pub source_full_range: bool,
+    pub decoder: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,6 +218,16 @@ impl Encoder {
             Self::MediaFoundationSoftware => "media_foundation_software",
             Self::VideoToolbox => "videotoolbox",
             Self::Unknown(_) => "unknown",
+        }
+    }
+    pub(super) fn wire(self) -> u32 {
+        match self {
+            Self::External => 0,
+            Self::Mpeg2 => 1,
+            Self::MediaFoundationHardware => 2,
+            Self::MediaFoundationSoftware => 3,
+            Self::VideoToolbox => 4,
+            Self::Unknown(value) => value,
         }
     }
 }

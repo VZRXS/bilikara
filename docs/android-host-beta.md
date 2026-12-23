@@ -73,7 +73,9 @@ Local playback continues in WebView. A composited cast (TV picture
 *Composited*) decodes, overlays and encodes on the GPU and the platform H.264
 encoder (`HostCastCompositor`, MediaCodec with GLES surfaces), including the
 held pause frame and the full-screen cards of the continuous stream; the
-companion only muxes the encoded video with the L1 audio. See
+companion only muxes the encoded video with the L1 audio. Kotlin lists the codecs
+this device reports for the actual input and runs the pair Rust names; ranking,
+retries and time limits are shared policy. See
 [composited casting](purek-media-output.md). Native libraries, licenses and the complete
 rebuild kit are assembled by `app/media.gradle.kts`; see the
 [media rebuild contract](../media-libav/REBUILD.md#android). This establishes

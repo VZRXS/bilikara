@@ -54,6 +54,18 @@ test('real Cargo accepts forwarded SDK configuration without shell evaluation or
   assert.notEqual(call.env['BINDGEN_EXTRA_CLANG_ARGS_aarch64-apple-ios'], call.env['BINDGEN_EXTRA_CLANG_ARGS_aarch64-apple-ios-sim']);
 });
 
+test('the declared source commit reaches the Cargo build that Xcode starts', () => {
+  const sha = '0123456789abcdef0123456789abcdef01234567';
+  const forwarded = env => iosInvocation('build', [], apple, env).args.filter(arg => /^env\.BILIKARA_/.test(arg));
+  assert.deepEqual(forwarded({BILIKARA_SOURCE_COMMIT: sha}), [`env.BILIKARA_SOURCE_COMMIT = "${sha}"`]);
+  assert.deepEqual(forwarded({BILIKARA_BUILD_CHECKOUT_COMMIT: sha}), [`env.BILIKARA_BUILD_CHECKOUT_COMMIT = "${sha}"`]);
+  assert.deepEqual(forwarded({}), []);
+  const cargoArgs = iosInvocation('build', [], apple, {BILIKARA_SOURCE_COMMIT: sha}).args;
+  const result = spawnSync('cargo', ['metadata', '--manifest-path', 'rust/Cargo.toml', '--format-version', '1', '--no-deps', '--offline',
+    ...cargoArgs.slice(cargoArgs.indexOf('--') + 1)], {cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024});
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('initialization does not receive build flags; non-Apple hosts fail before invoking Tauri', () => {
   assert.equal(iosInvocation('init', ['--ci'], apple, {}).args.includes('--locked'), false);
   assert.throws(() => iosInvocation('init', ['--', '--locked'], apple, {}));

@@ -40,6 +40,20 @@ class HostCastCompositorTest {
     return file
   }
 
+  /** The first usable components in the platform's order, by role. */
+  private fun components(path: String, source: Int, width: Int, height: Int, fps: Int, bits: Int): Map<String, String> =
+    HostCastCompositor.candidates(path, source, width, height, fps, 1, bits).lines().map { it.split("\t") }
+      .filter { it[0] != "I" && it[7] == "1" && it[8] == "0" }
+      .groupBy({ it[0] }, { it[1] }).mapValues { it.value.first() }
+
+  private fun open(
+    path: String, source: Int, startUs: Long, endUs: Long, width: Int, height: Int, fps: Int, bits: Int,
+  ): Long {
+    val names = components(path, source, width, height, fps, bits)
+    return HostCastCompositor.open(
+      path, source, startUs, endUs, width, height, fps, 1, bits, names["D"].orEmpty(), names.getValue("E"))
+  }
+
   private class Unit(val flags: Int, val pts: Long, val dts: Long, val data: ByteArray)
 
   private fun next(id: Long, deadline: Long): Unit {
@@ -61,8 +75,8 @@ class HostCastCompositorTest {
 
   @Test fun decodesOverlaysAndEncodesOnSurfaces() {
     // Two seconds from the start of a three-second source at a 30 fps cap.
-    val id = HostCastCompositor.open(
-      source().path, HostCastCompositor.SOURCE_PLAY, 0, 2_000_000, width, height, 30, 1, 1_000_000)
+    val id = open(
+      source().path, HostCastCompositor.SOURCE_PLAY, 0, 2_000_000, width, height, 30, 1_000_000)
     val overlay = ByteArray(width * height * 4)
     for (y in 10 until 50) for (x in 10 until 50) {
       val i = (y * width + x) * 4
@@ -92,14 +106,45 @@ class HostCastCompositorTest {
       stream.write(unit.data)
       units++
     }
-    val encoder = HostCastCompositor.encoderName(id)
-    HostCastCompositor.close(id)
-    Log.i("HostCastCompositorTest", "encoder=$encoder units=$units keys=$keys last=$last")
+    val facts = HostCastCompositor.facts(id)
+    assertTrue("released", HostCastCompositor.close(id))
+    val names = components(source().path, HostCastCompositor.SOURCE_PLAY, width, height, 30, 1_000_000)
+    Log.i("HostCastCompositorTest", "components=$names units=$units keys=$keys last=$last")
+    assertEquals(units.toLong(), facts[HostCastCompositor.Telemetry.FRAMES])
+    assertEquals(units.toLong(), facts[HostCastCompositor.Telemetry.PACKETS])
+    assertEquals(1, facts[HostCastCompositor.Telemetry.OVERLAYS])
+    assertTrue(facts[HostCastCompositor.Telemetry.FIRST_DECODED] > 0)
+    assertTrue("stage samples", facts.size > HostCastCompositor.Telemetry.TOTALS + 1)
     assertTrue("about 60 frames, got $units", units in 55..61)
     assertTrue("one-second GOP, got $keys keys", keys >= 2)
     val directory = InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null)
     assertNotNull(directory)
     File(directory, "compositor-output.h264").writeBytes(stream.toByteArray())
+  }
+
+  /** A missing component fails by name and leaves its peers usable. */
+  @Test fun namedComponentsFailTypedAndTheNextOneStillStarts() {
+    val path = source().path
+    val names = components(path, HostCastCompositor.SOURCE_PLAY, width, height, 30, 1_000_000)
+    for ((decoder, encoder, side) in listOf(
+      Triple(names.getValue("D"), "c2.bilikara.missing.encoder", "encoder"),
+      Triple("c2.bilikara.missing.decoder", names.getValue("E"), "decoder"),
+    )) {
+      val id = HostCastCompositor.open(
+        path, HostCastCompositor.SOURCE_PLAY, 0, 1_000_000, width, height, 30, 1, 1_000_000, decoder, encoder)
+      try {
+        next(id, System.nanoTime() + 10_000_000_000)
+        fail("a missing component produced output")
+      } catch (error: IllegalStateException) {
+        val text = error.message.orEmpty()
+        assertTrue(text, text.startsWith("codec-failure|initialization|$side|c2.bilikara.missing.$side|"))
+      } finally {
+        assertTrue(HostCastCompositor.close(id))
+      }
+    }
+    val id = open(path, HostCastCompositor.SOURCE_PLAY, 0, 1_000_000, width, height, 30, 1_000_000)
+    assertTrue(next(id, System.nanoTime() + 30_000_000_000).flags and 1 != 0)
+    assertTrue(HostCastCompositor.close(id))
   }
 
   /** Every unit until the end flag; checks the grid and parameter sets. */
@@ -160,8 +205,8 @@ class HostCastCompositorTest {
   }
 
   @Test fun blankCountdownUploadsTwoBandsOnTheEncoderSurface() {
-    val blank = HostCastCompositor.open(
-      "", HostCastCompositor.SOURCE_BLANK, 0, 3_000_000, width, height, 30, 1, 500_000)
+    val blank = open(
+      "", HostCastCompositor.SOURCE_BLANK, 0, 3_000_000, width, height, 30, 500_000)
     val rgba = ByteArray(width * height * 4) { if (it % 4 == 3) -1 else 0 }
     val rows = 16
     val size = width * rows * 4
@@ -199,12 +244,12 @@ class HostCastCompositorTest {
   @Test fun holdsAndBlanksOnTheFrameGrid() {
     // Pause: the first frame at or after 1.5 s (1.5 s exactly at 30 fps),
     // repeated for half a second on the 30 fps grid.
-    val hold = HostCastCompositor.open(
-      source().path, HostCastCompositor.SOURCE_HOLD, 1_500_000, 2_000_000, width, height, 30, 1, 1_000_000)
+    val hold = open(
+      source().path, HostCastCompositor.SOURCE_HOLD, 1_500_000, 2_000_000, width, height, 30, 1_000_000)
     assertEquals(15, drain(hold, "compositor-hold.h264", 1_500_000, 30))
     // A card: black with an opaque green overlay quarter, no source at all.
-    val blank = HostCastCompositor.open(
-      "", HostCastCompositor.SOURCE_BLANK, 0, 1_000_000, width, height, 25, 1, 500_000)
+    val blank = open(
+      "", HostCastCompositor.SOURCE_BLANK, 0, 1_000_000, width, height, 25, 500_000)
     val overlay = ByteArray(width * height * 4)
     for (y in 0 until height / 2) for (x in 0 until width / 2) {
       val i = (y * width + x) * 4
@@ -217,8 +262,8 @@ class HostCastCompositorTest {
 
   @Test fun frameRateCapAndCloseMidStream() {
     // A 15 fps cap keeps every other source frame.
-    val id = HostCastCompositor.open(
-      source().path, HostCastCompositor.SOURCE_PLAY, 1_000_000, 3_000_000, width, height, 15, 1, 500_000)
+    val id = open(
+      source().path, HostCastCompositor.SOURCE_PLAY, 1_000_000, 3_000_000, width, height, 15, 500_000)
     val deadline = System.nanoTime() + 60_000_000_000
     val first = next(id, deadline)
     assertTrue(first.flags and 1 != 0)

@@ -2,7 +2,7 @@
 use super::*;
 use crate::dlna::cast_http::diagnostic_fixture;
 
-fn count(receiver: &Receiver, action: &str) -> usize {
+pub(super) fn count(receiver: &Receiver, action: &str) -> usize {
     receiver
         .state
         .lock()
@@ -555,7 +555,7 @@ fn l2_session(room: bool, paused: bool) -> (Host, Receiver, String) {
     (host, receiver, uri)
 }
 
-fn start_l2(host: &Host, room: bool, paused: bool) -> (Receiver, String) {
+pub(super) fn start_l2(host: &Host, room: bool, paused: bool) -> (Receiver, String) {
     host.use_long_media();
     local(host, false);
     let receiver = Receiver::new();
@@ -600,7 +600,7 @@ fn start_l2(host: &Host, room: bool, paused: bool) -> (Receiver, String) {
     (receiver, uri)
 }
 
-fn preference(host: &Host, field: &str, value: &str) {
+pub(super) fn preference(host: &Host, field: &str, value: &str) {
     let snap = host.snapshot();
     host.post(
         "/api/cast/command",

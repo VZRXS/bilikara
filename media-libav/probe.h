@@ -221,6 +221,19 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 #define BM_L2_SOURCE_PLAY 0u
 #define BM_L2_SOURCE_HOLD 1u
 #define BM_L2_SOURCE_BLANK 2u
+/* Stages of one output picture. observe() runs on the calling thread after a
+ * stage, with its microseconds and the counters so far; NULL stops the clocks.
+ * startup marks the first second of a request. */
+#define BM_L2_STAGE_DECODE 0u  /* time inside demuxing and decoding */
+#define BM_L2_STAGE_SCALE 1u   /* contain-fit and range conversion */
+#define BM_L2_STAGE_CONVERT 3u /* overlay RGBA to the video's color space */
+#define BM_L2_STAGE_COMPOSE 5u /* overlay blend */
+#define BM_L2_STAGE_ENCODE 7u  /* from handing a picture over to its packet */
+/* What a failed request failed on; 0 when nothing names a side. */
+#define BM_L2_FAULT_SOURCE 1u     /* the video cannot be read or decoded */
+#define BM_L2_FAULT_ENCODER 2u    /* the encoder refused or failed */
+#define BM_L2_FAULT_TIMEOUT 3u    /* the encoder stopped taking pictures */
+#define BM_L2_FAULT_PARAMETERS 4u /* another profile or a higher level than .sps */
 typedef struct { uint32_t schema, request_size, result_size, kinds; } BmL2Info;
 typedef struct {
     const uint8_t *data; /* Annex B; SPS/PPS precede every key unit */
@@ -228,24 +241,47 @@ typedef struct {
     int64_t pts_us, dts_us;
 } BmVideoUnit;
 typedef int32_t (*BmVideoNext)(void *opaque, BmVideoUnit *unit);
+/* A reader that changes the image may name what it wrote and what is visible,
+ * even-aligned and inside the image. Zero rectangles mean the whole image;
+ * visible ones never overlap, since each is blended once. */
+#define BM_L2_RECTS 8
+typedef struct { uint32_t x, y, width, height; } BmRect;
+typedef struct {
+    uint32_t damaged, visible;
+    BmRect damage[BM_L2_RECTS], content[BM_L2_RECTS];
+} BmOverlayRegions;
 typedef int32_t (*BmOverlayRead)(void *opaque, uint64_t *generation, uint8_t *rgba,
-                                 uint32_t width, uint32_t height);
+                                 uint32_t width, uint32_t height, BmOverlayRegions *regions);
+typedef struct {
+    BmLiveResult live;
+    uint32_t encoder, fault;      /* BM_L2_ENCODER_*, BM_L2_FAULT_* */
+    uint64_t frames, video_packets, overlays;
+    uint64_t repeated;            /* PLAY slots showing the previous picture again */
+    uint64_t planned_drops, unexpected_drops; /* source pictures never shown */
+    uint64_t copies;              /* whole pictures copied before the blend */
+    uint64_t converted_pixels, blended_pixels;
+    uint32_t queue_max;           /* most pictures inside the encoder */
+    uint32_t sps;                 /* 0xPPLL of the H.264 output */
+    uint32_t source_width, source_height, source_fps_milli, source_full_range;
+    char decoder[32];
+} BmL2Result;
+typedef void (*BmL2Observe)(void *opaque, uint32_t stage, uint32_t startup, uint32_t us,
+                            const BmL2Result *so_far);
 typedef struct {
     BmL1Request l1;
     uint32_t kind;                /* exactly one BM_L2_* */
     uint32_t width, height;       /* output; transcodes contain-fit the source */
     uint32_t fps_num, fps_den;    /* frame rate cap; source rate is halved to fit */
     uint32_t bit_rate;            /* video bps */
-    uint32_t source, reserved;    /* BM_L2_SOURCE_*; reserved is 0 */
+    uint32_t source;              /* BM_L2_SOURCE_* */
+    uint32_t encoder;             /* BM_L2_ENCODER_* to try first, 0: default order */
+    uint32_t sps;                 /* 0xPPLL of the stream this continues, 0: none */
+    uint32_t stall_ms;            /* longest wait for the encoder to take a picture */
     int64_t end_us;               /* program end, bounds L1 audio */
     BmVideoNext next; void *video;                /* EXTERNAL */
     BmOverlayRead overlay; void *overlay_opaque;  /* transcode, optional */
+    BmL2Observe observe; void *observe_opaque;    /* transcode, optional */
 } BmL2Request;
-typedef struct {
-    BmLiveResult live;
-    uint32_t encoder, reserved;
-    uint64_t frames, video_packets, overlays;
-} BmL2Result;
 BM_EXPORT uint32_t bm_l2_info_v1(uint32_t size, BmL2Info *info);
 BM_EXPORT uint32_t bm_live_l2_v1(const BmL2Request *request, BmL2Result *result);
 /* Native Signalsmith voice, never Web Audio/WASM. All calls on owning thread. */
