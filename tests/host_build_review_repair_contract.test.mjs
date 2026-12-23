@@ -519,7 +519,7 @@ const context = {
   URL, elements: {playerFullscreenRemoteUrl: link},
   setTextContent(node, text) { if (node) node.textContent = text; },
   t: (key) => key, renderRemoteQr() {}, renderProvidedRemoteQr() {},
-  openExternalUrl: (url) => opened.push(url),
+  phoneHost: () => false, openExternalUrl: (url) => opened.push(url),
 };
 vm.createContext(context);
 vm.runInContext(

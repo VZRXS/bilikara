@@ -66,6 +66,7 @@
     // A system-service query, made only for a diagnostics export.
     previousExit: () => call("previous-exit", {}, 4000),
     webviewDiagnostics: () => call("webview-diagnostics"),
+    shareCastReport: () => call("share-cast-report", {}, 60000),
     shareDiagnostics: (token, format) => call("share-diagnostics", {token, format}, 60000),
     copyDiagnostics: token => call("copy-diagnostics", {token}),
     installUpdate: candidate => call("install-update", {package:candidate}, 540000),

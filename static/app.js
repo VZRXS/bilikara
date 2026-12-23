@@ -37,14 +37,20 @@ const projectUrl = "https://github.com/VZRXS/bilikara";
 const searchResultItemByElement = new WeakMap();
 let searchDetailController = null;
 
+function phoneHost() {
+  return document.documentElement?.dataset?.nativeHost === "true" && document.documentElement?.dataset?.hostPlatform !== "desktop";
+}
+
 function openExternalUrl(url) {
   if (document.documentElement?.dataset?.hostPlatform === "desktop") {
     globalThis.BilikaraDesktopPlatform?.openExternal(url).catch((error) => setAppMessage(error.message, true));
     return;
   }
-  if (document.documentElement?.dataset?.nativeHost === "true" && document.documentElement?.dataset?.hostPlatform !== "desktop") {
-    // External-link integration is deferred; never navigate the player away.
-    setAppMessage(t("mobile.externalLinkUnavailable"));
+  if (phoneHost()) {
+    // The system browser, never this page: it holds the player.
+    const adapter = document.documentElement.dataset.hostPlatform === "ios" ? globalThis.BilikaraIosPlatform : globalThis.BilikaraAndroidPlatform;
+    Promise.resolve(adapter?.openQrWebLink?.(url)).then(result => { if (result?.opened !== true) throw new Error("web_opener_failed"); })
+      .catch(() => setAppMessage(t("mobile.externalLinkUnavailable"), true));
     return;
   }
   if (window.__TAURI__) {
@@ -96,6 +102,8 @@ function openRemoteAccessLink(event) {
     return;
   }
   event.preventDefault();
+  // A Remote opened on this phone would put its own Host into the background.
+  if (phoneHost()) { setAppMessage(t("mobile.externalLinkUnavailable")); return; }
   openExternalUrl(url);
 }
 const developerTagResetFieldKeys = [

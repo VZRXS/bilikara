@@ -896,17 +896,21 @@
     else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
     else if(!modal.contains(document.activeElement)){event.preventDefault();(event.shiftKey?last:first)?.focus();}
   },true);
+  const hostPlatform=()=>document.documentElement.dataset.nativeHost==="true"?document.documentElement.dataset.hostPlatform:"";
   selfTest=window.BilikaraCastSelfTest?.create({snapshot:()=>state.data,translate:t,post:request,refresh,
     closePhysical,disconnect:payload=>castAction("disconnect",payload),castBusy:()=>pending||castWorking(),
     physicalBusy:()=>state.presentationControlBusy||["activating","recovering"].includes(state.presentationSession?.phase),
     selfTestAvailable:()=>Boolean(cast().self_test),error:message=>setAppMessage(message,true),
     getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
-    saveReport:()=>document.documentElement.dataset.hostPlatform==="ios"
+    // Phones hand the file to the system: iOS saves or shares it, the Android
+    // App only shares it, because its page cannot download.
+    saveReport:hostPlatform()==="android"?null:()=>hostPlatform()==="ios"
       ? window.BilikaraIosPlatform.saveCastReport()
       : saveTauriBackendDownload("/api/cast/self-test/download"),
-    shareReport:document.documentElement.dataset.nativeHost==="true"&&document.documentElement.dataset.hostPlatform==="ios"
-      &&window.BilikaraIosPlatform?.available?.()&&typeof window.BilikaraIosPlatform.shareCastReport==="function"
-      ? anchor=>window.BilikaraIosPlatform.shareCastReport(anchor):null,
+    shareReport:hostPlatform()==="ios"&&window.BilikaraIosPlatform?.available?.()&&typeof window.BilikaraIosPlatform.shareCastReport==="function"
+      ? anchor=>window.BilikaraIosPlatform.shareCastReport(anchor)
+      : hostPlatform()==="android"&&typeof window.BilikaraAndroidPlatform?.shareCastReport==="function"
+        ? ()=>window.BilikaraAndroidPlatform.shareCastReport():null,
     copyReport:(value,container)=>window.BilikaraDiagnosticsCopy.copyText(value,{container,fallbackMessage:t("service.diagnosticsFailed")})});
   // host-layout.js alone places these live controls in desktop Tools or phone
   // Settings. This module owns receiver actions and their presentation only.
