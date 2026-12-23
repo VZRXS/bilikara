@@ -31,6 +31,10 @@ for (abi in mediaAbis) {
     androidExtension.sourceSets.getByName("main").jniLibs.srcDir(mediaOutput.map { it.dir("$abi/jniLibs") })
     androidExtension.sourceSets.getByName("main").assets.srcDir(mediaOutput.map { it.dir("$abi/assets") })
 }
+// Licenses of a test build with Skia, from `xtask cast-skia`.
+System.getenv("BILIKARA_CAST_SKIA_ASSETS")?.takeIf { it.isNotEmpty() }?.let {
+    androidExtension.sourceSets.getByName("main").assets.srcDir(file(it))
+}
 val prepareMedia = tasks.register("prepareBilikaraMedia") {
     group = "rust"
     description = "Build and verify the Android libav/Signalsmith companion and separate source kit"

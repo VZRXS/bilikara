@@ -69,24 +69,10 @@ impl<K: PartialEq> Layers<K> {
         disjoint(self.slots.iter().flatten().map(|layer| layer.rect))
     }
 
-    /// What the encoder path blurs before it blends the image. It accepts a
-    /// few, and none that overlap: then the lower layer keeps its blur.
+    /// What the encoder path blurs before it blends the image.
     pub fn panels(&self) -> impl Iterator<Item = Panel> {
-        let mut kept: Vec<Panel> = Vec::new();
-        for panel in self.slots.iter().flatten().filter_map(|layer| layer.panel) {
-            let area = |[x, y, width, height]: [u32; 4]| Rect {
-                x,
-                y,
-                width,
-                height,
-            };
-            let free =
-                |other: &Panel| (area(other.area).intersection(&area(panel.area))).is_empty();
-            if kept.len() < OverlayRegions::MAX_PANELS && kept.iter().all(free) {
-                kept.push(panel);
-            }
-        }
-        kept.into_iter()
+        let panels = self.slots.iter().flatten().filter_map(|layer| layer.panel);
+        apart(panels).into_iter()
     }
 
     /// Draws the layers in `slots` onto `target`, an image of exactly `window`.
@@ -108,6 +94,25 @@ impl<K: PartialEq> Layers<K> {
             paint(layer, &mut self.rgba, &frame, rect);
         }
     }
+}
+
+/// Compositors accept a few panels, and none that overlap: then the lower
+/// layer keeps its blur.
+pub(super) fn apart(panels: impl Iterator<Item = Panel>) -> Vec<Panel> {
+    let area = |[x, y, width, height]: [u32; 4]| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let mut kept: Vec<Panel> = Vec::new();
+    for panel in panels {
+        let free = |other: &Panel| (area(other.area).intersection(&area(panel.area))).is_empty();
+        if kept.len() < OverlayRegions::MAX_PANELS && kept.iter().all(free) {
+            kept.push(panel);
+        }
+    }
+    kept
 }
 
 /// The part of `layer` inside `clip`, onto `target` which covers `window`.

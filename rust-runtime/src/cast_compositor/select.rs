@@ -2,16 +2,19 @@
 //! the best pair, requires a real key picture, and on a typed failure
 //! releases everything before the next bounded attempt. The platform only
 //! lists its codecs and runs the pair it is given.
+#[cfg(feature = "cast-skia")]
+use super::Board;
 use super::failure::{Failure, FailureKind, component_name, side_code};
 use super::frame::Copy as CopyKind;
 use super::ladder::{self, Ladder, Worked};
-use super::switches::Switches;
+use super::switches::{self, Switches};
 use super::telemetry::{AttemptFacts, Component, Recorder, StreamFacts};
 use super::{Compositor, Countdown, Overlay, Rect, Request, Source, Stream, Unit, area};
 use bilikara_rust::codec_selection::{
     Attempt, CodecCandidate, CodecFault, CodecSide, next_pair, rank,
 };
 use bilikara_rust::composite_ladder::{Cause, Level, Place, Situation};
+use bilikara_rust::overlay_ladder::{OverlayFault, OverlayLevel, next_overlay_level};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,6 +32,11 @@ pub enum Poll {
     Ended,
     /// Nothing within the wait.
     Pending,
+    /// The system refused pixels of the overlay, of all or of a part of it.
+    /// Pictures keep the last one until the whole is sent again.
+    OverlayFailed {
+        whole: bool,
+    },
 }
 
 /// One started pipeline. Dropping it releases its codecs and surfaces.
@@ -49,11 +57,14 @@ pub trait CodecStream: Send {
 pub trait CodecPlatform: Send + Sync {
     fn name(&self) -> &'static str;
     fn candidates(&self, request: &Request) -> Result<Candidates, Failure>;
+    /// `board` is where a drawing thread finds its scenes (`Board::find`);
+    /// zero sends pixels through `CodecStream::set_overlay`.
     fn start(
         &self,
         request: &Request,
         decoder: Option<&CodecCandidate>,
         encoder: &CodecCandidate,
+        board: i64,
     ) -> Result<Box<dyn CodecStream>, Failure>;
 }
 
@@ -97,7 +108,12 @@ pub struct Session {
 }
 impl Default for Session {
     fn default() -> Self {
-        Self::remembering(Recorder::default(), Switches::read(), ladder::process())
+        let session = Self::remembering(Recorder::default(), Switches::read(), ladder::process());
+        session.with(|m| {
+            m.overlay = switches::overlay_level();
+            m.remembers = true;
+        });
+        session
     }
 }
 #[derive(Default)]
@@ -105,6 +121,11 @@ struct Memory {
     /// Offer NV12 to Media Foundation's hardware encoder.
     nv12: bool,
     ladder: Ladder,
+    /// How the overlay is drawn; only ever goes down.
+    overlay: OverlayLevel,
+    context_losses: u32,
+    /// Later outputs of this process start no higher either.
+    remembers: bool,
     /// Of the first key picture: the receiver's decoder was set up with it.
     signature: Option<Signature>,
     encoder: Option<String>,
@@ -166,6 +187,42 @@ impl Session {
         if let Some(step) = self.with(|m| m.ladder.proved(level)) {
             self.recorder.stepped(step, None, None);
         }
+    }
+    pub fn overlay_level(&self) -> OverlayLevel {
+        self.with(|m| m.overlay)
+    }
+    /// For tests that choose the level themselves.
+    #[cfg(any(test, feature = "cast-skia"))]
+    pub(crate) fn begin_at(&self, level: OverlayLevel) {
+        self.with(|m| m.overlay = level);
+    }
+    /// The overlay failed at level `ran`. Returns what draws the rest of this
+    /// output, `None` when only another codec pair is left.
+    pub fn overlay_fault(
+        &self,
+        ran: OverlayLevel,
+        fault: OverlayFault,
+        lacks: Option<&'static str>,
+    ) -> Option<OverlayLevel> {
+        let (next, remembers) = self.with(|m| {
+            // Another report already led further down.
+            if m.overlay < ran {
+                return (None, false);
+            }
+            m.context_losses += u32::from(fault == OverlayFault::ContextLost);
+            let next = next_overlay_level(ran, fault, m.context_losses);
+            m.overlay = next.unwrap_or(ran);
+            self.recorder.overlay_step(ran, next, fault, lacks);
+            (Some(next), m.remembers)
+        });
+        let Some(next) = next else {
+            return Some(self.overlay_level());
+        };
+        if let Some(level) = next.filter(|_| remembers) {
+            switches::overlay_ceiling(level);
+        }
+        eprintln!("[cast] overlay {} failed: {}", ran.name(), fault.name());
+        next
     }
     pub(crate) fn signature(&self) -> Option<Signature> {
         self.with(|m| m.signature)
@@ -262,7 +319,11 @@ impl<P: CodecPlatform + 'static> Compositor for Selecting<P> {
                 "no usable decoder",
             ));
         }
+        let level = session.overlay_level();
+        session.recorder.overlay_level(level);
         Ok(Box::new(SelectingStream {
+            #[cfg(feature = "cast-skia")]
+            board: (level == OverlayLevel::Skia).then(|| Board::new(session.clone())),
             platform: self.platform.clone(),
             request: request.clone(),
             session: session.clone(),
@@ -329,6 +390,10 @@ impl Kept {
 }
 
 struct SelectingStream<P> {
+    /// Takes scenes instead of pixels for all attempts of this stream, even
+    /// after the level went down.
+    #[cfg(feature = "cast-skia")]
+    board: Option<Arc<Board>>,
     platform: Arc<P>,
     request: Request,
     session: Arc<Session>,
@@ -444,11 +509,16 @@ impl<P: CodecPlatform> SelectingStream<P> {
                 return Err(Failure::cancelled());
             }
         }
+        #[cfg(feature = "cast-skia")]
+        let board = self.board.as_ref().map_or(0, |board| board.id());
+        #[cfg(not(feature = "cast-skia"))]
+        let board = 0;
         let started = Instant::now();
         let opened = self.platform.start(
             &self.request,
             decoder.map(|i| &self.decoders.as_ref().expect("decoders")[i]),
             &self.encoders[encoder],
+            board,
         );
         let mut stream = match opened {
             Ok(stream) => stream,
@@ -526,6 +596,10 @@ impl<P: CodecPlatform> SelectingStream<P> {
     fn fail(&mut self, mut failure: Failure) -> Result<(), Failure> {
         let mut active = self.active.take().expect("active pair");
         let facts = active.stream.facts();
+        if failure.kind == FailureKind::GpuContextLost {
+            let level = self.session.overlay_level();
+            (self.session).overlay_fault(level, OverlayFault::ContextLost, None);
+        }
         if failure.side == CodecSide::Pipeline
             && matches!(
                 failure.kind,
@@ -600,6 +674,21 @@ impl<P: CodecPlatform> Stream for SelectingStream<P> {
                     }
                 }
                 Ok(Poll::Ended) => self.ended = true,
+                Ok(Poll::OverlayFailed { whole }) => {
+                    // A part refused before the level went down changes nothing.
+                    let ran = match whole {
+                        true => OverlayLevel::Whole,
+                        false => OverlayLevel::Regional,
+                    };
+                    let next = (self.session).overlay_fault(ran, OverlayFault::Upload, None);
+                    if next.is_none() {
+                        self.fail(Failure::new(
+                            FailureKind::Backend,
+                            CodecSide::Pipeline,
+                            "overlay upload",
+                        ))?;
+                    }
+                }
                 Ok(Poll::Pending) => {
                     let (limit, kind) = if confirmed {
                         (self.limits.stall, FailureKind::Stalled)
@@ -621,6 +710,13 @@ impl<P: CodecPlatform> Stream for SelectingStream<P> {
                 Err(failure) => self.fail(failure)?,
             }
         }
+    }
+    fn overlay_level(&self) -> OverlayLevel {
+        self.session.overlay_level()
+    }
+    #[cfg(feature = "cast-skia")]
+    fn board(&self) -> Option<&Arc<Board>> {
+        self.board.as_ref()
     }
     fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
         if !self.active.as_ref().is_some_and(|a| a.confirmed) {

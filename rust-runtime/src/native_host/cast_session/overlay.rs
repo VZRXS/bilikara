@@ -8,7 +8,7 @@
 //! cards (next song, waiting, paused, failed) chosen by its producer, with
 //! labels the Host localizes.
 use crate::cast_compositor::{
-    Countdown, Overlay, Session, Stream,
+    Countdown, Overlay, OverlayLevel, Session, Stream,
     frame::Copy as CopyKind,
     telemetry::{Sample, Stage},
 };
@@ -28,6 +28,8 @@ mod paint;
 #[cfg(any(test, feature = "cast-skia"))]
 mod scene;
 mod screen;
+#[cfg(feature = "cast-skia")]
+mod skia;
 mod stage;
 mod theme;
 use han::Han;
@@ -36,6 +38,8 @@ use motion::{Notice, Notices, Sprite};
 use paint::{Canvas, Fonts};
 pub(super) use screen::FADE_US;
 use screen::{Count, Course, Presence};
+#[cfg(feature = "cast-skia")]
+pub use skia::{Board, Drawer, Video};
 use stage::{Backdrop, Icon, Piece, Scale};
 pub(crate) use stage::{Cache, Song};
 use theme::Theme;
@@ -407,8 +411,8 @@ enum Reader {
     Picture(u32),
     /// A platform stream, once per returned picture. It draws ahead of that,
     /// so the countdown travels as a schedule, and it does not fade screens:
-    /// each step would be a whole picture.
-    Platform(u32),
+    /// each step would be a whole picture. None: so would each of a notice.
+    Platform(Option<u32>),
     /// The same for a platform that takes scenes: those say all of it.
     #[cfg(any(test, feature = "cast-skia"))]
     Scene(u32),
@@ -418,7 +422,8 @@ impl Reader {
         match self {
             #[cfg(test)]
             Self::Rest => None,
-            Self::Picture(us) | Self::Platform(us) => Some(us),
+            Self::Picture(us) => Some(us),
+            Self::Platform(step) => step,
             #[cfg(any(test, feature = "cast-skia"))]
             Self::Scene(us) => Some(us),
         }
@@ -488,6 +493,8 @@ struct ViewState {
     /// The rectangles in which this generation differs from the last one.
     damage: Vec<Rect>,
     layers: Layers<Content>,
+    /// The last update of a stream that takes whole pictures only.
+    whole: bool,
     #[cfg(any(test, feature = "cast-skia"))]
     scene: Option<Arc<scene::Scene>>,
 }
@@ -529,6 +536,7 @@ impl View {
                 generation: 0,
                 damage: Vec::new(),
                 layers: Layers::new((width, height), SLOTS),
+                whole: false,
                 #[cfg(any(test, feature = "cast-skia"))]
                 scene: None,
             }),
@@ -614,9 +622,7 @@ impl View {
         }
         let begun = std::time::Instant::now();
         let animated = self.animated && frame.look.motion;
-        // Without regions each step of a platform stream is a whole image.
-        let light = self.regional || !matches!(reader, Reader::Platform(_));
-        let glide = reader.step().filter(|_| animated && light);
+        let glide = reader.step().filter(|_| animated);
         state.notices.direct(&frame.model, frame.look.theme, glide);
         let size = (self.width, self.height);
         self.direct_screen(state, &frame, reader, animated)?;
@@ -781,18 +787,34 @@ impl View {
     /// image. `known` is 0 for a stream that has none yet.
     pub(super) fn publish(&self, stream: &mut dyn Stream, known: u64) -> Result<u64, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let us = state.frame_us;
-        let damage = self.update(&mut state, Reader::Platform(us))?;
+        #[cfg(feature = "cast-skia")]
+        if let Some(board) = stream.board() {
+            let changed = self.advance(&mut state)?;
+            if let Some(scene) = state.scene.as_ref().filter(|_| changed || known == 0) {
+                board.put(scene.clone());
+            }
+            return Ok(state.generation);
+        }
+        #[cfg(feature = "cast-skia")]
+        if state.scene.take().is_some() {
+            // The segment before drew scenes: there are no pixels yet.
+            state.shown = None;
+        }
+        let regional = self.regional && stream.overlay_level() > OverlayLevel::Whole;
+        // Its texture may lack what was sent while an upload failed.
+        let lost = !std::mem::replace(&mut state.whole, !regional) && !regional && known != 0;
+        let step = regional.then_some(state.frame_us);
+        let damage = self.update(&mut state, Reader::Platform(step))?;
         state.changed(damage);
-        if state.generation != known {
+        if state.generation != known || lost {
             let whole = [Rect::frame((self.width, self.height))];
-            let visible = match self.regional {
+            let visible = match regional {
                 true => state.layers.visible(),
                 false => whole.to_vec(),
             };
             let damage = match known {
                 0 => None,
-                _ if !self.regional => None,
+                _ if !regional => None,
                 _ if known + 1 == state.generation => Some(&state.damage[..]),
                 _ => Some(&whole[..]),
             };
@@ -1883,6 +1905,7 @@ mod tests {
                 request: &Request,
                 _: Option<&CodecCandidate>,
                 _: &CodecCandidate,
+                _: i64,
             ) -> Result<Box<dyn CodecStream>, Failure> {
                 if self.pace.is_empty() {
                     return Err(Failure::new(
@@ -2033,6 +2056,72 @@ mod tests {
                 assert!(log.bands < whole / 2, "{what}: {}", log.bands);
             }
         }
+    }
+
+    /// What reached a stream: whether all of it was new, its bytes, and the
+    /// share of the frame it calls visible.
+    struct Lowered {
+        level: OverlayLevel,
+        got: Vec<(bool, u64)>,
+        image: Vec<u8>,
+    }
+    impl Stream for Lowered {
+        fn next(
+            &mut self,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Option<crate::cast_compositor::Unit>, crate::cast_compositor::Failure> {
+            Ok(None)
+        }
+        fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
+            let visible = overlay.visible.iter().map(Rect::area).sum();
+            self.got.push((overlay.damage.is_none(), visible));
+            self.image = overlay.rgba.to_vec();
+            Ok(())
+        }
+        fn overlay_level(&self) -> OverlayLevel {
+            self.level
+        }
+    }
+
+    #[test]
+    fn a_stream_that_lost_a_part_gets_the_whole_picture_at_once_and_from_then_on() {
+        const SIZE: (u32, u32) = (640, 360);
+        let whole = u64::from(SIZE.0 * SIZE.1);
+        let view = View::new(Arc::default(), Arc::new(|_| None), SIZE.0, SIZE.1).animated();
+        let show = |value: &str| {
+            view.hub().set(Model {
+                feedback: vec![Feedback {
+                    value: value.into(),
+                    expires_at_ms: u64::MAX,
+                    ..Feedback::default()
+                }],
+                ..Model::default()
+            });
+        };
+        let mut stream = Lowered {
+            level: OverlayLevel::Regional,
+            got: Vec::new(),
+            image: Vec::new(),
+        };
+        show("80%");
+        let mut known = 0;
+        for _ in 0..12 {
+            known = view.publish(&mut stream, known).unwrap();
+        }
+        let moving = stream.got.len();
+        assert!(moving > 2 && stream.got.iter().all(|got| got.1 < whole));
+        // Nothing changed, but the stream says its texture is incomplete.
+        stream.level = OverlayLevel::Whole;
+        known = view.publish(&mut stream, known).unwrap();
+        assert_eq!(stream.got[moving..], [(true, whole)]);
+        assert!(stream.image.iter().any(|v| *v != 0), "the notice is there");
+        known = view.publish(&mut stream, known).unwrap();
+        assert_eq!(stream.got.len(), moving + 1, "once");
+        show("85%");
+        for _ in 0..6 {
+            known = view.publish(&mut stream, known).unwrap();
+        }
+        assert_eq!(stream.got[moving + 1..], [(true, whole)], "no motion");
     }
 
     #[test]

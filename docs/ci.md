@@ -291,6 +291,35 @@ device tests, never for distribution. `BILIKARA_CAST_GPU=off` still turns the
 path off at run time. See
 [GPU compositing](purek-media-output.md#gpu-合成companion默认关闭).
 
+## Skia test builds
+
+The manual Bundle input **cast_skia** builds the Android package with the Cargo
+feature `cast-skia`, which draws the composited cast's overlay with Skia. It adds
+about 5 MB to the installed package. Like **cast_gpu** it is off by default, works
+for branches only and cannot be passed by Release. Every Android bundle checks that
+Skia's licenses are in the package exactly when the input was set.
+
+Skia is never compiled. `cargo run --manifest-path xtask/Cargo.toml -- cast-skia
+--target <triple> --out <directory>` downloads the prebuilt archive of the locked
+`skia-bindings`, compares its size and SHA-256 with the pins in
+`xtask/src/cast_skia.rs`, and prints the two variables the build needs. Without
+them, or when no archive fits the enabled features, the build fails. An update of
+`skia-safe` changes its version, commit and hashes there together.
+
+The painter's own tests run on Linux with software Mesa (`libegl1`,
+`libgl1-mesa-dri`, FreeType and Fontconfig development files) and need no GPU:
+
+```sh
+cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
+  cast-skia --target x86_64-unknown-linux-gnu --out .tmp/skia > .tmp/skia.env
+env $(cat .tmp/skia.env) cargo test --manifest-path rust-runtime/Cargo.toml \
+  --locked --features cast-skia --lib overlay::skia
+```
+
+They compare Skia with the pixel renderer and the blur with its definition. CI does
+not run them, and they say nothing about a phone's driver. On a device or emulator,
+`HostCastCompositorTest` contains two tests that skip themselves without the feature.
+
 ## Full run budget
 
 Full CI can use 15 simultaneous runners: five base platforms, one Linux libav,

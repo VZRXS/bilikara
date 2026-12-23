@@ -70,6 +70,8 @@ bilikara-media-engine = { path = "../media-engine" }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# Test builds only, never a release: see "Skia test builds" in docs/ci.md.
+cast-skia = ["bilikara_runtime/cast-skia"]
 
 [profile.dev]
 debug = "line-tables-only"

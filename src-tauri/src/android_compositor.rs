@@ -59,7 +59,7 @@ struct AndroidCompositor {
     /// The track of the latest request, for the facts of its stream.
     input: Mutex<Option<Track>>,
 }
-fn ints<'a>(env: &mut JNIEnv<'a>, values: &[i32]) -> jni::errors::Result<JObject<'a>> {
+pub(super) fn ints<'a>(env: &mut JNIEnv<'a>, values: &[i32]) -> jni::errors::Result<JObject<'a>> {
     let array = env.new_int_array(values.len() as i32)?;
     env.set_int_array_region(&array, 0, values)?;
     Ok(array.into())
@@ -114,6 +114,7 @@ impl CodecPlatform for AndroidCompositor {
         request: &Request,
         decoder: Option<&CodecCandidate>,
         encoder: &CodecCandidate,
+        board: i64,
     ) -> Result<Box<dyn CodecStream>, Failure> {
         let path = media_path(request)?;
         let id = self
@@ -125,7 +126,7 @@ impl CodecPlatform for AndroidCompositor {
                 env.call_static_method(
                     class,
                     "open",
-                    "(Ljava/lang/String;IJJIIIIILjava/lang/String;Ljava/lang/String;)J",
+                    "(Ljava/lang/String;IJJIIIIILjava/lang/String;Ljava/lang/String;J)J",
                     &[
                         JValue::Object(&path),
                         JValue::Int(request.source.code()),
@@ -138,6 +139,7 @@ impl CodecPlatform for AndroidCompositor {
                         JValue::Int(request.bit_rate as i32),
                         JValue::Object(&decoder),
                         JValue::Object(&encoder),
+                        JValue::Long(board),
                     ],
                 )?
                 .j()
@@ -212,6 +214,11 @@ impl CodecStream for AndroidStream {
         let flags = packed[0];
         if flags & 2 != 0 {
             return Ok(Poll::Ended);
+        }
+        if flags & 4 != 0 {
+            return Ok(Poll::OverlayFailed {
+                whole: flags & 8 != 0,
+            });
         }
         let time = |at: usize| i64::from_be_bytes(packed[at..at + 8].try_into().unwrap());
         // Out of the Java array, then without its header.

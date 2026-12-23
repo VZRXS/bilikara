@@ -17,8 +17,11 @@ pub mod telemetry;
 pub mod wire;
 
 pub use crate::experimental_libav::live_audio::frame;
+#[cfg(feature = "cast-skia")]
+pub use crate::native_host::cast_session::overlay::{Board, Drawer, Video};
 pub use area::Rect;
 pub use bilikara_rust::codec_selection::{CodecCandidate, CodecSide};
+pub use bilikara_rust::overlay_ladder::{OverlayFault, OverlayLevel};
 pub use failure::{Failure, FailureKind};
 pub use select::Session;
 use std::path::PathBuf;
@@ -130,6 +133,16 @@ pub trait Stream: Send {
     /// the first overlay and any countdown together before drawing frame
     /// zero. Replacements keep the same PTS.
     fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String>;
+    /// Below `Regional` every update has to bring the whole picture. It may go
+    /// down between two units; what was sent before is then lost.
+    fn overlay_level(&self) -> OverlayLevel {
+        OverlayLevel::Regional
+    }
+    /// Takes complete scenes instead, for the life of this stream.
+    #[cfg(feature = "cast-skia")]
+    fn board(&self) -> Option<&Arc<Board>> {
+        None
+    }
     /// Hands the facts gathered so far to the session's recorder.
     fn observe(&mut self) {}
 }

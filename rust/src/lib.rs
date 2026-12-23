@@ -21,6 +21,7 @@ mod media_download_candidate_planning;
 mod media_page_selection;
 pub mod output_audio;
 pub mod output_controller;
+pub mod overlay_ladder;
 mod platform;
 mod playlist_planning;
 mod preferred_audio_source_binding;

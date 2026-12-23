@@ -240,6 +240,15 @@ other GPU arrangements first, the processor last, and never back up within an
 output. The companion runs the requested level or names the part that failed. An
 output texture stays referenced until its packet is out. Never enable the default
 in a release build.
+On Android the overlay has its own levels: Skia (Cargo feature `cast-skia`, test
+builds only), regional GLES 2 upload, whole upload. `rust/src/overlay_ladder.rs` is
+the pure policy, an output only goes down, and the picture in which a level fails is
+drawn again by the next one. All levels share one description: draw overlay content
+only through `overlay/paint.rs` `Canvas` calls that `overlay/scene.rs` records and
+replays. Skia gets texts and icons as the pixel renderer's pixels, never as its own
+glyphs, and blurs by the rules of `BmPanel` in `media-libav/probe.h`. It comes only
+from the pinned archive of `xtask cast-skia`; never compile it, enable the feature in
+a release or skip the GL state restore after its use.
 `composite_pipeline` diagnostics are typed, bounded aggregates: unknown stays
 `null`, hardware needs a platform flag, and measuring never changes the output.
 

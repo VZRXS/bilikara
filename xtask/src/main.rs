@@ -3,6 +3,7 @@
 mod android_apk;
 mod android_libav;
 mod bbdown;
+mod cast_skia;
 mod compliance;
 mod config;
 mod files;
@@ -62,6 +63,9 @@ fn run() -> Result<()> {
     }
     if action == "verify-android-apk" {
         return android_apk::run(args.collect());
+    }
+    if action == "cast-skia" {
+        return cast_skia::run(args.collect());
     }
     if action == "ios-libav" {
         return ios_libav::run(args.collect());

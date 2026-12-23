@@ -16,7 +16,11 @@ on:
         description: 'Test build — composite the cast on the GPU by default (unconfirmed; manual builds of a branch only, never a release)'
         type: boolean
         default: false
-  # A caller, such as Release, has no cast_gpu input and cannot enable it.
+      cast_skia:
+        description: 'Test build — draw the Android cast overlay with Skia (unconfirmed, larger APK; manual builds of a branch only, never a release)'
+        type: boolean
+        default: false
+  # A caller, such as Release, has neither cast input and cannot enable them.
   workflow_call:
     inputs:
       target:
@@ -84,6 +88,7 @@ jobs:
     env:
       BILIKARA_EXPECT_RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       BILIKARA_CAST_GPU_DEFAULT: ${{ inputs.cast_gpu && github.ref_type == 'branch' && 'on' || '' }}
+      BILIKARA_BUILD_CAST_SKIA: ${{ inputs.cast_skia && github.ref_type == 'branch' && 'on' || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}

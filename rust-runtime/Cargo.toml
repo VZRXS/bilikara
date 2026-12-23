@@ -35,8 +35,9 @@ name = "bilikara-updater"
 [features]
 native-host = ["dep:axum", "dep:http-body-util", "dep:tokio-util", "qrcode/svg", "dep:time", "dep:roxmltree", "dep:rxing", "dep:socket2", "dep:encoding_rs"]
 portable-loudness = ["dep:symphonia"]
-# Test builds only: draws the Android cast overlay on the GPU.
-cast-skia = ["native-host"]
+# Test builds only: draws the Android cast overlay on the GPU. Skia comes as a
+# prebuilt archive that `xtask cast-skia` verifies; see docs/ci.md.
+cast-skia = ["native-host", "dep:skia-safe"]
 # Test builds only: the tool that writes cast overlay pictures for a comparison
 # with the Audience page.
 stage-pictures = ["native-host"]
@@ -76,6 +77,9 @@ reqwest = { version = "0.13", features = ["blocking", "json", "cookies"] }
 serde = { version = "1", features = ["derive", "rc"] }
 # Native checkpoints must restore the same f64 playback timestamps they wrote.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# The default features stay on: every published prebuilt archive has them, and
+# the linker drops what nothing reaches.
+skia-safe = { version = "=0.159.0", optional = true, features = ["gl", "no-compile"] }
 symphonia = { version = "=0.6.1", optional = true, default-features = false, features = ["aac", "flac", "isomp4"] }
 url = "2"
 zeno = "0.3"

@@ -181,10 +181,11 @@ object HostCastCompositor {
     ).joinToString("\t")
   }
 
+  /** With a [board] the pictures take their overlay from there ([HostCastSkia]), not from [setOverlay]. */
   @JvmStatic @Keep
   fun open(
     path: String, source: Int, startUs: Long, endUs: Long, width: Int, height: Int,
-    fpsNum: Int, fpsDen: Int, bitRate: Int, decoder: String, encoder: String,
+    fpsNum: Int, fpsDen: Int, bitRate: Int, decoder: String, encoder: String, board: Long = 0,
   ): Long {
     require(width in 16..4096 && height in 16..4096 && width % 2 == 0 && height % 2 == 0)
     require(fpsNum > 0 && fpsDen > 0 && bitRate > 0 && endUs > startUs)
@@ -192,7 +193,7 @@ object HostCastCompositor {
     require(source == SOURCE_BLANK || (path.isNotEmpty() && decoder.isNotEmpty()))
     val id = ids.getAndIncrement()
     val session = Session(
-      path, source, startUs, endUs, width, height, fpsNum, fpsDen, bitRate, decoder, encoder)
+      path, source, startUs, endUs, width, height, fpsNum, fpsDen, bitRate, decoder, encoder, board)
     sessions[id] = session
     // Rust publishes a blank card and its complete schedule before next().
     // Never let the GL thread draw frame zero before that publication.
@@ -201,8 +202,10 @@ object HostCastCompositor {
   }
 
   /**
-   * The next unit, packed as flags (bit 0 key, bit 1 end of stream), pts and
-   * dts (big-endian longs), then Annex B bytes with SPS/PPS before every key.
+   * The next unit, packed as flags, pts and dts (big-endian longs), then Annex B
+   * bytes with SPS/PPS before every key. Flags: bit 0 key, bit 1 end of stream,
+   * bit 2 only says that a change of the overlay was refused, bit 3 that it was
+   * the whole picture: until one succeeds, pictures keep the overlay they had.
    * Null when nothing arrived within [timeoutMs]. Throws once the pipeline failed.
    */
   @JvmStatic @Keep
@@ -261,6 +264,8 @@ object HostCastCompositor {
         "overlay size"
       }
     }
+
+    val whole = rects.size == 4 && rects[2] == width && rects[3] == height
 
     fun touches(card: Countdown): Boolean = rects.indices.step(4).any {
       rects[it] < card.left + card.columns && card.left < rects[it] + rects[it + 2] &&
@@ -463,6 +468,7 @@ object HostCastCompositor {
     private val bitRate: Int,
     private val decoderName: String,
     private val encoderName: String,
+    private val board: Long,
   ) {
     val telemetry = Telemetry()
     private val queue = ArrayBlockingQueue<ByteArray>(24)
@@ -528,6 +534,7 @@ object HostCastCompositor {
         // Held before it connects: a refused surface or shader is released too.
         gl = Gl(width, height, telemetry)
         gl.connect(target)
+        if (board != 0L) gl.scenes(board)
         if (source == SOURCE_BLANK) {
           telemetry.mark(Telemetry.CONFIGURED)
           side = "encoder"
@@ -631,8 +638,8 @@ object HostCastCompositor {
             side = "pipeline"
             texture.updateTexImage()
             texture.getTransformMatrix(matrix)
-            changes.take()?.patch?.let { gl.overlay(it) }
-            gl.draw(matrix, sourceWidth, sourceHeight)
+            changes.take()?.patch?.let { change(gl, it) }
+            gl.draw(matrix, sourceWidth, sourceHeight, pts - startUs)
             present(gl, pts)
             nextSlot = pts + slotUs
             lastPts = pts
@@ -659,6 +666,10 @@ object HostCastCompositor {
         runCatching { frames?.quitSafely() }
         runCatching { extractor?.release() }
       }
+    }
+
+    private fun change(gl: Gl, patch: Patch) {
+      if (!gl.overlay(patch)) put(pack(if (patch.whole) 12 else 4, 0, ByteArray(0)))
     }
 
     private fun frameTimeout() =
@@ -763,7 +774,7 @@ object HostCastCompositor {
             band = -1
           }
           update.patch?.let { patch ->
-            gl.overlay(patch)
+            change(gl, patch)
             // The patch shows the first second there.
             if (countdown?.let(patch::touches) == true) band = -1
           }
@@ -775,7 +786,8 @@ object HostCastCompositor {
             band = selected
           }
         }
-        if (video != null) gl.draw(video.first, video.second.first, video.second.second) else gl.drawBlank()
+        val since = pts - originUs
+        if (video != null) gl.draw(video.first, video.second.first, video.second.second, since) else gl.drawBlank(since)
         present(gl, pts)
         telemetry.add(Telemetry.HELD)
         frame++
@@ -949,6 +961,7 @@ object HostCastCompositor {
     private var overlayTexture = 0
     private var allocated = false
     private var quads = 0
+    private var scenes = false
     private var videoProgram = 0
     private var overlayProgram = 0
     private val buffers = GlBuffers()
@@ -1008,20 +1021,45 @@ object HostCastCompositor {
       )
     }
 
-    fun overlay(patch: Patch) {
+    /**
+     * Draws the scenes of [board] from now on, with Skia where the system
+     * allows it. Rust says when that ended; the pictures then take patches of
+     * the same scenes.
+     */
+    fun scenes(board: Long) {
+      scenes = true
+      HostCastSkia.open(board, width, height, Build.VERSION.SDK_INT)
+    }
+
+    /** False when the system refused the pixels: the overlay before it stays. */
+    fun overlay(patch: Patch): Boolean {
       val since = telemetry.now()
       telemetry.add(Telemetry.OVERLAYS)
+      if (patch.rects.isNotEmpty()) {
+        failed() // not ours
+        bindOverlay()
+        var offset = 0
+        for (i in patch.rects.indices step 4) {
+          val (x, y, columns, rows) = patch.rects.slice(i until i + 4)
+          upload(x, y, columns, rows, patch.pixels, offset)
+          offset += columns * rows * 4
+        }
+        telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
+        if (failed()) return false
+      }
       quads = patch.visible.size / 4
       buffers.place(patch.vertices())
-      if (patch.rects.isEmpty()) return
-      bindOverlay()
-      var offset = 0
-      for (i in patch.rects.indices step 4) {
-        val (x, y, columns, rows) = patch.rects.slice(i until i + 4)
-        upload(x, y, columns, rows, patch.pixels, offset)
-        offset += columns * rows * 4
+      return true
+    }
+
+    /** Takes every waiting error; a lost context may repeat its own forever. */
+    private fun failed(): Boolean {
+      var failed = false
+      repeat(8) {
+        if (GLES20.glGetError() == GLES20.GL_NO_ERROR) return failed
+        failed = true
       }
-      telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
+      return failed
     }
 
     fun countdown(card: Countdown, index: Int) {
@@ -1032,10 +1070,19 @@ object HostCastCompositor {
       telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
     }
 
-    /** Rows are packed: GLES 2 cannot skip the rest of a wider row. */
+    /**
+     * Rows are packed: GLES 2 cannot skip the rest of a wider row. The whole
+     * picture replaces the texture, for a system that cannot change a part.
+     */
     private fun upload(x: Int, y: Int, columns: Int, rows: Int, bytes: ByteArray, offset: Int) {
-      GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, x, y, columns, rows,
-        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.stage(bytes, offset, columns * rows * 4))
+      val pixels = buffers.stage(bytes, offset, columns * rows * 4)
+      if (columns == width && rows == height) {
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+          GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+      } else {
+        GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, x, y, columns, rows,
+          GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+      }
       telemetry.add(Telemetry.UPLOADS)
       telemetry.add(Telemetry.OVERLAY_PIXELS, columns.toLong() * rows)
     }
@@ -1065,26 +1112,61 @@ object HostCastCompositor {
       if (!complete) upload(0, 0, width, height, ByteArray(width * height * 4), 0)
     }
 
-    fun draw(transform: FloatArray, sourceWidth: Int, sourceHeight: Int) {
-      val since = telemetry.now()
-      GLES20.glDisable(GLES20.GL_BLEND)
-      GLES20.glViewport(0, 0, width, height)
-      GLES20.glClearColor(0f, 0f, 0f, 1f)
-      GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    /** [sinceUs] is the time since the segment began; only scenes depend on it. */
+    fun draw(transform: FloatArray, sourceWidth: Int, sourceHeight: Int, sinceUs: Long = 0) {
       // Contain-fit with black bars, like the Audience stage.
       val scale = min(width.toFloat() / sourceWidth, height.toFloat() / sourceHeight)
       val w = (sourceWidth * scale).roundToInt()
       val h = (sourceHeight * scale).roundToInt()
-      GLES20.glViewport((width - w) / 2, (height - h) / 2, w, h)
+      picture(sinceUs, Video(transform, (width - w) / 2, (height - h) / 2, w, h))
+    }
+
+    fun drawBlank(sinceUs: Long = 0) = picture(sinceUs, null)
+
+    /** Where the decoded picture goes, from the lower left corner. */
+    private class Video(val transform: FloatArray, val x: Int, val y: Int, val w: Int, val h: Int)
+
+    private fun picture(sinceUs: Long, video: Video?) {
+      val since = telemetry.now()
+      var painted = scenes && if (video == null) HostCastSkia.prepare(sinceUs, 0, null, 0, 0, 0, 0)
+        else HostCastSkia.prepare(
+          sinceUs, videoTexture, video.transform, video.x, height - video.y - video.h, video.w, video.h)
+      if (scenes && !painted) scenePatch(sinceUs)
+      drawVideo(video)
+      if (painted && !HostCastSkia.draw(sinceUs)) {
+        // It may have drawn a part. The same picture again, by upload.
+        painted = false
+        scenePatch(sinceUs)
+        drawVideo(video)
+      }
+      if (!painted) drawOverlay()
+      telemetry.sample(Telemetry.STAGE_COMPOSE, since)
+    }
+
+    /** The scene of this picture as pixels, once Rust gave up drawing it. */
+    private fun scenePatch(sinceUs: Long) {
+      while (true) {
+        val parts = HostCastSkia.patch(sinceUs) ?: return
+        val patch = Patch(width, height, parts[0] as IntArray, parts[1] as ByteArray, parts[2] as IntArray)
+        if (overlay(patch)) return
+        if (!HostCastSkia.uploadFailed()) throw CodecFailure("backend", "pipeline", "", "overlay upload")
+      }
+    }
+
+    private fun drawVideo(video: Video?) {
+      GLES20.glDisable(GLES20.GL_BLEND)
+      GLES20.glViewport(0, 0, width, height)
+      GLES20.glClearColor(0f, 0f, 0f, 1f)
+      GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+      if (video == null) return
+      GLES20.glViewport(video.x, video.y, video.w, video.h)
       GLES20.glUseProgram(videoProgram)
       GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
       GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture)
       GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(videoProgram, "transform"), 1, false,
-        buffers.transform(transform))
+        buffers.transform(video.transform))
       attributes(videoProgram, buffers.quad)
       GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-      drawOverlay()
-      telemetry.sample(Telemetry.STAGE_COMPOSE, since)
     }
 
     private fun drawOverlay() {
@@ -1096,16 +1178,6 @@ object HostCastCompositor {
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
       attributes(overlayProgram, buffers.regions)
       GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6 * quads)
-    }
-
-    fun drawBlank() {
-      val since = telemetry.now()
-      GLES20.glDisable(GLES20.GL_BLEND)
-      GLES20.glViewport(0, 0, width, height)
-      GLES20.glClearColor(0f, 0f, 0f, 1f)
-      GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-      drawOverlay()
-      telemetry.sample(Telemetry.STAGE_COMPOSE, since)
     }
 
     fun present(nanos: Long) {
@@ -1123,6 +1195,7 @@ object HostCastCompositor {
     }
 
     fun release() {
+      if (scenes) HostCastSkia.close()
       EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
       EGL14.eglDestroySurface(display, target)
       EGL14.eglDestroyContext(display, context)

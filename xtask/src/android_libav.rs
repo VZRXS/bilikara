@@ -453,6 +453,8 @@ fn cpp_runtime_sha(abi: Abi) -> &'static str {
         _ => unreachable!("validated ABI"),
     }
 }
+/// System libraries that the application needs only with Skia in it.
+pub(super) const GRAPHICS: [&str; 2] = ["libEGL.so", "libGLESv2.so"];
 const CPP_RELRO_EXCEPTION: &str =
     "libc++_shared.so: RELRO alignment accepted by pinned NDK runtime exception";
 fn elf_facts(
@@ -526,6 +528,8 @@ fn elf_facts(
                 }
                 if !["libc.so", "libm.so", "libdl.so"].contains(&value)
                     && !(app && ["libandroid.so", "liblog.so"].contains(&value))
+                    // Only beside Skia; the APK check compares them with its license.
+                    && !(app && GRAPHICS.contains(&value))
                     && !library_names(signalsmith).contains(&value)
                 {
                     return Err("Undeclared Android native dependency".into());
@@ -1242,6 +1246,12 @@ mod tests {
             )
             .is_err()
         );
+        for library in GRAPHICS {
+            let app = app.replace("libandroid.so", library);
+            assert!(elf_facts(&app, arm, "libbilikara_app.so", true, None).is_ok());
+            let companion = elf("libavutil.so").replace("libavcodec.so", library);
+            assert!(elf_facts(&companion, arm, "libavutil.so", true, None).is_err());
+        }
     }
     #[test]
     fn signature_and_source_fail_closed() {

@@ -147,6 +147,7 @@ impl CodecPlatform for Platform {
         request: &Request,
         _: Option<&CodecCandidate>,
         _: &CodecCandidate,
+        _: i64,
     ) -> Result<Box<dyn CodecStream>, Failure> {
         let behaviour = {
             let mut script = self.script.lock().unwrap();

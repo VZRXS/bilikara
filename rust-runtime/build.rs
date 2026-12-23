@@ -100,6 +100,15 @@ fn main() {
     if env::var_os("CARGO_FEATURE_NATIVE_HOST").is_some() {
         diagnostic_keys();
     }
+    if env::var_os("CARGO_FEATURE_CAST_SKIA").is_some() {
+        // Its build script would otherwise download without any check.
+        println!("cargo:rerun-if-env-changed=SKIA_BINARIES_URL");
+        let archive = env::var("SKIA_BINARIES_URL").unwrap_or_default();
+        assert!(
+            archive.starts_with("file://"),
+            "cast-skia needs the archive that `cargo run --manifest-path xtask/Cargo.toml -- cast-skia` verifies"
+        );
+    }
     println!("cargo:rerun-if-env-changed={DECLARED}");
     println!("cargo:rerun-if-env-changed={CHECKED_OUT}");
     let (commit, origin, input) = match read_commit(DECLARED) {
