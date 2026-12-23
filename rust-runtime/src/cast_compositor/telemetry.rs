@@ -6,6 +6,7 @@ use super::failure::{Failure, FailureKind, component_name, side_code};
 use super::frame::{Copies, Copy as CopyKind, Track, Watch};
 use bilikara_rust::codec_selection::{Acceleration, CodecCandidate, Evidence, acceleration};
 use bilikara_rust::composite_ladder::{Level, Step};
+use bilikara_rust::overlay_ladder::{OverlayFault, OverlayLevel};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -15,6 +16,7 @@ use std::time::Instant;
 pub const STARTUP_FRAMES: u64 = 30;
 const MAX_ATTEMPT_FACTS: usize = 12;
 const MAX_FAILURE_FACTS: usize = 12;
+const MAX_OVERLAY_STEPS: usize = 8;
 
 /// Shared wire values with `composite.c` and `HostCastCompositor.kt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -342,6 +344,17 @@ pub struct LevelStep {
     pub to_second_adapter: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OverlayStep {
+    pub at_ms: u64,
+    pub from: &'static str,
+    /// The same level again after a lost context; none ends the codec pair.
+    pub to: Option<&'static str>,
+    pub cause: &'static str,
+    /// The feature a level could not start without.
+    pub lacks: Option<&'static str>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub backend: Option<&'static str>,
@@ -356,6 +369,9 @@ pub struct Report {
     pub gpu_api: Option<&'static str>,
     /// PCI vendor and device ids.
     pub gpu_adapter: Option<[u32; 2]>,
+    /// How the overlay is drawn now, and every step down to it.
+    pub overlay_level: Option<&'static str>,
+    pub overlay_steps: Vec<OverlayStep>,
     /// Of the newest decoded picture, with the two rules of that storage:
     /// when it may be read and when its memory is written again.
     pub frame_storage: Option<&'static str>,
@@ -575,6 +591,30 @@ impl Recorder {
                 s.report.failures.push(facts);
             } else {
                 s.report.dropped_failures += 1;
+            }
+        });
+    }
+    pub fn overlay_level(&self, level: OverlayLevel) {
+        self.with(|s| s.report.overlay_level = Some(level.name()));
+    }
+    pub fn overlay_step(
+        &self,
+        from: OverlayLevel,
+        to: Option<OverlayLevel>,
+        cause: OverlayFault,
+        lacks: Option<&'static str>,
+    ) {
+        self.with(|s| {
+            let step = OverlayStep {
+                at_ms: Self::now(s),
+                from: from.name(),
+                to: to.map(OverlayLevel::name),
+                cause: cause.name(),
+                lacks,
+            };
+            s.report.overlay_level = Some(to.unwrap_or(from).name());
+            if s.report.overlay_steps.len() < MAX_OVERLAY_STEPS {
+                s.report.overlay_steps.push(step);
             }
         });
     }

@@ -2,6 +2,8 @@
 //! GPU. Layout, theme, motion and shaping are the ones of the pixel renderer:
 //! its drawing calls are written down instead of carried out. [`Software`]
 //! carries them out after all, with the same pixels as the pixel renderer.
+#[cfg(feature = "cast-skia")]
+use super::layers::apart;
 use super::layers::{Layer, Layers, Rect};
 use super::motion::{Pose, Sprite};
 use super::paint::{Canvas, Color, Fonts, Shadow};
@@ -70,6 +72,48 @@ fn replay(ops: &[Op], fonts: &mut Fonts, rect: Rect, size: (u32, u32)) -> Vec<u8
     canvas.rgba
 }
 
+/// What the pixel renderer makes of pictures, glyphs and paths, and where it
+/// goes.
+#[cfg(feature = "cast-skia")]
+pub(super) fn pixels(ops: &[Op], fonts: &mut Fonts, size: (u32, u32)) -> (Rect, Vec<u8>) {
+    let (mut from, mut to) = ([i32::MAX; 2], [0; 2]);
+    for op in ops {
+        let (corner, extent) = match op {
+            Op::Glyph(key, [x, y], _) => {
+                let image = fonts.cache.get_image(&mut fonts.system, *key);
+                let Some(place) = image.as_ref().map(|image| image.placement) else {
+                    continue;
+                };
+                let extent = [place.width as i32, place.height as i32];
+                ([x + place.left, y - place.top], extent)
+            }
+            // The outlines stay inside their box, their strokes nearly.
+            Op::Path(_, view, [x, y, side], stroke, _) => {
+                let out = stroke.unwrap_or_default() * side / view;
+                let from = [x, y].map(|at| (at - out).floor() as i32);
+                let to = [x, y].map(|at| (at + side + out).ceil() as i32);
+                (from, [to[0] - from[0], to[1] - from[1]])
+            }
+            _ => ([0, 0], [size.0 as i32, size.1 as i32]),
+        };
+        for n in 0..2 {
+            from[n] = from[n].min(corner[n].max(0));
+            to[n] = to[n].max(corner[n] + extent[n]);
+        }
+    }
+    let to = [to[0].min(size.0 as i32), to[1].min(size.1 as i32)];
+    if from[0] >= to[0] || from[1] >= to[1] {
+        return Default::default();
+    }
+    let rect = Rect {
+        x: from[0] as u32,
+        y: from[1] as u32,
+        width: (to[0] - from[0]) as u32,
+        height: (to[1] - from[1]) as u32,
+    };
+    (rect, replay(ops, fonts, rect, size))
+}
+
 /// A layer at rest and how far it has moved and faded.
 #[derive(Clone)]
 pub(super) struct Placed {
@@ -115,6 +159,13 @@ pub(super) struct Moment {
     pub progress: Arc<[Op]>,
     pub number: Arc<[Op]>,
     count: Count,
+}
+#[cfg(feature = "cast-skia")]
+impl Moment {
+    /// Of 255, as the pixel renderer rounds it.
+    pub fn opacity(&self) -> u32 {
+        (self.level * 255.).round() as u32
+    }
 }
 impl Screen {
     fn of(up_next: &UpNext, fonts: &mut Fonts, view: &View, animated: bool, frame_us: u32) -> Self {
@@ -246,6 +297,79 @@ impl Scene {
             }
         }
         Ok(scene)
+    }
+}
+
+/// For the painter on the GPU.
+#[cfg(feature = "cast-skia")]
+impl Scene {
+    /// The up-next screen in the picture at `pts_us`.
+    pub(super) fn moment(&self, pts_us: i64) -> Option<(&Screen, Moment)> {
+        self.screen.as_deref().map(|s| (s, s.at(pts_us)))
+    }
+    /// Nothing shows through the up-next screen once it stands.
+    pub(super) fn covered(&self, slot: usize, screen: &Option<(&Screen, Moment)>) -> bool {
+        slot < SCREEN && (screen.as_ref()).is_some_and(|(_, moment)| moment.opacity() == 255)
+    }
+    /// Like `Layers::panels`: the blurred ones in the picture at `pts_us`.
+    pub(super) fn panels(&self, pts_us: i64) -> Vec<Panel> {
+        let screen = self.moment(pts_us);
+        let seen = self.layers.iter().enumerate().filter_map(|(slot, placed)| {
+            let placed = placed.as_ref().filter(|_| !self.covered(slot, &screen))?;
+            placed.panel(self.size)
+        });
+        apart(seen)
+    }
+    pub(super) fn visible(&self, pts_us: i64) -> bool {
+        let screen = || (self.moment(pts_us)).is_some_and(|(_, moment)| moment.opacity() > 0);
+        self.layers.iter().any(Option::is_some) || screen()
+    }
+
+    /// Nothing but `ops`, at rest.
+    #[cfg(test)]
+    pub(super) fn drawing(
+        size: (u32, u32),
+        fonts: Option<&'static Mutex<Fonts>>,
+        ops: Vec<Op>,
+    ) -> Self {
+        let mut scene = Self::empty(size);
+        scene.fonts = fonts;
+        scene.layers[BASE] = (!ops.is_empty()).then(|| Placed {
+            key: Content::Fading,
+            ops: ops.into(),
+            rect: Rect::frame(size),
+            panel: None,
+            pose: Pose::REST,
+        });
+        scene
+    }
+
+    /// Both kinds of notice in one picture, to prepare a painter and for
+    /// tests without a Host.
+    pub(super) fn sample(size: (u32, u32), fonts: &'static Mutex<Fonts>) -> Self {
+        let mut scene = Self::empty(size);
+        scene.fonts = Some(fonts);
+        let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, theme) = (Scale::of(size), super::Theme::Dark);
+        let notices = [
+            super::Notice::Toast(["点歌".into(), "晴天 — 周杰伦 0123456789%".into()], theme),
+            super::Notice::Feedback(
+                Some(super::Icon::Volume),
+                ["音量".into(), "80%".into()],
+                theme,
+            ),
+        ];
+        for (slot, notice) in [TOAST, CARDS].into_iter().zip(notices) {
+            let piece = notice_piece(&mut fonts, &notice, 255, at);
+            scene.layers[slot] = Some(Placed {
+                key: Content::Notice(notice, 255),
+                ops: record(size, |canvas| piece.draw(&mut fonts, canvas)),
+                rect: Rect::around(piece.area(), size),
+                panel: piece.panel(),
+                pose: Pose::REST,
+            });
+        }
+        scene
     }
 }
 

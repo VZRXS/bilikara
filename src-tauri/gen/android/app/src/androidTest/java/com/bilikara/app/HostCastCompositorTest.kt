@@ -16,6 +16,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
@@ -318,6 +319,94 @@ class HostCastCompositorTest {
       frames.quitSafely()
       assertEquals(EGL14.EGL_NO_CONTEXT, EGL14.eglGetCurrentContext())
     }
+  }
+
+  /** A board with both kinds of notice, in builds with the feature `cast-skia`. */
+  private fun board(width: Int, height: Int, failAfter: Int): Long {
+    val board = try {
+      System.loadLibrary("bilikara_app")
+      HostCastSkia.sample(width, height, failAfter)
+    } catch (missing: UnsatisfiedLinkError) {
+      0
+    }
+    assumeTrue("built without cast-skia", board != 0L)
+    return board
+  }
+
+  /**
+   * One scene by Skia, and by upload once Skia gave up. Nothing else than
+   * [HostCastCompositor.Gl] restores the state between them: a leftover of Skia
+   * shows as a black or misplaced picture here.
+   */
+  @Test fun skiaDrawsTheUploadedPictureAndLeavesTheContextUsable() {
+    val (width, height) = 1280 to 720
+    fun read(): ByteArray {
+      val read = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+      GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, read)
+      assertEquals(GLES20.GL_NO_ERROR, GLES20.glGetError())
+      return ByteArray(read.remaining()).also { read.get(it) }
+    }
+    /** The pictures of one context, and the level that drew the last. */
+    fun pictures(failAfter: Int, count: Int): Pair<List<ByteArray>, String> {
+      val board = board(width, height, failAfter)
+      ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2).use { reader ->
+        val gl = HostCastCompositor.Gl(width, height, HostCastCompositor.Telemetry())
+        try {
+          gl.connect(reader.surface)
+          gl.scenes(board)
+          return List(count) { gl.drawBlank(it * 33_333L); read() } to HostCastSkia.level(board)
+        } finally {
+          gl.release()
+          HostCastSkia.release(board)
+        }
+      }
+    }
+    val (uploaded, below) = pictures(0, 2)
+    assertEquals("gles2_regional", below)
+    assertTrue("a notice", uploaded[0].indices.count { it % 4 != 3 && uploaded[0][it].toInt() != 0 } > 10_000)
+    assertArrayEquals("kept", uploaded[0], uploaded[1])
+    // Two by Skia, then the third fails half-way and is drawn again.
+    val (stepped, after) = pictures(2, 4)
+    assertEquals("gles2_regional", after)
+    assertArrayEquals("Skia again", stepped[0], stepped[1])
+    assertArrayEquals("the same picture by upload", uploaded[0], stepped[2])
+    assertArrayEquals(uploaded[0], stepped[3])
+    // Black behind, so nothing is blurred. Software Mesa stays within 3
+    // (skia_tests.rs); a phone may compute an edge less precisely.
+    val worst = uploaded[0].indices.maxOf {
+      kotlin.math.abs((uploaded[0][it].toInt() and 255) - (stepped[0][it].toInt() and 255))
+    }
+    Log.i("HostCastCompositorTest", "skia against upload: worst=$worst")
+    assertTrue("a value differs by $worst", worst <= 8)
+  }
+
+  /**
+   * Skia between decoder and encoder, giving up after 20 pictures. The stream
+   * has no gap; an outside decoder checks that the notices stay.
+   */
+  @Test fun aStreamGoesOnWithoutSkiaInTheMiddleOfASong() {
+    val board = board(width, height, 20)
+    val names = components(source().path, HostCastCompositor.SOURCE_PLAY, width, height, 30, 1_000_000)
+    val id = HostCastCompositor.open(source().path, HostCastCompositor.SOURCE_PLAY, 0, 2_000_000,
+      width, height, 30, 1, 1_000_000, names.getValue("D"), names.getValue("E"), board)
+    val stream = ByteArrayOutputStream()
+    val deadline = System.nanoTime() + 60_000_000_000
+    var units = 0
+    while (true) {
+      val unit = next(id, deadline)
+      if (unit.flags and 2 != 0) break
+      assertEquals("no upload was refused", 0, unit.flags and 4)
+      stream.write(unit.data)
+      units++
+    }
+    val facts = HostCastCompositor.facts(id)
+    assertTrue("released", HostCastCompositor.close(id))
+    assertEquals("gles2_regional", HostCastSkia.level(board))
+    HostCastSkia.release(board)
+    assertTrue("about 60 frames, got $units", units in 55..61)
+    assertEquals("one scene, uploaded once", 1, facts[HostCastCompositor.Telemetry.OVERLAYS])
+    val directory = InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null)
+    File(directory, "compositor-skia.h264").writeBytes(stream.toByteArray())
   }
 
   @Test fun blankCountdownUploadsTwoSecondsOnTheEncoderSurface() {

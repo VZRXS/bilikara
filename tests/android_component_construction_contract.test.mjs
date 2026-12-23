@@ -253,6 +253,8 @@ function compositorViolations(source) {
     // The overlay texture is cleared once through a framebuffer.
     glGenFramebuffers: 2, glDeleteFramebuffers: 2, glBindFramebuffer: 2,
     glFramebufferTexture2D: 5, glCheckFramebufferStatus: 1,
+    // Tells whether an upload was refused; no buffer is involved.
+    glGetError: 0,
   };
   for (const call of text.matchAll(/\b(gl[A-Z]\w*)\s*\(/g)) {
     const open = call.index + call[0].length - 1;

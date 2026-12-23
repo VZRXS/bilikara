@@ -540,6 +540,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## Skia (Android test builds only)
+
+Packages built with the Cargo feature `cast-skia` link [Skia](https://skia.org) m159
+(BSD-3-Clause) through [rust-skia](https://github.com/rust-skia/rust-skia) 0.159.0
+(MIT) as an unmodified prebuilt archive, pinned in `xtask/src/cast_skia.rs`. The
+archive contains FreeType (FreeType License), libpng, zlib, Expat, libjpeg-turbo,
+Wuffs (Apache-2.0) and, for Android, the NDK's cpu-features (BSD-2-Clause).
+All license texts are in `third_party/skia-LICENSES.txt`, packaged as
+`assets/licenses/skia-LICENSES.txt`. No release package contains Skia.
+
 ## jsQR
 
 The Remote's local QR reader uses the unmodified jsQR 1.4.0 browser distribution

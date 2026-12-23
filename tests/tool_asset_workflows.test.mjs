@@ -241,6 +241,25 @@ test('native matrices and assembly preserve prerequisites, extracted gates and t
   includes(pipeline, ['collectRelease', 'prepareDraft', 'publishDraft', 'skip-decompress: true', 'digest-mismatch: error']);
 });
 
+test('only a manual branch build can contain Skia, from the pinned archive alone', () => {
+  const [dispatch, call] = manual.split('\n  workflow_dispatch:\n')[1].split('\npermissions:\n')[0].split('\n  workflow_call:\n');
+  assert.match(dispatch, /\n {6}cast_skia:\n[\s\S]*?type: boolean\n\s+default: false/);
+  excludes(call, ['cast_skia']);
+  const uses = manual.split('\n').filter(line => line.includes('inputs.cast_skia')).map(line => line.trim());
+  assert.deepEqual(uses, ["BILIKARA_BUILD_CAST_SKIA: ${{ inputs.cast_skia && github.ref_type == 'branch' && 'on' || '' }}"]);
+  const mobile = read('.github/actions/mobile-bundle/action.yml');
+  const at = text => {
+    assert.equal(mobile.split(text).length, 2, text);
+    return mobile.indexOf(text);
+  };
+  assert.ok(at('-- cast-skia --target "$RUST_TARGET"') < at('features=(--features cast-skia)'));
+  const release = mobile.split('\n').find(line => line.includes('tauri android build --apk'));
+  excludes(release, ['features']);
+  const others = ['release.yml', 'ci.yml'].map(name => `.github/workflows/${name}`)
+    .concat('.github/actions/desktop-bundle/action.yml', 'package.json');
+  for (const file of others) excludes(read(file), ['cast_skia', 'cast-skia', 'CAST_SKIA']);
+});
+
 test('only a manual branch build can compile in the unconfirmed GPU cast default', () => {
   const [dispatch, call] = manual.split('\n  workflow_dispatch:\n')[1].split('\npermissions:\n')[0].split('\n  workflow_call:\n');
   assert.match(dispatch, /\n {6}cast_gpu:\n[\s\S]*?type: boolean\n\s+default: false/);

@@ -39,6 +39,8 @@ enum Script {
     Break(Vec<Unit>, FailureKind, CodecSide),
     /// No output; whether a picture was decoded.
     Silent(bool),
+    /// Units or refused overlays, then the end; whether each was a whole one.
+    Overlay(Vec<Result<Unit, bool>>),
 }
 
 #[derive(Default)]
@@ -79,7 +81,7 @@ fn listed(names: &[&'static str]) -> Vec<CodecCandidate> {
 }
 struct FakeStream {
     encoder: String,
-    script: VecDeque<Unit>,
+    script: VecDeque<Result<Unit, bool>>,
     end: Option<Result<(), (FailureKind, CodecSide)>>,
     decoded: bool,
     log: Arc<Mutex<Log>>,
@@ -91,8 +93,11 @@ impl Drop for FakeStream {
 }
 impl CodecStream for FakeStream {
     fn poll(&mut self, wait: Duration) -> Result<Poll, Failure> {
-        if let Some(unit) = self.script.pop_front() {
-            return Ok(Poll::Unit(unit));
+        if let Some(next) = self.script.pop_front() {
+            return Ok(match next {
+                Ok(unit) => Poll::Unit(unit),
+                Err(whole) => Poll::OverlayFailed { whole },
+            });
         }
         match self.end {
             Some(Ok(())) => Ok(Poll::Ended),
@@ -133,16 +138,19 @@ impl CodecPlatform for Fake {
         _: &Request,
         decoder: Option<&CodecCandidate>,
         encoder: &CodecCandidate,
+        _: i64,
     ) -> Result<Box<dyn CodecStream>, Failure> {
         let mut log = self.log.lock().unwrap();
         log.started
             .push((decoder.map(|d| d.name.clone()), encoder.name.clone()));
         let script = self.scripts.lock().unwrap().pop_front().expect("script");
+        let plain = |units: Vec<Unit>| units.into_iter().map(Ok).collect();
         let (units, end, decoded) = match script {
             Script::Refuse(kind, side) => return Err(Failure::new(kind, side, "scripted")),
-            Script::Play(units, ends) => (units, ends.then_some(Ok(())), true),
-            Script::Break(units, kind, side) => (units, Some(Err((kind, side))), true),
+            Script::Play(units, ends) => (plain(units), ends.then_some(Ok(())), true),
+            Script::Break(units, kind, side) => (plain(units), Some(Err((kind, side))), true),
             Script::Silent(decoded) => (vec![], None, decoded),
+            Script::Overlay(units) => (units, Some(Ok(())), true),
         };
         log.live += 1;
         log.most_live = log.most_live.max(log.live);
@@ -249,6 +257,61 @@ fn a_refused_first_encoder_falls_through_to_a_working_one() {
     assert_eq!(report.attempts[0].outcome, "initialization");
     assert_eq!(report.attempts[1].outcome, "running");
     assert_eq!(report.encoder.unwrap().acceleration, "software");
+}
+
+#[test]
+fn a_refused_part_leaves_whole_pictures_and_a_refused_whole_the_next_pair() {
+    let run = Run::new(Fake::new(
+        &["hw.dec"],
+        &["hw.enc", "sw.enc"],
+        vec![
+            // The second part was on its way before the first was known.
+            Script::Overlay(vec![Err(false), Err(false), Err(true), Ok(key(40))]),
+            Script::Play(vec![key(40)], true),
+        ],
+    ));
+    let mut stream = run.open(Source::Play);
+    assert_eq!(stream.overlay_level(), OverlayLevel::Regional);
+    assert!(stream.next(&RUNNING).unwrap().is_some());
+    assert_eq!(stream.overlay_level(), OverlayLevel::Whole);
+    let report = run.session.recorder.report();
+    assert_eq!(report.overlay_level, Some("gles2_whole"));
+    let steps: Vec<_> = (report.overlay_steps.iter())
+        .map(|step| (step.from, step.to, step.cause))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            ("gles2_regional", Some("gles2_whole"), "upload"),
+            ("gles2_whole", None, "upload"),
+        ]
+    );
+    assert_eq!(run.started().len(), 2);
+    assert_eq!(report.attempts[0].side, Some("pipeline"));
+    // The next segment of this output does not go up again.
+    drop(stream);
+    assert_eq!(run.session.overlay_level(), OverlayLevel::Whole);
+}
+
+#[test]
+fn a_context_lost_once_is_created_again_and_lost_twice_ends_skia() {
+    let lost = |units| Script::Break(units, FailureKind::GpuContextLost, CodecSide::Pipeline);
+    let run = Run::new(Fake::new(
+        &["hw.dec"],
+        &["hw.enc"],
+        vec![lost(vec![key(40)]), lost(vec![key(40)])],
+    ));
+    run.session.begin_at(OverlayLevel::Skia);
+    for left in [OverlayLevel::Skia, OverlayLevel::Regional] {
+        let mut stream = run.open(Source::Play);
+        assert!(stream.next(&RUNNING).unwrap().is_some());
+        let failure = stream.next(&RUNNING).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::GpuContextLost);
+        assert_eq!(run.session.overlay_level(), left);
+    }
+    let report = run.session.recorder.report();
+    let causes: Vec<_> = report.overlay_steps.iter().map(|step| step.cause).collect();
+    assert_eq!(causes, ["gpu_context_lost"; 2]);
 }
 
 #[test]

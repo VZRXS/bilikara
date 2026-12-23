@@ -49,6 +49,8 @@ mod android_local;
 mod android_media;
 #[cfg(target_os = "android")]
 mod android_samples;
+#[cfg(all(target_os = "android", feature = "cast-skia"))]
+mod android_skia;
 
 #[cfg(desktop)]
 mod desktop_local_bridge;
