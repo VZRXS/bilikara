@@ -240,9 +240,9 @@ pub(super) type RemuxRelease = unsafe extern "C" fn(*mut RemuxResult);
     target_os = "linux",
     target_os = "macos"
 ))]
-pub(super) use posix::Library;
+pub(super) use posix::{Descriptor, Library};
 #[cfg(target_os = "windows")]
 #[path = "windows.rs"]
 mod windows;
 #[cfg(target_os = "windows")]
-pub(super) use windows::{Library, OwnedDescriptor};
+pub(super) use windows::{Descriptor, Library, OwnedDescriptor};

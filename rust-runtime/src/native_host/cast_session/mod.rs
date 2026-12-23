@@ -401,9 +401,9 @@ impl State {
         } else {
             device.pure_mode()
         };
-        self.picture = device.picture;
-        self.mode = if device.picture == Picture::Composited && self.composite_refusal.is_none() {
-            device.effective_mode()
+        self.picture = self.picture_of(self.selected.as_deref().unwrap_or(""), device);
+        self.mode = if self.composite_refusal.is_none() {
+            self.picture.delivery(self.pure_mode)
         } else {
             self.pure_mode
         };
@@ -411,7 +411,7 @@ impl State {
 
     fn delivery_reason(&self) -> diagnostics::DeliveryReason {
         use diagnostics::DeliveryReason::*;
-        if self.picture == Picture::Composited && self.composite_refusal.is_none() {
+        if self.picture.continuous() && self.composite_refusal.is_none() {
             Composited
         } else if self.requested_mode != Mode::Auto {
             Manual
@@ -497,6 +497,36 @@ impl State {
             .then_some(receiver.description.location.as_str())
     }
 
+    fn picture_of(&self, key: &str, device: &crate::app_state::cast::Device) -> Picture {
+        let transitions = self.profiles.get(key).is_some_and(|p| p.transitions);
+        if device.picture.is_pure() && transitions {
+            Picture::Transitions
+        } else {
+            device.picture
+        }
+    }
+
+    /// Which songs join the show in their own pictures. Someone who wants
+    /// only the screens between them composed chose that for this receiver. A
+    /// composited picture does it where nothing is drawn over the song, once a
+    /// test showed that the receiver follows such changes.
+    pub(super) fn passes(&self) -> Option<show::passing::Passes> {
+        let key = self.selected.as_deref().unwrap_or("");
+        let test = (self.profiles.get(key)).and_then(|p| p.test(chrono::Utc::now().timestamp()));
+        let follows = test.and_then(|t| t.size_change);
+        match self.picture {
+            Picture::Transitions => Some(show::passing::Passes {
+                one_size: follows == Some(false),
+                notices: false,
+            }),
+            Picture::Composited if follows == Some(true) => Some(show::passing::Passes {
+                one_size: true,
+                notices: true,
+            }),
+            _ => None,
+        }
+    }
+
     /// Of the selected receiver's composited picture, in kbit/s.
     pub(super) fn bit_rate(&self) -> u32 {
         let key = self.selected.as_deref().unwrap_or("");
@@ -563,12 +593,13 @@ impl State {
             .iter()
             .chain(self.session_devices.iter())
             .map(|(key, device)| {
+                let picture = self.picture_of(key, device);
                 let (effective_mode, locked) = if in_use && self.selected.as_ref() == Some(key) {
                     (
                         self.mode,
                         self.delivery_reason() == diagnostics::DeliveryReason::Composited,
                     )
-                } else if can_composite && device.picture == Picture::Composited && !refused(key) {
+                } else if can_composite && picture.continuous() && !refused(key) {
                     (Mode::Live, true)
                 } else if device.mode == Mode::Auto && support.is_some_and(|s| !s.live) {
                     (Mode::File, false)
@@ -578,9 +609,9 @@ impl State {
                 let row = json!({
                     "mode": device.mode,
                     "learned_mode": device.learned_mode,
-                    "picture": device.picture,
+                    "picture": picture,
                     "effective_mode": effective_mode,
-                    "delivery_locked": locked.then_some(Picture::Composited),
+                    "delivery_locked": locked.then_some(picture),
                 });
                 (key.clone(), row)
             })
@@ -603,7 +634,7 @@ impl State {
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,
             "mode":preference.mode,"learned_mode":preference.learned_mode,"effective_mode":self.mode,
-            "picture":preference.picture,"compositing":crate::cast_compositor::capability(),
+            "picture":self.picture_of(self.selected.as_deref().unwrap_or(""), &preference),"compositing":crate::cast_compositor::capability(),
             "busy":self.busy(),"local_media":if self.owns_playback {"retain_paused_muted"} else {"host"}})
     }
     pub(super) fn busy(&self) -> bool {
@@ -1079,7 +1110,7 @@ fn change_profile(
             let session = state.session_devices.get(key).cloned();
             state.configure_delivery(&preference.or(session).unwrap_or_default());
         }
-        let composited = state.picture == Picture::Composited && state.composite_refusal.is_none();
+        let composited = state.picture.continuous() && state.composite_refusal.is_none();
         if composited && state.owns_playback {
             state.control = Some(Control::Restart);
             state.control_busy = true;
@@ -1106,6 +1137,27 @@ fn preference_key(renderer: &Renderer) -> Option<String> {
             .collect(),
     )
 }
+/// The connected receiver passed its test: it follows every change.
+#[cfg(test)]
+pub(super) fn learn_fixture(directory: &std::path::Path) {
+    let evidence = bilikara_rust::cast_capability::Evidence {
+        composited: Some(true),
+        size_change: Some(true),
+        live: Some(true),
+        ..Default::default()
+    };
+    with_app(|app| {
+        let cast = &app.native().cast;
+        let key = cast.selected.clone().expect("connected");
+        let receiver = cast.renderers.iter().find(|r| renderer_key(r) == key);
+        let receiver = receiver_fingerprint(receiver.expect("listed"));
+        app.cast_change_profile(directory, &key, |profile, now| {
+            profile.tested = Some(profiles::Tested::new(&evidence, receiver, now));
+        })
+    })
+    .unwrap();
+}
+
 /// Of what a receiver says about itself, besides its name and address: other
 /// firmware may play other things.
 fn receiver_fingerprint(renderer: &Renderer) -> String {
@@ -1336,13 +1388,18 @@ pub(super) fn route(
                 .cloned()
                 .or_else(|| app.native().cast.session_devices.get(&key).cloned())
                 .unwrap_or_default();
+            let mut transitions = None;
             if body["command"] == "cast.set_device_mode" {
                 device.mode = serde_json::from_value(body["mode"].clone())
                     .map_err(|_| ApiError::invalid("Invalid mode"))?;
                 device.live_pause = Default::default();
             } else if body["command"] == "cast.set_device_picture" {
-                device.picture = serde_json::from_value(body["picture"].clone())
-                    .map_err(|_| ApiError::invalid("Invalid picture"))?;
+                transitions = Some(body["picture"] == "transitions");
+                device.picture = match transitions {
+                    Some(true) => Picture::Pure,
+                    _ => serde_json::from_value(body["picture"].clone())
+                        .map_err(|_| ApiError::invalid("Invalid picture"))?,
+                };
             } else {
                 device.learned_mode =
                     serde_json::from_value::<Option<LearnedMode>>(body["learned_mode"].clone())
@@ -1356,7 +1413,6 @@ pub(super) fn route(
             }
             device.last_used = chrono::Utc::now().timestamp_millis().max(0) as u64;
             let preference = device.clone();
-            let picture = device.picture;
             if app.native().cast.owns_playback
                 && app.native().cast.selected.as_deref() == Some(&key)
                 && app.native().cast.control_busy
@@ -1375,7 +1431,16 @@ pub(super) fn route(
             } else {
                 app.cast_set_session_device(&key, revision, device)?;
             }
+            let known = app.native().cast.profiles.get(&key);
+            let known = known.is_some_and(|p| p.transitions);
+            if let Some(transitions) = transitions.filter(|chosen| *chosen != known) {
+                app.cast_change_profile(&context.directory, &key, |profile, _| {
+                    profile.transient = !persistent;
+                    profile.transitions = transitions;
+                })?;
+            }
             let state = &mut app.native().cast;
+            let picture = state.picture_of(&key, &preference);
             state.delivery_probe_requested |= state.delivery_support.is_none();
             if body["command"] == "cast.set_device_mode" {
                 state.clear_pause_rejection(&key);
@@ -1383,7 +1448,7 @@ pub(super) fn route(
             if (state.connected || state.owns_playback) && state.selected.as_deref() == Some(&key) {
                 let picture_changed = state.picture != picture;
                 let retry_composited = body["command"] == "cast.set_device_picture"
-                    && picture == crate::app_state::cast::Picture::Composited
+                    && picture.continuous()
                     && state.composite_refusal.is_some();
                 if picture_changed || retry_composited {
                     state.composite_refusal = state.tested_refusal();

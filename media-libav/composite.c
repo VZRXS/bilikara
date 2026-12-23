@@ -10,7 +10,6 @@
 #include "composite_gpu.h"
 #include <libavutil/avstring.h>
 #include <libavutil/csp.h>
-#include <libavutil/display.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/time.h>
@@ -68,6 +67,7 @@ typedef struct {
     AVRational rate;     /* output frames per second */
     int64_t origin_us;   /* source time of output frame 0 */
     int64_t slot;        /* next output frame index */
+    int64_t end_us;      /* source time where the output ends */
     int64_t frame_us;    /* nominal source frame duration */
     uint32_t rotation;   /* of the source track; not applied by this compositor */
     int capped;          /* the output rate is below the source rate */
@@ -724,7 +724,7 @@ static int l2_transcode_next(LiveInput *in) {
         /* HOLD and BLANK repeat their one picture until the end. */
         ret = s->request->source == BM_L2_SOURCE_PLAY ? l2_frame_at(s, l2_slot_time(s, s->slot)) : s->has_current;
         if (ret < 0) return l2_fault(s, BM_L2_FAULT_SOURCE, ret);
-        if (!ret || l2_slot_time(s, s->slot) >= s->request->end_us) {
+        if (!ret || l2_slot_time(s, s->slot) >= s->end_us) {
             s->flushed = 1; ret = avcodec_send_frame(s->encoder, NULL);
             if (ret < 0) return l2_encoder_fault(s, ret);
             continue;
@@ -973,12 +973,7 @@ static uint32_t l2_transcode_open(LiveInput *in, L2Video *s, const BmL2Request *
         if (par->width <= 0 || par->height <= 0 || par->width > L2_MAX_SOURCE_WIDTH || par->height > L2_MAX_SOURCE_HEIGHT)
             return BM_UNSUPPORTED_LAYOUT;
         color = par;
-        const AVPacketSideData *side = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
-        if (side && side->size >= 9 * sizeof(int32_t)) {
-            /* libav turns counterclockwise; a flip alone reports no angle. */
-            const double degrees = -av_display_rotation_get((const int32_t *)side->data);
-            if (degrees == degrees) s->rotation = (uint32_t)(((int)lrint(degrees / 90) % 4 + 4) % 4 * 90);
-        }
+        s->rotation = live_rotation(par);
         if (s->result) s->result->input = l2_describe(s, par->width, par->height, par->format, par->color_range, par->color_space);
         codec = avcodec_find_decoder(par->codec_id);
         if (!codec) return BM_UNSUPPORTED_CODEC;
@@ -1076,7 +1071,7 @@ static uint32_t l2_video_open(LiveInput *in, const BmL2Request *q, BmL2Result *r
     L2Video *s = av_mallocz(sizeof(*s));
     if (!s) return BM_BACKEND_FAILURE;
     in->state = s; in->release = l2_release;
-    s->request = q; s->result = result;
+    s->request = q; s->result = result; s->end_us = q->end_us;
     s->source.call.request = &q->l1.live.video;
     in->packet = av_packet_alloc();
     in->format = avformat_alloc_context();
@@ -1097,14 +1092,49 @@ uint32_t bm_l2_info_v1(uint32_t size, BmL2Info *info) {
     *info = (BmL2Info){1, sizeof(BmL2Request), sizeof(BmL2Result), kinds};
     return BM_OK;
 }
+static int l2_valid(const BmL2Request *q) {
+    return !(q->source > BM_L2_SOURCE_BLANK || q->sps > 0xffff || q->allow & ~(BM_L2_ALLOW_NV12 | BM_L2_ALLOW_LONG_GOPS) || q->level > BM_L2_LEVEL_CPU_SOFTWARE || q->adapter > 1 || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
+        !q->bit_rate || q->bit_rate > 100000000 || !q->fps_num || !q->fps_den || q->fps_num > 240 * q->fps_den ||
+        (q->kind != BM_L2_EXTERNAL && q->kind != BM_L2_H264 && q->kind != BM_L2_MPEG2));
+}
+void bm_l2_video_close_v1(void *video) {
+    if (!video) return;
+    live_close(video);
+    av_free(video);
+}
+uint32_t bm_l2_video_open_v1(const BmL2Request *q, BmL2Result *r, void **video) {
+    BmL2Info info;
+    if (video) *video = NULL;
+    if (!r || !video) return BM_INVALID_REQUEST;
+    memset(r, 0, sizeof(*r));
+    if (!q || !l2_valid(q) || q->kind == BM_L2_EXTERNAL || !q->l1.live.video.cancelled ||
+        q->l1.live.start_us < 0 || q->l1.live.start_us > INT64_C(21600000000)) return BM_INVALID_REQUEST;
+    if (bm_l2_info_v1(sizeof(info), &info) || !(info.kinds & q->kind)) return BM_UNAVAILABLE;
+    LiveInput *in = av_mallocz(sizeof(*in));
+    if (!in) return BM_BACKEND_FAILURE;
+    const uint32_t status = l2_video_open(in, q, r);
+    if (status) bm_l2_video_close_v1(in); else *video = in;
+    return status;
+}
+uint32_t bm_l2_video_next_v1(void *video, int64_t end_us, BmVideoUnit *unit) {
+    LiveInput *in = video;
+    if (!in || !unit) return BM_INVALID_REQUEST;
+    *unit = (BmVideoUnit){0};
+    L2Video *s = in->state;
+    if (end_us > 0 && !s->flushed) s->end_us = end_us;
+    const int ret = live_read(in);
+    if (ret < 0) return interrupted(&in->call) ? BM_CANCELLED : error_status(ret);
+    if (!ret) return BM_OK;
+    const AVPacket *p = in->packet;
+    *unit = (BmVideoUnit){.data = p->data, .size = (uint32_t)p->size, .key = p->flags & AV_PKT_FLAG_KEY ? 1u : 0u,
+        .pts_us = p->pts, .dts_us = p->dts};
+    return BM_OK;
+}
 uint32_t bm_live_l2_v1(const BmL2Request *q, BmL2Result *r) {
     BmL2Info info;
     if (!r) return BM_INVALID_REQUEST;
     memset(r, 0, sizeof(*r));
-    if (!q || !q->l1.render || q->l1.tracks > 2 || (!q->l1.tracks && q->source == BM_L2_SOURCE_PLAY) ||
-        q->source > BM_L2_SOURCE_BLANK || q->sps > 0xffff || q->allow & ~BM_L2_ALLOW_NV12 || q->level > BM_L2_LEVEL_CPU_SOFTWARE || q->adapter > 1 || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
-        !q->bit_rate || q->bit_rate > 100000000 || !q->fps_num || !q->fps_den || q->fps_num > 240 * q->fps_den ||
-        (q->kind != BM_L2_EXTERNAL && q->kind != BM_L2_H264 && q->kind != BM_L2_MPEG2)) return BM_INVALID_REQUEST;
+    if (!q || !q->l1.render || q->l1.tracks > 2 || (!q->l1.tracks && q->source == BM_L2_SOURCE_PLAY) || !l2_valid(q)) return BM_INVALID_REQUEST;
     if (bm_l2_info_v1(sizeof(info), &info)) return BM_UNAVAILABLE;
     if (!(info.kinds & q->kind)) { r->live.status = BM_UNAVAILABLE; return BM_OK; }
     return live_mux(&q->l1.live, &q->l1, q, r, &r->live);

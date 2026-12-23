@@ -1597,7 +1597,7 @@ fn a_tested_receiver_gets_what_it_can_play() {
         (tested, Mode::Live, Some(true), Value::Null)
     );
     let row = |state: &State| state.snapshot(&Preferences::default())["profiles"]["tv"].clone();
-    assert_eq!(row(&state)["refused"], json!(["composited"]));
+    assert_eq!(row(&state)["refused"], json!(["composited", "transitions"]));
     assert_eq!(row(&state)["tested"]["composited"], false);
     assert_eq!(
         learn(&mut state, Some(false), Some(false), Some(false)),
@@ -1605,7 +1605,7 @@ fn a_tested_receiver_gets_what_it_can_play() {
     );
     assert_eq!(
         row(&state)["refused"],
-        json!(["composited", "live", "file"])
+        json!(["composited", "transitions", "live", "file"])
     );
     // Our own pictures arrive although a song's stream does not: live works.
     assert_eq!(
@@ -1667,6 +1667,74 @@ fn a_receivers_bit_rate_and_insistence_are_kept_on_disk() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn a_picture_between_songs_is_kept_beside_what_older_versions_read() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(20, false);
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers = vec![renderer];
+        Ok(())
+    })
+    .unwrap();
+    let choose = |picture: &str| {
+        let revision = host.snapshot()["revision"].clone();
+        let body = json!({"command":"cast.set_device_picture","device_key":key,"revision":revision,"picture":picture});
+        host.post("/api/cast/command", body)
+    };
+    let stored = || {
+        let file = host.context.directory.join("cast-devices.json");
+        let kept: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let profiles = profiles::Profiles::load(&host.context.directory);
+        let transitions = profiles.get(&key).is_some_and(|p| p.transitions);
+        (kept["devices"][&key]["picture"].clone(), transitions)
+    };
+    let shown = || host.snapshot()["cast"]["devices"][&key]["picture"].clone();
+    for (picture, kept) in [
+        ("composited", (json!("composited"), false)),
+        ("transitions", (Value::Null, true)),
+        ("composited", (json!("composited"), false)),
+        ("transitions", (Value::Null, true)),
+        ("pure", (Value::Null, false)),
+    ] {
+        choose(picture).unwrap();
+        assert_eq!((shown(), stored()), (json!(picture), kept), "{picture}");
+    }
+    assert!(choose("between").is_err());
+
+    // Which songs pass depends on what the receiver was seen to follow.
+    let passes = |picture, size_change| {
+        let evidence = bilikara_rust::cast_capability::Evidence {
+            composited: Some(true),
+            size_change,
+            ..Default::default()
+        };
+        let now = chrono::Utc::now().timestamp();
+        let mut state = State {
+            selected: Some("tv".into()),
+            picture,
+            ..Default::default()
+        };
+        state.profiles.change("tv", now, |profile| {
+            profile.tested = Some(profiles::Tested::new(&evidence, "tv".into(), now));
+        });
+        state.passes().map(|p| (p.one_size, p.notices))
+    };
+    for (seen, between, composited) in [
+        (None, Some((false, false)), None),
+        (Some(false), Some((true, false)), None),
+        (Some(true), Some((false, false)), Some((true, true))),
+    ] {
+        assert_eq!(passes(Picture::Transitions, seen), between, "{seen:?}");
+        assert_eq!(passes(Picture::Composited, seen), composited, "{seen:?}");
+        assert_eq!(passes(Picture::Pure, seen), None);
+    }
 }
 
 #[test]

@@ -199,7 +199,8 @@ neither converts nor validates them (a native directory copy carries the file
 unchanged). The same storage and Ready boundary applies to `host-network.json`,
 which holds the preferred listener port and same-SSID switch preference, to
 `cast-profiles.json` (what a test found out about each receiver, with its composited
-bit rate; no names or addresses, valid for 180 days and one receiver description),
+bit rate and the `transitions` picture; no names or addresses, valid for 180 days
+and one receiver description),
 and to the diagnostics-only `cast-session-ends.json` (at most five typed session-end
 summaries of exactly classified trace names and typed numbers, exported after a
 restart). Its file IO runs on a single writer thread, never under the AppState
@@ -259,6 +260,15 @@ from the pinned archive of `xtask cast-skia`; never compile it, enable the featu
 a release or skip the GL state restore after its use.
 `composite_pipeline` diagnostics are typed, bounded aggregates: unknown stays
 `null`, hardware needs a platform flag, and measuring never changes the output.
+
+A song can go through the show undecoded: `cast_session/show/passing.rs` copies its
+H.264 pictures and composes only parts of it, from a start between two key pictures to
+the next one and, with the composited picture, while something is drawn over the song.
+It changes over only where no earlier picture is missing and back only at a key picture
+of the song; composed pictures take the song's own reorder delay so that decoding times
+go on. The `transitions` picture is the user's choice. The composited picture passes
+songs only for a receiver whose test showed that it follows such changes, and only
+songs of the screens' size; never assume it for an untested one.
 
 The show's generator never waits for the AppState lock, which a commit holds
 until the checkpoint is on disk. It decides from its last copy; its own

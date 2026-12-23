@@ -122,28 +122,49 @@ fn write_timestamp(b: &mut [u8], value: i64) {
     b[4] = ((value & 0x7f) as u8) << 1 | 1;
 }
 
-/// The newest PCR of the whole stream. A segment ends at its audio, but its
+/// The newest times of the whole stream. A segment ends at its audio, but its
 /// PCR runs ahead with the last picture's bytes, so the next one can start
-/// behind it. A receiver takes a step back for a new clock and waits.
+/// behind it. A receiver takes a step back for a new clock and waits. The next
+/// one can also begin with a song in its own pictures, whose first is decoded
+/// earlier before it is shown than the last picture of a screen.
 #[derive(Clone, Copy, Default)]
-pub(super) struct StreamClock(Option<i64>);
+pub(super) struct StreamClock {
+    pcr: Option<i64>,
+    decoded: Option<i64>,
+}
+
+fn after(value: i64, last: i64) -> bool {
+    let step = (value - last).rem_euclid(WRAP);
+    step != 0 && step < WRAP / 2
+}
 
 impl StreamClock {
     fn advance(&mut self, base: i64) -> bool {
-        let ahead = self.0.is_none_or(|last| {
-            let step = (base - last).rem_euclid(WRAP);
-            step != 0 && step < WRAP / 2
-        });
+        let ahead = self.pcr.is_none_or(|last| after(base, last));
         if ahead {
-            self.0 = Some(base);
+            self.pcr = Some(base);
         }
         ahead
+    }
+
+    /// The decoding time of the next picture: a tick after the last one where
+    /// its own is not later, and never after it is shown.
+    fn decode(&mut self, dts: i64, pts: i64) -> i64 {
+        let time = match self.decoded {
+            Some(last) if !after(dts, last) => match add(last, 1) {
+                next if after(next, pts) => pts,
+                next => next,
+            },
+            _ => dts,
+        };
+        self.decoded = Some(time);
+        time
     }
 }
 
 /// Shifts every PCR and PES PTS/DTS in whole TS packets by `offset` 90 kHz
-/// ticks and drops a PCR that would not advance the stream. PSI and payload
-/// bytes are untouched. Returns false for bytes that are not whole,
+/// ticks, drops a PCR and moves a picture's DTS that would not advance the
+/// stream. PSI and payload bytes are untouched. Returns false for bytes that are not whole,
 /// synchronized packets.
 pub(super) fn shift(
     bytes: &mut [u8],
@@ -203,15 +224,22 @@ pub(super) fn shift(
             continue;
         }
         let flags = pes[7] >> 6;
-        if flags & 2 != 0 {
-            let pts = read_timestamp(&pes[9..14]);
-            clock.observe(pes[3], pts);
-            let value = add(pts, offset);
-            write_timestamp(&mut pes[9..14], value);
+        if flags & 2 == 0 {
+            continue;
+        }
+        let pts = read_timestamp(&pes[9..14]);
+        clock.observe(pes[3], pts);
+        let shown = add(pts, offset);
+        write_timestamp(&mut pes[9..14], shown);
+        let mut decoded = match flags {
+            3 => add(read_timestamp(&pes[14..19]), offset),
+            _ => shown,
+        };
+        if matches!(pes[3], 0xe0..=0xef) {
+            decoded = stream.decode(decoded, shown);
         }
         if flags == 3 {
-            let value = add(read_timestamp(&pes[14..19]), offset);
-            write_timestamp(&mut pes[14..19], value);
+            write_timestamp(&mut pes[14..19], decoded);
         }
     }
     true
@@ -258,8 +286,43 @@ mod tests {
         assert!(run(1_800, 91_575));
         // The 33-bit clock wraps forward, not back.
         assert!(run(WRAP / 2, 91_575 - WRAP / 2 + 45_000));
-        let mut wrapping = StreamClock(Some(WRAP - 900));
+        let mut wrapping = StreamClock {
+            pcr: Some(WRAP - 900),
+            ..Default::default()
+        };
         assert!(wrapping.advance(900) && !wrapping.advance(WRAP - 900) && !wrapping.advance(900));
+    }
+
+    #[test]
+    fn a_song_after_a_screen_is_not_decoded_before_its_last_picture() {
+        let mut stream = StreamClock::default();
+        let mut run = |pts: i64, dts: i64, offset: i64| {
+            let mut bytes = packets(pts, dts, dts);
+            let mut clock = SegmentClock::default();
+            assert!(super::shift(&mut bytes, offset, &mut clock, &mut stream));
+            let (pts, dts, ..) = timestamps(&bytes);
+            (pts, dts)
+        };
+        // A screen of 30 pictures a second, decoded when they are shown.
+        assert_eq!(run(90_000, 90_000, 0), (90_000, 90_000));
+        assert_eq!(run(93_000, 93_000, 0), (93_000, 93_000));
+        // Then 25 a second with two reordered: the first two are decoded 80
+        // and 40 ms before the first is shown, which is 65 ms after the last.
+        let song = 93_000 + 5_850;
+        assert_eq!(run(7_200, 0, song - 7_200), (song, 93_001));
+        assert_eq!(
+            run(14_400, 3_600, song - 7_200),
+            (song + 7_200, song - 3_600)
+        );
+        assert_eq!(run(10_800, 7_200, song - 7_200), (song + 3_600, song));
+        // Never later than it is shown, and forward across the 33-bit clock.
+        let mut stream = StreamClock {
+            decoded: Some(WRAP - 1),
+            ..Default::default()
+        };
+        assert_eq!(stream.decode(WRAP - 90, 45), 0);
+        assert_eq!(stream.decode(WRAP - 60, 0), 0);
+        assert_eq!(stream.decode(9, 45), 9);
     }
 
     #[test]

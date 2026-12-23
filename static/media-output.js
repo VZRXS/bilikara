@@ -215,7 +215,7 @@
         const mark = value => value === "yes" ? "✓" : value === "no" ? "✗" : "?";
         const names = ["ts","h264","mpeg2","mp4","live"];
         lines.push([t("cast.capability.title"), ...names.map(key => `${t(`cast.capability.${key}`)} ${mark(caps.declared[key])}`)].join(" · "));
-        const missing = caps.missing?.[output.picture === "composited" ? "composited" : "pure"] || [];
+        const missing = caps.missing?.[["composited", "transitions"].includes(output.picture) ? "composited" : "pure"] || [];
         if (missing.length) lines.push(t("cast.capability.missing").replace("{list}", missing.map(key => t(`cast.capability.${key}`)).join(" / ")));
       }
       if (network && output.composite_reason) {

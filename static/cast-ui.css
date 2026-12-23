@@ -151,6 +151,8 @@ html[data-host-layout="portrait"] #cast-settings #ktv-host-room-status {flex:1 1
 #cast-empty {text-align:center;padding-block:8px;}
 .cast-modes, .cast-pictures, .cast-rates {display:flex;min-width:0;}
 :root :is(.cast-modes,.cast-pictures,.cast-rates) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
+/* Longer names: as wide as each needs, on two lines when that is not enough. */
+:root .cast-pictures > button {min-width:min-content;flex-basis:auto;padding-block:0;line-height:18px;white-space:normal;}
 :root :is(.cast-modes,.cast-pictures,.cast-rates) > button[aria-pressed="true"] {
   background-color:var(--remote-segmented-control-active-bg);
   color:var(--remote-segmented-control-active-color);

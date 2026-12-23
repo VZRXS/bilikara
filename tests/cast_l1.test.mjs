@@ -10,6 +10,7 @@ import {buildNativeHostTests} from './native_runtime_artifacts.mjs';
 import {runNative,root} from './desktop_construction_support.mjs';
 import {isolatedEnvironment} from './native_host_support.mjs';
 import {inspectTs,l2Transport} from './cast_ts_observer.mjs';
+import {observeFile} from './cast_l2_media_observer.mjs';
 
 // Decode only in the outer test process. The isolated Host and its receiver
 // retain their executable-denying PATH and cannot depend on a media CLI.
@@ -168,6 +169,87 @@ function checkCompositedSplices(bytes){
   assert.ok(audio>100&&video>100,'both tracks captured across the transitions');
   assert.equal(uncovered,0,'video sent ahead of its corresponding AAC');
 }
+
+// A receiver decodes in this order. Where a screen gives way to a song with
+// reordered pictures, the song's first one is due before it is shown.
+function checkDecodingTimes(bytes,name){
+  const stamp=(b,at)=>((b[at]>>1)&7)*2**30+b[at+1]*2**22+(b[at+2]>>1)*2**15+b[at+3]*128+(b[at+4]>>1);
+  let last,reordered=0,pictures=0;
+  for(let i=0;i+188<=bytes.length;i+=188){
+    const p=bytes.subarray(i,i+188);
+    if(!(p[1]&64)||!(p[3]&16))continue;
+    const pes=p.subarray(p[3]&32?5+p[4]:4);
+    if(pes.length<19||pes.readUIntBE(0,3)!==1||(pes[3]&0xf0)!==0xe0||!(pes[7]&128))continue;
+    const pts=stamp(pes,9),dts=pes[7]&64?stamp(pes,14):pts;
+    assert.ok(dts<=pts,`${name}: picture ${pictures} is decoded after it is shown`);
+    assert.ok(last===undefined||dts>last,`${name}: picture ${pictures} is decoded ${(last-dts)/90} ms before the last one`);
+    last=dts;pictures++;if(dts<pts)reordered++;
+  }
+  assert.ok(pictures>100&&reordered>50,`${name}: ${reordered} of ${pictures} pictures are reordered`);
+}
+
+// Songs in their own pictures between composited screens. The encoder of those
+// is a stand-in: Linux packages no H.264 one. Everything else is the product.
+test('songs pass through a composited stream unchanged',{timeout:180000,skip:process.platform!=='linux'&&'the stand-in for a platform encoder exists only for Linux'},async t=>{
+  const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;
+  assert.ok(companion&&path.isAbsolute(companion)&&existsSync(companion),'actual L2 companion is required');
+  const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-passing-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const ffmpeg=process.env.BILIKARA_TEST_FIXTURE_FFMPEG||process.env.PATH.split(path.delimiter).map(d=>path.join(d,'ffmpeg')).find(existsSync);
+  const run=async args=>{const result=await runNative(ffmpeg,['-hide_banner','-loglevel','error','-y',...args],process.env,60000);assert.equal(result.status,0,result.stderr);return result;};
+  const binary=await buildNativeHostTests(),env=isolatedEnvironment(home);
+  env.BILIKARA_TEST_LIBAV_COMPANION=companion;env.BILIKARA_LIBAV_COMPANION=companion;env.BILIKARA_TEST_CAST_COMPANION=companion;
+  const unit=await runNative(binary,['experimental_libav::copied::tests','--ignored'],env,60000,root);
+  assert.equal(unit.status,0,unit.stdout+unit.stderr);assert.match(unit.stdout,/[1-9]\d* passed; 0 failed; 0 ignored/);
+  // Reordered pictures and a key picture every two seconds, like real songs.
+  // Two pictures shown before each of those need the group before it.
+  env.BILIKARA_TEST_CAST_VIDEO=path.join(home,'song.mp4');
+  await run(['-f','lavfi','-i','testsrc2=s=320x180:r=25','-t','30','-c:v','libx264','-preset','veryfast','-pix_fmt','yuv420p','-bf','2','-g','50','-keyint_min','50','-sc_threshold','0','-x264-params','open-gop=1',env.BILIKARA_TEST_CAST_VIDEO]);
+  for(const [key,name,frequency,codec] of [['BILIKARA_TEST_CAST_AUDIO','tone.m4a',440,['-c:a','aac']],['BILIKARA_TEST_CAST_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']]]){
+    env[key]=path.join(home,name);
+    await run(['-f','lavfi','-i',`sine=frequency=${frequency}:sample_rate=48000:duration=30`,'-ac','2',...codec,env[key]]);
+  }
+  env.BILIKARA_TEST_CAST_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
+  Object.assign(env,{BILIKARA_TEST_CAST_L1:'1',BILIKARA_TEST_CAST_COMPOSITED:'1',BILIKARA_TEST_CAST_PASSING:'1',BILIKARA_TEST_CAST_PASSING_BREAKS_US:'11000000',BILIKARA_TEST_CAST_X264:'1',BILIKARA_TEST_FIXTURE_FFMPEG:ffmpeg,
+    BILIKARA_TEST_CAST_SHOW_SIZE:'320x180',BILIKARA_TEST_NODE:process.execPath,BILIKARA_CF_API_URL:'',BILIKARA_CATALOG_SHEETS_URL:''});
+  const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,120000,root);
+  assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);
+  // Every slice of a file, by content.
+  const slices=async file=>{
+    const raw=path.join(home,'pictures.h264');
+    await run(['-i',file,'-map','0:v:0','-c','copy','-f','h264',raw]);
+    const bytes=readFileSync(raw),starts=[];
+    for(let i=0;i+3<bytes.length;i++)if(!bytes[i]&&!bytes[i+1]&&bytes[i+2]===1)starts.push(i+3);
+    return starts.map((at,n)=>bytes.subarray(at,n+1<starts.length?starts[n+1]-3:bytes.length)).filter(nal=>[1,5].includes(nal[0]&31))
+      .map(nal=>{let end=nal.length;while(end&&!nal[end-1])end--;return createHash('sha1').update(nal.subarray(0,end)).digest('hex');});
+  };
+  const own=new Set(await slices(env.BILIKARA_TEST_CAST_VIDEO));
+  const report=JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_CAST_HOME,'passing.json'),'utf8'));
+  for(const [name,least] of [['transitions',150],['composited',60]]){
+    const file=path.join(env.BILIKARA_TEST_CAST_HOME,`${name}.ts`),stream=await observeFile(file),pictures=await slices(file);
+    checkDecodingTimes(readFileSync(file),name);
+    const passed=pictures.filter(slice=>own.has(slice)).length,facts=report[name];
+    t.diagnostic(`${name}: ${JSON.stringify({passed,pictures:pictures.length,facts:[facts.passed_segments,facts.passed_pictures,facts.composed_parts,facts.composed_pictures],audio_gaps:stream.audio_gaps})}`);
+    assert.deepEqual([stream.lost_sync,stream.continuity_errors,stream.audio_gaps.length,stream.pictures_ahead_of_audio],[0,0,0,0],name);
+    assert.ok(stream.longest_picture_step_ms<250,`${name}: no hole: ${stream.longest_picture_step_ms} ms`);
+    assert.ok(passed>=least&&pictures.length-passed>=30,`${name}: ${passed} of ${pictures.length} pictures are the song's own`);
+    // In the order they are shown, no two are further apart than a picture lasts.
+    const shown=(await run(['-i',file,'-map','0:v:0','-c','copy','-f','framecrc','-'])).stdout.split('\n').filter(line=>/^0,/.test(line)).map(line=>Number(line.split(',')[2])).sort((a,b)=>a-b);
+    const steps=shown.slice(1).map((pts,i)=>(pts-shown[i])/90);
+    assert.ok(steps.length>100&&Math.min(...steps)>10,`${name}: a picture came twice: ${Math.min(...steps)} ms`);
+    // Screens join with a short step, and so does a song whose file broke off.
+    assert.ok(Math.max(...steps)<=130,`${name}: pictures are missing: ${Math.max(...steps)} ms`);
+    if(name==='composited')assert.ok(steps.filter(step=>step>41).length<=1,`${name}: a picture is missing: ${steps.filter(step=>step>41)}`);
+    // The show goes on after the report was read.
+    assert.ok(facts.passed_segments>=1&&facts.composed_pictures>=20,JSON.stringify(facts));
+    // A decoder without any special care plays it to the end.
+    const decoded=await run(['-i',file,'-map','0:v:0','-f','null','-']);
+    assert.doesNotMatch(decoded.stderr,/error while decoding|non-existing|missing picture|concealing/i,name);
+  }
+  // A start between key pictures and nothing else; one notice.
+  assert.equal(report.transitions.composed_parts,2,'the seek and Play after the pause');
+  assert.deepEqual([report.transitions.not_passed,report.composited.not_passed],[{},{broke:1}],'the broken song goes on composed');
+  assert.ok(report.composited.composed_parts>=1&&report.composited.composed_parts<=3,JSON.stringify(report.composited));
+});
 
 // L2, the composited cast: the same receiver path with the video re-encoded
 // under the Host's overlay. Linux packages no H.264 encoder, so this is the

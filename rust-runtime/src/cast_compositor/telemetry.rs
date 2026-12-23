@@ -397,6 +397,15 @@ pub struct Report {
     /// and drivers do not say what they copy: `unknown`.
     pub system_copies: Option<&'static str>,
     pub encoded_fps_milli: Option<u64>,
+    /// Song segments sent in their own pictures, those pictures, and the
+    /// parts of them that were composed after all.
+    pub passed_segments: u64,
+    pub passed_pictures: u64,
+    pub composed_parts: u64,
+    pub composed_pictures: u64,
+    /// Song segments composed as a whole although songs may pass, by reason:
+    /// `codec`, `size`, `format`, or `broke` once copying it failed.
+    pub not_passed: BTreeMap<&'static str, u64>,
     /// Generated audio end minus the newest picture's time.
     pub audio_minus_video_min_us: Option<i64>,
     pub audio_minus_video_max_us: Option<i64>,
@@ -429,6 +438,15 @@ impl Default for Recorder {
         Self::new(timing)
     }
 }
+/// Counts of songs that go out in their own pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Passed {
+    pub segments: u64,
+    pub copied: u64,
+    pub parts: u64,
+    pub composed: u64,
+}
+
 impl Recorder {
     pub fn new(timing: bool) -> Self {
         Self {
@@ -636,6 +654,18 @@ impl Recorder {
             let now = Self::now(s);
             field(&mut s.report.milestones).get_or_insert(now);
         });
+    }
+    /// A song that goes out in its own pictures, since the last call.
+    pub fn passed(&self, more: Passed) {
+        self.with(|s| {
+            s.report.passed_segments += more.segments;
+            s.report.passed_pictures += more.copied;
+            s.report.composed_parts += more.parts;
+            s.report.composed_pictures += more.composed;
+        });
+    }
+    pub fn not_passed(&self, reason: &'static str) {
+        self.with(|s| *s.report.not_passed.entry(reason).or_default() += 1);
     }
     pub fn first_keyframe(&self) {
         self.mark(|m| &mut m.first_keyframe_ms);

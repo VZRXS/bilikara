@@ -24,6 +24,38 @@ pub(crate) struct Unit {
     pts_us: i64,
     dts_us: i64,
 }
+impl Default for Unit {
+    fn default() -> Self {
+        Self {
+            data: std::ptr::null(),
+            size: 0,
+            key: 0,
+            pts_us: 0,
+            dts_us: 0,
+        }
+    }
+}
+impl Unit {
+    /// A picture the companion handed out; `None` at the end.
+    ///
+    /// # Safety
+    /// `data` must be valid for `size` bytes.
+    pub(crate) unsafe fn take(self) -> Result<Option<EncodedUnit>, ProbeError> {
+        if self.size == 0 {
+            return Ok(None);
+        }
+        if self.data.is_null() || self.pts_us < self.dts_us {
+            return Err(backend_error("invalid picture"));
+        }
+        let data = unsafe { std::slice::from_raw_parts(self.data, self.size as usize) };
+        Ok(Some(EncodedUnit {
+            data: data.to_vec(),
+            key: self.key == 1,
+            pts_us: self.pts_us,
+            dts_us: self.dts_us,
+        }))
+    }
+}
 type Next = extern "C" fn(*mut c_void, *mut Unit) -> i32;
 type Overlay = extern "C" fn(*mut c_void, *mut u64, *mut u8, u32, u32, *mut OverlayRegions) -> i32;
 type Observe = extern "C" fn(*mut c_void, u32, u32, u32, *const ResultData);
@@ -227,6 +259,7 @@ pub(super) struct VideoState<'a, 'f> {
     kind: u32,
     width: u32,
     height: u32,
+    long_gops: bool,
     next: Option<NextUnit<'a>>,
     /// Borrowed by C until the following call.
     current: Option<EncodedUnit>,
@@ -235,12 +268,17 @@ pub(super) struct VideoState<'a, 'f> {
 }
 impl<'a, 'f> VideoState<'a, 'f> {
     pub(super) fn new(video: CompositeVideo<'a>, failed: &'f AtomicBool) -> Self {
+        let mut long = false;
         let (kind, width, height, next) = match video {
             CompositeVideo::External {
                 width,
                 height,
+                long_gops,
                 next,
-            } => (KIND_EXTERNAL, width, height, Some(next)),
+            } => {
+                long = long_gops;
+                (KIND_EXTERNAL, width, height, Some(next))
+            }
             CompositeVideo::Transcode {
                 codec,
                 width,
@@ -259,6 +297,7 @@ impl<'a, 'f> VideoState<'a, 'f> {
             kind,
             width,
             height,
+            long_gops: long,
             next,
             current: None,
             failed,
@@ -296,15 +335,7 @@ extern "C" fn video_next(opaque: *mut c_void, unit: *mut Unit) -> i32 {
                         dts_us: u.dts_us,
                     }
                 }
-                None => {
-                    *out = Unit {
-                        data: std::ptr::null(),
-                        size: 0,
-                        key: 0,
-                        pts_us: 0,
-                        dts_us: 0,
-                    }
-                }
+                None => *out = Unit::default(),
             }
             0
         }
@@ -416,7 +447,7 @@ pub(super) fn request(
         encoder: options.encoder.map_or(0, Encoder::wire),
         sps: options.sps,
         stall_ms: options.stall_ms,
-        allow: u32::from(options.nv12),
+        allow: u32::from(options.nv12) | u32::from(video.long_gops) << 1,
         level: options.place.level.wire(),
         adapter: options.place.second.into(),
         end_us,

@@ -19,6 +19,13 @@ bm_stretch_prime_v1
 bm_stretch_process_v1
 bm_l2_info_v1
 bm_live_l2_v1
+bm_l2_video_open_v1
+bm_l2_video_next_v1
+bm_l2_video_close_v1
+bm_copy_open_v1
+bm_copy_next_v1
+bm_copy_key_v1
+bm_copy_close_v1
 bm_local_pcm_open_v1
 bm_local_pcm_read_v1
 bm_local_pcm_end_v1

@@ -1,6 +1,8 @@
 /* Synchronous, descriptor-only P1 copy pipeline. FFmpeg 9.0.1 public APIs.
  * Rust owns cancellation, pacing, bounded queues, reader leases and HTTP. */
 #include <libavcodec/bsf.h>
+#include <libavutil/display.h>
+#include <math.h>
 
 typedef struct LiveInput {
     Call call;
@@ -120,6 +122,14 @@ static int live_read(LiveInput *in) {
         pts < -INT64_C(604800000000) || pts > INT64_C(604800000000) ||
         duration < 0 || duration > 4000000) return AVERROR_INVALIDDATA;
     return 1;
+}
+/* Degrees clockwise that the pictures of a track still have to turn. */
+static uint32_t live_rotation(const AVCodecParameters *par) {
+    const AVPacketSideData *side = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (!side || side->size < 9 * sizeof(int32_t)) return 0;
+    /* libav turns counterclockwise; a flip alone reports no angle. */
+    const double degrees = -av_display_rotation_get((const int32_t *)side->data);
+    return degrees == degrees ? (uint32_t)(((int)lrint(degrees / 90) % 4 + 4) % 4 * 90) : 0;
 }
 static int64_t live_time(const LiveInput *in, int64_t ticks) {
     return av_rescale_q(ticks, in->format->streams[0]->time_base, AV_TIME_BASE_Q);
@@ -320,7 +330,7 @@ static uint32_t live_mux(const BmLiveRequest *q, const BmL1Request *l1,
         /* Only enforce the cadence of our own L2 encoder. Copied video
          * interleaves packet by packet with audio regardless of key spacing.
          * Live retention and pacing remain bounded by the caller. */
-        if (l2 && !index && dts - last_key > 4000000) { status = BM_UNSUPPORTED_LAYOUT; goto done; }
+        if (l2 && !(l2->allow & BM_L2_ALLOW_LONG_GOPS) && !index && dts - last_key > 4000000) { status = BM_UNSUPPORTED_LAYOUT; goto done; }
         if (!index && filter) {
             ret = av_bsf_send_packet(filter, p);
             if (ret < 0) goto failed;
@@ -370,6 +380,112 @@ done:
     return BM_OK;
 }
 uint32_t bm_live_ts_v1(const BmLiveRequest *q,BmLiveResult *r) { return live_mux(q,NULL,NULL,NULL,r); }
+
+/* The same copied pictures, handed out one by one (probe.h). */
+typedef struct {
+    BmRequest request;
+    LiveInput in;       /* .packet: the next picture, unless .in.eof */
+    AVBSFContext *filter;
+    AVPacket *unit;     /* what the caller reads */
+} LiveCopy;
+void bm_copy_close_v1(void *copy) {
+    LiveCopy *c = copy;
+    if (!c) return;
+    av_packet_free(&c->unit);
+    av_bsf_free(&c->filter);
+    live_close(&c->in);
+    av_free(c);
+}
+static uint32_t live_copy_open(LiveCopy *c, const BmRequest *video, int64_t start_us, BmCopyInfo *info) {
+    uint32_t status = live_open(&c->in, video, AVMEDIA_TYPE_VIDEO, AV_CODEC_ID_H264, "mov");
+    if (status) return status;
+    c->unit = av_packet_alloc();
+    if (!c->unit) return BM_BACKEND_FAILURE;
+    AVStream *stream = c->in.format->streams[0];
+    if (start_us > 0) {
+        int ret = av_seek_frame(c->in.format, 0, av_rescale_q(start_us, AV_TIME_BASE_Q, stream->time_base), AVSEEK_FLAG_BACKWARD);
+        if (ret < 0) return error_status(ret);
+    }
+    int ret;
+    do { ret = live_read(&c->in); } while (ret > 0 && !(c->in.packet->flags & AV_PKT_FLAG_KEY));
+    if (ret <= 0) return ret < 0 && interrupted(&c->in.call) ? BM_CANCELLED : BM_INVALID_MEDIA;
+    ret = av_bsf_alloc(av_bsf_get_by_name("h264_mp4toannexb"), &c->filter);
+    if (ret >= 0) ret = avcodec_parameters_copy(c->filter->par_in, stream->codecpar);
+    if (ret < 0) return error_status(ret);
+    c->filter->time_base_in = stream->time_base;
+    ret = av_bsf_init(c->filter);
+    if (ret < 0) return error_status(ret);
+    const AVCodecParameters *par = stream->codecpar;
+    const int64_t rate = par->bit_rate > 0 ? par->bit_rate : c->in.format->bit_rate;
+    *info = (BmCopyInfo){
+        .schema = 1, .size = sizeof(*info), .width = (uint32_t)par->width, .height = (uint32_t)par->height,
+        .profile = par->profile & 0xff, .level = par->level, .rotation = live_rotation(par),
+        .full_range = par->color_range == AVCOL_RANGE_JPEG || par->format == AV_PIX_FMT_YUVJ420P,
+        .chroma_420_8bit = par->format == AV_PIX_FMT_YUV420P || par->format == AV_PIX_FMT_YUVJ420P,
+        .bit_rate = (uint32_t)av_clip64(rate, 0, 256000000),
+        .start_us = live_time(&c->in, c->in.packet->pts),
+        .reorder_us = live_time(&c->in, c->in.packet->pts) - live_time(&c->in, c->in.packet->dts)};
+    return par->width > 0 && par->height > 0 ? BM_OK : BM_INVALID_MEDIA;
+}
+uint32_t bm_copy_open_v1(const BmRequest *video, int64_t start_us, BmCopyInfo *info, void **copy) {
+    BmLiveInfo live;
+    if (copy) *copy = NULL;
+    if (!video || !video->cancelled || !info || info->size != sizeof(*info) || !copy ||
+        start_us < 0 || start_us > INT64_C(21600000000)) return BM_INVALID_REQUEST;
+    if (bm_live_info_v1(sizeof(live), &live)) return BM_UNAVAILABLE;
+    LiveCopy *c = av_mallocz(sizeof(*c));
+    if (!c) return BM_BACKEND_FAILURE;
+    c->request = *video;
+    const uint32_t status = live_copy_open(c, &c->request, start_us, info);
+    if (status) bm_copy_close_v1(c); else *copy = c;
+    return status;
+}
+static int live_copy_read_at(LiveCopy *c, int64_t dts) {
+    int ret = av_seek_frame(c->in.format, 0, dts, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
+    c->in.eof = 0;
+    if (ret >= 0) ret = live_read(&c->in);
+    /* The demuxer takes that for a shown time and stops a few pictures before. */
+    while (ret > 0 && c->in.packet->dts < dts) ret = live_read(&c->in);
+    return ret > 0 && c->in.packet->dts != dts ? AVERROR_INVALIDDATA : ret;
+}
+uint32_t bm_copy_key_v1(void *copy, int64_t from_us, int64_t *shown_us) {
+    LiveCopy *c = copy;
+    if (!c || !shown_us) return BM_INVALID_REQUEST;
+    *shown_us = INT64_MAX;
+    AVStream *stream = c->in.format->streams[0];
+    const int count = avformat_index_get_entries_count(stream), ended = c->in.eof;
+    const int64_t next = ended ? 0 : c->in.packet->dts;
+    int ret = 1, moved = 0;
+    /* The index has decoding times only, and how much later a key picture is
+     * shown differs from one to the next: read it. */
+    for (int n = 0; n < count && ret > 0 && *shown_us == INT64_MAX; ++n) {
+        const AVIndexEntry *entry = avformat_index_get_entry(stream, n);
+        if (!entry || !(entry->flags & AVINDEX_KEYFRAME) || live_time(&c->in, entry->timestamp) < from_us - 2 * AV_TIME_BASE) continue;
+        moved = 1;
+        ret = live_copy_read_at(c, entry->timestamp);
+        if (ret > 0 && live_time(&c->in, c->in.packet->pts) >= from_us) *shown_us = live_time(&c->in, c->in.packet->pts);
+    }
+    if (moved && ended) { av_packet_unref(c->in.packet); c->in.eof = 1; }
+    else if (moved && ret > 0) ret = live_copy_read_at(c, next);
+    return ret > 0 ? BM_OK : ret < 0 && !interrupted(&c->in.call) ? error_status(ret) : ret ? BM_CANCELLED : BM_INVALID_MEDIA;
+}
+uint32_t bm_copy_next_v1(void *copy, BmVideoUnit *unit) {
+    LiveCopy *c = copy;
+    if (!c || !unit) return BM_INVALID_REQUEST;
+    *unit = (BmVideoUnit){0};
+    av_packet_unref(c->unit);
+    if (interrupted(&c->in.call)) return BM_CANCELLED;
+    if (c->in.eof) return BM_OK;
+    int ret = av_bsf_send_packet(c->filter, c->in.packet);
+    if (ret >= 0) ret = av_bsf_receive_packet(c->filter, c->unit);
+    const int key = ret >= 0 && c->unit->flags & AV_PKT_FLAG_KEY;
+    if (key) ret = live_parameter_sets(c->unit, c->filter->par_out->extradata, c->filter->par_out->extradata_size);
+    if (ret < 0) return error_status(ret);
+    *unit = (BmVideoUnit){.data = c->unit->data, .size = (uint32_t)c->unit->size, .key = (uint32_t)key,
+        .pts_us = live_time(&c->in, c->unit->pts), .dts_us = live_time(&c->in, c->unit->dts)};
+    ret = live_read(&c->in);
+    return ret < 0 ? interrupted(&c->in.call) ? BM_CANCELLED : error_status(ret) : BM_OK;
+}
 
 uint32_t bm_live_check_v1(const BmRequest *q, uint32_t size, BmLiveCheck *r) {
     if (!q || !q->cancelled || !r || size!=sizeof(*r)) return BM_INVALID_REQUEST;

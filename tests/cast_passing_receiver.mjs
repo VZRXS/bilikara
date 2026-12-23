@@ -1,0 +1,62 @@
+// Songs in their own pictures inside one composited stream, over the actual
+// Host and endpoint. The receiver only captures bytes; tests/cast_l1.test.mjs
+// compares the pictures in them with the song's.
+import assert from 'node:assert/strict';
+import {writeFileSync} from 'node:fs';
+import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fixture} from './cast_receiver_support.mjs';
+import {waitFor} from './native_host_support.mjs';
+
+const home = process.env.BILIKARA_TEST_CAST_HOME;
+const f = await fixture({vendor: true, maxMediaBytes: 64 * 1024 * 1024});
+try {
+  await f.connect();
+  let s = await f.status('streaming');
+  const device = s.cast.selected;
+  await f.client.api('/api/player/advance-delay', {delay_seconds: 1});
+  // The Rust side marks the receiver as one that follows every change.
+  await waitFor(async () => (await f.state()).cast.profiles[device]?.tested?.size_change === true, 'the tested receiver');
+  const choose = async picture => {
+    const before = f.uri;
+    s = await f.state();
+    await f.client.api('/api/cast/command', {command: 'cast.set_device_picture', device_key: device, revision: s.revision, picture});
+    s = await waitFor(async () => { const s = await f.state(); return s.media_output.pipeline_level === 'L2' && f.uri !== before && !s.media_output.busy && s; }, `the ${picture} show`, 30000);
+    assert.equal(s.media_output.picture, picture);
+    assert.equal(s.cast.devices[device].picture, picture);
+    assert.equal(s.cast.devices[device].delivery_locked, picture);
+    return f.uri;
+  };
+  const report = async () => (await f.client.api('/api/cast/report')).diagnostics.cast.output;
+  const captured = {};
+
+  const songs = await choose('transitions');
+  await delay(1500);
+  await f.command('seek-absolute', {target_seconds: 3.3}); // between two key pictures
+  await delay(2500);
+  await f.command('pause'); await f.status('paused');
+  await delay(1200);
+  await f.command('play'); await f.status('streaming');
+  await delay(1500);
+  const first = (await f.state()).current_item.id;
+  await f.command('next-track', {expected_queue_version: (await f.state()).queue_version});
+  await waitFor(async () => (await f.state()).current_item?.id !== first, 'the next song');
+  await delay(5000);
+  captured.transitions = (await report()).composite_pipeline;
+
+  // The same receiver with notices: composed only while one is on the screen.
+  const notices = await choose('composited');
+  assert.notEqual(notices, songs);
+  await delay(1000);
+  await f.client.api('/api/cast/overlay', {toast: {key: 'k', label: '新点歌', title: 'Passing fixture', expires_at: Date.now() + 1500}, feedback: []});
+  await delay(8500); // long enough for the place where the file breaks off
+  captured.composited = (await report()).composite_pipeline;
+  assert.equal(f.registrations, 1);
+  await f.disconnect();
+  for (const [name, uri] of [['transitions', songs], ['composited', notices]]) {
+    const show = await waitFor(() => f.media.find(m => m.uri === uri), `the complete ${name} capture`, 30000);
+    writeFileSync(path.join(home, `${name}.ts`), show.bytes);
+  }
+  writeFileSync(path.join(home, 'passing.json'), JSON.stringify(captured));
+  process.stdout.write('node-receiver-ok\n');
+} finally { await f.close(); }

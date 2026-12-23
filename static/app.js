@@ -1112,7 +1112,7 @@ function maybeShowIncomingRequestToast(previousData, nextData) {
 // expires entries itself; only content changes are posted.
 function castCompositedActive() {
   const output = state.data?.media_output;
-  return output?.picture === "composited" && !output.composite_reason
+  return ["composited", "transitions"].includes(output?.picture) && !output.composite_reason
     && (output.target === "purek" || output.requested_target === "purek");
 }
 function castOverlayText(value, max) {

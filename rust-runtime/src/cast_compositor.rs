@@ -177,6 +177,8 @@ pub fn capability() -> Option<&'static str> {
     COMPOSITOR.get().map(|c| c.name())
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod fixture_encoder;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

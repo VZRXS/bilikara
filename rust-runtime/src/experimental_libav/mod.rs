@@ -17,6 +17,14 @@ mod wire;
 pub mod cast_mux;
 /// Pure developer comparison semantics; never consulted by normal media work.
 pub mod comparison;
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+))]
+pub mod copied;
 pub mod ear_audio;
 pub mod live_audio;
 pub mod live_ts;

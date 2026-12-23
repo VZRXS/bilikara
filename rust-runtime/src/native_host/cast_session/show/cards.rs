@@ -277,6 +277,7 @@ fn card(
         Video::External(_) => CompositeVideo::External {
             width,
             height,
+            long_gops: false,
             next: &mut next,
         },
         Video::Transcode(codec) => CompositeVideo::Transcode {

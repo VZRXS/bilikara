@@ -18,6 +18,8 @@ pub enum CompositeVideo<'a> {
     External {
         width: u32,
         height: u32,
+        /// Key pictures may be more than four seconds apart.
+        long_gops: bool,
         /// Blocks until the next unit; `None` ends the stream.
         next: &'a mut dyn FnMut() -> Result<Option<EncodedUnit>, ProbeError>,
     },

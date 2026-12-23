@@ -70,6 +70,9 @@ pub(crate) struct Profile {
     pub anyway: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bit_rate: Option<u32>,
+    /// Only the screens between songs are composited (`Picture::Transitions`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub transitions: bool,
     pub used: i64,
     /// The receiver has no lasting identity: for this run only.
     #[serde(skip)]
@@ -88,6 +91,8 @@ impl Profile {
         };
         [
             ("composited", evidence.composited),
+            // It needs the same screens, only fewer of them.
+            ("transitions", evidence.composited),
             ("live", evidence.any_live()),
             ("file", evidence.file),
         ]
@@ -157,7 +162,7 @@ impl Profiles {
                 "counts": t.valid(now), "composited": t.composited,
                 "size_change": t.size_change, "live": t.live, "file": t.file, "mp4": t.mp4})
         });
-        serde_json::json!({"tested": test, "anyway": profile.anyway, "bit_rate": profile.bit_rate()})
+        serde_json::json!({"tested": test, "anyway": profile.anyway, "bit_rate": profile.bit_rate(), "transitions": profile.transitions})
     }
 
     /// For the Host page: answers that still count, by receiver.
