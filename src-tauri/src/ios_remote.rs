@@ -2,7 +2,7 @@
 //! A new ephemeral WKWebView owns no Host user scripts, message handlers,
 //! bootstrap token, native HTTP client, Tauri IPC, or persistent cookie store.
 use crate::{
-    ios_bridge_policy::{HostFramePolicy, RemoteOptions, RemoteTheme},
+    ios_bridge_policy::{HostFramePolicy, RemoteOptions, RemoteTheme, qr_web_url},
     ios_platform::{HostWebView, reply_data},
     ios_remote_policy::RemoteTarget,
 };
@@ -11,14 +11,16 @@ use block2::{DynBlock, RcBlock};
 use objc2::{
     DefinedClass, MainThreadOnly, Message, define_class, msg_send,
     rc::{Retained, Weak},
-    runtime::{AnyObject, NSObject, ProtocolObject},
+    runtime::{AnyObject, Bool, NSObject, ProtocolObject},
     sel,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSError, NSHTTPURLResponse, NSNotificationCenter, NSObjectProtocol,
-    NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSTimer, NSURL, NSURLRequest,
+    MainThreadMarker, NSDictionary, NSError, NSHTTPURLResponse, NSNotificationCenter,
+    NSObjectProtocol, NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSTimer, NSURL,
+    NSURLRequest,
 };
 use objc2_ui_kit::{
+    UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle, UIApplication,
     UIButton, UIButtonType, UIColor, UIContentSizeCategoryAdjusting, UIControlEvents,
     UIControlState, UIFont, UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage, UILabel,
     UIModalPresentationStyle, UIResponder, UISceneActivationState, UIScrollView,
@@ -26,8 +28,8 @@ use objc2_ui_kit::{
 };
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKUserContentController, WKWebViewConfiguration,
-    WKWebsiteDataStore,
+    WKNavigationResponsePolicy, WKNavigationType, WKUIDelegate, WKUserContentController,
+    WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -67,6 +69,11 @@ impl Language {
                 "招待の有効期限が切れました。Host に戻り、新しいコードを読み取ってください。"
             }
             (_, "expired") => "邀请已过期，请返回 Host 扫描新二维码。",
+            (Self::Chinese, "ok") => "确定",
+            (_, "ok") => "OK",
+            (Self::English, "cancel") => "Cancel",
+            (Self::Japanese, "cancel") => "キャンセル",
+            (_, "cancel") => "取消",
             (Self::English, "blocked") => "This link cannot open inside Remote.",
             (Self::Japanese, "blocked") => "このリンクは Remote 内では開けません。",
             (_, "blocked") => "此链接不能在点歌台内打开。",
@@ -166,7 +173,14 @@ fn notify_closed_waiter() {
     }
 }
 
+/// A question of the page. WebKit needs exactly one answer to each.
+struct Question {
+    panel: Retained<UIAlertController>,
+    answer: RcBlock<dyn Fn(Bool)>,
+}
+
 struct RemoteIvars {
+    question: RefCell<Option<Question>>,
     page: Retained<HostWebView>,
     close: Retained<UIButton>,
     reload: Retained<UIButton>,
@@ -195,6 +209,7 @@ define_class!(
     struct RemoteController;
     unsafe impl NSObjectProtocol for RemoteController {}
     unsafe impl WKNavigationDelegate for RemoteController {}
+    unsafe impl WKUIDelegate for RemoteController {}
     impl RemoteController {
         #[unsafe(method(viewDidLayoutSubviews))]
         fn layout(&self) {
@@ -279,11 +294,19 @@ define_class!(
             let allowed = current && unsafe { action.request().URL().and_then(|url| url.absoluteString()) }
                 .is_some_and(|url| self.ivars().target.allows_document(&url.to_string(), main));
             decide.call((if allowed { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
+            if current && !allowed && self.open_link(action) { return; }
             if current && !allowed && unsafe {action.sourceFrame().is_some_and(|frame|frame.isMainFrame())} {
                 self.ivars().status.setText(Some(&NSString::from_str(self.ivars().language.text("blocked"))));
                 self.ivars().notice.setHidden(false);
                 if let Some(root)=self.view(){root.setNeedsLayout();}
             }
+        }
+        // Without this delegate WebKit answers every confirm() with Cancel.
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(&self, page: &HostWebView, message: &NSString, _frame: &AnyObject,
+            answer: &DynBlock<dyn Fn(Bool)>) {
+            if std::ptr::eq(page, &*self.ivars().page) { self.ask(message, answer.copy()); }
+            else { answer.call((Bool::NO,)); }
         }
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn response(&self, page: &HostWebView, response: &WKNavigationResponse,
@@ -516,6 +539,10 @@ impl RemoteController {
                 .setJavaScriptCanOpenWindowsAutomatically(false);
             let _: () = msg_send![&configuration, setAllowsInlineMediaPlayback: true];
             let _: () = msg_send![&configuration, setAllowsPictureInPictureMediaPlayback: false];
+            // The same mark as the Android App's Remote: this view cannot save
+            // files, so the page leaves out its export button.
+            configuration
+                .setApplicationNameForUserAgent(Some(&NSString::from_str("bilikaraRemoteMode/1")));
             let page: Retained<HostWebView> = msg_send![HostWebView::alloc(mtm), initWithFrame: rect(0.0,0.0,1.0,1.0), configuration: &*configuration];
             let _: () = msg_send![&page, setAllowsBackForwardNavigationGestures: false];
             let close = UIButton::buttonWithType(UIButtonType::System, mtm);
@@ -562,6 +589,7 @@ impl RemoteController {
             let bottom = UIView::new(mtm);
             page.setOpaque(false);
             let value = Self::alloc(mtm).set_ivars(RemoteIvars {
+                question: RefCell::new(None),
                 page,
                 close,
                 reload,
@@ -604,8 +632,94 @@ impl RemoteController {
             );
             let delegate = ProtocolObject::<dyn WKNavigationDelegate>::from_ref(&*controller);
             let _: () = msg_send![&controller.ivars().page, setNavigationDelegate: delegate];
+            let delegate = ProtocolObject::<dyn WKUIDelegate>::from_ref(&*controller);
+            let _: () = msg_send![&controller.ivars().page, setUIDelegate: delegate];
             controller
         }
+    }
+    /// Web links leave for the system browser; the peer's page never navigates
+    /// this view, and only a tapped link of its main frame counts.
+    fn open_link(&self, action: &WKNavigationAction) -> bool {
+        if !self.ivars().visible.get() || self.ivars().question.borrow().is_some() {
+            return false;
+        }
+        let url = unsafe {
+            if action.navigationType() != WKNavigationType::LinkActivated
+                || action.shouldPerformDownload()
+                || !action
+                    .sourceFrame()
+                    .is_some_and(|frame| frame.isMainFrame())
+            {
+                return false;
+            }
+            action.request().URL().and_then(|url| url.absoluteString())
+        };
+        let Some(url) = url
+            .and_then(|url| qr_web_url(&url.to_string()))
+            .filter(|url| url.scheme() == "https")
+            .and_then(|url| NSURL::URLWithString(&NSString::from_str(url.as_str())))
+        else {
+            return false;
+        };
+        unsafe {
+            UIApplication::sharedApplication(MainThreadMarker::from(self))
+                .openURL_options_completionHandler(&url, &NSDictionary::new(), None);
+        }
+        true
+    }
+    fn ask(&self, message: &NSString, answer: RcBlock<dyn Fn(Bool)>) {
+        if self.ivars().closing.get()
+            || !self.ivars().visible.get()
+            || self.presentedViewController().is_some()
+            || self.ivars().question.borrow().is_some()
+        {
+            answer.call((Bool::NO,));
+            return;
+        }
+        let mtm = MainThreadMarker::from(self);
+        let language = self.ivars().language;
+        let panel = UIAlertController::alertControllerWithTitle_message_preferredStyle(
+            None,
+            Some(message),
+            UIAlertControllerStyle::Alert,
+            mtm,
+        );
+        for (key, style, value) in [
+            ("cancel", UIAlertActionStyle::Cancel, false),
+            ("ok", UIAlertActionStyle::Default, true),
+        ] {
+            let controller = Weak::new(self);
+            let chosen = RcBlock::new(move |_: std::ptr::NonNull<UIAlertAction>| {
+                if let Some(controller) = controller.load() {
+                    controller.answer(value, false);
+                }
+            });
+            panel.addAction(&UIAlertAction::actionWithTitle_style_handler(
+                Some(&NSString::from_str(language.text(key))),
+                style,
+                Some(&chosen),
+                mtm,
+            ));
+        }
+        *self.ivars().question.borrow_mut() = Some(Question {
+            panel: panel.clone(),
+            answer,
+        });
+        self.presentViewController_animated_completion(&panel, true, None);
+    }
+    /// Gives the one answer. A panel still on screen would make the dismissal
+    /// of this controller close only that panel, so it goes first.
+    fn answer(&self, value: bool, dismiss: bool) {
+        let question = self.ivars().question.borrow_mut().take();
+        let Some(question) = question else {
+            return;
+        };
+        if dismiss {
+            question
+                .panel
+                .dismissViewControllerAnimated_completion(false, None);
+        }
+        question.answer.call((Bool::new(value),));
     }
     fn load(&self) {
         if self.ivars().closing.get() {
@@ -615,6 +729,7 @@ impl RemoteController {
             self.failure("expired");
             return;
         }
+        self.answer(false, true);
         self.stop_sampling();
         self.ivars().ready.set(false);
         self.ivars().failed.set(false);
@@ -641,6 +756,7 @@ impl RemoteController {
         if self.ivars().closing.get() {
             return;
         }
+        self.answer(false, true);
         self.stop_sampling();
         self.ivars().ready.set(false);
         self.ivars().failed.set(true);
@@ -883,6 +999,7 @@ fn prepared(document: &str, id: u32, result: Result<RemoteTarget, &'static str>)
                 id,
                 Some(serde_json::json!({"status":"presented"})),
             );
+            crate::ios_platform::keep_awake(false);
             page.load();
         } else {
             fail_and_close(&ready_document, id, "ios_remote_present");
@@ -935,11 +1052,14 @@ fn close(document: &str, id: u32, notify: bool) {
                 let _:()=msg_send![&controller.ivars().page,setAllMediaPlaybackSuspended:true,completionHandler:done];
             }
         }
-        Some((session.client.clone(),session.options.clone()))
+        Some((session.client.clone(),session.options.clone(),session.controller.clone()))
     });
-    let Some((client, options)) = work else {
+    let Some((client, options, controller)) = work else {
         return;
     };
+    if let Some(controller) = controller {
+        controller.answer(false, true);
+    }
     let worker_document = document.to_owned();
     let worker = std::thread::Builder::new()
         .name("bilikara-ios-remote-return".into())
@@ -1002,6 +1122,8 @@ fn released(document: &str, id: u32, result: Result<serde_json::Value, &'static 
         unsafe {
             let delegate: Option<&ProtocolObject<dyn WKNavigationDelegate>> = None;
             let _: () = msg_send![&controller.ivars().page,setNavigationDelegate:delegate];
+            let delegate: Option<&ProtocolObject<dyn WKUIDelegate>> = None;
+            let _: () = msg_send![&controller.ivars().page,setUIDelegate:delegate];
         }
         if controller.presentingViewController().is_some()
             && controller
@@ -1032,6 +1154,7 @@ fn finish(document: &str, id: u32, result: Option<serde_json::Value>) {
     let Some(session) = session else {
         return;
     };
+    crate::ios_platform::keep_awake(true);
     let Some(host) = session.host.load() else {
         notify_closed_waiter();
         return;

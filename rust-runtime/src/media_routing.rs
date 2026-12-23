@@ -47,12 +47,17 @@ pub(crate) fn local_playback_companion() -> Option<&'static Path> {
     capability(CONFIGURATION.get()?).ok()
 }
 
+/// iOS registers its signed framework separately from the default cache
+/// normalizer, so the configured companion is never set there.
 #[cfg(feature = "native-host")]
 pub(crate) fn output_companion() -> Option<&'static Path> {
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(target_os = "ios")]
+    return crate::native_host::ios_media_companion().ok();
+    #[cfg(any(target_os = "android", all(test, not(target_os = "ios"))))]
     if crate::native_host::android_media::capability().is_some_and(|c| !c.cast || !c.l1) {
         return None;
     }
+    #[cfg(not(target_os = "ios"))]
     capability(CONFIGURATION.get()?).ok()
 }
 

@@ -23,3 +23,5 @@ bm_local_pcm_open_v1
 bm_local_pcm_read_v1
 bm_local_pcm_end_v1
 bm_local_pcm_close_v1
+bm_ear_info_v1
+bm_ear_audio_v1

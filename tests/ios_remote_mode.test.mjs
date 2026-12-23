@@ -154,6 +154,11 @@ test('isolated native Remote uses ephemeral WK storage and no Host script or mes
   assert.match(native,/controller.stop_sampling\(\)/);
   assert.match(native,/targetFrame\(\).*isMainFrame/s);
   assert.match(native,/isForMainFrame\(\).*canShowMIMEType/s);
+  // The mark of a Remote view without file downloads, known to every peer Host since the Android App.
+  assert.match(native,/setApplicationNameForUserAgent\(Some\(&NSString::from_str\("bilikaraRemoteMode\/1"\)\)\)/);
+  // Only a tapped https link of the main frame leaves, for the system browser.
+  assert.match(native,/WKNavigationType::LinkActivated/);
+  assert.match(native,/qr_web_url\(&url\.to_string\(\)\)\)\s*\.filter\(\|url\| url\.scheme\(\) == "https"\)/);
   const navigation=readFileSync(new URL('../src-tauri/src/mobile_navigation.rs',import.meta.url),'utf8');
   assert.match(navigation,/matches!\(url\.path\(\), "\/" \| "\/index\.html"\)/);
 });

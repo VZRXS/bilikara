@@ -497,9 +497,6 @@ fn add(
     };
     let (cookie, default_audio_track) = with_app(|app| {
         let snapshot = app.native_core_snapshot()?;
-        if !context.desktop {
-            api::queue_space(snapshot.playlist.len())?;
-        }
         Ok((
             app.native().cookie.clone(),
             snapshot.player_settings.default_audio_track,
@@ -521,9 +518,6 @@ fn add(
     let (result, accepted_item) = with_app(|app| {
         if context.stop.load(Ordering::Acquire) {
             return Err(ApiError::new(503, "stopped", "Host 已停止"));
-        }
-        if !context.desktop {
-            api::queue_space(app.native_core_snapshot()?.playlist.len())?;
         }
         let reset_av_delay = app.native().cache_policy.reset_offset_on_next;
         let result = app.native_execute(AppStateRequest::CompleteInternetRemotePlaylistAdd {

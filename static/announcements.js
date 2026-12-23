@@ -220,8 +220,7 @@
       canOpen: () => !document.hidden && !document.fullscreenElement && !state.data?.session_flags?.startup_choice_pending
         && !Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"], dialog[open]')).some(el => el.id !== "announcements-modal" && el.getClientRects().length),
       windowBridge: () => root.BilikaraHostWindow,
-      // Keep the native Host on its playback page; use the same platform
-      // adapter and deferred Android-link behavior as the rest of the app.
+      // The system browser opens it; the native Host stays on its playback page.
       openLink: href => openExternalUrl(href),
     });
     void root.BilikaraAnnouncements.sync();

@@ -203,7 +203,7 @@
       el("[data-test-start]").className = test.report_available ? 'toolbar-button' : 'next-button';
       el("[data-test-start]").dataset.testText = test.report_available ? 'retest' : 'start';
       el("[data-test-start]").textContent = labelText(test.report_available ? 'retest' : 'start');
-      for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !test.report_available || test.handoff_available || (name === "share" && typeof adapter.shareReport !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
+      for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !test.report_available || test.handoff_available || (name !== "copy" && typeof adapter[`${name}Report`] !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
       for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("cast.working"); }
       if (test.report_available && !running && reportKey !== String(test.generation) && !loadingReport) void loadReport(test.generation);
       const row = report?.diagnostics?.cast_self_test?.conclusion?.decision_row;

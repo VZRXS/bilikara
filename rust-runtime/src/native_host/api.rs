@@ -5,17 +5,6 @@ use crate::app_state::{
 };
 use crate::native_video::{NativeVideoRequest, fetch_native_video};
 
-pub(super) fn queue_space(length: usize) -> Result<(), ApiError> {
-    if length >= 200 {
-        return Err(ApiError::new(
-            429,
-            "queue_full",
-            "此 Beta 点歌列表最多 200 首",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn video_error(error: crate::native_video::NativeVideoError) -> ApiError {
     let mut api = ApiError::new(
         if error.binding.is_some() { 409 } else { 400 },
@@ -353,9 +342,6 @@ pub(super) fn dispatch(
                 if snapshot.session_users.is_empty() {
                     return Err(ApiError::invalid("请先添加本场 KTV 用户"));
                 }
-                if !context.desktop {
-                    queue_space(snapshot.playlist.len())?;
-                }
                 let requester = if requester.is_empty() {
                     snapshot.session_users[0].clone()
                 } else {
@@ -408,11 +394,6 @@ pub(super) fn dispatch(
                     "session_changed",
                     "本场 KTV 已更换，请重新点歌",
                 ));
-            }
-            // Other phones can finish metadata I/O first. Recheck admission
-            // under the same lock as AddItem, not only before the HTTP request.
-            if !context.desktop {
-                queue_space(snapshot.playlist.len())?;
             }
             let reset_av_delay = app.native().cache_policy.reset_offset_on_next;
             let result = app.native_execute(AppStateRequest::AddItem {
@@ -832,19 +813,4 @@ pub(super) fn dispatch(
 
 fn unavailable() -> ApiError {
     ApiError::new(501, "native_unavailable", "当前 Rust Host 尚不支持此接口")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bounded_queue_admission_rejects_the_first_overflow_and_larger_values() {
-        assert!(queue_space(0).is_ok());
-        assert!(queue_space(199).is_ok());
-        for length in [200, 201, usize::MAX] {
-            let error = queue_space(length).unwrap_err();
-            assert_eq!(error.status, 429);
-            assert_eq!(error.code, "queue_full");
-        }
-    }
 }

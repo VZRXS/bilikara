@@ -19,7 +19,7 @@ test('cast and compatibility translations retain Unicode and intentional questio
     }
   }
 });
-async function open(t, width = 700, language = 'zh', hasTouch = true, share = false) {
+async function open(t, width = 700, language = 'zh', hasTouch = true, share = false, save = true) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch });
@@ -27,7 +27,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
   const trigger = '<button type="button" class="toolbar-button cast-action" data-cast-compatibility-test></button>';
   await page.setContent(`<style>${read('accent-palette.css')}\n${read('styles.css')}\n${read('ui-surfaces.css')}\n${read('cast-ui.css')}</style><div class="cast-device">${trigger}<button id="cast-close">Close</button></div><button id="cast-open">Manage</button><video id="retained-video"></video>`);
   await page.addScriptTag({ content: read('cast-self-test.js') });
-  await page.evaluate(({ dictionary, language, share }) => {
+  await page.evaluate(({ dictionary, language, share, save }) => {
     const state = { cast: { phase: 'idle', renderers: [{ device_key: 'one', label: 'Living room' }], self_test: {} } };
     const calls = [], pending = new Map(), errors = [], rejections = new Map(), translations = [];
     let copied = '', saved = false;
@@ -39,7 +39,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
       refresh: async () => controller.render(), error: message => errors.push(message),
       post: async (path, payload) => { calls.push({ path, payload }); return new Promise(resolve => pending.set(path.split('/').at(-1), resolve)); },
       getReport: async () => report,
-      saveReport: () => new Promise((resolve, reject) => { rejections.set('save', reject); pending.set('save', result => { saved = result !== 'cancelled'; resolve(result || 'saved'); }); }),
+      saveReport: !save ? null : () => new Promise((resolve, reject) => { rejections.set('save', reject); pending.set('save', result => { saved = result !== 'cancelled'; resolve(result || 'saved'); }); }),
       shareReport: share ? anchor => new Promise((resolve,reject) => {
         calls.push({share:true,anchored:anchor===document.querySelector('[data-test-share]')});
         rejections.set('share',reject);pending.set('share',resolve);
@@ -53,7 +53,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
       copied: () => copied, saved: () => saved,
       timeout() { setTimeout(() => { this.update({ cell: 'file_b', question: true }); }, 60000); },
     };
-  }, { dictionary, language, share });
+  }, { dictionary, language, share, save });
   await page.locator('[data-cast-compatibility-test]').click();
   return page;
 }
@@ -155,6 +155,14 @@ test('save cancellation and failure restore controls without leaking native deta
   assert.deepEqual(await page.evaluate(() => fixture.errors), []);
   assert.equal(await page.locator('[data-test-save]').isDisabled(), false);
   assert.equal(await page.locator('[data-test-share]').isVisible(), false,'share is absent without a platform adapter');
+});
+
+test('a page that cannot save a file offers only copying and system sharing', async t => {
+  const page = await open(t, 360, 'zh', true, true, false);
+  await page.evaluate(() => fixture.update({ generation: 1, report_available: true }));
+  await page.locator('[data-test-share]').waitFor();
+  assert.equal(await page.locator('[data-test-copy]').isVisible(), true);
+  assert.equal(await page.locator('[data-test-save]').isVisible(), false);
 });
 
 test('native report sharing retains its anchor, guards sibling actions and distinguishes cancel/failure', async t => {
