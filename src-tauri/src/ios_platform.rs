@@ -14,7 +14,7 @@ use objc2::{
 use objc2_foundation::{
     MainThreadMarker, NSDictionary, NSError, NSObjectProtocol, NSString, NSURL, ns_string,
 };
-use objc2_ui_kit::{UIApplication, UIResponder, UIView};
+use objc2_ui_kit::{UIApplication, UIResponder, UIScreen, UIView};
 use objc2_web_kit::{
     WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebViewConfiguration,
 };
@@ -155,6 +155,7 @@ define_class!(
                         request.action == "retire",
                     );
                     ivars.back.retire();
+                    dim_screen(None);
                     if let Some(dock) = ivars.dock.borrow_mut().take() {
                         dock.remove();
                     }
@@ -303,6 +304,17 @@ define_class!(
                         &request.document_id,
                         request.id,
                         success.then(|| serde_json::json!({"active":active})),
+                    );
+                    return;
+                }
+                if request.action == "dim-screen" {
+                    let active = request.active.unwrap(); // validated wire shape
+                    let done = dim_screen(active.then_some(&*view));
+                    reply_data(
+                        &view,
+                        &request.document_id,
+                        request.id,
+                        done.then(|| serde_json::json!({"active":active})),
                     );
                     return;
                 }
@@ -497,6 +509,35 @@ pub(crate) fn keep_awake(on: bool) {
     if let Some(mtm) = MainThreadMarker::new() {
         UIApplication::sharedApplication(mtm).setIdleTimerDisabled(on);
     }
+}
+
+thread_local! {
+    static DIMMED: RefCell<Option<(Retained<UIScreen>, f64)>> = const { RefCell::new(None) };
+}
+
+/// Darkens the screen of this view, or gives its brightness back. iOS keeps a
+/// changed brightness for the other apps too, so leaving the app ends it.
+pub(crate) fn dim_screen(view: Option<&HostWebView>) -> bool {
+    if let Some((screen, before)) = DIMMED.take()
+        // Someone may have moved the system slider in the meantime.
+        && screen.brightness() < 0.02
+    {
+        screen.setBrightness(before);
+    }
+    let Some(view) = view else {
+        return true;
+    };
+    let Some(screen) = view
+        .window()
+        .and_then(|window| window.windowScene())
+        .map(|scene| scene.screen())
+    else {
+        return false;
+    };
+    let before = screen.brightness();
+    screen.setBrightness(0.0);
+    DIMMED.set(Some((screen, before)));
+    true
 }
 
 pub(crate) fn install(

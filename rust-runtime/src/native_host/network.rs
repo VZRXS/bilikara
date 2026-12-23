@@ -24,6 +24,8 @@ pub enum RefreshReason {
     AndroidCallback,
     WindowsNotify,
     Switch,
+    /// Back from the background: addresses may have changed meanwhile.
+    Resume,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -76,6 +78,8 @@ impl State {
 
 #[derive(Default)]
 pub(super) struct Control {
+    pub(super) listener: Arc<listener::Health>,
+    pub(super) lifecycle: lifecycle::Log,
     salt: String,
     refresh: Mutex<()>,
     settings: Mutex<()>,
@@ -191,6 +195,7 @@ pub(super) fn ready(context: &Arc<HostContext>) {
         eprintln!("[host-network] could not save listener preferences");
     }
     *ACTIVE.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(context);
+    context.network.lifecycle.recall(&context.directory);
     context.network.ready.store(true, Ordering::Release);
 }
 
@@ -247,6 +252,9 @@ pub(super) fn start_monitor(context: &Arc<HostContext>) -> Result<(), ApiError> 
                 };
                 if ctx.stop.load(Ordering::Acquire) {
                     break;
+                }
+                if ctx.network.ready.load(Ordering::Acquire) {
+                    ctx.network.lifecycle.tick(&ctx.directory, now());
                 }
                 crate::app_state::native_session::pacing::refresh_link();
                 // The private PHY sample doesn't advance the network generation

@@ -205,6 +205,7 @@
       if (result?.active !== active) throw new Error("ios_platform_failed");
       return true;
     },
+    dimScreen: dark => call("dim-screen", {active: dark === true}),
     syncDock: data => call("sync-dock", {dock: data}),
     // Native media control is available only in this admitted Host document.
     nativeMedia: async (method, body) => {

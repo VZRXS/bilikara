@@ -6,7 +6,7 @@ import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_na
 // live media, drafts and pending-operation guards preserved.
 import {watchStateReload} from './browser_state_reload.mjs';
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test, {before} from 'node:test';
@@ -465,6 +465,54 @@ for (const platform of ['android','ios']) test(`${platform} phone subtitles, tit
     }
     await screenshot(page,`phone-toolbar-${platform}`);
   });
+
+test('casting from an iPhone can dim the screen: two idle minutes, one tap back, nothing else pressed',{skip:unavailable,timeout:90000},async t=>{
+  const {page}=await open(t,'ios');
+  await page.clock.install();
+  // The name of a running cast is the Host's own, not one this test makes up.
+  const [,casting]=readFileSync(path.join(root,'rust-runtime/src/native_host/cast_session/projection.rs'),'utf8').match(/"target":if self\.owns_playback \{"(\w+)"\}/);
+  await page.evaluate(casting=>{
+    window.dims=[];window.castTarget=casting;
+    window.BilikaraIosPlatform={...window.BilikaraIosPlatform,dimScreen:async dark=>{dims.push(dark);return {active:dark};}};
+    let data=state.data;
+    Object.defineProperty(state,'data',{configurable:true,set(next){data=next;},get(){if(data?.media_output)data.media_output.target=castTarget;return data;}});
+  },casting);
+  const cover=page.locator('.cast-dim-cover'),toggle=page.locator('#cast-dim-toggle');
+  await page.clock.fastForward(125000);
+  assert.equal(await cover.isVisible(),false,'off until someone chooses it');
+  await go(page,'my');
+  const label=page.locator('label[for="cast-dim-toggle"]');await label.scrollIntoViewIfNeeded();await label.tap();
+  assert.equal(await toggle.getAttribute('aria-checked'),'true');
+  assert.equal(await page.evaluate(()=>localStorage.getItem('bilikara.cast.dim')),'on');
+  for(const [language,width] of [['zh',360],['en',320],['ja',320]]){
+    await page.setViewportSize({width,height:740});await page.evaluate(language=>setLanguage(language),language);
+    const row=await page.locator('#cast-dim-settings').evaluate(n=>{const r=n.getBoundingClientRect(),s=n.querySelector('.cache-preview-switch').getBoundingClientRect(),h=n.querySelector('button').getBoundingClientRect();
+      return {inside:r.left>=0&&r.right<=innerWidth+.5,fits:n.scrollWidth<=n.clientWidth+1,line:Math.abs((s.top+s.bottom)/2-(h.top+h.bottom)/2)<2,text:n.querySelector('span').textContent};});
+    assert.deepEqual([row.inside,row.fits,row.line],[true,true,true],JSON.stringify(row));
+  }
+  await label.scrollIntoViewIfNeeded();await screenshot(page,'ios-cast-dim-option');
+  await page.clock.fastForward(60000);assert.equal(await cover.isVisible(),false);
+  await page.keyboard.press('Shift');
+  await page.clock.fastForward(100000);assert.equal(await cover.isVisible(),false,'input starts the two minutes again');
+  await page.clock.fastForward(30000);assert.equal(await cover.isVisible(),true);
+  assert.deepEqual(await page.evaluate(()=>dims),[true]);
+  assert.deepEqual(await cover.evaluate(n=>{const r=n.getBoundingClientRect();return [r.left,r.top,r.width>=innerWidth,r.height>=innerHeight];}),[0,0,true,true]);
+  const spot=await toggle.evaluate(n=>{const r=n.closest('label').getBoundingClientRect();return {x:r.right-20,y:r.top+r.height/2};});
+  await page.touchscreen.tap(spot.x,spot.y);
+  assert.equal(await cover.isVisible(),false);
+  assert.equal(await toggle.isChecked(),true,'the tap reached nothing below');
+  assert.equal(await page.evaluate(()=>dims.at(-1)),false);
+  await page.clock.fastForward(125000);assert.equal(await cover.isVisible(),true);
+  await page.evaluate(()=>{castTarget='local';});
+  await page.clock.fastForward(6000);assert.equal(await cover.isVisible(),false,'the end of the cast brings the page back');
+  await page.clock.fastForward(125000);assert.equal(await cover.isVisible(),false,'only while casting');
+});
+
+test('other phones and desktops never show the iPhone dimming option',{skip:unavailable,timeout:60000},async t=>{
+  const {page}=await open(t,'android');
+  assert.equal(await page.locator('#cast-dim-settings').isHidden(),true);
+  assert.equal(await page.locator('.cast-dim-cover').count(),0);
+});
 
 for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])test(`${platform} ${channel||'default'} build label and mobile selects retain platform, theme and focus semantics`,
   {skip:unavailable,timeout:90000},async t=>{

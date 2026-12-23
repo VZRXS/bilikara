@@ -91,6 +91,7 @@ impl Request {
                     | "wait-remote-mode-close"
                     | "cancel"
                     | "set-player-fullscreen"
+                    | "dim-screen"
                     | "document"
                     | "retire"
                     | "sync-dock"
@@ -186,7 +187,9 @@ impl Request {
                         .as_deref()
                         .is_some_and(|value| release_page_url(value).is_some())
             }
-            "set-player-fullscreen" => request.active.is_some() && request.url.is_none(),
+            "set-player-fullscreen" | "dim-screen" => {
+                request.active.is_some() && request.url.is_none()
+            }
             _ => request.active.is_none() && request.url.is_none(),
         };
         if !fields_valid
@@ -980,6 +983,11 @@ mod tests {
         document["document_id"] = serde_json::json!("b".repeat(32));
         assert!(session.accept(&parsed(&document)));
         assert!(!session.accept(&parsed(&retire)));
+        let mut dim = base.clone();
+        dim["action"] = serde_json::json!("dim-screen");
+        assert!(Request::parse(&dim.to_string()).is_ok());
+        dim.as_object_mut().unwrap().remove("active");
+        assert!(Request::parse(&dim.to_string()).is_err());
         let mut bad = base.clone();
         bad["active"] = serde_json::json!("true");
         assert!(Request::parse(&bad.to_string()).is_err());

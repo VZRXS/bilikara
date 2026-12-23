@@ -49,6 +49,8 @@ pub use exports::{NativePlaylistExporter, PreparedPlaylistExport, render_rust_ex
 mod files;
 mod internet;
 mod library;
+pub mod lifecycle;
+mod listener;
 pub(crate) use library::{LibraryDiagnostic, SourceQueue};
 mod login;
 mod user_sync;
@@ -257,6 +259,10 @@ impl NativeHost {
     pub fn subscribe_network(&self) -> tokio::sync::watch::Receiver<NetworkChange> {
         self.context.subscribe_network()
     }
+    /// For the shell's reports of the app going to the background and back.
+    pub fn lifecycle(&self) -> lifecycle::Lifecycle {
+        lifecycle::Lifecycle(Arc::downgrade(&self.context))
+    }
     pub fn json_client(&self) -> NativeJsonClient {
         self.json_client.clone()
     }
@@ -375,6 +381,10 @@ impl Drop for NativeHost {
         if media.is_err() || logs.is_err() {
             eprintln!("native cache cleanup incomplete; startup will retry");
         }
+        self.context
+            .network
+            .lifecycle
+            .close(&self.context.directory);
         // AppState remains alive until the owner has dropped this handle.
     }
 }
@@ -646,14 +656,15 @@ fn start_observed(
         .spawn(move || {
             runtime.block_on(async move {
                 let stop = worker_context.stop.clone();
+                let listening = worker_context.network.listener.clone();
                 let router = Router::new().fallback(handle).with_state(worker_context);
                 let mut serving = tokio::task::JoinSet::new();
                 for listener in listeners {
-                    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+                    let Ok(listener) = listener::Listener::new(listener, listening.clone()) else {
                         continue;
                     };
                     let server = axum::serve(
-                        listener,
+                        axum::serve::ListenerExt::tap_io(listener, |_| {}),
                         router
                             .clone()
                             .into_make_service_with_connect_info::<SocketAddr>(),

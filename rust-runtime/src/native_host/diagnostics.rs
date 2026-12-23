@@ -494,6 +494,9 @@ pub(super) fn capture(
             app.native_authorize(identity, true)?;
             let mut diagnostics = app.native_diagnostic_snapshot();
             diagnostics.events["network"] = app.native().network.diagnostics();
+            diagnostics.events["network"]["listener_reopened"] =
+                json!(context.network.listener.reopened());
+            diagnostics.events["network"]["lifecycle"] = context.network.lifecycle.report();
             diagnostics.events["network"]["discovery_outcome"] =
                 json!(app.native().cast.discovery_outcome);
             let snapshot = app.native_core_snapshot()?;

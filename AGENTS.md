@@ -367,7 +367,12 @@ insertion and conservation, not assert a global rebuild after every operation.
   URLs and authorized Pure K QR still require LAN access. Android's same-SSID
   detection/switching and foreground-service/lock leases must not be advertised
   as iOS capabilities. The current iOS path has no PiP/background keep-alive
-  implementation. A hidden video, playing silence or a build flag is not an
+  implementation: a locked or left Host is suspended after the short extra time
+  iOS grants. `ios_lifecycle.rs` asks for that time, and on the way back the Host
+  opens its own port again if iOS took it (`native_host/listener.rs`, same port
+  only, on every platform). `native_host/lifecycle.rs` records phases and seconds
+  for diagnostics, in `host-lifecycle.json` until a clean end. The open Host never
+  locks itself; an optional setting dims the idle screen while casting. A hidden video, playing silence or a build flag is not an
   acceptance substitute. Preserve existing unavailable/error states.
 
 Platform capability changes require tracing UI visibility, bridge admission,
