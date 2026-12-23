@@ -42,7 +42,7 @@ class RemoteNetworkPolicyTest {
               v.evaluateJavascript("setTimeout(function(){ $insert }, 60)", null)
             }
           }
-          view.loadDataWithBaseURL(origin, "<html><body></body></html>", "text/html", "UTF-8", null)
+          view.loadDataWithBaseURL(origin, "<html><body></body></html>", "text/html", "UTF-8", origin)
         }
         try { assertTrue("late room UI was never detected", ready.await(6, TimeUnit.SECONDS)) }
         finally { scenario.onActivity { activity ->

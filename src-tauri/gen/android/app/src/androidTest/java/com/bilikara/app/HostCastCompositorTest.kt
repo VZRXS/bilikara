@@ -1,10 +1,14 @@
 package com.bilikara.app
 
+import android.graphics.PixelFormat
+import android.media.ImageReader
+import android.opengl.GLES20
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -54,6 +58,12 @@ class HostCastCompositorTest {
       path, source, startUs, endUs, width, height, fps, 1, bits, names["D"].orEmpty(), names.getValue("E"))
   }
 
+  /** What Rust sends first: the whole picture is new. */
+  private fun setWhole(id: Long, rgba: ByteArray) {
+    val all = intArrayOf(0, 0, width, height)
+    HostCastCompositor.setOverlay(id, all, rgba, all, 0, null, null)
+  }
+
   private class Unit(val flags: Int, val pts: Long, val dts: Long, val data: ByteArray)
 
   private fun next(id: Long, deadline: Long): Unit {
@@ -83,7 +93,7 @@ class HostCastCompositorTest {
       overlay[i] = 255.toByte()
       overlay[i + 3] = 255.toByte()
     }
-    HostCastCompositor.setOverlay(id, overlay)
+    setWhole(id, overlay)
     val stream = ByteArrayOutputStream()
     val deadline = System.nanoTime() + 60_000_000_000
     var units = 0
@@ -174,7 +184,7 @@ class HostCastCompositorTest {
   }
 
   @Test fun glBuffersAreDirectNativeAndReusableAcrossCountdownBands() {
-    val buffers = HostCastCompositor.GlBuffers(width, height)
+    val buffers = HostCastCompositor.GlBuffers()
     val native = ByteOrder.nativeOrder()
     assertTrue(buffers.quad.isDirect)
     assertEquals(native, buffers.quad.order())
@@ -188,8 +198,8 @@ class HostCastCompositorTest {
     assertEquals(15f, matrix.get(15), 0f)
     assertSame(matrix, buffers.transform(values))
 
-    val rgba = ByteArray(width * height * 4) { 42 }
-    val pixels = buffers.overlay(rgba)
+    val rgba = ByteArray(width * height * 4) { (it % 113).toByte() }
+    val pixels = buffers.stage(rgba, 0, rgba.size)
     fun checkPixels(data: ByteBuffer, expected: ByteArray) {
       assertTrue(data.isDirect)
       assertEquals(native, data.order())
@@ -199,37 +209,100 @@ class HostCastCompositorTest {
       assertArrayEquals(expected, ByteArray(data.remaining()).also { data.get(it) })
     }
     checkPixels(pixels, rgba)
-    val rows = 8
-    val band = width * rows * 4
-    val bands = ByteArray(29 * band) { (it / band + it % 113).toByte() }
-    val countdown = HostCastCompositor.Countdown(1_000_000L, 60, rows, bands)
+    val part = 40 * 8 * 4
     for (i in listOf(0, 1, 28, 0)) {
-      checkPixels(buffers.countdown(countdown, i), bands.copyOfRange(i * band, (i + 1) * band))
+      checkPixels(buffers.stage(rgba, i * part, part), rgba.copyOfRange(i * part, (i + 1) * part))
     }
-    // A new full overlay must expand the limit again after a short upload.
-    checkPixels(buffers.overlay(rgba), rgba)
+    // A larger upload must expand the limit again after a short one.
+    checkPixels(buffers.stage(rgba, 0, rgba.size), rgba)
   }
 
-  @Test fun blankCountdownUploadsTwoBandsOnTheEncoderSurface() {
+  /**
+   * Regional updates against the whole overlay they add up to, read back from
+   * the GPU: shown, moved, joined, gone, and shown elsewhere.
+   */
+  @Test fun regionalUpdatesDrawExactlyTheWholeOverlay() {
+    for ((width, height) in listOf(320 to 180, 1920 to 1080)) {
+      val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+      val telemetry = HostCastCompositor.Telemetry()
+      val gl = HostCastCompositor.Gl(reader.surface, width, height, telemetry)
+      try {
+        val whole = ByteArray(width * height * 4)
+        /** Every texel differs from its neighbors, premultiplied. */
+        fun paint(x: Int, y: Int, columns: Int, rows: Int, alpha: Int) {
+          for (row in y until y + rows) for (column in x until x + columns) {
+            val i = (row * width + column) * 4
+            whole[i] = (column % (alpha + 1)).toByte()
+            whole[i + 1] = (row % (alpha + 1)).toByte()
+            whole[i + 2] = ((column / 7 + row) % (alpha + 1)).toByte()
+            whole[i + 3] = alpha.toByte()
+          }
+        }
+        fun step(name: String, rects: IntArray, visible: IntArray) {
+          val pixels = ByteArrayOutputStream()
+          for (i in rects.indices step 4) for (row in rects[i + 1] until rects[i + 1] + rects[i + 3]) {
+            pixels.write(whole, (row * width + rects[i]) * 4, rects[i + 2] * 4)
+          }
+          val uploads = telemetry.take()[HostCastCompositor.Telemetry.UPLOADS]
+          gl.overlay(HostCastCompositor.Patch(width, height, rects, pixels.toByteArray(), visible))
+          assertEquals(name, rects.size / 4L, telemetry.take()[HostCastCompositor.Telemetry.UPLOADS] - uploads)
+          gl.drawBlank()
+          val read = ByteBuffer.allocateDirect(whole.size).order(ByteOrder.nativeOrder())
+          GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, read)
+          assertEquals(name, GLES20.GL_NO_ERROR, GLES20.glGetError())
+          for (y in 0 until height) for (x in 0 until width) for (channel in 0 until 3) {
+            // Over opaque black a premultiplied color stays as it is.
+            val expected = whole[(y * width + x) * 4 + channel]
+            val actual = read.get(((height - 1 - y) * width + x) * 4 + channel)
+            if (actual != expected) fail("$name ${width}x$height at $x,$y channel $channel: $actual, not $expected")
+          }
+        }
+        step("nothing yet", intArrayOf(), intArrayOf())
+        paint(10, 12, 40, 20, 255)
+        paint(width - 62, height - 40, 60, 30, 255)
+        val toast = intArrayOf(10, 12, 40, 20)
+        val card = intArrayOf(width - 62, height - 40, 60, 30)
+        step("two notices", toast + card, toast + card)
+        paint(10, 12, 40, 20, 0)
+        paint(10, 6, 40, 20, 128)
+        step("moved and faded", intArrayOf(10, 6, 40, 26), intArrayOf(10, 6, 40, 20) + card)
+        paint(60, 40, 20, 20, 200)
+        // The joined area holds pixels that were never uploaded.
+        step("joined", intArrayOf(60, 40, 20, 20), intArrayOf(10, 6, 70, 54) + card)
+        paint(10, 6, 40, 20, 0)
+        paint(60, 40, 20, 20, 0)
+        step("one gone", intArrayOf(10, 6, 40, 20, 60, 40, 20, 20), card)
+        // Drawing everything would show any pixel left behind in the texture.
+        step("nothing stale", intArrayOf(), intArrayOf(0, 0, width, height))
+        paint(width - 62, height - 40, 60, 30, 0)
+        step("all gone", card, intArrayOf())
+      } finally {
+        gl.release()
+        reader.close()
+      }
+    }
+  }
+
+  @Test fun blankCountdownUploadsTwoSecondsOnTheEncoderSurface() {
     val blank = open(
       "", HostCastCompositor.SOURCE_BLANK, 0, 3_000_000, width, height, 30, 500_000)
     val rgba = ByteArray(width * height * 4) { if (it % 4 == 3) -1 else 0 }
-    val rows = 16
-    val size = width * rows * 4
+    val size = 40 * 16 * 4
     val bands = ByteArray(2 * size) { if (it % 4 == 3 || it % 4 == it / size) -1 else 0 }
-    HostCastCompositor.setCountdown(blank, rgba, 1_000_000L, 60, rows, bands)
+    val all = intArrayOf(0, 0, width, height)
+    HostCastCompositor.setOverlay(blank, all, rgba, all, 1_000_000L, intArrayOf(140, 60, 40, 16), bands)
     assertEquals(90, drain(blank, "compositor-countdown.h264", 0, 30))
   }
 
   @Test fun countdownSelectsByFramePtsEvenWithDelayedOutput() {
     val rows = 8
     val bands = ByteArray(2 * rows * width * 4)
-    val countdown = HostCastCompositor.Countdown(1_000_000L, 60, rows, bands)
+    val countdown = HostCastCompositor.Countdown(1_000_000L, 0, 60, width, rows, bands)
     val delayed = java.util.ArrayDeque<Pair<Long, Int>>()
     for (frame in 0..126) {
       if (frame <= 90) {
         val pts = frame * 1_000_000L / 30
-        delayed.addLast(pts to countdown.indexAt(pts, width))
+        delayed.addLast(pts to countdown.indexAt(pts))
       }
       if (frame >= 36) {
         val (pts, band) = delayed.removeFirst()
@@ -241,10 +314,10 @@ class HostCastCompositorTest {
       }
     }
     assertTrue(delayed.isEmpty())
-    val partial = HostCastCompositor.Countdown(400_000L, 60, rows, ByteArray(rows * width * 4))
-    assertEquals(-1, partial.indexAt(399_999L, width))
-    assertEquals(0, partial.indexAt(400_000L, width))
-    assertEquals(0, partial.indexAt(1_400_000L, width))
+    val partial = HostCastCompositor.Countdown(400_000L, 0, 60, width, rows, ByteArray(rows * width * 4))
+    assertEquals(-1, partial.indexAt(399_999L))
+    assertEquals(0, partial.indexAt(400_000L))
+    assertEquals(0, partial.indexAt(1_400_000L))
   }
 
   @Test fun holdsAndBlanksOnTheFrameGrid() {
@@ -262,7 +335,16 @@ class HostCastCompositorTest {
       overlay[i + 1] = 255.toByte()
       overlay[i + 3] = 255.toByte()
     }
-    HostCastCompositor.setOverlay(blank, overlay)
+    setWhole(blank, ByteArray(width * height * 4) { -1 })
+    // Nothing is drawn before the first read, so this one can be replaced.
+    try {
+      setWhole(blank, overlay)
+      fail("an undrawn change was overwritten")
+    } catch (expected: IllegalStateException) {
+    }
+    assertTrue(HostCastCompositor.recallOverlay(blank))
+    assertFalse(HostCastCompositor.recallOverlay(blank))
+    setWhole(blank, overlay)
     assertEquals(25, drain(blank, "compositor-blank.h264", 0, 25))
   }
 

@@ -74,7 +74,7 @@ class HostWindowControlsTest {
         }
         val origin = "http://127.0.0.1:8765"
         assertTrue(HostWindowControls(activity).install(view, origin))
-        view.loadDataWithBaseURL("$origin/", "<script>let calls=0; window.bilikaraHostBack=()=>++calls===1;</script>", "text/html", "UTF-8", null)
+        view.loadDataWithBaseURL("$origin/", "<script>let calls=0; window.bilikaraHostBack=()=>++calls===1;</script>", "text/html", "UTF-8", "$origin/")
       }
       try {
         assertTrue(ready.await(10, TimeUnit.SECONDS))

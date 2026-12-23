@@ -4,7 +4,7 @@
 use super::endpoint::{count, preference, start_l2};
 use super::*;
 use crate::cast_compositor::{
-    self, CodecCandidate, CodecSide, Countdown, Failure, FailureKind, Request, Source, Unit,
+    self, CodecCandidate, CodecSide, Failure, FailureKind, Overlay, Request, Source, Unit,
     frame::{Copies, Frame, Track},
     select::{Candidates, CodecPlatform, CodecStream, Limits, Poll, Selecting},
     telemetry::StreamFacts,
@@ -107,7 +107,7 @@ impl CodecStream for Stream {
             dts_us: time,
         }))
     }
-    fn set_overlay(&mut self, _: &[u8], _: Option<&Countdown>) -> Result<(), String> {
+    fn set_overlay(&mut self, _: Overlay<'_>) -> Result<(), String> {
         Ok(())
     }
     /// In the Android bridge's own format, one overlay upload per stream.
