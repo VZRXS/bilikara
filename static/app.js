@@ -7447,23 +7447,25 @@ const hevcCanPlayTypes = [
   'video/mp4; codecs="hev1"',
 ];
 
+// The best of 1080P60, 1080P, 720P, 480P and 360P (the Rust quality list) whose
+// picture size and rate each H.264 level still covers.
 const avcPlaybackLevels = [
   { name: "High@L5.2", codec: 'video/mp4; codecs="avc1.640034"', maxAvcQualityIndex: 0 },
   { name: "High@L5.1", codec: 'video/mp4; codecs="avc1.640033"', maxAvcQualityIndex: 0 },
-  { name: "High@L5.0", codec: 'video/mp4; codecs="avc1.640032"', maxAvcQualityIndex: 1 },
-  { name: "High@L4.2", codec: 'video/mp4; codecs="avc1.64002A"', maxAvcQualityIndex: 1 },
-  { name: "High@L4.1", codec: 'video/mp4; codecs="avc1.640029"', maxAvcQualityIndex: 2 },
-  { name: "Main@L4.1", codec: 'video/mp4; codecs="avc1.4D0029"', maxAvcQualityIndex: 2 },
-  { name: "High@L4.0", codec: 'video/mp4; codecs="avc1.640028"', maxAvcQualityIndex: 3 },
-  { name: "Main@L4.0", codec: 'video/mp4; codecs="avc1.4D0028"', maxAvcQualityIndex: 3 },
-  { name: "High@L3.2", codec: 'video/mp4; codecs="avc1.640020"', maxAvcQualityIndex: 3 },
-  { name: "Main@L3.2", codec: 'video/mp4; codecs="avc1.4D0020"', maxAvcQualityIndex: 3 },
-  { name: "High@L3.1", codec: 'video/mp4; codecs="avc1.64001F"', maxAvcQualityIndex: 4 },
-  { name: "Main@L3.1", codec: 'video/mp4; codecs="avc1.4D001F"', maxAvcQualityIndex: 4 },
-  { name: "Main@L3.0", codec: 'video/mp4; codecs="avc1.4D001E"', maxAvcQualityIndex: 5 },
-  { name: "Baseline@L3.0", codec: 'video/mp4; codecs="avc1.42E01E"', maxAvcQualityIndex: 5 },
-  { name: "Main@L2.1", codec: 'video/mp4; codecs="avc1.4D0015"', maxAvcQualityIndex: 6 },
-  { name: "Baseline@L2.1", codec: 'video/mp4; codecs="avc1.42E015"', maxAvcQualityIndex: 6 },
+  { name: "High@L5.0", codec: 'video/mp4; codecs="avc1.640032"', maxAvcQualityIndex: 0 },
+  { name: "High@L4.2", codec: 'video/mp4; codecs="avc1.64002A"', maxAvcQualityIndex: 0 },
+  { name: "High@L4.1", codec: 'video/mp4; codecs="avc1.640029"', maxAvcQualityIndex: 1 },
+  { name: "Main@L4.1", codec: 'video/mp4; codecs="avc1.4D0029"', maxAvcQualityIndex: 1 },
+  { name: "High@L4.0", codec: 'video/mp4; codecs="avc1.640028"', maxAvcQualityIndex: 1 },
+  { name: "Main@L4.0", codec: 'video/mp4; codecs="avc1.4D0028"', maxAvcQualityIndex: 1 },
+  { name: "High@L3.2", codec: 'video/mp4; codecs="avc1.640020"', maxAvcQualityIndex: 2 },
+  { name: "Main@L3.2", codec: 'video/mp4; codecs="avc1.4D0020"', maxAvcQualityIndex: 2 },
+  { name: "High@L3.1", codec: 'video/mp4; codecs="avc1.64001F"', maxAvcQualityIndex: 2 },
+  { name: "Main@L3.1", codec: 'video/mp4; codecs="avc1.4D001F"', maxAvcQualityIndex: 2 },
+  { name: "Main@L3.0", codec: 'video/mp4; codecs="avc1.4D001E"', maxAvcQualityIndex: 3 },
+  { name: "Baseline@L3.0", codec: 'video/mp4; codecs="avc1.42E01E"', maxAvcQualityIndex: 3 },
+  { name: "Main@L2.1", codec: 'video/mp4; codecs="avc1.4D0015"', maxAvcQualityIndex: 4 },
+  { name: "Baseline@L2.1", codec: 'video/mp4; codecs="avc1.42E015"', maxAvcQualityIndex: 4 },
 ];
 
 function isSupportedCanPlayTypeResult(result) {
@@ -7507,7 +7509,7 @@ function detectMediaCapabilities() {
   return {
     hevc_supported: hevcSupported,
     avc_supported: Boolean(effectiveAvcLevel),
-    max_avc_quality_index: effectiveAvcLevel ? effectiveAvcLevel.maxAvcQualityIndex : 6,
+    max_avc_quality_index: effectiveAvcLevel ? effectiveAvcLevel.maxAvcQualityIndex : 4,
     avc_levels: avcLevels,
     can_play_type: canPlayType,
     user_agent: window.navigator?.userAgent || "",
@@ -7515,8 +7517,25 @@ function detectMediaCapabilities() {
   };
 }
 
+/** A level says nothing about speed. Phones also answer for a real size and rate. */
+async function limitQualityToDecoder(capabilities, media = window.navigator?.mediaCapabilities) {
+  const steps = [["avc1.64002A", 1920, 1080, 60, 1], ["avc1.640028", 1920, 1080, 30, 2]];
+  for (const [codec, width, height, framerate, next] of steps) {
+    if (capabilities.max_avc_quality_index >= next) continue;
+    let answer = null;
+    try {
+      answer = await media?.decodingInfo({ type: "file",
+        video: { contentType: `video/mp4; codecs="${codec}"`, width, height, framerate, bitrate: 8000000 } });
+    } catch { /* An old WebView: the level stays the only limit. */ }
+    if (answer?.supported !== false && answer?.smooth !== false) break;
+    capabilities.max_avc_quality_index = next;
+  }
+  return capabilities;
+}
+
 async function reportMediaCapabilities() {
   const capabilities = detectMediaCapabilities();
+  if (phoneHost()) await limitQualityToDecoder(capabilities);
   const signature = JSON.stringify(capabilities);
   if (state.mediaCapabilitiesReported && state.mediaCapabilitiesSignature === signature) {
     return;

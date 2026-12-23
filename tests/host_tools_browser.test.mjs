@@ -257,10 +257,14 @@ for (const engine of [chromium, webkit]) {
     const { page } = await open(t, engine, 'desktop', { width: 1440, height: 900 });
     // A routed LAN/QR snapshot is a fixture. It exercises the actual Host QR
     // renderer without requiring this sandbox to enumerate a physical LAN.
+    // The Host's own snapshots, which still come while the page starts, would
+    // replace it.
     const code = qrcode(0, 'M');
     code.addData('http://192.168.20.4:22367/remote'); code.make();
     const qrImage = 'data:image/svg+xml;base64,' + Buffer.from(code.createSvgTag({ cellSize: 4, margin: 16, scalable: false })).toString('base64');
     await page.evaluate(qrImage => {
+      state.eventSource?.close();
+      acceptHostStateSnapshot = () => false;
       window.navigationAccess = { preferred_url: 'http://192.168.20.4:22367/remote', local_url: 'http://192.168.20.4:22367/remote',
         qr_image: qrImage, connected_count: 0 };
       state.data.remote_access = navigationAccess;

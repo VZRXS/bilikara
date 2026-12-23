@@ -312,11 +312,18 @@ impl MediaSelection {
         let force_avc = cast_avc
             || policy.download_source != "downkyi"
             || player.details["hevc_supported"] == false;
+        let qualities = CachePolicy::qualities();
+        let place = |quality: &str| qualities.iter().position(|q| q == quality);
         let cap = if !force_avc {
             ""
-        } else if desktop {
+        } else if desktop
+            || player.avc_supported == Some(true)
+                && place(&player.avc_quality_cap) > place(&policy.video_quality)
+        {
             &player.avc_quality_cap
         } else {
+            // A phone always tries H.264, also before its page has reported.
+            // A report that limits nothing must not restart its downloads.
             &policy.video_quality
         };
         let decision = decide_quality_policy(&QualityPolicyRequest {
@@ -739,10 +746,17 @@ mod tests {
         let incomplete =
             PlayerMedia::reported(&json!({"hevc_supported":false,"avc_supported":true})).unwrap();
         assert_eq!(incomplete.avc_quality_cap, "360P 流畅");
-        assert_eq!(
-            MediaSelection::new(&policy, &player, false).avc_cap,
-            policy.video_quality
-        );
+        // On a phone only a lower limit than the chosen quality counts.
+        assert_eq!(MediaSelection::new(&policy, &player, false), selected);
+        let before = MediaSelection::new(&policy, &unknown, false);
+        assert_eq!(before.avc_cap, policy.video_quality);
+        for index in [0, 1] {
+            let capable = PlayerMedia::reported(
+                &json!({"hevc_supported":false,"avc_supported":true,"max_avc_quality_index":index}),
+            )
+            .unwrap();
+            assert_eq!(MediaSelection::new(&policy, &capable, false), before);
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ import {root, runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {settledRequests} from './browser/page_requests.mjs';
 
 const skip = process.platform !== 'linux' && !process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY
   && 'Linux Chromium fixtures, or an explicit BILIKARA_TEST_NATIVE_ALPHA_BINARY';
@@ -106,10 +107,12 @@ async function open(t, role, {phone = false, clock = false} = {}) {
   });
   const page = await context.newPage(), errors = [];
   ref.page = page;
+  const quiet = settledRequests(page);
   if (clock) await page.clock.install();
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(host.base + (role === 'remote' ? '/remote' : ''));
   await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.current_item);
+  if (role === 'host') await quiet();
   if (role === 'remote') {
     await page.waitForFunction(() => !state.remoteIdentityChecking);
     await page.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Alice', claim: true})));
