@@ -127,6 +127,9 @@ pub(in crate::native_host::cast_session) struct View {
     audio: Option<(OutputAudioFacts, OffsetMode)>,
     /// Readers of the current song's cached files, or why there are none.
     leases: Option<Result<Arc<Leases>, (u16, String, String)>>,
+    /// The same for the song after it, whose first picture stands behind its
+    /// announcement.
+    next_leases: Option<Arc<Leases>>,
 }
 impl View {
     /// The cached files of the current song. They stay on disk with the lease.
@@ -139,6 +142,13 @@ impl View {
                 "cast_media_unavailable",
                 "Cache unavailable",
             )),
+        }
+    }
+    /// The cached files of the current song or of the one after it.
+    pub fn leases_of(&self, item: &PlaylistItem) -> Result<Arc<Leases>, ApiError> {
+        match &self.next_leases {
+            Some(leases) if leases.cover(item) => Ok(leases.clone()),
+            _ => self.leases(),
         }
     }
     pub fn control(
@@ -197,7 +207,11 @@ struct Inner {
     cancel: CancellationToken,
     authority: Arc<Authority>,
     seq: AtomicU64,
-    leases: Mutex<Option<Arc<Leases>>>,
+    /// Of the current song and of the one after it.
+    leases: Mutex<[Option<Arc<Leases>>; 2]>,
+    /// The last program this show advanced from, and the song that followed.
+    /// Set under the state lock: a copy of the new song never comes first.
+    promoted: Mutex<Option<(u64, (String, String))>>,
     returned: Arc<Returned>,
     desk: Mutex<Desk>,
     /// Work for the committing thread, and news for the generator.
@@ -237,7 +251,13 @@ impl Inner {
             Err(error) if error.code == "output_media" => None,
             Err(error) => return Err(error),
         };
-        let leases = self.pin(app, snap.current_item.as_ref());
+        let (leases, next_leases) = {
+            let mut held = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let [now, next] = &mut *held;
+            let leases = self.pin(app, snap.current_item.as_ref(), now);
+            let next = self.pin(app, queue.upcoming.first(), next);
+            (leases, next.and_then(Result::ok))
+        };
         let cast = &app.native().cast;
         if (cast.operation, cast.generation) != self.identity {
             return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
@@ -253,17 +273,18 @@ impl Inner {
             position: cast.position,
             audio: facts.map(|facts| (facts, cast.offset_mode)),
             leases,
+            next_leases,
         })
     }
 
-    /// Leases on the current song's files; the same ones while it stays.
+    /// Leases on a song's files; the same ones while it stays.
     fn pin(
         &self,
         app: &mut AppState,
-        current: Option<&PlaylistItem>,
+        item: Option<&PlaylistItem>,
+        held: &mut Option<Arc<Leases>>,
     ) -> Option<Result<Arc<Leases>, (u16, String, String)>> {
-        let mut held = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(item) = current.filter(|item| item.cache_status == "ready") else {
+        let Some(item) = item.filter(|item| item.cache_status == "ready") else {
             *held = None;
             return None;
         };
@@ -356,7 +377,7 @@ impl Inner {
                     Admission::Never => return Ok((false, None)),
                 }
                 let done = match generation_of(app, program) {
-                    Ok(generation) => self.apply(app, generation, &commit),
+                    Ok(generation) => self.apply(app, (program, generation), &commit),
                     // The Host moved on: this song's transitions are its own.
                     Err(_) => Ok(false),
                 };
@@ -413,7 +434,7 @@ impl Inner {
     fn apply(
         &self,
         app: &mut AppState,
-        generation: u64,
+        (program, generation): (u64, u64),
         commit: &Commit,
     ) -> Result<bool, ApiError> {
         match commit {
@@ -437,6 +458,8 @@ impl Inner {
             Commit::Advance => {
                 worker::advance_locked(app, generation)?;
                 worker::follow_program(app)?;
+                let song = identity_of(app.native_cast_input()?.current_item.as_ref());
+                *self.promoted.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, song));
                 // A Next or a seek still waiting for the worker was meant for
                 // the song that just ended: the queue moves once.
                 let cast = &mut app.native().cast;
@@ -477,7 +500,8 @@ impl Link {
             cancel,
             authority: Arc::default(),
             seq: AtomicU64::new(0),
-            leases: Mutex::new(None),
+            leases: Mutex::default(),
+            promoted: Mutex::default(),
             returned: Arc::default(),
             desk: Mutex::new(Desk {
                 commits: VecDeque::new(),
@@ -635,6 +659,17 @@ impl Link {
         }
         desk.advanced == Some(program)
     }
+    /// The song that the show's own advance from `program` made current. None
+    /// if somebody else moved the Host on.
+    pub fn promoted(&self, program: u64) -> Option<(String, String)> {
+        let promoted = self
+            .inner
+            .promoted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (of, song) = promoted.as_ref()?;
+        (*of == program).then(|| song.clone())
+    }
     /// A transition that could not be saved.
     pub fn failed(&self) -> bool {
         self.inner.desk().failure.is_some()
@@ -662,11 +697,7 @@ impl Drop for Link {
         }
         self.inner.desk().view = None;
         self.view.borrow_mut().take();
-        self.inner
-            .leases
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        *self.inner.leases.lock().unwrap_or_else(|e| e.into_inner()) = [None, None];
         self.inner.returned.release();
         let identity = self.inner.identity;
         let _ = with_app(|app| {

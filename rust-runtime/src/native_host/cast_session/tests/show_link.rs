@@ -230,6 +230,12 @@ fn a_stale_copy_keeps_its_files_but_opens_nothing_revoked() {
     assert_eq!(show.link.view().program, view.program);
     assert!(!show.link.current());
     assert!(opened.video.is_file() && opened.audio.is_file());
+    // The next song's first picture stands behind its announcement: its files
+    // are at hand as well, and stay while the state is busy.
+    let next = view.queue.upcoming[0].clone();
+    let still =
+        media::leased_inputs(&host.context, &next, view.leases_of(&next).unwrap(), false).unwrap();
+    assert!(still.video.is_file());
     // Leases admit exactly what AppState admitted.
     let mut other = item.clone();
     other.video_media_url = view.queue.upcoming[0].video_media_url.clone();
@@ -241,7 +247,7 @@ fn a_stale_copy_keeps_its_files_but_opens_nothing_revoked() {
         show.link.view().program != view.program && show.link.current()
     });
     assert_eq!(show.link.view().current.as_ref().unwrap().id, "song-two");
-    drop((opened, view));
+    drop((opened, still, view));
     drop(show);
     assert_eq!(readers(), 0, "no lease outlives the show");
 }
@@ -310,6 +316,8 @@ fn transitions_are_few_and_saved_in_order_without_holding_the_show() {
         show.link.advanced(program, Duration::from_millis(50))
     });
     assert!(show.link.ever_started() && !show.link.failed());
+    let (promoted, _) = show.link.promoted(program).unwrap();
+    assert_eq!(promoted, "song-two", "announced by this show already");
     eventually("a copy of the next song", || {
         show.link.refresh();
         show.link.view().program != program
@@ -339,6 +347,7 @@ fn a_waiting_advance_moves_the_queue_once_whoever_is_first() {
         });
         assert_eq!(current(&host), "song-two");
         assert!(!show.link.failed());
+        assert_eq!(show.link.promoted(program), None, "not by this show");
     }
     // Next was accepted for the ending song, but the worker had not taken it.
     {

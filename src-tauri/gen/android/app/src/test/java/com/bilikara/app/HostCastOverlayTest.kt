@@ -78,7 +78,7 @@ class HostCastOverlayTest {
     assertNull(changes.take())
     assertFalse(changes.recall())
     val first = patch(intArrayOf(0, 0, 2, 2))
-    val countdown = Countdown(1_000_000, 8, 8, 4, 4, ByteArray(2 * 64))
+    val countdown = Countdown(1_000_000, 1_000_000, 8, 8, 4, 4, ByteArray(2 * 64))
     changes.put(first, countdown)
     // Its pixels are relative to it: a second one would lose the first.
     assertThrows(IllegalStateException::class.java) { changes.put(first, null) }
@@ -94,7 +94,7 @@ class HostCastOverlayTest {
   }
 
   @Test fun theCountdownIsRepaintedOnlyWhenAChangeReachesIt() {
-    val card = Countdown(400_000, 100, 60, 8, 8, ByteArray(2 * 8 * 8 * 4))
+    val card = Countdown(400_000, 250_000, 100, 60, 8, 8, ByteArray(2 * 8 * 8 * 4))
     assertEquals(256, card.size)
     assertTrue(patch(intArrayOf(0, 0, 320, 180)).touches(card))
     assertTrue(patch(intArrayOf(0, 0, 2, 2, 106, 66, 2, 2)).touches(card))
@@ -105,7 +105,7 @@ class HostCastOverlayTest {
     assertFalse(patch(intArrayOf(), intArrayOf(0, 0, 320, 180)).touches(card))
     assertArrayEquals(
       intArrayOf(-1, 0, 0, 1, 1),
-      longArrayOf(399_999, 400_000, 1_399_999, 1_400_000, 9_000_000).map(card::indexAt).toIntArray(),
+      longArrayOf(399_999, 400_000, 649_999, 650_000, 9_000_000).map(card::indexAt).toIntArray(),
     )
   }
 }

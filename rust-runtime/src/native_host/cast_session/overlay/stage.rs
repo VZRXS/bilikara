@@ -6,9 +6,10 @@
 
 use super::paint::{Canvas, Color, Fonts, Shadow, Style, Text, snap};
 use super::theme::{
-    Palette, STAGE, STAGE_INK, STATUS_INK, TOAST_HIGHLIGHT, TOAST_SHADOW, TRACK, Theme,
+    ALERT, ALERT_BORDER, ALERT_INK, Palette, STAGE, STAGE_INK, STATUS_INK, TOAST_HIGHLIGHT,
+    TOAST_SHADOW, TRACK, Theme,
 };
-use super::{Card, Labels, Rect};
+use super::{Card, Labels, Rect, screen::Count};
 
 /// CSS pixels of the reference viewport's height.
 const VIEWPORT: f32 = 720.;
@@ -96,6 +97,8 @@ impl Icon {
 /// A queued song as the up-next screen shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Song {
+    /// The queue item, to follow its cache.
+    pub item: String,
     pub title: String,
     pub requester: String,
     pub seconds: u32,
@@ -105,6 +108,7 @@ pub(crate) struct Song {
 pub(crate) enum Cache {
     #[default]
     Pending,
+    Loading,
     Ready,
     Failed,
 }
@@ -163,61 +167,85 @@ impl Scale {
 pub(super) enum Piece {
     Toast(Toast),
     Feedback(Feedback),
-    Paused(Paused),
     Status(Status),
-    Next(Box<UpNext>),
+    Alert(Alert),
 }
 impl Piece {
     pub fn of(fonts: &mut Fonts, card: &Card, labels: &Labels, theme: Theme, at: Scale) -> Self {
-        let message = |fonts: &mut Fonts, text: &str| {
-            let style = Style::new(at.vw(17., 2.2, 28.), 650);
-            let text = Text::fit(fonts, text, style, at.width - at.px(56.), 3);
-            Self::Status(Status::column(at, vec![(text, STAGE_INK)], None, theme))
-        };
-        let song = |fonts: &mut Fonts, title: &str, detail: &str, percent| {
-            let width = at.px(900.).min(at.width - at.px(56.));
-            let title_style = Style::new(at.vw(18., 2.4, 30.), 650);
-            let size = at.vw(14., 1.6, 20.);
-            let detail_style = Style::new(size, 400).line(size * 1.5);
-            let title = Text::fit(fonts, title, title_style, width, 6);
-            let detail = Text::fit(fonts, detail, detail_style, width, 2);
-            let lines = vec![(title, STATUS_INK), (detail, STATUS_INK)];
-            Self::Status(Status::column(at, lines, percent, theme))
-        };
+        let status = |lines, bar| Self::Status(Status::column(at, lines, bar, theme));
+        let wide = at.width - at.px(56.);
         match card {
-            Card::Paused => Self::Paused(Paused::new(fonts, &labels.paused, theme, at)),
-            Card::Next { next: None, .. } => message(fonts, &labels.finished),
-            Card::Next { .. } => Self::Next(Box::new(UpNext::new(fonts, card, labels, theme, at))),
-            Card::Waiting { caching: None } => message(fonts, &labels.waiting),
-            Card::Waiting {
-                caching: Some((title, percent)),
-            } => {
-                let detail = format!("{} {percent}%", labels.caching);
-                song(fonts, title, &detail, Some(*percent))
+            Card::Next { .. } => unreachable!("the up-next screen has its own time"),
+            Card::Empty => {
+                let style = Style::new(at.vw(17., 2.2, 28.), 650);
+                let text = Text::fit(fonts, &labels.empty, style, wide, 3);
+                status(vec![(text, STAGE_INK)], None)
             }
-            Card::Failed { title } => song(fonts, title, &labels.failed, None),
-            Card::Coming { title } => song(fonts, title, &labels.next, None),
+            Card::Status {
+                title,
+                cache,
+                detail,
+                percent,
+                ..
+            } => {
+                let title_style = Style::new(at.vw(18., 2.4, 30.), 650);
+                let size = at.vw(14., 1.6, 20.);
+                let detail_style = Style::new(size, 400).line(size * 1.5);
+                let detail = detail.as_ref().unwrap_or(match cache {
+                    Cache::Loading => &labels.caching,
+                    Cache::Failed => &labels.cache_failed,
+                    _ => &labels.pending,
+                });
+                let title = Text::fit(fonts, title, title_style, at.px(900.).min(wide), 6);
+                let detail = Text::fit(fonts, detail, detail_style, wide, 12);
+                // Without a known share the page leaves the track empty.
+                let bar = (*cache == Cache::Loading).then(|| percent.unwrap_or(0));
+                status(vec![(title, STATUS_INK), (detail, STATUS_INK)], bar)
+            }
+            Card::Broken => Self::Alert(Alert::new(fonts, &labels.broken, at)),
         }
     }
     pub fn area(&self) -> [f32; 4] {
         match self {
             Self::Toast(piece) => piece.shadow.around(piece.card),
             Self::Feedback(piece) => piece.card,
-            Self::Paused(piece) => piece.card,
             Self::Status(piece) => piece.area,
-            Self::Next(piece) => piece.area,
+            Self::Alert(piece) => piece.card,
         }
+    }
+    /// The CSS `backdrop-filter` of a floating surface.
+    #[cfg(any(test, feature = "cast-skia"))]
+    pub fn panel(&self) -> Option<super::scene::Panel> {
+        let (at, bounds, corner, [sigma, saturation]) = match self {
+            Self::Toast(p) => (p.at, p.card, p.radius(), TOAST_FILTER),
+            Self::Feedback(p) => (p.at, p.card, p.at.px(CARD_RADIUS), SURFACE_FILTER),
+            Self::Status(_) | Self::Alert(_) => return None,
+        };
+        Some(super::scene::Panel {
+            bounds,
+            corner,
+            sigma: at.px(sigma),
+            saturation,
+            opacity: 1.,
+            ..Default::default()
+        })
     }
     pub fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
         match self {
             Self::Toast(piece) => piece.draw(fonts, canvas),
             Self::Feedback(piece) => piece.draw(fonts, canvas),
-            Self::Paused(piece) => piece.draw(fonts, canvas),
             Self::Status(piece) => piece.draw(fonts, canvas),
-            Self::Next(piece) => piece.draw(fonts, canvas),
+            Self::Alert(piece) => piece.draw(fonts, canvas),
         }
     }
 }
+
+/// `backdrop-filter` blur radius and saturation of the operation cards
+/// (`ui-surfaces.css`) and of the request toast (`incoming-request.css`).
+#[cfg(any(test, feature = "cast-skia"))]
+const SURFACE_FILTER: [f32; 2] = [12., 1.];
+#[cfg(any(test, feature = "cast-skia"))]
+const TOAST_FILTER: [f32; 2] = [18., 1.12];
 
 fn surface(canvas: &mut Canvas, card: [f32; 4], palette: &Palette, at: Scale) {
     let r = at.px(CARD_RADIUS);
@@ -236,6 +264,10 @@ pub(super) struct Toast {
     shadow: Shadow,
 }
 impl Toast {
+    /// A card this low rounds to half its height at most.
+    fn radius(&self) -> f32 {
+        self.at.px(TOAST_RADIUS).min(self.card[3] / 2.)
+    }
     pub fn new(fonts: &mut Fonts, label: &str, title: &str, theme: Theme, at: Scale) -> Self {
         let px = |css| at.px(css);
         let (left, right, gap, border) = (px(9.), px(13.), px(10.), at.hairline());
@@ -277,8 +309,7 @@ impl Toast {
     }
     fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
         let (at, palette) = (self.at, self.palette);
-        // A card this low rounds to half its height at most.
-        let r = at.px(TOAST_RADIUS).min(self.card[3] / 2.);
+        let r = self.radius();
         canvas.shadow(self.card, r, self.shadow);
         canvas.rounded(self.card, r, palette.toast);
         let border = at.hairline();
@@ -311,6 +342,8 @@ pub(super) struct Feedback {
     pub label: Text,
     pub value: Option<Text>,
     pub card: [f32; 4],
+    /// The strength of all it says.
+    pub ink: f32,
 }
 impl Feedback {
     pub fn new(
@@ -343,6 +376,7 @@ impl Feedback {
             label,
             value,
             card: snap(card),
+            ink: 1.,
         }
     }
     fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
@@ -353,49 +387,49 @@ impl Feedback {
         let icon = self.icon.map_or(0., |_| at.px(32.) + gap);
         let value = self.value.as_ref().map_or(0., |text| gap + text.height);
         let mut top = y + (h - icon - self.label.height - value) / 2.;
+        let faded = |Color(rgb, alpha)| Color(rgb, alpha * self.ink);
         if let Some(icon) = self.icon {
             let size = at.px(32.);
-            icon.draw(canvas, [x + (w - size) / 2., top, size], palette.ink);
+            let ink = faded(palette.ink);
+            icon.draw(canvas, [x + (w - size) / 2., top, size], ink);
             top += size + gap;
         }
         self.label
-            .draw(fonts, canvas, [x, top, w], 0.5, palette.ink);
+            .draw(fonts, canvas, [x, top, w], 0.5, faded(palette.ink));
         if let Some(value) = &self.value {
             top += self.label.height + gap;
-            value.draw(fonts, canvas, [x, top, w], 0.5, palette.accent);
+            value.draw(fonts, canvas, [x, top, w], 0.5, faded(palette.accent));
         }
     }
 }
 
-/// The page has no lasting pause mark; a television needs one to tell a held
-/// picture from a broken one. It is the shared floating surface.
-pub(super) struct Paused {
-    palette: &'static Palette,
+/// `.presentation-output-error`: one line near the lower edge.
+pub(super) struct Alert {
     at: Scale,
-    label: Text,
-    card: [f32; 4],
+    pub text: Text,
+    pub card: [f32; 4],
 }
-impl Paused {
-    fn new(fonts: &mut Fonts, label: &str, theme: Theme, at: Scale) -> Self {
-        let style = Style::new(at.px(18.), 700).line(at.px(24.));
-        let label = Text::fit(fonts, label, style, at.width / 2., 1);
-        let (w, h) = (label.width + at.px(20. + 24. + 8. + 20.), at.px(48.));
+impl Alert {
+    pub fn new(fonts: &mut Fonts, text: &str, at: Scale) -> Self {
+        let style = Style::new(at.px(13.), 400);
+        let (side, end) = (at.px(15.) + at.hairline(), at.px(11.) + at.hairline());
+        let limit = at.px(760.).min(at.width - at.px(36.));
+        let text = Text::fit(fonts, text, style, limit - 2. * side, 3);
+        let (w, h) = (text.width + 2. * side, text.height + 2. * end);
+        let card = [(at.width - w) / 2., at.height - at.px(18.) - h, w, h];
         Self {
-            palette: theme.palette(),
             at,
-            label,
-            card: snap([(at.width - w) / 2., (at.height - h) / 2., w, h]),
+            text,
+            card: snap(card),
         }
     }
     fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
-        let (at, palette) = (self.at, self.palette);
-        surface(canvas, self.card, palette, at);
-        let [x, y, ..] = self.card;
-        let icon = [x + at.px(20.), y + at.px(12.), at.px(24.)];
-        Icon::Pause.draw(canvas, icon, palette.ink);
-        let left = x + at.px(20. + 24. + 8.);
-        self.label
-            .draw(fonts, canvas, [left, y + at.px(12.), 0.], 0., palette.ink);
+        let (r, line) = (self.at.px(12.), self.at.hairline());
+        canvas.rounded(self.card, r, ALERT);
+        canvas.border(self.card, r, line, ALERT_BORDER);
+        let [x, y, w, _] = self.card;
+        let top = y + line + self.at.px(11.);
+        self.text.draw(fonts, canvas, [x, top, w], 0.5, ALERT_INK);
     }
 }
 
@@ -498,6 +532,8 @@ pub(super) struct SongRow {
     pad: f32,
 }
 
+const RING: &str = "M22 3A19 19 0 1 1 22 41A19 19 0 1 1 22 3Z";
+
 /// `.player-delay-overlay`: heading and countdown, the next song, the songs
 /// after it and the total.
 pub(super) struct UpNext {
@@ -505,31 +541,31 @@ pub(super) struct UpNext {
     at: Scale,
     pub heading: Text,
     countdown: String,
-    seconds: u32,
     total_seconds: u32,
     pub circle: [f32; 4],
     pub primary: SongRow,
     pub later: Text,
     later_top: f32,
     pub rows: Vec<SongRow>,
+    /// The lower edge of the list.
+    pub end: f32,
     pub note: Option<(Text, f32)>,
     pub total: Text,
     pub chip: [f32; 4],
     left: f32,
-    area: [f32; 4],
+    pub area: [f32; 4],
 }
 impl UpNext {
     pub fn new(fonts: &mut Fonts, card: &Card, labels: &Labels, theme: Theme, at: Scale) -> Self {
         let Card::Next {
-            next: Some(next),
-            seconds,
+            next,
             total_seconds,
             later,
             more,
             songs,
         } = card
         else {
-            unreachable!("only a next song has this screen");
+            unreachable!("only the next song has this screen");
         };
         let px = |css| at.px(css);
         let left = at.vw(32., 8., 120.);
@@ -557,8 +593,12 @@ impl UpNext {
                     None,
                 )
             });
+            let name = match song.title.trim() {
+                "" => &labels.untitled,
+                name => name,
+            };
             SongRow {
-                title: Text::fit(fonts, &song.title, title, room, 2),
+                title: Text::fit(fonts, name, title, room, 2),
                 requester: Text::fit(fonts, song.requester(), meta, who, 1),
                 duration: Text::fit(fonts, &song.duration(), meta, time, 1),
                 cache: song.cache,
@@ -619,26 +659,13 @@ impl UpNext {
         let later_top = primary.top + primary.height + gap + px(12.);
         let list = later_top + later.height + gap;
         shrink(&mut heights, &minimums, column[1] - gaps);
-        // The page cuts through the last row; a television shows whole ones.
+        // Rows that do not fit are cut where the list ends.
         let mut top = list;
-        let whole = heights
-            .iter()
-            .take_while(|height| {
-                let fits = top + **height <= list + column[1] + 0.5;
-                top += **height + px(12.);
-                fits
-            })
-            .count();
-        let mut top = list;
-        for (row, height) in rows.iter_mut().zip(&heights).take(whole) {
+        for (row, height) in rows.iter_mut().zip(&heights) {
             (row.top, row.height) = (top, *height);
             top += height + px(12.);
         }
-        let shown = rows.len();
-        let note = note
-            .filter(|_| whole > shown)
-            .map(|text| (text, top + px(16.)));
-        rows.truncate(whole);
+        let note = note.map(|text| (text, top + px(16.)));
         let chip = [
             left,
             at.height - edge - chip_height,
@@ -657,13 +684,13 @@ impl UpNext {
             at,
             heading,
             countdown: labels.countdown.clone(),
-            seconds: *seconds,
             total_seconds: *total_seconds,
             circle,
             primary,
             later,
             later_top,
             rows,
+            end: list + column[1],
             note,
             total,
             chip,
@@ -695,11 +722,11 @@ impl UpNext {
     pub fn badge_x(&self, row: &SongRow) -> f32 {
         self.left + row.inset
     }
-    /// What a new second changes: the ring and the widest number in it.
+    /// What the countdown changes: the ring and the widest number in it.
     pub fn band(&self, fonts: &mut Fonts, frame: (u32, u32)) -> Rect {
         let inset = self.at.px(6.);
         let [x, y, size, _] = self.circle;
-        let widest = (1..=self.seconds)
+        let widest = (self.numbers())
             .map(|n| self.count(fonts, n).width)
             .fold(size - 2. * inset, f32::max);
         let left = x + (size - widest) / 2.;
@@ -710,39 +737,60 @@ impl UpNext {
         let text = self.countdown.replace("{n}", &seconds.to_string());
         Text::shape(fonts, &text, style.line(style.size), None)
     }
-    /// Heading and countdown: all that lies in `band`.
-    pub fn draw_head(&self, fonts: &mut Fonts, canvas: &mut Canvas, seconds: u32) {
+    /// The heading and the countdown's own surface.
+    fn draw_head(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
         let (at, palette) = (self.at, self.palette);
-        let [x, y, size, _] = self.circle;
+        let [_, y, size, _] = self.circle;
         let top = y + (size - self.heading.height) / 2.;
         self.heading
             .draw(fonts, canvas, [self.left, top, 0.], 0., palette.ink);
         let circle = snap(self.circle);
         canvas.shadow(circle, size / 2., palette.count_shadow.scaled(at.s));
         canvas.rounded(circle, size / 2., palette.count);
-        let inset = at.px(6.);
-        let ring = [x + inset, y + inset, size - 2. * inset];
-        let whole = "M22 3A19 19 0 1 1 22 41A19 19 0 1 1 22 3Z";
-        canvas.path(whole, 44., ring, Some(3.2), palette.count_track);
-        let share = seconds as f32 / self.total_seconds.max(seconds).max(1) as f32;
-        if share >= 0.999 {
-            canvas.path(whole, 44., ring, Some(3.2), palette.count_progress);
-        } else if share > 0. {
-            let angle = share * std::f32::consts::TAU;
-            let (end_x, end_y) = (22. + 19. * angle.sin(), 22. - 19. * angle.cos());
-            let arc = format!(
-                "M22 3A19 19 0 {} 1 {end_x:.3} {end_y:.3}",
-                u8::from(share > 0.5)
-            );
-            canvas.path(&arc, 44., ring, Some(3.2), palette.count_progress);
-        }
-        let text = self.count(fonts, seconds);
-        let top = y + (size - text.height) / 2.;
-        text.draw(fonts, canvas, [x, top, size], 0.5, palette.accent_text);
+        canvas.path(RING, 44., self.ring(), Some(3.2), palette.count_track);
     }
-    fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
+    fn ring(&self) -> [f32; 3] {
+        let ([x, y, size, _], inset) = (self.circle, self.at.px(6.));
+        [x + inset, y + inset, size - 2. * inset]
+    }
+    /// What moves on the surface: all of it lies in `band`.
+    pub fn draw_count(&self, fonts: &mut Fonts, canvas: &mut Canvas, count: Count) {
+        self.draw_progress(canvas, count.share);
+        self.draw_number(fonts, canvas, count.seconds);
+    }
+    /// The `share` left of the ring, clockwise from the top.
+    pub fn draw_progress(&self, canvas: &mut Canvas, share: f32) {
+        if share <= 0. {
+            return;
+        }
+        let arc = (share < 0.9995).then(|| {
+            let angle = share * std::f32::consts::TAU;
+            let (x, y) = (22. + 19. * angle.sin(), 22. - 19. * angle.cos());
+            format!("M22 3A19 19 0 {} 1 {x:.3} {y:.3}", u8::from(share > 0.5))
+        });
+        let color = self.palette.count_progress;
+        canvas.path(
+            arc.as_deref().unwrap_or(RING),
+            44.,
+            self.ring(),
+            Some(3.2),
+            color,
+        );
+    }
+    pub fn draw_number(&self, fonts: &mut Fonts, canvas: &mut Canvas, seconds: u32) {
+        let text = self.count(fonts, seconds);
+        let [x, y, size, _] = self.circle;
+        let top = y + (size - text.height) / 2.;
+        text.draw(fonts, canvas, [x, top, size], 0.5, self.palette.accent_text);
+    }
+    /// The page counts its fade as well, and stops at zero.
+    pub fn numbers(&self) -> std::ops::RangeInclusive<u32> {
+        0..=self.total_seconds + 1
+    }
+    /// Everything but what `draw_count` adds.
+    pub fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
         let (at, palette) = (self.at, self.palette);
-        self.draw_head(fonts, canvas, self.seconds);
+        self.draw_head(fonts, canvas);
         let width = at.width - 2. * self.left;
         let feature = snap(self.feature());
         let r = at.px(24.);
@@ -755,6 +803,7 @@ impl UpNext {
         let later = [self.left, self.later_top, 0.];
         self.later
             .draw(fonts, canvas, later, 0., palette.accent_text);
+        canvas.clip(Some(self.end));
         for (n, row) in self.rows.iter().enumerate() {
             if n > 0 {
                 let line = snap([self.left, row.top - at.px(1.), width, at.px(1.)]);
@@ -766,6 +815,7 @@ impl UpNext {
             let note_box = [self.left, *top, width];
             note.draw(fonts, canvas, note_box, 0.5, palette.muted);
         }
+        canvas.clip(None);
         let chip = snap(self.chip);
         canvas.rounded(chip, chip[3] / 2., palette.chip);
         let text = [self.chip[0] + at.px(16.), self.chip[1] + at.px(6.), 0.];
@@ -781,7 +831,7 @@ impl UpNext {
         let r = badge[2] / 2.;
         canvas.shadow(badge, r, palette.badge_shadow.scaled(at.s));
         let (ink, border, halo) = match row.cache {
-            Cache::Pending => (palette.muted, palette.badge_border, None),
+            Cache::Pending | Cache::Loading => (palette.muted, palette.badge_border, None),
             Cache::Ready => (
                 palette.ready,
                 palette.ready_border,
@@ -829,9 +879,10 @@ pub(super) enum Backdrop {
 impl Backdrop {
     pub fn of(card: &Card, theme: Theme) -> Option<Self> {
         match card {
-            Card::Paused => None,
-            Card::Next { next: Some(_), .. } => Some(Self::UpNext(theme)),
-            _ => Some(Self::Stage),
+            Card::Next { .. } => Some(Self::UpNext(theme)),
+            Card::Empty | Card::Status { .. } => Some(Self::Stage),
+            // The video that failed leaves its frame black.
+            Card::Broken => None,
         }
     }
     pub fn draw(self, canvas: &mut Canvas) {

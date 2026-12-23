@@ -76,24 +76,28 @@ pub struct Request {
     pub generation: u64,
 }
 
-/// A blank card's first image is the ordinary overlay. Subsequent
-/// one-second changes replace only `area`, in order; no notice reaches it.
+/// The first image of a blank card is the ordinary overlay. The pictures of
+/// its countdown then replace only `area`, in order; no notice reaches it.
 /// Times are source PTS in microseconds, never encoder output times.
 #[derive(Clone)]
 pub struct Countdown {
     pub next_us: i64,
+    /// How long each picture stands; the last one stays.
+    pub step_us: i64,
     pub area: Rect,
-    /// Tightly packed pictures of `area`, one per second.
+    /// Tightly packed pictures of `area`.
     pub bands: Vec<u8>,
 }
 
+/// What the shell's own drawing thread does with it.
+#[cfg(test)]
 impl Countdown {
     pub(crate) fn band_index(&self, pts_us: i64) -> Option<usize> {
         if pts_us < self.next_us {
             return None;
         }
         let bytes = self.area.area() as usize * 4;
-        let index = ((pts_us - self.next_us) / 1_000_000) as usize;
+        let index = ((pts_us - self.next_us) / self.step_us) as usize;
         Some(index.min(self.bands.len() / bytes - 1))
     }
     pub(crate) fn second(&self, index: usize) -> &[u8] {

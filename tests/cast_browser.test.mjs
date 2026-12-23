@@ -610,11 +610,12 @@ test('cast overlay eligibility and Unicode text respect the Runtime boundary', (
   assert.equal(helpers.text(null,40),'');
 });
 
-test('the cast overlay carries the page\'s own up-next words, operation, theme and motion choice', () => {
-  const source=appSection('function castCompositedActive()', 'function renderPresentationFeedback()');
+test('the cast overlay carries the page\'s own up-next words, operation, language, theme and motion choice', () => {
+  const source=appSection('function castCompositedActive()', 'function renderPresentationFeedback()')
+    +'const hostCacheDetailTextForItem=item=>item.detail,cacheProgressPercentForItem=item=>item.percent;';
   for(const language of ['zh','en','ja'])for(const [theme,reduced] of [['light',false],['blue',true]]){
     const posts=[],words=dictionary[language];
-    const state={theme,data:{media_output:{picture:'composited',target:'purek'}},castOverlayPosted:'',presentationIncomingRequest:null,
+    const state={theme,language,data:{media_output:{picture:'composited',target:'purek'}},castOverlayPosted:'',presentationIncomingRequest:null,
       presentationActionFeedback:{entries:[{key:'a',kind:'delay-lock',value:'locked',expiresAt:Date.now()+2000}]}};
     const publish=vm.runInNewContext(source+'publishCastOverlay',{state,t:key=>words[key]??assert.fail(`${language}: ${key}`),
       window:{matchMedia:()=>({matches:reduced})},apiPost:(path,body)=>{posts.push([path,structuredClone(body)]);return Promise.resolve();}});
@@ -622,15 +623,25 @@ test('the cast overlay carries the page\'s own up-next words, operation, theme a
     assert.equal(posts.length,1,'unchanged content is posted once');
     const [path,body]=posts[0];
     assert.equal(path,'/api/cast/overlay');
-    assert.deepEqual([body.theme,body.motion],[theme,!reduced]);
+    assert.deepEqual([body.language,body.theme,body.motion],[language,theme,!reduced]);
     assert.deepEqual([body.feedback[0].kind,body.feedback[0].value],['delay-lock',words['presentation.feedback.locked']]);
     // Complete sentences and placeholders reach the television unshortened.
     assert.deepEqual(body.labels,{next:words['player.upNext'],later:words['player.followingQueue'],later_empty:words['player.followingQueueEmpty'],
-      remaining:words['player.remainingQueue'],total:words['player.totalSongs'],countdown:'{n}s',caching:words['status.caching'],
-      waiting:words['cast.tv.waiting'],paused:words['cast.tv.paused'],failed:words['cast.tv.failed'],finished:words['cast.tv.finished']});
+      remaining:words['player.remainingQueue'],total:words['player.totalSongs'],countdown:'{n}s',untitled:words['player.untitledSong'],
+      empty:words['controller.noSong'],broken:words['controller.outputVideoFailed'],pending:words['status.pendingCache'],
+      caching:words['status.caching'],cache_failed:words['cache.failed']});
+    assert.equal(body.status,null,'no song, nothing to say about its cache');
     assert.match(body.labels.remaining,/\{count\}/);assert.match(body.labels.total,/\{count\}/);
     state.theme='dark';publish();
     assert.equal(posts[1][1].theme,'dark','a theme change alone is posted');
+    // The cache screen's own text, line breaks included, until the song is ready.
+    const song=state.data.current_item={id:'a',item_incarnation_id:'a:2',cache_status:'downloading',detail:'Total\u0007: 1 MB\nPicture: 1 MB',percent:42};
+    publish();
+    assert.deepEqual(posts[2][1].status,{item:'a:2',detail:'Total : 1 MB\nPicture: 1 MB',progress:42});
+    Object.assign(song,{cache_status:'failed',detail:'x'.repeat(5000),percent:null});publish();
+    assert.deepEqual([posts[3][1].status.detail.length,posts[3][1].status.progress],[200,null]);
+    song.cache_status='ready';publish();
+    assert.equal(posts[4][1].status,null);
   }
 });
 

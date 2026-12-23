@@ -653,6 +653,8 @@ pub(crate) struct NativeCastQueue {
     pub upcoming: Vec<PlaylistItem>,
     /// All of them.
     pub waiting: usize,
+    /// The incarnation of each.
+    pub identities: Vec<String>,
     pub advance_delay_seconds: i32,
 }
 
@@ -1569,6 +1571,9 @@ impl AppState {
         Ok(NativeCastQueue {
             upcoming: data.playlist.iter().take(limit).cloned().collect(),
             waiting: data.playlist.len(),
+            identities: (data.playlist.iter())
+                .map(|item| item.item_incarnation_id.clone())
+                .collect(),
             advance_delay_seconds: data.player_settings.song_advance_delay_seconds,
         })
     }

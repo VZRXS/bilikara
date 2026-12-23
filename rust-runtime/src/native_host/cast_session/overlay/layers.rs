@@ -66,13 +66,7 @@ impl<K: PartialEq> Layers<K> {
         disjoint(self.slots.iter().flatten().map(|layer| layer.rect))
     }
 
-    /// Draws the layers from slot `first` up onto `target`, an image of
-    /// exactly `window`, the way the composed image has them.
-    pub fn cover(&self, target: &mut [u8], window: Rect, first: usize) {
-        self.part(target, window, first..self.slots.len());
-    }
-
-    /// Like `cover`, for the layers in `slots`.
+    /// Draws the layers in `slots` onto `target`, an image of exactly `window`.
     pub fn part(&self, target: &mut [u8], window: Rect, slots: std::ops::Range<usize>) {
         for layer in self.slots[slots].iter().flatten() {
             paint(layer, target, &window, &window);
@@ -109,6 +103,28 @@ fn paint<K>(layer: &Layer<K>, target: &mut [u8], window: &Rect, clip: &Rect) {
             &mut target[to..to + bytes],
             &layer.pixels[from..from + bytes],
         );
+    }
+}
+
+/// `pixels` of `rect` onto a whole frame, `down` pixels lower.
+pub(super) fn shifted(
+    target: &mut [u8],
+    (width, height): (u32, u32),
+    rect: Rect,
+    pixels: &[u8],
+    down: u32,
+) {
+    let row = rect.width as usize * 4;
+    let rows = (rect.y + down..height).zip(pixels.chunks_exact(row));
+    for (y, line) in rows {
+        let at = (y * width + rect.x) as usize * 4;
+        over(&mut target[at..at + row], line);
+    }
+}
+/// Scales premultiplied pixels to `level` of 255.
+pub(super) fn dim(pixels: &mut [u8], level: u32) {
+    for value in pixels {
+        *value = ((u32::from(*value) * level + 127) / 255) as u8;
     }
 }
 

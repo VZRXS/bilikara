@@ -15,11 +15,15 @@ const types = {html: 'text/html', js: 'text/javascript', json: 'application/json
 const session = {generation: 42, mode: 'localDualScreen', phase: 'active', controllerReady: true,
   playbackAuthority: 'host', mediaRendererOwner: 'host'};
 const viewport = {width: 1280, height: 720};
+// A line as high as its font asks for differs from one machine to the next, so
+// the page gets the font that the renderer uses.
+const font = 'fonts/SourceHanSans-VF.ttf';
 
 async function audience(browser) {
   const page = await browser.newPage({viewport, locale: 'zh-CN'});
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
+    if (url.href === `${origin}/${font}`) return route.fulfill({body: await readFile(new URL(font, root)), contentType: 'font/ttf'});
     const name = url.pathname.slice(1), contentType = types[name.split('.').at(-1)];
     if (url.origin !== origin || !contentType || !/^[a-z0-9.-]+$/i.test(name)) return route.fulfill({status: 404});
     return route.fulfill({body: await readFile(new URL(name, root)), contentType});
@@ -34,7 +38,9 @@ async function audience(browser) {
   await page.clock.install({time: 1_800_000_000_000});
   await page.goto(`${origin}/controller.html?presentationGeneration=42`);
   await page.waitForFunction(() => !document.querySelector('#controller-exit').disabled);
-  await page.clock.pauseAt(1_800_000_010_000);
+  await page.addStyleTag({content: `@font-face{font-family:Cast;src:url(/${font});font-weight:250 900}:root{--font-sans:Cast!important}`});
+  assert.equal(await page.evaluate(async () => (await document.fonts.load('400 13px Cast', '曲')).length), 1, 'the bundled font');
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 60_000);
   let sequence = 0;
   page.send = async (scene, extra = {}) => {
     await page.evaluate(({scene, extra, sequence}) => {
@@ -194,6 +200,12 @@ function status() {
     bar: box('.presentation-download-status progress'), empty: type('.presentation-output-empty p'), empty_ink: css('.presentation-output-empty p').color,
     empty_background: css('.presentation-output-empty').backgroundImage};
 }
+function alert() {
+  const node = document.querySelector('.presentation-output-error'), s = getComputedStyle(node), box = node.getBoundingClientRect();
+  const width = parseFloat(s.lineHeight);
+  return {alert_ink: s.color, alert_background: s.backgroundColor, alert_border: s.borderTopColor, alert: [box.y, box.height],
+    alert_shape: [s.borderRadius, s.padding, s.maxWidth, s.textAlign], alert_text: [parseFloat(s.fontSize), Number(s.fontWeight), Number.isNaN(width) ? null : width]};
+}
 
 async function pageStage(browser) {
   const page = await audience(browser);
@@ -219,6 +231,10 @@ async function pageStage(browser) {
     displayMetadata: {cacheStatus: 'downloading', cacheDetail: '缓存中 42%', cacheProgress: 42}});
   await page.waitForFunction(() => document.querySelector('.presentation-download-status:not([hidden])'));
   result.status = await page.evaluate(status);
+  // A video that cannot be loaded: its frame stays black under one line.
+  await page.send({theme: 'light', currentItemIdentity: 'song', title: '曲', videoUrl: `${origin}/broken.mp4`});
+  await page.waitForFunction(() => document.querySelector('.presentation-output-error:not(.hidden)'));
+  Object.assign(result.status, await page.evaluate(alert));
   await page.close();
   return result;
 }

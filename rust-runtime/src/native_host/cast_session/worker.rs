@@ -4076,20 +4076,10 @@ async fn play_show(
                                 return Ok(());
                             }
                             let generation = input.playback_generation;
-                            let delay = app.native_cast_queue(0)?.advance_delay_seconds;
                             advance_locked(app, generation)?;
-                            follow_program(app)?;
-                            let promoted = app.native_cast_input()?;
-                            if delay > 0
-                                && promoted.playback_generation != generation
-                                && promoted.current_item.is_some()
-                            {
-                                r.show
-                                    .shared
-                                    .hold_promoted_song(promoted.program_epoch, delay);
-                            }
-                            Ok(())
+                            follow_program(app)
                         });
+                        r.show.shared.retarget();
                     }
                     Control::Restart => r.show.shared.retarget(),
                     Control::ProgramChanged => {}

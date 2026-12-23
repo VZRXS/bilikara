@@ -970,6 +970,24 @@
    650
   ],
   "empty_ink": "rgba(255, 255, 255, 0.68)",
-  "empty_background": "radial-gradient(circle, rgb(37, 32, 29), rgb(5, 5, 5) 72%)"
+  "empty_background": "radial-gradient(circle, rgb(37, 32, 29), rgb(5, 5, 5) 72%)",
+  "alert_ink": "rgb(255, 244, 239)",
+  "alert_background": "rgba(91, 24, 13, 0.86)",
+  "alert_border": "rgba(255, 175, 154, 0.34)",
+  "alert": [
+   659,
+   43
+  ],
+  "alert_shape": [
+   "12px",
+   "11px 15px",
+   "760px",
+   "center"
+  ],
+  "alert_text": [
+   13,
+   400,
+   null
+  ]
  }
 }

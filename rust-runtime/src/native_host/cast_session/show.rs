@@ -52,6 +52,9 @@ const PROMOTION_WAIT: Duration = Duration::from_secs(1);
 /// Cards and pauses run in pieces this long; the next one continues them.
 const STILL_US: i64 = 600_000_000;
 const FAILED_CARD_US: i64 = 3_000_000;
+/// Around the countdown the up-next screen fades in, and stands at zero for
+/// as long: the Audience page fades it out only once the song plays.
+const FADES_US: i64 = 2 * overlay::FADE_US as i64;
 /// Consecutive failed segments that stop the show.
 const MAX_FAILURES: u32 = 3;
 /// Pipeline failures of one program before its song is passed over.
@@ -277,8 +280,6 @@ pub(super) struct Shared {
     version: AtomicU64,
     /// The program it was meant for and the position.
     seek: Mutex<Option<(u64, f64)>>,
-    /// The promoted program and the seconds of its card.
-    manual_transition: Mutex<Option<(u64, i32)>>,
     records: Mutex<VecDeque<Record>>,
     /// Session microseconds of the newest pushed data.
     generated_us: AtomicI64,
@@ -325,13 +326,6 @@ impl Shared {
     }
     pub fn seek(&self, program: u64, position: f64) {
         *self.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, position));
-        self.retarget();
-    }
-    pub fn hold_promoted_song(&self, program: u64, seconds: i32) {
-        *self
-            .manual_transition
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some((program, seconds));
         self.retarget();
     }
     /// Seconds of `item` from its media, once a segment inspected it.
@@ -577,6 +571,9 @@ pub(super) async fn start(
                 stream,
                 producer: Some(producer),
                 offset_us: 0,
+                seen: None,
+                announce: false,
+                announced: None,
             }
             .run()
         })
@@ -656,16 +653,30 @@ enum Machine {
         program: u64,
         until_us: i64,
         advance: bool,
+        behind: Behind,
     },
     /// `program` failed; advance at `until_us`.
-    Failed {
-        program: u64,
-        title: String,
-        until_us: i64,
-    },
+    Failed { program: u64, until_us: i64 },
     /// The advance after `program` is being saved, which a slow disk can make
-    /// longer than its card. The next song starts once it is on the disk.
-    Promoting { program: u64 },
+    /// longer than the time there is. The next song starts once it is on the
+    /// disk; until then its up-next screen stands at zero, or its first
+    /// picture if it was not `announced`.
+    Promoting {
+        program: u64,
+        announced: bool,
+        behind: Behind,
+    },
+}
+/// What stands behind an inter-song card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Behind {
+    /// There is no next song or it is not cached: the countdown waits, as on
+    /// the page, and the picture says why.
+    Waiting,
+    /// The first picture of the next song.
+    Still,
+    /// That picture cannot be had.
+    Black,
 }
 
 /// One segment to generate.
@@ -674,7 +685,11 @@ struct Segment {
     item: Option<PlaylistItem>,
     /// Source position (Play/Hold) where it starts.
     start_us: i64,
+    /// The song whose first picture stands behind a card.
+    behind: Option<PlaylistItem>,
     card: Option<Card>,
+    /// It stands for the song after the current one.
+    upcoming: bool,
     /// Session time at which a card ends by itself.
     until_us: Option<i64>,
     /// Re-decide when this observable state changes.
@@ -698,21 +713,76 @@ enum Awaits {
 struct Watch {
     program: u64,
     item: Option<(String, bool)>,
+    /// The song after it, for a card that may be about to announce it.
+    next: Option<(String, bool)>,
 }
-fn watch_of(host: &host::View) -> Watch {
+fn watch_of(host: &host::View, card: bool) -> Watch {
+    let state = |item: &PlaylistItem| {
+        let ready = item.cache_status == "ready";
+        (item.item_incarnation_id.clone(), ready)
+    };
     Watch {
         program: host.program,
-        item: host
-            .current
-            .as_ref()
-            .map(|i| (i.item_incarnation_id.clone(), i.cache_status == "ready")),
+        item: host.current.as_ref().map(state),
+        next: (host.queue.upcoming.first()).filter(|_| card).map(state),
     }
 }
-/// The current song's whole cache percent, for a waiting card.
-fn caching_of(host: &host::View) -> Option<(String, u32)> {
-    host.current
-        .as_ref()
-        .map(|c| (item_title(c), c.cache_progress.clamp(0.0, 100.0) as u32))
+/// The screen while the current song cannot play yet, or while there is none.
+fn waiting_card(host: &host::View) -> Card {
+    host.current.as_ref().map_or(Card::Empty, status_card)
+}
+fn status_card(item: &PlaylistItem) -> Card {
+    Card::Status {
+        item: match item.item_incarnation_id.as_str() {
+            "" => item.id.clone(),
+            incarnation => incarnation.to_owned(),
+        },
+        title: item_title(item),
+        cache: match item.cache_status.as_str() {
+            "downloading" => Cache::Loading,
+            "failed" => Cache::Failed,
+            _ => Cache::Pending,
+        },
+        detail: None,
+        percent: cache_percent(item),
+    }
+}
+/// Caches go on while a card stands. The songs it announces stay the same, as
+/// on the page; `upcoming` says that it stands for the song after the current.
+fn card_now(card: &Card, upcoming: bool, host: &host::View) -> Card {
+    let queue = &host.queue.upcoming;
+    match card {
+        Card::Status { .. } if upcoming => queue.first().map_or(Card::Empty, status_card),
+        Card::Status { .. } | Card::Empty if !upcoming => waiting_card(host),
+        Card::Next { .. } => {
+            let mut card = card.clone();
+            if let Card::Next { next, later, .. } = &mut card {
+                for song in std::iter::once(next).chain(later) {
+                    let mut items = host.current.iter().chain(queue);
+                    if let Some(item) = items.find(|i| i.item_incarnation_id == song.item) {
+                        song.cache = song_of(item).cache;
+                    }
+                }
+            }
+            card
+        }
+        card => card.clone(),
+    }
+}
+/// `cacheProgressPercentForItem` of the page.
+fn cache_percent(item: &PlaylistItem) -> Option<u32> {
+    if item.cache_status != "downloading" {
+        return None;
+    }
+    let (now, all) = (
+        item.cache_download_current_bytes as f64,
+        item.cache_download_total_bytes as f64,
+    );
+    let percent = match all > 0. {
+        true => now / all * 100.,
+        false => Some(item.cache_progress).filter(|p| *p > 0. && *p < 100.)?,
+    };
+    Some(percent.round().clamp(0., 99.) as u32)
 }
 
 enum Outcome {
@@ -785,8 +855,8 @@ enum Step {
 /// The facts of a finished segment that decide the next step.
 struct Finished {
     source: CompositeSource,
-    /// The program's title, for a failed card.
-    title: Option<String>,
+    /// It showed the program itself, moving or held.
+    song: bool,
     until_us: Option<i64>,
     /// Session microseconds after the segment.
     offset_us: i64,
@@ -810,7 +880,7 @@ fn conclude(
     outcome: Outcome,
     advance_delay_seconds: impl FnOnce() -> i64,
 ) -> (Step, Option<(Failure, &'static str)>) {
-    let program = finished.source != CompositeSource::Blank;
+    let program = finished.song;
     let mut progress = |machine: &mut Option<Machine>, position: Option<i64>| {
         if program && position.is_some() {
             *failures = 0;
@@ -843,13 +913,14 @@ fn conclude(
                             program,
                             until_us: finished.offset_us + delay_seconds * 1_000_000,
                             advance: true,
+                            behind: Behind::Waiting,
                         });
                         Step::Finish(program)
                     }
                 }
                 // A card reached its time: move to the next song.
                 (
-                    CompositeSource::Blank,
+                    _,
                     Some(
                         Machine::Transition {
                             program,
@@ -858,13 +929,13 @@ fn conclude(
                         }
                         | Machine::Failed { program, .. },
                     ),
-                ) if finished.until_us.is_some() => {
+                ) if !finished.song && finished.until_us.is_some() => {
                     let program = *program;
                     *machine = None;
                     Step::Advance(program)
                 }
-                (CompositeSource::Blank, Some(Machine::Transition { advance: false, .. }))
-                    if finished.until_us.is_some() =>
+                (_, Some(Machine::Transition { advance: false, .. }))
+                    if !finished.song && finished.until_us.is_some() =>
                 {
                     *machine = None;
                     Step::Continue
@@ -895,6 +966,14 @@ fn conclude(
             Step::Continue
         }
         Outcome::Failed(SegmentFailure { failure, error }, position) => {
+            // The song gets its own chance; its card stands on black.
+            if let Some(Machine::Transition { behind, .. } | Machine::Promoting { behind, .. }) =
+                machine.as_mut()
+                && *behind == Behind::Still
+            {
+                *behind = Behind::Black;
+                return (Step::Continue, Some((failure, "retry")));
+            }
             if finished.source == CompositeSource::Play
                 && let Some(Machine::Program {
                     position_us,
@@ -925,12 +1004,11 @@ fn conclude(
                     *position_us = position;
                 }
                 if (failure.kind == FailureKind::Source || *retries >= MAX_PROGRAM_RETRIES)
-                    && let Some(title) = finished.title
+                    && finished.song
                 {
                     action = "skip";
                     *machine = Some(Machine::Failed {
                         program: *program,
-                        title,
                         until_us: finished.offset_us + FAILED_CARD_US,
                     });
                 } else {
@@ -1098,6 +1176,18 @@ struct Generator {
     producer: Option<LiveProducer>,
     /// Session microseconds where the next segment starts.
     offset_us: i64,
+    /// The Host's current song at the last decision: id and incarnation.
+    seen: Option<(String, String)>,
+    /// It is new, and gets the up-next screen once it is cached.
+    announce: bool,
+    /// The program whose own advance follows an up-next screen: the song it
+    /// promotes has had its announcement.
+    announced: Option<u64>,
+}
+
+fn identity_of(item: Option<&PlaylistItem>) -> (String, String) {
+    item.map(|item| (item.id.clone(), item.item_incarnation_id.clone()))
+        .unwrap_or_default()
 }
 
 /// The queue authority's current generation of `program`.
@@ -1130,12 +1220,6 @@ fn item_title(item: &PlaylistItem) -> String {
     } else {
         item.display_title.clone()
     }
-}
-
-fn countdown_seconds(until_us: i64, session_us: i64) -> u32 {
-    // The deadline stops the segment. Keep 1 on screen while the last
-    // picture's AAC drains rather than rendering a zero-second card.
-    ((until_us - session_us).max(1) as u64).div_ceil(1_000_000) as u32
 }
 
 /// The song of a part keeps the song's own title, as the page shows it.
@@ -1174,6 +1258,7 @@ fn song_seconds(item: &PlaylistItem) -> u32 {
 
 fn song_of(item: &PlaylistItem) -> Song {
     Song {
+        item: item.item_incarnation_id.clone(),
         title: song_title(item),
         requester: item.requester_name.clone(),
         seconds: song_seconds(item),
@@ -1197,39 +1282,17 @@ fn for_program<T>(waiting: &mut Option<(u64, T)>, program: u64) -> Option<T> {
     }
 }
 
-/// The song that starts as soon as the Host is ready, without a countdown.
-fn coming(next: Option<&PlaylistItem>) -> Card {
-    match next {
-        Some(item) => Card::Coming {
-            title: song_title(item),
-        },
-        None => Card::Next {
-            next: None,
-            seconds: 0,
-            total_seconds: 0,
-            later: Vec::new(),
-            more: 0,
-            songs: 0,
-        },
-    }
-}
-
 /// `later` are the songs after `next`; `waiting` counts all of those.
 fn next_card(
-    next: Option<&PlaylistItem>,
+    next: &PlaylistItem,
     later: &[PlaylistItem],
     (waiting, songs): (usize, usize),
-    until_us: i64,
-    offset_us: i64,
     delay_seconds: i32,
 ) -> Card {
-    // Both compositors can draw before the first mux callback.
-    let seconds = countdown_seconds(until_us, offset_us);
     let listed: Vec<Song> = later.iter().take(LISTED).map(song_of).collect();
     Card::Next {
-        next: next.map(song_of),
-        seconds,
-        total_seconds: u32::try_from(delay_seconds).unwrap_or(0).max(seconds),
+        next: song_of(next),
+        total_seconds: u32::try_from(delay_seconds).unwrap_or(0),
         more: waiting.saturating_sub(listed.len()),
         later: listed,
         songs,
@@ -1284,16 +1347,23 @@ impl Generator {
             let segment = self.decide(&self.link.view(), &mut machine);
             let outcome = self.segment(&segment);
             if let Outcome::Failed(SegmentFailure { error, .. }, _) = &outcome
+                && segment.item.is_some()
                 && error.code == media::UNSUPPORTED_CODEC
             {
                 self.shared.unsupported_song.store(true, Ordering::Release);
             }
+            let announced = match machine {
+                Some(Machine::Transition { behind, .. }) => {
+                    Some(behind).filter(|behind| *behind != Behind::Waiting)
+                }
+                _ => None,
+            };
             let (step, failed) = conclude(
                 &mut machine,
                 &mut failures,
                 Finished {
                     source: segment.source,
-                    title: segment.item.as_ref().map(item_title),
+                    song: segment.item.is_some(),
                     until_us: segment.until_us,
                     offset_us: self.offset_us,
                 },
@@ -1316,9 +1386,14 @@ impl Generator {
                 // go through the same thread, in this order.
                 Step::Finish(program) => self.link.finished(program),
                 Step::Advance(program) => {
+                    self.announced = announced.map(|_| program);
                     self.link.advance(program);
                     if !self.link.advanced(program, PROMOTION_WAIT) {
-                        machine = Some(Machine::Promoting { program });
+                        machine = Some(Machine::Promoting {
+                            program,
+                            announced: announced.is_some(),
+                            behind: announced.unwrap_or(Behind::Still),
+                        });
                     }
                 }
             }
@@ -1335,9 +1410,9 @@ impl Generator {
     }
 
     /// The next segment from a copy of the Host's state and the program machine.
-    fn decide(&self, host: &host::View, machine: &mut Option<Machine>) -> Segment {
+    fn decide(&mut self, host: &host::View, machine: &mut Option<Machine>) -> Segment {
         // The Host moved on, or the advance changed nothing.
-        if let Some(Machine::Promoting { program }) = *machine
+        if let Some(Machine::Promoting { program, .. }) = *machine
             && (program != host.program || self.link.advanced(program, Duration::ZERO))
         {
             *machine = None;
@@ -1348,22 +1423,33 @@ impl Generator {
             for_program(&mut waiting, host.program).filter(|_| !promoting)
         };
         let current = host.current.as_ref();
-        let manual = {
-            let mut waiting = self
-                .shared
-                .manual_transition
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            for_program(&mut waiting, host.program)
-        };
-        if let Some(seconds) = manual
-            && current.is_some()
-            && seek.is_none()
+        let queue = &host.queue;
+        if let Some(program) = self.announced
+            && program != host.program
         {
+            self.announced = None;
+            if let Some(promoted) = self.link.promoted(program) {
+                self.seen = Some(promoted);
+            }
+        }
+        // The page announces every new current song, however it got there,
+        // except one that took the place of a deferred song.
+        let identity = identity_of(current);
+        if let Some((id, incarnation)) = &self.seen
+            && *id != identity.0
+        {
+            let deferred = queue.identities.contains(incarnation);
+            self.announce = queue.advance_delay_seconds > 0 && !deferred;
+        }
+        self.seen = Some(identity);
+        self.announce &= current.is_some() && seek.is_none();
+        if self.announce && current.as_ref().is_some_and(|c| c.cache_status == "ready") {
+            self.announce = false;
             *machine = Some(Machine::Transition {
                 program: host.program,
-                until_us: self.offset_us + i64::from(seconds) * 1_000_000,
+                until_us: self.offset_us,
                 advance: false,
+                behind: Behind::Waiting,
             });
         }
         // A different program (or a seek) restarts the machine.
@@ -1375,7 +1461,7 @@ impl Generator {
                 Some(
                     Machine::Transition { program, .. }
                     | Machine::Failed { program, .. }
-                    | Machine::Promoting { program },
+                    | Machine::Promoting { program, .. },
                 ),
                 _,
             ) => *program != host.program,
@@ -1405,57 +1491,103 @@ impl Generator {
             // The Host moved on to a song that is not ready: wait for it.
             *machine = None;
         }
-        let queue = &host.queue;
-        let card = |card: Card, until_us: Option<i64>| Segment {
+        let card = |card: Option<Card>, until_us: Option<i64>| Segment {
             source: CompositeSource::Blank,
             item: None,
+            behind: None,
             start_us: 0,
-            card: Some(card),
+            card,
+            upcoming: false,
             until_us,
-            watch: watch_of(host),
+            watch: watch_of(host, true),
             version: host.version,
             awaits: None,
         };
+        let up_next = |next: &PlaylistItem, advance: bool| {
+            let later = &queue.upcoming[usize::from(advance).min(queue.upcoming.len())..];
+            let waiting = queue.waiting.saturating_sub(usize::from(advance));
+            // The song that just ended no longer counts.
+            let songs = queue.waiting + usize::from(!advance);
+            next_card(next, later, (waiting, songs), queue.advance_delay_seconds)
+        };
+        let over = |shown, next: &PlaylistItem, behind, until_us| match behind {
+            Behind::Still => Segment {
+                source: CompositeSource::Hold,
+                behind: Some(next.clone()),
+                ..card(shown, until_us)
+            },
+            _ => card(shown, until_us),
+        };
+        // The countdown starts when its song can be shown.
+        if let Some(Machine::Transition {
+            until_us,
+            advance,
+            behind,
+            ..
+        }) = machine
+        {
+            let next = match advance {
+                true => queue.upcoming.first(),
+                false => current,
+            };
+            let delay_us = i64::from(queue.advance_delay_seconds.max(0)) * 1_000_000;
+            let ready = next.is_some_and(|next| next.cache_status == "ready");
+            if ready && *behind == Behind::Waiting {
+                *until_us = self.offset_us + delay_us + FADES_US;
+                *behind = match self.plan.video {
+                    // A platform stream does not fade screens.
+                    Video::External(_) => Behind::Black,
+                    Video::Transcode(_) => Behind::Still,
+                };
+            } else if !ready && *behind != Behind::Waiting {
+                *until_us = self.offset_us + delay_us;
+                *behind = Behind::Waiting;
+            }
+        }
         match machine.clone() {
             Some(Machine::Transition {
-                until_us, advance, ..
+                until_us,
+                advance,
+                behind,
+                ..
             }) => {
-                let next = if advance {
-                    queue.upcoming.first()
-                } else {
-                    current
+                let next = match advance {
+                    true => queue.upcoming.first(),
+                    false => current,
                 };
-                let later = &queue.upcoming[usize::from(advance).min(queue.upcoming.len())..];
-                let waiting = queue.waiting.saturating_sub(usize::from(advance));
-                let songs = queue.waiting + usize::from(current.is_some());
-                card(
-                    next_card(
-                        next,
-                        later,
-                        (waiting, songs),
-                        until_us,
-                        self.offset_us,
-                        queue.advance_delay_seconds,
-                    ),
-                    Some(until_us),
-                )
+                let (Some(next), true) = (next, behind != Behind::Waiting) else {
+                    return Segment {
+                        upcoming: advance,
+                        ..card(Some(next.map_or(Card::Empty, status_card)), Some(until_us))
+                    };
+                };
+                over(Some(up_next(next, advance)), next, behind, Some(until_us))
             }
-            Some(Machine::Failed {
-                title, until_us, ..
-            }) => card(Card::Failed { title }, Some(until_us)),
-            // The page takes its countdown away at zero and names the song it
-            // is about to show.
-            Some(Machine::Promoting { program }) => Segment {
-                awaits: Some(Awaits::Advance(program)),
-                ..card(coming(queue.upcoming.first()), None)
-            },
+            Some(Machine::Failed { until_us, .. }) => card(Some(Card::Broken), Some(until_us)),
+            Some(Machine::Promoting {
+                program,
+                announced,
+                behind,
+            }) => {
+                let next = queue.upcoming.first();
+                let stands = match next.filter(|next| next.cache_status == "ready") {
+                    // The page stays at zero until the Host moves on.
+                    Some(next) => over(announced.then(|| up_next(next, true)), next, behind, None),
+                    None => card(Some(next.map_or(Card::Empty, status_card)), None),
+                };
+                Segment {
+                    upcoming: true,
+                    awaits: Some(Awaits::Advance(program)),
+                    ..stands
+                }
+            }
             Some(Machine::Program { position_us, .. })
                 if let Some(item) = current.filter(|c| c.cache_status == "ready") =>
             {
                 if !self.link.current() {
                     return Segment {
                         awaits: Some(Awaits::Copy),
-                        ..card(coming(Some(item)), None)
+                        ..card(None, None)
                     };
                 }
                 Segment {
@@ -1464,23 +1596,21 @@ impl Generator {
                     } else {
                         CompositeSource::Play
                     },
-                    card: host.paused.then_some(Card::Paused),
+                    // The page has no lasting pause mark, only the operation card.
+                    card: None,
+                    upcoming: false,
                     item: Some(item.clone()),
+                    behind: None,
                     start_us: position_us,
                     until_us: None,
-                    watch: watch_of(host),
+                    watch: watch_of(host, false),
                     version: host.version,
                     awaits: None,
                 }
             }
             _ => {
                 *machine = None;
-                card(
-                    Card::Waiting {
-                        caching: caching_of(host),
-                    },
-                    None,
-                )
+                card(Some(waiting_card(host)), None)
             }
         }
     }
@@ -1493,15 +1623,16 @@ impl Generator {
             segment.until_us.map(|until| until - self.offset_us),
         );
         // Leases on the cached files last for the segment.
-        let input = match &segment.item {
-            Some(item) => match self.link.view().leases().and_then(|leases| {
-                media::leased_inputs(
-                    &self.context,
-                    item,
-                    leases,
-                    segment.source == CompositeSource::Play,
-                )
-            }) {
+        let host = self.link.view();
+        let input = match (&segment.item, &segment.behind) {
+            (Some(item), _) => Some((item, host.leases(), segment.source == CompositeSource::Play)),
+            (None, Some(item)) => Some((item, host.leases_of(item), false)),
+            (None, None) => None,
+        };
+        let input = match input {
+            Some((item, leases, l1)) => match leases
+                .and_then(|leases| media::leased_inputs(&self.context, item, leases, l1))
+            {
                 Ok(input) => Some(input),
                 Err(e) => return Outcome::Failed(SegmentFailure::source(e), None),
             },
@@ -1607,7 +1738,13 @@ impl Generator {
             _ => None,
         };
         let card_until = segment.until_us;
-        let waiting = matches!(segment.card, Some(Card::Waiting { .. }));
+        let card = segment
+            .item
+            .is_none()
+            .then(|| segment.card.clone())
+            .flatten();
+        let upcoming = segment.upcoming;
+        let song = segment.item.is_some();
         let awaits = segment.awaits;
 
         let deadline = std::cell::Cell::new(false);
@@ -1743,12 +1880,10 @@ impl Generator {
                             // change that was announced.
                             if link.refresh() {
                                 let host = link.view();
-                                if watch_of(&host) != watched || host.version != version {
+                                if watch_of(&host, !song) != watched || host.version != version {
                                     retarget = true;
-                                } else if waiting {
-                                    view_ref.set_card(Some(Card::Waiting {
-                                        caching: caching_of(&host),
-                                    }));
+                                } else if let Some(card) = &card {
+                                    view_ref.set_card(Some(card_now(card, upcoming, &host)));
                                 }
                             }
                             retarget |= link.failed()
@@ -2013,7 +2148,7 @@ mod tests {
     fn after(source: CompositeSource, until_us: Option<i64>) -> Finished {
         Finished {
             source,
-            title: (source != CompositeSource::Blank).then(|| "Song".into()),
+            song: source != CompositeSource::Blank,
             until_us,
             offset_us: 10_000_000,
         }
@@ -2166,7 +2301,6 @@ mod tests {
         let mut failures = 2;
         let mut machine = Some(Machine::Failed {
             program: 3,
-            title: "Song".into(),
             until_us: 13_000_000,
         });
         let card = after(CompositeSource::Blank, Some(13_000_000));
@@ -2206,7 +2340,8 @@ mod tests {
             Some(Machine::Transition {
                 program: 5,
                 until_us: 14_000_000,
-                advance: true
+                advance: true,
+                behind: Behind::Waiting,
             })
         );
         let card = after(CompositeSource::Blank, Some(14_000_000));
@@ -2224,6 +2359,7 @@ mod tests {
                 program: 6,
                 until_us: 1,
                 advance,
+                behind: Behind::Still,
             });
             let card = after(CompositeSource::Blank, until_us);
             let (step, _) = conclude(&mut machine, &mut failures, card, Outcome::Ended, || 0);
@@ -2232,34 +2368,82 @@ mod tests {
     }
 
     #[test]
-    fn countdown_starts_at_remaining_seconds_before_mux_and_never_flashes_zero() {
-        let offset = 51_234_567;
-        let until = offset + 3_000_000;
-        for (elapsed, expected) in [
-            (0, 3),
-            (999_999, 3),
-            (1_000_000, 2),
-            (2_000_000, 1),
-            (3_000_000, 1),
-            (3_021_333, 1),
-        ] {
-            let card = next_card(None, &[], (0, 0), until, offset + elapsed, 3);
-            assert!(matches!(card, Card::Next { seconds, .. } if seconds == expected));
+    fn a_card_neither_counts_as_the_song_behind_it_nor_blames_it() {
+        let mut machine = Some(Machine::Transition {
+            program: 5,
+            until_us: 12_000_000,
+            advance: false,
+            behind: Behind::Still,
+        });
+        let still = || Finished {
+            song: false,
+            ..after(CompositeSource::Hold, Some(12_000_000))
+        };
+        // Its first picture cannot be read: the card goes on without it, and
+        // the song itself gets its own attempts.
+        let mut failures = 2;
+        let (step, failed) = conclude(&mut machine, &mut failures, still(), undecodable(), || 4);
+        assert!(matches!(step, Step::Continue) && failed.is_some());
+        assert!(matches!(
+            machine,
+            Some(Machine::Transition {
+                behind: Behind::Black,
+                until_us: 12_000_000,
+                ..
+            })
+        ));
+        assert_eq!(failures, 2, "neither blamed nor cleared");
+        // Showing it is no proof that the device can play it either.
+        for outcome in [Outcome::Retarget(Some(1)), Outcome::Ended] {
+            let (step, _) = conclude(&mut machine, &mut failures, still(), outcome, || 4);
+            assert!(matches!(step, Step::Continue));
+            assert_eq!(failures, 2);
         }
+        assert!(machine.is_none(), "the countdown ended, the song starts");
+    }
+
+    #[test]
+    fn the_cache_screen_follows_the_song_and_its_download() {
+        let mut song = item("歌曲", "downloading");
+        song.item_incarnation_id = "again".into();
+        let card = |song: &PlaylistItem| match status_card(song) {
+            Card::Status {
+                item,
+                title,
+                cache,
+                detail: None,
+                percent,
+            } => (item, title, cache, percent),
+            other => panic!("{other:?}"),
+        };
+        let shown = |cache, percent| ("again".to_owned(), "歌曲".to_owned(), cache, percent);
+        assert_eq!(card(&song), shown(Cache::Loading, None), "size unknown");
+        song.cache_progress = 41.6;
+        assert_eq!(card(&song), shown(Cache::Loading, Some(42)));
+        song.cache_download_total_bytes = 1000;
+        for (now, percent) in [(0, 0), (425, 43), (1000, 99)] {
+            song.cache_download_current_bytes = now;
+            assert_eq!(card(&song), shown(Cache::Loading, Some(percent)));
+        }
+        for (status, cache) in [("failed", Cache::Failed), ("queued", Cache::Pending)] {
+            song.cache_status = status.into();
+            assert_eq!(card(&song), shown(cache, None));
+        }
+    }
+
+    fn item(display_title: &str, status: &str) -> PlaylistItem {
+        serde_json::from_value(serde_json::json!({
+            "id": "a", "original_url": "", "resolved_url": "", "bvid": "", "aid": 0, "cid": 0,
+            "page": 2, "title": "歌曲", "part_title": "P2 现场", "display_title": display_title,
+            "cover_url": "", "embed_url": "", "requester_name": "A", "cache_status": status,
+            "selected_pages": [1, 2], "selected_durations": [100, 261],
+            "available_pages": [1, 2, 3], "available_durations": [100, 9, 300],
+        }))
+        .unwrap()
     }
 
     #[test]
     fn the_next_card_names_songs_the_way_the_page_does() {
-        let item = |display_title: &str, status: &str| -> PlaylistItem {
-            serde_json::from_value(serde_json::json!({
-                "id": "a", "original_url": "", "resolved_url": "", "bvid": "", "aid": 0, "cid": 0,
-                "page": 2, "title": "歌曲", "part_title": "P2 现场", "display_title": display_title,
-                "cover_url": "", "embed_url": "", "requester_name": "A", "cache_status": status,
-                "selected_pages": [1, 2], "selected_durations": [100, 261],
-                "available_pages": [1, 2, 3], "available_durations": [100, 9, 300],
-            }))
-            .unwrap()
-        };
         for (display, shown) in [
             ("歌曲 - P2 现场", "歌曲"),
             ("歌曲", "歌曲"),
@@ -2283,9 +2467,8 @@ mod tests {
         }
         // Seven songs wait behind the next one, and one is just ending.
         let later: Vec<_> = (0..6).map(|_| item("歌曲", "ready")).collect();
-        let card = next_card(later.first(), &later, (7, 9), 3_000_000, 0, 8);
+        let card = next_card(&later[0], &later, (7, 9), 8);
         let Card::Next {
-            seconds,
             total_seconds,
             later,
             more,
@@ -2295,15 +2478,8 @@ mod tests {
         else {
             panic!("a next card");
         };
-        assert_eq!((seconds, total_seconds), (3, 8));
+        assert_eq!(total_seconds, 8);
         assert_eq!((later.len(), more, songs), (LISTED, 2, 9));
-        // Waiting for a slow disk after that: no number that could stand still.
-        let title = "歌曲".to_owned();
-        assert_eq!(
-            coming(Some(&item("歌曲 - P2 现场", "ready"))),
-            Card::Coming { title }
-        );
-        assert!(matches!(coming(None), Card::Next { next: None, .. }));
     }
 
     #[test]
@@ -2447,17 +2623,17 @@ mod tests {
         writer.join().unwrap().unwrap();
         assert!(output.status.success());
         let size = area.area() as usize;
-        assert_eq!(output.stdout.len(), 90 * size);
+        assert_eq!(output.stdout.len(), 120 * size);
         let mut changes = Vec::new();
         let mut last = None;
         for (index, pixels) in output.stdout.chunks_exact(size).enumerate() {
             // MPEG-2 is lossy. Match the decoded line to the nearest
             // separately rasterized number by squared luma error.
-            let number = (1..=3)
+            let number = (0..references.len())
                 .min_by_key(|n| {
                     pixels
                         .iter()
-                        .zip(&references[n - 1])
+                        .zip(&references[*n])
                         .map(|(&a, &b)| u64::from(a.abs_diff(b)).pow(2))
                         .sum::<u64>()
                 })
@@ -2471,7 +2647,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the same-build cast companion and fixture FFmpeg"]
-    fn countdown_blank_uses_three_overlays_for_ninety_libav_frames() {
+    fn countdown_blank_shows_every_second_of_the_page_in_libav_frames() {
         let probe = media::probe().unwrap();
         let hub = Arc::new(overlay::Hub::default());
         // Repeat the glyph so compression at 320x180 cannot hide a change.
@@ -2483,26 +2659,29 @@ mod tests {
             ..Default::default()
         });
         let view = overlay::View::new(hub, Arc::new(|_| None), 320, 180);
-        let card = |seconds| {
+        let card = || {
             Some(Card::Next {
-                next: Some(Song {
+                next: Song {
                     title: "Next".into(),
                     ..Song::default()
-                }),
-                seconds,
+                },
                 total_seconds: 3,
                 later: vec![],
                 more: 0,
                 songs: 1,
             })
         };
+        let begin = |left_us: i64| {
+            view.begin_segment(None, None);
+            view.refresh(0).unwrap();
+            view.begin_segment(card(), Some(left_us));
+        };
         // The countdown, wherever the card puts it.
-        view.begin_segment(card(3), Some(3_000_000));
+        begin(4_000_000);
         let area = view.countdown_area();
-        view.begin_segment(None, None);
-        let references = (1..=3)
-            .map(|n| {
-                view.set_card(card(n));
+        let references = (0..=4)
+            .map(|seconds| {
+                begin(seconds * 1_000_000 + i64::from(overlay::FADE_US));
                 let rgba = view.refresh(0).unwrap().unwrap().1;
                 let at = |y: u32| (y * 320 + area.x) as usize * 4;
                 (area.y..area.bottom())
@@ -2514,7 +2693,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        view.begin_segment(card(3), Some(3_000_000));
+        begin(4_000_000);
         let mut ts = Vec::new();
         let report = probe
             .render_composited_ts_with_events(
@@ -2538,18 +2717,20 @@ mod tests {
                     source: CompositeSource::Blank,
                     fps: FPS,
                     bit_rate: 600_000,
-                    end_us: 3_000_000,
+                    end_us: 4_000_000,
                     overlay: Some(&view),
                     options: Default::default(),
                 },
             )
             .unwrap();
-        assert_eq!(report.frames, 90);
-        assert_eq!(report.overlays, 3);
-        assert_eq!(report.video_packets, 90);
+        assert_eq!(report.frames, 120);
+        assert_eq!(report.video_packets, 120);
+        // The ring moves with every repaint until it is empty.
+        assert!((30..=40).contains(&report.overlays), "{}", report.overlays);
+        // The page counts its own half-second fade as well.
         assert_eq!(
             decoded_countdown_changes(ts, &references, area),
-            [(0, 3), (30, 2), (60, 1)]
+            [(0, 4), (15, 3), (45, 2), (75, 1), (105, 0)]
         );
     }
 
