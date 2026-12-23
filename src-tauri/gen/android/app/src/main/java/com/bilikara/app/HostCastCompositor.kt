@@ -25,6 +25,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -323,7 +324,28 @@ object HostCastCompositor {
   @JvmStatic @Keep
   fun facts(id: Long): LongArray = sessions[id]?.telemetry?.take() ?: LongArray(0)
 
-  /** False when the pipeline did not end in time and still holds its codecs. */
+  /**
+   * Waits for a session thread that was told to stop. A codec that died or hangs
+   * leaves it in eglSwapBuffers, on a picture nobody takes. Its codecs are then
+   * released from outside, so the next attempt finds their instances free; each
+   * on its own thread, because that call may hang as well. False when the thread
+   * outlives [limitMs]: Android keeps the queue of a dead codec service, and the
+   * parked thread with it, until the process ends.
+   */
+  internal fun end(
+    thread: Thread, codecs: List<() -> Unit>, patienceMs: Long = 1_000, limitMs: Long = 3_000,
+  ): Boolean {
+    thread.join(patienceMs)
+    if (thread.isAlive) {
+      for (release in codecs) {
+        Thread({ runCatching(release) }, "cast-codec-release").apply { isDaemon = true }.start()
+      }
+      thread.join(limitMs - patienceMs)
+    }
+    return !thread.isAlive
+  }
+
+  /** False when the pipeline did not end in time. */
   @JvmStatic @Keep
   fun close(id: Long): Boolean = sessions.remove(id)?.close() ?: true
 
@@ -447,6 +469,8 @@ object HostCastCompositor {
     private val outputFps = maxOf(1, (fpsNum.toDouble() / fpsDen).roundToInt())
     @Volatile private var failure: CodecFailure? = null
     @Volatile private var closed = false
+    /** This session's codecs, for [close]. */
+    private val codecs = CopyOnWriteArrayList<MediaCodec>()
     val changes = Changes()
     private val thread = Thread({ run() }, "cast-compositor")
 
@@ -475,8 +499,7 @@ object HostCastCompositor {
 
     fun close(): Boolean {
       closed = true
-      thread.join(3000)
-      return !thread.isAlive
+      return end(thread, codecs.map { it::release })
     }
 
     private fun put(unit: ByteArray) {
@@ -496,12 +519,14 @@ object HostCastCompositor {
       var side = "encoder"
       var running = false
       try {
-        encoder = MediaCodec.createByCodecName(encoderName)
+        encoder = MediaCodec.createByCodecName(encoderName).also { codecs += it }
         configure(encoder)
         val target = encoder.createInputSurface().also { encoderSurface = it }
         encoder.start()
         side = "pipeline"
-        gl = Gl(target, width, height, telemetry)
+        // Held before it connects: a refused surface or shader is released too.
+        gl = Gl(width, height, telemetry)
+        gl.connect(target)
         if (source == SOURCE_BLANK) {
           telemetry.mark(Telemetry.CONFIGURED)
           side = "encoder"
@@ -529,6 +554,7 @@ object HostCastCompositor {
         }
         decoderSurface = Surface(texture)
         decoder = MediaCodec.createByCodecName(decoderName).apply {
+          codecs += this
           configure(input, decoderSurface, null, 0)
           start()
         }
@@ -558,6 +584,7 @@ object HostCastCompositor {
           return
         }
         while (!closed) {
+          side = "decoder"
           if (!inputDone) {
             val index = decoder.dequeueInputBuffer(2_000)
             if (index >= 0) {
@@ -612,6 +639,7 @@ object HostCastCompositor {
           if (ended || pts >= endUs) {
             decoderDone = true
             inputDone = true
+            side = "encoder"
             encoder.signalEndOfInputStream()
           }
         }
@@ -910,20 +938,21 @@ object HostCastCompositor {
    * which is drawn anew every time, so nothing old can remain at an edge.
    */
   internal class Gl(
-    surface: Surface, private val width: Int, private val height: Int, private val telemetry: Telemetry,
+    private val width: Int, private val height: Int, private val telemetry: Telemetry,
   ) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-    private val context: EGLContext
-    private val target: EGLSurface
-    val videoTexture: Int
-    private val overlayTexture: Int
+    private var context: EGLContext = EGL14.EGL_NO_CONTEXT
+    private var target: EGLSurface = EGL14.EGL_NO_SURFACE
+    var videoTexture = 0
+      private set
+    private var overlayTexture = 0
     private var allocated = false
     private var quads = 0
-    private val videoProgram: Int
-    private val overlayProgram: Int
+    private var videoProgram = 0
+    private var overlayProgram = 0
     private val buffers = GlBuffers()
 
-    init {
+    fun connect(surface: Surface) {
       val version = IntArray(2)
       check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize" }
       val attributes = intArrayOf(

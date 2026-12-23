@@ -506,6 +506,8 @@ mod endpoint;
 mod live_pause;
 #[path = "tests/pipeline_faults.rs"]
 mod pipeline_faults;
+#[path = "tests/show_state.rs"]
+mod show_state;
 
 struct ReceiverState {
     ignore_pause: bool,

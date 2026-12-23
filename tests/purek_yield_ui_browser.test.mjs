@@ -196,7 +196,8 @@ test('PUREK-YIELD real Host: yield, held controls, read-only Remote, then resume
   const after = tv.actions.slice(actionsBefore), setUri = after.indexOf('SetAVTransportURI');
   assert.ok(setUri >= 0 && after.indexOf('Play', setUri) > setUri, `new SetAVTransportURI then Play after Resume (${after.join(',')})`);
   await waitFor(() => tv.transport === 'PLAYING' && tv.foreign === null, 'the receiver ends up playing bilikara, with no foreign media');
-  await until(view, () => state.data.media_output.room_handoff?.state === 'active', 'Host back to active');
+  // The page follows by snapshots: an earlier one is already active, but its output still starts.
+  await until(view, () => state.data.media_output.room_handoff?.state === 'active' && state.data.media_output.room_handoff.can_yield, 'Host back to active');
   await busyFree(view);
   await labelsRestored(view);
   const canYield = await yieldButton.isEnabled();

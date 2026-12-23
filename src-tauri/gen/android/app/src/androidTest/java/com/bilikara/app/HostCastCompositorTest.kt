@@ -2,7 +2,10 @@ package com.bilikara.app
 
 import android.graphics.PixelFormat
 import android.media.ImageReader
+import android.opengl.EGL14
 import android.opengl.GLES20
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -19,6 +22,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The composited cast's device pipeline: MediaCodec decode, GLES overlay and
@@ -225,8 +230,9 @@ class HostCastCompositorTest {
     for ((width, height) in listOf(320 to 180, 1920 to 1080)) {
       val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
       val telemetry = HostCastCompositor.Telemetry()
-      val gl = HostCastCompositor.Gl(reader.surface, width, height, telemetry)
+      val gl = HostCastCompositor.Gl(width, height, telemetry)
       try {
+        gl.connect(reader.surface)
         val whole = ByteArray(width * height * 4)
         /** Every texel differs from its neighbors, premultiplied. */
         fun paint(x: Int, y: Int, columns: Int, rows: Int, alpha: Int) {
@@ -280,6 +286,37 @@ class HostCastCompositorTest {
         gl.release()
         reader.close()
       }
+    }
+  }
+
+  /** A pair that fails after EGL started must not keep its context or surface. */
+  @Test fun refusedSurfaceIsReleasedAndUsableAgain() {
+    fun gl() = HostCastCompositor.Gl(width, height, HostCastCompositor.Telemetry())
+    ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2).use { reader ->
+      val holder = gl().apply { connect(reader.surface) }
+      repeat(3) {
+        val refused = gl()
+        try {
+          refused.connect(reader.surface)
+          fail("one surface accepted two producers")
+        } catch (expected: IllegalStateException) {
+          assertEquals("eglCreateWindowSurface", expected.message)
+        } finally {
+          refused.release()
+        }
+      }
+      holder.release()
+      // The buffer format is the EGL implementation's choice: only its arrival counts.
+      val frames = HandlerThread("compositor-test").also { it.start() }
+      val arrived = CountDownLatch(1)
+      reader.setOnImageAvailableListener({ arrived.countDown() }, Handler(frames.looper))
+      val next = gl().apply { connect(reader.surface) }
+      next.drawBlank()
+      next.present(1_000)
+      assertTrue("the surface takes pictures again", arrived.await(5, TimeUnit.SECONDS))
+      next.release()
+      frames.quitSafely()
+      assertEquals(EGL14.EGL_NO_CONTEXT, EGL14.eglGetCurrentContext())
     }
   }
 

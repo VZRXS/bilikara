@@ -3575,6 +3575,22 @@ fn item_duration(item: &PlaylistItem) -> f64 {
     item.selected_durations.first().copied().unwrap_or(0).max(0) as f64
 }
 
+/// A new song starts at zero until the receiver shows it. Keeping the previous
+/// song's position would offer it to the pages, and to the next output or local
+/// playback when the show is left in between. A new audio track already moved
+/// the session to its generation.
+pub(super) fn follow_program(app: &mut crate::app_state::AppState) -> Result<(), ApiError> {
+    let known = app.native().cast.playback_generation;
+    if !app.native_cast_program_matches(known) {
+        let generation = app.native_cast_input()?.playback_generation;
+        let s = &mut app.native().cast;
+        s.playback_generation = generation;
+        s.position = 0.0;
+        app.native().revision += 1;
+    }
+    Ok(())
+}
+
 /// The continuous composited cast: the receiver plays one live URI for the
 /// whole connection; songs, pauses and cards are the generator's business.
 #[allow(clippy::too_many_arguments)]
@@ -3627,6 +3643,9 @@ async fn play_show(
                 return Err(error("cancelled"));
             }
             let (retiring, paused_program) = with_app(|app| {
+                if running.is_some() {
+                    follow_program(app)?;
+                }
                 let s = &app.native().cast;
                 let paused = s.owns_playback && s.output_enabled && s.paused;
                 Ok((s.handoff.retiring(), paused.then_some(s.playback_generation)))
@@ -3929,8 +3948,9 @@ async fn play_show(
                         && matches!(s.control, Some(Control::Restart))
                     {
                         s.control = None;
-                        s.control_busy = false;
                     }
+                    // Turning the output on is pending until here as well.
+                    s.control_busy = s.control.is_some();
                     s.error_code = None;
                     app.native().revision += 1;
                     Ok(())
@@ -3998,6 +4018,7 @@ async fn play_show(
                             let generation = app.native_cast_input()?.playback_generation;
                             let delay = app.native_cast_queue(0)?.advance_delay_seconds;
                             advance_locked(app, generation)?;
+                            follow_program(app)?;
                             let promoted = app.native_cast_input()?;
                             if delay > 0
                                 && promoted.playback_generation != generation
@@ -4005,7 +4026,7 @@ async fn play_show(
                             {
                                 r.show
                                     .shared
-                                    .hold_promoted_song(promoted.playback_generation, delay);
+                                    .hold_promoted_song(promoted.program_epoch, delay);
                             }
                             Ok(())
                         });
@@ -4278,7 +4299,10 @@ pub(super) fn advance(id: u64, generation: u64) -> Result<(), ApiError> {
     })
 }
 
-fn advance_locked(app: &mut crate::app_state::AppState, generation: u64) -> Result<(), ApiError> {
+pub(super) fn advance_locked(
+    app: &mut crate::app_state::AppState,
+    generation: u64,
+) -> Result<(), ApiError> {
     if app.native().cast.room_held() {
         return Err(handoff::held_error());
     }
