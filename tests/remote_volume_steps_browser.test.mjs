@@ -259,4 +259,9 @@ test('Remote volume editor stays anchored across 100% and back on touch', {skip,
     assert.ok(Math.abs(box.x-start.x) <= 2 && Math.abs(box.y-start.y) <= 2, JSON.stringify({start,box}));
   }
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).touchAction), 'manipulation');
+  // Safari starts over at every scroll container, so each must say it again.
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('body *')].filter(node => {
+    const style = getComputedStyle(node);
+    return /auto|scroll/.test(style.overflowX + style.overflowY) && style.touchAction === 'auto';
+  }).map(node => node.id || node.className)), []);
 });
