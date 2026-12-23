@@ -172,6 +172,7 @@ const settled = async (what, test, timeout = 20000) => {
   catch (error) { const s = await state(); check(false, what, {cast: {phase: s.cast.phase, busy: s.cast.busy, error: s.cast.error_code, position: s.cast.position, owns: s.cast.owns_playback}, status: s.media_output.status, level: s.media_output.pipeline_level, reason: s.media_output.composite_reason, item: s.current_item?.id}); return s; }
 };
 const sets = () => f.actions.filter(action => action === 'SetAVTransportURI').length;
+const SHOW = process.env.BILIKARA_ENDURANCE_PICTURE || 'composited';
 async function choosePicture(picture) {
   const s = await settled('ready for a picture change', s => !s.cast.busy);
   return f.client.api('/api/cast/command', {command: 'cast.set_device_picture', device_key: s.cast.selected, revision: s.revision, picture});
@@ -187,7 +188,7 @@ async function startShow() {
   await settled('the pure connection', s => casting(s) && s.media_output.status === 'streaming', 30000);
   device = (await state()).cast.selected;
   await f.client.api('/api/player/advance-delay', {delay_seconds: 3});
-  await choosePicture('composited');
+  await choosePicture(SHOW);
   const s = await settled('the composited show', onShow, 30000);
   assert.ok(onShow(s), 'the composited show started');
   note('show', {pull: tv.pull.n, encoder: s.media_output.composite_encoder});
@@ -432,7 +433,7 @@ async function switching() {
     await chooseMode(mode);
     for (let round = 1; round <= rounds; round++) {
       await refresh();
-      await around(`picture-${mode}`, round, round % 2 === 0, from => pure(from, mode), () => choosePicture('composited'));
+      await around(`picture-${mode}`, round, round % 2 === 0, from => pure(from, mode), () => choosePicture(SHOW));
     }
   }
   check(f.registrations === connections, 'a picture change keeps the registration', {registrations: f.registrations - connections});
@@ -470,7 +471,7 @@ async function switching() {
     if (what === 'picture') {
       s = await settled('pure media of the new song', s => casting(s) && s.media_output.pipeline_level !== 'L2' && s.media_output.status === 'streaming', 40000);
       check(s.cast.position < 5, 'pure media starts the new song', {position: s.cast.position, old}); note('card-left', {what, pull: tv.pull.n, position: s.cast.position});
-      await choosePicture('composited');
+      await choosePicture(SHOW);
     } else {
       await waitFor(() => page.applied.some(c => c.action === 'seek-absolute'), 'a local position', 5000).catch(() => {});
       const target = page.applied.find(c => c.action === 'seek-absolute')?.target;

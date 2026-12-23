@@ -12,6 +12,25 @@ pub use composite::{
     OverlayRegions, OverlaySource, Retry, TranscodeCodec, TranscodeFacts, TranscodeFault,
     TranscodeObserver, TranscodeOptions,
 };
+#[cfg(all(
+    feature = "native-host",
+    any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "windows",
+        target_os = "macos"
+    )
+))]
+pub(crate) use native::composed;
+#[cfg(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "macos"
+))]
+pub(crate) use native::l2::Unit;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Start {
@@ -503,6 +522,7 @@ mod tests {
                     video: CompositeVideo::External {
                         width,
                         height,
+                        long_gops: false,
                         next: &mut next,
                     },
                     source: CompositeSource::Play,
@@ -525,6 +545,7 @@ mod tests {
                 video: CompositeVideo::External {
                     width,
                     height,
+                    long_gops: false,
                     next: &mut next,
                 },
                 source: CompositeSource::Play,
@@ -560,6 +581,7 @@ mod tests {
                     video: CompositeVideo::External {
                         width,
                         height,
+                        long_gops: false,
                         next: &mut failing,
                     },
                     source: CompositeSource::Play,
@@ -1408,6 +1430,7 @@ mod native {
             }
         }
     }
+    pub(crate) mod composed;
     pub(super) mod l2;
     pub(super) fn run(
         probe: &LibavMetadataProbe,

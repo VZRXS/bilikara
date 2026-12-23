@@ -3563,8 +3563,7 @@ async fn room_health(
 /// Another one cannot continue a published stream.
 type ShowKind = Option<(Picture, u32)>;
 fn target_show(s: &State) -> ShowKind {
-    (s.composite_refusal.is_none() && s.picture == Picture::Composited)
-        .then(|| (s.picture, s.bit_rate()))
+    (s.composite_refusal.is_none() && s.picture.continuous()).then(|| (s.picture, s.bit_rate()))
 }
 
 fn wants_show(id: u64) -> bool {
@@ -3864,21 +3863,21 @@ async fn play_show(
                 output_ids.insert(generation, output);
                 let sinks =
                     query_capabilities(client, id, trace, connection, Some(output), cancel).await;
-                let (hub, permits_mpeg2, bit_rate) = with_app(|app| {
+                let (hub, wanted) = with_app(|app| {
                     let cast = &app.native().cast;
-                    Ok((
-                        cast.overlay.clone(),
-                        cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
-                        cast.bit_rate(),
-                    ))
+                    let wanted = show::Wanted {
+                        permits_mpeg2: cast.receiver_capabilities()["declared"]["mpeg2"] != "no",
+                        bit_rate: cast.bit_rate(),
+                        passes: cast.passes(),
+                    };
+                    Ok((cast.overlay.clone(), wanted))
                 })?;
                 let shared = Arc::new(show::Shared::default());
                 let show = match show::start(
                     context.clone(),
                     (id, generation),
                     hub,
-                    permits_mpeg2,
-                    bit_rate,
+                    wanted,
                     shared.clone(),
                     cancel,
                 )

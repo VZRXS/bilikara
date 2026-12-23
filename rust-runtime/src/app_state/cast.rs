@@ -25,10 +25,26 @@ pub enum Picture {
     #[default]
     Pure,
     Composited,
+    /// Songs in their own pictures, joined by composited screens. Kept in
+    /// `cast-profiles.json` (`Profile::transitions`): versions without it
+    /// refuse a whole `cast-devices.json` for one unknown value.
+    #[cfg(feature = "native-host")]
+    #[serde(skip_deserializing)]
+    Transitions,
 }
 impl Picture {
     pub fn is_pure(&self) -> bool {
         *self == Self::Pure
+    }
+    /// One continuous stream for the whole show, with screens made here.
+    #[cfg(feature = "native-host")]
+    pub fn continuous(self) -> bool {
+        self != Self::Pure
+    }
+    /// How it reaches the receiver when pure media would go by `pure`.
+    #[cfg(feature = "native-host")]
+    pub fn delivery(self, pure: Mode) -> Mode {
+        if self.continuous() { Mode::Live } else { pure }
     }
 }
 
@@ -91,12 +107,6 @@ pub struct Device {
 }
 #[cfg(feature = "native-host")]
 impl Device {
-    pub fn effective_mode(&self) -> Mode {
-        if self.picture == Picture::Composited {
-            return Mode::Live;
-        }
-        self.pure_mode()
-    }
     /// The delivery of pure media (also after a composited cast is refused).
     pub fn pure_mode(&self) -> Mode {
         match self.mode {
@@ -355,7 +365,7 @@ mod tests {
         let restored: Device = serde_json::from_value(value).unwrap();
         assert_eq!(restored, device);
         #[cfg(feature = "native-host")]
-        assert_eq!(restored.effective_mode(), Mode::File);
+        assert_eq!(restored.picture.delivery(restored.pure_mode()), Mode::File);
     }
 
     #[test]
@@ -376,7 +386,7 @@ mod tests {
         let restored: Device = serde_json::from_value(value).unwrap();
         assert_eq!(restored, device);
         #[cfg(feature = "native-host")]
-        assert_eq!(restored.effective_mode(), Mode::Live);
+        assert_eq!(restored.picture.delivery(restored.pure_mode()), Mode::Live);
     }
 
     #[cfg(feature = "native-host")]
@@ -468,7 +478,7 @@ mod tests {
         };
         app.cast_set_device(key, revision, device.clone()).unwrap();
         assert_eq!(
-            app.cast_preferences().unwrap().devices[key].effective_mode(),
+            app.cast_preferences().unwrap().devices[key].pure_mode(),
             Mode::Live
         );
         assert_eq!(

@@ -423,14 +423,15 @@ Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
 - 桌面、iOS 和安卓的 `auto` 默认直播，自检学到“文件”或直播管线不可用时使用文件。接收端拒绝直播、Play 发出后 10 秒内没有请求流，或者把直播地址当作文件分段读取（Play 生效后 6 秒内，有 20 个请求各自同时满足：带有界 Range、收到了媒体数据、1 秒内由接收端断开；并且没有持续读取超过 2 秒的连接，例如小电视的 IJK 播放器），Host 会从原位置用文件重试当前歌曲。达到 20 个时如果还有连接在读，再给它 2.5 秒，读满 2 秒即判为正常直播。开放式 Range、收到数据前就断开的请求都不计入，Pure K 和普通 DLNA 渲染器按开放式读取，不会被误判。手动选“直播”时不回落，而是报 `cast_live_unsupported`，关闭投屏输出、回到本地播放，设备连接、Pure K 房间和“直播”偏好都保留，改成文件后重新打开输出即可，无须重连。自动重连重新准入之后才出现这种情况时也一样：恢复就此结束，本机在恢复点暂停，刚重新建立的连接和房间保留。每段直播输出的诊断记录 `live_consumption`（请求数、有界 Range 数、快速断开数、同时满足三项的请求数 `churned`、是否持续读取和判定结果）。本次连接之后的歌曲也使用文件，重新连接后按设备偏好选择。回落原因只保存在会话中。
 - 诊断的 `recent_outputs` 保留最近 32 段的交付方式、选择原因和可获得的视频参数。纯媒体的帧率与码率按视频轨平均值记录，合成画面记录所选编码计划。iOS 被系统挂起时，直播数据生产也会中断。
 - 每段输出的 `transition.states` 保留从 Stop 到接收端首次有效 GET 的最近 64 次传输状态观察。时间以 Stop 为零点，`dropped_states` 记录覆盖数，`first_get_since_stop_ms` 为空表示尚未观察到 GET。Play 成功后单独读取一次 GetMediaInfo，`uri_check` 只包含 URI 是否相等、主机是否相同及路径类型。比较使用接收端返回的原始 URI 字符串；`different` 也可能只是转义或大小写等 URL 规范化差异。回读失败不影响播放或 1.5 秒 Stop 确认。
-- 电视画面 `picture`：`pure`（默认，纯媒体）或 `composited`（合成，见“合成投屏（L2，连续流）”）。合成总是直播交付，
-  交付方式的选择仍保存，切回纯媒体后生效。`pure` 不写入文件，旧版本仍能读取。
+- 电视画面 `picture`：`pure`（默认，纯媒体）、`transitions`（仅切歌合成，见“歌曲原样通过合成流”）或 `composited`
+  （合成，见“合成投屏（L2，连续流）”）。后两种总是直播交付，交付方式的选择仍保存，切回纯媒体后生效。
+  `pure` 不写入文件，旧版本仍能读取。`transitions` 也不写进这个文件，而是记在 `cast-profiles.json`，因为旧版遇到不认识的取值会放弃整个文件。
 
 每台设备的测试结果和合成码率另存于同目录的 `cast-profiles.json`（旧版遇到 `cast-devices.json` 里的
 未知字段会放弃整个文件，所以分开）：
 
 - 内容只有稳定设备 key、五项能力（合成画面、中途换尺寸、直播、文件、MP4；没有结论的不写）、测试时间、
-  接收端自述（厂商、型号、说明和 Server 头）的摘要、码率和“仍要使用”。不保存名称或地址。没有 UDN 的设备只在本次运行内有效。
+  接收端自述（厂商、型号、说明和 Server 头）的摘要、码率、“仅切歌合成”和“仍要使用”。不保存名称或地址。没有 UDN 的设备只在本次运行内有效。
 - 结果保留 180 天。接收端自述变化（换了固件或设备）时作废。“仍要使用”在下次测试或自述变化时取消。
 - `refused` 由 Rust 给出，页面据此停用选项。合成画面被测出放不了时，连接直接使用纯媒体，
   原因 `composite_reason` 为 `receiver_tested`，不改动用户保存的画面选择。
@@ -1012,6 +1013,28 @@ Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面
     取最近 8 次中最小的一次，抵消取整误差。读者重新加入或跳转后重新计算。
   - 不可信时假定电视缓冲 1 秒。**这个假定还没有用真实电视核对过。**
 
+### 歌曲原样通过合成流
+
+合成投屏的连续流里，歌曲可以不解码：H.264 画面按访问单元原样复制，只有声音照常经过 L1 处理。
+会话时钟、暂停、跳转、切歌、提交和诊断都与合成投屏相同，也只用一个地址。规则在 `cast_session/show/passing.rs`，
+复制来自 companion 的 `bm_copy_*`，合成的部分来自 `bm_l2_video_*` 或平台合成器。
+
+电视画面选“仅切歌合成”时使用：所有能直播的 H.264 歌曲原样通过。测试发现电视换尺寸后没有画面时，只有与合成画面同尺寸的歌通过，其余整首合成。
+只合成切歌、暂停和等待画面；从两个关键帧之间开始时，歌曲合成到下一个关键帧，所以继续和跳转都准确。
+
+- **仅切歌合成**的卡片采用下一首歌的尺寸（普通宽屏歌曲），其他形状用平台的标准尺寸，所以每两首歌之间最多变一次尺寸。
+  歌曲中间没有提示。没有 H.264 编码器时返回 `composite_unavailable`，改用纯媒体。
+- **复制到合成**：在当前最新画面之前没有缺图的位置切换。先打开合成器并取到第一帧，失败就从最近的关键帧开始原样播放。
+- **合成到复制**：只在歌曲的关键帧切回。合成中途失败时，停在最后一帧，到下一个关键帧恢复。
+- **离开歌曲**（暂停、跳转、下一首）时，先送完最新画面之前缺的几帧，再进入下一片段。
+- **解码时间**：合成的画面也减去歌曲自己的重排时间，因此切换前后 DTS 连续递增，PTS 不变。
+- 复制的歌曲不受 4 秒关键帧间隔限制，每个关键帧带 SPS／PPS。HEVC 和 AV1 与纯媒体一样不能播放。
+- 诊断 `composite_pipeline` 的 `passed_segments`、`passed_pictures` 是原样发送的歌曲片段和画面，`composed_parts`、`composed_pictures`
+  是其中改为合成的部分，播放中约每秒更新一次。`not_passed` 按原因统计整段合成的歌曲片段：`codec`、`size`。
+
+Linux 没有随包的 H.264 编码器，不能使用。端到端测试 `songs pass through a composited stream unchanged` 用测试专用的编码器代替它，
+核对每个原样画面与片源逐字节相同、整条流没有断点。真实电视能否跟上参数和尺寸变化只能用“兼容性测试”确认。
+
 ### 接收端能力
 
 连接后 `media_output.receiver_capabilities` 汇总电视在 `GetProtocolInfo` 中声明的格式和门店自检的结论：
@@ -1242,7 +1265,10 @@ node tests/run_cast_l2_endurance.mjs --scenario continuous --minutes 30 --output
 node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 20 --output <目录>
 node tests/run_cast_l2_endurance.mjs --scenario switching --rounds 10 --output <目录>
 node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 8 --slow-disk 200-1600 --output <目录>
+node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 6 --picture transitions --output <目录>
 ```
+
+`--picture transitions`（仅切歌合成）需要 `ffmpeg` 命令代替平台的 H.264 编码器。
 
 真实 Host 通过 HTTP 接受 Host 页面、Remote 和模拟电视三方操作。片源的每帧画面写有歌曲号和帧号，声音写有歌曲、
 源时间、变调和音轨，因此脚本从解码后的实际码流判断断流、音画偏差、定格静音、重复播放和切换位置，不依赖 Host 自报的位置。

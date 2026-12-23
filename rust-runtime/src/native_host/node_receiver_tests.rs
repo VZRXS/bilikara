@@ -74,6 +74,8 @@ fn node_receiver_live_output_integration() {
         .lock()
         .unwrap();
     let composited = std::env::var_os("BILIKARA_TEST_CAST_COMPOSITED").is_some();
+    #[cfg(target_os = "linux")]
+    let _encoder = crate::cast_compositor::fixture_encoder::FixtureEncoder::asked();
     let (directory, host) = receiver_host(composited);
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -136,6 +138,8 @@ fn node_receiver_live_output_integration() {
             .join(
                 if std::env::var_os("BILIKARA_TEST_CAST_MONITOR").is_some() {
                     "tests/cast_monitor_receiver.mjs"
+                } else if std::env::var_os("BILIKARA_TEST_CAST_PASSING").is_some() {
+                    "tests/cast_passing_receiver.mjs"
                 } else if std::env::var_os("BILIKARA_TEST_CAST_COMPOSITED").is_some() {
                     "tests/cast_l2_receiver.mjs"
                 } else if std::env::var_os("BILIKARA_TEST_CAST_COMPATIBILITY").is_some() {
@@ -181,6 +185,8 @@ fn node_receiver_endurance_host() {
     let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap();
+    #[cfg(target_os = "linux")]
+    let _encoder = crate::cast_compositor::fixture_encoder::FixtureEncoder::asked();
     let (_, host) = receiver_host(true);
     // "200-1600": how long every sync of a save takes (milliseconds).
     let _slow = std::env::var("BILIKARA_ENDURANCE_SLOW_DISK")

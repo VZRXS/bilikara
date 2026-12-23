@@ -38,6 +38,23 @@ test('a composited picture fixes the delivery: disabled, visibly, showing live, 
   assert.deepEqual(await page.evaluate(() => fixture.calls.filter(call => call.path?.startsWith('/api/cast'))), []);
 });
 
+test('screens only between songs are a picture of their own and fit the narrowest phone', async t => {
+  const page = await openManage(t);
+  await page.setViewportSize({width: 360, height: 740});
+  await device({mode: 'auto', learned_mode: null, picture: 'transitions', effective_mode: 'live', delivery_locked: 'transitions'})(page);
+  for (const language of ['zh', 'en', 'ja']) {
+    await page.evaluate(language => fixture.language(language), language);
+    const {buttons, hint, describedByHint} = await state(page);
+    assert.deepEqual(Object.values(buttons).map(b => b.disabled), [true, true, true], language);
+    assert.deepEqual([hint, describedByHint], [dictionary[language]['cast.deliveryLockedTransitions'], true], language);
+    const pictures = await page.locator('[data-cast-device="one"] .cast-pictures button').evaluateAll(buttons => buttons.map(b => {
+      const box = b.getBoundingClientRect(), row = b.closest('[data-cast-device]').getBoundingClientRect();
+      return {label: b.textContent, pressed: b.getAttribute('aria-pressed'), inside: box.left >= row.left && box.right <= row.right, cut: b.scrollWidth > b.clientWidth};
+    }));
+    assert.deepEqual(pictures, ['pure', 'transitions', 'composited'].map(key => ({label: dictionary[language][`cast.picture.${key}`], pressed: String(key === 'transitions'), inside: true, cut: false})), language);
+  }
+});
+
 test('a refused composite (delivery_locked null) keeps the choice usable and shows its file delivery', async t => {
   const page = await openManage(t);
   await device({mode: 'file', learned_mode: null, picture: 'composited', effective_mode: 'file', delivery_locked: null})(page);
@@ -121,8 +138,8 @@ test('what did not play in the test is off, with the reason and a way around it'
   const row = page.locator('[data-cast-device="one"]');
   const disabled = () => page.evaluate(() => [...document.querySelectorAll('[data-cast-device="one"] :is([data-cast-mode],[data-cast-picture]):disabled')].map(b => b.dataset.castMode || b.dataset.castPicture));
   const paint = profile => page.evaluate(({unlocked, profile}) => fixture.update({cast: {devices: {one: unlocked}, bit_rates: [8000, 4000, 12000], profiles: {one: profile}}}), {unlocked, profile});
-  await paint({tested: {composited: false, live: true, file: false}, refused: ['composited', 'file'], bit_rate: 8000, anyway: false});
-  assert.deepEqual(await disabled(), ['file', 'composited']);
+  await paint({tested: {composited: false, live: true, file: false}, refused: ['composited', 'transitions', 'file'], bit_rate: 8000, anyway: false});
+  assert.deepEqual(await disabled(), ['file', 'transitions', 'composited']);
   assert.equal(await row.locator('.cast-found').innerText(), '上次测试：合成画面不可用 · 歌曲直播可用 · 歌曲文件不可用');
   await row.locator('[data-cast-anyway]').click();
   assert.deepEqual((await commands(page)).at(-1), {command: 'cast.use_anyway', device_key: 'one', anyway: true, revision: 5});

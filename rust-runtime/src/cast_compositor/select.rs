@@ -128,6 +128,8 @@ struct Memory {
     remembers: bool,
     /// Of the first key picture: the receiver's decoder was set up with it.
     signature: Option<Signature>,
+    /// The receiver sets its decoder up anew for every segment anyway.
+    alone: bool,
     encoder: Option<String>,
     suspects: Vec<String>,
 }
@@ -229,7 +231,12 @@ impl Session {
     }
     /// Records the first signature; later ones must continue it.
     pub(crate) fn admit(&self, signature: Signature) -> bool {
-        self.with(|m| signature.continues(*m.signature.get_or_insert(signature)))
+        self.with(|m| m.alone || signature.continues(*m.signature.get_or_insert(signature)))
+    }
+    /// Songs with parameters of their own lie between the segments made here:
+    /// those need not fit each other.
+    pub(crate) fn each_segment_stands_alone(&self) {
+        self.with(|m| m.alone = true);
     }
     fn suspect(&self, component: &str) {
         self.with(|m| {

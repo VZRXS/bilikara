@@ -11,6 +11,8 @@ use crate::cast_compositor::{
     self, Compositor, Failure, FailureKind, Session, frame::Track, telemetry,
 };
 use crate::dlna::cast_http::{LiveOptions, LiveProducer, LiveStream};
+use crate::experimental_libav::copied::CopiedVideo;
+use crate::experimental_libav::live_audio::composed::{Composed, ComposedVideo};
 use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
     cast_mux::CastStart,
@@ -31,7 +33,9 @@ use std::time::Instant;
 
 pub(super) mod cards;
 pub(crate) mod host;
+pub(super) mod passing;
 use host::{LISTED, Link};
+use passing::{Compose, Composer, Passes, Passing, screen_size};
 
 pub(super) const FPS: (u32, u32) = (30, 1);
 /// Data is produced this far ahead of the session clock. Besides the
@@ -502,17 +506,29 @@ impl Show {
     }
 }
 
+/// What the user and the receiver decide about a show, for all of it.
+pub(super) struct Wanted {
+    pub permits_mpeg2: bool,
+    /// In kbit/s.
+    pub bit_rate: u32,
+    pub passes: Option<Passes>,
+}
+
 /// Starts the generator for operation `id` and HTTP generation
 /// `generation`; returns after the first segment buffers a video keyframe.
 pub(super) async fn start(
     context: Arc<HostContext>,
     identity: (u64, u64),
     hub: Arc<overlay::Hub>,
-    permits_mpeg2: bool,
-    bit_rate: u32,
+    wanted: Wanted,
     shared: Arc<Shared>,
     cancel: &CancellationToken,
 ) -> Result<Show, ApiError> {
+    let Wanted {
+        permits_mpeg2,
+        bit_rate,
+        passes,
+    } = wanted;
     let (stream, producer) = LiveStream::external(LiveOptions::default())
         .map_err(|_| ApiError::invalid("Invalid live options"))?;
     let (ready, planned) = tokio::sync::oneshot::channel();
@@ -547,6 +563,15 @@ pub(super) async fn start(
                     })
                 })
                 .map_err(|reason| ApiError::new(409, "cast_prepare_failed", reason))?;
+                // The songs are H.264, and so must be what joins them.
+                let mpeg2 = matches!(plan.video, Video::Transcode(TranscodeCodec::Mpeg2));
+                if mpeg2 && passes.is_some() {
+                    let reason = "composite_unavailable";
+                    return Err(ApiError::new(409, "cast_prepare_failed", reason));
+                }
+                if passes.is_some() {
+                    shared.session.each_segment_stands_alone();
+                }
                 Ok((probe, plan))
             })();
             let (probe, plan) = match prepared {
@@ -591,7 +616,10 @@ pub(super) async fn start(
                 identity,
                 link,
                 probe,
+                screen: (plan.width, plan.height),
                 plan,
+                passes,
+                sizes: VecDeque::new(),
                 view: None,
                 hub,
                 shared,
@@ -715,6 +743,9 @@ struct Segment {
     start_us: i64,
     /// The song whose first picture stands behind a card.
     behind: Option<PlaylistItem>,
+    /// The song that follows a card: where songs keep their own size, the
+    /// screens before one have it already.
+    leads_to: Option<PlaylistItem>,
     card: Option<Card>,
     /// It stands for the song after the current one.
     upcoming: bool,
@@ -1260,12 +1291,154 @@ fn transcode_component(encoder: Encoder) -> telemetry::Component {
     }
 }
 
+/// What composes parts of a song: the same that makes the screens.
+#[derive(Clone, Copy)]
+struct Workshop<'a> {
+    probe: &'a LibavMetadataProbe,
+    plan: &'a Plan,
+    shared: &'a Shared,
+}
+impl<'a> Workshop<'a> {
+    /// Composes parts of `video`, with whatever makes the screens.
+    fn composer(
+        self,
+        video: &'a std::path::Path,
+        (width, height): (u32, u32),
+        view: &'a overlay::View,
+        transcode: &'a TranscodeRecorder<'a>,
+        stop: &'a AtomicBool,
+    ) -> Compose<'a> {
+        let (session, bit_rate) = (&self.shared.session, self.plan.bit_rate);
+        let codec = match &self.plan.video {
+            Video::External(compositor) => {
+                return Box::new(move |start_us, end_us| {
+                    let request = cast_compositor::Request {
+                        video: Some(video.to_owned()),
+                        source: cast_compositor::Source::Play,
+                        start_us,
+                        end_us,
+                        width,
+                        height,
+                        fps: FPS,
+                        bit_rate,
+                        generation: session.recorder.begin_segment(),
+                    };
+                    let stream = compositor
+                        .open(&request, session)
+                        .map_err(|failure| ProbeError::BackendFailure(failure.to_string()))?;
+                    let (generation, observed) = (0, Instant::now());
+                    Ok(Box::new(PlatformPart {
+                        stream,
+                        view,
+                        stop,
+                        generation,
+                        observed,
+                    }))
+                });
+            }
+            Video::Transcode(codec) => *codec,
+        };
+        Box::new(move |start_us, end_us| {
+            let mut place = session.place();
+            let mut generation = session.recorder.begin_segment();
+            // Bounded by the ladder: every retry goes a level down.
+            loop {
+                composite::OverlaySource::begin(view, false);
+                let composed = Composed {
+                    codec,
+                    width,
+                    height,
+                    fps: FPS,
+                    bit_rate,
+                    start_us,
+                    end_us,
+                    overlay: view,
+                    options: TranscodeOptions {
+                        encoder: self.shared.transcoder.get().copied(),
+                        sps: 0,
+                        stall_ms: ENCODER_STALL_MS,
+                        generation,
+                        nv12: session.nv12(),
+                        place,
+                        observer: Some(transcode),
+                    },
+                };
+                let (error, facts) = match self.probe.composed_video(video, stop, composed) {
+                    Ok(video) => return Ok(Box::new(CompanionPart { video, transcode })),
+                    Err(failed) => failed,
+                };
+                transcode.facts(*facts);
+                let Some(retry) = transcode.retry(false) else {
+                    return Err(error);
+                };
+                (place, generation) = (retry.place, retry.generation);
+            }
+        })
+    }
+}
+
+/// A part of a song composed by the companion.
+struct CompanionPart<'a> {
+    video: ComposedVideo<'a>,
+    transcode: &'a TranscodeRecorder<'a>,
+}
+impl Composer for CompanionPart<'_> {
+    fn next(&mut self, until_us: i64) -> Result<Option<EncodedUnit>, ProbeError> {
+        self.video.next_unit(until_us)
+    }
+}
+impl Drop for CompanionPart<'_> {
+    fn drop(&mut self) {
+        self.transcode.facts(self.video.facts());
+        self.transcode.session.recorder.segment_finished(0);
+    }
+}
+/// The same by the platform's own pipeline.
+struct PlatformPart<'a> {
+    stream: Box<dyn cast_compositor::Stream>,
+    view: &'a overlay::View,
+    stop: &'a AtomicBool,
+    /// Of the overlay the stream has.
+    generation: u64,
+    observed: Instant,
+}
+impl Composer for PlatformPart<'_> {
+    fn next(&mut self, _: i64) -> Result<Option<EncodedUnit>, ProbeError> {
+        self.generation = (self.view)
+            .publish(self.stream.as_mut(), self.generation)
+            .map_err(ProbeError::BackendFailure)?;
+        let unit = self.stream.next(self.stop).map_err(|failure| {
+            if self.stop.load(Ordering::Acquire) {
+                ProbeError::Cancelled
+            } else {
+                ProbeError::BackendFailure(failure.to_string())
+            }
+        })?;
+        if unit.is_none() || self.observed.elapsed() >= Duration::from_millis(500) {
+            self.observed = Instant::now();
+            self.stream.observe();
+        }
+        Ok(unit.map(|u| EncodedUnit {
+            data: u.data,
+            key: u.key,
+            pts_us: u.pts_us,
+            dts_us: u.dts_us,
+        }))
+    }
+}
+
 struct Generator {
     context: Arc<HostContext>,
     identity: (u64, u64),
     link: Link,
     probe: LibavMetadataProbe,
     plan: Plan,
+    /// Songs go out undecoded.
+    passes: Option<Passes>,
+    /// The present size of the screens made here.
+    screen: (u32, u32),
+    /// Of songs, by incarnation; the newest few.
+    sizes: VecDeque<(String, (u32, u32))>,
     view: Option<Arc<overlay::View>>,
     hub: Arc<overlay::Hub>,
     shared: Arc<Shared>,
@@ -1417,19 +1590,55 @@ impl Generator {
         self.link.cancelled()
     }
 
-    fn run(mut self) -> Result<(), ApiError> {
-        let view = Arc::new(
-            overlay::View::new(
-                self.hub.clone(),
-                self.context.assets.clone(),
-                self.plan.width,
-                self.plan.height,
-            )
+    /// What draws the screens at their present size.
+    fn view(&mut self) -> Arc<overlay::View> {
+        let (width, height) = self.screen;
+        if let Some(view) = self.view.as_ref().filter(|v| v.size() == self.screen) {
+            return view.clone();
+        }
+        let assets = self.context.assets.clone();
+        let view = overlay::View::new(self.hub.clone(), assets, width, height)
             .observed_by(self.shared.session.clone())
-            .animated(),
-        );
+            .animated();
+        self.view.insert(Arc::new(view)).clone()
+    }
+
+    /// Screens before, over and after a song that keeps its own size have it
+    /// too, so that a receiver sees one change between two songs at most.
+    fn fit_screen(&mut self, segment: &Segment, host: &host::View) {
+        let song = segment.item.as_ref().or(segment.leads_to.as_ref());
+        let Some(item) = song.filter(|_| self.passes.is_some_and(|p| !p.one_size)) else {
+            return;
+        };
+        let known = self
+            .sizes
+            .iter()
+            .find(|(id, _)| *id == item.item_incarnation_id);
+        let size = known.map(|(_, size)| *size).or_else(|| {
+            let leases = host.leases_of(item).ok()?;
+            let input = media::leased_inputs(&self.context, item, leases, false).ok()?;
+            let stop = self.stream.cancellation();
+            let metadata = self.probe.probe_metadata(&input.video, stop).ok()?;
+            let mut sizes = metadata
+                .streams
+                .iter()
+                .filter_map(|s| s.width_px.zip(s.height_px));
+            let size = sizes.next()?;
+            if self.sizes.len() >= 8 {
+                self.sizes.pop_front();
+            }
+            self.sizes
+                .push_back((item.item_incarnation_id.clone(), size));
+            Some(size)
+        });
+        if let Some(size) = size {
+            self.screen = screen_size(size, (self.plan.width, self.plan.height));
+        }
+    }
+
+    fn run(mut self) -> Result<(), ApiError> {
         overlay::prewarm(self.context.assets.clone());
-        self.view = Some(view);
+        self.view();
         let mut machine: Option<Machine> = None;
         let mut failures = 0;
         let result = loop {
@@ -1593,6 +1802,7 @@ impl Generator {
             source: CompositeSource::Blank,
             item: None,
             behind: None,
+            leads_to: None,
             start_us: 0,
             card,
             upcoming: false,
@@ -1612,9 +1822,13 @@ impl Generator {
             Behind::Still => Segment {
                 source: CompositeSource::Hold,
                 behind: Some(next.clone()),
+                leads_to: Some(next.clone()),
                 ..card(shown, until_us)
             },
-            _ => card(shown, until_us),
+            _ => Segment {
+                leads_to: Some(next.clone()),
+                ..card(shown, until_us)
+            },
         };
         // The countdown starts when its song can be shown.
         if let Some(Machine::Transition {
@@ -1699,6 +1913,7 @@ impl Generator {
                     upcoming: false,
                     item: Some(item.clone()),
                     behind: None,
+                    leads_to: None,
                     start_us: position_us,
                     until_us: None,
                     watch: watch_of(host, false),
@@ -1715,13 +1930,14 @@ impl Generator {
 
     /// Generates one segment onto the session clock.
     fn segment(&mut self, segment: &Segment) -> Outcome {
-        let view = self.view.clone().expect("view");
+        let host = self.link.view();
+        self.fit_screen(segment, &host);
+        let view = self.view();
         view.begin_segment(
             segment.card.clone(),
             segment.until_us.map(|until| until - self.offset_us),
         );
         // Leases on the cached files last for the segment.
-        let host = self.link.view();
         let input = match (&segment.item, &segment.behind) {
             (Some(item), _) => Some((item, host.leases(), segment.source == CompositeSource::Play)),
             (None, Some(item)) => Some((item, host.leases_of(item), false)),
@@ -1774,6 +1990,28 @@ impl Generator {
             return Outcome::Ended;
         }
         let stop = AtomicBool::new(false);
+        // A song in its own pictures. What cannot be sent like that is
+        // composed, as everything is without `passes`.
+        let copied = match (&self.passes, &input) {
+            (Some(passes), Some(input)) if segment.source == CompositeSource::Play => {
+                let opened = self
+                    .probe
+                    .copied_video(&input.video, segment.start_us, &stop)
+                    .map_err(|_| "codec")
+                    .and_then(|video| {
+                        passes.admits(&video.facts(), self.screen)?;
+                        Ok(video)
+                    });
+                if let Err(reason) = &opened {
+                    self.shared.session.recorder.not_passed(reason);
+                }
+                opened.ok()
+            }
+            _ => None,
+        };
+        let copied_facts = copied.as_ref().map(CopiedVideo::facts);
+        // Ends such a song at its next complete picture order.
+        let leaving = std::cell::Cell::new(false);
         // Ends the segment at the next packet, whatever is still uncovered.
         let forced = std::cell::Cell::new(false);
         let mut pcr = self.pcr;
@@ -1797,8 +2035,10 @@ impl Generator {
         let link = &self.link;
         let plan = &self.plan;
         let generation = self.shared.session.recorder.begin_segment();
+        let (width, height) = copied_facts.map_or(self.screen, |f| (f.width, f.height));
+        let bit_rate = (plan.bit_rate).max(copied_facts.map_or(0, |f| f.bit_rate));
         let platform_request = match &plan.video {
-            Video::External(_) => Some(cast_compositor::Request {
+            Video::External(_) if copied_facts.is_none() => Some(cast_compositor::Request {
                 video: input.as_ref().map(|i| i.video.clone()),
                 source: match segment.source {
                     CompositeSource::Play => cast_compositor::Source::Play,
@@ -1807,13 +2047,13 @@ impl Generator {
                 },
                 start_us: segment.start_us,
                 end_us,
-                width: plan.width,
-                height: plan.height,
+                width,
+                height,
                 fps: FPS,
                 bit_rate: plan.bit_rate,
                 generation,
             }),
-            Video::Transcode(_) => None,
+            _ => None,
         };
         let session = self.shared.session.clone();
         let opened = Instant::now();
@@ -1827,6 +2067,18 @@ impl Generator {
             first_us: Default::default(),
             replaced: Default::default(),
         };
+        let mut passing = copied.map(|song| {
+            let facts = song.facts();
+            let video = input.as_ref().expect("play input").video.as_path();
+            let workshop = Workshop {
+                probe: &self.probe,
+                plan,
+                shared: &shared,
+            };
+            let compose = workshop.composer(video, (width, height), &view, &transcode, &stop);
+            let times = (facts.start_us, segment.start_us, end_us);
+            Passing::new(song, times, facts.reorder_us, compose)
+        });
         let mut platform_stream = match (&plan.video, &platform_request) {
             (Video::External(compositor), Some(request)) => {
                 match compositor.open(request, &session) {
@@ -1855,10 +2107,20 @@ impl Generator {
             let mut overlay_generation = 0;
             let mut observed = Instant::now();
             let mut next = || -> Result<Option<EncodedUnit>, ProbeError> {
-                let platform = platform_stream.as_mut().expect("external video");
                 if stop.load(Ordering::Acquire) || stream.cancellation().load(Ordering::Acquire) {
                     return Err(ProbeError::Cancelled);
                 }
+                if let Some(song) = &mut passing {
+                    let unit = song.next(leaving.get(), false);
+                    if let Some(counts) = song.counts(unit.is_err()) {
+                        session.recorder.passed(counts);
+                    }
+                    if leaving.get() && matches!(unit, Err(ProbeError::Cancelled)) {
+                        stop.store(true, Ordering::Release);
+                    }
+                    return unit;
+                }
+                let platform = platform_stream.as_mut().expect("external video");
                 overlay_generation = view_ref
                     .publish(platform.as_mut(), overlay_generation)
                     .map_err(ProbeError::BackendFailure)?;
@@ -1887,15 +2149,16 @@ impl Generator {
                     }))
             };
             let video = match plan.video {
-                Video::External(_) => CompositeVideo::External {
-                    width: plan.width,
-                    height: plan.height,
-                    next: &mut next,
-                },
-                Video::Transcode(codec) => CompositeVideo::Transcode {
+                Video::Transcode(codec) if copied_facts.is_none() => CompositeVideo::Transcode {
                     codec,
-                    width: plan.width,
-                    height: plan.height,
+                    width,
+                    height,
+                },
+                _ => CompositeVideo::External {
+                    width,
+                    height,
+                    long_gops: copied_facts.is_some(),
+                    next: &mut next,
                 },
             };
             let external = matches!(video, CompositeVideo::External { .. });
@@ -1929,8 +2192,8 @@ impl Generator {
                                 timestamp_origin_us: 0,
                                 profile: -1,
                                 level: -1,
-                                width: plan.width,
-                                height: plan.height,
+                                width,
+                                height,
                                 has_b_frames: false,
                                 audio_transcoded: true,
                             });
@@ -2035,7 +2298,10 @@ impl Generator {
                         if !forced.get() {
                             let enough = retarget
                                 && (source == CompositeSource::Play || clock.drain_silence());
-                            stop.store(enough, Ordering::Release);
+                            match copied_facts {
+                                Some(_) => leaving.set(enough),
+                                None => stop.store(enough, Ordering::Release),
+                            }
                         }
                         if let Some(end) = clock.end_us(offset_us) {
                             shared.generated_us.store(end, Ordering::Release);
@@ -2103,7 +2369,7 @@ impl Generator {
                     video,
                     source,
                     fps: FPS,
-                    bit_rate: plan.bit_rate,
+                    bit_rate,
                     end_us,
                     overlay: (!external).then_some(&*view as _),
                     options: TranscodeOptions {
@@ -2122,6 +2388,10 @@ impl Generator {
             stream.observe();
         }
         drop(platform_stream);
+        if let Some(counts) = passing.as_mut().and_then(|song| song.counts(true)) {
+            session.recorder.passed(counts);
+        }
+        drop(passing);
         // The next segments continue this stream's decoder setup. A pause, a
         // seek or the next song ends most segments early, so what was sent
         // decides, not how the segment ended.
@@ -2134,7 +2404,7 @@ impl Generator {
             {
                 session.proved(level);
             }
-            (started && matches!(self.plan.video, Video::Transcode(_)))
+            (started && copied_facts.is_none() && matches!(self.plan.video, Video::Transcode(_)))
                 .then_some((facts.encoder, facts.sps))
         };
         if let Some((encoder, sps)) = sent {
@@ -2146,7 +2416,7 @@ impl Generator {
         }
         if let Some(encoder) = match (sent, &self.plan.video) {
             (Some((encoder, _)), _) => Some(encoder.name().to_owned()),
-            (_, Video::External(c)) => Some(c.name().to_owned()),
+            (_, Video::External(c)) if copied_facts.is_none() => Some(c.name().to_owned()),
             _ => None,
         } {
             *self

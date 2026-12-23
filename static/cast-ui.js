@@ -124,7 +124,7 @@
     if(operation==="disconnect"&&payload.discovery_operation_id===undefined)await networkPresentation(false);
   }
   // Rust's per-device projection: a composited picture fixes the delivery.
-  const deliveryLocked=device_key=>cast().devices?.[device_key]?.delivery_locked==="composited";
+  const deliveryLocked=device_key=>["composited","transitions"].includes(cast().devices?.[device_key]?.delivery_locked);
   // After "something is wrong": less work for the receiver and this machine.
   // The offer ends with the output that it was made for.
   let safer=null;
@@ -425,7 +425,7 @@
         for(const mode of ["auto","file","live"]){const button=document.createElement("button");button.type="button";button.dataset.castMode=mode;row.querySelector(".cast-modes").append(button);}
         for(const rate of value.bit_rates||[]){const button=document.createElement("button");button.type="button";button.dataset.castRate=rate;row.querySelector(".cast-rates").append(button);}
         row.querySelector(".cast-rates").append(...[...row.querySelector(".cast-rates").children].sort((a,b)=>a.dataset.castRate-b.dataset.castRate));
-        for(const picture of ["pure","composited"]){const button=document.createElement("button");button.type="button";button.dataset.castPicture=picture;row.querySelector(".cast-pictures").append(button);}
+        for(const picture of ["pure","transitions","composited"]){const button=document.createElement("button");button.type="button";button.dataset.castPicture=picture;row.querySelector(".cast-pictures").append(button);}
         rows.set(device.device_key,row);byId("cast-devices").append(row);
       }
       text(row.querySelector("h4"),device.label);
@@ -458,7 +458,7 @@
       const output=state.data?.media_output,hint=row.querySelector(".cast-picture-hint");
       const lacking=selected?output?.receiver_capabilities?.missing?.composited||[]:[];
       const refused=selected&&output?.composite_reason?t(`cast.compositeRefused.${output.composite_reason}`):"";
-      const hintText=refused||(lacking.length?t("cast.capability.missingComposited").replace("{list}",lacking.map(key=>t(`cast.capability.${key}`)).join(" / ")):"")||(locked?t("cast.deliveryLockedComposited"):"");
+      const hintText=refused||(lacking.length?t("cast.capability.missingComposited").replace("{list}",lacking.map(key=>t(`cast.capability.${key}`)).join(" / ")):"")||(locked?t(picture==="transitions"?"cast.deliveryLockedTransitions":"cast.deliveryLockedComposited"):"");
       text(hint,hintText);hint.hidden=!hintText;
       if(!hint.id)hint.id=`cast-picture-hint-${++hintIds}`;
       const rates=row.querySelector(".cast-rates"),rateLabel=row.querySelector(".cast-rate-label");

@@ -547,6 +547,9 @@ impl View {
         self.regional = regional;
         self
     }
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
     /// Notices enter and leave as on the Audience page, unless
     /// `BILIKARA_CAST_MOTION=off` or the Host prefers reduced motion.
     pub(super) fn animated(mut self) -> Self {

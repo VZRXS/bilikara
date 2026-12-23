@@ -224,6 +224,8 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 /* Paths no device has confirmed yet. NV12: offer Media Foundation's hardware
  * encoder that layout first; many list no other. */
 #define BM_L2_ALLOW_NV12 1u
+/* Key pictures may be further apart than our own encoders place them. */
+#define BM_L2_ALLOW_LONG_GOPS 2u
 /* Where the parts of PLAY into H.264 run, best first. Everything else runs as
  * the fifth level. Rust chooses (rust/src/composite_ladder.rs): a request runs
  * at its level or fails and says on what. */
@@ -385,8 +387,34 @@ typedef struct {
     BmOverlayRead overlay; void *overlay_opaque;  /* transcode, optional */
     BmL2Observe observe; void *observe_opaque;    /* transcode, optional */
 } BmL2Request;
+/* The pictures of an H.264 file as they are, for a BmVideoNext: a song passes
+ * through the composited stream without being decoded. Opening starts at the
+ * key picture at or before start_us. A unit stays valid until the next call,
+ * the descriptor and the cancellation context until close. */
+typedef struct {
+    uint32_t schema, size;       /* 1, sizeof(BmCopyInfo) */
+    uint32_t width, height;
+    int32_t profile, level;      /* profile_idc and level_idc */
+    uint32_t full_range, rotation; /* rotation: degrees clockwise still missing */
+    uint32_t chroma_420_8bit;
+    uint32_t bit_rate;           /* average, 0: not known */
+    int64_t start_us;            /* shown time of the first unit */
+    int64_t reorder_us;          /* how much earlier it is decoded */
+} BmCopyInfo;
+BM_EXPORT uint32_t bm_copy_open_v1(const BmRequest *video, int64_t start_us, BmCopyInfo *info, void **copy);
+BM_EXPORT uint32_t bm_copy_next_v1(void *copy, BmVideoUnit *unit);
+/* Shown time of the first key picture at or after from_us; INT64_MAX: none. The next picture stays the same. */
+BM_EXPORT uint32_t bm_copy_key_v1(void *copy, int64_t from_us, int64_t *shown_us);
+BM_EXPORT void bm_copy_close_v1(void *copy);
 BM_EXPORT uint32_t bm_l2_info_v1(uint32_t size, BmL2Info *info);
 BM_EXPORT uint32_t bm_live_l2_v1(const BmL2Request *request, BmL2Result *result);
+/* The composed pictures of a transcode alone (.l1 needs only the video and its
+ * start), for a BmVideoNext that puts them between copied ones. The request,
+ * the result and what they point to are used until close. end_us replaces the
+ * request's end as long as the end was not reached. */
+BM_EXPORT uint32_t bm_l2_video_open_v1(const BmL2Request *request, BmL2Result *result, void **video);
+BM_EXPORT uint32_t bm_l2_video_next_v1(void *video, int64_t end_us, BmVideoUnit *unit);
+BM_EXPORT void bm_l2_video_close_v1(void *video);
 /* Native Signalsmith voice, never Web Audio/WASM. All calls on owning thread. */
 BM_EXPORT void *bm_stretch_new_v1(void);
 BM_EXPORT void bm_stretch_free_v1(void *);
