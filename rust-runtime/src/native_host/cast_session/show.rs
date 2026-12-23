@@ -116,6 +116,10 @@ impl Plan {
     }
 }
 
+/// For tests of waiting and order: a picture that no machine is too slow for.
+#[cfg(test)]
+pub(super) static SMALL_SHOW: AtomicBool = AtomicBool::new(false);
+
 /// Expected codec before the encoder is started. Windows Media Foundation and
 /// Apple VideoToolbox prefer H.264; the shared L2 planner can still fall back
 /// to MPEG-2 on a compatible receiver when a hardware encoder fails.
@@ -158,6 +162,10 @@ pub(super) fn plan(
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?, 600_000))
+        })
+        .or_else(|| {
+            let small = SMALL_SHOW.load(Ordering::Acquire);
+            small.then_some((320, 180, 600_000))
         })
         .unwrap_or((width, height, bit_rate));
     Ok(Plan {

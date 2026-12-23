@@ -1,4 +1,5 @@
 import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
+import {settledRequests} from './browser/page_requests.mjs';
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -119,6 +120,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
       await route.fulfill({status:503,json:{ok:false,error:'temporarily unavailable'}});
     } else await route.continue();
   });
+  const quiet = settledRequests(page);
   page.on('pageerror', error => errors.push(error.message));
   if (slowMediaMs) await page.route('**/media/artifacts/**', async route => {
     await new Promise(resolve => setTimeout(resolve, slowMediaMs));
@@ -132,7 +134,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     :Boolean(window.BilikaraHostLayout)),desktop);
   await page.evaluate(()=>{setLanguage('zh');window.phoneMedia=[...document.querySelectorAll('video,audio')];});
   t.after(()=>assert.deepEqual(errors,[]));
-  return {page,host,choices,processA,beforePage};
+  return {page,host,choices,processA,beforePage,quiet};
 }
 // Overlays enter with a short scale/opacity animation, and boundingBox()
 // includes transforms. Measure only after the entry animations of the overlay
@@ -1178,10 +1180,12 @@ for(const engine of [chromium,webkit]) for(const [client,width,height] of [
   // B2 step 5 (G9): 844x393 is re-enabled; the whole-panel scroll owner keeps every TopSlot assertion.
   skip:process.platform!=='linux',
 },async t=>{
-  const {page,host}=await open(t,engine,{platform:client==='desktop'?'desktop':'android',viewport:{width,height}});
+  const {page,host,quiet}=await open(t,engine,{platform:client==='desktop'?'desktop':'android',viewport:{width,height}});
   await installTopSlotFixtures(page);
   const remote=client==='remote';
   if(remote){
+    // WebKit reports a request that is cut off by leaving the page as an error.
+    await quiet();
     await page.goto(host.base+'/remote');
     await page.waitForFunction(()=>typeof state!=='undefined'&&state.data?.session_user_entries?.length);
     await page.locator('#remote-identity-input').fill('TopSlot tester');

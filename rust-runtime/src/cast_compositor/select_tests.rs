@@ -49,6 +49,8 @@ struct Log {
     live: usize,
     most_live: usize,
     overlays: Vec<(String, u8)>,
+    /// Set by a silent pair at its first wait.
+    cancel: Option<Arc<AtomicBool>>,
 }
 struct Fake {
     decoders: Vec<&'static str>,
@@ -103,6 +105,9 @@ impl CodecStream for FakeStream {
             Some(Ok(())) => Ok(Poll::Ended),
             Some(Err((kind, side))) => Err(Failure::new(kind, side, "scripted")),
             None => {
+                if let Some(cancel) = &self.log.lock().unwrap().cancel {
+                    cancel.store(true, Ordering::Release);
+                }
                 std::thread::sleep(wait);
                 Ok(Poll::Pending)
             }
@@ -463,15 +468,10 @@ fn cancelling_a_start_returns_at_once_and_releases_everything() {
         &["hw.enc"],
         vec![Script::Silent(false), Script::Silent(false)],
     ));
-    let cancelled = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(20));
-            cancelled.store(true, Ordering::Release);
-        });
-        let failure = run.open(Source::Play).next(&cancelled).unwrap_err();
-        assert_eq!(failure.kind, FailureKind::Cancelled);
-    });
+    let cancelled = Arc::new(AtomicBool::new(false));
+    run.log.lock().unwrap().cancel = Some(cancelled.clone());
+    let failure = run.open(Source::Play).next(&cancelled).unwrap_err();
+    assert_eq!(failure.kind, FailureKind::Cancelled);
     assert_eq!(run.log.lock().unwrap().live, 0);
     assert_eq!(run.started().len(), 1, "a cancelled start is not retried");
     // A second start after the cancellation works.

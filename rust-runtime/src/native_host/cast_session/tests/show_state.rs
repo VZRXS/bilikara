@@ -12,6 +12,18 @@ fn position(snapshot: &Value) -> f64 {
 fn segments_finished(host: &Host) -> u64 {
     timing(host)["segments_finished"].as_u64().unwrap()
 }
+struct SmallShow;
+impl SmallShow {
+    fn new() -> Self {
+        show::SMALL_SHOW.store(true, Ordering::Release);
+        Self
+    }
+}
+impl Drop for SmallShow {
+    fn drop(&mut self) {
+        show::SMALL_SHOW.store(false, Ordering::Release);
+    }
+}
 fn timing(host: &Host) -> Value {
     let report = api::dispatch(
         &host.context,
@@ -192,6 +204,8 @@ fn l2_a_slow_disk_does_not_use_up_the_lead() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    // Only the disk is slow here, not the machine.
+    let _small = SmallShow::new();
     let host = Host::with_storage(30, false);
     let (receiver, uri) = start_l2(&host, false, false);
     host.post("/api/player/advance-delay", json!({"delay_seconds":1}))

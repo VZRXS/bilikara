@@ -122,6 +122,8 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     assert.equal(await toggle.getAttribute('role'),'switch');assert.equal(await toggle.isChecked(),false);
     await settings.locator('.media-output-targets').click();
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.getAttribute('aria-busy'),'true');
+    // The switch is busy at once; its request reaches this process a moment later.
+    for(let i=0;i<200&&!commands.length;i++)await page.waitForTimeout(10);
     await toggle.dispatchEvent('change');assert.equal(commands.length,1);
     release();gate=null;
     await page.waitForFunction(()=>state.data.media_output.target==='purek');

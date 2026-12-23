@@ -111,6 +111,8 @@ test('registered LAN and Internet peers are eligible and invitations stay exact-
   const invite=await server.api('/api/ktv/host',{operation:'invite',connection_id:target.connection_id});
   const id=invite.session.request_id,epoch=target.host_epoch,binding={request_id:id,host_epoch:epoch};
   assert.equal((await two.send('ktv.status.get')).session.status,'pending');assert.equal((await one.send('ktv.status.get')).session,null);
+  // Its own canceled request leaves the second tab with the push that follows the invitation.
+  await waitFor(()=>b.latest('ktv').session===null,'the invitation of another device clears the canceled request');
   assert.equal(a.latest('ktv').session,null);assert.equal(b.latest('ktv').session,null);
   assert.equal((await guest.request('/api/ktv/remote',{connection_id:second.connection_id,request:{operation:'ktv.scan.accept',...binding}})).status,409,'another cookie cannot act as the LAN stream');
   await assert.rejects(one.send('ktv.scan.accept',binding),e=>e.code==='ktv_stale');
