@@ -3,6 +3,7 @@
 //! releases everything before the next bounded attempt. The platform only
 //! lists its codecs and runs the pair it is given.
 use super::failure::{Failure, FailureKind, component_name, side_code};
+use super::frame::Copy as CopyKind;
 use super::telemetry::{AttemptFacts, Component, Recorder, StreamFacts};
 use super::{Compositor, Countdown, Request, Source, Stream, Unit};
 use bilikara_rust::codec_selection::{
@@ -521,6 +522,10 @@ impl<P: CodecPlatform> Stream for SelectingStream<P> {
     fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String> {
         if !self.active.as_ref().is_some_and(|a| a.confirmed) {
             self.overlay = Some((rgba.to_vec(), countdown.cloned()));
+            let bands = countdown.map_or(0, |card| card.bands.len());
+            self.session
+                .recorder
+                .copied(CopyKind::Overlay, rgba.len() + bands);
         }
         match &mut self.active {
             Some(active) => active.stream.set_overlay(rgba, countdown),

@@ -4,8 +4,9 @@
 //! every wait; this file only carries its calls and their results.
 use bilikara_runtime::cast_compositor::{
     self, CodecCandidate, CodecSide, Countdown, Failure, FailureKind, Request, Unit,
+    frame::{Copies, Copy, Frame, Track},
     select::{Candidates, CodecPlatform, CodecStream, Poll, Selecting},
-    telemetry::{StreamFacts, VideoFacts},
+    telemetry::StreamFacts,
     wire,
 };
 use jni::{
@@ -56,7 +57,7 @@ fn describe(env: &mut JNIEnv<'_>, error: jni::errors::Error) -> String {
 struct AndroidCompositor {
     bridge: Arc<Bridge>,
     /// The track of the latest request, for the facts of its stream.
-    input: Mutex<Option<VideoFacts>>,
+    input: Mutex<Option<Track>>,
 }
 fn media_path(request: &Request) -> Result<String, Failure> {
     match &request.video {
@@ -145,13 +146,23 @@ impl CodecPlatform for AndroidCompositor {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
-                .filter(|_| decoder.is_some()),
-            output: VideoFacts {
-                width: request.width,
-                height: request.height,
+                .filter(|_| decoder.is_some())
+                .map(|track| Track {
+                    frame: Frame {
+                        generation: request.generation,
+                        ..track.frame
+                    },
+                    ..track
+                }),
+            // Upright: the surface transform applied the track's rotation.
+            output: Track {
+                frame: Frame {
+                    generation: request.generation,
+                    ..Frame::whole(request.width, request.height)
+                },
                 fps_milli: Some(request.fps.0 * 1000 / request.fps.1),
-                ..Default::default()
             },
+            copies: Copies::default(),
         }))
     }
 }
@@ -159,8 +170,10 @@ impl CodecPlatform for AndroidCompositor {
 struct AndroidStream {
     bridge: Arc<Bridge>,
     id: i64,
-    input: Option<VideoFacts>,
-    output: VideoFacts,
+    input: Option<Track>,
+    output: Track,
+    /// Made by this bridge, on top of what the pipeline reports.
+    copies: Copies,
 }
 impl CodecStream for AndroidStream {
     fn poll(&mut self, wait: Duration) -> Result<Poll, Failure> {
@@ -196,6 +209,9 @@ impl CodecStream for AndroidStream {
             return Ok(Poll::Ended);
         }
         let time = |at: usize| i64::from_be_bytes(packed[at..at + 8].try_into().unwrap());
+        // Out of the Java array, then without its header.
+        self.copies
+            .add(Copy::Encoded, 2, 2 * packed.len() as u64 - 17);
         Ok(Poll::Unit(Unit {
             data: packed[17..].to_vec(),
             key: flags & 1 != 0,
@@ -204,6 +220,8 @@ impl CodecStream for AndroidStream {
         }))
     }
     fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String> {
+        let bytes = rgba.len() + countdown.map_or(0, |card| card.bands.len());
+        self.copies.add(Copy::Overlay, 1, bytes as u64);
         self.bridge.call(|env, class| {
             let array = env.byte_array_from_slice(rgba)?;
             if let Some(card) = countdown {
@@ -245,7 +263,10 @@ impl CodecStream for AndroidStream {
         });
         values.map_or_else(
             |_| StreamFacts::default(),
-            |values| wire::facts(&values, self.input.clone(), self.output.clone()),
+            |values| {
+                let (input, output) = (self.input.clone(), self.output.clone());
+                wire::facts(&values, input, output, self.copies)
+            },
         )
     }
 }

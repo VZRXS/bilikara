@@ -4,9 +4,11 @@
 use super::endpoint::{count, preference, start_l2};
 use super::*;
 use crate::cast_compositor::{
-    self, CodecCandidate, CodecSide, Countdown, Failure, FailureKind, Request, Unit,
+    self, CodecCandidate, CodecSide, Countdown, Failure, FailureKind, Request, Source, Unit,
+    frame::{Copies, Frame, Track},
     select::{Candidates, CodecPlatform, CodecStream, Limits, Poll, Selecting},
-    telemetry::{Marks, StreamFacts},
+    telemetry::StreamFacts,
+    wire,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -108,14 +110,26 @@ impl CodecStream for Stream {
     fn set_overlay(&mut self, _: &[u8], _: Option<&Countdown>) -> Result<(), String> {
         Ok(())
     }
+    /// In the Android bridge's own format, one overlay upload per stream.
     fn facts(&mut self) -> StreamFacts {
-        StreamFacts {
-            marks: Marks {
-                first_decoded_us: (self.frame > 0).then_some(1),
-                ..Default::default()
+        let newest = i64::from(self.frame.saturating_sub(1)) * 1_000_000 / 30;
+        let mut values = [0; 17];
+        values[0] = i64::from(self.frame);
+        values[7] = 320 * 180;
+        values[9] = i64::from(self.frame > 0);
+        values[11] = 1;
+        values[14] = self.request.start_us + newest;
+        values[15] = values[14];
+        let track = |width, height| Track {
+            frame: Frame {
+                generation: self.request.generation,
+                ..Frame::whole(width, height)
             },
-            ..Default::default()
-        }
+            fps_milli: Some(30_000),
+        };
+        let input = (self.request.source != Source::Blank).then(|| track(160, 90));
+        let output = track(self.request.width, self.request.height);
+        wire::facts(&values, input, output, Copies::default())
     }
 }
 impl CodecPlatform for Platform {
@@ -284,6 +298,20 @@ fn l2_stall_while_playing_resumes_the_same_song_on_the_same_address() {
     assert_eq!(failure["action"], "retry");
     assert_eq!(report["failures"].as_array().unwrap().len(), 1);
     assert_eq!(report["encoder"]["name"], "test.encoder");
+    // Both runs of the song kept the contract, and their counters joined.
+    assert_eq!(report["frame_faults"], json!({}), "{report}");
+    assert_eq!(report["frame_storage"], "surface_texture");
+    assert!(report["newest_sent_us"].is_i64(), "{report}");
+    assert!(
+        report["counters"]["frames"].as_u64() > Some(150),
+        "{report}"
+    );
+    let copies = &report["counters"]["copies"];
+    assert_eq!(copies["overlay_upload"]["count"], 2, "{copies}");
+    assert_eq!(copies["overlay_upload"]["bytes"], 2 * 320 * 180 * 4);
+    assert_eq!(copies["picture_readback"], json!({"count": 0, "bytes": 0}));
+    assert_eq!(copies["encoder_input"], Value::Null, "the system's own");
+    assert_eq!(report["system_copies"], "unknown");
     for mark in ["first_keyframe_ms", "published_ms"] {
         assert!(report["milestones"][mark].is_u64(), "{mark}: {report}");
     }

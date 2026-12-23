@@ -8,6 +8,7 @@
 //! labels the Host localizes.
 use crate::cast_compositor::{
     Countdown, Session, Stream,
+    frame::Copy as CopyKind,
     telemetry::{Sample, Stage},
 };
 use crate::experimental_libav::{
@@ -377,6 +378,10 @@ impl View {
                     render_countdown(&frame, &self.assets, &state.layers, size, next_us)
                 })
                 .transpose()?;
+            if let (Some(session), Some(card)) = (&self.session, &state.countdown) {
+                // Each second is drawn in one canvas and kept in the schedule.
+                session.recorder.copied(CopyKind::Overlay, card.bands.len());
+            }
             state.shown = Some(frame);
             if damage.is_empty() {
                 return Ok(());
@@ -463,7 +468,9 @@ impl OverlaySource for View {
             &whole
         };
         let stride = width as usize * 4;
+        let mut copied = 0;
         for rect in damage {
+            copied += rect.width as usize * 4 * rect.height as usize;
             let bytes = rect.width as usize * 4;
             for row in rect.y as usize..(rect.y + rect.height) as usize {
                 let at = row * stride + rect.x as usize * 4;
@@ -473,8 +480,12 @@ impl OverlaySource for View {
         if let (Some(schedule), Some(band)) = (&state.countdown, band) {
             let offset = schedule.top as usize * stride;
             let bytes = schedule.rows as usize * stride;
+            copied += bytes;
             rgba[offset..offset + bytes]
                 .copy_from_slice(&schedule.bands[band * bytes..(band + 1) * bytes]);
+        }
+        if let Some(session) = &self.session {
+            session.recorder.copied(CopyKind::Overlay, copied);
         }
         if self.regional {
             let wire = |r: &Rect| [r.x, r.y, r.width, r.height];

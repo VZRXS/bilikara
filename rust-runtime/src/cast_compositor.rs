@@ -5,13 +5,15 @@
 //! producer opens one stream per program and pulls encoded H.264 units from
 //! it; the companion muxes them with the L1 audio. Platforms without one use
 //! the companion's own transcoder instead. Rust owns the overlay pixels, the
-//! choice of components (`select`), the failure classes and the bounded
-//! facts reported about a run (`telemetry`).
+//! choice of components (`select`), the failure classes, the contract of a
+//! picture between the stages (`frame`) and the bounded facts reported about
+//! a run (`telemetry`).
 pub mod failure;
 pub mod select;
 pub mod telemetry;
 pub mod wire;
 
+pub use crate::experimental_libav::live_audio::frame;
 pub use bilikara_rust::codec_selection::{CodecCandidate, CodecSide};
 pub use failure::{Failure, FailureKind};
 pub use select::Session;
@@ -67,6 +69,8 @@ pub struct Request {
     /// Frame-rate cap (the source rate is halved until it fits).
     pub fps: (u32, u32),
     pub bit_rate: u32,
+    /// Stamped on every picture reported for this stream (`frame::Frame`).
+    pub generation: u64,
 }
 
 /// A blank card's first image is the ordinary overlay. Subsequent

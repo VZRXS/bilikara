@@ -4,6 +4,7 @@
 //! transcodes the source itself (`Transcode`, e.g. Media Foundation on
 //! Windows). Times are source microseconds, as for L1.
 use super::ProbeError;
+use super::frame::{Copies, Frame};
 
 /// Caller-encoded H.264 units.
 pub const KIND_EXTERNAL: u32 = 1;
@@ -130,6 +131,8 @@ pub struct TranscodeOptions<'a> {
     pub sps: u32,
     /// Longest wait for the encoder to accept a picture; 0 waits forever.
     pub stall_ms: u32,
+    /// Stamped on every picture the observer hears about.
+    pub generation: u64,
     pub observer: Option<&'a dyn TranscodeObserver>,
 }
 
@@ -153,6 +156,10 @@ pub enum TranscodeFault {
     Timeout,
     /// Profile or level differs from the required one.
     Parameters,
+    /// The graphics device was lost or never finished a picture.
+    Device,
+    /// No memory, or no free picture in a pool.
+    Resources,
 }
 impl TranscodeFault {
     pub(super) fn from_wire(value: u32) -> Self {
@@ -161,6 +168,8 @@ impl TranscodeFault {
             2 => Self::Encoder,
             3 => Self::Timeout,
             4 => Self::Parameters,
+            5 => Self::Device,
+            6 => Self::Resources,
             _ => Self::None,
         }
     }
@@ -176,16 +185,18 @@ pub struct TranscodeFacts {
     pub repeated: u64,
     pub planned_drops: u64,
     pub unexpected_drops: u64,
-    pub copies: u64,
     pub converted_pixels: u64,
     pub blended_pixels: u64,
     pub queue_max: u32,
     pub sps: u32,
-    pub source_width: u32,
-    pub source_height: u32,
     pub source_fps_milli: u32,
-    pub source_full_range: bool,
     pub decoder: String,
+    /// The newest decoded picture, or what the file announced; `None` for a
+    /// blank segment.
+    pub input: Option<Frame>,
+    /// The newest picture handed to the encoder.
+    pub output: Option<Frame>,
+    pub copies: Copies,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

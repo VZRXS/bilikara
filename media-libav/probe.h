@@ -229,11 +229,14 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 #define BM_L2_STAGE_CONVERT 3u /* overlay RGBA to the video's color space */
 #define BM_L2_STAGE_COMPOSE 5u /* overlay blend */
 #define BM_L2_STAGE_ENCODE 7u  /* from handing a picture over to its packet */
+#define BM_L2_STAGE_GPU_WAIT 8u /* waiting for the GPU before the encoder reads */
 /* What a failed request failed on; 0 when nothing names a side. */
 #define BM_L2_FAULT_SOURCE 1u     /* the video cannot be read or decoded */
 #define BM_L2_FAULT_ENCODER 2u    /* the encoder refused or failed */
 #define BM_L2_FAULT_TIMEOUT 3u    /* the encoder stopped taking pictures */
 #define BM_L2_FAULT_PARAMETERS 4u /* another profile or a higher level than .sps */
+#define BM_L2_FAULT_DEVICE 5u     /* the graphics device was lost or never finished */
+#define BM_L2_FAULT_RESOURCES 6u  /* no memory or no free picture in a pool */
 typedef struct { uint32_t schema, request_size, result_size, kinds; } BmL2Info;
 typedef struct {
     const uint8_t *data; /* Annex B; SPS/PPS precede every key unit */
@@ -246,6 +249,41 @@ typedef int32_t (*BmVideoNext)(void *opaque, BmVideoUnit *unit);
  * visible ones never overlap, since each is blended once. */
 #define BM_L2_RECTS 8
 typedef struct { uint32_t x, y, width, height; } BmRect;
+/* One picture between decoder, compositor and encoder. 0 is "not known" in
+ * every field with BM_* values. The storage fixes who owns the memory and when
+ * it may be read or written again; Rust documents both (experimental_libav/
+ * live_audio/frame.rs). Pictures are opaque: only overlays carry alpha, premultiplied. */
+#define BM_FRAME_CPU 1u /* planes in process memory, held by buffer references */
+#define BM_PIXEL_YUV420P 1u
+#define BM_MATRIX_BT601 1u
+#define BM_MATRIX_BT709 2u
+#define BM_MATRIX_BT2020 3u
+#define BM_RANGE_LIMITED 1u
+#define BM_RANGE_FULL 2u
+typedef struct {
+    uint64_t generation;         /* the request's; names the segment it belongs to */
+    int64_t pts_us, duration_us; /* source time; duration 0: not known */
+    uint32_t storage;            /* 0: announced by the file, no picture yet */
+    uint32_t format, matrix, range;
+    uint32_t width, height;      /* of the resource */
+    BmRect visible;              /* the part of it to show */
+    uint32_t rotation;           /* degrees clockwise still missing to be upright */
+} BmFrame;
+/* Explicit copies between a decoded picture and its encoded packet. Pictures
+ * count whole; overlays count what was moved. .counted has the bit of every
+ * kind the path accounts for: the others are unknown or cannot happen there.
+ * Nothing here says what a system codec or driver copies inside. */
+#define BM_COPY_PICTURE 0u        /* picture, memory to memory */
+#define BM_COPY_UPLOAD 1u         /* picture, memory to GPU */
+#define BM_COPY_READBACK 2u       /* picture, GPU to memory */
+#define BM_COPY_GPU 3u            /* picture, GPU to GPU */
+#define BM_COPY_ENCODER 4u        /* picture, by libav into a system encoder's input: at
+                                   * least one each, a busy transform makes it repeat */
+#define BM_COPY_OVERLAY 5u        /* overlay, memory to memory */
+#define BM_COPY_OVERLAY_UPLOAD 6u /* overlay, memory to GPU */
+#define BM_COPY_ENCODED 7u        /* encoded packet */
+#define BM_COPY_KINDS 8
+typedef struct { uint64_t count, bytes; } BmTransfer;
 typedef struct {
     uint32_t damaged, visible;
     BmRect damage[BM_L2_RECTS], content[BM_L2_RECTS];
@@ -258,12 +296,13 @@ typedef struct {
     uint64_t frames, video_packets, overlays;
     uint64_t repeated;            /* PLAY slots showing the previous picture again */
     uint64_t planned_drops, unexpected_drops; /* source pictures never shown */
-    uint64_t copies;              /* whole pictures copied before the blend */
     uint64_t converted_pixels, blended_pixels;
     uint32_t queue_max;           /* most pictures inside the encoder */
     uint32_t sps;                 /* 0xPPLL of the H.264 output */
-    uint32_t source_width, source_height, source_fps_milli, source_full_range;
+    uint32_t source_fps_milli, counted; /* counted: 1 << BM_COPY_* */
     char decoder[32];
+    BmFrame input, output;        /* newest decoded picture, newest one sent to the encoder */
+    BmTransfer copies[BM_COPY_KINDS];
 } BmL2Result;
 typedef void (*BmL2Observe)(void *opaque, uint32_t stage, uint32_t startup, uint32_t us,
                             const BmL2Result *so_far);
@@ -278,6 +317,7 @@ typedef struct {
     uint32_t sps;                 /* 0xPPLL of the stream this continues, 0: none */
     uint32_t stall_ms;            /* longest wait for the encoder to take a picture */
     int64_t end_us;               /* program end, bounds L1 audio */
+    uint64_t generation;          /* stamped on every picture of this request */
     BmVideoNext next; void *video;                /* EXTERNAL */
     BmOverlayRead overlay; void *overlay_opaque;  /* transcode, optional */
     BmL2Observe observe; void *observe_opaque;    /* transcode, optional */

@@ -4,6 +4,7 @@ use super::super::composite::{
     KIND_H264, KIND_MPEG2, OverlayRegions, OverlaySource, TranscodeCodec, TranscodeFacts,
     TranscodeFault, TranscodeObserver, TranscodeOptions,
 };
+use super::super::frame::{Copies, Copy, Frame, Matrix, PixelFormat, Range, Storage};
 use super::*;
 use std::cell::RefCell;
 
@@ -39,12 +40,54 @@ pub(crate) struct L2Request {
     sps: u32,
     stall_ms: u32,
     end_us: i64,
+    generation: u64,
     next: Option<Next>,
     video: *mut c_void,
     overlay: Option<Overlay>,
     overlay_opaque: *mut c_void,
     observe: Option<Observe>,
     observe_opaque: *mut c_void,
+}
+#[repr(C)]
+#[derive(Default)]
+struct FrameData {
+    generation: u64,
+    pts_us: i64,
+    duration_us: i64,
+    storage: u32,
+    format: u32,
+    matrix: u32,
+    range: u32,
+    width: u32,
+    height: u32,
+    visible: [u32; 4],
+    rotation: u32,
+}
+impl FrameData {
+    fn frame(&self) -> Option<Frame> {
+        // A picture exists once it has a storage; before that only the size
+        // the file announces, and nothing at all for a blank segment.
+        let storage = Storage::from_wire(self.storage);
+        (self.width > 0).then(|| Frame {
+            generation: self.generation,
+            pts_us: storage.map(|_| self.pts_us),
+            duration_us: (self.duration_us > 0).then_some(self.duration_us),
+            storage,
+            format: PixelFormat::from_wire(self.format),
+            matrix: Matrix::from_wire(self.matrix),
+            range: Range::from_wire(self.range),
+            width: self.width,
+            height: self.height,
+            visible: self.visible,
+            rotation: self.rotation,
+        })
+    }
+}
+#[repr(C)]
+#[derive(Default)]
+struct TransferData {
+    count: u64,
+    bytes: u64,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -58,16 +101,16 @@ pub(crate) struct ResultData {
     repeated: u64,
     planned_drops: u64,
     unexpected_drops: u64,
-    copies: u64,
     converted_pixels: u64,
     blended_pixels: u64,
     queue_max: u32,
     sps: u32,
-    source_width: u32,
-    source_height: u32,
     source_fps_milli: u32,
-    source_full_range: u32,
+    counted: u32,
     decoder: [u8; 32],
+    input: FrameData,
+    output: FrameData,
+    copies: [TransferData; Copy::ALL.len()],
 }
 impl ResultData {
     pub(super) fn live(&self) -> super::ResultData {
@@ -88,6 +131,12 @@ impl ResultData {
     }
     pub(super) fn facts(&self) -> TranscodeFacts {
         let end = self.decoder.iter().position(|b| *b == 0).unwrap_or(0);
+        let mut copies = Copies::default();
+        for (kind, total) in Copy::ALL.into_iter().zip(&self.copies) {
+            if self.counted & 1 << kind as u32 != 0 {
+                copies.add(kind, total.count, total.bytes);
+            }
+        }
         TranscodeFacts {
             encoder: Encoder::from_wire(self.encoder),
             fault: TranscodeFault::from_wire(self.fault),
@@ -97,16 +146,15 @@ impl ResultData {
             repeated: self.repeated,
             planned_drops: self.planned_drops,
             unexpected_drops: self.unexpected_drops,
-            copies: self.copies,
             converted_pixels: self.converted_pixels,
             blended_pixels: self.blended_pixels,
             queue_max: self.queue_max,
             sps: self.sps,
-            source_width: self.source_width,
-            source_height: self.source_height,
             source_fps_milli: self.source_fps_milli,
-            source_full_range: self.source_full_range != 0,
             decoder: String::from_utf8_lossy(&self.decoder[..end]).into_owned(),
+            input: self.input.frame(),
+            output: self.output.frame(),
+            copies,
         }
     }
 }
@@ -342,6 +390,7 @@ pub(super) fn request(
         sps: options.sps,
         stall_ms: options.stall_ms,
         end_us,
+        generation: options.generation,
         next: external.then_some(video_next as Next),
         video: (video as *mut VideoState<'_, '_>).cast(),
         overlay: overlay.map(|_| overlay_read as Overlay),

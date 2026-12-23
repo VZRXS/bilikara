@@ -6,6 +6,7 @@ use std::{path::Path, sync::atomic::AtomicBool};
 
 pub mod composite;
 mod events;
+pub mod frame;
 pub use composite::{
     Composite, CompositeReport, CompositeSource, CompositeVideo, EncodedUnit, Encoder,
     OverlayRegions, OverlaySource, TranscodeCodec, TranscodeFacts, TranscodeFault,

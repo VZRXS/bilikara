@@ -228,6 +228,10 @@ that cannot be decoded is passed over; a broken pipeline first resumes the same
 song. Only generated program media clears the consecutive-failure count. Segments
 of one published URI prefer its encoder and keep its H.264 profile at no higher
 level, or fail.
+A picture between the stages follows `experimental_libav/live_audio/frame.rs`
+(`BmFrame` in the companion). A new hardware path adds a storage kind with its
+owner, readable and reusable rules and counts its explicit copies in
+`counters.copies`.
 `composite_pipeline` diagnostics are typed, bounded aggregates: unknown stays
 `null`, hardware needs a platform flag, and measuring never changes the output.
 

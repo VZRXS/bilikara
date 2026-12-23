@@ -171,6 +171,7 @@ fn request(source: Source) -> Request {
         height: 180,
         fps: (30, 1),
         bit_rate: 600_000,
+        generation: 1,
     }
 }
 struct Run {
