@@ -1,0 +1,46 @@
+[package]
+name = "bilikara-skia-overlay-poc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Deliberately outside the production Cargo graph and packaged payloads.
+[workspace]
+
+[lib]
+# rlib for the harness; cdylib is what the size probe strips and measures.
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "skia-overlay"
+path = "src/bin/skia-overlay.rs"
+required-features = ["harness"]
+
+[features]
+default = ["harness"]
+# CPU raster only.
+raster = ["dep:skia-safe"]
+# Ganesh on the caller's GL / GLES context.
+gl = ["raster", "skia-safe/gl"]
+# Type-checked for Apple and Windows targets; there is no harness for them.
+metal = ["raster", "skia-safe/ganesh", "skia-safe/metal"]
+d3d = ["raster", "skia-safe/d3d"]
+# skshaper + skparagraph with HarfBuzz and ICU: only to measure their cost.
+paragraph = ["raster", "skia-safe/textlayout"]
+# Linux EGL host that plays the part of HostCastCompositor.kt.
+harness = ["gl", "dep:libloading", "dep:serde_json"]
+# Composed texture to NVENC (Linux/NVIDIA). Needs NV_CODEC_HEADERS.
+nvenc = ["harness", "dep:cc", "dep:libc"]
+
+[dependencies]
+# Same version and features as rust-runtime, so shaping matches production.
+cosmic-text = { version = "=0.17.0", default-features = false, features = ["std", "swash", "fontconfig"] }
+libc = { version = "=0.2.178", optional = true }
+libloading = { version = "=0.8.9", optional = true }
+serde_json = { version = "=1.0.145", optional = true }
+# The default features (pdf, jpeg) stay on: every published prebuilt archive
+# has them, and the linker drops what is not reached.
+skia-safe = { version = "=0.159.0", optional = true }
+
+[build-dependencies]
+cc = { version = "=1.2.46", optional = true }
