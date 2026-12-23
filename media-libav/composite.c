@@ -426,15 +426,19 @@ static int l2_decode(L2Video *s) {
     }
 }
 /* Advance so s->current is the source frame shown at time t: the latest one
- * whose pts <= t. Returns 0 once t is past the last frame's display time. */
+ * whose time has (nearly) come. Output slots start on a source frame, so both
+ * clocks meet on every frame and differ only by their rounding: comparing them
+ * exactly would repeat and drop frames after a start in mid-song.
+ * Returns 0 once t is past the last frame's display time. */
 static int l2_frame_at(L2Video *s, int64_t t) {
+    const int64_t due = t + s->frame_us / 4;
     for (;;) {
         if (!s->has_next && !s->decoder_eof) {
             int ret = l2_decode(s);
             if (ret < 0) return ret;
             if (!ret) s->decoder_eof = 1; else s->has_next = 1;
         }
-        if (s->has_next && (!s->has_current || s->next.info.pts_us <= t)) {
+        if (s->has_next && (!s->has_current || s->next.info.pts_us <= due)) {
             if (s->has_current && s->next.info.pts_us <= s->current.info.pts_us) return AVERROR_INVALIDDATA;
             if (s->has_current && !s->shown && s->result) {
                 if (s->capped) ++s->result->planned_drops; else ++s->result->unexpected_drops;

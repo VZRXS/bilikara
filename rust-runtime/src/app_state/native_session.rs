@@ -641,6 +641,9 @@ pub(crate) struct NativeCastInput {
     pub current_item: Option<PlaylistItem>,
     pub next_item: Option<PlaylistItem>,
     pub playback_generation: u64,
+    /// Changes with every new playback generation except that of a new audio
+    /// track, which an output with both tracks open follows in place.
+    pub program_epoch: u64,
 }
 
 /// What a continuous composited cast shows between songs.
@@ -1427,6 +1430,7 @@ impl AppState {
             current_item: data.current_item.clone(),
             next_item: data.playlist.first().cloned(),
             playback_generation: data.playback_generation,
+            program_epoch: self.native_session.local_output.program_epoch,
         })
     }
 

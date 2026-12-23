@@ -1,5 +1,6 @@
 native_host::cast_session::media::android_tests::android_media_startup_cache_and_failure_matrix
 native_host::cast_session::media::android_tests::android_media_startup_child
+native_host::cast_session::show::tests::a_start_in_mid_song_shows_every_frame_once
 native_host::cast_session::show::tests::an_nv12_encoder_input_is_named_and_changes_no_sample
 native_host::cast_session::show::tests::countdown_blank_uses_three_overlays_for_ninety_libav_frames
 native_host::cast_session::show::tests::mpeg2_encoder_preflight_requires_muxed_video_packets
@@ -151,6 +152,10 @@ native_host::cast_session::tests::self_test_scenarios::self_test_success_and_dec
 native_host::cast_session::tests::self_test_scenarios::self_test_ui_order_disconnect_revokes_session_but_keeps_room_for_purek_test
 native_host::cast_session::tests::self_test_scenarios::self_test_unmatched_room_is_reported_and_handoff_owns_only_the_tested_device
 native_host::cast_session::tests::settings_restart_compensation_does_not_carry_into_the_next_song
+native_host::cast_session::tests::show_state::l2_new_song_has_no_position_before_it_is_shown
+native_host::cast_session::tests::show_state::l2_new_track_continues_the_song
+native_host::cast_session::tests::show_state::l2_output_on_accepts_controls_again
+native_host::cast_session::tests::show_state::l2_stream_does_not_wait_for_a_commit
 native_host::cast_session::tests::song_change_cancels_a_complete_render_before_its_uri_is_sent
 native_host::cast_session::tests::song_change_cancels_a_keyframe_cut_copy
 native_host::cast_session::tests::tail_reading_receiver_resumes_a_dsp_restart_from_a_complete_render

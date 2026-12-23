@@ -2,9 +2,12 @@ package com.bilikara.app
 
 import com.bilikara.app.HostCastCompositor.Telemetry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicInteger
 
 class HostCastTelemetryTest {
   private var now = 0L
@@ -74,5 +77,22 @@ class HostCastTelemetryTest {
     val running = HostCastCompositor.codecFailure(IllegalStateException(), "decoder", "c2.vendor", true)
     assertEquals("codec-failure|backend|decoder|c2.vendor|IllegalStateException", running.message)
     assertSame(running, HostCastCompositor.codecFailure(running, "encoder", "other", false))
+  }
+
+  @Test fun aThreadStuckOnACodecEndsOnceItsCodecsAreReleased() {
+    fun parked(on: Semaphore) = Thread { on.acquireUninterruptibly() }.apply { isDaemon = true; start() }
+    val picture = Semaphore(0)
+    val hangs = { Semaphore(0).acquireUninterruptibly() }
+    // One hanging release keeps neither the others nor the caller.
+    assertTrue(HostCastCompositor.end(parked(picture), listOf(hangs, { picture.release() }), 50, 5_000))
+    val began = System.nanoTime()
+    assertFalse(HostCastCompositor.end(parked(Semaphore(0)), listOf(hangs), 50, 200))
+    assertTrue(System.nanoTime() - began < 5_000_000_000)
+    // An ordinary end, or a card that never started, releases nothing from outside.
+    val released = AtomicInteger()
+    val touch = listOf({ released.incrementAndGet(); Unit })
+    assertTrue(HostCastCompositor.end(Thread { }.apply { start() }, touch))
+    assertTrue(HostCastCompositor.end(Thread { }, touch))
+    assertEquals(0, released.get())
   }
 }

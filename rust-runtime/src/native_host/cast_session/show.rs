@@ -5,7 +5,7 @@
 //! Host pause, seek, next and settings retarget this generator; the TV sees
 //! the change after the lead plus its own buffer, like a screen mirror.
 use super::*;
-use crate::app_state::{AppStateRequest, PlaylistItem};
+use crate::app_state::{AppStateRequest, PlaylistItem, native_session::try_with_app};
 use crate::cast_compositor::{
     self, Compositor, Failure, FailureKind, Session, frame::Track, switches::Switches, telemetry,
 };
@@ -40,6 +40,9 @@ const FAILED_CARD_US: i64 = 3_000_000;
 const MAX_FAILURES: u32 = 3;
 /// Pipeline failures of one program before its song is passed over.
 const MAX_PROGRAM_RETRIES: u32 = 1;
+/// A program that played this long without a break has recovered: its next
+/// failure is a new one.
+const RECOVERED_US: i64 = 30_000_000;
 /// The encoder must take a picture within this time, or the segment fails.
 const ENCODER_STALL_MS: u32 = 5_000;
 /// Behind the session clock by this much, the receiver's buffer is empty.
@@ -257,6 +260,7 @@ struct Record {
 pub(super) struct Shared {
     version: AtomicU64,
     seek: Mutex<Option<f64>>,
+    /// The promoted program and the seconds of its card.
     manual_transition: Mutex<Option<(u64, i32)>>,
     records: Mutex<VecDeque<Record>>,
     /// Session microseconds of the newest pushed data.
@@ -300,11 +304,11 @@ impl Shared {
         *self.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some(position);
         self.retarget();
     }
-    pub fn hold_promoted_song(&self, generation: u64, seconds: i32) {
+    pub fn hold_promoted_song(&self, program: u64, seconds: i32) {
         *self
             .manual_transition
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some((generation, seconds));
+            .unwrap_or_else(|e| e.into_inner()) = Some((program, seconds));
         self.retarget();
     }
     /// Seconds of `item` from its media, once a segment inspected it.
@@ -481,7 +485,7 @@ pub(super) async fn start(
                 stream,
                 producer: Some(producer),
                 offset_us: 0,
-                started_generation: None,
+                started_program: None,
             }
             .run()
         })
@@ -542,12 +546,14 @@ pub(super) async fn start(
 
 // ---- generator ----------------------------------------------------------
 
-/// Where the program stands between segments.
+/// Where the program stands between segments. `program` is the Host's program
+/// lifetime: a new audio track continues it under a new playback generation,
+/// everything else that starts or restarts a song replaces it.
 #[derive(Clone, Debug, PartialEq)]
 enum Machine {
-    /// Show `item` of `generation` from `position_us` (paused: held).
+    /// Show `item` of `program` from `position_us` (paused: held).
     Program {
-        generation: u64,
+        program: u64,
         item: String,
         position_us: i64,
         /// Pipeline failures since this program last produced output.
@@ -556,13 +562,13 @@ enum Machine {
     /// An inter-song card. Natural EOS advances when the card ends. Manual
     /// Next has already promoted a song through the queue authority.
     Transition {
-        generation: u64,
+        program: u64,
         until_us: i64,
         advance: bool,
     },
-    /// The program of `generation` failed; advance at `until_us`.
+    /// `program` failed; advance at `until_us`.
     Failed {
-        generation: u64,
+        program: u64,
         title: String,
         until_us: i64,
     },
@@ -586,12 +592,12 @@ struct Segment {
 /// and whether its cache is ready.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Watch {
-    generation: u64,
+    program: u64,
     item: Option<(String, bool)>,
 }
 fn watch_of(snap: &crate::app_state::native_session::NativeCastInput) -> Watch {
     Watch {
-        generation: snap.playback_generation,
+        program: snap.program_epoch,
         item: snap
             .current_item
             .as_ref()
@@ -665,8 +671,8 @@ enum Step {
     Continue,
     /// The song ended naturally: record it, then show the countdown.
     Finish(u64),
-    /// Move the queue past this program generation. The queue authority
-    /// checks it, so a stale generation never advances twice.
+    /// Move the queue past this program. It is checked with the queue
+    /// authority's generation, so a stale program never advances twice.
     Advance(u64),
     Stop(ApiError),
     Cancelled,
@@ -691,7 +697,8 @@ struct Finished {
 ///
 /// A song that cannot be decoded is passed over at once. A broken pipeline
 /// says nothing about the song: the same program continues where it stopped,
-/// and is passed over only when it fails again.
+/// and is passed over only when it fails again before it played for
+/// `RECOVERED_US`.
 fn conclude(
     machine: &mut Option<Machine>,
     failures: &mut u32,
@@ -721,19 +728,19 @@ fn conclude(
                 *failures = 0;
             }
             match (finished.source, machine.as_ref()) {
-                (CompositeSource::Play, Some(Machine::Program { generation, .. })) => {
-                    let generation = *generation;
+                (CompositeSource::Play, Some(Machine::Program { program, .. })) => {
+                    let program = *program;
                     let delay_seconds = advance_delay_seconds().max(0);
                     if delay_seconds == 0 {
                         *machine = None;
-                        Step::Advance(generation)
+                        Step::Advance(program)
                     } else {
                         *machine = Some(Machine::Transition {
-                            generation,
+                            program,
                             until_us: finished.offset_us + delay_seconds * 1_000_000,
                             advance: true,
                         });
-                        Step::Finish(generation)
+                        Step::Finish(program)
                     }
                 }
                 // A card reached its time: move to the next song.
@@ -741,16 +748,16 @@ fn conclude(
                     CompositeSource::Blank,
                     Some(
                         Machine::Transition {
-                            generation,
+                            program,
                             advance: true,
                             ..
                         }
-                        | Machine::Failed { generation, .. },
+                        | Machine::Failed { program, .. },
                     ),
                 ) if finished.until_us.is_some() => {
-                    let generation = *generation;
+                    let program = *program;
                     *machine = None;
-                    Step::Advance(generation)
+                    Step::Advance(program)
                 }
                 (CompositeSource::Blank, Some(Machine::Transition { advance: false, .. }))
                     if finished.until_us.is_some() =>
@@ -784,6 +791,17 @@ fn conclude(
             Step::Continue
         }
         Outcome::Failed(SegmentFailure { failure, error }, position) => {
+            if finished.source == CompositeSource::Play
+                && let Some(Machine::Program {
+                    position_us,
+                    retries,
+                    ..
+                }) = machine.as_mut()
+                && position.is_some_and(|end| end - *position_us >= RECOVERED_US)
+            {
+                *failures = 0;
+                *retries = 0;
+            }
             *failures += 1;
             // Starting over does not make a device faster.
             if *failures >= MAX_FAILURES || failure.kind == FailureKind::Overloaded {
@@ -791,7 +809,7 @@ fn conclude(
             }
             let mut action = "retry";
             if let Some(Machine::Program {
-                generation,
+                program,
                 position_us,
                 retries,
                 ..
@@ -807,7 +825,7 @@ fn conclude(
                 {
                     action = "skip";
                     *machine = Some(Machine::Failed {
-                        generation: *generation,
+                        program: *program,
                         title,
                         until_us: finished.offset_us + FAILED_CARD_US,
                     });
@@ -954,8 +972,21 @@ struct Generator {
     producer: Option<LiveProducer>,
     /// Session microseconds where the next segment starts.
     offset_us: i64,
-    /// The playback generation already reported as started.
-    started_generation: Option<u64>,
+    /// The program already reported as started.
+    started_program: Option<u64>,
+}
+
+/// The queue authority's current generation of `program`.
+fn generation_of(app: &crate::app_state::AppState, program: u64) -> Result<u64, ApiError> {
+    let input = app.native_cast_input()?;
+    if input.program_epoch != program {
+        return Err(ApiError::new(
+            409,
+            "playback_generation_mismatch",
+            "Playback changed",
+        ));
+    }
+    Ok(input.playback_generation)
 }
 
 fn neutral_control() -> Control {
@@ -1125,10 +1156,17 @@ impl Generator {
                 Step::Continue => {}
                 Step::Cancelled => break Ok(()),
                 Step::Stop(error) => break Err(error),
-                Step::Advance(generation) => {
-                    let _ = worker::advance(self.identity.0, generation);
+                Step::Advance(program) => {
+                    let _ = with_app(|app| {
+                        if app.native().cast.operation != self.identity.0 {
+                            return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
+                        }
+                        let generation = generation_of(app, program)?;
+                        worker::advance_locked(app, generation)?;
+                        worker::follow_program(app)
+                    });
                 }
-                Step::Finish(generation) => {
+                Step::Finish(program) => {
                     let ended = with_app(|app| {
                         let cast = &app.native().cast;
                         if cast.room_held()
@@ -1137,6 +1175,7 @@ impl Generator {
                         {
                             return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
                         }
+                        let generation = generation_of(app, program)?;
                         app.native_execute(AppStateRequest::FinalizeCurrentPlayback {
                             schema_version: 1,
                             expected_playback_generation: generation,
@@ -1182,49 +1221,44 @@ impl Generator {
             .take();
         let version = self.shared.version.load(Ordering::Acquire);
         let current = snap.current_item.clone();
-        if let Some((generation, seconds)) = self
+        if let Some((program, seconds)) = self
             .shared
             .manual_transition
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
-            && generation == snap.playback_generation
+            && program == snap.program_epoch
             && current.is_some()
             && seek.is_none()
         {
             *machine = Some(Machine::Transition {
-                generation,
+                program,
                 until_us: self.offset_us + i64::from(seconds) * 1_000_000,
                 advance: false,
             });
         }
         // A different program (or a seek) restarts the machine.
         let program_changed = match (machine.as_ref(), current.as_ref()) {
-            (
-                Some(Machine::Program {
-                    generation, item, ..
-                }),
-                Some(c),
-            ) => *generation != snap.playback_generation || *item != c.item_incarnation_id,
-            (
-                Some(Machine::Transition { generation, .. } | Machine::Failed { generation, .. }),
-                _,
-            ) => *generation != snap.playback_generation,
+            (Some(Machine::Program { program, item, .. }), Some(c)) => {
+                *program != snap.program_epoch || *item != c.item_incarnation_id
+            }
+            (Some(Machine::Transition { program, .. } | Machine::Failed { program, .. }), _) => {
+                *program != snap.program_epoch
+            }
             _ => true,
         };
         if let Some(c) = current.as_ref().filter(|c| c.cache_status == "ready")
             && (program_changed || seek.is_some())
-            && !matches!(machine, Some(Machine::Transition { generation, .. } | Machine::Failed { generation, .. }) if *generation == snap.playback_generation && seek.is_none())
+            && !matches!(machine, Some(Machine::Transition { program, .. } | Machine::Failed { program, .. }) if *program == snap.program_epoch && seek.is_none())
         {
             // The first program continues where the Host stood.
-            let position =
-                seek.unwrap_or(if machine.is_none() && self.started_generation.is_none() {
-                    host_position
-                } else {
-                    0.0
-                });
+            let position = seek.unwrap_or(if machine.is_none() && self.started_program.is_none() {
+                host_position
+            } else {
+                0.0
+            });
             *machine = Some(Machine::Program {
-                generation: snap.playback_generation,
+                program: snap.program_epoch,
                 item: c.item_incarnation_id.clone(),
                 position_us: (position.max(0.0) * 1_000_000.0) as i64,
                 retries: 0,
@@ -1383,7 +1417,7 @@ impl Generator {
         let stream = self.stream.clone();
         let mut producer = self.producer.take().expect("producer");
         let mut mark_error = None;
-        let started_generation = &mut self.started_generation;
+        let started_program = &mut self.started_program;
         let plan = &self.plan;
         let generation = self.shared.session.recorder.begin_segment();
         let platform_request = match &plan.video {
@@ -1490,7 +1524,7 @@ impl Generator {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let mut last_control = neutral_control();
+            let mut last_control = None;
             let item = segment.item.clone();
             let source = segment.source;
             let watched = segment.watch.clone();
@@ -1556,9 +1590,13 @@ impl Generator {
                             if shared.version.load(Ordering::Acquire) != version {
                                 retarget = true;
                             }
-                            if last_watch.elapsed() >= Duration::from_millis(250) {
+                            // A commit holds the state until it is on disk. The
+                            // stream does not wait for that: look again soon.
+                            if last_watch.elapsed() >= Duration::from_millis(250)
+                                && let Ok(snap) = try_with_app(|app| app.native_cast_input())
+                            {
                                 last_watch = Instant::now();
-                                match with_app(|app| app.native_cast_input()) {
+                                match snap {
                                     Ok(snap) if watch_of(&snap) != watched => retarget = true,
                                     Ok(snap) if waiting => view_ref.set_card(Some(Card::Waiting {
                                         caching: caching_of(&snap),
@@ -1624,7 +1662,7 @@ impl Generator {
                         if key
                             && source == CompositeSource::Play
                             && let Some(item) = &item
-                            && *started_generation != Some(watched.generation)
+                            && *started_program != Some(watched.program)
                         {
                             match with_app(|app| {
                                 let cast = &app.native().cast;
@@ -1632,7 +1670,7 @@ impl Generator {
                                     || (cast.operation, cast.generation) != identity
                                     || !cast.owns_playback
                                     || stream.cancellation().load(Ordering::Acquire)
-                                    || !app.native_cast_program_matches(watched.generation)
+                                    || generation_of(app, watched.program).is_err()
                                 {
                                     return Ok(false);
                                 }
@@ -1643,7 +1681,7 @@ impl Generator {
                                 })?;
                                 Ok(true)
                             }) {
-                                Ok(true) => *started_generation = Some(watched.generation),
+                                Ok(true) => *started_program = Some(watched.program),
                                 Ok(false) => {}
                                 Err(error) => {
                                     mark_error = Some(error);
@@ -1655,15 +1693,21 @@ impl Generator {
                     }
                 },
                 &mut || {
-                    let Some(item) = &item else {
-                        return Ok(last_control);
+                    let Some(item) = item.as_ref().filter(|_| source == CompositeSource::Play)
+                    else {
+                        return Ok(neutral_control());
                     };
-                    if source != CompositeSource::Play {
-                        return Ok(last_control);
-                    }
                     let input = input.as_ref().expect("play input");
-                    match with_app(|app| super::l1::read_control(app, input, item, identity)) {
-                        Ok(Some(control)) => last_control = control,
+                    let read = |app: &mut crate::app_state::AppState| {
+                        super::l1::read_control(app, input, item, identity)
+                    };
+                    // Only the first value is waited for: see the watch above.
+                    let control = match last_control {
+                        None => with_app(read),
+                        Some(control) => try_with_app(read).unwrap_or(Ok(Some(control))),
+                    };
+                    match control {
+                        Ok(Some(control)) => last_control = Some(control),
                         Ok(None) => {}
                         // A track outside the opened pair: reopen here.
                         Err(e)
@@ -1674,7 +1718,7 @@ impl Generator {
                         }
                         Err(_) => stop.store(true, Ordering::Release),
                     }
-                    Ok(last_control)
+                    Ok(last_control.unwrap_or_else(neutral_control))
                 },
                 Composite {
                     video,
@@ -1816,9 +1860,9 @@ mod tests {
     use crate::cast_compositor::Rect;
     use crate::cast_compositor::frame::Copy as CopyKind;
 
-    fn program(generation: u64, position_us: i64) -> Option<Machine> {
+    fn program(program: u64, position_us: i64) -> Option<Machine> {
         Some(Machine::Program {
-            generation,
+            program,
             item: "song".into(),
             position_us,
             retries: 0,
@@ -1897,7 +1941,7 @@ mod tests {
         assert_eq!(
             machine,
             Some(Machine::Program {
-                generation: 7,
+                program: 7,
                 item: "song".into(),
                 position_us: 42_000_000,
                 retries: 1
@@ -1917,10 +1961,7 @@ mod tests {
             let (_, failed) = conclude(&mut machine, &mut failures, play(), broken(None), || 0);
             assert_eq!(failed.unwrap().1, expected);
         }
-        assert!(matches!(
-            machine,
-            Some(Machine::Failed { generation: 7, .. })
-        ));
+        assert!(matches!(machine, Some(Machine::Failed { program: 7, .. })));
         // The card itself fails: nothing works any more.
         let card = after(CompositeSource::Blank, Some(13_000_000));
         let (step, _) = conclude(&mut machine, &mut failures, card, broken(None), || 0);
@@ -1928,6 +1969,24 @@ mod tests {
             panic!("{step:?}");
         };
         assert_eq!(error.message, "composite_timeout");
+    }
+
+    #[test]
+    fn failures_far_apart_in_one_song_each_get_their_retry() {
+        let mut machine = program(7, 0);
+        let mut failures = 0;
+        let mut fail_at = |seconds: i64| {
+            let play = after(CompositeSource::Play, None);
+            let at = broken(Some(seconds * 1_000_000));
+            let (step, failed) = conclude(&mut machine, &mut failures, play, at, || 0);
+            assert!(matches!(step, Step::Continue), "{step:?}");
+            failed.unwrap().1
+        };
+        for minute in 1..=5 {
+            assert_eq!(fail_at(minute * 60), "retry");
+        }
+        // The same place again, or shortly after it, is not a recovery.
+        assert_eq!(fail_at(329), "skip");
     }
 
     #[test]
@@ -1964,7 +2023,7 @@ mod tests {
     fn cards_neither_clear_failures_nor_advance_when_retargeted() {
         let mut failures = 2;
         let mut machine = Some(Machine::Failed {
-            generation: 3,
+            program: 3,
             title: "Song".into(),
             until_us: 13_000_000,
         });
@@ -2003,7 +2062,7 @@ mod tests {
         assert_eq!(
             machine,
             Some(Machine::Transition {
-                generation: 5,
+                program: 5,
                 until_us: 14_000_000,
                 advance: true
             })
@@ -2020,7 +2079,7 @@ mod tests {
         assert!(matches!(step, Step::Advance(6)));
         for (advance, until_us) in [(false, Some(1)), (true, None)] {
             let mut machine = Some(Machine::Transition {
-                generation: 6,
+                program: 6,
                 until_us: 1,
                 advance,
             });
@@ -2527,7 +2586,7 @@ mod tests {
         probe: &LibavMetadataProbe,
         (codec, source, [video, audio]): (TranscodeCodec, CompositeSource, [&std::path::Path; 2]),
         (width, height): (u32, u32),
-        end_us: i64,
+        (start_us, end_us): (i64, i64),
         (count, script): (usize, Script),
         (timing, regional): (bool, bool),
         options: TranscodeOptions<'_>,
@@ -2564,7 +2623,7 @@ mod tests {
             } else {
                 &[]
             },
-            0,
+            start_us,
             &AtomicBool::new(false),
             &mut |event| {
                 if let Event::Data { bytes, .. } = event {
@@ -2599,7 +2658,7 @@ mod tests {
                 },
             },
         );
-        session.recorder.segment_finished(end_us);
+        session.recorder.segment_finished(end_us - start_us);
         let encoder = observer.last.borrow().encoder;
         session.recorder.running(None, transcode_component(encoder));
         let failure = observer.failure();
@@ -2677,7 +2736,7 @@ mod tests {
                         [&video, &audio],
                     ),
                     size,
-                    seconds * 1_000_000,
+                    (0, seconds * 1_000_000),
                     (count, script),
                     (timing, regional),
                     TranscodeOptions::default(),
@@ -2746,7 +2805,7 @@ mod tests {
                 [&audio, &audio],
             ),
             size,
-            1_000_000,
+            (0, 1_000_000),
             (0, Script::Still),
             (true, true),
             TranscodeOptions::default(),
@@ -2773,7 +2832,7 @@ mod tests {
                     &probe,
                     (TranscodeCodec::Mpeg2, source, [&video, &audio]),
                     size,
-                    2_000_000,
+                    (0, 2_000_000),
                     (notices, Script::Still),
                     (timing, true),
                     TranscodeOptions::default(),
@@ -2817,7 +2876,7 @@ mod tests {
                 &probe,
                 (TranscodeCodec::H264, source, [&inputs[0], &inputs[1]]),
                 (160, 90),
-                1_000_000,
+                (0, 1_000_000),
                 (2, Script::Still),
                 (true, true),
                 TranscodeOptions {
@@ -2880,6 +2939,45 @@ mod tests {
             CopyKind::EncoderInput,
         ] {
             assert_eq!(copies.get(kind), None, "{kind:?}: unknown, not zero");
+        }
+    }
+
+    /// Resuming and seeking start on any frame. Frame times and output slots
+    /// are both rounded to microseconds, differently unless the start is a
+    /// multiple of three frames.
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn a_start_in_mid_song_shows_every_frame_once() {
+        let probe = media::probe().unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures");
+        let (video, audio) = (
+            fixtures.join("keyframes-30s.mp4"),
+            fixtures.join("audio-30s.m4a"),
+        );
+        for frame in [0, 1, 2, 220, 365] {
+            let start_us = frame * 1_000_000 / 30;
+            let (result, _, report, _) = measured(
+                &probe,
+                (
+                    TranscodeCodec::Mpeg2,
+                    CompositeSource::Play,
+                    [&video, &audio],
+                ),
+                (320, 180),
+                (start_us, start_us + 3_000_000),
+                (0, Script::Still),
+                (true, true),
+                TranscodeOptions::default(),
+            );
+            result.unwrap();
+            let counters = report.counters;
+            assert!((89..=91).contains(&counters.frames), "{counters:?}");
+            assert_eq!(
+                (counters.repeated, counters.unexpected_drops),
+                (0, 0),
+                "from frame {frame}: {counters:?}"
+            );
         }
     }
 

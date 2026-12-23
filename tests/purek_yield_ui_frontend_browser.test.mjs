@@ -120,8 +120,9 @@ async function open(t, role, {phone = false, clock = false} = {}) {
     state.eventSource?.close(); window.refetched = 0; window.refetchFails = false; window.refetchPublishes = false;
     // Like the real fetchState: throws when unreachable, returns false when the
     // snapshot is not accepted, and true after accepting a newer one.
-    fetchState = async () => {
-      window.refetched++;
+    // The page's own regular poll passes a signal and is not a refresh.
+    fetchState = async ({signal} = {}) => {
+      if (!signal) window.refetched++;
       if (window.refetchFails) throw new Error('offline');
       if (!window.refetchPublishes) return false;
       publish(window.lastHandoff, {...window.lastOptions, bump: 1});

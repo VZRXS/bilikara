@@ -245,13 +245,9 @@ fn photo_with_multiple_valid_rooms_is_ambiguous() {
         "purek_qr_image"
     );
 }
-#[test]
-#[ignore = "requires Node 24 and real P1 companion; invoked by npm run test:purek-output"]
-fn node_receiver_live_output_integration() {
-    use crate::app_state::{AppStateRequest, CacheEvent};
-    let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
-        .lock()
-        .unwrap();
+/// The actual Host over HTTP on an isolated home, for a Node receiver script.
+fn receiver_host(font: bool) -> (PathBuf, super::super::NativeHost) {
+    use crate::app_state::AppStateRequest;
     let directory =
         PathBuf::from(std::env::var_os("BILIKARA_TEST_PUREK_HOME").expect("isolated test home"));
     let companion =
@@ -289,7 +285,6 @@ fn node_receiver_live_output_integration() {
         )
     })
     .unwrap();
-    let composited = std::env::var_os("BILIKARA_TEST_PUREK_COMPOSITED").is_some();
     let host = super::super::start(
         &directory,
         Arc::new(move |name| match name {
@@ -297,7 +292,7 @@ fn node_receiver_live_output_integration() {
                 bytes: b"<!doctype html><title>bilikara fixture</title>".to_vec(),
                 mime: "text/html".into(),
             }),
-            "fonts/SourceHanSans-VF.ttf" if composited => Some(Asset {
+            "fonts/SourceHanSans-VF.ttf" if font => Some(Asset {
                 bytes: std::fs::read(
                     Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("../static/fonts/SourceHanSans-VF.ttf"),
@@ -311,6 +306,17 @@ fn node_receiver_live_output_integration() {
         None,
     )
     .unwrap();
+    (directory, host)
+}
+#[test]
+#[ignore = "requires Node 24 and real P1 companion; invoked by npm run test:purek-output"]
+fn node_receiver_live_output_integration() {
+    use crate::app_state::{AppStateRequest, CacheEvent};
+    let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap();
+    let composited = std::env::var_os("BILIKARA_TEST_PUREK_COMPOSITED").is_some();
+    let (directory, host) = receiver_host(composited);
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -405,6 +411,144 @@ fn node_receiver_live_output_integration() {
     assert_eq!(with_app(|app| Ok(app.artifact_reader_count())).unwrap(), 0);
     drop(host);
     crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
+}
+
+/// A long-running Host for `tests/run_cast_l2_endurance.mjs`: the driver
+/// controls it over HTTP like the real pages do, and asks here only for what
+/// needs a network otherwise, a requested song and its finished download.
+#[test]
+#[ignore = "endurance run; invoked by tests/run_cast_l2_endurance.mjs"]
+fn node_receiver_endurance_host() {
+    use std::io::{BufRead, BufReader, Write};
+    let _owned = crate::app_state::native_session::GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap();
+    let (_, host) = receiver_host(true);
+    let mut child = std::process::Command::new(
+        std::env::var_os("BILIKARA_TEST_NODE").expect("Node executable"),
+    )
+    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/cast_l2_endurance.mjs"))
+    .env("BILIKARA_TEST_PUREK_BOOTSTRAP", host.bootstrap_url())
+    .env("BILIKARA_TEST_HOST_PID", std::process::id().to_string())
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
+    let mut answers = child.stdin.take().unwrap();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        let Some(request) = line.strip_prefix("@host ") else {
+            println!("{line}");
+            continue;
+        };
+        let request: Value = serde_json::from_str(request).unwrap();
+        let ready = request["ready"].as_bool().unwrap();
+        endurance_song(&host.context.cache_root, &request, ready);
+        let readers = with_app(|app| Ok(app.artifact_reader_count())).unwrap();
+        writeln!(answers, "{}", json!({"readers": readers})).unwrap();
+    }
+    assert!(child.wait().unwrap().success(), "the driver failed");
+    drop(host);
+    crate::execute_app_state(crate::app_state::AppStateRequest::Shutdown { schema_version: 1 });
+}
+/// Requests a song unless it already waits, and publishes its download when
+/// `ready`. Without that the Host's own download runs and fails offline.
+fn endurance_song(cache_root: &Path, request: &Value, ready: bool) {
+    use crate::app_state::AppStateRequest;
+    let (id, title, song) = (
+        request["id"].as_str().unwrap(),
+        &request["title"],
+        &request["song"],
+    );
+    let seconds = &song["seconds"];
+    let item: crate::app_state::PlaylistItem = serde_json::from_value(json!({
+        "id":id,"original_url":"https://example.test/song","resolved_url":"https://example.test/song",
+        "bvid":song["bvid"],"aid":1,"cid":1,"title":title,"part_title":"P1","display_title":title,"cover_url":"","embed_url":"",
+        "selected_pages":[1],"selected_cids":[1],"selected_durations":[seconds],"selected_parts":["P1"],
+        "available_pages":[1],"available_cids":[1],"available_durations":[seconds],"available_parts":["P1"]
+    }))
+    .unwrap();
+    let waiting = |app: &mut crate::app_state::AppState| {
+        let snapshot = app.native_core_snapshot().unwrap();
+        let mut items = snapshot.current_item.into_iter().chain(snapshot.playlist);
+        items.find(|item| item.id == id)
+    };
+    // Every step commits by itself, like the requests and downloads it stands for.
+    with_app(|app| {
+        if waiting(app).is_none() {
+            app.native_execute(AppStateRequest::AddItem {
+                schema_version: 1,
+                item,
+                position: "tail".into(),
+                requester_name: "Fixture singer".into(),
+                requester_user_id: None,
+                reset_av_delay: false,
+                allow_repeat: true,
+                now: super::super::now(),
+            })?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let files: Vec<_> = [
+        ("video", &song["video"]),
+        ("original", &song["audio"]["original"]),
+        ("instrumental", &song["audio"]["instrumental"]),
+    ]
+    .into_iter()
+    .map(|(track, source)| {
+        let source = Path::new(source.as_str().unwrap());
+        let name = format!("{track}.{}", source.extension().unwrap().to_str().unwrap());
+        (track, source, name)
+    })
+    .collect();
+    let mut published = !ready;
+    while !published {
+        let attempt = with_app(|app| {
+            let incarnation = waiting(app).unwrap().item_incarnation_id;
+            Ok(app.reserve_runtime_attempt(id, &incarnation).unwrap())
+        })
+        .unwrap();
+        let relative = &attempt.artifact_relative_directory;
+        let directory = cache_root.join(relative);
+        std::fs::create_dir_all(&directory).unwrap();
+        for (_, source, name) in &files {
+            // Cached files are never rewritten; a link spares a loaded disk.
+            let target = directory.join(name);
+            if std::fs::hard_link(source, &target).is_err() {
+                std::fs::copy(source, &target).unwrap();
+            }
+        }
+        let url = |name: &str| format!("/media/{relative}/{name}");
+        let variants: Vec<_> = files[1..]
+            .iter()
+            .map(
+                |(track, _, name)| json!({"id":track,"label":track,"page":1,"audio_url":url(name)}),
+            )
+            .collect();
+        let event = serde_json::from_value(json!({
+            "kind":"ready","message":"ready","video_relative_path":format!("{relative}/{}", files[0].2),
+            "video_media_url":url(&files[0].2),"audio_variants":variants,"selected_audio_variant_id":"original",
+            "item_incarnation_id":attempt.item_incarnation_id,"artifact_set_id":attempt.artifact_set_id,
+            "artifact_relative_directory":relative
+        }))
+        .unwrap();
+        let result = with_app(|app| {
+            app.native_execute(AppStateRequest::ApplyCacheEvent {
+                schema_version: 1,
+                item_id: id.into(),
+                cache_attempt_token: attempt.cache_attempt_token,
+                event,
+                now: super::super::now(),
+            })
+        });
+        // The Host's own attempt may have started in between; it is replaced.
+        published = match result {
+            Ok(_) => true,
+            Err(error) if error.code == "cache_attempt_superseded" => false,
+            Err(error) => panic!("{error:?}"),
+        };
+    }
 }
 
 // Repeat only an existing IDR packet, without a video encoder/CLI. This longer
