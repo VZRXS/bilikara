@@ -28,7 +28,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -56,6 +55,9 @@ object HostCastCompositor {
   const val SOURCE_PLAY = 0
   const val SOURCE_HOLD = 1
   const val SOURCE_BLANK = 2
+
+  /** Rectangles per list, like Rust's overlay layers. */
+  private const val MAX_RECTS = 8
 
   /**
    * One failure in the form Rust parses: kind, side, component, detail. The
@@ -206,30 +208,113 @@ object HostCastCompositor {
   fun next(id: Long, timeoutMs: Int): ByteArray? =
     (sessions[id] ?: throw IllegalStateException("compositor closed")).take(timeoutMs)
 
-  /** Premultiplied RGBA at the output size; used for frames drawn after this call. */
+  /**
+   * One change of the overlay, for pictures drawn after this call. [rects] are
+   * x, y, width and height of what changed, [pixels] their premultiplied RGBA
+   * one after another without gaps, and [visible] where the overlay is not
+   * empty. [band] and [bands] start a countdown on a blank source; without
+   * them the last one stays. Refused while an undrawn change waits, because its
+   * pixels would be lost: [recallOverlay] first.
+   */
   @JvmStatic @Keep
-  fun setOverlay(id: Long, rgba: ByteArray) {
-    sessions[id]?.overlay(rgba)
-  }
-
-  @JvmStatic @Keep
-  fun setCountdown(id: Long, rgba: ByteArray, nextUs: Long, top: Int, rows: Int, bands: ByteArray) {
-    sessions[id]?.overlay(rgba, Countdown(nextUs, top, rows, bands))
-  }
-
-  internal class Countdown(
-    val nextUs: Long, val top: Int, val rows: Int, val bands: ByteArray,
+  fun setOverlay(
+    id: Long, rects: IntArray, pixels: ByteArray, visible: IntArray, nextUs: Long, band: IntArray?, bands: ByteArray?,
   ) {
+    sessions[id]?.overlay(rects, pixels, visible,
+      if (band == null || bands == null) null else Countdown(nextUs, band[0], band[1], band[2], band[3], bands))
+  }
+
+  /** Takes back a change no picture was drawn with; the next one then covers both. */
+  @JvmStatic @Keep
+  fun recallOverlay(id: Long): Boolean = sessions[id]?.changes?.recall() ?: false
+
+  /** One picture per second of the rectangle that counts down. */
+  internal class Countdown(
+    val nextUs: Long, val left: Int, val top: Int, val columns: Int, val rows: Int, val bands: ByteArray,
+  ) {
+    val size = columns * rows * 4
+
     // The first image already includes the initial number. Keep the final
     // band until the muxer stops the segment, including audio drain.
-    fun indexAt(pts: Long, width: Int): Int {
+    fun indexAt(pts: Long): Int {
       if (pts < nextUs) return -1
-      val last = bands.size / (width * rows * 4) - 1
-      return min((pts - nextUs) / 1_000_000L, last.toLong()).toInt()
+      return min((pts - nextUs) / 1_000_000L, bands.size / size - 1L).toInt()
     }
   }
 
-  private class Overlay(val rgba: ByteArray, val countdown: Countdown?)
+  /** The changed rectangles of a [width] x [height] overlay and what to draw of it. */
+  internal class Patch(
+    private val width: Int, private val height: Int,
+    val rects: IntArray, val pixels: ByteArray, val visible: IntArray,
+  ) {
+    init {
+      for (list in listOf(rects, visible)) {
+        require(list.size % 4 == 0 && list.size <= 4 * MAX_RECTS) { "overlay regions" }
+        for (i in list.indices step 4) {
+          require(list[i] >= 0 && list[i + 1] >= 0 && list[i + 2] > 0 && list[i + 3] > 0 &&
+            list[i + 2] <= width - list[i] && list[i + 3] <= height - list[i + 1]) { "overlay region" }
+        }
+      }
+      require(rects.indices.step(4).sumOf { rects[it + 2].toLong() * rects[it + 3] * 4 } == pixels.size.toLong()) {
+        "overlay size"
+      }
+    }
+
+    fun touches(card: Countdown): Boolean = rects.indices.step(4).any {
+      rects[it] < card.left + card.columns && card.left < rects[it] + rects[it + 2] &&
+        rects[it + 1] < card.top + card.rows && card.top < rects[it + 1] + rects[it + 3]
+    }
+
+    /**
+     * Two triangles per visible rectangle: position, then texture coordinate.
+     * Edges lie between pixels, so each pixel center samples its own texel.
+     */
+    fun vertices(): FloatArray {
+      val result = FloatArray(visible.size / 4 * 6 * 4)
+      var at = 0
+      for (i in visible.indices step 4) {
+        val left = visible[i].toFloat() / width
+        val top = visible[i + 1].toFloat() / height
+        val right = (visible[i] + visible[i + 2]).toFloat() / width
+        val bottom = (visible[i + 1] + visible[i + 3]).toFloat() / height
+        for ((u, v) in listOf(left to bottom, right to bottom, left to top, left to top, right to bottom, right to top)) {
+          result[at++] = 2 * u - 1
+          result[at++] = 1 - 2 * v
+          result[at++] = u
+          result[at++] = v
+        }
+      }
+      return result
+    }
+  }
+
+  /**
+   * Hands changes to the drawing thread, which draws when the codecs let it.
+   * Patches build on each other, so at most one may wait.
+   */
+  internal class Changes {
+    class Update(val patch: Patch?, val countdown: Countdown?)
+
+    private var patch: Patch? = null
+    private var countdown: Countdown? = null
+
+    @Synchronized fun put(patch: Patch, countdown: Countdown?) {
+      check(this.patch == null) { "undrawn overlay change" }
+      this.patch = patch
+      if (countdown != null) this.countdown = countdown
+    }
+
+    /** A waiting countdown stays: it does not depend on the pixels. */
+    @Synchronized fun recall(): Boolean = (patch != null).also { patch = null }
+
+    @Synchronized fun take(): Update? {
+      if (patch == null && countdown == null) return null
+      return Update(patch, countdown).also {
+        patch = null
+        countdown = null
+      }
+    }
+  }
 
   /**
    * Facts since the last call, see [Telemetry.take]. Samples are handed over
@@ -329,7 +414,7 @@ object HostCastCompositor {
       const val CONFIGURED = 8
       const val FIRST_DECODED = 9
       const val FIRST_COMPOSITED = 10
-      /** Texture uploads; each also stages its pixels in a direct buffer. */
+      /** Uploaded rectangles; each is also staged in a direct buffer. */
       const val UPLOADS = 11
       const val ENCODED_COPIES = 12
       const val ENCODED_BYTES = 13
@@ -362,7 +447,7 @@ object HostCastCompositor {
     private val outputFps = maxOf(1, (fpsNum.toDouble() / fpsDen).roundToInt())
     @Volatile private var failure: CodecFailure? = null
     @Volatile private var closed = false
-    private val pendingOverlay = AtomicReference<Overlay?>(null)
+    val changes = Changes()
     private val thread = Thread({ run() }, "cast-compositor")
 
     fun start() = thread.start()
@@ -378,14 +463,14 @@ object HostCastCompositor {
       return queue.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS) ?: failure?.let { throw it }
     }
 
-    fun overlay(rgba: ByteArray, countdown: Countdown? = null) {
-      require(rgba.size == width * height * 4) { "overlay size" }
+    fun overlay(rects: IntArray, pixels: ByteArray, visible: IntArray, countdown: Countdown?) {
       if (countdown != null) {
         require(source == SOURCE_BLANK && countdown.nextUs > 0)
+        require(countdown.columns in 1..width && countdown.left in 0..(width - countdown.columns))
         require(countdown.rows in 1..height && countdown.top in 0..(height - countdown.rows))
-        require(countdown.bands.isNotEmpty() && countdown.bands.size % (countdown.rows * width * 4) == 0)
+        require(countdown.bands.isNotEmpty() && countdown.bands.size % countdown.size == 0)
       }
-      pendingOverlay.set(Overlay(rgba, countdown))
+      changes.put(Patch(width, height, rects, pixels, visible), countdown)
     }
 
     fun close(): Boolean {
@@ -518,7 +603,7 @@ object HostCastCompositor {
             side = "pipeline"
             texture.updateTexImage()
             texture.getTransformMatrix(matrix)
-            pendingOverlay.getAndSet(null)?.let { gl.overlay(it.rgba) }
+            changes.take()?.patch?.let { gl.overlay(it) }
             gl.draw(matrix, sourceWidth, sourceHeight)
             present(gl, pts)
             nextSlot = pts + slotUs
@@ -643,13 +728,19 @@ object HostCastCompositor {
           }
         }
         config = (drain(encoder, info, config, 0) ?: return).config
-        pendingOverlay.getAndSet(null)?.let {
-          gl.overlay(it.rgba)
-          countdown = it.countdown
-          band = -1
+        changes.take()?.let { update ->
+          update.countdown?.let {
+            countdown = it
+            band = -1
+          }
+          update.patch?.let { patch ->
+            gl.overlay(patch)
+            // The patch shows the first second there.
+            if (countdown?.let(patch::touches) == true) band = -1
+          }
         }
         countdown?.let {
-          val selected = it.indexAt(pts, width)
+          val selected = it.indexAt(pts)
           if (selected >= 0 && selected != band) {
             gl.countdown(it, selected)
             band = selected
@@ -774,17 +865,25 @@ object HostCastCompositor {
 
   // Owned by one GL thread. Never pass a heap buffer (including an
   // array-backed slice with a nonzero offset) to Android's GLES JNI.
-  internal class GlBuffers(private val width: Int, height: Int) {
+  internal class GlBuffers {
     private fun direct(bytes: Int) = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
 
-    // GLES consumes client pixels during the call. Reuse one full-size
-    // buffer even when a later countdown band comes from deep in the array.
-    private val pixels by lazy(LazyThreadSafetyMode.NONE) { direct(width * height * 4) }
+    // GLES consumes client pixels during the call, so one buffer serves every
+    // upload. It only grows to the largest one.
+    private var pixels = direct(0)
     private val matrix = direct(16 * Float.SIZE_BYTES).asFloatBuffer()
     val results = direct(2 * Int.SIZE_BYTES).asIntBuffer()
     val quad = direct(16 * Float.SIZE_BYTES).asFloatBuffer().apply {
-      // x, y, u, v; v is flipped for the top-row-first overlay in its shader.
+      // x, y, u, v
       put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
+      flip()
+    }
+
+    val regions = direct(MAX_RECTS * 6 * 4 * Float.SIZE_BYTES).asFloatBuffer()
+
+    fun place(vertices: FloatArray): FloatBuffer = regions.apply {
+      clear()
+      put(vertices)
       flip()
     }
 
@@ -794,22 +893,23 @@ object HostCastCompositor {
       flip()
     }
 
-    fun overlay(rgba: ByteArray): ByteBuffer = stage(rgba, 0, rgba.size)
-
-    fun countdown(card: Countdown, index: Int): ByteBuffer {
-      val size = width * card.rows * 4
-      return stage(card.bands, index * size, size)
-    }
-
-    private fun stage(bytes: ByteArray, offset: Int, size: Int): ByteBuffer = pixels.apply {
-      clear()
-      put(bytes, offset, size)
-      flip()
+    fun stage(bytes: ByteArray, offset: Int, size: Int): ByteBuffer {
+      if (pixels.capacity() < size) pixels = direct(size)
+      return pixels.apply {
+        clear()
+        put(bytes, offset, size)
+        flip()
+      }
     }
   }
 
-  /** EGL on the encoder's input Surface: video quad, then the overlay. */
-  private class Gl(
+  /**
+   * EGL on the encoder's input Surface: the video quad, then the visible parts
+   * of the overlay. Its texture always equals the whole overlay; only what
+   * changed is uploaded. The encoder averages chroma of the finished picture,
+   * which is drawn anew every time, so nothing old can remain at an edge.
+   */
+  internal class Gl(
     surface: Surface, private val width: Int, private val height: Int, private val telemetry: Telemetry,
   ) {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -817,10 +917,11 @@ object HostCastCompositor {
     private val target: EGLSurface
     val videoTexture: Int
     private val overlayTexture: Int
-    private var hasOverlay = false
+    private var allocated = false
+    private var quads = 0
     private val videoProgram: Int
     private val overlayProgram: Int
-    private val buffers = GlBuffers(width, height)
+    private val buffers = GlBuffers()
 
     init {
       val version = IntArray(2)
@@ -845,9 +946,10 @@ object HostCastCompositor {
       videoTexture = textures[0]
       overlayTexture = textures[1]
       GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture)
-      parameters(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+      parameters(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_LINEAR)
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
-      parameters(GLES20.GL_TEXTURE_2D)
+      // One texel per pixel: never blend in a neighbor from outside a region.
+      parameters(GLES20.GL_TEXTURE_2D, GLES20.GL_NEAREST)
       videoProgram = program(
         """
         attribute vec4 position; attribute vec4 coordinate; uniform mat4 transform; varying vec2 uv;
@@ -862,40 +964,75 @@ object HostCastCompositor {
       overlayProgram = program(
         """
         attribute vec4 position; attribute vec4 coordinate; varying vec2 uv;
-        void main() { gl_Position = position; uv = vec2(coordinate.x, 1.0 - coordinate.y); }
+        void main() { gl_Position = position; uv = coordinate.xy; }
         """,
         """
-        precision mediump float; varying vec2 uv; uniform sampler2D overlay;
+        #ifdef GL_FRAGMENT_PRECISION_HIGH
+        precision highp float;
+        #else
+        precision mediump float;
+        #endif
+        varying vec2 uv; uniform sampler2D overlay;
         void main() { gl_FragColor = texture2D(overlay, uv); }
         """,
       )
     }
 
-    fun overlay(rgba: ByteArray) {
+    fun overlay(patch: Patch) {
       val since = telemetry.now()
       telemetry.add(Telemetry.OVERLAYS)
-      var visible = false
-      var i = 3
-      while (i < rgba.size) { if (rgba[i].toInt() != 0) { visible = true; break }; i += 4 }
-      hasOverlay = visible
-      if (!visible) return
-      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
-      GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
-        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.overlay(rgba))
-      telemetry.add(Telemetry.UPLOADS)
-      telemetry.add(Telemetry.OVERLAY_PIXELS, width.toLong() * height)
+      quads = patch.visible.size / 4
+      buffers.place(patch.vertices())
+      if (patch.rects.isEmpty()) return
+      bindOverlay()
+      var offset = 0
+      for (i in patch.rects.indices step 4) {
+        val (x, y, columns, rows) = patch.rects.slice(i until i + 4)
+        upload(x, y, columns, rows, patch.pixels, offset)
+        offset += columns * rows * 4
+      }
       telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
     }
 
     fun countdown(card: Countdown, index: Int) {
       val since = telemetry.now()
-      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
-      GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, card.top, width, card.rows,
-        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.countdown(card, index))
       telemetry.add(Telemetry.OVERLAYS)
-      telemetry.add(Telemetry.UPLOADS)
-      telemetry.add(Telemetry.OVERLAY_PIXELS, width.toLong() * card.rows)
+      bindOverlay()
+      upload(card.left, card.top, card.columns, card.rows, card.bands, index * card.size)
       telemetry.sample(Telemetry.STAGE_OVERLAY_UPLOAD, since)
+    }
+
+    /** Rows are packed: GLES 2 cannot skip the rest of a wider row. */
+    private fun upload(x: Int, y: Int, columns: Int, rows: Int, bytes: ByteArray, offset: Int) {
+      GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, x, y, columns, rows,
+        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffers.stage(bytes, offset, columns * rows * 4))
+      telemetry.add(Telemetry.UPLOADS)
+      telemetry.add(Telemetry.OVERLAY_PIXELS, columns.toLong() * rows)
+    }
+
+    /**
+     * Allocated once, by the first overlay, and cleared on the GPU: a visible
+     * rectangle may join two notices and include pixels nobody ever uploads.
+     */
+    private fun bindOverlay() {
+      GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
+      if (allocated) return
+      allocated = true
+      GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0,
+        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+      val framebuffer = buffers.results
+      GLES20.glGenFramebuffers(1, framebuffer)
+      GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer[0])
+      GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+        GLES20.GL_TEXTURE_2D, overlayTexture, 0)
+      val complete = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+      if (complete) {
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+      }
+      GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+      GLES20.glDeleteFramebuffers(1, framebuffer)
+      if (!complete) upload(0, 0, width, height, ByteArray(width * height * 4), 0)
     }
 
     fun draw(transform: FloatArray, sourceWidth: Int, sourceHeight: Int) {
@@ -914,19 +1051,21 @@ object HostCastCompositor {
       GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexture)
       GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(videoProgram, "transform"), 1, false,
         buffers.transform(transform))
-      quad(videoProgram)
+      attributes(videoProgram, buffers.quad)
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
       drawOverlay()
       telemetry.sample(Telemetry.STAGE_COMPOSE, since)
     }
 
     private fun drawOverlay() {
-      if (!hasOverlay) return
+      if (quads == 0) return
       GLES20.glViewport(0, 0, width, height)
       GLES20.glEnable(GLES20.GL_BLEND)
       GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
       GLES20.glUseProgram(overlayProgram)
       GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexture)
-      quad(overlayProgram)
+      attributes(overlayProgram, buffers.regions)
+      GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6 * quads)
     }
 
     fun drawBlank() {
@@ -961,22 +1100,21 @@ object HostCastCompositor {
       EGL14.eglTerminate(display)
     }
 
-    private fun quad(program: Int) {
+    /** x, y, u and v per vertex. */
+    private fun attributes(program: Int, vertices: FloatBuffer) {
       val position = GLES20.glGetAttribLocation(program, "position")
       val coordinate = GLES20.glGetAttribLocation(program, "coordinate")
-      val quad = buffers.quad
-      quad.position(0)
-      GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 16, quad)
+      vertices.position(0)
+      GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 16, vertices)
       GLES20.glEnableVertexAttribArray(position)
-      quad.position(2)
-      GLES20.glVertexAttribPointer(coordinate, 2, GLES20.GL_FLOAT, false, 16, quad)
+      vertices.position(2)
+      GLES20.glVertexAttribPointer(coordinate, 2, GLES20.GL_FLOAT, false, 16, vertices)
       GLES20.glEnableVertexAttribArray(coordinate)
-      GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun parameters(target: Int) {
-      GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-      GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+    private fun parameters(target: Int, filter: Int) {
+      GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, filter)
+      GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, filter)
       GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
       GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
     }

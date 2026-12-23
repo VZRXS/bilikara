@@ -108,8 +108,8 @@ impl CodecStream for FakeStream {
             }
         }
     }
-    fn set_overlay(&mut self, rgba: &[u8], _: Option<&Countdown>) -> Result<(), String> {
-        let entry = (self.encoder.clone(), rgba[0]);
+    fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
+        let entry = (self.encoder.clone(), overlay.rgba[0]);
         self.log.lock().unwrap().overlays.push(entry);
         Ok(())
     }
@@ -232,7 +232,14 @@ fn a_refused_first_encoder_falls_through_to_a_working_one() {
         ],
     ));
     let mut stream = run.open(Source::Play);
-    stream.set_overlay(&[7; 4], None).unwrap();
+    stream
+        .set_overlay(Overlay {
+            rgba: &[7; 4],
+            damage: None,
+            visible: &[],
+            countdown: None,
+        })
+        .unwrap();
     assert!(stream.next(&RUNNING).unwrap().is_some());
     assert_eq!(
         run.started(),

@@ -4,7 +4,9 @@ use super::failure::Failure;
 use super::frame::{Copies, Copy, Frame, Matrix, Range, Storage, Track};
 use super::select::Candidates;
 use super::telemetry::{Counters, Marks, Sample, Stage, StreamFacts};
+use super::{Countdown, Overlay, Rect};
 use bilikara_rust::codec_selection::{CodecCandidate, CodecSide};
+use std::borrow::Cow;
 
 const MAX_LINES: usize = 256;
 
@@ -80,6 +82,57 @@ pub fn candidates(text: &str) -> Result<(Candidates, Option<Track>), Failure> {
         }
     }
     Ok((list, input))
+}
+
+/// `HostCastCompositor.setOverlay`: x, y, width and height of each changed
+/// rectangle, their pixels one after another, and the visible rectangles.
+pub struct Patch<'a> {
+    pub rects: Vec<i32>,
+    pub pixels: Cow<'a, [u8]>,
+    pub visible: Vec<i32>,
+}
+impl<'a> Patch<'a> {
+    /// Out of an image `width` pixels wide. GLES 2 cannot skip the rest of a
+    /// row, so the rows of narrower rectangles are joined here, once.
+    pub fn new(overlay: &Overlay<'a>, width: u32) -> Self {
+        let changed = overlay.damage.unwrap_or(overlay.visible);
+        let stride = width as usize * 4;
+        let flat = |rects: &[Rect]| {
+            let sides = rects.iter().flat_map(|r| [r.x, r.y, r.width, r.height]);
+            sides.map(|side| side as i32).collect()
+        };
+        let pixels = match changed {
+            [rect] if rect.width == width => Cow::Borrowed(
+                &overlay.rgba[rect.y as usize * stride..rect.bottom() as usize * stride],
+            ),
+            _ => {
+                let bytes = changed.iter().map(|r| r.area() as usize * 4).sum();
+                let mut pixels = Vec::with_capacity(bytes);
+                for rect in changed {
+                    let (left, row) = (rect.x as usize * 4, rect.width as usize * 4);
+                    for y in rect.y as usize..rect.bottom() as usize {
+                        pixels.extend_from_slice(&overlay.rgba[y * stride + left..][..row]);
+                    }
+                }
+                Cow::Owned(pixels)
+            }
+        };
+        Self {
+            rects: flat(changed),
+            pixels,
+            visible: flat(overlay.visible),
+        }
+    }
+    /// The copies this bridge makes: joining the rows, then the Java arrays.
+    pub fn copies(&self, countdown: Option<&Countdown>) -> Copies {
+        let bands = countdown.map_or(0, |card| card.bands.len());
+        let arrays = self.pixels.len() + bands;
+        let mut copies = Copies::default().known(Copy::Overlay, 1, arrays as u64);
+        if matches!(self.pixels, Cow::Owned(_)) {
+            copies.add(Copy::Overlay, 1, self.pixels.len() as u64);
+        }
+        copies
+    }
 }
 
 const TOTALS: usize = 16;
@@ -181,6 +234,55 @@ mod tests {
         assert!(!encoder.supports_format && encoder.surface);
         assert!(candidates("D\tshort").is_err());
         assert!(candidates("").unwrap().0.encoders.is_empty());
+    }
+
+    #[test]
+    fn patches_join_the_rows_of_what_changed_and_count_their_copies() {
+        // Every pixel tells its place in a 6x4 image.
+        let rgba: Vec<u8> = (0..24).flat_map(|n| [n, 0, 0, 255]).collect();
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let places =
+            |patch: &Patch| -> Vec<u8> { patch.pixels.chunks_exact(4).map(|p| p[0]).collect() };
+        let (all, right) = ([rect(0, 0, 6, 4)], [rect(2, 0, 4, 2)]);
+        let mut overlay = Overlay {
+            rgba: &rgba,
+            damage: Some(&[rect(0, 0, 2, 2), rect(4, 2, 2, 2)]),
+            visible: &right,
+            countdown: None,
+        };
+        let patch = Patch::new(&overlay, 6);
+        assert_eq!(patch.rects, [0, 0, 2, 2, 4, 2, 2, 2]);
+        assert_eq!(patch.visible, [2, 0, 4, 2]);
+        assert_eq!(places(&patch), [0, 1, 6, 7, 16, 17, 22, 23]);
+        let copied = |patch: &Patch, countdown| {
+            let total = patch.copies(countdown).get(Copy::Overlay).unwrap();
+            (total.count, total.bytes)
+        };
+        assert_eq!(copied(&patch, None), (2, 64));
+        // The first picture of a stream is all that is visible of it.
+        overlay.damage = None;
+        let patch = Patch::new(&overlay, 6);
+        assert_eq!(patch.rects, patch.visible);
+        assert_eq!(places(&patch), [2, 3, 4, 5, 8, 9, 10, 11]);
+        // Whole rows are already joined.
+        overlay.visible = &all;
+        let patch = Patch::new(&overlay, 6);
+        assert!(matches!(patch.pixels, Cow::Borrowed(pixels) if pixels == rgba));
+        let countdown = Countdown {
+            next_us: 1,
+            area: right[0],
+            bands: vec![0; 64],
+        };
+        assert_eq!(copied(&patch, Some(&countdown)), (1, 96 + 64));
+        // Everything left the picture: nothing to upload, nothing to draw.
+        overlay.visible = &[];
+        let patch = Patch::new(&overlay, 6);
+        assert!(patch.rects.is_empty() && patch.pixels.is_empty());
     }
 
     #[test]

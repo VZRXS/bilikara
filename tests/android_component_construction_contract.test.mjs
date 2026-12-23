@@ -250,6 +250,9 @@ function compositorViolations(source) {
     glGetAttribLocation: 2, glGetProgramInfoLog: 1, glGetShaderInfoLog: 1,
     glGetUniformLocation: 2, glLinkProgram: 1, glShaderSource: 2,
     glTexParameteri: 3, glUseProgram: 1, glViewport: 4,
+    // The overlay texture is cleared once through a framebuffer.
+    glGenFramebuffers: 2, glDeleteFramebuffers: 2, glBindFramebuffer: 2,
+    glFramebufferTexture2D: 5, glCheckFramebufferStatus: 1,
   };
   for (const call of text.matchAll(/\b(gl[A-Z]\w*)\s*\(/g)) {
     const open = call.index + call[0].length - 1;
@@ -269,7 +272,8 @@ test('the compositor audit catches array offsets even with nested calls', () => 
   assert.deepEqual(compositorViolations(`
     val data = ByteBuffer.wrap(bands, index * size, size).slice()
     GLES20.glGenTextures(2, textures, 0)
+    GLES20.glGenFramebuffers(1, names, 0)
     GLES20.glUniformMatrix4fv(
       GLES20.glGetUniformLocation(program, "transform"), 1, false, matrix, offset)
-  `), ['ByteBuffer.wrap', '.slice()', 'glGenTextures(3 args)', 'glUniformMatrix4fv(5 args)']);
+  `), ['ByteBuffer.wrap', '.slice()', 'glGenTextures(3 args)', 'glGenFramebuffers(3 args)', 'glUniformMatrix4fv(5 args)']);
 });

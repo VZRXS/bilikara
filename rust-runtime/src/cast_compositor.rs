@@ -8,6 +8,7 @@
 //! choice of components (`select`), the failure classes, the contract of a
 //! picture between the stages (`frame`) and the bounded facts reported about
 //! a run (`telemetry`).
+pub mod area;
 pub mod failure;
 pub mod select;
 pub mod switches;
@@ -15,6 +16,7 @@ pub mod telemetry;
 pub mod wire;
 
 pub use crate::experimental_libav::live_audio::frame;
+pub use area::Rect;
 pub use bilikara_rust::codec_selection::{CodecCandidate, CodecSide};
 pub use failure::{Failure, FailureKind};
 pub use select::Session;
@@ -75,25 +77,43 @@ pub struct Request {
 }
 
 /// A blank card's first image is the ordinary overlay. Subsequent
-/// one-second changes replace only these full-width rows, in order.
+/// one-second changes replace only `area`, in order; no notice reaches it.
 /// Times are source PTS in microseconds, never encoder output times.
 #[derive(Clone)]
 pub struct Countdown {
     pub next_us: i64,
-    pub top: u32,
-    pub rows: u32,
+    pub area: Rect,
+    /// Tightly packed pictures of `area`, one per second.
     pub bands: Vec<u8>,
 }
 
 impl Countdown {
-    pub(crate) fn band_index(&self, pts_us: i64, width: u32) -> Option<usize> {
+    pub(crate) fn band_index(&self, pts_us: i64) -> Option<usize> {
         if pts_us < self.next_us {
             return None;
         }
-        let bytes = self.rows as usize * width as usize * 4;
+        let bytes = self.area.area() as usize * 4;
         let index = ((pts_us - self.next_us) / 1_000_000) as usize;
         Some(index.min(self.bands.len() / bytes - 1))
     }
+    pub(crate) fn second(&self, index: usize) -> &[u8] {
+        let bytes = self.area.area() as usize * 4;
+        &self.bands[index * bytes..(index + 1) * bytes]
+    }
+}
+
+/// One change of the overlay, for the pictures drawn after it.
+#[derive(Clone, Copy)]
+pub struct Overlay<'a> {
+    /// The whole picture, premultiplied RGBA at the output size.
+    pub rgba: &'a [u8],
+    /// Where it differs from the one before. `None` for the first picture of
+    /// a stream, or when `visible` is the whole picture: all of it is new.
+    pub damage: Option<&'a [Rect]>,
+    /// Where it is not empty, without overlap. Nothing else needs drawing.
+    pub visible: &'a [Rect],
+    /// A new schedule, for blank streams. Without one the last stays valid.
+    pub countdown: Option<&'a Countdown>,
 }
 
 pub trait Stream: Send {
@@ -101,11 +121,10 @@ pub trait Stream: Send {
     /// `cancelled` at least every 250 ms and never last forever: a pipeline
     /// without output fails with a typed reason.
     fn next(&mut self, cancelled: &AtomicBool) -> Result<Option<Unit>, Failure>;
-    /// Premultiplied RGBA at the output size; applies to frames encoded
-    /// after this call. An all-transparent image clears the overlay.
-    /// For blank streams install the first overlay and any countdown
-    /// together before drawing frame zero. Replacements keep the same PTS.
-    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String>;
+    /// Applies to pictures drawn after this call. For blank streams install
+    /// the first overlay and any countdown together before drawing frame
+    /// zero. Replacements keep the same PTS.
+    fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String>;
     /// Hands the facts gathered so far to the session's recorder.
     fn observe(&mut self) {}
 }

@@ -694,12 +694,20 @@ impl UpNext {
     pub fn badge_x(&self, row: &SongRow) -> f32 {
         self.left + row.inset
     }
-    /// The rows of the frame that a new second changes.
-    pub fn band(&self, frame: (u32, u32)) -> Rect {
+    /// What a new second changes: the ring and the widest number in it.
+    pub fn band(&self, fonts: &mut Fonts, frame: (u32, u32)) -> Rect {
         let inset = self.at.px(6.);
-        let [_, y, _, h] = self.circle;
-        let rect = [0., y + inset, frame.0 as f32, h - 2. * inset];
-        Rect::around(rect, frame)
+        let [x, y, size, _] = self.circle;
+        let widest = (1..=self.seconds)
+            .map(|n| self.count(fonts, n).width)
+            .fold(size - 2. * inset, f32::max);
+        let left = x + (size - widest) / 2.;
+        Rect::around([left, y + inset, widest, size - 2. * inset], frame)
+    }
+    fn count(&self, fonts: &mut Fonts, seconds: u32) -> Text {
+        let style = Style::new(self.at.vw(20., 2.5, 32.), 800);
+        let text = self.countdown.replace("{n}", &seconds.to_string());
+        Text::shape(fonts, &text, style.line(style.size), None)
     }
     /// Heading and countdown: all that lies in `band`.
     pub fn draw_head(&self, fonts: &mut Fonts, canvas: &mut Canvas, seconds: u32) {
@@ -727,10 +735,7 @@ impl UpNext {
             );
             canvas.path(&arc, 44., ring, Some(3.2), palette.count_progress);
         }
-        let style = Style::new(at.vw(20., 2.5, 32.), 800);
-        let style = style.line(style.size);
-        let text = self.countdown.replace("{n}", &seconds.to_string());
-        let text = Text::shape(fonts, &text, style, None);
+        let text = self.count(fonts, seconds);
         let top = y + (size - text.height) / 2.;
         text.draw(fonts, canvas, [x, top, size], 0.5, palette.accent_text);
     }

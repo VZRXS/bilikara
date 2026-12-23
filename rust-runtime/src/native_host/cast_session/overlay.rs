@@ -8,7 +8,7 @@
 //! cards (next song, waiting, paused, failed) chosen by its producer, with
 //! labels the Host localizes.
 use crate::cast_compositor::{
-    Countdown, Session, Stream,
+    Countdown, Overlay, Session, Stream,
     frame::Copy as CopyKind,
     telemetry::{Sample, Stage},
 };
@@ -341,8 +341,9 @@ pub(crate) struct View {
 }
 struct ViewState {
     next_us: Option<i64>,
-    /// Its rows show the card alone, without the notices above it.
     countdown: Option<Countdown>,
+    /// Not handed to a platform stream yet.
+    countdown_new: bool,
     slot: i64,
     /// Output time per picture, in microseconds.
     frame_us: u32,
@@ -379,6 +380,7 @@ impl View {
             state: Mutex::new(ViewState {
                 next_us: None,
                 countdown: None,
+                countdown_new: false,
                 slot: 0,
                 frame_us: 1_000_000 * den / num,
                 shown: Some(Frame {
@@ -411,13 +413,12 @@ impl View {
         self.session = Some(session);
         self
     }
-    /// The first row and the number of rows a new second changes.
+    /// The part of the frame a new second changes.
     #[cfg(test)]
-    pub(super) fn countdown_rows(&self) -> (u32, u32) {
+    pub(super) fn countdown_area(&self) -> Rect {
         let mut state = self.state.lock().unwrap();
         self.update(&mut state, None).unwrap();
-        let countdown = state.countdown.as_ref().expect("a countdown");
-        (countdown.top, countdown.rows)
+        state.countdown.as_ref().expect("a countdown").area
     }
     /// The output time between two pictures of the coming segment.
     pub(super) fn set_frame_time(&self, frame_us: u32) {
@@ -487,6 +488,7 @@ impl View {
                 // Each second is drawn in one canvas and kept in the schedule.
                 session.recorder.copied(CopyKind::Overlay, card.bands.len());
             }
+            state.countdown_new = true;
         }
         state.shown = Some(frame);
         if !damage.is_empty()
@@ -501,15 +503,34 @@ impl View {
         }
         Ok(damage)
     }
-    /// A platform compositor takes whole images, so notices do not move there.
+    /// Called once per picture a platform stream returns, so notices move in
+    /// output time there too. They do not when every step would send a whole
+    /// image. `known` is 0 for a stream that has none yet.
     pub(super) fn publish(&self, stream: &mut dyn Stream, known: u64) -> Result<u64, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let damage = self.update(&mut state, None)?;
+        let step = self.regional.then_some(state.frame_us);
+        let damage = self.update(&mut state, step)?;
         state.changed(damage);
         if state.generation != known {
-            let covered = state.covered_countdown(self.width);
-            let countdown = covered.as_ref().or(state.countdown.as_ref());
-            stream.set_overlay(&state.layers.rgba, countdown)?;
+            let whole = [Rect::frame((self.width, self.height))];
+            let visible = match self.regional {
+                true => state.layers.visible(),
+                false => whole.to_vec(),
+            };
+            let damage = match known {
+                0 => None,
+                _ if !self.regional => None,
+                _ if known + 1 == state.generation => Some(&state.damage[..]),
+                _ => Some(&whole[..]),
+            };
+            let renewed = known == 0 || state.countdown_new;
+            stream.set_overlay(Overlay {
+                rgba: &state.layers.rgba,
+                damage,
+                visible: &visible,
+                countdown: state.countdown.as_ref().filter(|_| renewed),
+            })?;
+            state.countdown_new = false;
         }
         Ok(state.generation)
     }
@@ -529,27 +550,6 @@ impl ViewState {
             self.generation += 1;
             self.damage = damage;
         }
-    }
-    /// The countdown under the notices that reach into its rows.
-    fn covered_countdown(&self, width: u32) -> Option<Countdown> {
-        let countdown = self.countdown.as_ref()?;
-        let band = band_of(countdown, width);
-        if !self.layers.covers(band, NOTICES) {
-            return None;
-        }
-        let mut countdown = countdown.clone();
-        for rows in countdown.bands.chunks_exact_mut(band.area() as usize * 4) {
-            self.layers.cover(rows, band, NOTICES);
-        }
-        Some(countdown)
-    }
-}
-fn band_of(countdown: &Countdown, width: u32) -> Rect {
-    Rect {
-        x: 0,
-        y: countdown.top,
-        width,
-        height: countdown.rows,
     }
 }
 impl OverlaySource for View {
@@ -580,9 +580,9 @@ impl OverlaySource for View {
             let time = |slot: i64| {
                 (slot * 1_000_000 * i64::from(den) + i64::from(num / 2)) / i64::from(num)
             };
-            band = schedule.band_index(time(state.slot), width);
-            if state.slot > 0 && band != schedule.band_index(time(state.slot - 1), width) {
-                damage.push(band_of(schedule, width));
+            band = schedule.band_index(time(state.slot));
+            if state.slot > 0 && band != schedule.band_index(time(state.slot - 1)) {
+                damage.push(schedule.area);
                 damage = layers::disjoint(damage);
             }
             state.slot += 1;
@@ -615,13 +615,15 @@ impl OverlaySource for View {
             }
         }
         if let (Some(schedule), Some(band)) = (&state.countdown, band) {
-            let place = band_of(schedule, width);
-            let offset = schedule.top as usize * stride;
-            let bytes = schedule.rows as usize * stride;
-            copied += bytes;
-            let rows = &mut rgba[offset..offset + bytes];
-            rows.copy_from_slice(&schedule.bands[band * bytes..(band + 1) * bytes]);
-            state.layers.cover(rows, place, NOTICES);
+            let area = schedule.area;
+            let row = area.width as usize * 4;
+            let mut picture = schedule.second(band).to_vec();
+            copied += picture.len();
+            state.layers.cover(&mut picture, area, NOTICES);
+            for (y, line) in (area.y as usize..).zip(picture.chunks_exact(row)) {
+                let at = y * stride + area.x as usize * 4;
+                rgba[at..at + row].copy_from_slice(line);
+            }
         }
         if let Some(session) = &self.session {
             session.recorder.copied(CopyKind::Overlay, copied);
@@ -712,8 +714,8 @@ pub(crate) fn prewarm(assets: AssetSource) {
     });
 }
 
-// Only the countdown's rows change once per second. Storing these rows
-// instead of up to 30 full 1080p frames also bounds the JNI copy.
+// Only the countdown's ring changes once per second. Storing it instead of
+// up to 30 full 1080p frames also bounds the JNI copy.
 fn render_countdown(
     frame: &Frame,
     assets: &AssetSource,
@@ -730,10 +732,10 @@ fn render_countdown(
     let (Card::Next { seconds, .. }, Piece::Next(piece)) = (card, piece) else {
         return Err("missing countdown card".into());
     };
-    let band = piece.band(size);
+    let band = piece.band(fonts, size);
     let mut bands = Vec::with_capacity(band.area() as usize * 4 * (*seconds - 1) as usize);
     let mut canvas = Canvas::window(band, size);
-    // The backdrop alone; the head is all that stands on it in these rows.
+    // The backdrop alone; the head is all that stands on it there.
     layers.part(&mut canvas.rgba, band, 0..1);
     let backdrop = canvas.rgba.clone();
     for n in (1..*seconds).rev() {
@@ -745,8 +747,7 @@ fn render_countdown(
     }
     Ok(Countdown {
         next_us,
-        top: band.y,
-        rows: band.height,
+        area: band,
         bands,
     })
 }
@@ -865,6 +866,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Tightly packed `pixels` of `area` into an image `width` wide.
+    fn lay(image: &mut [u8], width: u32, area: Rect, pixels: &[u8]) {
+        let row = area.width as usize * 4;
+        for (y, line) in (area.y..).zip(pixels.chunks_exact(row)) {
+            let at = (y * width + area.x) as usize * 4;
+            image[at..at + row].copy_from_slice(line);
+        }
+    }
     fn song(title: &str, requester: &str) -> Song {
         Song {
             title: title.into(),
@@ -901,9 +910,11 @@ mod tests {
             queue: VecDeque<Unit>,
         }
         impl Stream for Delayed {
-            fn set_overlay(&mut self, rgba: &[u8], card: Option<&Countdown>) -> Result<(), String> {
-                self.first = rgba.to_vec();
-                self.schedule = card.cloned();
+            fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
+                self.first = overlay.rgba.to_vec();
+                if let Some(card) = overlay.countdown {
+                    self.schedule = Some(card.clone());
+                }
                 Ok(())
             }
 
@@ -912,12 +923,9 @@ mod tests {
                     let pts = self.drawn * 1_000_000 / 30;
                     let mut pixels = self.first.clone();
                     if let Some(card) = &self.schedule
-                        && let Some(index) = card.band_index(pts, W)
+                        && let Some(index) = card.band_index(pts)
                     {
-                        let size = (W * card.rows * 4) as usize;
-                        let start = (W * card.top * 4) as usize;
-                        pixels[start..start + size]
-                            .copy_from_slice(&card.bands[index * size..(index + 1) * size]);
+                        lay(&mut pixels, W, card.area, card.second(index));
                     }
                     let number = self
                         .expected
@@ -1306,6 +1314,305 @@ mod tests {
         assert!(worst <= Some(2), "{worst:?}");
     }
 
+    /// HostCastCompositor's half of the contract: a thread that draws when it
+    /// can, one texture that starts out empty, and only the patches it is
+    /// given. Every picture it draws must show the whole composed overlay.
+    mod regional_device {
+        use super::*;
+        use crate::cast_compositor::{
+            CodecCandidate, CodecSide, Compositor, Failure, Request, Source, Unit,
+            select::{Candidates, CodecPlatform, CodecStream, Poll, Selecting},
+            telemetry::Recorder,
+            wire::Patch,
+        };
+        use std::collections::VecDeque;
+
+        #[derive(Clone)]
+        struct Update {
+            patches: Vec<(Rect, Vec<u8>)>,
+            visible: Vec<Rect>,
+            /// Only for checking: what the pictures drawn with it must show.
+            whole: Vec<u8>,
+        }
+        #[derive(Default)]
+        pub(super) struct Log {
+            pub drawn: u64,
+            pub recalled: u64,
+            pub updates: u64,
+            pub bytes: u64,
+            pub bands: u64,
+            pub last: Vec<u8>,
+        }
+        pub(super) struct Device {
+            /// Pictures drawn during each poll, over and over.
+            pub pace: Vec<usize>,
+            pub log: Arc<Mutex<Log>>,
+        }
+        struct Running {
+            size: (u32, u32),
+            pace: VecDeque<usize>,
+            pending: Option<Update>,
+            countdown: Option<Countdown>,
+            texture: Vec<u8>,
+            visible: Vec<Rect>,
+            whole: Vec<u8>,
+            frame: i64,
+            log: Arc<Mutex<Log>>,
+        }
+        impl Running {
+            fn draw(&mut self) {
+                let width = self.size.0;
+                if let Some(update) = self.pending.take() {
+                    for (rect, pixels) in &update.patches {
+                        lay(&mut self.texture, width, *rect, pixels);
+                    }
+                    (self.visible, self.whole) = (update.visible, update.whole);
+                }
+                let pts = self.frame * 1_000_000 / 30;
+                if let Some(card) = &self.countdown
+                    && let Some(index) = card.band_index(pts)
+                {
+                    lay(&mut self.texture, width, card.area, card.second(index));
+                    lay(&mut self.whole, width, card.area, card.second(index));
+                }
+                // Also where nothing is drawn yet: a later region may cover it.
+                assert!(self.texture == self.whole, "stale at {}", self.frame);
+                let mut shown = vec![0; self.texture.len()];
+                for rect in &self.visible {
+                    for y in rect.y..rect.bottom() {
+                        let at = (y * width + rect.x) as usize * 4;
+                        let line = at..at + rect.width as usize * 4;
+                        assert!(shown[line.clone()].iter().all(|v| *v == 0), "drawn twice");
+                        shown[line.clone()].copy_from_slice(&self.texture[line]);
+                    }
+                }
+                assert!(shown == self.whole, "picture {}", self.frame);
+                self.frame += 1;
+                let mut log = self.log.lock().unwrap();
+                (log.drawn, log.last) = (log.drawn + 1, shown);
+            }
+        }
+        impl CodecStream for Running {
+            fn poll(&mut self, _: std::time::Duration) -> Result<Poll, Failure> {
+                let count = self.pace[0];
+                self.pace.rotate_left(1);
+                (0..count).for_each(|_| self.draw());
+                Ok(Poll::Unit(Unit {
+                    data: vec![0, 0, 0, 1, 0x67, 100, 0, 40, 0, 0, 0, 1, 0x65, 1],
+                    key: true,
+                    pts_us: 0,
+                    dts_us: 0,
+                }))
+            }
+            fn recall_overlay(&mut self) -> Result<bool, String> {
+                let recalled = self.pending.take().is_some();
+                self.log.lock().unwrap().recalled += u64::from(recalled);
+                Ok(recalled)
+            }
+            fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
+                assert!(self.pending.is_none(), "an undrawn update would be lost");
+                // As the Android bridge packs it, and Kotlin unpacks it.
+                let patch = Patch::new(&overlay, self.size.0);
+                let mut rest = &patch.pixels[..];
+                let mut patches = Vec::new();
+                for rect in patch.rects.chunks_exact(4) {
+                    let [x, y, width, height] = [0, 1, 2, 3].map(|side| rect[side] as u32);
+                    let (pixels, after) = rest.split_at((width * height * 4) as usize);
+                    let rect = Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
+                    patches.push((rect, pixels.to_vec()));
+                    rest = after;
+                }
+                assert!(rest.is_empty());
+                let mut log = self.log.lock().unwrap();
+                log.updates += 1;
+                log.bytes += patches.iter().map(|p| p.1.len() as u64).sum::<u64>();
+                if let Some(card) = overlay.countdown {
+                    log.bands += card.bands.len() as u64;
+                    self.countdown = Some(card.clone());
+                }
+                self.pending = Some(Update {
+                    patches,
+                    visible: overlay.visible.to_vec(),
+                    whole: overlay.rgba.to_vec(),
+                });
+                Ok(())
+            }
+        }
+        impl CodecPlatform for Device {
+            fn name(&self) -> &'static str {
+                "model"
+            }
+            fn candidates(&self, _: &Request) -> Result<Candidates, Failure> {
+                let codec = |name: &str| CodecCandidate {
+                    name: name.into(),
+                    supports_format: true,
+                    surface: true,
+                    ..Default::default()
+                };
+                Ok(Candidates {
+                    decoders: vec![codec("decoder")],
+                    encoders: vec![codec("encoder")],
+                })
+            }
+            fn start(
+                &self,
+                request: &Request,
+                _: Option<&CodecCandidate>,
+                _: &CodecCandidate,
+            ) -> Result<Box<dyn CodecStream>, Failure> {
+                if self.pace.is_empty() {
+                    return Err(Failure::new(
+                        crate::cast_compositor::FailureKind::Backend,
+                        CodecSide::Pipeline,
+                        "no pace",
+                    ));
+                }
+                let size = (request.width, request.height);
+                let empty = vec![0; (size.0 * size.1 * 4) as usize];
+                Ok(Box::new(Running {
+                    size,
+                    pace: self.pace.clone().into(),
+                    pending: None,
+                    countdown: None,
+                    texture: empty.clone(),
+                    visible: Vec::new(),
+                    whole: empty,
+                    frame: 0,
+                    log: self.log.clone(),
+                }))
+            }
+        }
+        /// Plays `pulls` pictures of one segment; `at` runs before each pull.
+        pub(super) fn play(
+            view: &View,
+            pace: &[usize],
+            blank: bool,
+            pulls: u64,
+            mut at: impl FnMut(u64),
+        ) -> Log {
+            let log = Arc::new(Mutex::new(Log::default()));
+            let device = Device {
+                pace: pace.to_vec(),
+                log: log.clone(),
+            };
+            let request = Request {
+                video: (!blank).then(|| "song.mp4".into()),
+                source: if blank { Source::Blank } else { Source::Play },
+                start_us: 0,
+                end_us: 60_000_000,
+                width: view.width,
+                height: view.height,
+                fps: (30, 1),
+                bit_rate: 600_000,
+                generation: 1,
+            };
+            let session = Arc::new(Session::new(Recorder::new(true)));
+            let mut stream = Selecting::new(device).open(&request, &session).unwrap();
+            let mut known = 0;
+            for pull in 0..pulls {
+                at(pull);
+                known = view.publish(stream.as_mut(), known).unwrap();
+                stream.next(&false.into()).unwrap().unwrap();
+            }
+            drop(stream);
+            std::mem::take(&mut *log.lock().unwrap())
+        }
+    }
+
+    #[test]
+    fn a_platform_that_draws_on_its_own_time_never_keeps_or_loses_a_region() {
+        const SIZE: (u32, u32) = (640, 360);
+        let whole = u64::from(SIZE.0 * SIZE.1 * 4);
+        // In step, running ahead and then stalling, and never in step.
+        for pace in [
+            &[1][..],
+            &[6, 0, 0, 0, 0, 0, 1],
+            &[0, 0, 0, 3, 0, 1, 0, 2, 0, 0, 1],
+        ] {
+            for (blank, regional) in [(false, true), (true, true), (false, false)] {
+                let hub = Arc::new(Hub::default());
+                let clock = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let ticks = clock.clone();
+                let read = move || ticks.load(std::sync::atomic::Ordering::Relaxed);
+                let assets: AssetSource = Arc::new(|_| None);
+                let view = View::with_clock(hub.clone(), assets, SIZE.0, SIZE.1, Box::new(read))
+                    .regional(regional)
+                    .animated();
+                if blank {
+                    view.begin_segment(next_card("新曲", 3, "B"), Some(3_000_000));
+                }
+                let entry = |kind, value: &str, expires_at_ms| Feedback {
+                    kind: Some(kind),
+                    label: "音量".into(),
+                    value: value.into(),
+                    expires_at_ms,
+                    ..Feedback::default()
+                };
+                let toast = |title: &str, expires_at_ms| Toast {
+                    label: "新点歌".into(),
+                    title: title.into(),
+                    expires_at_ms,
+                    ..Toast::default()
+                };
+                let log = regional_device::play(&view, pace, blank, 100, |pull| {
+                    clock.store(pull * 1000 / 30, std::sync::atomic::Ordering::Relaxed);
+                    let model = match pull {
+                        5 => (
+                            Some(toast("A", 1200)),
+                            vec![entry(Icon::Volume, "80%", 900)],
+                        ),
+                        // A longer title and a second card while both still enter.
+                        9 => (
+                            Some(toast("A longer title than before", 1200)),
+                            vec![
+                                entry(Icon::Volume, "85%", 900),
+                                entry(Icon::Pitch, "+1", 1500),
+                            ],
+                        ),
+                        _ => return,
+                    };
+                    hub.set(Model {
+                        toast: model.0,
+                        feedback: model.1,
+                        ..Model::default()
+                    });
+                });
+                let what = format!("{pace:?} blank {blank} regional {regional}");
+                assert!(log.drawn > 20, "{what}");
+                if pace == [1] {
+                    assert_eq!(log.recalled, 0, "{what}");
+                } else if regional {
+                    assert!(log.recalled > 5, "{what}: {}", log.recalled);
+                }
+                // Everything has left again; the card or nothing remains.
+                assert_eq!(log.last.iter().any(|v| *v != 0), blank, "{what}");
+                let first = if blank { whole } else { 0 };
+                if regional {
+                    // 500 ms in and out is 15 pictures each way for the toast,
+                    // and the first card leaves between the two.
+                    assert!(log.updates > 30, "notices move: {what} {}", log.updates);
+                    assert!(
+                        log.bytes < first + 4 * whole,
+                        "{what}: {}",
+                        log.bytes / whole
+                    );
+                } else {
+                    // Whole images, but only for changes: no motion.
+                    assert_eq!(log.bytes, log.updates * whole, "{what}");
+                    assert!(log.updates < 8, "{what} {}", log.updates);
+                }
+                // The schedule travels once, and is the ring alone.
+                assert_eq!(log.bands > 0, blank);
+                assert!(log.bands < whole / 8, "{what}: {}", log.bands);
+            }
+        }
+    }
+
     #[test]
     fn the_up_next_screen_keeps_words_whole_and_shows_only_complete_rows() {
         let translations: Value =
@@ -1349,6 +1656,17 @@ mod tests {
                     // the rest, which the total still does.
                     assert_eq!(next.note.is_some(), count < 5, "{what}");
                     assert!(next.note.as_ref().is_none_or(|(note, _)| !note.cut));
+                    // Platforms draw each second over whatever is there, so
+                    // no notice may reach the ring, shadow included.
+                    let ring = next.band(&mut fonts, size);
+                    let text = ["新点歌", long.as_str()];
+                    let toast = Notice::Toast(text.map(str::to_owned), Theme::Dark);
+                    let card = Notice::Feedback(None, Default::default(), Theme::Dark);
+                    for notice in [toast, card] {
+                        let area = notice_piece(&mut fonts, &notice, at).area();
+                        let area = Rect::around(area, size);
+                        assert!(area.intersection(&ring).is_empty(), "{what}");
+                    }
                     // Rows neither overlap nor reach the total below them.
                     let mut bottom = next.feature()[1] + next.feature()[3];
                     for row in &next.rows {

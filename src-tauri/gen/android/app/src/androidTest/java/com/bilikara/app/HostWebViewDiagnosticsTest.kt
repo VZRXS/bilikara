@@ -76,8 +76,14 @@ class HostWebViewDiagnosticsTest {
         webView.settings.javaScriptEnabled = true
         activity.setContentView(webView)
         diagnostics = HostWebViewDiagnostics(activity)
-        diagnostics.show(webView)
-        webView.evaluateJavascript("true") { reportReady.countDown() }
+        // The Host page is a secure loopback document; about:blank is not.
+        webView.webViewClient = object : WebViewClient() {
+          override fun onPageFinished(view: WebView, url: String) {
+            diagnostics.show(webView)
+            webView.evaluateJavascript("true") { reportReady.countDown() }
+          }
+        }
+        webView.loadDataWithBaseURL("http://127.0.0.1/", "<!doctype html>", "text/html", "UTF-8", null)
       }
       try {
         assertTrue("Native diagnostic report settled", reportReady.await(5, TimeUnit.SECONDS))

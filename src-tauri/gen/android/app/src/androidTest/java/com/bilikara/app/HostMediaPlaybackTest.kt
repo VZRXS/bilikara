@@ -23,7 +23,8 @@ class HostMediaPlaybackTest {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val info = context.packageManager.getServiceInfo(ComponentName(context, HostMediaPlaybackService::class.java), 0)
     assertFalse(info.exported)
-    if (Build.VERSION.SDK_INT >= 29) assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK, info.foregroundServiceType)
+    if (Build.VERSION.SDK_INT >= 29) assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE, info.foregroundServiceType)
     // R2 A3: multicast belongs to a bounded discovery lease, not playback.
     val wifi = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
     val multicast = wifi.createMulticastLock("bilikara:test-discovery").apply { setReferenceCounted(false) }
@@ -52,7 +53,8 @@ class HostMediaPlaybackTest {
         waitFor { active?.heldLocks() == listOf(true, true) }
         assertEquals(0, HostMediaPlayback.update(context, 0, 9001))
         waitFor { HostMediaPlayback.service == null }
-        assertEquals(listOf(false, false), active?.heldLocks())
+        // The reference clears at once; the locks go when Android destroys the service.
+        waitFor { active?.heldLocks() == listOf(false, false) }
       } finally {
         HostMediaPlayback.foreground = false
         HostMediaPlayback.update(context, 0, 9001)

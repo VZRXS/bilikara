@@ -1813,6 +1813,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cast_compositor::Rect;
     use crate::cast_compositor::frame::Copy as CopyKind;
 
     fn program(generation: u64, position_us: i64) -> Option<Machine> {
@@ -2191,8 +2192,14 @@ mod tests {
     fn decoded_countdown_changes(
         ts: Vec<u8>,
         references: &[Vec<u8>],
-        (top, rows): (u32, u32),
+        area: Rect,
     ) -> Vec<(usize, usize)> {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = area;
         use std::io::Write;
         use std::process::{Command, Stdio};
         let mut decoder = Command::new(
@@ -2212,7 +2219,7 @@ mod tests {
             "-vsync",
             "0",
             "-vf",
-            &format!("crop=320:{rows}:0:{top}"),
+            &format!("crop={width}:{height}:{x}:{y}"),
             "-pix_fmt",
             "gray",
             "-f",
@@ -2228,7 +2235,7 @@ mod tests {
         let output = decoder.wait_with_output().unwrap();
         writer.join().unwrap().unwrap();
         assert!(output.status.success());
-        let size = 320 * rows as usize;
+        let size = area.area() as usize;
         assert_eq!(output.stdout.len(), 90 * size);
         let mut changes = Vec::new();
         let mut last = None;
@@ -2278,17 +2285,17 @@ mod tests {
                 songs: 1,
             })
         };
-        // The rows of the countdown, wherever the card puts them.
+        // The countdown, wherever the card puts it.
         view.begin_segment(card(3), Some(3_000_000));
-        let (top, rows) = view.countdown_rows();
+        let area = view.countdown_area();
         view.begin_segment(None, None);
         let references = (1..=3)
             .map(|n| {
                 view.set_card(card(n));
                 let rgba = view.refresh(0).unwrap().unwrap().1;
-                let row = 320 * 4;
-                rgba[top as usize * row..(top + rows) as usize * row]
-                    .chunks_exact(4)
+                let at = |y: u32| (y * 320 + area.x) as usize * 4;
+                (area.y..area.bottom())
+                    .flat_map(|y| rgba[at(y)..at(y) + area.width as usize * 4].chunks_exact(4))
                     .map(|p| {
                         ((30 * u32::from(p[0]) + 59 * u32::from(p[1]) + 11 * u32::from(p[2])) / 100)
                             as u8
@@ -2330,7 +2337,7 @@ mod tests {
         assert_eq!(report.overlays, 3);
         assert_eq!(report.video_packets, 90);
         assert_eq!(
-            decoded_countdown_changes(ts, &references, (top, rows)),
+            decoded_countdown_changes(ts, &references, area),
             [(0, 3), (30, 2), (60, 1)]
         );
     }

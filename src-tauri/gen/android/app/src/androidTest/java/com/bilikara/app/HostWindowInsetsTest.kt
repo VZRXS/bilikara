@@ -25,8 +25,9 @@ class HostWindowInsetsTest {
           .setInsets(WindowInsetsCompat.Type.systemGestures(), Insets.of(8, 0, 8, 16))
           .build()
         val child = ViewCompat.dispatchApplyWindowInsets(content, input)
+        // The keyboard overlays the fixed window; only the page avoids it.
         val expected = input.getInsets(WindowInsetsCompat.Type.systemBars() or
-          WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+          WindowInsetsCompat.Type.displayCutout())
         assertEquals(expected, Insets.of(content.paddingLeft, content.paddingTop,
           content.paddingRight, content.paddingBottom))
         assertEquals(Insets.NONE, child.getInsets(WindowInsetsCompat.Type.systemBars() or

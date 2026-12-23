@@ -3,7 +3,7 @@
 //! session id that Drop closes. The Runtime chooses the components and bounds
 //! every wait; this file only carries its calls and their results.
 use bilikara_runtime::cast_compositor::{
-    self, CodecCandidate, CodecSide, Countdown, Failure, FailureKind, Request, Unit,
+    self, CodecCandidate, CodecSide, Failure, FailureKind, Overlay, Request, Unit,
     frame::{Copies, Copy, Frame, Track},
     select::{Candidates, CodecPlatform, CodecStream, Poll, Selecting},
     telemetry::StreamFacts,
@@ -58,6 +58,11 @@ struct AndroidCompositor {
     bridge: Arc<Bridge>,
     /// The track of the latest request, for the facts of its stream.
     input: Mutex<Option<Track>>,
+}
+fn ints<'a>(env: &mut JNIEnv<'a>, values: &[i32]) -> jni::errors::Result<JObject<'a>> {
+    let array = env.new_int_array(values.len() as i32)?;
+    env.set_int_array_region(&array, 0, values)?;
+    Ok(array.into())
 }
 fn media_path(request: &Request) -> Result<String, Failure> {
     match &request.video {
@@ -219,36 +224,43 @@ impl CodecStream for AndroidStream {
             dts_us: time(9),
         }))
     }
-    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String> {
-        let bytes = rgba.len() + countdown.map_or(0, |card| card.bands.len());
-        self.copies.add(Copy::Overlay, 1, bytes as u64);
+    fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
+        let patch = wire::Patch::new(&overlay, self.output.frame.width);
+        self.copies = self.copies.plus(patch.copies(overlay.countdown));
         self.bridge.call(|env, class| {
-            let array = env.byte_array_from_slice(rgba)?;
-            if let Some(card) = countdown {
-                let bands = env.byte_array_from_slice(&card.bands)?;
-                return env
-                    .call_static_method(
-                        class,
-                        "setCountdown",
-                        "(J[BJII[B)V",
-                        &[
-                            JValue::Long(self.id),
-                            JValue::Object(&array),
-                            JValue::Long(card.next_us),
-                            JValue::Int(card.top as i32),
-                            JValue::Int(card.rows as i32),
-                            JValue::Object(&bands),
-                        ],
-                    )?
-                    .v();
-            }
+            let rects = ints(env, &patch.rects)?;
+            let pixels = JObject::from(env.byte_array_from_slice(&patch.pixels)?);
+            let visible = ints(env, &patch.visible)?;
+            let (next_us, band, bands) = match overlay.countdown {
+                Some(card) => {
+                    let area = card.area;
+                    let sides = [area.x, area.y, area.width, area.height].map(|side| side as i32);
+                    let bands = env.byte_array_from_slice(&card.bands)?;
+                    (card.next_us, ints(env, &sides)?, JObject::from(bands))
+                }
+                None => (0, JObject::null(), JObject::null()),
+            };
             env.call_static_method(
                 class,
                 "setOverlay",
-                "(J[B)V",
-                &[JValue::Long(self.id), JValue::Object(&JObject::from(array))],
+                "(J[I[B[IJ[I[B)V",
+                &[
+                    JValue::Long(self.id),
+                    JValue::Object(&rects),
+                    JValue::Object(&pixels),
+                    JValue::Object(&visible),
+                    JValue::Long(next_us),
+                    JValue::Object(&band),
+                    JValue::Object(&bands),
+                ],
             )?
             .v()
+        })
+    }
+    fn recall_overlay(&mut self) -> Result<bool, String> {
+        self.bridge.call(|env, class| {
+            env.call_static_method(class, "recallOverlay", "(J)Z", &[JValue::Long(self.id)])?
+                .z()
         })
     }
     fn facts(&mut self) -> StreamFacts {

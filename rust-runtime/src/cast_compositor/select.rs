@@ -6,7 +6,7 @@ use super::failure::{Failure, FailureKind, component_name, side_code};
 use super::frame::Copy as CopyKind;
 use super::switches::Switches;
 use super::telemetry::{AttemptFacts, Component, Recorder, StreamFacts};
-use super::{Compositor, Countdown, Request, Source, Stream, Unit};
+use super::{Compositor, Countdown, Overlay, Rect, Request, Source, Stream, Unit, area};
 use bilikara_rust::codec_selection::{
     Attempt, CodecCandidate, CodecFault, CodecSide, next_pair, rank,
 };
@@ -32,7 +32,13 @@ pub enum Poll {
 /// One started pipeline. Dropping it releases its codecs and surfaces.
 pub trait CodecStream: Send {
     fn poll(&mut self, wait: Duration) -> Result<Poll, Failure>;
-    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String>;
+    fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String>;
+    /// Takes back the pixels of an update that no picture was drawn with yet,
+    /// true if there were any. A pipeline that draws on its own thread must
+    /// hold at most one: the next update then covers both.
+    fn recall_overlay(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
     fn facts(&mut self) -> StreamFacts {
         StreamFacts::default()
     }
@@ -244,6 +250,45 @@ struct Active {
     /// Time spent waiting for output; the muxer's own pauses do not count.
     waited: Duration,
     confirmed: bool,
+    /// The damage of the last update it got; `None` was a whole picture.
+    sent: Option<Vec<Rect>>,
+}
+impl Active {
+    /// Damage is relative to the update before it, so one that was replaced
+    /// before any picture showed it must stay part of the next.
+    fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
+        let missed = self.stream.recall_overlay()?;
+        let damage = match (missed, &self.sent, overlay.damage) {
+            (false, _, damage) => damage.map(<[Rect]>::to_vec),
+            (true, Some(before), Some(now)) => {
+                Some(area::disjoint(before.iter().chain(now).copied()))
+            }
+            (true, _, _) => None,
+        };
+        self.stream.set_overlay(Overlay {
+            damage: damage.as_deref(),
+            ..overlay
+        })?;
+        self.sent = damage;
+        Ok(())
+    }
+}
+
+/// The whole overlay, kept while its stream may still have to start over.
+struct Kept {
+    rgba: Vec<u8>,
+    visible: Vec<Rect>,
+    countdown: Option<Countdown>,
+}
+impl Kept {
+    fn overlay(&self) -> Overlay<'_> {
+        Overlay {
+            rgba: &self.rgba,
+            damage: None,
+            visible: &self.visible,
+            countdown: self.countdown.as_ref(),
+        }
+    }
 }
 
 struct SelectingStream<P> {
@@ -256,7 +301,7 @@ struct SelectingStream<P> {
     attempts: Vec<Attempt>,
     opened: Instant,
     /// Kept only until a pair is confirmed, to replay it on the next one.
-    overlay: Option<(Vec<u8>, Option<Countdown>)>,
+    overlay: Option<Kept>,
     active: Option<Active>,
     ended: bool,
     failure: Option<Failure>,
@@ -375,8 +420,8 @@ impl<P: CodecPlatform> SelectingStream<P> {
                 return Ok(());
             }
         };
-        if let Some((rgba, countdown)) = &self.overlay
-            && let Err(detail) = stream.set_overlay(rgba, countdown.as_ref())
+        if let Some(kept) = &self.overlay
+            && let Err(detail) = stream.set_overlay(kept.overlay())
         {
             let failure = Failure::new(FailureKind::Backend, CodecSide::Pipeline, detail);
             self.retire(failure, decoder, encoder, started, Some(stream));
@@ -389,6 +434,7 @@ impl<P: CodecPlatform> SelectingStream<P> {
             started,
             waited: Duration::ZERO,
             confirmed: false,
+            sent: None,
         });
         Ok(())
     }
@@ -539,16 +585,22 @@ impl<P: CodecPlatform> Stream for SelectingStream<P> {
             }
         }
     }
-    fn set_overlay(&mut self, rgba: &[u8], countdown: Option<&Countdown>) -> Result<(), String> {
+    fn set_overlay(&mut self, overlay: Overlay<'_>) -> Result<(), String> {
         if !self.active.as_ref().is_some_and(|a| a.confirmed) {
-            self.overlay = Some((rgba.to_vec(), countdown.cloned()));
-            let bands = countdown.map_or(0, |card| card.bands.len());
+            let countdown = (overlay.countdown.cloned())
+                .or_else(|| self.overlay.take().and_then(|kept| kept.countdown));
+            let bands = overlay.countdown.map_or(0, |card| card.bands.len());
+            self.overlay = Some(Kept {
+                rgba: overlay.rgba.to_vec(),
+                visible: overlay.visible.to_vec(),
+                countdown,
+            });
             self.session
                 .recorder
-                .copied(CopyKind::Overlay, rgba.len() + bands);
+                .copied(CopyKind::Overlay, overlay.rgba.len() + bands);
         }
         match &mut self.active {
-            Some(active) => active.stream.set_overlay(rgba, countdown),
+            Some(active) => active.set_overlay(overlay),
             None => Ok(()),
         }
     }
