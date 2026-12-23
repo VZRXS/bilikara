@@ -66,7 +66,7 @@ class HostCastCompositorTest {
   /** What Rust sends first: the whole picture is new. */
   private fun setWhole(id: Long, rgba: ByteArray) {
     val all = intArrayOf(0, 0, width, height)
-    HostCastCompositor.setOverlay(id, all, rgba, all, 0, null, null)
+    HostCastCompositor.setOverlay(id, all, rgba, all, 0, 0, null, null)
   }
 
   private class Unit(val flags: Int, val pts: Long, val dts: Long, val data: ByteArray)
@@ -327,14 +327,14 @@ class HostCastCompositorTest {
     val size = 40 * 16 * 4
     val bands = ByteArray(2 * size) { if (it % 4 == 3 || it % 4 == it / size) -1 else 0 }
     val all = intArrayOf(0, 0, width, height)
-    HostCastCompositor.setOverlay(blank, all, rgba, all, 1_000_000L, intArrayOf(140, 60, 40, 16), bands)
+    HostCastCompositor.setOverlay(blank, all, rgba, all, 1_000_000L, 1_000_000L, intArrayOf(140, 60, 40, 16), bands)
     assertEquals(90, drain(blank, "compositor-countdown.h264", 0, 30))
   }
 
   @Test fun countdownSelectsByFramePtsEvenWithDelayedOutput() {
     val rows = 8
     val bands = ByteArray(2 * rows * width * 4)
-    val countdown = HostCastCompositor.Countdown(1_000_000L, 0, 60, width, rows, bands)
+    val countdown = HostCastCompositor.Countdown(1_000_000L, 1_000_000L, 0, 60, width, rows, bands)
     val delayed = java.util.ArrayDeque<Pair<Long, Int>>()
     for (frame in 0..126) {
       if (frame <= 90) {
@@ -351,7 +351,7 @@ class HostCastCompositorTest {
       }
     }
     assertTrue(delayed.isEmpty())
-    val partial = HostCastCompositor.Countdown(400_000L, 0, 60, width, rows, ByteArray(rows * width * 4))
+    val partial = HostCastCompositor.Countdown(400_000L, 1_000_000L, 0, 60, width, rows, ByteArray(rows * width * 4))
     assertEquals(-1, partial.indexAt(399_999L))
     assertEquals(0, partial.indexAt(400_000L))
     assertEquals(0, partial.indexAt(1_400_000L))

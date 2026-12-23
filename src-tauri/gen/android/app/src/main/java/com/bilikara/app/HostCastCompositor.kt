@@ -219,19 +219,20 @@ object HostCastCompositor {
    */
   @JvmStatic @Keep
   fun setOverlay(
-    id: Long, rects: IntArray, pixels: ByteArray, visible: IntArray, nextUs: Long, band: IntArray?, bands: ByteArray?,
+    id: Long, rects: IntArray, pixels: ByteArray, visible: IntArray, nextUs: Long, stepUs: Long, band: IntArray?,
+    bands: ByteArray?,
   ) {
     sessions[id]?.overlay(rects, pixels, visible,
-      if (band == null || bands == null) null else Countdown(nextUs, band[0], band[1], band[2], band[3], bands))
+      if (band == null || bands == null) null else Countdown(nextUs, stepUs, band[0], band[1], band[2], band[3], bands))
   }
 
   /** Takes back a change no picture was drawn with; the next one then covers both. */
   @JvmStatic @Keep
   fun recallOverlay(id: Long): Boolean = sessions[id]?.changes?.recall() ?: false
 
-  /** One picture per second of the rectangle that counts down. */
+  /** Pictures of the rectangle that counts down, one per [stepUs] from [nextUs] on. */
   internal class Countdown(
-    val nextUs: Long, val left: Int, val top: Int, val columns: Int, val rows: Int, val bands: ByteArray,
+    val nextUs: Long, val stepUs: Long, val left: Int, val top: Int, val columns: Int, val rows: Int, val bands: ByteArray,
   ) {
     val size = columns * rows * 4
 
@@ -239,7 +240,7 @@ object HostCastCompositor {
     // band until the muxer stops the segment, including audio drain.
     fun indexAt(pts: Long): Int {
       if (pts < nextUs) return -1
-      return min((pts - nextUs) / 1_000_000L, bands.size / size - 1L).toInt()
+      return min((pts - nextUs) / stepUs, bands.size / size - 1L).toInt()
     }
   }
 
@@ -489,7 +490,7 @@ object HostCastCompositor {
 
     fun overlay(rects: IntArray, pixels: ByteArray, visible: IntArray, countdown: Countdown?) {
       if (countdown != null) {
-        require(source == SOURCE_BLANK && countdown.nextUs > 0)
+        require(source == SOURCE_BLANK && countdown.nextUs > 0 && countdown.stepUs > 0)
         require(countdown.columns in 1..width && countdown.left in 0..(width - countdown.columns))
         require(countdown.rows in 1..height && countdown.top in 0..(height - countdown.rows))
         require(countdown.bands.isNotEmpty() && countdown.bands.size % countdown.size == 0)

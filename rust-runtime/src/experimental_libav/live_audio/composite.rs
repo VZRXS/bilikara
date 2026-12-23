@@ -44,6 +44,22 @@ pub struct EncodedUnit {
     pub dts_us: i64,
 }
 
+/// `BmPanel`: a rounded box with a CSS backdrop filter, drawn below the
+/// overlay. Lengths are output pixels; `area` is even-aligned and holds `bounds`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Panel {
+    pub area: [u32; 4],
+    pub bounds: [f32; 4],
+    pub corner: f32,
+    /// Standard deviation of the blur; CSS `blur(r)` is `r`.
+    pub sigma: f32,
+    /// 1: unchanged.
+    pub saturation: f32,
+    /// Of the whole panel while it fades, 0 to 1.
+    pub opacity: f32,
+}
+
 /// Rectangles `[x, y, width, height]`, even-aligned and inside the image.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

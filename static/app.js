@@ -1113,6 +1113,15 @@ function castOverlayText(value, max) {
   const clean = String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/gu, " ");
   return [...clean].slice(0, max).join("");
 }
+function castOverlayStatus() {
+  const item = state.data?.current_item;
+  if (!item || item.cache_status === "ready") return null;
+  const detail = hostCacheDetailTextForItem(item).split("\n").map(line => castOverlayText(line, 200)).join("\n");
+  return {
+    item: String(item.item_incarnation_id || item.id || ""), detail: [...detail].slice(0, 1200).join(""),
+    progress: cacheProgressPercentForItem(item),
+  };
+}
 function publishCastOverlay() {
   if (!castCompositedActive()) {
     state.castOverlayPosted = "";
@@ -1133,13 +1142,15 @@ function publishCastOverlay() {
         ? t(`presentation.feedback.${entry.value}`) : entry.value, 40),
       expires_at: Math.round(entry.expiresAt),
     })),
-    // The TV's own cards say what the up-next and cache screens say.
+    // The cache screen's own text for the current song.
+    status: castOverlayStatus(),
     labels: Object.fromEntries(Object.entries({
       next: t("player.upNext"), later: t("player.followingQueue"), later_empty: t("player.followingQueueEmpty"),
       remaining: t("player.remainingQueue"), total: t("player.totalSongs"), countdown: "{n}s",
-      caching: t("status.caching"), waiting: t("cast.tv.waiting"), paused: t("cast.tv.paused"),
-      failed: t("cast.tv.failed"), finished: t("cast.tv.finished"),
+      untitled: t("player.untitledSong"), empty: t("controller.noSong"), broken: t("controller.outputVideoFailed"),
+      pending: t("status.pendingCache"), caching: t("status.caching"), cache_failed: t("cache.failed"),
     }).map(([key, label]) => [key, castOverlayText(label, ["later_empty", "remaining"].includes(key) ? 80 : 40)])),
+    language: state.language,
     theme: state.theme,
     motion: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
   });

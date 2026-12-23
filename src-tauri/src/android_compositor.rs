@@ -231,25 +231,27 @@ impl CodecStream for AndroidStream {
             let rects = ints(env, &patch.rects)?;
             let pixels = JObject::from(env.byte_array_from_slice(&patch.pixels)?);
             let visible = ints(env, &patch.visible)?;
-            let (next_us, band, bands) = match overlay.countdown {
+            let (times, band, bands) = match overlay.countdown {
                 Some(card) => {
                     let area = card.area;
                     let sides = [area.x, area.y, area.width, area.height].map(|side| side as i32);
                     let bands = env.byte_array_from_slice(&card.bands)?;
-                    (card.next_us, ints(env, &sides)?, JObject::from(bands))
+                    let times = (card.next_us, card.step_us);
+                    (times, ints(env, &sides)?, JObject::from(bands))
                 }
-                None => (0, JObject::null(), JObject::null()),
+                None => ((0, 0), JObject::null(), JObject::null()),
             };
             env.call_static_method(
                 class,
                 "setOverlay",
-                "(J[I[B[IJ[I[B)V",
+                "(J[I[B[IJJ[I[B)V",
                 &[
                     JValue::Long(self.id),
                     JValue::Object(&rects),
                     JValue::Object(&pixels),
                     JValue::Object(&visible),
-                    JValue::Long(next_us),
+                    JValue::Long(times.0),
+                    JValue::Long(times.1),
                     JValue::Object(&band),
                     JValue::Object(&bands),
                 ],

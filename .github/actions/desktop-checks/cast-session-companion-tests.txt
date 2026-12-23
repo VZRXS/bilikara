@@ -2,7 +2,7 @@ native_host::cast_session::media::android_tests::android_media_startup_cache_and
 native_host::cast_session::media::android_tests::android_media_startup_child
 native_host::cast_session::show::tests::a_start_in_mid_song_shows_every_frame_once
 native_host::cast_session::show::tests::an_nv12_encoder_input_is_named_and_changes_no_sample
-native_host::cast_session::show::tests::countdown_blank_uses_three_overlays_for_ninety_libav_frames
+native_host::cast_session::show::tests::countdown_blank_shows_every_second_of_the_page_in_libav_frames
 native_host::cast_session::show::tests::mpeg2_encoder_preflight_requires_muxed_video_packets
 native_host::cast_session::show::tests::overlay_colours_follow_the_matrix_the_stream_is_tagged_with
 native_host::cast_session::show::tests::pipeline_facts_describe_a_real_transcode_without_changing_it

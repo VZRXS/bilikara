@@ -90,6 +90,10 @@ pub(super) const STAGE: [[u8; 3]; 2] = [[37, 32, 29], [5, 5, 5]];
 pub(super) const STAGE_INK: Color = Color([255, 255, 255], 0.68);
 pub(super) const STATUS_INK: Color = Color([255, 255, 255], 0.86);
 pub(super) const TRACK: Color = Color([255, 255, 255], 0.18);
+/// So does the line that says a video could not be shown.
+pub(super) const ALERT: Color = Color([91, 24, 13], 0.86);
+pub(super) const ALERT_BORDER: Color = Color([255, 175, 154], 0.34);
+pub(super) const ALERT_INK: Color = Color([255, 244, 239], 1.);
 
 const LIGHT: Palette = Palette {
     ink: Color([29, 26, 24], 1.),

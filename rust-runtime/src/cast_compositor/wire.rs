@@ -275,6 +275,7 @@ mod tests {
         assert!(matches!(patch.pixels, Cow::Borrowed(pixels) if pixels == rgba));
         let countdown = Countdown {
             next_us: 1,
+            step_us: 1,
             area: right[0],
             bands: vec![0; 64],
         };

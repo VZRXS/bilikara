@@ -24,9 +24,11 @@ impl Notice {
 }
 /// The second card takes the first one's place in this time.
 const MOVE_US: u32 = 120_000;
+/// And the words of a card change in this one.
+const INK_US: u32 = 120_000;
 
 /// The CSS `ease` curve, cubic-bezier(0.25, 0.1, 0.25, 1).
-fn ease(t: f32) -> f32 {
+pub(super) fn ease(t: f32) -> f32 {
     let curve = |u: f32, a: f32, b: f32| {
         let v = 1. - u;
         3. * v * v * u * a + 3. * v * u * u * b + u * u * u
@@ -44,14 +46,14 @@ fn ease(t: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Tween {
+pub(super) struct Tween {
     from: f32,
     to: f32,
     at: u32,
     span: u32,
 }
 impl Tween {
-    fn still(value: f32) -> Self {
+    pub fn still(value: f32) -> Self {
         Self {
             from: value,
             to: value,
@@ -59,17 +61,17 @@ impl Tween {
             span: 0,
         }
     }
-    fn done(&self) -> bool {
+    pub fn done(&self) -> bool {
         self.at >= self.span
     }
-    fn value(&self) -> f32 {
+    pub fn value(&self) -> f32 {
         if self.done() {
             return self.to;
         }
         self.from + (self.to - self.from) * ease(self.at as f32 / self.span as f32)
     }
     /// Turning back takes only the part of `span` already covered.
-    fn turn(&mut self, to: f32, span: u32) {
+    pub fn turn(&mut self, to: f32, span: u32) {
         if self.to != to {
             let from = self.value();
             let share = (to - from).abs().min(1.);
@@ -81,7 +83,7 @@ impl Tween {
             };
         }
     }
-    fn advance(&mut self, step: Option<u32>) {
+    pub fn advance(&mut self, step: Option<u32>) {
         self.at = step.map_or(self.span, |step| {
             self.at.saturating_add(step).min(self.span)
         });
@@ -95,52 +97,28 @@ pub(super) struct Sprite {
     pub pixels: Arc<Vec<u8>>,
 }
 
-pub(super) struct Actor {
-    /// Notices of one category replace each other in place.
-    category: String,
-    pub notice: Notice,
-    pub sprite: Option<Sprite>,
-    leaving: bool,
-    level: Tween,
-    /// 0 in the first slot, 1 in the second.
-    slot: Option<Tween>,
+/// How far a sprite is from its resting place right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Pose {
+    /// Whole pixels, so text keeps its shape while it moves.
+    pub offset: [i32; 2],
+    /// 1 to 255.
+    pub opacity: u32,
 }
-impl Actor {
-    fn new(category: String, notice: Notice) -> Self {
-        Self {
-            category,
-            notice,
-            sprite: None,
-            leaving: false,
-            level: Tween::still(0.),
-            slot: None,
-        }
-    }
-    fn show(&mut self, notice: Notice) {
-        if self.notice != notice {
-            (self.notice, self.sprite) = (notice, None);
-        }
-        self.leaving = false;
-    }
-    fn waiting(&self) -> bool {
-        self.slot.is_none()
-    }
-    fn moving(&self) -> bool {
-        self.waiting() || !self.level.done() || self.slot.is_some_and(|slot| !slot.done())
-    }
-    /// The picture right now: `s` scales CSS pixels, `slot` is the distance
-    /// between the two slots.
-    pub fn layer<K>(&self, key: K, s: f32, slot: f32, frame: (u32, u32)) -> Option<Layer<K>> {
-        let (sprite, place) = (self.sprite.as_ref()?, self.slot?);
-        let level = self.level.value();
-        let opacity = (level * 255.).round() as u32;
-        if opacity == 0 {
-            return None;
-        }
-        let (_, [dx, dy]) = self.notice.entry();
-        let x = ((1. - level) * dx * s).round() as i32;
-        let y = ((1. - level) * dy * s + place.value() * slot).round() as i32;
-        let from = sprite.rect;
+impl Pose {
+    #[cfg(any(test, feature = "cast-skia"))]
+    pub const REST: Self = Self {
+        offset: [0, 0],
+        opacity: 255,
+    };
+}
+impl Sprite {
+    pub fn posed(&self, pose: Pose, frame: (u32, u32)) -> Self {
+        let Pose {
+            offset: [x, y],
+            opacity,
+        } = pose;
+        let from = self.rect;
         let rect = Rect::around(
             [
                 from.x as f32 + x as f32,
@@ -153,8 +131,8 @@ impl Actor {
         if (opacity, x % 2, y % 2) == (255, 0, 0)
             && (rect.width, rect.height) == (from.width, from.height)
         {
-            let pixels = sprite.pixels.clone();
-            return Some(Layer { key, rect, pixels });
+            let pixels = self.pixels.clone();
+            return Self { rect, pixels };
         }
         let mut pixels = vec![0; rect.area() as usize * 4];
         let (width, bytes) = (rect.width as usize * 4, from.width as usize * 4);
@@ -163,7 +141,7 @@ impl Actor {
             if source < 0 || source >= from.height as i32 {
                 continue;
             }
-            let source = &sprite.pixels[source as usize * bytes..][..bytes];
+            let source = &self.pixels[source as usize * bytes..][..bytes];
             for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
                 let at = rect.x as i32 + column as i32 - x - from.x as i32;
                 if at >= 0 && at < from.width as i32 {
@@ -174,6 +152,79 @@ impl Actor {
             }
         }
         let pixels = Arc::new(pixels);
+        Self { rect, pixels }
+    }
+}
+
+pub(super) struct Actor {
+    /// Notices of one category replace each other in place.
+    category: String,
+    pub notice: Notice,
+    pub sprite: Option<Sprite>,
+    leaving: bool,
+    level: Tween,
+    /// The icon and the words of a card that shows another operation now.
+    ink: Tween,
+    /// 0 in the first slot, 1 in the second.
+    slot: Option<Tween>,
+}
+impl Actor {
+    fn new(category: String, notice: Notice) -> Self {
+        Self {
+            category,
+            notice,
+            sprite: None,
+            leaving: false,
+            level: Tween::still(0.),
+            ink: Tween::still(1.),
+            slot: None,
+        }
+    }
+    fn show(&mut self, notice: Notice, step: Option<u32>) {
+        if let (Notice::Feedback(Some(old), ..), Notice::Feedback(Some(new), ..)) =
+            (&self.notice, &notice)
+            && old != new
+        {
+            self.ink = Tween {
+                from: 0.,
+                to: 1.,
+                at: 0,
+                span: INK_US,
+            };
+            self.ink.advance(step);
+        }
+        if self.notice != notice {
+            (self.notice, self.sprite) = (notice, None);
+        }
+        self.leaving = false;
+    }
+    fn waiting(&self) -> bool {
+        self.slot.is_none()
+    }
+    fn moving(&self) -> bool {
+        let still = self.level.done() && self.ink.done();
+        self.waiting() || !still || self.slot.is_some_and(|slot| !slot.done())
+    }
+    /// The strength of its icon and words, 255 at rest.
+    pub fn ink(&self) -> u8 {
+        (self.ink.value() * 255.).round() as u8
+    }
+    /// Where it is right now: `s` scales CSS pixels, `slot` is the distance
+    /// between the two slots. None while there is nothing to see.
+    pub fn pose(&self, s: f32, slot: f32) -> Option<Pose> {
+        let (level, place) = (self.level.value(), self.slot?);
+        let opacity = (level * 255.).round() as u32;
+        let (_, [dx, dy]) = self.notice.entry();
+        let x = ((1. - level) * dx * s).round() as i32;
+        let y = ((1. - level) * dy * s + place.value() * slot).round() as i32;
+        (opacity > 0).then_some(Pose {
+            offset: [x, y],
+            opacity,
+        })
+    }
+    pub fn layer<K>(&self, key: K, s: f32, slot: f32, frame: (u32, u32)) -> Option<Layer<K>> {
+        let (sprite, pose) = (self.sprite.as_ref()?, self.pose(s, slot)?);
+        let Sprite { rect, pixels } = sprite.posed(pose, frame);
         Some(Layer { key, rect, pixels })
     }
 }
@@ -194,6 +245,10 @@ impl Notices {
     pub fn direct(&mut self, model: &Model, theme: Theme, step: Option<u32>) {
         for actor in self.toast.iter_mut().chain(&mut self.cards) {
             actor.level.advance(step);
+            if !actor.ink.done() {
+                actor.ink.advance(step);
+                actor.sprite = None;
+            }
             if let Some(slot) = &mut actor.slot {
                 slot.advance(step);
             }
@@ -204,7 +259,7 @@ impl Notices {
                 let notice = Notice::Toast(text, theme);
                 actor
                     .get_or_insert_with(|| Actor::new(String::new(), notice.clone()))
-                    .show(notice);
+                    .show(notice, step);
             }
             (None, Some(actor)) => actor.leaving = true,
             (None, None) => {}
@@ -220,7 +275,7 @@ impl Notices {
                 None => entry.label.clone(),
             };
             match self.cards.iter_mut().find(|c| c.category == category) {
-                Some(card) => card.show(notice),
+                Some(card) => card.show(notice, step),
                 None => self.cards.push(Actor::new(category, notice)),
             }
         }
@@ -387,6 +442,28 @@ mod tests {
         assert_eq!(slots[..3], [1., 1., 1.], "{slots:?}");
         assert!(slots.iter().any(|slot| *slot > 0. && *slot < 1.));
         assert_eq!(levels(&notices), [(100, 0.)]);
+    }
+
+    #[test]
+    fn a_card_that_shows_another_operation_fades_its_words_in() {
+        let mut notices = Notices::default();
+        let mut show = |kind, value, step| {
+            notices.direct(&model(&[card(kind, value)]), Theme::Dark, step);
+            (notices.cards[0].ink(), notices.moving())
+        };
+        let step = Some(FRAME_US);
+        show(Icon::Volume, "80%", None);
+        // Another value of the same operation is simply there.
+        assert_eq!(show(Icon::Volume, "85%", step), (255, false));
+        let fade: Vec<u8> = (0..4).map(|_| show(Icon::Muted, "", step).0).collect();
+        assert!(fade[0] > 20 && fade[0] < 130, "{fade:?}");
+        assert!(fade.is_sorted() && fade[3] == 255, "{fade:?}");
+        assert_eq!(show(Icon::Muted, "", step), (255, false));
+        // Changing back in the middle starts over; without motion it jumps.
+        show(Icon::Volume, "85%", step);
+        show(Icon::Volume, "85%", step);
+        assert_eq!(show(Icon::Muted, "", step).0, fade[0]);
+        assert_eq!(show(Icon::Volume, "85%", None), (255, false));
     }
 
     #[test]
