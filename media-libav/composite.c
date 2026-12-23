@@ -20,8 +20,13 @@
 #ifdef __APPLE__
 L2GpuOpen l2_metal_open;
 #endif
+#ifdef _WIN32
+#include "composite_d3d11.c"
+#endif
 #if !defined(L2_GPU_OPEN) && defined(__APPLE__)
 #define L2_GPU_OPEN l2_metal_open
+#elif !defined(L2_GPU_OPEN) && defined(_WIN32)
+#define L2_GPU_OPEN l2_d3d11_open
 #elif !defined(L2_GPU_OPEN)
 static int l2_gpu_absent(L2Gpu *gpu) { gpu->lacks = BM_L2_LACKS_BACKEND; return AVERROR(ENOSYS); }
 #define L2_GPU_OPEN l2_gpu_absent
@@ -874,10 +879,10 @@ static uint32_t l2_gpu_open(L2Video *s, const AVCodecParameters *par, const AVCo
     if (!gpu) { l2_gpu_fault(s, AVERROR(ENOMEM)); return BM_BACKEND_FAILURE; }
     gpu->width = s->width; gpu->height = s->height;
     gpu->y = s->y; gpu->a = s->a; gpu->u = s->u; gpu->v = s->v; gpu->ac = s->ac;
-    gpu->timeout_us = L2_GPU_TIMEOUT_US;
+    gpu->timeout_us = L2_GPU_TIMEOUT_US; gpu->second = s->request->adapter;
     gpu->cancelled = interrupted; gpu->opaque = &s->source.call;
     const int opened = L2_GPU_OPEN(gpu);
-    if (s->result) { s->result->gpu_vendor = gpu->vendor; s->result->gpu_device = gpu->adapter; }
+    if (s->result) { s->result->gpu_vendor = gpu->vendor; s->result->gpu_device = gpu->adapter; s->result->gpu_adapters = gpu->adapters; }
     if (opened < 0) {
         if (s->result) s->result->gpu_lacks = gpu->lacks;
         av_free(gpu);
@@ -1097,7 +1102,7 @@ uint32_t bm_live_l2_v1(const BmL2Request *q, BmL2Result *r) {
     if (!r) return BM_INVALID_REQUEST;
     memset(r, 0, sizeof(*r));
     if (!q || !q->l1.render || q->l1.tracks > 2 || (!q->l1.tracks && q->source == BM_L2_SOURCE_PLAY) ||
-        q->source > BM_L2_SOURCE_BLANK || q->sps > 0xffff || q->allow & ~BM_L2_ALLOW_NV12 || q->level > BM_L2_LEVEL_CPU_SOFTWARE || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
+        q->source > BM_L2_SOURCE_BLANK || q->sps > 0xffff || q->allow & ~BM_L2_ALLOW_NV12 || q->level > BM_L2_LEVEL_CPU_SOFTWARE || q->adapter > 1 || q->end_us <= 0 || q->end_us > INT64_C(21600000000) ||
         !q->bit_rate || q->bit_rate > 100000000 || !q->fps_num || !q->fps_den || q->fps_num > 240 * q->fps_den ||
         (q->kind != BM_L2_EXTERNAL && q->kind != BM_L2_H264 && q->kind != BM_L2_MPEG2)) return BM_INVALID_REQUEST;
     if (bm_l2_info_v1(sizeof(info), &info)) return BM_UNAVAILABLE;

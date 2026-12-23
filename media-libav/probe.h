@@ -322,7 +322,8 @@ typedef struct { uint64_t count, bytes; } BmTransfer;
  *   mix(picture, saturate(blur(picture)), coverage(box, corner) * opacity)
  * in gamma-encoded values. Panels never overlap. Every compositor agrees on:
  *  - the blur reads the whole samples that the box touches, no others, and
- *    mirrors them at their edges; chroma positions are halved outwards
+ *    mirrors them at their edges; chroma positions are halved outwards; an
+ *    edge less than 1/256 beyond a sample does not touch it
  *  - the Gaussian reaches three standard deviations
  *  - a chroma sample is covered by the mean of its four luma positions
  *  - the saturation acts on the chroma alone
@@ -357,7 +358,8 @@ typedef struct {
     uint32_t source_fps_milli, counted; /* counted: 1 << BM_COPY_* */
     uint32_t level, gpu_api;            /* BM_L2_LEVEL_* that runs, 0: none yet; BM_L2_GPU_* */
     uint32_t gpu_vendor, gpu_device;    /* PCI ids of the adapter asked, 0: not known */
-    uint32_t gpu_lacks, unused;         /* BM_L2_LACKS_* with BM_L2_FAULT_UNAVAILABLE */
+    uint32_t gpu_lacks;                 /* BM_L2_LACKS_* with BM_L2_FAULT_UNAVAILABLE */
+    uint32_t gpu_adapters;              /* hardware adapters found, at most 2, 0: not known */
     char decoder[32];
     BmFrame input, output;        /* newest decoded picture, newest one sent to the encoder */
     BmTransfer copies[BM_COPY_KINDS];
@@ -376,6 +378,7 @@ typedef struct {
     uint32_t stall_ms;            /* longest wait for the encoder to take a picture */
     uint32_t allow;               /* BM_L2_ALLOW_*: paths off by default */
     uint32_t level;               /* BM_L2_LEVEL_*, 0: BM_L2_LEVEL_CPU_HARDWARE */
+    uint32_t adapter;             /* 0: the first hardware graphics adapter, 1: the second */
     int64_t end_us;               /* program end, bounds L1 audio */
     uint64_t generation;          /* stamped on every picture of this request */
     BmVideoNext next; void *video;                /* EXTERNAL */

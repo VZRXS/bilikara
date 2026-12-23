@@ -52,6 +52,8 @@ struct L2Gpu {
     int (*cancelled)(void *opaque);
     void *opaque;
 
+    uint32_t second;         /* use the machine's second graphics adapter */
+
     /* Set by open(). */
     enum AVPixelFormat format; /* of decoder outputs and encoder inputs */
     uint32_t storage;        /* BM_FRAME_* of the same */
@@ -59,6 +61,7 @@ struct L2Gpu {
     AVBufferRef *outputs;    /* AVHWFramesContext, NV12 at the output size */
     uint32_t api, vendor, adapter; /* BM_L2_GPU_*, PCI ids or 0 */
     uint32_t lacks;          /* BM_L2_LACKS_* when open() fails */
+    uint32_t adapters;       /* hardware adapters found, at most 2, or 0: not known */
     void *state;
     BmTransfer copied;       /* whole pictures the backend copied inside the GPU */
 
@@ -80,6 +83,6 @@ struct L2Gpu {
     void (*release)(L2Gpu *);
 };
 /* A backend's entry: fills the second half, or leaves nothing behind but the
- * adapter's ids and what it lacks. */
+ * adapter's ids, what it lacks and how many there are. */
 typedef int L2GpuOpen(L2Gpu *);
 #endif

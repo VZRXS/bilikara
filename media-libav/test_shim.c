@@ -437,7 +437,12 @@ static void l2_blur_tests(void) {
             f->data[plane][j * f->linesize[plane] + i] = exact->data[plane][j * exact->linesize[plane] + i] = before->data[plane][j * before->linesize[plane] + i] = value;
         }
         BmPanel panels[BM_L2_PANELS];
-        for (int p = 0; p < BM_L2_PANELS; ++p) { panels[p] = test_panel(p, width, height); test_backdrop(exact, &panels[p]); }
+        for (int p = 0; p < BM_L2_PANELS; ++p) {
+            panels[p] = test_panel(p, width, height);
+            /* Rounding moved its edges just past whole pixels. */
+            if (p == 1) { panels[p].box[0] = (float)panels[p].area.x + 1.998f; panels[p].box[2] = (float)panels[p].area.width - 3.996f; }
+            test_backdrop(exact, &panels[p]);
+        }
         assert(l2_valid_panels(panels, BM_L2_PANELS, (uint32_t)width, (uint32_t)height));
         const L2BlurPlane planes[3] = {{f->data[0], f->linesize[0], 1}, {f->data[1], f->linesize[1], 1}, {f->data[2], f->linesize[2], 1}};
         assert(l2_blur_panels(&blur, planes, panels, BM_L2_PANELS) >= 0);
@@ -523,7 +528,7 @@ static void l2_gpu_tests(void) {
         const int gpu = level && level < BM_L2_LEVEL_CPU_HARDWARE;
         const unsigned shown = (unsigned)(run.result.frames - run.result.repeated);
         assert(test_l2_seen.gpu_opened == (unsigned)gpu && test_l2_seen.composed == (gpu ? (unsigned)run.packets : 0));
-        assert(test_l2_seen.most_outputs <= (textures ? L2_GPU_OUTPUTS + 1 : 1));
+        assert(test_l2_seen.most_outputs <= (textures ? L2_GPU_OUTPUTS + 1u : 1u));
         if (!level) av_free(reference.bytes);
         else assert(run.packets == reference.packets && run.size == reference.size && !memcmp(run.bytes, reference.bytes, run.size));
         /* What is said about the pictures: a larger texture around a decoded
@@ -617,6 +622,17 @@ static void l2_gpu_tests(void) {
         av_free(run.bytes);
     }
     q.encoder = 0;
+    /* The request names the adapter; what was found is said even in failure. */
+    for (q.adapter = 0; q.adapter < 2; ++q.adapter) {
+        test_l2 = (TestL2){.encoders = memory, .gpu = 1, .adapters = 2, .fault = TEST_GPU_SOFTWARE_DECODER};
+        q.level = FULL; asked = 0;
+        L2Run run = l2_run(&q);
+        assert(run.result.gpu_adapters == 2 && run.result.gpu_device == 0x8c + q.adapter);
+        if (!q.adapter) assert(run.status && run.result.fault == BM_L2_FAULT_DECODER && !run.packets);
+        else assert(!run.status && !run.error && run.result.level == FULL && run.size == reference.size && !memcmp(run.bytes, reference.bytes, run.size));
+        av_free(run.bytes);
+    }
+    q.adapter = 0;
     /* No level plays a file that is no video: that is at fault, not a part. */
     static const char *junk = "test_shim.txt";
     FILE *text = fopen(junk, "wb");
@@ -685,6 +701,199 @@ static void l2_gpu_tests(void) {
     av_free(reference.bytes);
     test_l2 = (TestL2){0};
 }
+
+#ifdef _WIN32
+/* The Windows backend's real shaders against composite.c, on Microsoft's
+ * software adapter. This is evidence about the composition only: there is no
+ * D3D11VA decoder, no hardware encoder and no vendor's driver here. */
+static ID3D11Texture2D *d3d11_texture(ID3D11Device *device, UINT width, UINT height, UINT slices, UINT bind, int memory) {
+    const D3D11_TEXTURE2D_DESC desc = {
+        .Width = width, .Height = height, .MipLevels = 1, .ArraySize = slices, .Format = DXGI_FORMAT_NV12, .SampleDesc = {.Count = 1},
+        .Usage = memory ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT, .BindFlags = bind, .CPUAccessFlags = memory ? D3D11_CPU_ACCESS_WRITE : 0,
+    };
+    ID3D11Texture2D *texture = NULL;
+    return SUCCEEDED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &texture)) ? texture : NULL;
+}
+/* What a decoder hands over, written like libavutil does through a texture in
+ * memory: a slice of an array. Where the adapter makes no array of this layout,
+ * as Microsoft's software one, it is a texture of its own and `slice` turns 0. */
+static ID3D11Texture2D *d3d11_picture(ID3D11Device *device, ID3D11DeviceContext *context, const AVFrame *f, int crop, UINT slices, UINT *slice) {
+    static const UINT binds[] = {D3D11_BIND_DECODER, D3D11_BIND_SHADER_RESOURCE};
+    const UINT width = FFALIGN(f->width + crop, 16), height = FFALIGN(f->height + crop, 16) + 16;
+    ID3D11Texture2D *texture = NULL, *memory = d3d11_texture(device, width, height, 1, 0, 1);
+    /* Only copied from, so what else it could be bound to does not matter. */
+    for (unsigned n = 0; !texture && n < FF_ARRAY_ELEMS(binds); ++n) texture = d3d11_texture(device, width, height, slices, binds[n], 0);
+    if (!texture) { slices = 1; *slice = 0; texture = d3d11_texture(device, width, height, 1, D3D11_BIND_SHADER_RESOURCE, 0); }
+    assert(texture && memory);
+    for (UINT n = 0; n < slices; ++n) {
+        D3D11_MAPPED_SUBRESOURCE map;
+        assert(SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)memory, 0, D3D11_MAP_WRITE, 0, &map)));
+        uint8_t *luma = map.pData, *chroma = luma + (size_t)map.RowPitch * height;
+        /* Neither the other slices nor what lies outside the picture may be seen. */
+        for (UINT j = 0; j < height; ++j) memset(luma + (size_t)j * map.RowPitch, 235, width);
+        for (UINT j = 0; j < height / 2; ++j) memset(chroma + (size_t)j * map.RowPitch, 60, width);
+        for (int j = 0; n == *slice && j < f->height; ++j) memcpy(luma + (size_t)(j + crop) * map.RowPitch + crop, f->data[0] + j * f->linesize[0], f->width);
+        for (int j = 0; n == *slice && j < f->height / 2; ++j) for (int i = 0; i < f->width / 2; ++i) for (int k = 0; k < 2; ++k)
+            chroma[(size_t)(j + crop / 2) * map.RowPitch + crop + 2 * i + k] = f->data[1 + k][j * f->linesize[1 + k] + i];
+        ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)memory, 0);
+        ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource *)texture, n, 0, 0, 0, (ID3D11Resource *)memory, 0, NULL);
+    }
+    ID3D11Texture2D_Release(memory);
+    return texture;
+}
+/* The largest difference from an I420 frame, and how many samples differ. */
+static int d3d11_compare(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11Texture2D *target, const AVFrame *f, int *different) {
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_MAPPED_SUBRESOURCE map;
+    ID3D11Texture2D *memory = NULL;
+    int most = 0;
+    ID3D11Texture2D_GetDesc(target, &desc);
+    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    assert(SUCCEEDED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &memory)));
+    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)memory, (ID3D11Resource *)target);
+    assert(SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)memory, 0, D3D11_MAP_READ, 0, &map)));
+    const uint8_t *luma = map.pData, *chroma = luma + (size_t)map.RowPitch * desc.Height;
+    *different = 0;
+    for (int plane = 0; plane < 3; ++plane) for (int j = 0; j < (plane ? f->height / 2 : f->height); ++j)
+        for (int i = 0; i < (plane ? f->width / 2 : f->width); ++i) {
+            const int drawn = plane ? chroma[(size_t)j * map.RowPitch + 2 * i + plane - 1] : luma[(size_t)j * map.RowPitch + i];
+            const int off = abs(drawn - f->data[plane][j * f->linesize[plane] + i]);
+            most = FFMAX(most, off); *different += off != 0;
+        }
+    ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)memory, 0);
+    ID3D11Texture2D_Release(memory);
+    return most;
+}
+static int d3d11_never(void *opaque) { (void)opaque; return 0; }
+static int d3d11_always(void *opaque) { (void)opaque; return 1; }
+/* Whether this machine has to be able to run what follows. */
+static void d3d11_skipped(const char *why, HRESULT hr) {
+    printf("d3d11 composition: NOT EXECUTED, %s (%08lx)\n", why, (unsigned long)hr);
+    assert(!getenv("BILIKARA_REQUIRE_D3D11"));
+}
+static void d3d11_tests(void) {
+    /* The product's entry first: with a hardware adapter that decodes it
+     * opens and closes, without one it leaves nothing but a reason. */
+    static uint8_t none[64 * 48];
+    setvbuf(stdout, NULL, _IONBF, 0); /* a failed check aborts */
+    for (uint32_t second = 0; second < 2; ++second) {
+        L2Gpu product = {.width = 64, .height = 48, .y = none, .a = none, .u = none, .v = none, .ac = none, .timeout_us = L2_GPU_TIMEOUT_US, .cancelled = d3d11_never, .second = second};
+        const int opened = l2_d3d11_open(&product);
+        printf("d3d11 product device %u: %d, lacks %u, %u hardware adapters, %04x:%04x\n", second, opened, product.lacks, product.adapters, product.vendor, product.adapter);
+        assert(opened ? product.lacks || opened == AVERROR(ENOMEM) : product.adapters > second);
+        if (!opened) {
+            AVBufferRef *inputs = product.inputs(&product, 63, 47);
+            assert(inputs);
+            av_buffer_unref(&inputs);
+            product.release(&product);
+            av_buffer_unref(&product.outputs); av_buffer_unref(&product.device);
+        }
+        assert(!product.outputs && !product.device && !product.state);
+    }
+
+    HMODULE library = LoadLibraryExW(L"d3d11.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const PFN_D3D11_CREATE_DEVICE create = library ? (PFN_D3D11_CREATE_DEVICE)(void *)GetProcAddress(library, "D3D11CreateDevice") : NULL;
+    static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_9_3};
+    const BmPanel cards[] = {
+        {.area = {8, 6, 120, 50}, .box = {8, 6, 120, 50}, .corner = 18, .sigma = 6, .saturation = 1.2f, .opacity = 1},
+        {.area = {200, 40, 90, 64}, .box = {200.5f, 40.25f, 88.75f, 63}, .corner = 12.5f, .sigma = 11.5f, .saturation = 1, .opacity = .4f},
+        {.area = {140, 6, 40, 20}, .box = {141, 7, 38, 18}, .corner = 0, .sigma = 30, .saturation = 1.8f, .opacity = 1}, /* mirrored more than once */
+        {.area = {8, 60, 30, 30}, .box = {8, 60, 30, 30}, .corner = 15, .sigma = 0, .saturation = 0, .opacity = 1},
+    };
+    const struct { int width, height, full, crop, out_width, out_height, overlay; uint32_t panels; } cases[] = {
+        {640, 360, 0, 0, 640, 360, 0, 0}, {640, 360, 0, 0, 640, 360, 1, 0}, {640, 360, 0, 2, 1920, 1080, 1, 0},
+        {1920, 1080, 0, 0, 1920, 1080, 1, 0}, {1440, 1080, 1, 0, 1920, 1080, 1, 0}, {854, 480, 1, 4, 1280, 720, 1, 0},
+        {1080, 1920, 0, 0, 1280, 720, 1, 0}, {4096, 2304, 0, 0, 1920, 1088, 1, 0},
+        {640, 360, 0, 0, 640, 360, 0, 1}, {640, 360, 0, 0, 640, 360, 1, 4}, {854, 480, 1, 4, 1280, 720, 1, 3},
+    };
+    for (unsigned at = 0; at < FF_ARRAY_ELEMS(levels); ++at) {
+        ID3D11Device *device = NULL;
+        ID3D11DeviceContext *context = NULL;
+        const HRESULT hr = create ? create(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, &levels[at], 1, D3D11_SDK_VERSION, &device, NULL, &context) : E_FAIL;
+        if (FAILED(hr)) { d3d11_skipped("no software adapter at this feature level", hr); continue; }
+        int worst[2] = {0}, total = 0, arrays = 0;
+        for (unsigned n = 0; n < FF_ARRAY_ELEMS(cases); ++n) {
+            const int width = cases[n].out_width, height = cases[n].out_height;
+            const size_t pixels = (size_t)width * height;
+            uint64_t asked = 0;
+            AVCodecContext encoder = {.colorspace = AVCOL_SPC_BT709};
+            const BmL2Request request = {.overlay = cases[n].overlay ? l2_test_overlay : NULL, .overlay_opaque = &asked};
+            BmL2Result result = {0};
+            L2Video s = {.request = &request, .result = &result, .encoder = &encoder, .width = width, .height = height, .out = av_frame_alloc(), .scaled = av_frame_alloc(),
+                .rgba = av_mallocz(pixels * 4), .y = av_mallocz(pixels), .a = av_mallocz(pixels), .u = av_mallocz(pixels / 4), .v = av_mallocz(pixels / 4), .ac = av_mallocz(pixels / 4)};
+            assert(s.out && s.scaled && !l2_frame_buffer(s.scaled, width, height) && s.rgba && s.y && s.a && s.u && s.v && s.ac);
+            L2Gpu gpu = {.width = width, .height = height, .y = s.y, .a = s.a, .u = s.u, .v = s.v, .ac = s.ac, .timeout_us = 60000000, .cancelled = d3d11_never};
+            const int attached = l2_d3d11_attach(&gpu, device, context, NULL, NULL, NULL);
+            if (levels[at] < D3D_FEATURE_LEVEL_10_0) {
+                printf("d3d11 at feature level %x: refused with %d, lacks %u\n", levels[at], attached, gpu.lacks);
+                assert(attached == AVERROR(ENOSYS) && gpu.lacks && !gpu.state);
+            } else assert(!attached);
+            AVFrame *decoded_frame = NULL;
+            ID3D11Texture2D *decoded = NULL, *target = NULL;
+            if (!attached) {
+                L2Picture source = {.frame = l2_test_picture(cases[n].width, cases[n].height, (int)n)};
+                source.info = l2_describe(&s, cases[n].width, cases[n].height, AV_PIX_FMT_YUV420P, cases[n].full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG, AVCOL_SPC_BT709);
+                decoded_frame = source.frame;
+                UINT slice = 2;
+                decoded = d3d11_picture(device, context, source.frame, cases[n].crop, 3, &slice);
+                arrays += slice > 0;
+                const D3D11_TEXTURE2D_DESC desc = {
+                    .Width = (UINT)width, .Height = (UINT)height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_NV12,
+                    .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                };
+                assert(SUCCEEDED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &target)));
+                const AVFrame texture = {.data = {(uint8_t *)decoded, (uint8_t *)(intptr_t)slice}, .format = AV_PIX_FMT_D3D11};
+                AVFrame out = {.data = {(uint8_t *)target, NULL}, .format = AV_PIX_FMT_D3D11};
+                /* Two overlay images: the whole one, then a changed rectangle. */
+                for (int round = 0; round < (cases[n].overlay ? 2 : 1); ++round) {
+                    const uint64_t before = s.generation;
+                    s.gpu = &gpu;
+                    while (cases[n].overlay && s.generation == before) assert(!l2_overlay_update(&s, width, height));
+                    s.gpu = NULL;
+                    assert(!l2_output(&s, &source));
+                    if (cases[n].panels && !av_frame_is_writable(s.out)) assert(!av_frame_make_writable(s.out));
+                    for (uint32_t i = 0; i < cases[n].panels; ++i) test_backdrop(s.out, &cards[i]);
+                    if (s.boxes) l2_blend(&s, s.out);
+                    if (!s.fitted[0]) assert(!l2_refit(&s, cases[n].width, cases[n].height, cases[n].full));
+                    BmFrame info = source.info;
+                    info.visible.x = info.visible.y = (uint32_t)cases[n].crop;
+                    const L2GpuPicture picture = {&texture, &info, {(uint32_t)s.fit[0], (uint32_t)s.fit[1], (uint32_t)s.fit[2], (uint32_t)s.fit[3]}, s.box, s.boxes, cards, cases[n].panels};
+                    const int64_t since = av_gettime_relative();
+                    assert(!gpu.compose(&gpu, &picture, &out));
+                    gpu.cancelled = d3d11_always; /* a stopped output does not wait */
+                    const int stopped = gpu.finish(&gpu, &out);
+                    assert(!stopped || stopped == AVERROR_EXIT);
+                    gpu.cancelled = d3d11_never;
+                    assert(!gpu.finish(&gpu, &out));
+                    const int64_t took = av_gettime_relative() - since;
+                    int different;
+                    const int most = d3d11_compare(device, context, target, s.out, &different);
+                    printf("d3d11 %x %dx%d%s crop %d -> %dx%d overlay %u panels %u: largest difference %d, %d samples, %lld us\n", levels[at], cases[n].width, cases[n].height,
+                           cases[n].full ? " full" : "", cases[n].crop, width, height, s.boxes, cases[n].panels, most, different, (long long)took);
+                    worst[cases[n].panels > 0] = FFMAX(worst[cases[n].panels > 0], most); ++total;
+                }
+                assert(gpu.copied.count == (cases[n].overlay ? 2u : 1u));
+                gpu.release(&gpu);
+            }
+            assert(!gpu.state);
+            if (decoded) ID3D11Texture2D_Release(decoded);
+            if (target) ID3D11Texture2D_Release(target);
+            av_frame_free(&decoded_frame); av_frame_free(&s.out); av_frame_free(&s.scaled); av_freep(&s.columns);
+            av_free(s.rgba); av_free(s.y); av_free(s.a); av_free(s.u); av_free(s.v); av_free(s.ac);
+            if (attached) break;
+        }
+        ID3D11DeviceContext_ClearState(context); ID3D11DeviceContext_Flush(context);
+        ID3D11DeviceContext_Release(context);
+        const ULONG left = ID3D11Device_Release(device);
+        printf("d3d11 composition at %x: %d pictures, largest difference %d, with panels %d, %lu device references left%s\n", levels[at], total, worst[0], worst[1], (unsigned long)left,
+               arrays || !total ? "" : "; slices of an array NOT EXECUTED, this adapter makes none");
+        /* Whole numbers may not differ at all; a Gaussian in fractions may
+         * round the other way. */
+        assert(!worst[0] && worst[1] <= 1 && !left);
+    }
+    if (library) FreeLibrary(library);
+}
+#endif
 
 /* Test-only independent demux inspection of finalized cast output. */
 typedef struct {
@@ -974,10 +1183,10 @@ done:
 /* The stand-in encoders of test_l2.c for the runs that follow; 0 ends it. */
 BM_EXPORT void bm_test_l2_v1(uint32_t encoders) { test_l2 = (TestL2){.encoders = encoders}; }
 /* Adds the stand-in GPU, which fails with TEST_GPU_* after so many more
- * pictures, always or (plus 256) once. Returns how often a request has opened
- * it so far. */
+ * pictures, always or (plus 256) once. Plus 512 there is a second adapter
+ * without any fault. Returns how often a request has opened one so far. */
 BM_EXPORT uint32_t bm_test_l2_gpu_v1(uint32_t fault, uint32_t after) {
-    test_l2.gpu = 1; test_l2.fault = fault & 255; test_l2.once = fault >> 8; test_l2.fault_at = test_l2_seen.composed + after; test_l2.decoded_at = test_l2_seen.decoded + after;
+    test_l2.gpu = 1; test_l2.fault = fault & 255; test_l2.once = fault >> 8 & 1; test_l2.adapters = 1 + (fault >> 9 & 1); test_l2_seen.second = 0; test_l2.fault_at = test_l2_seen.composed + after; test_l2.decoded_at = test_l2_seen.decoded + after;
     return test_l2_seen.gpu_opened;
 }
 
@@ -1027,6 +1236,7 @@ int main(void) {
     assert(!flac_time_matches(0, (AVRational){1, 1}, INT64_MAX, 1));
 #ifdef _WIN32
     windows_long_path_tests();
+    d3d11_tests();
 #endif
     scan_tests();
     BmRemuxInfo remux_info;

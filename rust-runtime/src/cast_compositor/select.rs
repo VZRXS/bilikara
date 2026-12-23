@@ -11,7 +11,7 @@ use super::{Compositor, Countdown, Overlay, Rect, Request, Source, Stream, Unit,
 use bilikara_rust::codec_selection::{
     Attempt, CodecCandidate, CodecFault, CodecSide, next_pair, rank,
 };
-use bilikara_rust::composite_ladder::{Cause, Level, Situation};
+use bilikara_rust::composite_ladder::{Cause, Level, Place, Situation};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -138,35 +138,33 @@ impl Session {
     /// cards could not continue a GPU's stream either.
     pub(crate) fn refuse_nv12(&self) {
         self.with(|m| m.nv12 = false);
-        self.step(Cause::MemoryInput, None);
+        self.step_down(Cause::MemoryInput, None, None, Situation::default());
     }
-    /// The level of the next song segment.
-    pub(crate) fn level(&self) -> Level {
-        self.with(|m| m.ladder.level())
+    /// Where the next song segment runs.
+    pub(crate) fn place(&self) -> Place {
+        self.with(|m| m.ladder.place())
     }
-    /// A song segment failed on `cause`. The next level, unless only the rules
-    /// for a failed song are left.
+    /// A song segment failed on `cause`, on `adapter`. Where to run it next,
+    /// unless only the rules for a failed song are left.
     pub(crate) fn step_down(
         &self,
         cause: Cause,
         lacks: Option<&'static str>,
+        adapter: Option<[u32; 2]>,
         now: Situation,
-    ) -> Option<Level> {
+    ) -> Option<Place> {
         let step = self.with(|m| m.ladder.step(cause, now))?;
-        self.recorder.stepped(step, lacks);
+        self.recorder.stepped(step, lacks, adapter);
         Some(step.to)
-    }
-    fn step(&self, cause: Cause, lacks: Option<&'static str>) {
-        self.step_down(cause, lacks, Situation::default());
     }
     /// Only the system's software encoder opened.
     pub(crate) fn no_hardware_encoder(&self) {
-        self.step(Cause::NoHardwareEncoder, None);
+        self.step_down(Cause::NoHardwareEncoder, None, None, Situation::default());
     }
     /// A song's pictures came out at this level.
     pub(crate) fn proved(&self, level: Level) {
         if let Some(step) = self.with(|m| m.ladder.proved(level)) {
-            self.recorder.stepped(step, None);
+            self.recorder.stepped(step, None, None);
         }
     }
     pub(crate) fn signature(&self) -> Option<Signature> {

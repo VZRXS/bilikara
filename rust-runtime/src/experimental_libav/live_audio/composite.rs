@@ -5,7 +5,7 @@
 //! Windows). Times are source microseconds, as for L1.
 use super::ProbeError;
 use super::frame::{Copies, Frame};
-use bilikara_rust::composite_ladder::Level;
+use bilikara_rust::composite_ladder::{Level, Place};
 
 /// Caller-encoded H.264 units.
 pub const KIND_EXTERNAL: u32 = 1;
@@ -163,7 +163,7 @@ pub struct TranscodeOptions<'a> {
     /// switch asks for it.
     pub nv12: bool,
     /// Where a moving picture is decoded, composed and encoded.
-    pub level: Level,
+    pub place: Place,
     /// Stamped on every picture the observer hears about.
     pub generation: u64,
     pub observer: Option<&'a dyn TranscodeObserver>,
@@ -175,7 +175,7 @@ impl Default for TranscodeOptions<'_> {
             sps: 0,
             stall_ms: 0,
             nv12: false,
-            level: Level::CpuHardwareEncode,
+            place: Level::CpuHardwareEncode.into(),
             generation: 0,
             observer: None,
         }
@@ -185,7 +185,7 @@ impl Default for TranscodeOptions<'_> {
 /// How to run the same request again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retry {
-    pub level: Level,
+    pub place: Place,
     pub generation: u64,
 }
 
@@ -270,6 +270,8 @@ pub struct TranscodeFacts {
     pub gpu_lacks: Option<&'static str>,
     /// PCI vendor and device of the adapter that was asked.
     pub gpu_adapter: Option<[u32; 2]>,
+    /// The machine has a second hardware adapter.
+    pub other_adapter: bool,
     /// The newest decoded picture, or what the file announced; `None` for a
     /// blank segment.
     pub input: Option<Frame>,

@@ -1,11 +1,14 @@
 //! The level (`composite_ladder`) an output of the companion's transcoder runs
 //! at, kept over its segments, and the last one that worked in this process.
 use super::switches::Switches;
-use bilikara_rust::composite_ladder::{Cause, Level, MAX_ATTEMPTS, Situation, Step, next, start};
+use bilikara_rust::composite_ladder::{
+    Cause, Level, MAX_ATTEMPTS, Place, Situation, Step, next, start,
+};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
-/// The companion's number of a level; 0 before any worked.
+/// The companion's number of a level, plus 256 on the second adapter; 0 before
+/// any worked.
 pub(super) type Worked = Arc<AtomicU32>;
 
 /// Shared by every output of the Host until it restarts.
@@ -15,7 +18,9 @@ pub(super) fn process() -> Worked {
 }
 
 pub(super) struct Ladder {
-    level: Level,
+    place: Place,
+    /// Pictures of this output came out there.
+    proved: bool,
     steps: Vec<Step>,
     /// Without the switch everything runs as before there were levels.
     active: bool,
@@ -30,21 +35,26 @@ impl Default for Ladder {
 }
 impl Ladder {
     pub(super) fn new(switches: Switches, worked: Worked) -> Self {
-        let last = Level::from_wire(worked.load(Ordering::Acquire));
+        let last = worked.load(Ordering::Acquire);
+        let last = Level::from_wire(last & 255).map(|level| Place {
+            level,
+            second: last > 255,
+        });
         Self {
-            level: if switches.gpu {
+            place: if switches.gpu {
                 start(switches.level, last)
             } else {
-                Level::CpuHardwareEncode
+                Level::CpuHardwareEncode.into()
             },
+            proved: false,
             steps: Vec::new(),
             active: switches.gpu,
             forced: switches.level.is_some(),
             worked,
         }
     }
-    pub(super) fn level(&self) -> Level {
-        self.level
+    pub(super) fn place(&self) -> Place {
+        self.place
     }
     /// Moves on after a failure; `None` leaves it to the rules for a failed
     /// song.
@@ -53,12 +63,14 @@ impl Ladder {
             return None;
         }
         now.compose_pays |= self.forced;
+        now.proved = self.proved;
         let step = Step {
-            from: self.level,
-            to: next(self.level, cause, &self.steps, now)?,
+            from: self.place,
+            to: next(self.place, cause, &self.steps, now)?,
             cause,
         };
-        self.level = step.to;
+        self.place = step.to;
+        self.proved = false;
         self.steps.push(step);
         Some(step)
     }
@@ -68,10 +80,12 @@ impl Ladder {
         if !self.active {
             return None;
         }
-        let step = (level > self.level)
+        let step = (level > self.place.level)
             .then(|| self.step(Cause::NoHardwareEncoder, Situation::default()))
             .flatten();
-        self.worked.store(self.level.wire(), Ordering::Release);
+        self.proved = true;
+        let place = self.place.level.wire() + 256 * u32::from(self.place.second);
+        self.worked.store(place, Ordering::Release);
         step
     }
 }
@@ -96,10 +110,10 @@ mod tests {
             },
             worked.clone(),
         );
-        assert_eq!(off.level(), Level::CpuHardwareEncode);
+        assert_eq!(off.place().level, Level::CpuHardwareEncode);
         assert_eq!(off.step(Cause::EncoderFailed, Situation::default()), None);
         assert_eq!(off.proved(Level::CpuSoftwareEncode), None);
-        assert_eq!(off.level(), Level::CpuHardwareEncode);
+        assert_eq!(off.place().level, Level::CpuHardwareEncode);
         assert_eq!(worked.load(Ordering::Acquire), 0);
     }
 
@@ -107,14 +121,20 @@ mod tests {
     fn a_new_output_starts_where_the_last_one_worked() {
         let worked = Worked::default();
         let mut first = Ladder::new(GPU, worked.clone());
-        assert_eq!(first.level(), Level::GpuFull);
+        assert_eq!(first.place().level, Level::GpuFull);
         let step = first.step(Cause::Decoder, Situation::default()).unwrap();
-        assert_eq!((step.from, step.to), (Level::GpuFull, Level::GpuUpload));
+        assert_eq!(
+            (step.from, step.to),
+            (Level::GpuFull.into(), Level::GpuUpload.into())
+        );
         // It has not worked yet.
-        assert_eq!(Ladder::new(GPU, worked.clone()).level(), Level::GpuFull);
+        assert_eq!(
+            Ladder::new(GPU, worked.clone()).place().level,
+            Level::GpuFull
+        );
         assert_eq!(first.proved(Level::GpuUpload), None);
         let mut second = Ladder::new(GPU, worked.clone());
-        assert_eq!(second.level(), Level::GpuUpload);
+        assert_eq!(second.place().level, Level::GpuUpload);
         // A test may ask for less than that, not for more.
         for (asked, begins) in [
             (Level::GpuFull, Level::GpuUpload),
@@ -124,17 +144,49 @@ mod tests {
                 level: Some(asked),
                 ..GPU
             };
-            assert_eq!(Ladder::new(forced, worked.clone()).level(), begins);
+            assert_eq!(Ladder::new(forced, worked.clone()).place().level, begins);
         }
         // The companion found no hardware encoder for the level it ran.
         second.step(Cause::Unavailable, Situation::default());
         let step = second.proved(Level::CpuSoftwareEncode).unwrap();
         assert_eq!(step.cause, Cause::NoHardwareEncoder);
-        assert_eq!(second.level(), Level::CpuSoftwareEncode);
+        assert_eq!(second.place().level, Level::CpuSoftwareEncode);
         assert_eq!(
-            Ladder::new(GPU, worked).level(),
+            Ladder::new(GPU, worked).place().level,
             Level::CpuSoftwareEncode,
             "until the Host restarts"
+        );
+    }
+
+    #[test]
+    fn an_adapter_that_worked_is_remembered_and_one_that_did_not_is_left() {
+        let two = Situation {
+            other_adapter: true,
+            ..Default::default()
+        };
+        let second = Place {
+            level: Level::GpuFull,
+            second: true,
+        };
+        let worked = Worked::default();
+        let mut output = Ladder::new(GPU, worked.clone());
+        assert_eq!(output.step(Cause::Texture, two).unwrap().to, second);
+        assert_eq!(output.proved(Level::GpuFull), None);
+        assert_eq!(Ladder::new(GPU, worked).place(), second);
+        // It worked, so a later failure is its own.
+        assert_eq!(
+            output.step(Cause::Texture, two).unwrap().to,
+            Place {
+                level: Level::GpuReadback,
+                second: true
+            }
+        );
+        let mut output = Ladder::new(GPU, Worked::default());
+        output.step(Cause::Decoder, two);
+        assert_eq!(
+            output.step(Cause::Texture, two).unwrap().to,
+            Level::GpuUpload.into(),
+            "the first adapter had no decoder"
         );
     }
 
@@ -148,6 +200,6 @@ mod tests {
         {
             taken += 1;
         }
-        assert_eq!((taken, ladder.level()), (2, Level::CpuHardwareEncode));
+        assert_eq!((taken, ladder.place().level), (2, Level::CpuHardwareEncode));
     }
 }
