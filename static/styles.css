@@ -126,7 +126,7 @@
   --av-lock-locked-bg: var(--accent);
   --av-lock-locked-border: 1px solid var(--accent-deep);
   --av-lock-locked-color: var(--on-accent);
-  --av-lock-locked-emphasis: var(--accent-deep);
+  --av-lock-locked-emphasis: var(--accent-text);
   --av-lock-locked-local-bg: var(--accent-deep);
   --av-lock-locked-local-border: 1px solid var(--accent);
   --av-lock-locked-local-color: var(--on-accent);
@@ -7313,7 +7313,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --av-lock-locked-bg: var(--accent);
   --av-lock-locked-border: 1px solid var(--accent-deep);
   --av-lock-locked-color: var(--on-accent);
-  --av-lock-locked-emphasis: var(--accent-deep);
+  --av-lock-locked-emphasis: var(--accent-text);
   --av-lock-locked-local-bg: var(--accent-deep);
   --av-lock-locked-local-border: 1px solid var(--accent);
   --av-lock-locked-local-color: var(--on-accent);
@@ -7487,7 +7487,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --av-lock-locked-bg: var(--accent);
   --av-lock-locked-border: 1px solid var(--accent-deep);
   --av-lock-locked-color: var(--on-accent);
-  --av-lock-locked-emphasis: var(--accent-deep);
+  --av-lock-locked-emphasis: var(--accent-text);
   --av-lock-locked-local-bg: var(--accent-deep);
   --av-lock-locked-local-border: 1px solid var(--accent);
   --av-lock-locked-local-color: var(--on-accent);
@@ -7671,7 +7671,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --av-lock-locked-bg: var(--accent);
   --av-lock-locked-border: 1px solid var(--accent-deep);
   --av-lock-locked-color: var(--on-accent);
-  --av-lock-locked-emphasis: var(--accent-deep);
+  --av-lock-locked-emphasis: var(--accent-text);
   --av-lock-locked-local-bg: var(--accent-deep);
   --av-lock-locked-local-border: 1px solid var(--accent);
   --av-lock-locked-local-color: var(--on-accent);

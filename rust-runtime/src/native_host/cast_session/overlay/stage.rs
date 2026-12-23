@@ -12,8 +12,9 @@ use super::{Card, Labels, Rect};
 
 /// CSS pixels of the reference viewport's height.
 const VIEWPORT: f32 = 720.;
-/// Floating surfaces share this corner (AGENTS.md 5.5).
-pub(super) const SURFACE_RADIUS: f32 = 18.;
+/// Corners of the request toast and of the operation cards.
+pub(super) const TOAST_RADIUS: f32 = 14.;
+pub(super) const CARD_RADIUS: f32 = 18.;
 const CARD: f32 = 112.;
 const CARD_EDGE: f32 = 16.;
 const CARD_GAP: f32 = 8.;
@@ -218,7 +219,7 @@ impl Piece {
 }
 
 fn surface(canvas: &mut Canvas, card: [f32; 4], palette: &Palette, at: Scale) {
-    let r = at.px(SURFACE_RADIUS);
+    let r = at.px(CARD_RADIUS);
     canvas.rounded(card, r, palette.surface);
     canvas.border(card, r, at.hairline(), palette.line);
 }
@@ -276,7 +277,7 @@ impl Toast {
     fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
         let (at, palette) = (self.at, self.palette);
         // A card this low rounds to half its height at most.
-        let r = at.px(SURFACE_RADIUS).min(self.card[3] / 2.);
+        let r = at.px(TOAST_RADIUS).min(self.card[3] / 2.);
         canvas.shadow(self.card, r, self.shadow);
         canvas.rounded(self.card, r, palette.toast);
         let border = at.hairline();

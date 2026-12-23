@@ -30,10 +30,14 @@ async function audience(browser) {
       event: {listen: async (name, callback) => { listeners.set(name, callback); return () => listeners.delete(name); }}};
     window.emitMaster = payload => listeners.get('bilikara-presentation-output-state')({payload});
   }, session);
+  // Notices expire by the clock: a slow machine must not outlast them.
+  await page.clock.install({time: 1_800_000_000_000});
   await page.goto(`${origin}/controller.html?presentationGeneration=42`);
   await page.waitForFunction(() => !document.querySelector('#controller-exit').disabled);
+  await page.clock.pauseAt(1_800_000_010_000);
   let sequence = 0;
-  page.send = (scene, extra = {}) => page.evaluate(({scene, extra, sequence}) => {
+  page.send = async (scene, extra = {}) => {
+    await page.evaluate(({scene, extra, sequence}) => {
     const later = notice => notice && {...notice, expiresAt: Date.now() + notice.lasts};
     const feedback = (extra.feedback || []).map(later);
     window.emitMaster(BilikaraPresentationSync.makeEnvelope('master-state', {
@@ -43,7 +47,65 @@ async function audience(browser) {
       actionFeedback: feedback.length ? {...feedback.at(-1), entries: feedback} : null,
     }, {senderId: 'host', sequence, sentAt: Date.now()}));
   }, {scene, extra, sequence: ++sequence});
+    await page.clock.runFor(100);
+  };
   return page;
+}
+
+/** Where each color of overlay/theme.rs comes from: the shared token that the
+ * page's own rule names, or null where that rule spells the value out. A value
+ * that is neither the token's nor the fixture's fails. */
+const sources = theme => {
+  const own = (light, token) => theme === 'light' ? light : token;
+  return {
+    ink: ['.player-delay-song-title', 'color', '--ink'],
+    muted: ['.player-delay-requester', 'color', '--muted'],
+    accent: ['.presentation-feedback-value', 'color', '--accent'],
+    accent_text: ['.player-delay-section-title', 'color', '--accent-text'],
+    line: ['.presentation-feedback-card', 'border', '--modal-card-border'],
+    surface: ['.presentation-feedback-card', 'backgroundColor', '--modal-card-bg'],
+    toast: ['.fullscreen-request-toast', 'backgroundColor', '--fullscreen-toast-bg'],
+    toast_border: ['.fullscreen-request-toast', 'border', '--fullscreen-toast-border'],
+    toast_label: ['.fullscreen-request-toast-label', 'backgroundColor', '--fullscreen-toast-label-bg'],
+    toast_label_ink: ['.fullscreen-request-toast-label', 'color', '--fullscreen-toast-label-color'],
+    glow: ['.player-delay-overlay', 'background', '--delay-overlay-bg'],
+    backdrop: ['.player-delay-overlay', 'background', '--delay-overlay-bg'],
+    count: ['.player-delay-countdown', 'backgroundColor', '--delay-countdown-bg'],
+    count_shadow: ['.player-delay-countdown', 'boxShadow', '--countdown-shadow', '0 8px 22px '],
+    count_track: ['.player-delay-count-track', 'stroke', '--countdown-track'],
+    count_progress: ['.player-delay-count-progress', 'stroke', '--countdown-progress'],
+    feature: ['.player-delay-now-row', 'background', own(null, '--dark-feature-row-bg')],
+    feature_border: ['.player-delay-now-row', 'borderTopColor', own(null, '--dark-feature-row-border-color')],
+    feature_shadows: ['.player-delay-now-row', 'boxShadow', own(null, '--dark-feature-row-shadow')],
+    chip: ['.player-delay-total', 'backgroundColor', own(null, '--dark-muted-chip-bg')],
+    chip_ink: ['.player-delay-total', 'color', own('--ink', '--muted')],
+    badge: ['.player-delay-list-row .queue-order', 'backgroundColor', '--queue-order-bg'],
+    badge_border: ['.player-delay-list-row .queue-order', 'borderTopColor', '--queue-order-border'],
+    badge_shadow: ['.player-delay-list-row .queue-order', 'boxShadow', '--queue-order-shadow'],
+    pending: ['.player-delay-list-row .queue-order', 'color', '--muted'],
+    ready: ['[data-cache-state="ready"] .queue-order', 'color', '--green'],
+    ready_border: ['[data-cache-state="ready"] .queue-order', 'borderTopColor', '--queue-ready-border-color'],
+    ready_halo: ['[data-cache-state="ready"] .queue-order', 'boxShadow', '--queue-ready-shadow'],
+    failed: ['[data-cache-state="failed"] .queue-order', 'color', '--red'],
+    failed_halo: ['[data-cache-state="failed"] .queue-order', 'boxShadow', '--danger-btn-bg', '0 0 0 3px '],
+  };
+};
+/** Computes every token on its own, next to the element that should show it. */
+function trace(table) {
+  const probe = document.createElement('div');
+  document.body.append(probe);
+  const wrong = [], colors = value => value.match(/rgba?\([^)]*\)/g) || [];
+  for (const [key, [selector, property, token, prefix = '']] of Object.entries(table)) {
+    if (!token) continue;
+    const shown = property === 'background' ? 'backgroundImage' : property === 'border' || token.endsWith('-border') ? 'borderTopColor' : property;
+    probe.style.cssText = '';
+    probe.style[shown === 'borderTopColor' && token.endsWith('-border') ? 'border' : property] = `${prefix}var(${token})`;
+    const ours = colors(getComputedStyle(probe)[shown]), page = colors(getComputedStyle(document.querySelector(selector))[shown]);
+    // A row's badge stacks its state's halo on the shared shadow.
+    if (!ours.length || !ours.every(color => page.includes(color))) wrong.push(`${key}: ${token} is ${ours}, the page shows ${page}`);
+  }
+  probe.remove();
+  return wrong;
 }
 
 /** What the renderer copies from the page: colors per theme, then lengths. */
@@ -78,7 +140,7 @@ function measure() {
     feature: colors(css('.player-delay-now-row').backgroundImage), feature_border: rgba(css('.player-delay-now-row').borderTopColor),
     feature_shadows: shadows(css('.player-delay-now-row').boxShadow),
     chip: rgba(css('.player-delay-total').backgroundColor), chip_ink: rgba(css('.player-delay-total').color),
-    badge: rgba(badge(0).backgroundColor), badge_border: rgba(badge(0).borderTopColor), badge_shadow: shadows(badge(0).boxShadow),
+    badge: rgba(badge(0).backgroundColor), badge_border: rgba(badge(0).borderTopColor), badge_shadow: shadows(badge(0).boxShadow), pending: rgba(badge(0).color),
     ready: rgba(badge(1).color), ready_border: rgba(badge(1).borderTopColor), ready_halo: halo(badge(1).boxShadow),
     failed: rgba(badge(2).color), failed_halo: halo(badge(2).boxShadow),
   };
@@ -124,7 +186,9 @@ function status() {
   const css = selector => getComputedStyle(document.querySelector(selector));
   const box = selector => { const r = document.querySelector(selector).getBoundingClientRect(); return [r.x, r.width, r.height]; };
   const type = selector => { const s = css(selector); return [parseFloat(s.fontSize), Number(s.fontWeight)]; };
-  return {background: css('.presentation-download-status').backgroundImage, ink: css('.presentation-download-title').color,
+  const rule = part => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).flatMap(rule => rule.styleSheet ? [...rule.styleSheet.cssRules] : rule)
+    .find(rule => rule.selectorText === `.presentation-download-status progress::-webkit-progress-${part}`).style.background;
+  return {background: css('.presentation-download-status').backgroundImage, track: rule('bar'), fill: rule('value'), ink: css('.presentation-download-title').color,
     title: type('.presentation-download-title'), detail: type('.presentation-download-detail'),
     max_width: css('.presentation-download-title').maxWidth, gap: css('.presentation-download-status').rowGap,
     bar: box('.presentation-download-status progress'), empty: type('.presentation-output-empty p'), empty_ink: css('.presentation-output-empty p').color,
@@ -134,7 +198,7 @@ function status() {
 async function pageStage(browser) {
   const page = await audience(browser);
   const row = (title, cacheStatus) => ({title, requester: 'A', duration: '4:21', cacheStatus});
-  const result = {viewport, themes: {}, lengths: null, status: null};
+  const result = {viewport, themes: {}, tokens: {}, lengths: null, status: null};
   for (const theme of ['light', 'dark', 'blue']) {
     await page.send({theme, currentItemIdentity: 'song', overlay: {visible: true, heading: '即将播放', ...row('曲', 'ready'), queueHeading: '后续',
       rows: [row('一', 'pending'), row('二', 'ready'), row('三', 'failed'), row('四', ''), row('五', '')], totalText: '共 5 首'}},
@@ -144,7 +208,10 @@ async function pageStage(browser) {
       && document.querySelector('.fullscreen-request-toast.is-visible'));
     await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
     const {theme: colors, lengths} = await page.evaluate(measure);
+    assert.deepEqual(await page.evaluate(trace, sources(theme)), [], `${theme}: a color no longer comes from its token`);
+    assert.deepEqual(Object.keys(colors).sort(), Object.keys(sources(theme)).sort(), 'every color names its source');
     result.themes[theme] = colors;
+    result.tokens[theme] = Object.fromEntries(Object.entries(sources(theme)).map(([key, [, , token]]) => [key, token]));
     if (result.lengths) assert.deepEqual(lengths, result.lengths, `${theme}: a theme must not move anything`);
     result.lengths = lengths;
   }

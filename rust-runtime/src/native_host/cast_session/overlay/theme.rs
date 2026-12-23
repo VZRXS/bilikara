@@ -29,37 +29,48 @@ impl Theme {
     }
 }
 
+/// Every color is a shared token's value in one theme; `static/accent-palette
+/// .css`, `ui-surfaces.css` and `styles.css` own them. The fixture names the
+/// token of each, or none where the page's own rule spells the light value out.
 pub(super) struct Palette {
+    /// `--ink`, `--muted`, `--accent` and `--accent-text`.
     pub ink: Color,
     pub muted: Color,
     pub accent: Color,
     pub accent_text: Color,
-    /// Dividers and the border of a floating surface.
+    /// `--line`: dividers and the border of a floating surface.
     pub line: Color,
-    /// The shared floating surface: operation cards and the pause mark.
+    /// `--modal-card-bg`: the shared floating surface of the operation cards.
     pub surface: Color,
+    /// `--fullscreen-toast-bg`, `-border`, `-label-bg` and `-label-color`.
     pub toast: Color,
     pub toast_border: Color,
     pub toast_label: Color,
     pub toast_label_ink: Color,
-    /// The up-next screen: a glow in the corner over a diagonal gradient.
+    /// `--delay-overlay-bg`: a glow in the corner over a diagonal gradient.
     pub glow: (Color, f32),
     pub backdrop: &'static [([u8; 3], f32)],
+    /// `--delay-countdown-bg` and `--countdown-shadow`, `-track`, `-progress`.
     pub count: Color,
     pub count_shadow: Shadow,
     pub count_track: Color,
     pub count_progress: Color,
+    /// `--dark-feature-row-bg`, `-border-color` and `-shadow`.
     pub feature: [Color; 2],
     pub feature_border: Color,
     pub feature_shadows: &'static [Shadow],
+    /// `--dark-muted-chip-bg`.
     pub chip: Color,
     pub chip_ink: Color,
+    /// `--queue-order-bg`, `-border` and `-shadow`.
     pub badge: Color,
     pub badge_border: Color,
     pub badge_shadow: Shadow,
+    /// `--green`, `--queue-ready-border-color` and `--queue-ready-shadow`.
     pub ready: Color,
     pub ready_border: Color,
     pub ready_halo: Color,
+    /// `--red` and `--danger-btn-bg`.
     pub failed: Color,
     pub failed_halo: Color,
 }
@@ -74,7 +85,7 @@ const fn shadow(offset: f32, blur: f32, color: Color) -> Shadow {
 /// The request toast's shadow and upper highlight are the same everywhere.
 pub(super) const TOAST_SHADOW: Shadow = shadow(14., 30., Color([0, 0, 0], 0.2));
 pub(super) const TOAST_HIGHLIGHT: Color = Color([255, 255, 255], 0.56);
-/// The empty and cache screens do not follow the theme.
+/// The empty and cache screens spell these out for every theme.
 pub(super) const STAGE: [[u8; 3]; 2] = [[37, 32, 29], [5, 5, 5]];
 pub(super) const STAGE_INK: Color = Color([255, 255, 255], 0.68);
 pub(super) const STATUS_INK: Color = Color([255, 255, 255], 0.86);

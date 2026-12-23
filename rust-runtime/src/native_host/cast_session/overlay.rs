@@ -862,6 +862,7 @@ fn render(frame: &Frame, assets: &AssetSource, width: u32, height: u32) -> Resul
 
 #[cfg(test)]
 mod tests {
+    use super::paint::Color;
     use super::*;
     use serde_json::json;
 
@@ -1860,7 +1861,7 @@ mod tests {
         let color = |v: &Value| {
             let channel = |n: usize| v[n].as_u64().unwrap() as u8;
             let alpha = v.get(3).map_or(1., number);
-            paint::Color([channel(0), channel(1), channel(2)], alpha)
+            Color([channel(0), channel(1), channel(2)], alpha)
         };
         // CSS lists the topmost shadow first; drawing starts at the bottom.
         let shadows = |v: &Value| -> Vec<paint::Shadow> {
@@ -1879,7 +1880,10 @@ mod tests {
             ("blue", Theme::Blue),
         ] {
             assert_eq!(Theme::named(name), Some(theme));
+            let sources = page["tokens"][name].as_object().unwrap();
             let (ours, page) = (theme.palette(), &page["themes"][name]);
+            let mut traced = vec!["glow", "backdrop", "feature"];
+            traced.extend(["feature_shadows", "count_shadow", "badge_shadow"]);
             for (key, ours) in [
                 ("ink", ours.ink),
                 ("muted", ours.muted),
@@ -1899,14 +1903,19 @@ mod tests {
                 ("chip_ink", ours.chip_ink),
                 ("badge", ours.badge),
                 ("badge_border", ours.badge_border),
+                ("pending", ours.muted),
                 ("ready", ours.ready),
                 ("ready_border", ours.ready_border),
                 ("ready_halo", ours.ready_halo),
                 ("failed", ours.failed),
                 ("failed_halo", ours.failed_halo),
             ] {
-                assert_eq!(ours, color(&page[key]), "{name} {key}");
+                let source = &sources[key];
+                assert_eq!(ours, color(&page[key]), "{name} {key} from {source}");
+                traced.push(key);
             }
+            traced.sort_unstable();
+            assert!(sources.keys().eq(traced.iter()), "a color without a source");
             let feature = [&page["feature"][0], &page["feature"][1]].map(color);
             assert_eq!(ours.feature, feature, "{name}");
             assert_eq!(ours.feature_shadows, shadows(&page["feature_shadows"]));
@@ -1924,6 +1933,28 @@ mod tests {
                 })
                 .collect();
             assert_eq!(ours.backdrop, stops, "{name}");
+        }
+
+        // The empty and cache screens spell their colors out for every theme.
+        let status = &page["status"];
+        let css = |Color(rgb, alpha): Color| {
+            let [r, g, b] = rgb;
+            match alpha {
+                1. => format!("rgb({r}, {g}, {b})"),
+                _ => format!("rgba({r}, {g}, {b}, {alpha})"),
+            }
+        };
+        let [center, edge] = theme::STAGE.map(|rgb| css(Color(rgb, 1.)));
+        let background = format!("radial-gradient(circle, {center}, {edge} 72%)");
+        for (key, ours) in [
+            ("background", background.clone()),
+            ("empty_background", background),
+            ("track", css(theme::TRACK)),
+            ("fill", "var(--accent)".to_owned()),
+            ("ink", css(theme::STATUS_INK)),
+            ("empty_ink", css(theme::STAGE_INK)),
+        ] {
+            assert_eq!(status[key], ours, "status {key}");
         }
 
         // Boxes at the size of the reference viewport, to the snapped pixel.
@@ -1961,10 +1992,13 @@ mod tests {
             &json!([css["x"], css["y"], css["height"], css["chip_height"]]),
             "toast",
         );
-        // Both notices are the shared floating surface (AGENTS.md 5.5).
-        for notice in ["toast", "feedback"] {
-            let radius = format!("{}px", stage::SURFACE_RADIUS);
-            assert_eq!(page["lengths"][notice]["radius"], radius, "{notice}");
+        let corners = [
+            ("toast", stage::TOAST_RADIUS),
+            ("feedback", stage::CARD_RADIUS),
+        ];
+        for (notice, radius) in corners {
+            let css = &page["lengths"][notice]["radius"];
+            assert_eq!(*css, format!("{radius}px"), "{notice}");
         }
         kind(&toast.title, &css["title"], "toast title");
         kind(&toast.label, &css["label"], "toast label");
