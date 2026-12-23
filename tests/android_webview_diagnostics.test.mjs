@@ -268,7 +268,7 @@ test('the VPN guidance replaces the shown error only for a confirmed VPN', async
   await vm.runInContext(bootstrap, noIpc.context);
   assert.deepEqual(noIpc.context.window.BilikaraStartupNetwork.asked, ['vpn']);
   assert.match(noIpc.status.textContent, vpnGuidance);
-  assert.doesNotMatch(noIpc.status.textContent, /请在 bilikara beta Android 应用中打开/u, 'no untranslated detail');
+  assert.doesNotMatch(noIpc.status.textContent, /请在 bilikara Android 应用中打开/u, 'no untranslated detail');
   const unrelated = fixture({invoke: async () => { throw 'checkpoint unreadable'; }, network: nativePort({vpn: true})});
   await vm.runInContext(bootstrap, unrelated.context);
   assert.deepEqual(unrelated.context.window.BilikaraStartupNetwork.asked, []);

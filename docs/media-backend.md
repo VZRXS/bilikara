@@ -98,8 +98,8 @@ An engine the build or device cannot run is shown disabled with its reason
 | Platform | Native candidate / admission | Default |
 | --- | --- | --- |
 | Linux x86_64 desktop preview | GStreamer, when system GStreamer 1.20+ and base/good/libav plugins exist and WebKitGTK uses its default DMA-BUF renderer | GStreamer |
-| Android | Android native (experimental), with the compatible companion and actual native stage/codec capability | Legacy |
-| iOS | iOS native (experimental), with the bundled companion and attached UIKit stage; compile-only/simulator builds without the companion retain Legacy | Legacy |
+| Android | Android native, with the compatible companion and actual native stage/codec capability | Legacy |
+| iOS | iOS native, with the bundled companion and attached UIKit stage; compile-only/simulator builds without the companion retain Legacy | Legacy |
 | macOS / Windows | Platform-native experimental candidate under the private shell program/artifact lease and actual native capability checks | Legacy |
 
 GStreamer itself is not the Android/Apple/Windows candidate. A visible option
@@ -236,9 +236,9 @@ virtual-output tests (see the platform qualification in the
 [v0.9 Preview 1 release notes](releases/v0.9.0-preview.1.md)). [Round A validation](round-a-validation.md) records the earlier
 prototype results that this engine replaces.
 
-### Android native local playback (experimental)
+### Android native local playback
 
-Choose **Android native (experimental)** under *Playback engine* on an
+Choose **Android native** under *Playback engine* on an
 eligible Android Host. New installations use Legacy. Android uses
 MediaExtractor and MediaCodec for video, the APK's libav/Signalsmith component
 for independently cached audio, and a stereo 48 kHz AudioTrack. The Linux
@@ -287,7 +287,7 @@ and playing moves).
 
 The ARM64 device build contains the same LocalProgram claim, immutable cache
 pins, companion ABI and libav/Signalsmith PCM processing as Android. The Host
-can select **iOS native (experimental)** in Playback engine; Legacy remains
+can select **iOS native** in Playback engine; Legacy remains
 the default. The embedded companion must negotiate successfully and the
 owned UIKit stage must be attached. Simulator/compile-only builds without
 the companion keep Legacy.

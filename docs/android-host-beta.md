@@ -1,6 +1,6 @@
 # Android Host preview
 
-The launcher name is **bilikara beta** and uses the desktop artwork. The test APK retains
+The launcher name is **bilikara** and uses the desktop artwork. The test APK retains
 `com.bilikara.app.alpha`. Updating an existing installation requires the same
 signing certificate and a non-decreasing versionCode. It is **not** a production
 signed release. The technical bootstrap names `android-alpha.html` and

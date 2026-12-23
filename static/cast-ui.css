@@ -113,7 +113,7 @@ html[data-host-layout="portrait"] #cast-settings #ktv-host-room-status {flex:1 1
 
 .cast-settings-controls > .cast-scan-tool {min-width:0;max-width:100%;margin-inline-start:0;}
 .cast-settings-controls .media-output-title {display:contents;}
-.cast-settings-controls :is(.media-output-heading,.experimental-label) {display:none;}
+.cast-settings-controls .media-output-heading {display:none;}
 .cast-settings-controls .media-output-retry {grid-column:1;justify-self:start;}
 #cast-modal.is-actions-empty .cast-card {grid-template-rows:auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;}

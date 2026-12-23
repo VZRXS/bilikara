@@ -499,8 +499,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
   {skip:unavailable,timeout:90000},async t=>{
     const {page,host}=await open(t,platform,{channel});
     await go(page,'request');
-    const expected=platform==='android'?['Android','Android','Android']
-      :channel==='stable'?['iOS','iOS','iOS']:['iOS 测试版','iOS beta','iOS テスト版'];
+    const expected=Array(3).fill(platform==='android'?'Android':'iOS');
     for(const [index,language]of ['zh','en','ja'].entries()){
       await page.evaluate(language=>setLanguage(language),language);
       assert.equal(await page.locator('[data-mobile-build-label]').textContent(),expected[index]);

@@ -56,8 +56,6 @@
     details.append(nodes.note,nodes.capabilities,nodes.error);
     nodes.error.removeAttribute("role");
     const title = document.createElement("div");title.className="media-output-title";
-    nodes.experimental = document.createElement("span");nodes.experimental.className="experimental-label";
-    nodes.experimental.hidden=root.dataset.mediaOutput==="settings";
     const sharedHelpId = {settings:"cast-info",room:"cast-dialog-info"}[root.dataset.mediaOutput];
     const sharedHelp = options.host && sharedHelpId && document.getElementById(sharedHelpId);
     if(sharedHelp){
@@ -67,8 +65,8 @@
       }
       sharedHelp.append(nodes.note,nodes.capabilities,nodes.error);
       nodes.help=sharedHelp.parentElement.querySelector("button");
-      title.append(nodes.heading,nodes.experimental,nodes.status);
-    }else title.append(nodes.heading,help,nodes.experimental,nodes.status);
+      title.append(nodes.heading,nodes.status);
+    }else title.append(nodes.heading,help,nodes.status);
     root.prepend(header);header.append(title,nodes.retry,nodes.targets);
     if(options.host&&root.dataset.mediaOutput==="settings"){
       // Reuse the existing scan/authorization action, including its platform
@@ -276,7 +274,6 @@
       }
       const phase = network || ["unsupported","error","probing","unverified","waiting"].includes(output.status) ? output.status : noDevice ? "notConnected" : "authorized";
       text(nodes.heading, t("mediaOutput.title"));
-      text(nodes.experimental,t("cast.experimental"));
       nodes.help.setAttribute("aria-label",t("common.moreInfo"));
       text(nodes.status, t(`mediaOutput.status.${["local","notConnected","authorized","probing","unverified","ready","unsupported","starting","streaming","paused","pausing","stopping","waiting","error","stopped"].includes(phase)?phase:"stopped"}`));
       if(waiting && ["song","cache","cache_failed"].includes(output.waiting_reason))

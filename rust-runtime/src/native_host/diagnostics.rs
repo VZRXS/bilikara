@@ -246,7 +246,7 @@ fn environment_for(
     let platform = &body["native_environment"];
     let mut system = json!({
         "generated_at":format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",date.year(),u8::from(date.month()),date.day(),date.hour(),date.minute(),date.second()),
-        "app_version":installed_version.unwrap_or("0.8.0 · bilikara beta"), "system":format!("{} {}",std::env::consts::OS,std::env::consts::ARCH),
+        "app_version":installed_version.unwrap_or("unknown"), "system":format!("{} {}",std::env::consts::OS,std::env::consts::ARCH),
         "python_implementation":"not applicable (Rust Native)","python_version":"", "frozen_bundle":cfg!(any(target_os="android", target_os="ios")),
         "browser":{"user_agent":safe_text(&body["browser"]["user_agent"]),"platform":safe_text(&body["browser"]["platform"])},
     });
@@ -264,7 +264,7 @@ fn environment_for(
             std::env::consts::ARCH
         ));
         system["app_version"] = json!(format!(
-            "{} ({}) · bilikara beta",
+            "{} ({})",
             safe_text(&platform["version_name"]),
             platform["version_code"].as_u64().unwrap_or(0)
         ));
@@ -697,7 +697,7 @@ fn markdown_text(result: &DiagnosticResult) -> Result<String, ApiError> {
         .and_then(|value| String::from_utf8(value).ok())
         .ok_or_else(|| ApiError::new(503, "diagnostics", "缺少已脱敏的原生状态"))?;
     Ok(format!(
-        "# bilikara beta · rust-native\n\n{}\n\n## Native runtime (sanitized)\n\n```json\n{}\n```\n",
+        "# bilikara · rust-native\n\n{}\n\n## Native runtime (sanitized)\n\n```json\n{}\n```\n",
         result.markdown, runtime
     ))
 }
@@ -1356,7 +1356,7 @@ mod tests {
     fn diagnostic_source_commit_preserves_platform_version_labels() {
         let commit = "0123456789abcdef0123456789abcdef01234567";
         for (label, origin) in [
-            ("0.9.0-dev (9000000) · bilikara beta", "declared"),
+            ("0.9.0-dev (9000000)", "declared"),
             ("0.9.0", "checkout"),
             ("dev", "checkout"),
         ] {

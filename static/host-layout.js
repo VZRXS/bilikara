@@ -46,11 +46,7 @@
   if (root.dataset.nativeHost !== "true") return;
   const mobileLabel = document.querySelector('.native-alpha-notice > [data-mobile-build-label]');
   if (mobileLabel && ['android', 'ios'].includes(root.dataset.hostPlatform)) {
-    const requestedChannel = root.dataset.hostChannel;
-    const channel = ['stable', 'beta', 'preview', 'development'].includes(requestedChannel)
-      ? requestedChannel : (root.dataset.hostPlatform === 'ios' ? 'beta' : 'stable');
-    const preview = ['beta', 'preview', 'development'].includes(channel);
-    const key = `mobile.${root.dataset.hostPlatform}${preview ? 'BetaLabel' : 'Label'}`;
+    const key = `mobile.${root.dataset.hostPlatform}Label`;
     mobileLabel.dataset.i18n = key;
     mobileLabel.textContent = t(key);
   }

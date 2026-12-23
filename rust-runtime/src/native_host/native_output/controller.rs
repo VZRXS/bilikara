@@ -206,11 +206,7 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
                 .any(|k| !matches!(k.as_str(), "target" | "experimental"))
                 || (target != "local" && body["experimental"] != true)
             {
-                return Err(failure(
-                    400,
-                    "output_experimental",
-                    "实验性电视输出需要明确确认",
-                ));
+                return Err(failure(400, "output_experimental", "电视输出需要明确确认"));
             }
             if app.native().local_output.busy {
                 return Err(busy());
