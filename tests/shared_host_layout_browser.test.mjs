@@ -201,22 +201,22 @@ test('Android semantic headings retain no visual track and tools keep their role
       const colors = await page.evaluate(() => {
         const button = document.querySelector('#android-host-dock [aria-current]');
         const current = getComputedStyle(button);
-        const sample = document.createElement('span'); sample.style.backgroundColor = 'var(--accent)'; document.body.append(sample);
+        const sample = document.createElement('span'); sample.style.backgroundColor = 'var(--accent-text)'; document.body.append(sample);
         const accent = getComputedStyle(sample).backgroundColor; sample.remove();
         return { color: current.color, background: getComputedStyle(button, '::before').backgroundColor,
           weight:current.fontWeight, height:button.getBoundingClientRect().height, accent };
       });
-      assert.equal(colors.color, colors.accent, theme + ' selected icon/text uses theme accent');
+      assert.equal(colors.color, colors.accent, theme + ' selected icon/text uses the readable theme accent');
       assert.equal(colors.background, 'rgba(0, 0, 0, 0)', 'selection has no filled tile');
       assert.equal(colors.weight, '700'); assert.ok(colors.height >= 44);
     }
     await page.locator('#android-open-settings').click();
-    // AGENTS §5.3: touch-first phone Settings keeps the compact pill type and
-    // shape but gives its maintenance tools a 44px target (30px on desktop).
+    // AGENTS §5.3: compact tools look the same on every platform; a separate
+    // layer gives coarse pointers their 44px target.
     assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the Android phone fixture is touch-first');
     for (const id of ['diagnostic-copy-button']) {
-      const tool = await page.locator('#' + id).evaluate(n => { const s = getComputedStyle(n); return [n.getBoundingClientRect().height, s.fontSize, s.fontWeight, s.borderRadius]; });
-      assert.deepEqual(tool, [44, '12px', '700', '999px'], id + ' is a compact settings tool with the phone touch target');
+      const tool = await page.locator('#' + id).evaluate(n => { const s = getComputedStyle(n); return [n.getBoundingClientRect().height, getComputedStyle(n, '::after').height, s.fontSize, s.fontWeight, s.borderRadius]; });
+      assert.deepEqual(tool, [30, '44px', '12px', '700', '999px'], id + ' is a compact settings tool with the phone touch target');
     }
     await page.locator('[data-android-page="playback"]').click();
     assert.equal(await page.locator('#presentation-settings').evaluate(n => Boolean(n.closest('.topbar'))), true);

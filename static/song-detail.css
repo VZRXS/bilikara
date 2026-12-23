@@ -257,7 +257,7 @@
 
 .song-detail-bilibili-link {
   align-self: flex-start;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: 13px;
   line-height: 1.4;
   overflow-wrap: anywhere;

@@ -172,7 +172,7 @@
   border: 1px solid var(--line);
 }
 .browse-search-bar .browse-search-cancel[hidden] { display: none; }
-.browse-search-bar.is-open .browse-search-form > button { color: var(--accent-deep); }
+.browse-search-bar.is-open .browse-search-form > button { color: var(--accent-text); }
 .browse-search-bar button:disabled { opacity: .55; cursor: default; }
 .browse-search-bar button:active:not(:disabled) { background: var(--remote-segmented-control-bg, var(--btn-secondary-bg)); }
 .browse-search-bar button:focus-visible {

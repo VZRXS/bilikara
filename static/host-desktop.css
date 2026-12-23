@@ -261,10 +261,10 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   line-clamp: 2;
   padding-right: 0;
 }
-/* ------------------------------------------------------ dark and blue themes
-   Dark: deeper page, more solid panels and secondary controls that stay
-   visible on settings groups. Blue: one cyan ramp instead of cyan + cobalt.
-   Accent hues of dark and all fonts are unchanged; light is untouched. */
+/* --------------------------------------------------------------- dark theme
+   Deeper page, more solid panels and secondary controls that stay visible on
+   settings groups. Accents and floating surfaces keep their shared owners,
+   accent-palette.css and ui-surfaces.css, in every theme. */
 :root[data-theme="dark"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
   --bg: #141110;
   --bg-middle: #110f0d;
@@ -281,13 +281,6 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   --toolbar-btn-border: 1px solid transparent;
   --chip-bg: rgba(246, 241, 235, 0.06);
   --input-bg: rgba(12, 10, 9, 0.55);
-  --modal-surface-rgb: 38, 33, 30;
-}
-:root[data-theme="blue"]:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) {
-  --accent: #22c6ee;
-  --accent-deep: #6fdcff;
-  --accent-soft: rgba(34, 198, 238, 0.13);
-  --accent-soft-hover: rgba(34, 198, 238, 0.2);
 }
 
 /* The playback-ambience setting is offered by the desktop Host only. */

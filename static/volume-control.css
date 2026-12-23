@@ -62,7 +62,7 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   text-align: right;
-  color: var(--accent-deep);
+  color: var(--accent-text);
   cursor: pointer;
 }
 
@@ -115,7 +115,8 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
   padding-inline: 8px;
 }
 .volume-adjust-popover [data-volume-close] {
-  position: static;
+  position: relative;
+  inset: auto;
   flex: 0 0 auto;
   margin-left: auto;
 }

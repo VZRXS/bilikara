@@ -139,3 +139,51 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);assert.deepEqual(commands,[]);
   if(evidence)writeFileSync(path.join(evidence,`${engine.name()}-measurements.json`),JSON.stringify(measurements,null,2));
 });
+
+// Remote opens in any phone browser. Without dvh support the panel used to lose
+// its bound: the header left the screen and nothing could scroll.
+for(const engine of [chromium,webkit])for(const dvh of [true,false])test(`${engine.name()} portrait Remote sheet keeps Collapse reachable ${dvh?'with':'without'} dvh support`,{timeout:120000,skip:process.platform!=='linux'},async t=>{
+  const home=mkdtempSync(path.join(tmpdir(),'bilikara-sheet-reach-'));
+  let browser,host;
+  t.after(async()=>{await browser?.close();await host?.close();rmSync(home,{recursive:true,force:true});});
+  for(const file of ['video.mp4','audio.m4a'])writeFileSync(path.join(home,file),'synthetic layout media');
+  host=await RunningHost.start(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha(),home,
+    [home,path.join(root,'static'),path.join(home,'video.mp4'),path.join(home,'audio.m4a'),'3'],isolatedEnvironment(home),true);
+  await host.api('/api/session-users/add',{name:'Fixture'});
+  browser=await engine.launch();
+  const context=await browser.newContext({viewport:{width:393,height:844},hasTouch:true,isMobile:engine===chromium,reducedMotion:'reduce'});
+  await context.addInitScript(()=>{localStorage.setItem('bilikara.update.automatic','false');localStorage.setItem('bilikara.ui.playback-restart-seen.remote.v1','true');});
+  await context.route('**/*',async r=>{
+    const url=new URL(r.request().url());
+    if(url.origin!==host.base)return r.abort();
+    if(dvh||!url.pathname.endsWith('.css'))return r.continue();
+    // An unknown unit is rejected at exactly the points where dvh would be.
+    const response=await r.fetch();return r.fulfill({response,body:(await response.text()).replace(/(\d)dvh/g,'$1xvh')});
+  });
+  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(host.base+'/remote');
+  await page.waitForFunction(()=>typeof state!=='undefined'&&state.data&&!state.remoteIdentityChecking);
+  await page.evaluate(async()=>applyRemoteIdentity(await apiPost('/api/remote-identity/register',{name:'Fixture',claim:true})));
+  await page.locator('#remote-identity-modal').waitFor({state:'hidden'});
+  for(const [width,height] of [[393,844],[360,640],[375,553],[320,480],[844,390]]) {
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>{if(!openPlaybackSheet({animate:false}))throw Error('sheet unavailable');});
+    await page.waitForFunction(()=>!state.playbackMetadataLayoutFrame&&!playbackSheetGesture?.active);
+    const result=await page.evaluate(()=>{
+      const body=elements.playbackSheetBody,collapse=elements.playbackSheetCollapse,card=document.querySelector('.playback-sheet-settings-card');
+      body.scrollTop=1e5;elements.playbackSheetSecondary.scrollTop=1e5;
+      const r=collapse.getBoundingClientRect(),b=body.getBoundingClientRect();
+      return {top:r.top,bottom:r.bottom,hit:collapse.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+        overflow:body.scrollHeight-body.clientHeight,panel:elements.playbackSheetPanel.getBoundingClientRect().top,
+        clearance:playbackSheetUsesTwoColumns()?10:b.bottom-card.getBoundingClientRect().bottom,cast:Boolean(document.querySelector('#playback-sheet [data-media-output="remote"]'))};
+    });
+    const detail=JSON.stringify({width,height,...result});
+    assert.ok(result.panel>=0&&result.top>=0&&result.bottom<=height&&result.hit,'the header stays on screen: '+detail);
+    assert.ok(result.clearance>=9.5,'the last setting keeps its bottom padding: '+detail);
+    if(height<=553&&width<700)assert.ok(result.overflow>0,'short portrait content really overflows: '+detail);
+    assert.equal(result.cast,false,'casting settings take no drawer space');
+    await page.locator('#playback-sheet-collapse').tap();
+    await page.locator('#playback-sheet').waitFor({state:'hidden'});
+  }
+  assert.deepEqual(errors,[]);
+});

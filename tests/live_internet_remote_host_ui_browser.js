@@ -855,7 +855,7 @@ async function runInternetRemoteHostGate(browser, baseUrl, screenshotPath) {
           successColor: "rgb(95, 202, 157)",
         },
         blue: {
-          restartBackground: "rgb(34, 198, 238)",
+          restartBackground: "rgb(0, 210, 255)",
           restartColor: "rgb(7, 28, 42)",
           successColor: "rgb(0, 255, 163)",
         },

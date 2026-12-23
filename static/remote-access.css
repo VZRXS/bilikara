@@ -9,8 +9,7 @@
   .player-panel:is(:fullscreen, .is-tauri-fullscreen) #player-fullscreen-remote-popover {
   --fullscreen-remote-qr-size: 128px;
   width: min(340px, max(240px, 38vw), calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-  max-height: calc(100vh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 96px);
-  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 96px);
+  max-height: calc(var(--legacy-vh, 1dvh) * 100 - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 96px);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -308,7 +307,7 @@
 }
 
 .remote-access-password strong {
-  color: var(--accent-deep);
+  color: var(--accent-text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -357,7 +356,7 @@
   user-select: text;
   -webkit-touch-callout: default;
   max-width: 100%;
-  color: var(--accent-deep);
+  color: var(--accent-text);
   line-height: 1.35;
   text-decoration-line: underline;
   text-decoration-thickness: 1px;

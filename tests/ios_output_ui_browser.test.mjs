@@ -235,7 +235,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     const geometry=()=>group.evaluate(n=>{
       const box=n.getBoundingClientRect(),entry=n.querySelector('#purek-open'),tool=entry.closest('.purek-scan-tool'),targets=n.querySelector('.media-output-targets');
       const e=entry.getBoundingClientRect(),w=tool.getBoundingClientRect(),g=targets.getBoundingClientRect(),s=getComputedStyle(entry);
-      return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::before').height,toolHeight:w.height,targetHeight:g.height,
+      return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::after').height,toolHeight:w.height,targetHeight:g.height,
         inside:[e,g].every(r=>r.left>=box.left-0.5&&r.right<=box.right+0.5),overlap:Math.min(e.right,g.right)>Math.max(e.left,g.left)&&Math.min(e.bottom,g.bottom)>Math.max(e.top,g.top)};
     });
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
@@ -247,9 +247,10 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       await unconnected(label);
       const g=await geometry();
       assert.ok(g.overflow<=1,`${label}: no horizontal overflow `+JSON.stringify(g));
-      assert.deepEqual(g.pill,[mobile?'44px':'30px','999px','12px'],`${label}: the entry keeps the compact settings-tool pill`);
-      assert.equal(g.hit,'44px',`${label}: the compact pill keeps its 44px hit region`);
-      assert.ok(g.toolHeight>=44&&g.targetHeight>=44,`${label}: entry row and switch keep 44px targets `+JSON.stringify(g));
+      assert.deepEqual(g.pill,['30px','999px','12px'],`${label}: the entry keeps the compact settings-tool pill`);
+      // The shared touch layer extends the target, not the shape, on coarse pointers.
+      if(mobile)assert.equal(g.hit,'44px',`${label}: the compact pill keeps its 44px hit region`);
+      assert.ok(g.toolHeight>=(mobile?44:30)&&g.targetHeight>=44,`${label}: entry row and switch keep 44px targets `+JSON.stringify(g));
       assert.equal(g.inside,true,`${label}: entry and switch stay inside the group`);assert.equal(g.overlap,false,`${label}: entry and switch do not overlap`);
     }
     await page.evaluate(()=>setLanguage('zh'));await settle(page);
@@ -327,9 +328,9 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
   for(const platform of ['desktop','android','ios'])test(`${engineName} ${platform}: the standalone pipeline test action is explicit and conditional [B5b R2]`,{
     skip:process.platform!=='linux',timeout:150000,
   },async t=>{
-    const {page}=await open(t,engine,platform),outputPosts=[],mobile=platform!=='desktop';let release=null,gate=null;
+    const {page}=await open(t,engine,platform),outputPosts=[],mobile=platform!=='desktop';let release=null,gate=null,posted=null;
     await page.route('**/api/player/output',async route=>{
-      const body=route.request().postDataJSON();outputPosts.push(body);if(gate)await gate;
+      const body=route.request().postDataJSON();outputPosts.push(body);posted?.();if(gate)await gate;
       const data=await page.evaluate(body=>{const d=structuredClone(state.data);d.state_revision++;
         Object.assign(d.media_output,{target:body.target,requested_target:body.target,status:body.target==='local'?'stopped':'streaming',busy:false,desired_playing:true});return d;},body);
       return route.fulfill({json:{ok:true,data}});
@@ -361,19 +362,22 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       const label=`${width}x${height} ${language}`;
       assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineTest')));
       const g=await group.evaluate(n=>{const a=n.querySelector('.media-output-pipeline-test'),r=a.getBoundingClientRect(),b=n.getBoundingClientRect(),s=getComputedStyle(a);
-        return {height:r.height,font:s.fontSize,radius:s.borderRadius,inside:r.left>=b.left-0.5&&r.right<=b.right+0.5,overflow:n.scrollWidth-n.clientWidth,textFits:a.scrollWidth<=a.clientWidth+1};});
-      assert.equal(g.height,mobile?44:30,`${label}: compact desktop / touch-safe phone action `+JSON.stringify(g));
+        return {height:r.height,hit:getComputedStyle(a,'::after').height,font:s.fontSize,radius:s.borderRadius,inside:r.left>=b.left-0.5&&r.right<=b.right+0.5,overflow:n.scrollWidth-n.clientWidth,textFits:a.scrollWidth<=a.clientWidth+1};});
+      assert.equal(g.height,30,`${label}: compact action on every platform `+JSON.stringify(g));
+      if(mobile)assert.equal(g.hit,'44px',`${label}: touch-safe target `+JSON.stringify(g));
       assert.deepEqual([g.font,g.radius],['12px','999px'],`${label}: shared compact tool typography and corners (AGENTS §5.3) `+JSON.stringify(g));
       assert.equal(g.inside,true,`${label}: stays inside the group`);assert.ok(g.overflow<=1&&g.textFits,`${label}: no overflow `+JSON.stringify(g));
       assert.equal(await toggle.isDisabled(),true,`${label}: the switch stays disabled`);
     }
     await page.evaluate(()=>setLanguage('zh'));await settle(page);
     // Busy guard: one request, disabled and aria-busy while pending; the switch never becomes the entry.
+    // The button turns busy before its request leaves the page.
+    const firstPost=new Promise(resolve=>posted=resolve);
     gate=new Promise(resolve=>release=resolve);
     await action.click();
     await page.waitForFunction(()=>document.querySelector('[data-media-output="settings"] .media-output-pipeline-test').getAttribute('aria-busy')==='true');
     assert.equal(await action.isDisabled(),true);assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.working')));
-    await action.dispatchEvent('click');await action.dispatchEvent('click');
+    await action.dispatchEvent('click');await action.dispatchEvent('click');await firstPost;
     assert.deepEqual(outputPosts,[{target:'native',experimental:true}],'duplicate activation is rejected while pending');
     assert.equal(await toggle.isDisabled(),true,'the switch stays disabled while the test starts');
     assert.equal(await page.locator('#purek-modal').isVisible(),false,'the test never opens Scan/Manage');

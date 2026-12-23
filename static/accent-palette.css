@@ -1,8 +1,10 @@
-/* Shared Host/Remote emphasis palette; deep is reserved for text and local states. */
+/* Shared Host/Remote emphasis palette. Deep is a fill and local-state color; on
+   dark surfaces it is not readable as text, so accent-colored text uses -text. */
 :root {
   --top-control-border: 1px solid rgba(87, 63, 43, 0.12);
   --accent: #d05a3f;
   --accent-deep: #a33621;
+  --accent-text: #a33621;
   --accent-soft: rgba(208, 90, 63, 0.12);
   --accent-soft-hover: rgba(208, 90, 63, 0.18);
 }
@@ -11,6 +13,7 @@
   --top-control-border: 1px solid rgba(246, 241, 235, 0.15);
   --accent: #e06c53;
   --accent-deep: #b24733;
+  --accent-text: #e57860;
   --accent-soft: rgba(224, 108, 83, 0.15);
   --accent-soft-hover: rgba(224, 108, 83, 0.22);
 }
@@ -19,6 +22,8 @@
   --top-control-border: 1px solid rgba(255, 255, 255, 0.1);
   --accent: #00d2ff;
   --accent-deep: #3a7bd5;
+  --accent-text: #6fdcff;
+  --on-accent: #071c2a;
   --accent-soft: rgba(0, 210, 255, 0.12);
   --accent-soft-hover: rgba(0, 210, 255, 0.2);
 }

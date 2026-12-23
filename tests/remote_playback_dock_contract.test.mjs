@@ -77,8 +77,12 @@ assert.ok(!contains("playback-sheet-progress-block", sheet));
 settings = sheet.match(new RegExp("<div class=\"playback-sheet-settings-card\">.*?</div>\\s*</section>\\s*</div>","s"))[0];
 assert.ok(contains("class=\"playback-sheet-secondary\" aria-label=\"设置\" data-i18n-aria-label=\"settings.title\"", sheet));
 assert.ok(!contains("playback-sheet-settings-title", sheet));
-assert.deepEqual(countOccurrences(settings, "class=\"remote-setting-panel\""), 4);
-assert.ok(sourceIndex(settings, 'data-media-output="remote"') < sourceIndex(settings, 'id="remote-av-sync-panel"'), 'network output belongs to the same settings group before AV delay');
+assert.deepEqual(countOccurrences(settings, "class=\"remote-setting-panel\""), 3);
+// Casting settings take no drawer space: the group lives in the top menu and
+// the drawer keeps a single conditional line.
+assert.ok(!contains('data-media-output="remote"', sheet));
+assert.ok(contains('data-media-output-notice', sheet));
+assert.ok(sourceIndex(this.markup, 'id="ktv-menu-content"') < sourceIndex(this.markup, 'data-media-output="remote"') && sourceIndex(this.markup, 'data-media-output="remote"') < sourceIndex(this.markup, 'id="remote-menu-leave"'), 'network output belongs to the menu casting group');
 for (const panel_id of iterableValues(["remote-av-sync-panel", "remote-volume-panel", "remote-key-shift-panel"])) {
 assert.ok(contains(("id=\"" + String(panel_id) + "\""), settings));
 }

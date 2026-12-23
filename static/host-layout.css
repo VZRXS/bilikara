@@ -390,13 +390,6 @@ html[data-host-layout="portrait"] .queue-current-next {
   html[data-host-layout="portrait"]:lang(en) .queue-current-requester { grid-column: 2 / -1; }
   html[data-host-layout="portrait"]:lang(en) .queue-current-actions { grid-column: 2 / -1; grid-row: 3; }
 }
-/* Match the requester's visual height without shrinking the touch target. */
-html[data-host-layout="portrait"] .queue-current-next::before {
-  content: "";
-  position: absolute;
-  inset: -8px 0;
-}
-
 /* Fixed positioning keeps both row menus out of list clipping without moving
    their DOM nodes or changing delegated actions. Geometry follows the trigger. */
 html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-content {
@@ -404,7 +397,7 @@ html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-cont
   inset: var(--row-menu-y, 0px) auto auto var(--row-menu-x, 0px);
   width: max-content;
   max-width: var(--row-menu-max-width, calc(100vw - 24px));
-  max-height: var(--row-menu-max-height, calc(100dvh - var(--mobile-dock-height) - 24px));
+  max-height: var(--row-menu-max-height, calc(var(--legacy-vh, 1dvh) * 100 - var(--mobile-dock-height) - 24px));
   box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
@@ -630,7 +623,7 @@ html[data-host-layout="portrait"] .android-host-dock {
   border-radius: inherit;
   transition: background-color 120ms ease;
 }
-.android-host-dock button[aria-current="page"] { color: var(--accent); font-weight: 700; }
+.android-host-dock button[aria-current="page"] { color: var(--accent-text); font-weight: 700; }
 .android-host-dock button[aria-current="page"]::before { background: transparent; }
 .android-host-dock button:active::before { background: var(--host-control-pressed-bg); }
 @media (prefers-reduced-transparency: reduce) {
@@ -820,7 +813,7 @@ html[data-host-layout="portrait"] .category-browser-tab-name {
   -webkit-text-stroke: 0;
 }
 html[data-host-layout="portrait"] .category-browser-tab.active { background: var(--accent-soft); border-color: var(--accent); }
-html[data-host-layout="portrait"] .category-browser-tab.active .category-browser-tab-name { color: var(--accent-deep); text-shadow: none; }
+html[data-host-layout="portrait"] .category-browser-tab.active .category-browser-tab-name { color: var(--accent-text); text-shadow: none; }
 html[data-native-host="true"][data-host-layout="portrait"] .app-shell .category-browser-tab-name {
   -webkit-text-stroke: 0;
   text-shadow: none;
@@ -1208,7 +1201,7 @@ html[data-native-host="true"][data-host-platform="ios"] .selection-modal {
 }
 html[data-host-platform="ios"] .selection-modal-card,
 html[data-host-platform="ios"] #binding-modal .selection-modal-card {
-  max-height: calc(100dvh - max(12px, var(--ios-safe-top)) - max(12px, var(--ios-safe-bottom), var(--mobile-ime-height, 0px)));
+  max-height: calc(var(--legacy-vh, 1dvh) * 100 - max(12px, var(--ios-safe-top)) - max(12px, var(--ios-safe-bottom), var(--mobile-ime-height, 0px)));
 }
 
 /* In-app fullscreen keeps the same media/DSP nodes. Release the mobile page
@@ -1250,7 +1243,7 @@ html[data-host-platform="ios"][data-ios-native-dock="true"] .selection-modal {
   padding-bottom: max(12px, var(--mobile-dock-height), var(--mobile-ime-height, 0px));
 }
 html[data-host-platform="ios"][data-ios-native-dock="true"] .selection-modal-card {
-  max-height: calc(100dvh - max(12px, var(--ios-safe-top)) - max(12px, var(--mobile-dock-height), var(--mobile-ime-height, 0px)));
+  max-height: calc(var(--legacy-vh, 1dvh) * 100 - max(12px, var(--ios-safe-top)) - max(12px, var(--mobile-dock-height), var(--mobile-ime-height, 0px)));
 }
 
 /* Playback retains its continuous page behind the floating dock. */
@@ -1322,12 +1315,6 @@ html[data-host-layout="portrait"] :is(.settings-workspace-body, .android-my-scro
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--settings-group-bg);
-}
-@media (pointer: coarse) {
-  html[data-host-layout="portrait"] :is(.settings-workspace-body, .android-my-scroll > .settings-section)
-    :is(button.settings-tool-button, button.cache-retry-current-button, button.cache-update-button, button.cache-data-reset-button) {
-    --cache-control-height: 44px;
-  }
 }
 html[data-host-layout="portrait"] .settings-section > .settings-section-card {
   padding: 0;

@@ -4,19 +4,21 @@
   --request-top-content-gap: 12px;
   --request-content-paint-inset: 2px;
   --remote-segmented-control-bg: rgba(67, 53, 41, 0.06);
-  --remote-segmented-control-idle-color: var(--muted);
+  --remote-segmented-control-idle-color: #655a51;
   --remote-segmented-control-active-bg: rgba(255, 255, 255, 0.95);
-  --remote-segmented-control-active-color: var(--accent-deep);
+  --remote-segmented-control-active-color: var(--accent-text);
   --remote-segmented-control-active-shadow: none;
   --remote-segmented-control-font-size: 16px;
 }
 :root[data-theme="dark"] {
   --remote-segmented-control-bg: rgba(246, 241, 235, 0.06);
-  --remote-segmented-control-active-bg: rgba(246, 241, 235, 0.15);
-  --remote-segmented-control-active-color: var(--accent);
+  --remote-segmented-control-idle-color: var(--muted);
+  --remote-segmented-control-active-bg: rgba(224, 108, 83, 0.24);
+  --remote-segmented-control-active-color: var(--ink);
 }
 :root[data-theme="blue"] {
   --remote-segmented-control-bg: rgba(255, 255, 255, 0.06);
+  --remote-segmented-control-idle-color: #93a2bb;
   --remote-segmented-control-active-bg: rgba(0, 210, 255, 0.18);
   --remote-segmented-control-active-color: var(--ink);
 }

@@ -243,7 +243,7 @@
   white-space: nowrap;
 }
 .result-pager [data-page-go], .result-pager-editor.is-editing .result-pager-total { display: none; }
-.result-pager-editor.is-editing [data-page-go] { display: block; color: var(--accent-deep); }
+.result-pager-editor.is-editing [data-page-go] { display: block; color: var(--accent-text); }
 .result-pager[aria-busy="true"] .result-pager-editor { opacity: .5; }
 .result-pager-announcement, .result-pager-exact {
   position: absolute;
