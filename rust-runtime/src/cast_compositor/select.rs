@@ -130,6 +130,11 @@ impl Session {
     pub(crate) fn restrict(&self, action: impl FnOnce(&mut Switches)) {
         self.with(|m| action(&mut m.switches));
     }
+    /// The GPU path broke: this output's remaining segments use system memory.
+    pub(crate) fn abandon_gpu(&self) {
+        self.restrict(|switches| switches.gpu = false);
+        self.recorder.gpu_abandoned();
+    }
     pub(crate) fn signature(&self) -> Option<Signature> {
         self.with(|m| m.signature)
     }

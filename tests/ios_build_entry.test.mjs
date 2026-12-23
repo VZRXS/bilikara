@@ -59,6 +59,7 @@ test('the declared source commit reaches the Cargo build that Xcode starts', () 
   const forwarded = env => iosInvocation('build', [], apple, env).args.filter(arg => /^env\.BILIKARA_/.test(arg));
   assert.deepEqual(forwarded({BILIKARA_SOURCE_COMMIT: sha}), [`env.BILIKARA_SOURCE_COMMIT = "${sha}"`]);
   assert.deepEqual(forwarded({BILIKARA_BUILD_CHECKOUT_COMMIT: sha}), [`env.BILIKARA_BUILD_CHECKOUT_COMMIT = "${sha}"`]);
+  assert.deepEqual(forwarded({BILIKARA_CAST_GPU_DEFAULT: 'on'}), ['env.BILIKARA_CAST_GPU_DEFAULT = "on"']);
   assert.deepEqual(forwarded({}), []);
   const cargoArgs = iosInvocation('build', [], apple, {BILIKARA_SOURCE_COMMIT: sha}).args;
   const result = spawnSync('cargo', ['metadata', '--manifest-path', 'rust/Cargo.toml', '--format-version', '1', '--no-deps', '--offline',

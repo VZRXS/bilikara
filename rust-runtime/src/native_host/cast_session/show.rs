@@ -932,8 +932,12 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
                     frame,
                     fps_milli: Some(self.fps_milli),
                 }),
+                gpu_api: facts.gpu_api,
+                gpu_fallback: facts.gpu_fallback,
+                gpu_lacks: facts.gpu_lacks,
+                gpu_adapter: facts.gpu_adapter,
                 decoder: (!facts.decoder.is_empty())
-                    .then(|| telemetry::Component::software_library(&facts.decoder)),
+                    .then(|| transcode_decoder(&facts.decoder, facts.gpu_api)),
                 ..Default::default()
             },
             self.opened,
@@ -943,13 +947,30 @@ impl TranscodeObserver for TranscodeRecorder<'_> {
     }
 }
 
-/// The encoder a transcode really used. The two system frameworks do not say
-/// here whether silicon did the work, only which mode was requested.
+/// The decoder a transcode really used: libavcodec's own, or the platform's
+/// behind it where the pictures arrived as textures. libavcodec asks both
+/// platforms for hardware there and accepts nothing else.
+fn transcode_decoder(name: &str, gpu_api: Option<&str>) -> telemetry::Component {
+    match gpu_api {
+        None => telemetry::Component::software_library(name),
+        Some(_) => telemetry::Component {
+            acceleration: "hardware",
+            evidence: "required_by_library",
+            vendor: None,
+            ..telemetry::Component::software_library(name)
+        },
+    }
+}
+
+/// The encoder a transcode really used. Media Foundation's hardware mode only
+/// lists transforms the system registered as hardware, and on a Mac
+/// libavcodec requires a hardware session; iOS offers no such statement.
 fn transcode_component(encoder: Encoder) -> telemetry::Component {
     let (acceleration, evidence) = match encoder {
         Encoder::Mpeg2 => ("software", "library"),
-        Encoder::MediaFoundationHardware => ("unknown", "hardware_mode_requested"),
+        Encoder::MediaFoundationHardware => ("hardware", "platform_flag"),
         Encoder::MediaFoundationSoftware => ("unknown", "software_mode_requested"),
+        Encoder::VideoToolbox if cfg!(target_os = "macos") => ("hardware", "required_by_library"),
         _ => ("unknown", "none"),
     };
     telemetry::Component {
@@ -1822,6 +1843,15 @@ impl Generator {
                 let failure = platform_failure
                     .into_inner()
                     .or_else(|| transcode.failure());
+                // The song continues in system memory, whatever broke on the
+                // GPU path; only the media's own faults leave it alone.
+                if transcode.last.borrow().gpu_api.is_some()
+                    && failure
+                        .as_ref()
+                        .is_none_or(|f| f.kind != FailureKind::Source)
+                {
+                    session.abandon_gpu();
+                }
                 Outcome::Failed(
                     match failure {
                         Some(failure) if failure.kind != FailureKind::Source => {
@@ -2219,7 +2249,10 @@ mod tests {
 
     #[test]
     fn an_encoder_that_only_fails_with_the_new_input_keeps_its_h264() {
-        let on = Switches { mf_nv12: true };
+        let on = Switches {
+            gpu: true,
+            mf_nv12: true,
+        };
         let session = |switches| Session::with_switches(telemetry::Recorder::new(false), switches);
         let asked = std::cell::RefCell::new(Vec::new());
         let encoder = |works: fn(Switches) -> bool| {
@@ -2408,12 +2441,30 @@ mod tests {
         const HARDWARE_NV12: u32 = 1;
         const HARDWARE_I420: u32 = 2;
         const SOFTWARE_I420: u32 = 4;
+        const TEXTURE: u32 = 8;
+        const EVERY: u32 = 15;
+        /// `TEST_GPU_*` of the stand-in backend.
+        const FINE: u32 = 0;
+        const DECODER_FALLS_BACK: u32 = 3;
+        const DEVICE_LOST: u32 = 7;
+        const NO_MEMORY: u32 = 8;
+        const NEVER_DONE: u32 = 10;
         fn accept(&self, encoders: u32) {
             type Set = unsafe extern "C" fn(u32);
             // SAFETY: only the same-build test companion exports it.
             unsafe {
                 let set: Set = std::mem::transmute(self.0.test_symbol(c"bm_test_l2_v1"));
                 set(encoders);
+            }
+        }
+        /// Adds a GPU that breaks this way after so many more pictures.
+        /// Returns how many requests have opened it.
+        fn gpu(&self, fault: u32, after: u32) -> u32 {
+            type Set = unsafe extern "C" fn(u32, u32) -> u32;
+            // SAFETY: as above.
+            unsafe {
+                let set: Set = std::mem::transmute(self.0.test_symbol(c"bm_test_l2_gpu_v1"));
+                set(fault, after)
             }
         }
     }
@@ -2880,7 +2931,10 @@ mod tests {
                 (2, Script::Still),
                 (true, true),
                 TranscodeOptions {
-                    switches: Switches { mf_nv12 },
+                    switches: Switches {
+                        mf_nv12,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             );
@@ -2920,6 +2974,110 @@ mod tests {
         );
         assert_eq!(encoder(&silent), "media_foundation_software");
         assert_eq!(encoder(&chosen), "media_foundation_hardware");
+    }
+
+    /// The whole way of a texture: request, companion, muxer and report. Its
+    /// GPU is a stand-in, so this says nothing about a real driver.
+    #[test]
+    #[ignore = "requires the same-build cast companion"]
+    fn a_gpu_composed_song_is_reported_and_keeps_every_byte() {
+        let probe = media::probe().unwrap();
+        let system = StandIn(&probe);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/native_host/cast_session/fixtures");
+        let inputs = ["keyframes-30s.mp4", "audio-30s.m4a"].map(|name| fixtures.join(name));
+        let run = |gpu| {
+            measured(
+                &probe,
+                (
+                    TranscodeCodec::H264,
+                    CompositeSource::Play,
+                    [&inputs[0], &inputs[1]],
+                ),
+                (240, 136),
+                (0, 2_000_000),
+                // Entering cards change small parts of the overlay.
+                (3, Script::Moving),
+                (true, true),
+                TranscodeOptions {
+                    stall_ms: 2_000,
+                    switches: Switches { gpu, mf_nv12: true },
+                    ..Default::default()
+                },
+            )
+        };
+        system.accept(StandIn::EVERY);
+        let opened = system.gpu(StandIn::FINE, 0);
+        let (result, memory, before, _) = run(false);
+        result.unwrap();
+        assert_eq!(before.gpu_api, None);
+        assert_eq!(before.gpu_fallback, None, "nobody asked");
+        assert_eq!(system.gpu(StandIn::FINE, 0), opened, "off means untouched");
+
+        let (result, ts, report, failure) = run(true);
+        result.unwrap();
+        assert_eq!(failure, None);
+        assert!(ts == memory, "the same pictures in the same stream");
+        assert_eq!(
+            (report.gpu_api, report.gpu_fallback, report.gpu_adapter),
+            (Some("d3d11_warp"), None, Some([0x1414, 0x8c]))
+        );
+        assert_eq!(report.frame_storage, Some("d3d11_texture"));
+        assert_eq!(report.frame_reusable, Some("after_encoded_packet"));
+        assert!(report.frame_faults.is_empty(), "{:?}", report.frame_faults);
+        let input = report.input.as_ref().unwrap();
+        assert_eq!((input.width, input.height), (160, 90));
+        assert!(input.stored.is_some(), "the texture is larger");
+        assert_eq!(report.decoder.as_ref().unwrap().acceleration, "hardware");
+        for stage in ["overlay_upload", "compose", "gpu_wait", "encode"] {
+            assert!(report.timings[stage].is_some(), "{stage}");
+        }
+        assert_eq!(
+            (report.timings["scale"], report.timings["submit"]),
+            (None, None)
+        );
+        let copies = report.counters.copies;
+        for kind in [
+            CopyKind::Picture,
+            CopyKind::PictureUpload,
+            CopyKind::PictureReadback,
+        ] {
+            assert_eq!(copies.get(kind).unwrap().count, 0, "{kind:?}: known, none");
+        }
+        assert_eq!(copies.get(CopyKind::PictureGpu).unwrap().count, 60);
+        assert!(copies.get(CopyKind::OverlayUpload).unwrap().bytes > 0);
+        assert_eq!(copies.get(CopyKind::EncoderInput), None);
+        assert_eq!(report.system_copies, Some("unknown"));
+
+        // Nothing usable at the start costs only the GPU.
+        for (encoders, fault, reason) in [
+            (StandIn::EVERY, StandIn::DECODER_FALLS_BACK, "decoder"),
+            (StandIn::EVERY & !StandIn::TEXTURE, StandIn::FINE, "encoder"),
+        ] {
+            system.accept(encoders);
+            system.gpu(fault, 0);
+            let (result, ts, report, failure) = run(true);
+            result.unwrap();
+            assert_eq!(failure, None);
+            assert!(ts == memory, "{reason}");
+            assert_eq!((report.gpu_api, report.gpu_fallback), (None, Some(reason)));
+            assert_eq!(report.frame_storage, Some("cpu_planes"));
+            assert_eq!(report.decoder.unwrap().acceleration, "software");
+        }
+        // Later it is a typed failure, never the song's.
+        for (fault, kind) in [
+            (StandIn::DEVICE_LOST, FailureKind::GpuContextLost),
+            (StandIn::NEVER_DONE, FailureKind::GpuContextLost),
+            (StandIn::NO_MEMORY, FailureKind::Resources),
+        ] {
+            system.accept(StandIn::EVERY);
+            system.gpu(fault, 20);
+            let (result, ts, _, failure) = run(true);
+            assert!(result.is_err());
+            assert!(!ts.is_empty() && memory.starts_with(&ts), "{kind:?}");
+            let failure = failure.unwrap();
+            assert_eq!((failure.kind, failure.side), (kind, CodecSide::Pipeline));
+        }
     }
     /// What the companion can say about its copies, and what it must not.
     fn assert_copies(report: &telemetry::Report, (width, height): (u32, u32)) {

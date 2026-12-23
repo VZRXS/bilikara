@@ -50,6 +50,9 @@ static int test_write_trailer(AVFormatContext *s) {
 #define avcodec_open2 test_open_codec
 #define avcodec_send_frame test_send_frame
 #define avcodec_receive_packet test_receive_packet
+#define avcodec_receive_frame test_receive_frame
+#define avcodec_get_hw_config test_hw_config
+#define av_hwframe_get_buffer test_frame_buffer
 #include "probe.c"
 #undef av_read_frame
 #undef av_interleaved_write_frame
@@ -60,6 +63,9 @@ static int test_write_trailer(AVFormatContext *s) {
 #undef avcodec_open2
 #undef avcodec_send_frame
 #undef avcodec_receive_packet
+#undef avcodec_receive_frame
+#undef avcodec_get_hw_config
+#undef av_hwframe_get_buffer
 #include <assert.h>
 #include <stdio.h>
 
@@ -303,8 +309,11 @@ static L2Run l2_run(const BmL2Request *q) {
         run.size += in.packet->size; ++run.packets;
     }
     live_close(&in);
+    test_gpu_complete_late();
+    assert(!test_outputs && !test_decoded);
     return run;
 }
+static struct { uint32_t count; BmPanel panel[BM_L2_PANELS]; } l2_test_panels;
 static int32_t l2_test_overlay(void *opaque, uint64_t *generation, uint8_t *rgba, uint32_t width, uint32_t height, BmOverlayRegions *regions) {
     const uint64_t shown = ++*(uint64_t *)opaque / 5 + 1; /* a new image every five pictures */
     (void)height;
@@ -316,6 +325,7 @@ static int32_t l2_test_overlay(void *opaque, uint64_t *generation, uint8_t *rgba
         p[0] = p[3] / 2; p[1] = (uint8_t)(p[3] * j / 40); p[2] = p[3];
     }
     if (*generation) { regions->damaged = regions->visible = 1; regions->damage[0] = regions->content[0] = box; }
+    regions->panels = l2_test_panels.count; memcpy(regions->panel, l2_test_panels.panel, sizeof(regions->panel));
     *generation = shown;
     return BM_OK;
 }
@@ -378,6 +388,219 @@ static void l2_encoder_tests(void) {
         av_free(run.bytes);
     }
     q.sps = 0;
+    test_l2 = (TestL2){0};
+}
+/* Backdrop filters are checked like every other region of an overlay. */
+static void l2_panel_tests(void) {
+    const BmPanel good = {.area = {4, 6, 40, 20}, .box = {4.5f, 6.25f, 39.5f, 19.75f}, .corner = 9.875f, .sigma = 3, .saturation = 1.2f, .opacity = 1};
+    BmPanel p[BM_L2_PANELS + 1];
+    for (int n = 0; n <= BM_L2_PANELS; ++n) {
+        p[n] = good;
+        p[n].area.y += 20u * n; p[n].box[1] += 20.f * n; /* one below the other */
+    }
+    assert(l2_valid_panels(p, 0, 64, 86) && l2_valid_panels(p, BM_L2_PANELS, 64, 86));
+    assert(!l2_valid_panels(p, BM_L2_PANELS, 64, 84)); /* the last one leaves the image */
+    assert(!l2_valid_panels(p, BM_L2_PANELS + 1, 64, 200));
+    p[1] = p[0];
+    assert(!l2_valid_panels(p, 2, 64, 86)); /* on top of each other */
+#define WITH(field, value) do { p[0] = good; p[0].field = (value); } while (0)
+#define REFUSED(field, value) do { WITH(field, value); assert(!l2_valid_panels(p, 1, 64, 86)); } while (0)
+#define ACCEPTED(field, value) do { WITH(field, value); assert(l2_valid_panels(p, 1, 64, 86)); } while (0)
+    REFUSED(area.x, 5); REFUSED(area.width, 0); REFUSED(area.width, 62); REFUSED(area.height, 18);
+    REFUSED(box[0], 3.9f); REFUSED(box[1], NAN); REFUSED(box[2], 0); REFUSED(box[2], 40); REFUSED(box[3], -1); REFUSED(box[3], INFINITY);
+    REFUSED(corner, -1); REFUSED(corner, 10); REFUSED(corner, NAN); ACCEPTED(corner, 0);
+    REFUSED(sigma, -1); REFUSED(sigma, INFINITY); REFUSED(sigma, NAN); ACCEPTED(sigma, 0);
+    REFUSED(saturation, -.5f); REFUSED(saturation, NAN); ACCEPTED(saturation, 0);
+    REFUSED(opacity, 1.01f); REFUSED(opacity, -.1f); REFUSED(opacity, NAN); ACCEPTED(opacity, 0);
+#undef ACCEPTED
+#undef REFUSED
+#undef WITH
+}
+
+/* A short MP4 of distinct pictures at 30 fps, written beside the program. */
+static void l2_test_movie(const char *path, int width, int height, int count, int full) {
+    AVFormatContext *out = NULL;
+    AVStream *stream;
+    TestBits bits = {.data = av_mallocz(256)};
+    uint8_t *sets = av_mallocz(256);
+    assert(bits.data && sets && avformat_alloc_output_context2(&out, NULL, "mp4", path) >= 0 && (stream = avformat_new_stream(out, NULL)));
+    stream->codecpar->codec_type = AVMEDIA_TYPE_VIDEO; stream->codecpar->codec_id = AV_CODEC_ID_H264;
+    stream->codecpar->width = width; stream->codecpar->height = height;
+    stream->codecpar->extradata = sets;
+    stream->codecpar->extradata_size = (int)(test_parameter_sets(sets, &bits, 100u << 8 | 40, width, height, full) - sets);
+    stream->time_base = (AVRational){1, 30000}; stream->avg_frame_rate = (AVRational){30, 1};
+    assert(avio_open(&out->pb, path, AVIO_FLAG_WRITE) >= 0 && avformat_write_header(out, NULL) >= 0);
+    for (int n = 0; n < count; ++n) {
+        AVFrame *f = l2_test_picture(width, height, n * 3);
+        f->pts = n; f->color_range = full ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+        AVPacket *p = test_encode(100u << 8 | 40, (uint32_t)n, f);
+        av_packet_rescale_ts(p, (AVRational){1, 30}, stream->time_base);
+        assert(av_write_frame(out, p) >= 0);
+        av_packet_free(&p); av_frame_free(&f);
+    }
+    assert(av_write_trailer(out) >= 0);
+    avio_closep(&out->pb); avformat_free_context(out); av_free(bits.data);
+}
+static int l2_test_open(const char *path) {
+#ifdef _WIN32
+    const int fd = open(path, _O_RDONLY | _O_BINARY);
+#else
+    const int fd = open(path, O_RDONLY);
+#endif
+    assert(fd >= 0);
+    return fd;
+}
+static void l2_gpu_tests(void) {
+    static const char *path = "test_shim.mp4";
+    int flag = 0;
+    uint64_t asked = 0;
+    BmL2Request q = {
+        .l1.live.video = {.cancelled = cancelled, .opaque = &flag}, .kind = BM_L2_H264, .bit_rate = 1000000,
+        .fps_num = 30, .fps_den = 1, .end_us = 10000000, .stall_ms = 5000, .overlay_opaque = &asked,
+    };
+    const uint32_t every = TEST_L2_HARDWARE_TEXTURE | TEST_L2_HARDWARE_NV12 | TEST_L2_HARDWARE_I420 | TEST_L2_SOFTWARE_I420;
+    /* Every picture equals the one composed in system memory. */
+    const struct { int width, height, full, out_width, out_height; uint32_t fps, crop, delay, delay_us; int64_t start_us; int overlay; } same[] = {
+        {64, 48, 0, 64, 48, 30, 0, 0, 0, 0, 0},      {64, 48, 0, 64, 48, 30, 0, 3, 0, 0, 1},
+        {64, 48, 0, 98, 54, 30, 2, 7, 0, 400000, 1}, {98, 54, 1, 64, 48, 30, 0, 1, 0, 0, 1},
+        {64, 48, 1, 64, 48, 15, 4, 2, 0, 0, 1},      {64, 48, 0, 64, 48, 30, 0, 0, 25000, 0, 1},
+    };
+    L2Run reference = {0};
+    for (unsigned n = 0; n < sizeof(same) / sizeof(same[0]); ++n) {
+        av_free(reference.bytes);
+        l2_test_movie(path, same[n].width, same[n].height, 40, same[n].full);
+        q.l1.live.video.fd = l2_test_open(path);
+        q.l1.live.start_us = same[n].start_us; q.fps_num = same[n].fps;
+        q.width = same[n].out_width; q.height = same[n].out_height; q.overlay = same[n].overlay ? l2_test_overlay : NULL;
+        test_l2 = (TestL2){.encoders = every, .gpu = 1, .delay = same[n].delay};
+        asked = 0;
+        q.allow = BM_L2_ALLOW_NV12;
+        reference = l2_run(&q);
+        assert(!reference.status && !reference.error && reference.packets && !test_l2_seen.gpu_opened);
+        test_l2.crop = same[n].crop; test_l2.delay_us = same[n].delay_us;
+        asked = 0;
+        q.allow = BM_L2_ALLOW_NV12 | BM_L2_ALLOW_GPU;
+        L2Run run = l2_run(&q);
+        assert(!run.status && !run.error && !run.result.fault && !run.result.gpu_fallback);
+        assert(test_l2_seen.opened == TEST_L2_HARDWARE_TEXTURE && test_l2_seen.composed == (unsigned)run.packets);
+        assert(run.result.encoder == BM_L2_ENCODER_MF_HARDWARE && test_l2_seen.most_outputs <= L2_GPU_OUTPUTS + 1);
+        /* What is said about the pictures: a larger texture around the decoded
+         * one, and no copy through memory on the way to the encoder. */
+        const BmFrame *in = &run.result.input, *out = &run.result.output;
+        assert(in->storage == BM_FRAME_D3D11_TEXTURE && in->format == BM_PIXEL_NV12 && in->range == (same[n].full ? BM_RANGE_FULL : BM_RANGE_LIMITED));
+        assert(in->width % 16 == 0 && in->height > (uint32_t)same[n].height && in->visible.x == same[n].crop && in->visible.y == same[n].crop);
+        assert(in->visible.width == (uint32_t)same[n].width && in->visible.height == (uint32_t)same[n].height);
+        assert(out->storage == BM_FRAME_D3D11_TEXTURE && out->format == BM_PIXEL_NV12 && out->range == BM_RANGE_LIMITED);
+        assert(out->width == q.width && out->height == q.height && out->pts_us == reference.result.output.pts_us);
+        assert(run.result.gpu_api == BM_L2_GPU_D3D11_WARP && run.result.gpu_vendor == 0x1414 && run.result.gpu_device == 0x8c);
+        const uint32_t counted = run.result.counted, known = 1u << BM_COPY_PICTURE | 1u << BM_COPY_UPLOAD | 1u << BM_COPY_READBACK;
+        const BmTransfer *moved = run.result.copies;
+        assert((counted & known) == known && !(counted & 1u << BM_COPY_ENCODER) && !moved[BM_COPY_ENCODER].count);
+        assert(!moved[BM_COPY_PICTURE].count && !moved[BM_COPY_UPLOAD].count && !moved[BM_COPY_READBACK].count);
+        assert(counted & 1u << BM_COPY_GPU && moved[BM_COPY_GPU].count == (unsigned)run.packets);
+        assert(moved[BM_COPY_OVERLAY_UPLOAD].count == run.result.overlays && test_l2_seen.uploads == run.result.overlays);
+        assert(moved[BM_COPY_OVERLAY_UPLOAD].bytes * 4 == run.result.converted_pixels * L2_GPU_OVERLAY_BYTES);
+        assert(run.packets == reference.packets && run.size == reference.size && !memcmp(run.bytes, reference.bytes, run.size));
+        av_free(run.bytes);
+        /* A backend hears about the backdrop filters of the overlay it draws,
+         * and a wrong one ends the request. */
+        if (same[n].overlay) {
+            l2_test_panels.panel[0] = (BmPanel){.area = {8, 6, 20, 18}, .box = {8, 6, 20, 18}, .corner = 4, .sigma = 2, .saturation = 1, .opacity = 1};
+            l2_test_panels.count = 1; asked = 0;
+            run = l2_run(&q);
+            assert(!run.status && !run.error && test_l2_seen.panels == 1);
+            av_free(run.bytes);
+            l2_test_panels.panel[0].box[2] = 21; asked = 0;
+            run = l2_run(&q);
+            assert(!run.status && run.error == AVERROR_INVALIDDATA && !run.packets && !test_l2_seen.composed);
+            av_free(run.bytes);
+            l2_test_panels.count = 0;
+        }
+        close(q.l1.live.video.fd);
+    }
+    av_free(reference.bytes);
+
+    l2_test_movie(path, 64, 48, 40, 0);
+    q.l1.live.start_us = 0; q.fps_num = 30; q.width = 98; q.height = 54; q.overlay = l2_test_overlay;
+    test_l2 = (TestL2){.encoders = every, .gpu = 1};
+    asked = 0;
+    q.l1.live.video.fd = l2_test_open(path);
+    q.allow = BM_L2_ALLOW_NV12;
+    reference = l2_run(&q);
+    assert(!reference.status && reference.packets == 40);
+    /* Whatever is missing at the start, the request runs in system memory,
+     * byte for byte as if the GPU had never been asked for. */
+    const struct { uint32_t fault, encoders, published, source, reason, used, opened; } fallbacks[] = {
+        {TEST_GPU_ABSENT, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_UNAVAILABLE, TEST_L2_HARDWARE_NV12, 0},
+        {TEST_GPU_NO_DECODER, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_DECODER, TEST_L2_HARDWARE_NV12, 1},
+        {TEST_GPU_SOFTWARE_DECODER, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_DECODER, TEST_L2_HARDWARE_NV12, 1},
+        {TEST_GPU_DEEP_DECODER, every, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_DECODER, TEST_L2_HARDWARE_NV12, 1},
+        /* No encoder takes the textures: the same one in system memory. */
+        {TEST_GPU_FINE, every & ~TEST_L2_HARDWARE_TEXTURE, 0, BM_L2_SOURCE_PLAY, BM_L2_GPU_ENCODER, TEST_L2_HARDWARE_NV12, 1},
+        /* The published stream comes from an encoder that reads no texture. */
+        {TEST_GPU_FINE, every, BM_L2_ENCODER_MF_SOFTWARE, BM_L2_SOURCE_PLAY, BM_L2_GPU_UNSUITABLE, TEST_L2_SOFTWARE_I420, 0},
+        /* Still pictures are composed once and stay in system memory. */
+        {TEST_GPU_FINE, every, BM_L2_ENCODER_MF_HARDWARE, BM_L2_SOURCE_HOLD, 0, TEST_L2_HARDWARE_NV12, 0},
+        {TEST_GPU_FINE, every, BM_L2_ENCODER_MF_HARDWARE, BM_L2_SOURCE_BLANK, 0, TEST_L2_HARDWARE_NV12, 0},
+    };
+    for (unsigned n = 0; n < sizeof(fallbacks) / sizeof(fallbacks[0]); ++n) {
+        test_l2 = (TestL2){.encoders = fallbacks[n].encoders, .gpu = 1, .fault = fallbacks[n].fault};
+        q.encoder = fallbacks[n].published; q.source = fallbacks[n].source;
+        q.end_us = q.source == BM_L2_SOURCE_PLAY ? 10000000 : 1000000;
+        asked = 0; q.allow = BM_L2_ALLOW_NV12;
+        L2Run plain = l2_run(&q);
+        assert(!plain.status && !plain.error && plain.packets == (q.source == BM_L2_SOURCE_PLAY ? 40 : 30));
+        asked = 0;
+        q.allow = BM_L2_ALLOW_NV12 | BM_L2_ALLOW_GPU;
+        L2Run run = l2_run(&q);
+        assert(!run.status && !run.error && !run.result.fault && run.result.gpu_fallback == fallbacks[n].reason);
+        assert(run.result.gpu_lacks == (fallbacks[n].fault == TEST_GPU_ABSENT ? BM_L2_LACKS_SHADERS : 0));
+        assert(test_l2_seen.opened == fallbacks[n].used && test_l2_seen.gpu_opened == fallbacks[n].opened && !test_l2_seen.composed);
+        assert(run.packets == plain.packets && run.size == plain.size && !memcmp(run.bytes, plain.bytes, run.size));
+        /* Nor does the description keep anything of the attempt. */
+        assert(!run.result.gpu_api && run.result.input.storage == plain.result.input.storage && run.result.output.format == plain.result.output.format);
+        assert(run.result.counted == plain.result.counted && !memcmp(run.result.copies, plain.result.copies, sizeof(plain.result.copies)));
+        av_free(plain.bytes); av_free(run.bytes);
+    }
+    /* A published encoder is never replaced by another one that reads textures. */
+    q.source = BM_L2_SOURCE_PLAY; q.end_us = 10000000; q.encoder = BM_L2_ENCODER_VIDEOTOOLBOX;
+    test_l2 = (TestL2){.encoders = every, .gpu = 1};
+    asked = 0;
+    L2Run other = l2_run(&q);
+    assert(!other.status && !other.error && other.result.gpu_fallback == BM_L2_GPU_ENCODER && !test_l2_seen.composed);
+    av_free(other.bytes);
+    q.encoder = 0;
+
+    /* Afterwards a failure ends the segment with its own cause. Everything
+     * delivered before it is unchanged, and nothing stays allocated. */
+    const struct { uint32_t fault, delay, code; int error; } faults[] = {
+        {TEST_GPU_UPLOAD_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL},
+        {TEST_GPU_COMPOSE_LOST, 2, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL},
+        {TEST_GPU_FINISH_LOST, 0, BM_L2_FAULT_DEVICE, AVERROR_EXTERNAL},
+        {TEST_GPU_COMPOSE_MEMORY, 0, BM_L2_FAULT_RESOURCES, AVERROR(ENOMEM)},
+        {TEST_GPU_POOL_EMPTY, 3, BM_L2_FAULT_RESOURCES, AVERROR(ENOMEM)},
+        {TEST_GPU_SOFTWARE_DECODER, 0, BM_L2_FAULT_DEVICE, AVERROR_INVALIDDATA},
+        {TEST_GPU_LATE, 2, BM_L2_FAULT_DEVICE, AVERROR(ETIMEDOUT)},
+        {TEST_GPU_CANCELLED, 1, 0, AVERROR_EXIT},
+        /* An encoder that keeps every texture is stuck, not out of memory. */
+        {TEST_GPU_FINE, 40, BM_L2_FAULT_TIMEOUT, AVERROR(ETIMEDOUT)},
+    };
+    for (unsigned n = 0; n < sizeof(faults) / sizeof(faults[0]); ++n) for (unsigned at = 0; at < 20; at += 5) {
+        if (faults[n].fault == TEST_GPU_FINE && at) break;
+        test_l2 = (TestL2){.encoders = every, .gpu = 1, .delay = faults[n].delay, .fault = faults[n].fault, .fault_at = at, .cancel = &flag};
+        if (faults[n].fault == TEST_GPU_SOFTWARE_DECODER) ++test_l2.fault_at;
+        q.stall_ms = 50; flag = 0; asked = 0;
+        L2Run run = l2_run(&q);
+        assert(!run.status && run.error == faults[n].error && run.result.fault == faults[n].code && !run.result.gpu_fallback);
+        /* Twenty waits of a millisecond are the stand-in's whole patience. */
+        assert(test_l2_seen.waits == (faults[n].fault == TEST_GPU_LATE || faults[n].fault == TEST_GPU_CANCELLED ? 20u : 0));
+        assert(run.packets == FFMAX(0, (int)test_l2_seen.composed - (int)faults[n].delay));
+        assert(run.size < reference.size && (!run.size || !memcmp(run.bytes, reference.bytes, run.size)));
+        av_free(run.bytes);
+    }
+    close(q.l1.live.video.fd);
+    remove(path);
+    av_free(reference.bytes);
     test_l2 = (TestL2){0};
 }
 
@@ -545,6 +768,12 @@ done:
 
 /* The stand-in encoders of test_l2.c for the runs that follow; 0 ends it. */
 BM_EXPORT void bm_test_l2_v1(uint32_t encoders) { test_l2 = (TestL2){.encoders = encoders}; }
+/* Adds the stand-in GPU, which fails with TEST_GPU_* after so many more
+ * pictures. Returns how often a request has opened it so far. */
+BM_EXPORT uint32_t bm_test_l2_gpu_v1(uint32_t fault, uint32_t after) {
+    test_l2.gpu = 1; test_l2.fault = fault; test_l2.fault_at = test_l2_seen.composed + after;
+    return test_l2_seen.gpu_opened;
+}
 
 int main(void) {
     BmEarInfo ear_info;
@@ -646,6 +875,8 @@ int main(void) {
     l1_history_tests();
     l2_layout_tests();
     l2_encoder_tests();
-    puts("shim: 6 groups passed (error mapping, negotiation, cancellation/cleanup, subordinate-open denial, bounded L1 PCM history, L2 encoder choice and layout with a stand-in encoder)");
+    l2_panel_tests();
+    l2_gpu_tests();
+    puts("shim: 6 groups passed (error mapping, negotiation, cancellation/cleanup, subordinate-open denial, bounded L1 PCM history, L2 encoder choice, layout and GPU lifetime with stand-ins)");
     return 0;
 }

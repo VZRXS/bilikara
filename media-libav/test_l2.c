@@ -1,32 +1,62 @@
 /* Test-only stand-ins for the L2 components this machine cannot run. The
  * system's "h264_mf" becomes an I_PCM H.264 writer: every picture is an IDR
  * picture that carries its samples unchanged, so the bytes of two runs are
- * equal exactly when their pictures are. This is evidence about the choice
- * and handling of an encoder, not about any real one. */
+ * equal exactly when their pictures are. The GPU backend draws in ordinary
+ * memory and fails on request. This is evidence about the choice, lifetime
+ * and failure handling of such components, not about any real one. */
+#include "composite_gpu.h"
 #include <libavcodec/avcodec.h>
 #include <libavutil/avassert.h>
 #include <libavutil/dict.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/time.h>
 
 /* What an opened stand-in was asked for. */
 #define TEST_L2_HARDWARE_NV12 1u
 #define TEST_L2_HARDWARE_I420 2u
 #define TEST_L2_SOFTWARE_I420 4u
+#define TEST_L2_HARDWARE_TEXTURE 8u
+/* What fails, once `fault_at` pictures are done. */
+enum {
+    TEST_GPU_FINE, TEST_GPU_ABSENT, TEST_GPU_NO_DECODER, TEST_GPU_SOFTWARE_DECODER, TEST_GPU_DEEP_DECODER,
+    TEST_GPU_UPLOAD_LOST, TEST_GPU_COMPOSE_LOST, TEST_GPU_FINISH_LOST, TEST_GPU_COMPOSE_MEMORY,
+    TEST_GPU_POOL_EMPTY, TEST_GPU_LATE, TEST_GPU_CANCELLED,
+};
 typedef struct {
     uint32_t encoders; /* TEST_L2_* that open; 0 leaves the real registry alone */
     uint32_t sps;      /* 0xPPLL they write, 0: High 4.0 */
     uint32_t delay;    /* pictures kept inside before the first packet */
+    uint32_t delay_us; /* and time until a picture's packet is out */
+    uint32_t gpu;      /* the backend exists */
+    uint32_t fault, fault_at;
+    uint32_t crop;     /* left and top cropping of decoded textures */
+    int *cancel;
 } TestL2;
 typedef struct {
     uint32_t tried, order[8]; /* every open, as TEST_L2_* */
     uint32_t opened;          /* the last one that succeeded */
     uint32_t pictures;
+    uint32_t gpu_opened, composed, decoded, uploads, waits;
+    uint32_t most_outputs;    /* textures of the output pool in use at once */
+    uint32_t panels;          /* of the picture composed last */
 } TestL2Seen;
 static TestL2 test_l2;
 static TestL2Seen test_l2_seen;
 
+/* A texture is private memory behind a frame of the backend's format. */
+typedef struct {
+    int width, height, stride;
+    uint32_t used;   /* how often the pool handed it out */
+    int output;
+    uint8_t *planes[2];
+} TestTexture;
+static int test_outputs, test_decoded; /* alive */
+
 typedef struct {
     AVPacket *queue[64];
+    const TestTexture *textures[64]; /* not a frame reference: see test_send_frame */
+    int64_t pts[64], since[64];
     unsigned head, tail;
     int draining;
     uint32_t sps, pictures;
@@ -61,9 +91,10 @@ static int test_open_codec(AVCodecContext *c, const AVCodec *codec, AVDictionary
     TestEncoder *e = test_encoder_of(c);
     if (!e) return avcodec_open2(c, codec, options);
     const int hardware = av_dict_get(*options, "hw_encoding", NULL, 0) != NULL;
-    const uint32_t kind = !hardware ? TEST_L2_SOFTWARE_I420 :
+    const uint32_t kind = !hardware ? TEST_L2_SOFTWARE_I420 : c->pix_fmt == AV_PIX_FMT_D3D11 ? TEST_L2_HARDWARE_TEXTURE :
         c->pix_fmt == AV_PIX_FMT_NV12 ? TEST_L2_HARDWARE_NV12 : TEST_L2_HARDWARE_I420;
     av_assert0(hardware || c->pix_fmt == AV_PIX_FMT_YUV420P);
+    av_assert0((kind == TEST_L2_HARDWARE_TEXTURE) == (c->hw_frames_ctx && c->sw_pix_fmt == AV_PIX_FMT_NV12));
     if (test_l2_seen.tried < 8) test_l2_seen.order[test_l2_seen.tried] = kind;
     ++test_l2_seen.tried;
     if (!(test_l2.encoders & kind)) return AVERROR_EXTERNAL; /* "format negotiation failed" */
@@ -99,7 +130,7 @@ static uint8_t *test_nal(uint8_t *out, uint8_t header, TestBits *b) {
     memset(b->data, 0, b->bit >> 3); b->bit = 0;
     return out;
 }
-static uint8_t *test_parameter_sets(uint8_t *out, TestBits *b, uint32_t sps, int width, int height) {
+static uint8_t *test_parameter_sets(uint8_t *out, TestBits *b, uint32_t sps, int width, int height, int full) {
     const int mw = (width + 15) / 16, mh = (height + 15) / 16;
     test_put(b, sps >> 8, 8); test_put(b, 0, 8); test_put(b, sps & 255, 8);
     test_ue(b, 0);
@@ -108,7 +139,7 @@ static uint8_t *test_parameter_sets(uint8_t *out, TestBits *b, uint32_t sps, int
     test_ue(b, mw - 1); test_ue(b, mh - 1);
     test_put(b, 3, 2); /* frame macroblocks, direct 8x8 */
     test_put(b, 1, 1); test_ue(b, 0); test_ue(b, (mw * 16 - width) / 2); test_ue(b, 0); test_ue(b, (mh * 16 - height) / 2);
-    test_put(b, 0, 1);
+    test_put(b, 1, 1); test_put(b, 1, 3); test_put(b, 5, 3); test_put(b, full, 1); test_put(b, 0, 7); /* VUI: the range */
     out = test_nal(out, 0x67, b);
     test_ue(b, 0); test_ue(b, 0); test_put(b, 0, 2); test_ue(b, 0); test_ue(b, 0); test_ue(b, 0);
     test_put(b, 0, 3); test_ue(b, 0); test_ue(b, 0); test_ue(b, 0); test_put(b, 4, 3);
@@ -121,7 +152,7 @@ static AVPacket *test_encode(uint32_t sps, uint32_t number, const AVFrame *f) {
     AVPacket *p = av_packet_alloc();
     av_assert0(b.data && p && !av_new_packet(p, (int)(raw * 3 / 2)));
     av_assert0(interleaved || f->format == AV_PIX_FMT_YUV420P);
-    uint8_t *out = test_parameter_sets(p->data, &b, sps, f->width, f->height);
+    uint8_t *out = test_parameter_sets(p->data, &b, sps, f->width, f->height, f->color_range == AVCOL_RANGE_JPEG);
     test_ue(&b, 0); test_ue(&b, 7); test_ue(&b, 0); test_put(&b, 0, 4); test_ue(&b, number & 1);
     test_put(&b, 0, 2); test_ue(&b, 0); test_ue(&b, 1);
     for (int mb = 0; mb < mw * mh; ++mb) {
@@ -149,10 +180,15 @@ static int test_send_frame(AVCodecContext *c, const AVFrame *f) {
     if (!e) return avcodec_send_frame(c, f);
     if (e->draining) return AVERROR_EOF;
     if (!f) { e->draining = 1; return 0; }
-    if (e->tail - e->head > test_l2.delay || e->tail - e->head == 64) return AVERROR(EAGAIN);
+    if ((!test_l2.delay_us && e->tail - e->head > test_l2.delay) || e->tail - e->head == 64) return AVERROR(EAGAIN);
     av_assert0(f->format == c->pix_fmt && f->width == c->width && f->height == c->height);
-    /* Media Foundation copies a system-memory picture while it takes it. */
-    e->queue[e->tail++ % 64] = test_encode(e->sps, e->pictures++, f);
+    const unsigned n = e->tail++ % 64;
+    /* mfenc copies a picture in system memory while it takes it. A texture is
+     * only named to the transform, which reads it later, and the frame that
+     * keeps it out of the pool is dropped at once. */
+    if (f->format == AV_PIX_FMT_D3D11) { e->textures[n] = (const TestTexture *)f->data[0]; e->pts[n] = f->pts; }
+    else e->queue[n] = test_encode(e->sps, e->pictures++, f);
+    e->since[n] = av_gettime_relative();
     ++test_l2_seen.pictures;
     return 0;
 }
@@ -161,7 +197,259 @@ static int test_receive_packet(AVCodecContext *c, AVPacket *p) {
     if (!e) return avcodec_receive_packet(c, p);
     if (e->head == e->tail) return e->draining ? AVERROR_EOF : AVERROR(EAGAIN);
     if (!e->draining && e->tail - e->head <= test_l2.delay) return AVERROR(EAGAIN);
-    AVPacket **next = &e->queue[e->head++ % 64];
+    if (!e->draining && test_l2.delay_us && av_gettime_relative() - e->since[e->head % 64] < test_l2.delay_us) return AVERROR(EAGAIN);
+    const unsigned n = e->head++ % 64;
+    if (e->textures[n]) {
+        const TestTexture *t = e->textures[n];
+        const AVFrame f = {.format = AV_PIX_FMT_NV12, .width = t->width, .height = t->height, .pts = e->pts[n],
+            .data = {t->planes[0], t->planes[1]}, .linesize = {t->stride, t->stride}, .color_range = AVCOL_RANGE_MPEG};
+        e->queue[n] = test_encode(e->sps, e->pictures++, &f);
+        e->textures[n] = NULL;
+    }
+    AVPacket **next = &e->queue[n];
     av_packet_unref(p); av_packet_move_ref(p, *next); av_packet_free(next);
     return 0;
 }
+
+/* ---- the GPU backend ---- */
+static void test_texture_free(void *opaque, uint8_t *data) {
+    TestTexture *t = (TestTexture *)data;
+    (void)opaque;
+    av_free(t->planes[0]); av_free(t->planes[1]); av_free(t);
+}
+static AVBufferRef *test_texture(int width, int height, int output) {
+    TestTexture *t = av_mallocz(sizeof(*t));
+    av_assert0(t);
+    *t = (TestTexture){.width = width, .height = height, .stride = FFALIGN(width, 32) + 32, .output = output};
+    t->planes[0] = av_malloc((size_t)t->stride * height); t->planes[1] = av_malloc((size_t)t->stride * height / 2);
+    av_assert0(t->planes[0] && t->planes[1]);
+    /* What nobody drew must be visible. */
+    memset(t->planes[0], 235, (size_t)t->stride * height); memset(t->planes[1], 60, (size_t)t->stride * height / 2);
+    AVBufferRef *ref = av_buffer_create((uint8_t *)t, sizeof(*t), test_texture_free, NULL, 0);
+    av_assert0(ref);
+    return ref;
+}
+typedef struct { int width, height; AVBufferRef *free[16]; int idle; } TestPool;
+typedef struct { AVBufferRef *pool, *texture; } TestLease;
+static void test_pool_free(void *opaque, uint8_t *data) {
+    TestPool *pool = (TestPool *)data;
+    (void)opaque;
+    while (pool->idle) av_buffer_unref(&pool->free[--pool->idle]);
+    av_free(pool);
+}
+/* The last frame reference went: the pool may hand the texture out again. */
+static void test_lease_free(void *opaque, uint8_t *data) {
+    TestLease *lease = opaque;
+    TestPool *pool = (TestPool *)lease->pool->data;
+    (void)data;
+    --test_outputs;
+    av_assert0(pool->idle < 16);
+    pool->free[pool->idle++] = lease->texture;
+    av_buffer_unref(&lease->pool);
+    av_free(lease);
+}
+static int test_frame_buffer(AVBufferRef *outputs, AVFrame *f, int flags) {
+    if (test_l2.fault == TEST_GPU_POOL_EMPTY && test_l2_seen.composed == test_l2.fault_at) return AVERROR(ENOMEM);
+    TestPool *pool = (TestPool *)outputs->data;
+    TestLease *lease = av_mallocz(sizeof(*lease));
+    (void)flags;
+    av_assert0(lease);
+    lease->pool = av_buffer_ref(outputs);
+    /* Oldest first would hide an early return; take the newest. */
+    lease->texture = pool->idle ? pool->free[--pool->idle] : test_texture(pool->width, pool->height, 1);
+    TestTexture *t = (TestTexture *)lease->texture->data;
+    ++t->used;
+    f->buf[0] = av_buffer_create((uint8_t *)t, sizeof(*t), test_lease_free, lease, 0);
+    av_assert0(lease->pool && f->buf[0]);
+    f->data[0] = (uint8_t *)t; f->format = AV_PIX_FMT_D3D11; f->width = pool->width; f->height = pool->height;
+    if ((uint32_t)++test_outputs > test_l2_seen.most_outputs) test_l2_seen.most_outputs = (uint32_t)test_outputs;
+    return 0;
+}
+
+typedef struct {
+    AVFrame *source, *out;
+    L2GpuPicture picture;
+    BmFrame info;
+    BmRect overlay[BM_L2_RECTS];
+    uint32_t used;           /* of the output texture when it was submitted */
+    uint8_t *planes[5];      /* the uploaded overlay */
+    int width, height;
+} TestJob;
+static TestJob *test_late; /* still running on a device that was closed */
+
+static int test_level(int value, int chroma, int full) {
+    if (!full) return value;
+    return chroma ? av_clip(128 + (int)lrint((value - 128) * 224.0 / 255), 0, 255) : 16 + (value * 219 + 127) / 255;
+}
+/* Bilinear at output sample centres with 8-bit weights. `step` 2 is one half
+ * of an interleaved plane. */
+static int test_sample(const uint8_t *plane, int stride, int step, int width, int height, int x, int y, int dw, int dh) {
+    const int64_t fx = av_clip64((int64_t)(2 * x + 1) * width * 256 / (2 * dw) - 128, 0, (int64_t)(width - 1) << 8);
+    const int64_t fy = av_clip64((int64_t)(2 * y + 1) * height * 256 / (2 * dh) - 128, 0, (int64_t)(height - 1) << 8);
+    const int x0 = (int)(fx >> 8), y0 = (int)(fy >> 8), wx = (int)(fx & 255), wy = (int)(fy & 255);
+    const int x1 = FFMIN(x0 + 1, width - 1), y1 = FFMIN(y0 + 1, height - 1);
+#define AT(i, j) plane[(ptrdiff_t)(j) * stride + (ptrdiff_t)(i) * step]
+    const int top = AT(x0, y0) * (256 - wx) + AT(x1, y0) * wx, bottom = AT(x0, y1) * (256 - wx) + AT(x1, y1) * wx;
+#undef AT
+    return (top * (256 - wy) + bottom * wy + 32768) >> 16;
+}
+/* What the shaders have to compute, from nothing but the backend's inputs. */
+static void test_draw(const TestJob *job) {
+    const TestTexture *in = (const TestTexture *)job->source->data[0];
+    TestTexture *out = (TestTexture *)job->out->data[0];
+    const L2GpuPicture *p = &job->picture;
+    av_assert0(out->used == job->used); /* nobody else owns the texture yet */
+    for (int chroma = 0; chroma < 2; ++chroma) {
+        const int w = out->width >> chroma, h = out->height >> chroma, step = 1 + chroma;
+        const int x0 = p->fit.x >> chroma, y0 = p->fit.y >> chroma, fw = p->fit.width >> chroma, fh = p->fit.height >> chroma;
+        const BmRect *visible = &job->info.visible;
+        const int sw = ((int)visible->width + chroma) >> chroma, sh = ((int)visible->height + chroma) >> chroma;
+        const uint8_t *from = in->planes[chroma] + (ptrdiff_t)(visible->y >> chroma) * in->stride + (visible->x >> chroma) * step;
+        for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) for (int c = 0; c < step; ++c) {
+            uint8_t *to = out->planes[chroma] + (ptrdiff_t)j * out->stride + i * step + c;
+            *to = i < x0 || j < y0 || i >= x0 + fw || j >= y0 + fh ? (chroma ? 128 : 16) :
+                (uint8_t)test_level(test_sample(from + c, in->stride, step, sw, sh, i - x0, j - y0, fw, fh), chroma, job->info.range == BM_RANGE_FULL);
+        }
+        for (uint32_t n = 0; n < p->overlays; ++n) {
+            const BmRect *r = &job->overlay[n];
+            for (int j = r->y >> chroma; j < (int)(r->y + r->height) >> chroma; ++j)
+                for (int i = r->x >> chroma; i < (int)(r->x + r->width) >> chroma; ++i) for (int c = 0; c < step; ++c) {
+                    const size_t at = (size_t)j * w + i;
+                    const int alpha = job->planes[chroma ? 4 : 1][at], add = job->planes[chroma ? 2 + c : 0][at];
+                    uint8_t *to = out->planes[chroma] + (ptrdiff_t)j * out->stride + i * step + c;
+                    if (alpha) *to = (uint8_t)FFMIN(255, (*to * (255 - alpha) + 127) / 255 + add);
+                }
+        }
+    }
+}
+static void test_job_free(TestJob **job) {
+    av_frame_free(&(*job)->source); av_frame_free(&(*job)->out);
+    for (int n = 0; n < 5; ++n) av_free((*job)->planes[n]);
+    av_freep(job);
+}
+static int test_gpu_faulty(uint32_t fault) {
+    return test_l2.fault == fault && test_l2_seen.composed >= test_l2.fault_at;
+}
+static int test_gpu_upload(L2Gpu *gpu, const BmRect *changed, uint32_t count) {
+    TestJob *job = gpu->state;
+    const uint8_t *planes[5] = {gpu->y, gpu->a, gpu->u, gpu->v, gpu->ac};
+    if (test_gpu_faulty(TEST_GPU_UPLOAD_LOST)) return AVERROR_EXTERNAL;
+    for (uint32_t n = 0; n < count; ++n) for (int plane = 0; plane < 5; ++plane) {
+        const int half = plane > 1, width = gpu->width >> half;
+        for (uint32_t j = changed[n].y >> half; j < (changed[n].y + changed[n].height) >> half; ++j)
+            memcpy(job->planes[plane] + j * width + (changed[n].x >> half), planes[plane] + j * width + (changed[n].x >> half), changed[n].width >> half);
+    }
+    ++test_l2_seen.uploads;
+    return 0;
+}
+static int test_gpu_compose(L2Gpu *gpu, const L2GpuPicture *picture, AVFrame *out) {
+    TestJob *job = gpu->state;
+    av_assert0(!job->source && picture->source->format == gpu->format && out->format == gpu->format);
+    if (test_gpu_faulty(TEST_GPU_COMPOSE_LOST)) return AVERROR_EXTERNAL;
+    if (test_gpu_faulty(TEST_GPU_COMPOSE_MEMORY)) return AVERROR(ENOMEM);
+    job->picture = *picture; job->info = *picture->info;
+    av_assert0(job->info.storage == gpu->storage && job->info.format == BM_PIXEL_NV12);
+    av_assert0((int)job->info.width == ((TestTexture *)picture->source->data[0])->width);
+    memcpy(job->overlay, picture->overlay, picture->overlays * sizeof(*job->overlay));
+    test_l2_seen.panels = picture->panels;
+    job->source = av_frame_clone(picture->source); job->out = av_frame_clone(out);
+    av_assert0(job->source && job->out);
+    job->used = ((TestTexture *)out->data[0])->used;
+    /* A backend that cannot sample decoder textures copies each one. */
+    ++gpu->copied.count; gpu->copied.bytes += (uint64_t)job->info.width * job->info.height * 3 / 2;
+    return 0;
+}
+static int test_gpu_finish(L2Gpu *gpu, AVFrame *out) {
+    TestJob *job = gpu->state;
+    av_assert0(job->source && job->out->data[0] == out->data[0]);
+    if (test_gpu_faulty(TEST_GPU_FINISH_LOST)) return AVERROR_EXTERNAL;
+    if (test_gpu_faulty(TEST_GPU_CANCELLED) || test_gpu_faulty(TEST_GPU_LATE)) {
+        /* Its clock counts the waits, so a busy machine changes nothing. */
+        for (int64_t waited = 0;; waited += 1000) {
+            if (gpu->cancelled(gpu->opaque)) return AVERROR_EXIT;
+            if (waited >= gpu->timeout_us) return AVERROR(ETIMEDOUT);
+            /* Someone stops the output during the last wait there is. */
+            if (test_l2.fault == TEST_GPU_CANCELLED && waited + 1000 >= gpu->timeout_us) *test_l2.cancel = 1;
+            ++test_l2_seen.waits;
+            av_usleep(1000);
+        }
+    }
+    test_draw(job);
+    av_frame_free(&job->source); av_frame_free(&job->out);
+    ++test_l2_seen.composed;
+    return 0;
+}
+static void test_gpu_release(L2Gpu *gpu) {
+    TestJob *job = gpu->state;
+    /* Only unfinished work still holds textures. */
+    av_assert0(test_decoded == !!job->source && test_outputs == !!job->out);
+    /* Submitted work outlives the backend, as a command buffer does. */
+    if (test_l2.fault == TEST_GPU_LATE && job->source) { av_assert0(!test_late); test_late = job; }
+    else test_job_free(&job);
+    gpu->state = NULL;
+}
+/* The GPU gets to its last picture after everything else is gone. */
+static void test_gpu_complete_late(void) {
+    if (!test_late) return;
+    test_draw(test_late);
+    test_job_free(&test_late);
+}
+static int test_gpu_open(L2Gpu *gpu) {
+    if (!test_l2.gpu) { gpu->lacks = BM_L2_LACKS_BACKEND; return AVERROR(ENOSYS); }
+    if (test_l2.fault == TEST_GPU_ABSENT) { gpu->vendor = 0x1414; gpu->lacks = BM_L2_LACKS_SHADERS; return AVERROR(ENOSYS); }
+    test_gpu_complete_late(); /* at the latest before the next one opens */
+    TestJob *job = av_mallocz(sizeof(*job));
+    TestPool *pool = av_mallocz(sizeof(*pool));
+    av_assert0(job && pool);
+    pool->width = gpu->width; pool->height = gpu->height;
+    for (int n = 0; n < 5; ++n) av_assert0((job->planes[n] = av_mallocz((size_t)gpu->width * gpu->height)));
+    gpu->format = AV_PIX_FMT_D3D11; gpu->storage = BM_FRAME_D3D11_TEXTURE; gpu->api = BM_L2_GPU_D3D11_WARP;
+    gpu->vendor = 0x1414; gpu->adapter = 0x8c;
+    gpu->device = av_buffer_allocz(1);
+    gpu->outputs = av_buffer_create((uint8_t *)pool, sizeof(*pool), test_pool_free, NULL, 0);
+    av_assert0(gpu->device && gpu->outputs);
+    gpu->timeout_us = 20000;
+    gpu->state = job;
+    gpu->upload = test_gpu_upload; gpu->compose = test_gpu_compose; gpu->finish = test_gpu_finish; gpu->release = test_gpu_release;
+    ++test_l2_seen.gpu_opened;
+    return 0;
+}
+
+/* A decoder that was given the device answers with textures. */
+static const AVCodecHWConfig *test_hw_config(const AVCodec *codec, int index) {
+    static const AVCodecHWConfig config = {.pix_fmt = AV_PIX_FMT_D3D11, .methods = AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX, .device_type = AV_HWDEVICE_TYPE_D3D11VA};
+    if (!test_l2.gpu) return avcodec_get_hw_config(codec, index);
+    return index || test_l2.fault == TEST_GPU_NO_DECODER ? NULL : &config;
+}
+static void test_decoded_free(void *opaque, uint8_t *data) {
+    AVBufferRef *texture = opaque;
+    (void)data;
+    --test_decoded;
+    av_buffer_unref(&texture);
+}
+static int test_receive_frame(AVCodecContext *c, AVFrame *f) {
+    int ret = avcodec_receive_frame(c, f);
+    if (ret < 0 || !c->hw_device_ctx || (test_l2.fault == TEST_GPU_SOFTWARE_DECODER && test_l2_seen.decoded >= test_l2.fault_at)) return ret;
+    const int crop = (int)test_l2.crop, width = f->width, height = f->height;
+    /* Surfaces hold whole macroblocks; the rest stays the texture's fill. */
+    AVBufferRef *ref = test_texture(FFALIGN(width + crop, 16), FFALIGN(height + crop, 16) + 16, 0);
+    TestTexture *t = (TestTexture *)ref->data;
+    for (int j = 0; j < height; ++j) memcpy(t->planes[0] + (j + crop) * t->stride + crop, f->data[0] + j * f->linesize[0], width);
+    for (int j = 0; j < (height + 1) / 2; ++j) for (int i = 0; i < (width + 1) / 2; ++i) for (int n = 0; n < 2; ++n)
+        t->planes[1][(j + crop / 2) * t->stride + crop + 2 * i + n] = f->data[1 + n][j * f->linesize[1 + n] + i];
+    AVFrame *texture = av_frame_alloc();
+    av_assert0(texture && !av_frame_copy_props(texture, f));
+    texture->format = AV_PIX_FMT_D3D11; texture->width = width + crop; texture->height = height + crop;
+    texture->crop_left = texture->crop_top = (size_t)crop;
+    texture->data[0] = ref->data;
+    texture->buf[0] = av_buffer_create(ref->data, sizeof(*t), test_decoded_free, ref, 0);
+    texture->hw_frames_ctx = av_buffer_allocz(sizeof(AVHWFramesContext));
+    av_assert0(texture->buf[0] && texture->hw_frames_ctx);
+    AVHWFramesContext *pool = (AVHWFramesContext *)texture->hw_frames_ctx->data;
+    pool->width = t->width; pool->height = t->height;
+    pool->sw_format = test_l2.fault == TEST_GPU_DEEP_DECODER ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
+    ++test_decoded; ++test_l2_seen.decoded;
+    av_frame_unref(f); av_frame_move_ref(f, texture); av_frame_free(&texture);
+    return 0;
+}
+#define L2_GPU_OPEN test_gpu_open

@@ -280,6 +280,17 @@ names use seven characters, and branch desktop archive names use twelve. For an
 offline distribution rehearsal of a wrapping branch, pass its declared SHA as
 `sourceCommit` in the rehearsal JSON while keeping `sha` as the Actions run SHA.
 
+## GPU cast test builds
+
+The manual Bundle input **cast_gpu** compiles `BILIKARA_CAST_GPU_DEFAULT=on` into
+the packages, so a phone or a Mac application started from Finder tries the
+unconfirmed GPU cast path without an environment variable. It is off by default
+and works for branches only. `workflow_call` does not declare the input, so
+Release cannot pass it, and a build of a tag ignores it. Use such packages for
+device tests, never for distribution. `BILIKARA_CAST_GPU=off` still turns the
+path off at run time. See
+[GPU compositing](purek-media-output.md#gpu-合成companion默认关闭).
+
 ## Full run budget
 
 Full CI can use 15 simultaneous runners: five base platforms, one Linux libav,

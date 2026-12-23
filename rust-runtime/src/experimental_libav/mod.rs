@@ -293,7 +293,7 @@ impl LibavMetadataProbe {
     }
 
     /// An export only the private test companion has.
-    #[cfg(all(test, any(unix, windows)))]
+    #[cfg(all(test, feature = "native-host", any(unix, windows)))]
     pub(crate) fn test_symbol(&self, name: &std::ffi::CStr) -> *mut std::ffi::c_void {
         self._library.symbol(name).expect("the test companion")
     }

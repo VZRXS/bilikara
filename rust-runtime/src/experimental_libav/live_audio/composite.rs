@@ -5,7 +5,6 @@
 //! Windows). Times are source microseconds, as for L1.
 use super::ProbeError;
 use super::frame::{Copies, Frame};
-use crate::cast_compositor::switches::Switches;
 
 /// Caller-encoded H.264 units.
 pub const KIND_EXTERNAL: u32 = 1;
@@ -44,9 +43,25 @@ pub struct EncodedUnit {
     pub dts_us: i64,
 }
 
+/// `BmPanel`: a rounded box with a CSS backdrop filter, drawn below the
+/// overlay. Lengths are output pixels; `area` is even-aligned and holds `bounds`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Panel {
+    pub area: [u32; 4],
+    pub bounds: [f32; 4],
+    pub corner: f32,
+    /// Standard deviation of the blur; CSS `blur(r)` is `r`.
+    pub sigma: f32,
+    /// 1: unchanged.
+    pub saturation: f32,
+    /// Of the whole panel while it fades, 0 to 1.
+    pub opacity: f32,
+}
+
 /// Rectangles `[x, y, width, height]`, even-aligned and inside the image.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OverlayRegions {
     /// Zero: the whole image may have changed.
     damaged: u32,
@@ -54,9 +69,15 @@ pub struct OverlayRegions {
     visible: u32,
     damage: [[u32; 4]; Self::MAX],
     content: [[u32; 4]; Self::MAX],
+    /// Backdrop filters of the returned image, never overlapping. The
+    /// companion checks them; no compositor draws them yet.
+    pub panels: u32,
+    pub panel: [Panel; Self::MAX_PANELS],
 }
+const _: () = assert!(size_of::<Panel>() == 48 && size_of::<OverlayRegions>() == 460);
 impl OverlayRegions {
     pub const MAX: usize = 8;
+    pub const MAX_PANELS: usize = 4;
     /// Where the image changed since the reader's generation, and where it is
     /// visible; the latter must not overlap. More than `MAX` of either, or an
     /// image without any, falls back to the whole one.
@@ -120,6 +141,24 @@ pub struct Composite<'a> {
     pub end_us: i64,
     pub overlay: Option<&'a dyn OverlaySource>,
     pub options: TranscodeOptions<'a>,
+}
+
+/// Transcode paths no device has confirmed yet; all off by default. Who may
+/// turn them on is decided outside (`cast_compositor::switches`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Switches {
+    /// Compose moving pictures on the GPU where the platform has a backend.
+    pub gpu: bool,
+    /// Offer NV12 to Windows' hardware H.264 encoder. The GPU path needs it
+    /// too: pauses and cards of the same stream come from system memory and
+    /// must reach the same encoder.
+    pub mf_nv12: bool,
+}
+impl Switches {
+    /// `BmL2Request.allow`.
+    pub(crate) fn wire(self) -> u32 {
+        u32::from(self.mf_nv12) | u32::from(self.gpu) << 1
+    }
 }
 
 /// Continuity and observation of an in-companion transcode; external units
@@ -194,6 +233,14 @@ pub struct TranscodeFacts {
     pub sps: u32,
     pub source_fps_milli: u32,
     pub decoder: String,
+    /// What composed the pictures, `None` for system memory.
+    pub gpu_api: Option<&'static str>,
+    /// Why an allowed GPU did not.
+    pub gpu_fallback: Option<&'static str>,
+    /// What an unavailable one was missing.
+    pub gpu_lacks: Option<&'static str>,
+    /// PCI vendor and device of the adapter that was asked.
+    pub gpu_adapter: Option<[u32; 2]>,
     /// The newest decoded picture, or what the file announced; `None` for a
     /// blank segment.
     pub input: Option<Frame>,

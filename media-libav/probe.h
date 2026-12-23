@@ -224,13 +224,31 @@ BM_EXPORT uint32_t bm_live_l1_v1(const BmL1Request *request, BmLiveResult *resul
 /* Paths no device has confirmed yet. NV12: offer Media Foundation's hardware
  * encoder that layout first; many list no other. */
 #define BM_L2_ALLOW_NV12 1u
+/* GPU: decode, compose and encode a moving picture in textures where the
+ * platform has a backend. Whatever is missing, .gpu_fallback says so and the
+ * request runs in system memory; what breaks later is a fault. */
+#define BM_L2_ALLOW_GPU 2u
+#define BM_L2_GPU_METAL 1u
+#define BM_L2_GPU_D3D11 2u
+#define BM_L2_GPU_D3D11_WARP 3u     /* a software adapter, for tests */
+#define BM_L2_GPU_UNAVAILABLE 1u    /* no backend, device or usable format */
+#define BM_L2_GPU_UNSUITABLE 2u     /* not 8-bit 4:2:0, or continues another encoder */
+#define BM_L2_GPU_DECODER 3u        /* no decoder that fills textures */
+#define BM_L2_GPU_ENCODER 4u        /* no encoder that reads them */
+/* What a backend that could not open was missing. */
+#define BM_L2_LACKS_BACKEND 1u      /* none in this build */
+#define BM_L2_LACKS_DEVICE 2u       /* no graphics device, or not one that decodes */
+#define BM_L2_LACKS_HARDWARE 3u     /* only a software adapter */
+#define BM_L2_LACKS_FORMAT 4u       /* NV12 cannot be read or drawn */
+#define BM_L2_LACKS_SHADERS 5u      /* they do not build or load */
 /* Stages of one output picture. observe() runs on the calling thread after a
  * stage, with its microseconds and the counters so far; NULL stops the clocks.
  * startup marks the first second of a request. */
 #define BM_L2_STAGE_DECODE 0u  /* time inside demuxing and decoding */
 #define BM_L2_STAGE_SCALE 1u   /* contain-fit and range conversion */
 #define BM_L2_STAGE_CONVERT 3u /* overlay RGBA to the video's color space */
-#define BM_L2_STAGE_COMPOSE 5u /* overlay blend */
+#define BM_L2_STAGE_UPLOAD 4u  /* converted overlay to the GPU */
+#define BM_L2_STAGE_COMPOSE 5u /* overlay blend; on a GPU submitting all of the drawing */
 #define BM_L2_STAGE_SUBMIT 6u  /* bringing a picture into the encoder's layout */
 #define BM_L2_STAGE_ENCODE 7u  /* from handing a picture over to its packet */
 #define BM_L2_STAGE_GPU_WAIT 8u /* waiting for the GPU before the encoder reads */
@@ -258,6 +276,8 @@ typedef struct { uint32_t x, y, width, height; } BmRect;
  * it may be read or written again; Rust documents both (experimental_libav/
  * live_audio/frame.rs). Pictures are opaque: only overlays carry alpha, premultiplied. */
 #define BM_FRAME_CPU 1u /* planes in process memory, held by buffer references */
+#define BM_FRAME_CV_PIXEL_BUFFER 2u /* Apple, held by buffer references */
+#define BM_FRAME_D3D11_TEXTURE 3u   /* Windows, a texture and its array slice, likewise */
 #define BM_PIXEL_YUV420P 1u
 #define BM_PIXEL_NV12 2u
 #define BM_MATRIX_BT601 1u
@@ -290,9 +310,27 @@ typedef struct {
 #define BM_COPY_ENCODED 7u        /* encoded packet */
 #define BM_COPY_KINDS 8
 typedef struct { uint64_t count, bytes; } BmTransfer;
+/* One panel with a CSS backdrop filter. Before the overlay is blended, the
+ * picture inside the rounded box becomes
+ *   mix(picture, saturate(blur(picture)), coverage(box, corner) * opacity)
+ * in gamma-encoded values. The blur reads only pixels of the box itself,
+ * mirrored at its edges. Panels never overlap. */
+#define BM_L2_PANELS 4
+typedef struct {
+    BmRect area;        /* even-aligned, inside the image, holds the whole box */
+    float box[4];       /* x, y, width, height in output pixels, may be fractional */
+    float corner;       /* corner radius, output pixels */
+    float sigma;        /* Gaussian standard deviation, output pixels; CSS blur(r) is sigma r */
+    float saturation;   /* 1: unchanged */
+    float opacity;      /* of the whole panel while it fades, 0..1 */
+} BmPanel;
 typedef struct {
     uint32_t damaged, visible;
     BmRect damage[BM_L2_RECTS], content[BM_L2_RECTS];
+    /* Of the returned generation, until the next one; no compositor draws
+     * them yet. */
+    uint32_t panels;    /* 0: no backdrop filter */
+    BmPanel panel[BM_L2_PANELS];
 } BmOverlayRegions;
 typedef int32_t (*BmOverlayRead)(void *opaque, uint64_t *generation, uint8_t *rgba,
                                  uint32_t width, uint32_t height, BmOverlayRegions *regions);
@@ -306,6 +344,9 @@ typedef struct {
     uint32_t queue_max;           /* most pictures inside the encoder */
     uint32_t sps;                 /* 0xPPLL of the H.264 output */
     uint32_t source_fps_milli, counted; /* counted: 1 << BM_COPY_* */
+    uint32_t gpu_api, gpu_fallback;     /* BM_L2_GPU_*: what composed, why it did not */
+    uint32_t gpu_vendor, gpu_device;    /* PCI ids of the adapter asked, 0: not known */
+    uint32_t gpu_lacks, unused;         /* BM_L2_LACKS_* with BM_L2_GPU_UNAVAILABLE */
     char decoder[32];
     BmFrame input, output;        /* newest decoded picture, newest one sent to the encoder */
     BmTransfer copies[BM_COPY_KINDS];

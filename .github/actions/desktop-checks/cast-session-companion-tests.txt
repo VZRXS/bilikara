@@ -1,5 +1,6 @@
 native_host::cast_session::media::android_tests::android_media_startup_cache_and_failure_matrix
 native_host::cast_session::media::android_tests::android_media_startup_child
+native_host::cast_session::show::tests::a_gpu_composed_song_is_reported_and_keeps_every_byte
 native_host::cast_session::show::tests::a_start_in_mid_song_shows_every_frame_once
 native_host::cast_session::show::tests::an_nv12_encoder_input_is_named_and_changes_no_sample
 native_host::cast_session::show::tests::countdown_blank_uses_three_overlays_for_ninety_libav_frames
@@ -102,6 +103,7 @@ native_host::cast_session::tests::long_gop_keyframe_resume_beyond_the_deviation_
 native_host::cast_session::tests::long_gop_live_keeps_l1_dsp_and_keyframe_seeks
 native_host::cast_session::tests::pacing_l1_worker_counts_the_rebuilt_file_origin_once
 native_host::cast_session::tests::pipeline_faults::l2_cancelled_starts_release_the_device_for_the_next_one
+native_host::cast_session::tests::pipeline_faults::l2_lost_gpu_resumes_the_same_song_in_system_memory
 native_host::cast_session::tests::pipeline_faults::l2_stall_while_playing_resumes_the_same_song_on_the_same_address
 native_host::cast_session::tests::pipeline_faults::l2_without_a_first_picture_uses_pure_media_and_can_be_chosen_again
 native_host::cast_session::tests::purek_disconnect_and_replacement_await_enable_zero

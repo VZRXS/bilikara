@@ -233,6 +233,9 @@ pub struct StreamFacts {
     pub counters: Counters,
     pub marks: Marks,
     pub gpu_api: Option<&'static str>,
+    pub gpu_fallback: Option<&'static str>,
+    pub gpu_lacks: Option<&'static str>,
+    pub gpu_adapter: Option<[u32; 2]>,
     /// The newest decoded picture, or what the file announced.
     pub input: Option<Track>,
     /// The newest picture handed to the encoder.
@@ -323,7 +326,15 @@ pub struct Report {
     pub fallback: Option<&'static str>,
     pub decoder: Option<Component>,
     pub encoder: Option<Component>,
+    /// What composed on a GPU, if anything did.
     pub gpu_api: Option<&'static str>,
+    /// Why pictures were composed in system memory although the GPU was
+    /// allowed; `failed` ends its use for the rest of the output.
+    pub gpu_fallback: Option<&'static str>,
+    /// The feature an unavailable GPU is missing.
+    pub gpu_lacks: Option<&'static str>,
+    /// PCI vendor and device ids.
+    pub gpu_adapter: Option<[u32; 2]>,
     /// Of the newest decoded picture, with the two rules of that storage:
     /// when it may be read and when its memory is written again.
     pub frame_storage: Option<&'static str>,
@@ -456,6 +467,9 @@ impl Recorder {
             r.lost_samples += facts.lost_samples;
             r.decode_time_basis = Some(decode_basis);
             r.gpu_api = facts.gpu_api.or(r.gpu_api);
+            r.gpu_fallback = r.gpu_fallback.or(facts.gpu_fallback);
+            r.gpu_lacks = r.gpu_lacks.or(facts.gpu_lacks);
+            r.gpu_adapter = facts.gpu_adapter.or(r.gpu_adapter);
             if let Some(storage) = input.or(output).and_then(|frame| frame.storage) {
                 r.frame_storage = Some(storage.name());
                 r.frame_readable = Some(storage.readable());
@@ -476,6 +490,9 @@ impl Recorder {
         for sample in samples {
             self.sample(sample);
         }
+    }
+    pub fn gpu_abandoned(&self) {
+        self.with(|s| s.report.gpu_fallback = Some("failed"));
     }
     /// The segment ended: its counters join the finished ones.
     pub fn segment_finished(&self, media_us: i64) {

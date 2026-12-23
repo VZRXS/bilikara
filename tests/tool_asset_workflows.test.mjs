@@ -241,6 +241,18 @@ test('native matrices and assembly preserve prerequisites, extracted gates and t
   includes(pipeline, ['collectRelease', 'prepareDraft', 'publishDraft', 'skip-decompress: true', 'digest-mismatch: error']);
 });
 
+test('only a manual branch build can compile in the unconfirmed GPU cast default', () => {
+  const [dispatch, call] = manual.split('\n  workflow_dispatch:\n')[1].split('\npermissions:\n')[0].split('\n  workflow_call:\n');
+  assert.match(dispatch, /\n {6}cast_gpu:\n[\s\S]*?type: boolean\n\s+default: false/);
+  excludes(call, ['cast_gpu']);
+  const uses = manual.split('\n').filter(line => line.includes('inputs.cast_gpu'));
+  assert.deepEqual([...new Set(uses.map(line => line.trim()))],
+    ["BILIKARA_CAST_GPU_DEFAULT: ${{ inputs.cast_gpu && github.ref_type == 'branch' && 'on' || '' }}"]);
+  assert.equal(uses.length, 2, 'the package matrix and the Ad Hoc job');
+  for (const file of ['release.yml', 'ci.yml']) excludes(read(`.github/workflows/${file}`), ['cast_gpu', 'BILIKARA_CAST_GPU']);
+  for (const file of ['desktop-bundle', 'mobile-bundle']) excludes(read(`.github/actions/${file}/action.yml`), ['BILIKARA_CAST_GPU']);
+});
+
 test('tool recipe/manual publication keep exact source and immutable transport rules with native metadata', () => {
   const trigger = tools.split('\non:\n')[1].split('\npermissions:\n')[0];
   includes(trigger, ['workflow_dispatch:']); excludes(trigger, ['push:', 'pull_request:', 'schedule:']);
