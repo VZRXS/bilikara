@@ -151,6 +151,27 @@ fn kit_binding(
     }
     Ok(())
 }
+/// A test package with Skia carries its license and needs the graphics
+/// libraries; every other package has neither.
+fn graphics(app: &Value, skia: bool) -> Result<()> {
+    let needed = app["imports"]
+        .as_array()
+        .ok_or("Missing ELF dependencies")?;
+    let count = android_libav::GRAPHICS
+        .iter()
+        .filter(|name| needed.iter().any(|value| value == *name))
+        .count();
+    if count
+        != if skia {
+            android_libav::GRAPHICS.len()
+        } else {
+            0
+        }
+    {
+        return Err("Android graphics dependency does not match the Skia license".into());
+    }
+    Ok(())
+}
 pub(super) fn verify(ndk: &Path, apk: &Path, abi: &str, kit: &Path) -> Result<Value> {
     if !apk.is_absolute()
         || !ndk.is_absolute()
@@ -211,6 +232,10 @@ pub(super) fn verify(ndk: &Path, apk: &Path, abi: &str, kit: &Path) -> Result<Va
             android_libav::apk_library(&tc, &path, abi, *name == "libbilikara_app.so")?,
         );
     }
+    graphics(
+        &facts["libbilikara_app.so"],
+        names.contains_key("assets/licenses/skia-LICENSES.txt"),
+    )?;
     let prefix = format!("assets/bilikara-media/{abi}");
     let info: Value = serde_json::from_slice(&bytes(
         &mut zip,
@@ -325,6 +350,18 @@ mod tests {
         assert!(check(&info, name, data, false, "missing source notice").is_err());
         // A matching binding must not turn a non-ZIP into valid rebuild sources.
         assert!(source_kit(data.to_vec()).is_err());
+    }
+    #[test]
+    fn graphics_libraries_belong_only_to_a_package_with_skia() {
+        let app = |extra: &[&str]| {
+            let imports = [&["libc.so", "libandroid.so"], extra].concat();
+            json!({ "imports": imports })
+        };
+        let (plain, skia) = (app(&[]), app(&["libEGL.so", "libGLESv2.so"]));
+        assert!(graphics(&plain, false).is_ok() && graphics(&skia, true).is_ok());
+        assert!(graphics(&plain, true).is_err() && graphics(&skia, false).is_err());
+        assert!(graphics(&app(&["libEGL.so"]), true).is_err());
+        assert!(graphics(&json!({}), false).is_err());
     }
     #[test]
     fn archive_names_reject_native_traversal_and_links() {

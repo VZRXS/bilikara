@@ -30,7 +30,9 @@ test('final Android APK native closure, separate rebuild kit and corrupt-input r
   const info = JSON.parse(result.stdout);
   assert.equal(info.rebuild_kit_verified, true);
   assert.equal(Object.keys(info.libraries).length, 7);
-  assert.deepEqual(info.libraries['libbilikara_app.so'].imports, ['libandroid.so', 'libc.so', 'libdl.so', 'liblog.so', 'libm.so']);
+  assert.deepEqual(info.libraries['libbilikara_app.so'].imports, [
+    ...process.env.BILIKARA_BUILD_CAST_SKIA === 'on' ? ['libEGL.so', 'libGLESv2.so'] : [],
+    'libandroid.so', 'libc.so', 'libdl.so', 'liblog.so', 'libm.so']);
   assert.match(info.libraries['libc++_shared.so'].relro_alignment_exception, /pinned NDK runtime exception/);
   assert.equal(hash(copy), before, 'verification cannot modify signed APK');
   result = await run(copy, 'x86_64');
