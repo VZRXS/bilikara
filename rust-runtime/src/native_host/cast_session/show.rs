@@ -27,12 +27,28 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64};
 use std::time::Instant;
 
+pub(crate) mod host;
+use host::{LISTED, Link};
+
 pub(super) const FPS: (u32, u32) = (30, 1);
 /// Data is produced this far ahead of the session clock. Besides the
 /// receiver's start, it absorbs each segment's decoder/encoder setup.
 const LEAD: Duration = Duration::from_millis(2_500);
-/// Assumed receiver buffering, only for the Host's position display.
+/// Assumed receiver buffering, only for the Host's position display and only
+/// while the receiver's own clock cannot be believed. Not measured on a real
+/// television yet.
 const RECEIVER_BUFFER: Duration = Duration::from_millis(1_000);
+/// How far RelTime may be from the session clock while it is believed. Many
+/// receivers report whole seconds.
+const CLOCK_TOLERANCE: f64 = 1.5;
+/// How long it must have moved with the session clock before that.
+const CLOCK_RUN: Duration = Duration::from_secs(4);
+/// The most a receiver can be behind: the endpoint keeps ten seconds.
+const CLOCK_MAX_LAG: f64 = 10.0;
+/// How much of the lead a song change may spend on waiting for the Host to
+/// save it, so that an ordinary disk leaves no trace in the picture. After
+/// that a card stands until the change is on the disk.
+const PROMOTION_WAIT: Duration = Duration::from_secs(1);
 /// Cards and pauses run in pieces this long; the next one continues them.
 const STILL_US: i64 = 600_000_000;
 const FAILED_CARD_US: i64 = 3_000_000;
@@ -93,6 +109,10 @@ impl Plan {
     }
 }
 
+/// For tests of waiting and order: a picture that no machine is too slow for.
+#[cfg(test)]
+pub(super) static SMALL_SHOW: AtomicBool = AtomicBool::new(false);
+
 /// Expected codec before the encoder is started. Windows Media Foundation and
 /// Apple VideoToolbox prefer H.264; the shared L2 planner can still fall back
 /// to MPEG-2 on a compatible receiver when a hardware encoder fails.
@@ -135,6 +155,10 @@ pub(super) fn plan(
         .and_then(|v| {
             let (w, h) = v.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?, 600_000))
+        })
+        .or_else(|| {
+            let small = SMALL_SHOW.load(Ordering::Acquire);
+            small.then_some((320, 180, 600_000))
         })
         .unwrap_or((width, height, bit_rate));
     Ok(Plan {
@@ -259,7 +283,8 @@ struct Record {
 #[derive(Default)]
 pub(super) struct Shared {
     version: AtomicU64,
-    seek: Mutex<Option<f64>>,
+    /// The program it was meant for and the position.
+    seek: Mutex<Option<(u64, f64)>>,
     /// The promoted program and the seconds of its card.
     manual_transition: Mutex<Option<(u64, i32)>>,
     records: Mutex<VecDeque<Record>>,
@@ -267,11 +292,17 @@ pub(super) struct Shared {
     generated_us: AtomicI64,
     timing: Mutex<diagnostics::CompositeTiming>,
     began: std::sync::OnceLock<Instant>,
+    /// Microseconds the receiver is behind the session clock by its own
+    /// report; 0 without a believable one.
+    receiver_lag_us: AtomicU64,
     encoder: Mutex<Option<String>>,
     /// The companion encoder the published stream uses.
     transcoder: std::sync::OnceLock<Encoder>,
     /// Components, continuity and bounded facts of this published output.
     pub session: Arc<Session>,
+    /// The last song was passed over because casting cannot send its codec.
+    /// The show goes on; the Host says what pure media would say.
+    unsupported_song: AtomicBool,
     /// The media length of an item (seconds), from its preflight.
     duration: Mutex<Option<(String, f64)>>,
 }
@@ -300,8 +331,8 @@ impl Shared {
     pub fn retarget(&self) {
         self.version.fetch_add(1, Ordering::AcqRel);
     }
-    pub fn seek(&self, position: f64) {
-        *self.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some(position);
+    pub fn seek(&self, program: u64, position: f64) {
+        *self.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, position));
         self.retarget();
     }
     pub fn hold_promoted_song(&self, program: u64, seconds: i32) {
@@ -320,6 +351,11 @@ impl Shared {
             .filter(|(id, _)| id == item)
             .map(|(_, seconds)| *seconds)
     }
+    pub fn song_error(&self) -> Option<&'static str> {
+        self.unsupported_song
+            .load(Ordering::Acquire)
+            .then_some(media::UNSUPPORTED_CODEC)
+    }
     pub fn encoder(&self) -> Option<String> {
         self.encoder
             .lock()
@@ -337,14 +373,25 @@ impl Shared {
             .is_some_and(|record| record.moving)
     }
 
+    /// The session clock: it starts with the first data, and a receiver that
+    /// buffered nothing would show exactly this moment of the stream.
+    pub fn elapsed(&self) -> Option<Duration> {
+        self.began.get().map(Instant::elapsed)
+    }
+    pub fn receiver_lag(&self, lag: Option<Duration>) {
+        let us = lag.map_or(0, |lag| lag.as_micros().max(1) as u64);
+        self.receiver_lag_us.store(us, Ordering::Release);
+    }
+
     /// Estimated position of `item` on the receiver (seconds), or None
-    /// before it is on screen.
+    /// before it is on screen. The lead is not part of the delay: data is sent
+    /// that much early, for the moment of the session clock it is stamped with.
     pub fn on_air(&self, item: &str) -> Option<f64> {
-        let began = self.began.get()?;
-        let now = began
-            .elapsed()
-            .saturating_sub(LEAD + RECEIVER_BUFFER)
-            .as_micros() as i64;
+        let lag = match self.receiver_lag_us.load(Ordering::Acquire) {
+            0 => RECEIVER_BUFFER,
+            us => Duration::from_micros(us),
+        };
+        let now = self.elapsed()?.checked_sub(lag)?.as_micros() as i64;
         let records = self.records.lock().unwrap_or_else(|e| e.into_inner());
         let record = records.iter().rev().find(|r| r.session_us <= now)?;
         if record.item.as_deref() != Some(item) {
@@ -363,6 +410,50 @@ impl Shared {
         while records.len() > 32 {
             records.pop_front();
         }
+    }
+}
+
+/// How far the receiver is behind the session clock by its own RelTime, which
+/// counts from the first picture it got. Believed only after it moved with
+/// the session clock for `CLOCK_RUN` within `CLOCK_TOLERANCE`.
+#[derive(Default)]
+pub(super) struct ReceiverClock {
+    /// Session seconds of the data the newest reader began with.
+    joined: Option<f64>,
+    /// The first sample (session clock, RelTime) of the current run.
+    run: Option<(Duration, f64)>,
+    lags: VecDeque<f64>,
+}
+impl ReceiverClock {
+    pub fn joined(&mut self, media_us: i64) {
+        *self = Self {
+            joined: Some(media_us as f64 / 1_000_000.0),
+            ..Self::default()
+        };
+    }
+    /// One poll of a receiver that is playing the stream, at `elapsed`.
+    pub fn observe(&mut self, rel_time: Option<Duration>, elapsed: Duration) -> Option<Duration> {
+        let rel = rel_time.map(|t| t.as_secs_f64()).filter(|t| *t > 0.0);
+        let (Some(joined), Some(rel)) = (self.joined, rel) else {
+            self.run = None;
+            return None;
+        };
+        let (since, first) = *self.run.get_or_insert((elapsed, rel));
+        let expected = first + elapsed.saturating_sub(since).as_secs_f64();
+        if (rel - expected).abs() > CLOCK_TOLERANCE {
+            self.run = Some((elapsed, rel));
+            self.lags.clear();
+        }
+        // Whole seconds are cut off: the smallest recent lag is the truest.
+        self.lags.push_back(elapsed.as_secs_f64() - joined - rel);
+        if self.lags.len() > 8 {
+            self.lags.pop_front();
+        }
+        let (since, _) = self.run?;
+        let lag = self.lags.iter().copied().fold(f64::INFINITY, f64::min);
+        (elapsed.saturating_sub(since) >= CLOCK_RUN
+            && (-CLOCK_TOLERANCE..=CLOCK_MAX_LAG).contains(&lag))
+        .then(|| Duration::from_secs_f64(lag.max(0.0)))
     }
 }
 
@@ -415,6 +506,7 @@ pub(super) async fn start(
     let task = {
         let stream = stream.clone();
         let shared = shared.clone();
+        let cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
             // The companion handle is thread-affine on Windows: load and use
             // it on this thread only.
@@ -474,9 +566,17 @@ pub(super) async fn start(
                 stream.cancel();
                 return Ok(());
             }
+            let link = Link::open(
+                context.clone(),
+                identity,
+                shared.clone(),
+                stream.clone(),
+                cancel,
+            )?;
             Generator {
                 context,
                 identity,
+                link,
                 probe,
                 plan,
                 view: None,
@@ -485,7 +585,6 @@ pub(super) async fn start(
                 stream,
                 producer: Some(producer),
                 offset_us: 0,
-                started_program: None,
             }
             .run()
         })
@@ -572,6 +671,9 @@ enum Machine {
         title: String,
         until_us: i64,
     },
+    /// The advance after `program` is being saved, which a slow disk can make
+    /// longer than its card. The next song starts once it is on the disk.
+    Promoting { program: u64 },
 }
 
 /// One segment to generate.
@@ -586,6 +688,16 @@ struct Segment {
     /// Re-decide when this observable state changes.
     watch: Watch,
     version: u64,
+    /// What a card without an end of its own stands in for.
+    awaits: Option<Awaits>,
+}
+#[derive(Clone, Copy)]
+enum Awaits {
+    /// The Host may have revoked the song's files since the copy was taken:
+    /// nothing is opened before there is a new one.
+    Copy,
+    /// The advance after this program.
+    Advance(u64),
 }
 
 /// Cheap AppState facts a running segment compares against: the program
@@ -595,18 +707,18 @@ struct Watch {
     program: u64,
     item: Option<(String, bool)>,
 }
-fn watch_of(snap: &crate::app_state::native_session::NativeCastInput) -> Watch {
+fn watch_of(host: &host::View) -> Watch {
     Watch {
-        program: snap.program_epoch,
-        item: snap
-            .current_item
+        program: host.program,
+        item: host
+            .current
             .as_ref()
             .map(|i| (i.item_incarnation_id.clone(), i.cache_status == "ready")),
     }
 }
 /// The current song's whole cache percent, for a waiting card.
-fn caching_of(snap: &crate::app_state::native_session::NativeCastInput) -> Option<(String, u32)> {
-    snap.current_item
+fn caching_of(host: &host::View) -> Option<(String, u32)> {
+    host.current
         .as_ref()
         .map(|c| (item_title(c), c.cache_progress.clamp(0.0, 100.0) as u32))
 }
@@ -963,6 +1075,7 @@ fn transcode_component(encoder: Encoder) -> telemetry::Component {
 struct Generator {
     context: Arc<HostContext>,
     identity: (u64, u64),
+    link: Link,
     probe: LibavMetadataProbe,
     plan: Plan,
     view: Option<Arc<overlay::View>>,
@@ -972,8 +1085,6 @@ struct Generator {
     producer: Option<LiveProducer>,
     /// Session microseconds where the next segment starts.
     offset_us: i64,
-    /// The program already reported as started.
-    started_program: Option<u64>,
 }
 
 /// The queue authority's current generation of `program`.
@@ -1061,8 +1172,34 @@ fn song_of(item: &PlaylistItem) -> Song {
     }
 }
 
-/// The songs after the next one that the card lists.
-const LISTED: usize = 5;
+/// What was announced for `program`. Something older is dropped; what is meant
+/// for a program the copy does not show yet stays for the next copy.
+fn for_program<T>(waiting: &mut Option<(u64, T)>, program: u64) -> Option<T> {
+    match waiting {
+        Some((of, _)) if *of <= program => waiting
+            .take()
+            .filter(|(of, _)| *of == program)
+            .map(|(_, value)| value),
+        _ => None,
+    }
+}
+
+/// The song that starts as soon as the Host is ready, without a countdown.
+fn coming(next: Option<&PlaylistItem>) -> Card {
+    match next {
+        Some(item) => Card::Coming {
+            title: song_title(item),
+        },
+        None => Card::Next {
+            next: None,
+            seconds: 0,
+            total_seconds: 0,
+            later: Vec::new(),
+            more: 0,
+            songs: 0,
+        },
+    }
+}
 
 /// `later` are the songs after `next`; `waiting` counts all of those.
 fn next_card(
@@ -1103,7 +1240,7 @@ fn picture_us(packets: u64, duration_us: i64) -> u32 {
 
 impl Generator {
     fn cancelled(&self) -> bool {
-        self.stream.cancellation().load(Ordering::Acquire)
+        self.link.cancelled()
     }
 
     fn run(mut self) -> Result<(), ApiError> {
@@ -1125,11 +1262,19 @@ impl Generator {
             if self.cancelled() {
                 break Ok(());
             }
-            let segment = match with_app(|app| self.decide(app, &mut machine)) {
-                Ok(segment) => segment,
-                Err(e) => break Err(e),
-            };
+            // A transition that could not be saved ends the show: the Host
+            // and the receiver would disagree about the song from here on.
+            if let Some(error) = self.link.failure() {
+                break Err(error);
+            }
+            self.link.refresh();
+            let segment = self.decide(&self.link.view(), &mut machine);
             let outcome = self.segment(&segment);
+            if let Outcome::Failed(SegmentFailure { error, .. }, _) = &outcome
+                && error.code == media::UNSUPPORTED_CODEC
+            {
+                self.shared.unsupported_song.store(true, Ordering::Release);
+            }
             let (step, failed) = conclude(
                 &mut machine,
                 &mut failures,
@@ -1140,10 +1285,7 @@ impl Generator {
                     offset_us: self.offset_us,
                 },
                 outcome,
-                || {
-                    with_app(|app| app.native_cast_queue(0))
-                        .map_or(0, |q| i64::from(q.advance_delay_seconds))
-                },
+                || i64::from(self.link.view().queue.advance_delay_seconds),
             );
             if let Some((failure, action)) = failed {
                 eprintln!("[cast] composited segment failed, {action}: {failure}");
@@ -1156,43 +1298,22 @@ impl Generator {
                 Step::Continue => {}
                 Step::Cancelled => break Ok(()),
                 Step::Stop(error) => break Err(error),
+                // The card is generated while the end is being saved. Its
+                // time is on the disk before the next song is promoted: both
+                // go through the same thread, in this order.
+                Step::Finish(program) => self.link.finished(program),
                 Step::Advance(program) => {
-                    let _ = with_app(|app| {
-                        if app.native().cast.operation != self.identity.0 {
-                            return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
-                        }
-                        let generation = generation_of(app, program)?;
-                        worker::advance_locked(app, generation)?;
-                        worker::follow_program(app)
-                    });
-                }
-                Step::Finish(program) => {
-                    let ended = with_app(|app| {
-                        let cast = &app.native().cast;
-                        if cast.room_held()
-                            || (cast.operation, cast.generation) != self.identity
-                            || self.cancelled()
-                        {
-                            return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
-                        }
-                        let generation = generation_of(app, program)?;
-                        app.native_execute(AppStateRequest::FinalizeCurrentPlayback {
-                            schema_version: 1,
-                            expected_playback_generation: generation,
-                            now: now(),
-                        })
-                    });
-                    match ended {
-                        // The Host moved on meanwhile: decide again.
-                        Err(error) if error.code == "playback_generation_mismatch" => {
-                            machine = None;
-                        }
-                        Err(error) => break Err(error),
-                        Ok(_) => {}
+                    self.link.advance(program);
+                    if !self.link.advanced(program, PROMOTION_WAIT) {
+                        machine = Some(Machine::Promoting { program });
                     }
                 }
             }
         };
+        // Also what was sent ahead ends with the show's right to send it.
+        if self.link.cancelled() {
+            self.stream.cancel();
+        }
         let success = result.is_ok();
         if let Some(producer) = self.producer.take() {
             let _ = producer.finish(success);
@@ -1200,65 +1321,64 @@ impl Generator {
         result
     }
 
-    /// The next segment from the Host's state and the program machine.
-    fn decide(
-        &self,
-        app: &mut crate::app_state::AppState,
-        machine: &mut Option<Machine>,
-    ) -> Result<Segment, ApiError> {
-        let snap = app.native_cast_input()?;
-        let s = &app.native().cast;
-        if (s.operation, s.generation) != self.identity {
-            return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
+    /// The next segment from a copy of the Host's state and the program machine.
+    fn decide(&self, host: &host::View, machine: &mut Option<Machine>) -> Segment {
+        // The Host moved on, or the advance changed nothing.
+        if let Some(Machine::Promoting { program }) = *machine
+            && (program != host.program || self.link.advanced(program, Duration::ZERO))
+        {
+            *machine = None;
         }
-        let paused = s.paused;
-        let host_position = s.position;
-        let seek = self
-            .shared
-            .seek
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        let version = self.shared.version.load(Ordering::Acquire);
-        let current = snap.current_item.clone();
-        if let Some((program, seconds)) = self
-            .shared
-            .manual_transition
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            && program == snap.program_epoch
+        let promoting = matches!(machine, Some(Machine::Promoting { .. }));
+        let seek = {
+            let mut waiting = self.shared.seek.lock().unwrap_or_else(|e| e.into_inner());
+            for_program(&mut waiting, host.program).filter(|_| !promoting)
+        };
+        let current = host.current.as_ref();
+        let manual = {
+            let mut waiting = self
+                .shared
+                .manual_transition
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for_program(&mut waiting, host.program)
+        };
+        if let Some(seconds) = manual
             && current.is_some()
             && seek.is_none()
         {
             *machine = Some(Machine::Transition {
-                program,
+                program: host.program,
                 until_us: self.offset_us + i64::from(seconds) * 1_000_000,
                 advance: false,
             });
         }
         // A different program (or a seek) restarts the machine.
-        let program_changed = match (machine.as_ref(), current.as_ref()) {
+        let program_changed = match (machine.as_ref(), current) {
             (Some(Machine::Program { program, item, .. }), Some(c)) => {
-                *program != snap.program_epoch || *item != c.item_incarnation_id
+                *program != host.program || *item != c.item_incarnation_id
             }
-            (Some(Machine::Transition { program, .. } | Machine::Failed { program, .. }), _) => {
-                *program != snap.program_epoch
-            }
+            (
+                Some(
+                    Machine::Transition { program, .. }
+                    | Machine::Failed { program, .. }
+                    | Machine::Promoting { program },
+                ),
+                _,
+            ) => *program != host.program,
             _ => true,
         };
-        if let Some(c) = current.as_ref().filter(|c| c.cache_status == "ready")
+        if let Some(c) = current.filter(|c| c.cache_status == "ready")
             && (program_changed || seek.is_some())
-            && !matches!(machine, Some(Machine::Transition { program, .. } | Machine::Failed { program, .. }) if *program == snap.program_epoch && seek.is_none())
         {
             // The first program continues where the Host stood.
-            let position = seek.unwrap_or(if machine.is_none() && self.started_program.is_none() {
-                host_position
+            let position = seek.unwrap_or(if machine.is_none() && !self.link.ever_started() {
+                host.position
             } else {
                 0.0
             });
             *machine = Some(Machine::Program {
-                program: snap.program_epoch,
+                program: host.program,
                 item: c.item_incarnation_id.clone(),
                 position_us: (position.max(0.0) * 1_000_000.0) as i64,
                 retries: 0,
@@ -1272,18 +1392,16 @@ impl Generator {
             // The Host moved on to a song that is not ready: wait for it.
             *machine = None;
         }
-        let queue = app.native_cast_queue(LISTED + 1)?;
-        let watched = watch_of(&snap);
-        let card_segment = |card: Card, until_us: Option<i64>| -> Result<Segment, ApiError> {
-            Ok(Segment {
-                source: CompositeSource::Blank,
-                item: None,
-                start_us: 0,
-                card: Some(card),
-                until_us,
-                watch: watched.clone(),
-                version,
-            })
+        let queue = &host.queue;
+        let card = |card: Card, until_us: Option<i64>| Segment {
+            source: CompositeSource::Blank,
+            item: None,
+            start_us: 0,
+            card: Some(card),
+            until_us,
+            watch: watch_of(host),
+            version: host.version,
+            awaits: None,
         };
         match machine.clone() {
             Some(Machine::Transition {
@@ -1292,12 +1410,12 @@ impl Generator {
                 let next = if advance {
                     queue.upcoming.first()
                 } else {
-                    current.as_ref()
+                    current
                 };
                 let later = &queue.upcoming[usize::from(advance).min(queue.upcoming.len())..];
                 let waiting = queue.waiting.saturating_sub(usize::from(advance));
                 let songs = queue.waiting + usize::from(current.is_some());
-                card_segment(
+                card(
                     next_card(
                         next,
                         later,
@@ -1311,30 +1429,42 @@ impl Generator {
             }
             Some(Machine::Failed {
                 title, until_us, ..
-            }) => card_segment(Card::Failed { title }, Some(until_us)),
+            }) => card(Card::Failed { title }, Some(until_us)),
+            // The page takes its countdown away at zero and names the song it
+            // is about to show.
+            Some(Machine::Promoting { program }) => Segment {
+                awaits: Some(Awaits::Advance(program)),
+                ..card(coming(queue.upcoming.first()), None)
+            },
             Some(Machine::Program { position_us, .. })
-                if current.as_ref().is_some_and(|c| c.cache_status == "ready") =>
+                if let Some(item) = current.filter(|c| c.cache_status == "ready") =>
             {
-                let item = current.unwrap();
-                Ok(Segment {
-                    source: if paused {
+                if !self.link.current() {
+                    return Segment {
+                        awaits: Some(Awaits::Copy),
+                        ..card(coming(Some(item)), None)
+                    };
+                }
+                Segment {
+                    source: if host.paused {
                         CompositeSource::Hold
                     } else {
                         CompositeSource::Play
                     },
-                    card: paused.then_some(Card::Paused),
-                    item: Some(item),
+                    card: host.paused.then_some(Card::Paused),
+                    item: Some(item.clone()),
                     start_us: position_us,
                     until_us: None,
-                    watch: watched.clone(),
-                    version,
-                })
+                    watch: watch_of(host),
+                    version: host.version,
+                    awaits: None,
+                }
             }
             _ => {
                 *machine = None;
-                card_segment(
+                card(
                     Card::Waiting {
-                        caching: caching_of(&snap),
+                        caching: caching_of(host),
                     },
                     None,
                 )
@@ -1351,11 +1481,14 @@ impl Generator {
         );
         // Leases on the cached files last for the segment.
         let input = match &segment.item {
-            Some(item) => match media::inputs_for(
-                &self.context,
-                item,
-                segment.source == CompositeSource::Play,
-            ) {
+            Some(item) => match self.link.view().leases().and_then(|leases| {
+                media::leased_inputs(
+                    &self.context,
+                    item,
+                    leases,
+                    segment.source == CompositeSource::Play,
+                )
+            }) {
                 Ok(input) => Some(input),
                 Err(e) => return Outcome::Failed(SegmentFailure::source(e), None),
             },
@@ -1409,7 +1542,6 @@ impl Generator {
         let mut pace = Pace::default();
         let mut overloaded = false;
         let mut started = false;
-        let mut last_watch = Instant::now();
         let mut push_failed = false;
         let identity = self.identity;
         let offset_us = self.offset_us;
@@ -1417,7 +1549,7 @@ impl Generator {
         let stream = self.stream.clone();
         let mut producer = self.producer.take().expect("producer");
         let mut mark_error = None;
-        let started_program = &mut self.started_program;
+        let link = &self.link;
         let plan = &self.plan;
         let generation = self.shared.session.recorder.begin_segment();
         let platform_request = match &plan.video {
@@ -1463,6 +1595,7 @@ impl Generator {
         };
         let card_until = segment.until_us;
         let waiting = matches!(segment.card, Some(Card::Waiting { .. }));
+        let awaits = segment.awaits;
 
         let deadline = std::cell::Cell::new(false);
         let result = {
@@ -1579,32 +1712,40 @@ impl Generator {
                             }
                         };
                         loop {
-                            if stream.cancellation().load(Ordering::Acquire) {
+                            if link.cancelled() {
                                 return false;
+                            }
+                            if link.held() {
+                                thread::sleep(Duration::from_millis(10));
+                                continue;
                             }
                             // Decisions only stop the segment between packets.
                             if card_until.is_some_and(|until| session_us >= until) {
                                 deadline.set(true);
                                 retarget = true;
                             }
-                            if shared.version.load(Ordering::Acquire) != version {
-                                retarget = true;
-                            }
                             // A commit holds the state until it is on disk. The
-                            // stream does not wait for that: look again soon.
-                            if last_watch.elapsed() >= Duration::from_millis(250)
-                                && let Ok(snap) = try_with_app(|app| app.native_cast_input())
-                            {
-                                last_watch = Instant::now();
-                                match snap {
-                                    Ok(snap) if watch_of(&snap) != watched => retarget = true,
-                                    Ok(snap) if waiting => view_ref.set_card(Some(Card::Waiting {
-                                        caching: caching_of(&snap),
-                                    })),
-                                    Err(_) => retarget = true,
-                                    _ => {}
+                            // stream does not wait for that: only a copy that
+                            // was read decides, and only one that covers the
+                            // change that was announced.
+                            if link.refresh() {
+                                let host = link.view();
+                                if watch_of(&host) != watched || host.version != version {
+                                    retarget = true;
+                                } else if waiting {
+                                    view_ref.set_card(Some(Card::Waiting {
+                                        caching: caching_of(&host),
+                                    }));
                                 }
                             }
+                            retarget |= link.failed()
+                                || match awaits {
+                                    Some(Awaits::Copy) => link.current(),
+                                    Some(Awaits::Advance(program)) => {
+                                        link.advanced(program, Duration::ZERO)
+                                    }
+                                    None => false,
+                                };
                             if began.elapsed() >= due {
                                 break;
                             }
@@ -1646,6 +1787,9 @@ impl Generator {
                         }
                         if !started {
                             started = true;
+                            if source == CompositeSource::Play {
+                                shared.unsupported_song.store(false, Ordering::Release);
+                            }
                             shared.record(Record {
                                 session_us,
                                 item: item.as_ref().map(|i| i.id.clone()),
@@ -1662,32 +1806,10 @@ impl Generator {
                         if key
                             && source == CompositeSource::Play
                             && let Some(item) = &item
-                            && *started_program != Some(watched.program)
+                            && let Err(error) = link.started(watched.program, &item.id)
                         {
-                            match with_app(|app| {
-                                let cast = &app.native().cast;
-                                if cast.room_held()
-                                    || (cast.operation, cast.generation) != identity
-                                    || !cast.owns_playback
-                                    || stream.cancellation().load(Ordering::Acquire)
-                                    || generation_of(app, watched.program).is_err()
-                                {
-                                    return Ok(false);
-                                }
-                                app.native_execute(AppStateRequest::MarkCurrentItemStarted {
-                                    schema_version: 1,
-                                    item_id: item.id.clone(),
-                                    now: now(),
-                                })?;
-                                Ok(true)
-                            }) {
-                                Ok(true) => *started_program = Some(watched.program),
-                                Ok(false) => {}
-                                Err(error) => {
-                                    mark_error = Some(error);
-                                    return false;
-                                }
-                            }
+                            mark_error = Some(error);
+                            return false;
                         }
                         true
                     }
@@ -1701,11 +1823,9 @@ impl Generator {
                     let read = |app: &mut crate::app_state::AppState| {
                         super::l1::read_control(app, input, item, identity)
                     };
-                    // Only the first value is waited for: see the watch above.
-                    let control = match last_control {
-                        None => with_app(read),
-                        Some(control) => try_with_app(read).unwrap_or(Ok(Some(control))),
-                    };
+                    // The copy stands in while a commit holds the state.
+                    let control =
+                        try_with_app(read).unwrap_or_else(|_| link.view().control(input, item));
                     match control {
                         Ok(Some(control)) => last_control = Some(control),
                         Ok(None) => {}
@@ -2155,6 +2275,13 @@ mod tests {
         };
         assert_eq!((seconds, total_seconds), (3, 8));
         assert_eq!((later.len(), more, songs), (LISTED, 2, 9));
+        // Waiting for a slow disk after that: no number that could stand still.
+        let title = "歌曲".to_owned();
+        assert_eq!(
+            coming(Some(&item("歌曲 - P2 现场", "ready"))),
+            Card::Coming { title }
+        );
+        assert!(matches!(coming(None), Card::Next { next: None, .. }));
     }
 
     #[test]
@@ -3019,7 +3146,7 @@ mod tests {
         let shared = Shared::default();
         assert_eq!(shared.on_air("a"), None, "nothing before the start");
         assert!(!shared.sending_song());
-        let lag = (LEAD + RECEIVER_BUFFER).as_micros() as i64;
+        let lag = RECEIVER_BUFFER.as_micros() as i64;
         let _ = shared
             .began
             .set(Instant::now() - Duration::from_micros((lag + 10_000_000) as u64));
@@ -3065,5 +3192,55 @@ mod tests {
             moving: false,
         });
         assert!(!shared.sending_song(), "intermission card");
+        // The receiver's own clock replaces the assumption while it has one.
+        shared.receiver_lag(Some(Duration::from_millis(1_700)));
+        let later = shared.on_air("b").unwrap();
+        assert!((later - (b - 0.7)).abs() < 0.05, "{b} {later}");
+        shared.receiver_lag(None);
+        assert!((shared.on_air("b").unwrap() - b).abs() < 0.05);
+    }
+
+    #[test]
+    fn rel_time_is_believed_only_while_it_moves_with_the_session_clock() {
+        let s = Duration::from_secs_f64;
+        let mut clock = ReceiverClock::default();
+        assert_eq!(clock.observe(Some(s(4.0)), s(6.0)), None, "no reader yet");
+        // It joined at 1.2 s and is 2.3 s behind; whole seconds are reported.
+        clock.joined(1_200_000);
+        let rel = |at: f64| Some(s((at - 2.3 - 1.2).floor()));
+        let mut lags = Vec::new();
+        for poll in 0..8 {
+            let at = 6.1 + 2.1 * f64::from(poll);
+            lags.push(clock.observe(rel(at), s(at)));
+        }
+        assert_eq!(&lags[..2], [None, None], "less than four seconds");
+        let lag = lags[7].expect("a believable clock").as_secs_f64();
+        assert!((2.3..2.7).contains(&lag), "{lag}");
+        // Rebuffering: a new run has to prove itself.
+        assert_eq!(clock.observe(rel(25.0 - 4.0), s(25.0)), None);
+        // A constant, a missing and a zero clock say nothing.
+        for at in [30.0, 32.0, 34.0, 36.0, 38.0] {
+            assert_eq!(clock.observe(Some(s(7.0)), s(at)), None, "{at}");
+        }
+        for at in [40.0, 42.0, 44.0, 46.0] {
+            assert_eq!(clock.observe(None, s(at)), None);
+            assert_eq!(clock.observe(Some(Duration::ZERO), s(at + 1.0)), None);
+        }
+        // Moving, but counted from somewhere else.
+        clock.joined(60_000_000);
+        for at in [62.0, 64.0, 66.0, 68.0, 70.0] {
+            assert_eq!(clock.observe(Some(s(at - 1.0)), s(at)), None, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_change_waits_for_the_copy_that_shows_its_program() {
+        let mut waiting = Some((5, 12.0));
+        assert_eq!(for_program(&mut waiting, 4), None, "not in the copy yet");
+        assert_eq!(for_program(&mut waiting, 5), Some(12.0));
+        assert_eq!(for_program(&mut waiting, 5), None);
+        let mut old = Some((5, 12.0));
+        assert_eq!(for_program(&mut old, 6), None, "the song is over");
+        assert_eq!(old, None);
     }
 }

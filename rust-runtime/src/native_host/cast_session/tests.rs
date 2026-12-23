@@ -506,6 +506,8 @@ mod endpoint;
 mod live_pause;
 #[path = "tests/pipeline_faults.rs"]
 mod pipeline_faults;
+#[path = "tests/show_link.rs"]
+mod show_link;
 #[path = "tests/show_state.rs"]
 mod show_state;
 
@@ -1806,6 +1808,11 @@ impl Host {
         self.connect(renderer);
     }
     fn connect(&self, renderer: Renderer) {
+        self.ask_to_connect(renderer);
+        self.wait(|s| s["cast"]["phase"] == "active");
+    }
+    /// For a connection the Host refuses.
+    fn ask_to_connect(&self, renderer: Renderer) {
         let key = renderer_key(&renderer);
         with_app(|app| {
             app.native().cast.renderers = vec![renderer];
@@ -1814,7 +1821,6 @@ impl Host {
         .unwrap();
         self.post("/api/cast/connect", json!({"device_key":key}))
             .unwrap();
-        self.wait(|s| s["cast"]["phase"] == "active");
     }
     fn command(&self, action: &str) -> Value {
         let generation = self.snapshot()["playback_generation"].clone();

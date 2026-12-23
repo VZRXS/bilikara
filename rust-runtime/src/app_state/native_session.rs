@@ -9,6 +9,7 @@ use crate::native_host::ApiError;
 use crate::status_service::{BilibiliLoginFacts, RuntimeStatusService};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 const MAX_REMOTE_DEVICES: usize = 256;
 fn device_digest(token: &str) -> String {
@@ -768,14 +769,25 @@ pub(crate) fn state_changes() -> &'static tokio::sync::Notify {
     CHANGES.get_or_init(tokio::sync::Notify::new)
 }
 
+thread_local! {
+    static STATE_TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+/// How long this thread has waited for the state and worked on it, in all.
+pub(crate) fn state_time() -> Duration {
+    STATE_TIME.get()
+}
+
 pub(crate) fn with_app<T>(
     action: impl FnOnce(&mut AppState) -> Result<T, ApiError>,
 ) -> Result<T, ApiError> {
-    let mut state = APP_STATE
+    let begun = Instant::now();
+    let result = APP_STATE
         .get_or_init(|| Mutex::new(AppState::default()))
         .lock()
-        .map_err(|_| ApiError::new(503, "state_unavailable", "Rust 状态锁不可用"))?;
-    apply_native_action(&mut state, action)
+        .map_err(|_| ApiError::new(503, "state_unavailable", "Rust 状态锁不可用"))
+        .and_then(|mut state| apply_native_action(&mut state, action));
+    STATE_TIME.set(STATE_TIME.get() + begun.elapsed());
+    result
 }
 
 // Transport destructors must release their leases even when a client cancels.
@@ -806,6 +818,7 @@ fn apply_native_action<T>(
     let before = state.native_session.revision;
     let result = action(state);
     state.revoke_stale_pacing();
+    state.review_show();
     if let Some(data) = &state.data {
         state
             .native_session
@@ -1432,6 +1445,16 @@ impl AppState {
             playback_generation: data.playback_generation,
             program_epoch: self.native_session.local_output.program_epoch,
         })
+    }
+
+    /// Tells a running composited cast what it may still do.
+    pub(crate) fn review_show(&mut self) {
+        let program = self.native_session.local_output.program_epoch;
+        let current = self
+            .data
+            .as_ref()
+            .and_then(|data| data.current_item.as_ref());
+        self.native_session.cast.review_show(program, current);
     }
 
     pub(crate) fn native_cast_program_matches(&self, generation: u64) -> bool {

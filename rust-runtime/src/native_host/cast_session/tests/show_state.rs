@@ -1,13 +1,30 @@
 //! A composited cast while the Host's own state changes around it: another
 //! audio track, another song, a slow disk and the output switch.
 use super::endpoint::{count, start_l2};
+use super::show_link::{Busy, eventually, readers, threads};
 use super::*;
+use crate::native_host_storage::slow_disk::SlowDisk;
 
 /// `start_l2` begins at 12 seconds; more than that is on the receiver.
 fn position(snapshot: &Value) -> f64 {
     snapshot["cast"]["position"].as_f64().unwrap()
 }
 fn segments_finished(host: &Host) -> u64 {
+    timing(host)["segments_finished"].as_u64().unwrap()
+}
+struct SmallShow;
+impl SmallShow {
+    fn new() -> Self {
+        show::SMALL_SHOW.store(true, Ordering::Release);
+        Self
+    }
+}
+impl Drop for SmallShow {
+    fn drop(&mut self) {
+        show::SMALL_SHOW.store(false, Ordering::Release);
+    }
+}
+fn timing(host: &Host) -> Value {
     let report = api::dispatch(
         &host.context,
         &host.identity,
@@ -18,8 +35,7 @@ fn segments_finished(host: &Host) -> u64 {
         json!({}),
     )
     .unwrap();
-    let timing = &report["diagnostics"]["cast"]["output"]["composite_timing"];
-    timing["segments_finished"].as_u64().unwrap()
+    report["diagnostics"]["cast"]["output"]["composite_timing"].clone()
 }
 
 #[test]
@@ -128,6 +144,43 @@ fn l2_stream_does_not_wait_for_a_commit() {
     commit.join().unwrap();
 }
 
+/// Commits that follow each other on a slow disk. Together they keep the state
+/// locked for longer than a receiver may stay silent, and each of them longer
+/// than a question to it may take: one is on its way whenever they begin.
+pub(super) fn commits_in_a_row(receiver: &Receiver) {
+    receiver.state.lock().unwrap().response_delay = Duration::from_millis(600);
+    thread::sleep(Duration::from_secs(1));
+    let commits = thread::spawn(|| {
+        for _ in 0..3 {
+            with_app(|_| {
+                thread::sleep(Duration::from_secs(6));
+                Ok(())
+            })
+            .unwrap();
+            thread::sleep(Duration::from_millis(300));
+        }
+    });
+    commits.join().unwrap();
+    // The monitor has looked again by now.
+    thread::sleep(Duration::from_secs(3));
+}
+
+#[test]
+#[ignore = "real composited cast during several slow state commits"]
+fn l2_a_busy_host_does_not_take_the_receiver_for_silent() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(60);
+    let (receiver, uri) = start_l2(&host, false, false);
+    host.wait(|s| s["current_item_started"] == true);
+    commits_in_a_row(&receiver);
+    let snapshot = host.snapshot();
+    assert_eq!(snapshot["cast"]["phase"], "active", "{}", snapshot["cast"]);
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
+    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
+}
+
 #[test]
 #[ignore = "real composited cast with the output switched off and on"]
 fn l2_output_on_accepts_controls_again() {
@@ -143,4 +196,113 @@ fn l2_output_on_accepts_controls_again() {
         .unwrap();
     host.wait(|s| s["media_output"]["pipeline_level"] == "L2" && s["cast"]["busy"] == false);
     assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+}
+
+#[test]
+#[ignore = "real composited cast on a slow disk"]
+fn l2_a_slow_disk_does_not_use_up_the_lead() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // Only the disk is slow here, not the machine.
+    let _small = SmallShow::new();
+    let host = Host::with_storage(30, false);
+    let (receiver, uri) = start_l2(&host, false, false);
+    host.post("/api/player/advance-delay", json!({"delay_seconds":1}))
+        .unwrap();
+    // Every save needs several of these, so one takes most of the lead or
+    // more. The manual endurance run goes up to 1600.
+    let slow = SlowDisk::between(300, 700);
+    for percent in [90, 80] {
+        host.post("/api/player/volume", json!({"volume_percent":percent}))
+            .unwrap();
+    }
+    // The song ends by itself, and the next one is skipped.
+    host.wait(|s| s["current_item"]["id"] == "song-two");
+    host.wait(|s| s["current_item_started"] == true);
+    host.command("next");
+    host.wait(|s| s["current_item"]["id"] == "song-three" && s["current_item_started"] == true);
+    drop(slow);
+    eventually("one more observation", || {
+        timing(&host)["segments_finished"].as_u64() >= Some(4)
+    });
+    let timing = timing(&host);
+    let least = timing["min_lead_ms"].as_i64().unwrap();
+    assert!(least > 0, "{timing}");
+    assert_eq!(count(&receiver, "SetAVTransportURI"), 0);
+    assert_eq!(receiver.state.lock().unwrap().uri.as_deref(), Some(&*uri));
+}
+
+#[test]
+#[ignore = "real composited cast ended while the state is busy"]
+fn l2_a_busy_state_cannot_keep_a_show_sending() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for (name, end) in [
+        (
+            "cancelled",
+            (|app| app.native().cast.cancel.cancel()) as fn(&mut crate::app_state::AppState),
+        ),
+        ("output off", |app| app.native().cast.output_enabled = false),
+        ("held", |app| app.native().cast.begin_hold(true)),
+    ] {
+        let host = Host::with_duration(30);
+        let (receiver, _) = start_l2(&host, false, false);
+        let bytes = || receiver.state.lock().unwrap().bytes;
+        host.wait(|s| s["current_item_started"] == true);
+        let busy = Busy::after(end);
+        thread::sleep(Duration::from_millis(700));
+        let sent = bytes();
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(bytes(), sent, "{name}: the show went on");
+        busy.end();
+        if name == "held" {
+            continue;
+        }
+        eventually(name, || threads() == 0 && readers() == 0);
+        assert_eq!(host.snapshot()["current_item"]["id"], "song-one", "{name}");
+    }
+}
+
+#[test]
+#[ignore = "real composited cast of a song with an unsupported codec"]
+fn l2_names_an_unsupported_codec_as_pure_media_does() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let hevc = |host: &Host, id: &str| {
+        let snapshot = with_app(|app| app.native_core_snapshot()).unwrap();
+        let item = snapshot
+            .current_item
+            .iter()
+            .chain(&snapshot.playlist)
+            .find(|item| item.id == id)
+            .unwrap();
+        let video = item.video_media_url.strip_prefix("/media/").unwrap();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/bbdown/video-hevc.mp4"),
+            host.context.cache_root.join(video),
+        )
+        .unwrap();
+    };
+    let pure = {
+        let host = Host::with_duration(30);
+        host.use_long_media();
+        hevc(&host, "song-one");
+        let receiver = Receiver::new();
+        host.ask_to_connect(receiver.renderer());
+        host.wait(|s| s["cast"]["error_code"].is_string())["cast"]["error_code"].clone()
+    };
+    assert_eq!(pure, "cast_media_unsupported_codec");
+    let host = Host::with_duration(30);
+    let (_receiver, _) = start_l2(&host, false, false);
+    hevc(&host, "song-two");
+    host.command("next");
+    let refused = host.wait(|s| s["cast"]["error_code"].is_string());
+    assert_eq!(refused["cast"]["error_code"], pure);
+    assert_eq!(refused["media_output"]["last_error"], pure);
+    // The connection goes on with the next song, and so does its state.
+    host.wait(|s| s["current_item"]["id"] == "song-three" && s["current_item_started"] == true);
+    host.wait(|s| s["cast"]["error_code"].is_null());
 }

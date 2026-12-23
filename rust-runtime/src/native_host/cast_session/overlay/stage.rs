@@ -196,6 +196,7 @@ impl Piece {
                 song(fonts, title, &detail, Some(*percent))
             }
             Card::Failed { title } => song(fonts, title, &labels.failed, None),
+            Card::Coming { title } => song(fonts, title, &labels.next, None),
         }
     }
     pub fn area(&self) -> [f32; 4] {

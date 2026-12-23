@@ -6,7 +6,8 @@
 //   node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 20
 //   node tests/run_cast_l2_endurance.mjs --scenario switching --rounds 10
 //
-// `--output` keeps the captures, samples and report; `--analyze` reads one
+// `--slow-disk 200-1600` makes every sync of a saved state take that long
+// (milliseconds). `--output` keeps the captures, samples and report; `--analyze` reads one
 // again. A simulated receiver and the software MPEG-2 encoder are no evidence
 // for a television, a phone or a hardware encoder.
 import assert from 'node:assert/strict';
@@ -25,7 +26,7 @@ const lines = file => readFileSync(file, 'utf8').split('\n').filter(Boolean).map
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 const round = (value, digits = 3) => value === null || value === undefined ? null : +value.toFixed(digits);
 
-async function runScenario({scenario, minutes, rounds, output, songsDirectory}) {
+async function runScenario({scenario, minutes, rounds, slowDisk, output, songsDirectory}) {
   const companion = process.env.BILIKARA_TEST_LIBAV_COMPANION;
   assert.ok(companion && path.isAbsolute(companion) && existsSync(companion), 'BILIKARA_TEST_LIBAV_COMPANION: actual L2 companion is required');
   const songs = await makeSongs(songsDirectory), home = mkdtempSync(path.join(tmpdir(), 'bilikara-l2-endurance-'));
@@ -33,9 +34,9 @@ async function runScenario({scenario, minutes, rounds, output, songsDirectory}) 
     const binary = await buildPurekTests(), environment = isolatedEnvironment(home), data = path.join(home, 'cast-data');
     mkdirSync(data);
     Object.assign(environment, {BILIKARA_TEST_LIBAV_COMPANION: companion, BILIKARA_LIBAV_COMPANION: companion, BILIKARA_TEST_PUREK_HOME: data, BILIKARA_TEST_NODE: process.execPath,
-      BILIKARA_CF_API_URL: '', BILIKARA_CATALOG_SHEETS_URL: '', BILIKARA_ENDURANCE_SCENARIO: scenario, BILIKARA_ENDURANCE_MINUTES: String(minutes), BILIKARA_ENDURANCE_ROUNDS: String(rounds),
+      BILIKARA_CF_API_URL: '', BILIKARA_CATALOG_SHEETS_URL: '', BILIKARA_ENDURANCE_SCENARIO: scenario, BILIKARA_ENDURANCE_MINUTES: String(minutes), BILIKARA_ENDURANCE_ROUNDS: String(rounds), BILIKARA_ENDURANCE_SLOW_DISK: slowDisk,
       BILIKARA_ENDURANCE_OUTPUT: output, BILIKARA_ENDURANCE_SONGS: JSON.stringify(songs)});
-    writeFileSync(path.join(output, 'run.json'), JSON.stringify({scenario, minutes, rounds, started: new Date().toISOString(), binary, companion_sha256: createHash('sha256').update(readFileSync(companion)).digest('hex')}, null, 1));
+    writeFileSync(path.join(output, 'run.json'), JSON.stringify({scenario, minutes, rounds, slow_disk_ms: slowDisk || null, started: new Date().toISOString(), binary, companion_sha256: createHash('sha256').update(readFileSync(companion)).digest('hex')}, null, 1));
     const status = await new Promise((resolve, reject) => {
       const child = spawn(binary, ['--exact', 'native_host::purek::tests::node_receiver_endurance_host', '--ignored', '--nocapture'], {cwd: root, env: environment, stdio: ['ignore', 'inherit', 'inherit']});
       child.on('error', reject); child.on('close', resolve);
@@ -224,13 +225,14 @@ async function analyze(output) {
   return result.problems.length + (report.problems?.length ?? 0) === 0;
 }
 
-const {values} = parseArgs({options: {scenario: {type: 'string'}, minutes: {type: 'string', default: '30'}, rounds: {type: 'string'}, output: {type: 'string'}, songs: {type: 'string'}, analyze: {type: 'string'}}});
+const {values} = parseArgs({options: {scenario: {type: 'string'}, minutes: {type: 'string', default: '30'}, rounds: {type: 'string'}, 'slow-disk': {type: 'string', default: ''}, output: {type: 'string'}, songs: {type: 'string'}, analyze: {type: 'string'}}});
 if (values.analyze) process.exitCode = await analyze(path.resolve(values.analyze)) ? 0 : 1;
 else {
   assert.ok(['continuous', 'operations', 'switching'].includes(values.scenario), '--scenario continuous | operations | switching');
   const output = path.resolve(values.output ?? mkdtempSync(path.join(tmpdir(), `bilikara-l2-${values.scenario}-`)));
   mkdirSync(output, {recursive: true});
+  assert.match(values['slow-disk'], /^(\d+-\d+)?$/, '--slow-disk <shortest>-<longest> milliseconds');
   assert.ok(!existsSync(path.join(output, 'result.json')), `${output} already holds a run`);
-  const status = await runScenario({scenario: values.scenario, minutes: Number(values.minutes), rounds: Number(values.rounds ?? (values.scenario === 'operations' ? 20 : 10)), output, songsDirectory: path.resolve(values.songs ?? path.join(tmpdir(), 'bilikara-l2-songs'))});
+  const status = await runScenario({scenario: values.scenario, minutes: Number(values.minutes), rounds: Number(values.rounds ?? (values.scenario === 'operations' ? 20 : 10)), slowDisk: values['slow-disk'], output, songsDirectory: path.resolve(values.songs ?? path.join(tmpdir(), 'bilikara-l2-songs'))});
   process.exitCode = await analyze(output) && status === 0 ? 0 : 1;
 }

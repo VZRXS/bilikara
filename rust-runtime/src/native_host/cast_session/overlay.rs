@@ -131,6 +131,8 @@ pub(crate) enum Card {
     Paused,
     /// The song could not be played; the cast moves on.
     Failed { title: String },
+    /// The countdown is over and this song starts as soon as the Host is ready.
+    Coming { title: String },
 }
 
 fn bounded(value: &Value, field: &str, max: usize) -> Result<String, ApiError> {
@@ -2124,6 +2126,9 @@ mod tests {
                     caching: Some((text(&card["title"]), number(&card["percent"]) as u32)),
                 }),
                 Some("failed") => Some(Card::Failed {
+                    title: text(&card["title"]),
+                }),
+                Some("coming") => Some(Card::Coming {
                     title: text(&card["title"]),
                 }),
                 _ => None,

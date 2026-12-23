@@ -209,14 +209,14 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
     assert.deepEqual(p.length,320*240*3);
     for(const [x,y] of [[160,10],[160,229]])assert.ok(at(x,y).every(v=>v<8),`letterbox bar at ${x},${y}: ${at(x,y)}`);
   }
-  env.BILIKARA_TEST_PUREK_VIDEO=await makeVideo(home,'l2-video.mp4',240);
+  env.BILIKARA_TEST_PUREK_VIDEO=await makeVideo(home,'l2-video.mp4',720);
   for(const [key,name,frequency,codec] of [
     ['BILIKARA_TEST_PUREK_AUDIO','tone.m4a',440,['-c:a','aac']],
     ['BILIKARA_TEST_PUREK_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']],
   ]){
     env[key]=path.join(home,name);
     const audio=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',[
-      '-hide_banner','-loglevel','error','-y','-f','lavfi','-i',`sine=frequency=${frequency}:sample_rate=48000:duration=10.1`,
+      '-hide_banner','-loglevel','error','-y','-f','lavfi','-i',`sine=frequency=${frequency}:sample_rate=48000:duration=30.1`,
       '-ac','2',...codec,env[key],
     ],process.env,30000);
     assert.equal(audio.status,0,audio.stderr);
@@ -301,9 +301,11 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   assert.ok(Math.abs(seconds(card)-3)<0.4,`3 s card ${seconds(card)}`);
   assert.ok(Math.abs(seconds(manualCard)-3)<0.4,`3 s manual Next card ${seconds(manualCard)}`);
   assert.ok(seconds(next)>2,`next song ${seconds(next)}`);
-  // The seek skipped ahead: the resumed song ends at 10 s well before 7 s of
-  // playing time could have elapsed since the pause.
-  assert.ok(seconds(resumed)<6,`seeked song ${seconds(resumed)}`);
+  // The seek skipped ahead: the resumed song shows what passed between the two
+  // requests and then its last 3 s, not the rest of its 30 s.
+  const marks=new Map(JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_PUREK_HOME,'composited-timeline.json'),'utf8')));
+  const untilSeek=marks.get('seek')-marks.get('resume');
+  assert.ok(seconds(resumed)<untilSeek+3+0.5,`seeked song ${seconds(resumed)} after ${untilSeek} s`);
   // Host notices ride on the video, also after the next song began.
   assert.ok(blue(opening.end,toast)<0.2&&blue(next.end,toast)<0.2,'request toast');
   // A single card stands in the first slot, whose lower edge is above the middle.

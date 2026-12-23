@@ -155,6 +155,8 @@ impl DeliverySupport {
 #[derive(Default)]
 pub(crate) struct State {
     pub(super) recent: diagnostic_context::RecentActions,
+    /// What the running composited cast may do, for its generator.
+    pub(super) show: Option<show::host::Lease>,
     pub(super) file_sample: Option<FileSample>,
     pub(super) file_origin: f64,
     pub(super) handoff: handoff::Handoff,
@@ -612,6 +614,30 @@ impl State {
             None | Some(Request::Discover(_)) => false,
             Some(Request::WaitNetwork) => self.phase != Phase::WaitingNetwork,
             Some(_) => true,
+        }
+    }
+
+    /// Runs after every action on the state: a show whose output ended must
+    /// learn it even while the next action holds the lock.
+    pub(crate) fn review_show(
+        &mut self,
+        program: u64,
+        current: Option<&crate::app_state::PlaylistItem>,
+    ) {
+        use show::host::Standing;
+        let Some(identity) = self.show.as_ref().map(|show| show.identity) else {
+            return;
+        };
+        let standing =
+            if (self.operation, self.generation) != identity || self.cancel.is_cancelled() {
+                Standing::Retired
+            } else if !self.output_enabled || self.handoff.retiring() {
+                Standing::Held
+            } else {
+                Standing::Sending
+            };
+        if let Some(show) = &mut self.show {
+            show.publish(standing, program, current);
         }
     }
 
