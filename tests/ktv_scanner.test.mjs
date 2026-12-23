@@ -209,7 +209,7 @@ test('a blocked camera offers the App settings page with a busy guard; other out
  for(const lang of ['zh','en','ja'])for(const key of ['ktv.error.camera_denied','ktv.error.camera_blocked','ktv.error.camera_unavailable','ktv.error.camera_settings','ktv.cameraSettings']){
    assert.equal(typeof languages[lang][key],'string',`${lang} ${key}`);assert.ok(languages[lang][key].length>0);
  }
- const host=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const host=readFileSync(new URL('../static/cast-ui.js',import.meta.url),'utf8');
  for(const code of ['camera_denied','camera_blocked','camera_unavailable','camera_settings'])assert.match(host,new RegExp(`const errorKey=code=>\\[[^\\]]*"${code}"`));
 });
 
@@ -238,7 +238,7 @@ test('permission visibility exemption is restricted to an App camera owner; page
    const opening=scanner.camera();assert.equal(scanner.waitingForAndroidPermission(),false);scanner.stop();await opening;
    let stopped=0;e.cameraResolve({getTracks:()=>[{stop(){stopped++;}}]});await new Promise(resolve=>setImmediate(resolve));assert.equal(stopped,1);
  }
- const host=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const host=readFileSync(new URL('../static/cast-ui.js',import.meta.url),'utf8');
  const remote=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8');
  // A background exit pauses the camera (suspend keeps the return to the same view).
  assert.match(host,/if\(document.hidden&&!scanner.waitingForAndroidPermission\(\)\)\{localLife\+\+;scanner.suspend\(\);/);
@@ -387,7 +387,7 @@ test('GBK QR bytes reach real Host classification and prepare with the home auth
  assert.equal(result.data,'','the bundled decoder must reproduce the GBK empty-text result');
  const e=environment(),raw=await e.scanner.decode(canvas(image));
  assert.equal(raw,homePrefix+'测试-home');assert.equal(e.scanner.classify(raw).kind,'purek');
- const calls=[],hostSource=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const calls=[],hostSource=readFileSync(new URL('../static/cast-ui.js',import.meta.url),'utf8');
  const host={window:{BilikaraKtvScanner:e.scanner},opened:true,mobile:true,snapshot:{connected:false},localLife:1,localPrepare:false,
   officialOwner:'',officialUrl:'',active:()=>false,paint(){},apply(){},applyAssistance(){},
   async request(route,body){calls.push({route,body});return{authorization_url:raw,room_kind:'home'};},
@@ -402,7 +402,7 @@ test('Host routes schemeless and percent-encoded GBK home codes to Rust and clas
  const {scanner}=environment();
  const encoded=homePrefix.replace('http://','')+'%B2%E2%CA%D4';
  assert.equal(scanner.classify(encoded).kind,'purek');
- const input=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const input=readFileSync(new URL('../static/cast-ui.js',import.meta.url),'utf8');
  const requests=[],results=[];
  const host={window:{BilikaraKtvScanner:scanner},opened:true,mobile:true,localLife:1,
   request:async(path,body)=>{requests.push([path,body.origin]);return{code:'purek_qr_lebo'};},
@@ -453,7 +453,7 @@ test('shared authorization link validation admits only the two official URL path
 });
 
 test('Host home guidance renders in all locales and returns to the KTV wording without replacing nodes',()=>{
- const input=readFileSync(new URL('../static/purek-room.js',import.meta.url),'utf8');
+ const input=readFileSync(new URL('../static/cast-ui.js',import.meta.url),'utf8');
  const strings=readFileSync(new URL('../static/i18n.json',import.meta.url),'utf8'),{languages}=JSON.parse(strings);
  for(const key of ['purek.homeReady','purek.homeHelp','purek.homeAuthorizationFailed','purek.continuePairing','ktv.error.qr_encoding']){
   assert.equal(strings.split(JSON.stringify(key)+':').length-1,3,`${key}: exactly one entry per locale`);
@@ -473,28 +473,28 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
  vm.runInNewContext(part(input,'  const errorKey=','  let actionError=')+';globalThis.errorTextForTest=errorText;',context);
  const remoteInput=readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),remote={window:context.window,room:{room_kind:'home'}};
  vm.runInNewContext(part(remoteInput,'  function message(','  function showError('),remote);
- const help=node('purek-dialog-acquisition-help');
+ const help=node('cast-dialog-acquisition-help');
  for(const [language,labels]of Object.entries(languages)){
   context.t=key=>labels[key]||key;context.snapshot.room_kind='home';context.paint();
   remote.t=context.t;
   assert.equal(help.textContent,labels['purek.homeHelp'],language);
   assert.equal(node('ktv-host-room-status').textContent,labels['purek.homeReady']);
   assert.equal(node('ktv-host-authorization').hidden,true);
-  assert.equal(node('purek-submit').textContent,labels['purek.check']);
+  assert.equal(node('cast-submit').textContent,labels['purek.check']);
   assert.equal(context.errorTextForTest('purek_authorization'),labels['purek.homeAuthorizationFailed']);
   assert.equal(context.errorTextForTest('cast_purek_authorization_rejected'),labels['purek.homeAuthorizationFailed']);
   assert.equal(remote.message('purek_authorization'),labels['purek.homeAuthorizationFailed']);
   assert.equal(remote.message('qr_encoding'),labels['ktv.error.qr_encoding']);
   for(const vendor of ['lebo','youzi','dangbei']){
-   const key='purek.error.qr_'+vendor,code='purek_qr_'+vendor;
+   const key='cast.receiverError.qr_'+vendor,code='purek_qr_'+vendor;
    assert.ok(labels[key],language);
    assert.equal(context.errorTextForTest(code),labels[key]);
    assert.equal(remote.message(code),labels[key]);
   }
   context.snapshot.room_kind='ktv';context.officialUrl='https://wx.chunk.cn/projection/login?projection_url=fixture';context.paint();
-  assert.equal(help.textContent,labels['ktv.hostLocalHelp']);assert.equal(node('purek-dialog-acquisition-help'),help);
+  assert.equal(help.textContent,labels['ktv.hostLocalHelp']);assert.equal(node('cast-dialog-acquisition-help'),help);
   assert.equal(node('ktv-host-authorization').hidden,false);
-  assert.equal(node('purek-submit').textContent,labels['ktv.check']);
+  assert.equal(node('cast-submit').textContent,labels['ktv.check']);
   context.officialUrl=homePrefix+'fixture';
  }
 });

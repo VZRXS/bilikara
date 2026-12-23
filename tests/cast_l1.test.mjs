@@ -6,10 +6,10 @@ import {createHash} from 'node:crypto';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {buildPurekTests} from './native_runtime_artifacts.mjs';
+import {buildNativeHostTests} from './native_runtime_artifacts.mjs';
 import {runNative,root} from './desktop_construction_support.mjs';
 import {isolatedEnvironment} from './native_host_support.mjs';
-import {inspectTs,l2Transport} from './purek_ts_observer.mjs';
+import {inspectTs,l2Transport} from './cast_ts_observer.mjs';
 
 // Decode only in the outer test process. The isolated Host and its receiver
 // retain their executable-denying PATH and cannot depend on a media CLI.
@@ -92,8 +92,8 @@ test('vendored native DSP matches the pinned upstream blobs and ships both licen
 test('P2 native Signalsmith, AAC/FLAC L1, independent TS and live Host edits',{timeout:240000},async t=>{
   const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;
   assert.ok(companion&&path.isAbsolute(companion)&&existsSync(companion),'actual L1 companion is required');
-  const home=mkdtempSync(path.join(tmpdir(),'bilikara-purek-l1-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const binary=await buildPurekTests(),env=isolatedEnvironment(home);
+  const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-l1-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const binary=await buildNativeHostTests(),env=isolatedEnvironment(home);
   env.BILIKARA_TEST_LIBAV_COMPANION=companion;env.BILIKARA_LIBAV_COMPANION=companion;
   env.BILIKARA_TEST_L1_OUTPUT=path.join(home,'ts');
   for(const name of [
@@ -109,19 +109,19 @@ test('P2 native Signalsmith, AAC/FLAC L1, independent TS and live Host edits',{t
   // A one-second GOP keeps startup inside its six-segment window; the former
   // all-IDR fixture made a segment per frame and evicted the first two seconds.
   // Still require all 144 video frames and the same complete TS/audio checks.
-  env.BILIKARA_TEST_PUREK_VIDEO=await makeVideo(home,'l1-video.mp4',144);
-  env.BILIKARA_TEST_PUREK_L1='1';env.BILIKARA_TEST_PUREK_HOME=path.join(home,'data');mkdirSync(env.BILIKARA_TEST_PUREK_HOME);
+  env.BILIKARA_TEST_CAST_VIDEO=await makeVideo(home,'l1-video.mp4',144);
+  env.BILIKARA_TEST_CAST_L1='1';env.BILIKARA_TEST_CAST_HOME=path.join(home,'data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
   env.BILIKARA_TEST_NODE=process.execPath;env.BILIKARA_CF_API_URL='';env.BILIKARA_CATALOG_SHEETS_URL='';
-  const result=await runNative(binary,['--exact','native_host::purek::tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,90000,root);
+  const result=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,90000,root);
   assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/1 passed; 0 failed; 0 ignored/);
   // P8 additionally routes the same real L1 fixture and edit contract through
   // T4. Keep the independent standalone invocation and every assertion above.
   // Use a longer live fixture to leave steady output after the edits, even
   // when HTTP round trips and the producer's lead put them late in the stream.
-  env.BILIKARA_TEST_PUREK_VIDEO=await makeVideo(home,'cast-l1-video.mp4',240);
+  env.BILIKARA_TEST_CAST_VIDEO=await makeVideo(home,'cast-l1-video.mp4',240);
   for(const [key,name,frequency,codec] of [
-    ['BILIKARA_TEST_PUREK_AUDIO','tone.m4a',440,['-c:a','aac']],
-    ['BILIKARA_TEST_PUREK_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']],
+    ['BILIKARA_TEST_CAST_AUDIO','tone.m4a',440,['-c:a','aac']],
+    ['BILIKARA_TEST_CAST_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']],
   ]){
     env[key]=path.join(home,name);
     const audio=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',[
@@ -131,10 +131,10 @@ test('P2 native Signalsmith, AAC/FLAC L1, independent TS and live Host edits',{t
     assert.equal(audio.status,0,audio.stderr);
   }
   env.BILIKARA_TEST_L1_T4='1';
-  env.BILIKARA_TEST_PUREK_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_PUREK_HOME);
-  const cast=await runNative(binary,['--exact','native_host::purek::tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,90000,root);
+  env.BILIKARA_TEST_CAST_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
+  const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,90000,root);
   assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);
-  await verifyCastAudio(env.BILIKARA_TEST_PUREK_HOME);
+  await verifyCastAudio(env.BILIKARA_TEST_CAST_HOME);
 });
 
 // Inspect actual receiver bytes. A resampler must not hide the gap left by
@@ -171,8 +171,8 @@ function checkCompositedSplices(bytes){
 test('continuous composited cast (L2): one stream through pause, seek, a card and the next song',{timeout:300000},async t=>{
   const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;
   assert.ok(companion&&path.isAbsolute(companion)&&existsSync(companion),'actual L2 companion is required');
-  const home=mkdtempSync(path.join(tmpdir(),'bilikara-purek-l2-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const binary=await buildPurekTests(),env=isolatedEnvironment(home);
+  const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-l2-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const binary=await buildNativeHostTests(),env=isolatedEnvironment(home);
   env.BILIKARA_TEST_LIBAV_COMPANION=companion;env.BILIKARA_LIBAV_COMPANION=companion;
   env.BILIKARA_TEST_L1_OUTPUT=path.join(home,'ts');
   env.BILIKARA_TEST_L2_RATE_INPUT=path.join(home,'rate.mp4');
@@ -212,10 +212,10 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
     assert.deepEqual(p.length,320*240*3);
     for(const [x,y] of [[160,10],[160,229]])assert.ok(at(x,y).every(v=>v<8),`letterbox bar at ${x},${y}: ${at(x,y)}`);
   }
-  env.BILIKARA_TEST_PUREK_VIDEO=await makeVideo(home,'l2-video.mp4',720,true);
+  env.BILIKARA_TEST_CAST_VIDEO=await makeVideo(home,'l2-video.mp4',720,true);
   for(const [key,name,frequency,codec] of [
-    ['BILIKARA_TEST_PUREK_AUDIO','tone.m4a',440,['-c:a','aac']],
-    ['BILIKARA_TEST_PUREK_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']],
+    ['BILIKARA_TEST_CAST_AUDIO','tone.m4a',440,['-c:a','aac']],
+    ['BILIKARA_TEST_CAST_SECOND_AUDIO','second.mp4',660,['-c:a','flac','-strict','-2']],
   ]){
     env[key]=path.join(home,name);
     const audio=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFMPEG||'ffmpeg',[
@@ -224,13 +224,13 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
     ],process.env,30000);
     assert.equal(audio.status,0,audio.stderr);
   }
-  env.BILIKARA_TEST_PUREK_L1='1';env.BILIKARA_TEST_PUREK_COMPOSITED='1';env.BILIKARA_TEST_CAST_SHOW_SIZE='320x180';
+  env.BILIKARA_TEST_CAST_L1='1';env.BILIKARA_TEST_CAST_COMPOSITED='1';env.BILIKARA_TEST_CAST_SHOW_SIZE='320x180';
   if (process.platform === 'linux') env.BILIKARA_TEST_CAST_SHOW_H264_UNAVAILABLE = '1';
-  env.BILIKARA_TEST_PUREK_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_PUREK_HOME);
+  env.BILIKARA_TEST_CAST_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
   env.BILIKARA_TEST_NODE=process.execPath;env.BILIKARA_CF_API_URL='';env.BILIKARA_CATALOG_SHEETS_URL='';
-  const cast=await runNative(binary,['--exact','native_host::purek::tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,180000,root);
+  const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,180000,root);
   assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);
-  const ts=path.join(env.BILIKARA_TEST_PUREK_HOME,'composited.ts');
+  const ts=path.join(env.BILIKARA_TEST_CAST_HOME,'composited.ts');
   // Demux first, so an older muxer grouping several ADTS frames per PES
   // cannot produce a false positive for the actual cancellation gap.
   const packets=await runNative(process.env.BILIKARA_TEST_FIXTURE_FFPROBE||'ffprobe',
@@ -333,7 +333,7 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   assert.ok(seconds(next)>2,`next song ${seconds(next)}`);
   // The seek skipped ahead: the resumed song shows what passed between the two
   // requests and then its last 3 s, not the rest of its 30 s.
-  const timeline=new Map(JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_PUREK_HOME,'composited-timeline.json'),'utf8')));
+  const timeline=new Map(JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_CAST_HOME,'composited-timeline.json'),'utf8')));
   const untilSeek=timeline.get('seek')-timeline.get('resume');
   assert.ok(seconds(resumed)<untilSeek+3+0.5,`seeked song ${seconds(resumed)} after ${untilSeek} s`);
   // Host notices ride on the video, also after the next song began.
@@ -344,7 +344,7 @@ test('continuous composited cast (L2): one stream through pause, seek, a card an
   // Audio on the same clock: 440 Hz, then +2 semitones, silence while held
   // and on the card, and the next song.
   const audioStart=Number(streams.find(s=>s.codec_name==='aac').start_time);
-  const tone=await decodeTone(env.BILIKARA_TEST_PUREK_HOME,'composited');
+  const tone=await decodeTone(env.BILIKARA_TEST_CAST_HOME,'composited');
   const at=(frame,offset,length)=>{const start=pts[frame]+offset-audioStart;assert.ok(start>=0,'audio window inside the capture');return tone(start,start+length);};
   const begin=at(opening.start,0.6,0.4);
   assert.ok(Math.abs(begin.frequency-440)<4,`opening 440 Hz ${JSON.stringify(begin)}`);
@@ -378,7 +378,7 @@ test('L1 rejects actual decoded PCM timestamp holes instead of concealing them',
   assert.equal(facts.status,0,facts.stderr);
   const {frames,streams}=JSON.parse(facts.stdout);assert.equal(streams[0].time_base,'1/48000');assert.equal(streams[0].sample_rate,'48000');
   assert.ok(frames.some((f,i)=>i>0&&Number(f.best_effort_timestamp)-Number(frames[i-1].best_effort_timestamp)-frames[i-1].nb_samples>48),'the fixture must contain a decoded timestamp hole greater than quantization');
-  const binary=await buildPurekTests(),env=isolatedEnvironment(home);
+  const binary=await buildNativeHostTests(),env=isolatedEnvironment(home);
   env.BILIKARA_TEST_LIBAV_COMPANION=companion;env.BILIKARA_TEST_L1_GAP_VIDEO=video;env.BILIKARA_TEST_L1_GAP_AUDIO=audio;
   const result=await runNative(binary,['--exact','experimental_libav::live_audio::tests::real_l1_rejects_pcm_timestamp_holes','--ignored','--nocapture'],env,30000,root);
   assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/1 passed; 0 failed; 0 ignored/);

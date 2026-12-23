@@ -3,9 +3,7 @@
 use super::*;
 use std::time::Instant;
 pub(crate) mod controller;
-#[path = "purek/output.rs"]
 mod output;
-#[path = "purek/preview.rs"]
 pub(crate) mod preview;
 #[path = "native_output/session.rs"]
 mod renderer;

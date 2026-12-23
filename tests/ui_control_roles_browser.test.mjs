@@ -480,7 +480,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
     await page.route('http://ui-controls.test/**',route=>new URL(route.request().url()).pathname==='/accent-palette.css'
       ?route.fulfill({path:path.join(root,'static/accent-palette.css'),contentType:'text/css'}):route.abort());
     await page.setContent('<html data-ui-client="host" data-host-platform="'+platform+'" data-host-layout="'+(platform==='desktop'?'landscape':'portrait')+'"><head><base href="http://ui-controls.test/"></head><body><main class="settings-workspace-body" style="width:calc(100% - 28px);max-width:480px;margin:14px"><section class="settings-section-card"><div data-media-output="settings"></div></section></main></body></html>');
-    for(const file of ['styles.css','host-layout.css','ui-surfaces.css','purek-room.css','media-output.css']) await page.addStyleTag({path:path.join(root,'static',file)});
+    for(const file of ['styles.css','host-layout.css','ui-surfaces.css','cast-ui.css','media-output.css']) await page.addStyleTag({path:path.join(root,'static',file)});
     await page.addScriptTag({path:path.join(root,'static/media-output.js')});
     await page.evaluate(()=>{window.BilikaraNativeOutput={decoderKind:()=> 'mse'};window.pipelineRequests=0;});
     for(const language of ['zh','en','ja']) for(const theme of ['light','dark','blue']) {
@@ -519,21 +519,21 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
 for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header help keeps first-line alignment and its own real target`, {skip,timeout:180000}, async t=>{
   for(const platform of ['desktop','android','ios']){
     const {page}=await open(t,engine,platform);
-    await revealOwner(page,platform,'#purek-open');
-    await page.locator('#purek-open').click();
-    await page.locator('#purek-modal').waitFor({state:'visible'});
+    await revealOwner(page,platform,'#cast-open');
+    await page.locator('#cast-open').click();
+    await page.locator('#cast-modal').waitFor({state:'visible'});
     for(const width of platform==='desktop'?[700]:[320,360,393])for(const language of ['zh','en','ja'])for(const theme of ['light','dark']){
       await page.setViewportSize({width,height:844});
       await page.evaluate(({language,theme})=>{setLanguage(language);applyTheme(theme);},{language,theme});
       await page.evaluate(async()=>{
         await document.fonts.ready;
-        const root=document.getElementById('purek-modal');
+        const root=document.getElementById('cast-modal');
         await Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity&&root.contains(a.effect?.target)&&a.effect.target.checkVisibility?.({contentVisibilityAuto:true})!==false).map(a=>a.finished));
         await new Promise(requestAnimationFrame);
       });
-      const geometry=await page.locator('#purek-modal').evaluate(modal=>{
-        const title=modal.querySelector('#purek-dialog-title'),help=modal.querySelector('#purek-dialog-help'),card=modal.querySelector('.purek-card');
-        const tr=title.getBoundingClientRect(),hr=help.getBoundingClientRect(),cr=card.getBoundingClientRect(),close=modal.querySelector('#purek-close').getBoundingClientRect();
+      const geometry=await page.locator('#cast-modal').evaluate(modal=>{
+        const title=modal.querySelector('#cast-dialog-title'),help=modal.querySelector('#cast-dialog-help'),card=modal.querySelector('.cast-card');
+        const tr=title.getBoundingClientRect(),hr=help.getBoundingClientRect(),cr=card.getBoundingClientRect(),close=modal.querySelector('#cast-close').getBoundingClientRect();
         const ts=getComputedStyle(title),cs=getComputedStyle(card);
         const firstLineCenter=tr.top+parseFloat(ts.paddingTop)+parseFloat(ts.lineHeight)/2;
         const pill=modal.querySelector('#cast-discover'),discover=pill.getBoundingClientRect(),style=getComputedStyle(pill);
@@ -547,7 +547,7 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
           centerDelta:hr.top+hr.height/2-firstLineCenter,button:{width:hr.width,height:hr.height,margin:getComputedStyle(help).margin},
           contained:hr.left>=cr.left&&hr.right<=cr.right&&hr.top>=cr.top&&hr.bottom<=cr.bottom,
           separate:hr.right<=close.left||hr.bottom<=close.top||close.bottom<=hr.top,
-          headerGap:modal.querySelector('.purek-body').getBoundingClientRect().top-modal.querySelector('.selection-modal-head').getBoundingClientRect().bottom,
+          headerGap:modal.querySelector('.cast-body').getBoundingClientRect().top-modal.querySelector('.selection-modal-head').getBoundingClientRect().bottom,
           // Circle corners are intentionally outside its rounded hit shape;
           // these interior cardinal points exercise the actual named control.
           hitOwners:[[hr.left+hr.width/2,hr.top+2],[hr.right-2,hr.top+hr.height/2],[hr.left+2,hr.top+hr.height/2],[hr.left+hr.width/2,hr.bottom-2]].map(([x,y])=>document.elementFromPoint(x,y)?.closest('button')?.id||null)};
@@ -558,28 +558,28 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
       assert.deepEqual(geometry.pill,[32,'14px','400']);
       assert.ok(Math.abs(geometry.delta)<.5 && geometry.hit>=(platform==='desktop'?32:44),JSON.stringify(geometry));
       assert.ok(geometry.headerFit&&geometry.contained&&geometry.separate&&geometry.headerGap>=12,JSON.stringify(geometry));
-      assert.deepEqual(geometry.hitOwners,Array(4).fill('purek-dialog-help'),'help has no separate overlay or neighboring action owner');
+      assert.deepEqual(geometry.hitOwners,Array(4).fill('cast-dialog-help'),'help has no separate overlay or neighboring action owner');
       await saveEvidence(page,`scanner-${engine.name()}-${platform}-${width}-${language}-${theme}`,geometry);
     }
-    await page.locator('#purek-dialog-title').click();
-    assert.equal(await page.locator('#purek-dialog-help').getAttribute('aria-expanded'),'false','the title itself is not a help trigger');
+    await page.locator('#cast-dialog-title').click();
+    assert.equal(await page.locator('#cast-dialog-help').getAttribute('aria-expanded'),'false','the title itself is not a help trigger');
     if(platform==='desktop'){
-      await page.locator('#purek-dialog-title').hover();
+      await page.locator('#cast-dialog-title').hover();
       await page.waitForTimeout(240); // exceeds the real hover delay; no readiness uses a timer
-      assert.equal(await page.locator('#purek-dialog-help').getAttribute('aria-expanded'),'false');
+      assert.equal(await page.locator('#cast-dialog-help').getAttribute('aria-expanded'),'false');
     }
-    await page.locator('#purek-dialog-help').click();
-    assert.equal(await page.locator('#purek-dialog-help').getAttribute('aria-expanded'),'true');
+    await page.locator('#cast-dialog-help').click();
+    assert.equal(await page.locator('#cast-dialog-help').getAttribute('aria-expanded'),'true');
     await page.keyboard.press('Escape');
-    assert.equal(await page.locator('#purek-modal').isVisible(),true,'dismiss help without closing the acquisition');
-    await page.locator('#purek-close').focus();await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.locator('#cast-modal').isVisible(),true,'dismiss help without closing the acquisition');
+    await page.locator('#cast-close').focus();await page.keyboard.press('Shift+Tab');
     if (await page.locator('#cast-discover').isEnabled()) {
       assert.equal(await page.evaluate(()=>document.activeElement.id),'cast-discover');
       await page.keyboard.press('Shift+Tab');
     }
-    assert.equal(await page.evaluate(()=>document.activeElement.id),'purek-dialog-help');
-    assert.equal(await page.locator('#purek-dialog-help').evaluate(n=>n.matches(':focus-visible')),true);
-    await page.locator('#purek-close').click();await page.locator('#purek-modal').waitFor({state:'hidden'});
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'cast-dialog-help');
+    assert.equal(await page.locator('#cast-dialog-help').evaluate(n=>n.matches(':focus-visible')),true);
+    await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});
   }
 });
 

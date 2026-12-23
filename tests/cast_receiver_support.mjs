@@ -33,7 +33,7 @@ export async function transfer(uri,{method='GET',headers={},localAddress,headers
   });
 }
 export async function fixture(options={}){
-  const bootstrap=process.env.BILIKARA_TEST_PUREK_BOOTSTRAP;assert.ok(bootstrap);
+  const bootstrap=process.env.BILIKARA_TEST_CAST_BOOTSTRAP;assert.ok(bootstrap);
   const client=new HttpClient(new URL(bootstrap).origin);await client.request(bootstrap);
   const remote=new HttpClient(client.base);await remote.request('/remote');
   const f={client,remote,uri:'',transport:'STOPPED',position:0,duration:120,actions:[],bodies:[],media:[],received:new Map(),errors:[],pulls:[],releases:0,registrations:0,refuse:false,unsupported:false,options};

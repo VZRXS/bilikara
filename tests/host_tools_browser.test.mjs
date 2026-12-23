@@ -50,7 +50,7 @@ async function open(t, engine, platform, viewport) {
   await page.waitForFunction(() => typeof state !== 'undefined' && state.hasValidStateResponse);
   await page.evaluate(async () => {
     await document.fonts.ready;
-    window.navigationNodes = ['purek-settings', 'ear-monitor-host-settings', 'cache-quality-select',
+    window.navigationNodes = ['cast-settings', 'ear-monitor-host-settings', 'cache-quality-select',
       'cache-hires-checkbox', 'playback-engine-select', 'cache-download-source-select', 'player-frame']
       .map(id => document.getElementById(id));
   });
@@ -99,7 +99,7 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
     assert.equal(await page.locator('#ktv-host-room-status').innerText(), await page.evaluate(() => t('mediaOutput.status.notConnected')));
     assert.equal(await page.locator('[data-media-output="settings"] .media-output-status').isVisible(), false, 'the heading owns the ordinary disconnected summary');
     const home = platform === 'desktop' ? 'host-workspace-tools' : 'android-my-page';
-    assert.deepEqual(await page.evaluate(() => ['purek-settings', 'ear-monitor-host-settings'].map(id =>
+    assert.deepEqual(await page.evaluate(() => ['cast-settings', 'ear-monitor-host-settings'].map(id =>
       document.getElementById(id).closest('[data-host-workspace-panel], #android-my-page').id)), [home, home]);
     if (platform !== 'desktop') {
       assert.equal(await page.locator('#android-host-dock [data-android-page]').count(), 5);
@@ -107,7 +107,7 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
         const body = document.getElementById('android-my-scroll');
         return [...body.children].filter(node => node.matches('.android-my-card, .settings-section, #android-open-settings'))
           .map(node => node.id).join(',');
-      }), 'android-settings-slot,android-account-slot,purek-settings,ear-monitor-host-settings,android-open-settings',
+      }), 'android-settings-slot,android-account-slot,cast-settings,ear-monitor-host-settings,android-open-settings',
       'phone My orders runtime/account content, tools, then one Settings entry');
     }
     const layouts = platform === 'desktop'
@@ -121,7 +121,7 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
         await page.evaluate(theme => applyTheme(theme), theme);
         await settle(page);
         const geometry = await page.evaluate(() => {
-          const section = document.getElementById('purek-settings');
+          const section = document.getElementById('cast-settings');
           const heading = section.querySelector('.settings-section-heading').getBoundingClientRect();
           const card = section.querySelector('.settings-section-card').getBoundingClientRect();
           const panel = section.closest('[data-host-workspace-panel], #android-my-page');

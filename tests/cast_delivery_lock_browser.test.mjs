@@ -95,7 +95,7 @@ test('a conflict retry is dropped when the refreshed device is locked by a compo
   assert.equal((await commands(page)).length, 1, 'no retry for a locked device');
   assert.deepEqual(await pressed(page), ['live']);
   for (const mode of ['auto', 'file', 'live']) assert.equal(await page.locator(`[data-cast-device="one"] [data-cast-mode="${mode}"]`).isDisabled(), true, mode);
-  assert.equal(await page.locator('#purek-error').isVisible(), false, 'not reported as a failure or a saved change');
+  assert.equal(await page.locator('#cast-error').isVisible(), false, 'not reported as a failure or a saved change');
   // Unlocked again: the stored preference was not rewritten.
   await device(unlocked)(page);
   assert.deepEqual(await pressed(page), ['auto']);
@@ -176,7 +176,7 @@ test('a focused delivery choice that becomes locked leaves keyboard focus inside
   assert.equal((await commands(page)).length, 0);
   for (const key of ['Tab', 'Shift+Tab']) {
     await page.keyboard.press(key);
-    const inside = await page.evaluate(() => { const active = document.activeElement; return Boolean(active && document.getElementById('purek-modal').contains(active) && !active.disabled); });
+    const inside = await page.evaluate(() => { const active = document.activeElement; return Boolean(active && document.getElementById('cast-modal').contains(active) && !active.disabled); });
     assert.equal(inside, true, `${key} lands on an enabled control in the dialog`);
   }
 });

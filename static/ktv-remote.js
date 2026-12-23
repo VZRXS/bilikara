@@ -23,8 +23,8 @@
     const hint=window.BilikaraKtvScanner.vendorHint(code);
     if(hint)return t(hint);
     if(room?.room_kind==="home"&&code==="purek_authorization")return t("purek.homeAuthorizationFailed");
-    if(code==="purek_qr_unchanged")return t("purek.error.qr_unchanged");
-    if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6)))return t(`purek.error.${code.slice(6)}`);
+    if(code==="purek_qr_unchanged")return t("cast.receiverError.qr_unchanged");
+    if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6)))return t(`cast.receiverError.${code.slice(6)}`);
     const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","camera_busy","camera_granted","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected","away_expired","host_cancelled","session_ended"].includes(key)?key:"failed"}`);
   }
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
@@ -74,7 +74,7 @@
     byId("ktv-copy-authorization").hidden=!officialUrl;
     byId("ktv-load-authorization").hidden=Boolean(officialUrl);
     byId("ktv-check").hidden=!owned;
-    byId("ktv-check").textContent=t(byId("ktv-check").hasAttribute("aria-busy")?"purek.working":!home&&(officialUrl||room?.connection_type==="purek")?"ktv.check":"purek.check");
+    byId("ktv-check").textContent=t(byId("ktv-check").hasAttribute("aria-busy")?"cast.working":!home&&(officialUrl||room?.connection_type==="purek")?"ktv.check":"purek.check");
     byId("ktv-cancel-session").hidden=!active(status)||status==="pending";
     byId("ktv-secure-fallback").hidden=view?.confidential!==false||!canScan();
     byId("ktv-menu-scan").hidden=room?.connected===true;

@@ -1,6 +1,6 @@
 import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
 // Browser plugin is unavailable. Use the repository's pinned Playwright engines.
-// Native controller/renderer integration is separately required by test:purek-controller.
+// Native controller/renderer integration is separately required by test:cast-controller.
 import assert from 'node:assert/strict';
 import test,{before} from 'node:test';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
@@ -15,7 +15,7 @@ import {root,runNative} from './desktop_construction_support.mjs';
 let alpha;
 before(async()=>{alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 async function checkOutputHelp(page,card) {
-  const sharedHelpId={settings:'purek-info',room:'purek-dialog-info'}[await card.getAttribute('data-media-output')];
+  const sharedHelpId={settings:'cast-info',room:'cast-dialog-info'}[await card.getAttribute('data-media-output')];
   const button=sharedHelpId?page.locator(`[aria-describedby="${sharedHelpId}"]`):card.locator('.media-output-help');
   const bubble=page.locator('#'+await button.getAttribute('aria-describedby'));
   assert.equal(await bubble.isVisible(),false,'long output guidance is collapsed');
@@ -83,7 +83,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       state.data.media_output={schema_version:1,target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,qualified:false,offset_mode:'splice',position:3,duration:120,busy:false,desired_playing:true,measured_adjust_latency_ms:null};
       render();
     },android);
-    const goSettings=async()=>{await openHostDeviceTools(page);await page.locator('#purek-settings').scrollIntoViewIfNeeded();};
+    const goSettings=async()=>{await openHostDeviceTools(page);await page.locator('#cast-settings').scrollIntoViewIfNeeded();};
     await goSettings();const settings=page.locator('[data-media-output="settings"]');
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'ordinary local/authorized state does not add a redundant caption row');
     await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='purek_protocol_info';render();});
@@ -104,14 +104,14 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     await page.locator(android?'[data-android-page="playback"]':'#work-rail-request').click();
     await settings.waitFor({state:'hidden'});await goSettings();
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'re-entering clears temporary action failure');
-    assert.equal(await page.locator('#purek-info .media-output-error').evaluate(n=>n.hidden),true);
+    assert.equal(await page.locator('#cast-info .media-output-error').evaluate(n=>n.hidden),true);
     failOutput=false;
     const switchAtRight=n=>{const target=n.querySelector('.media-output-targets').getBoundingClientRect(),box=n.getBoundingClientRect(),s=getComputedStyle(n);return Math.abs(target.right-(box.right-parseFloat(s.borderRightWidth)-parseFloat(s.paddingRight)))<1;};
     assert.equal(await settings.evaluate(switchAtRight),true,'settings switch aligns with the right content edge');
     if(process.env.BILIKARA_OUTPUT_EVIDENCE){mkdirSync(process.env.BILIKARA_OUTPUT_EVIDENCE,{recursive:true});await page.screenshot({path:path.join(process.env.BILIKARA_OUTPUT_EVIDENCE,`${engine.name()}-${android?'android':'desktop'}-output-settings.png`),animations:'disabled'});}
     assert.equal(await settings.locator('.experimental-label').isVisible(),false,'settings reuse the room marker without repetition');
     const markerStyle=n=>{const s=getComputedStyle(n);return [s.fontSize,s.fontWeight,s.color];};
-    assert.deepEqual(await page.locator('#purek-settings .purek-heading .experimental-label').evaluate(markerStyle),await settings.locator('.media-output-heading').evaluate(markerStyle),'room experimental marker uses the quiet label treatment');
+    assert.deepEqual(await page.locator('#cast-settings .cast-heading .experimental-label').evaluate(markerStyle),await settings.locator('.media-output-heading').evaluate(markerStyle),'room experimental marker uses the quiet label treatment');
     await checkOutputHelp(page,settings);
     await page.evaluate(()=>{state.presentationSession.phase='active';});
     await settings.locator('.media-output-targets').click();
@@ -251,7 +251,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
             await useTheme(theme);
             outputHeadings[language+theme]=await card.locator('.media-output-heading').evaluate(headingStyle);
             assert.deepEqual(await card.locator('.experimental-label').evaluate(headingStyle),await card.locator('.media-output-heading').evaluate(headingStyle),'experimental marker uses the same quiet label across languages and themes');
-            assert.equal(await card.locator('.experimental-label').textContent(),await remote.evaluate(()=>t('purek.experimental')));
+            assert.equal(await card.locator('.experimental-label').textContent(),await remote.evaluate(()=>t('cast.experimental')));
             assert.equal(await card.locator('.media-output-status').textContent(),await remote.evaluate(()=>t('mediaOutput.status.streaming')));
             assert.doesNotMatch(await card.locator('.media-output-status').textContent(),/[()（）]/);
             assert.deepEqual(await card.locator('select').evaluate(n=>{const s=getComputedStyle(n);return [s.height,s.borderRadius,s.fontSize,s.fontWeight,s.appearance];}),['34px','999px','13px','700','none']);

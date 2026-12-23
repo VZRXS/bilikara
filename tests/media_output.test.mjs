@@ -37,12 +37,12 @@ function fixture(initial={}) {
   }
   const root=new Node(),page=new Node(),errors=[],observers=new Set(),scanButton=new Node(),scanTool=new Node(),scans=[],created=[];
   root.parentElement=page;root.dataset.mediaOutput='settings';
-  // The real #purek-open already owns local camera / Remote invitation /
+  // The real #cast-open already owns local camera / Remote invitation /
   // authorization and connected management. The output component must reuse it.
-  scanButton.closest=selector=>selector==='.purek-scan-tool'?scanTool:null;
+  scanButton.closest=selector=>selector==='.cast-scan-tool'?scanTool:null;
   scanButton.addEventListener('click',()=>scans.push('existing-scan-flow'));
   root.querySelector('select').options=[new Node(),new Node()];root.querySelector('.media-output-mode').firstElementChild=new Node();
-  const context={BilikaraNativeOutput:{decoderKind:()=> 'mse'},document:{querySelectorAll:selector=>selector==='[data-media-output]'?[root]:[],getElementById:id=>id==='purek-open'?scanButton:null,createElement:()=>{const node=new Node();created.push(node);return node;}},getComputedStyle:()=>({visibility:'visible'}),
+  const context={BilikaraNativeOutput:{decoderKind:()=> 'mse'},document:{querySelectorAll:selector=>selector==='[data-media-output]'?[root]:[],getElementById:id=>id==='cast-open'?scanButton:null,createElement:()=>{const node=new Node();created.push(node);return node;}},getComputedStyle:()=>({visibility:'visible'}),
     MutationObserver:class{constructor(fn){this.fn=fn;}observe(){observers.add(this);}disconnect(){observers.delete(this);}}};
   context.window=context;vm.runInNewContext(readFileSync(new URL('../static/media-output.js',import.meta.url),'utf8'),context);
   const options={host:true,t:key=>key,onError:key=>errors.push(key),request:async()=>{throw Error('request failed');}};

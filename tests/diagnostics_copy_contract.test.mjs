@@ -250,13 +250,13 @@ test('Host exports only the latest 20 displayed error identifiers, across langua
     window:{setTimeout(){},clearTimeout(){}}, navigator:{}, screen:{}, document:{documentElement:{dataset:{}}}});
   vm.runInContext(app.slice(app.indexOf('function recordHostDiagnosticError('), app.indexOf('function fullscreenRequestNotice(')), context);
   const show = context.setAppMessage;
-  show('Host ready', false, 'purek.connected');
+  show('Host ready', false, 'cast.connected');
   show('Room-A / 192.168.1.8', true);
   show('failure', true, 'not.a.catalog.key', 'cast_busy');
   assert.equal(state.recentDiagnosticErrors.length, 0);
   for (const [key, code] of [
-    ['purek.error.busy', 'cast_native_output_active'],
-    ['purek.error.busy', 'purek_native_output_active'],
+    ['cast.receiverError.busy', 'cast_native_output_active'],
+    ['cast.receiverError.busy', 'purek_native_output_active'],
     ['cast.error.cast_cancelled', 'cast_cancelled'],
     ['ktv.error.receiver_connected', 'ktv_receiver_connected'],
     ['ktv.error.scan_required', 'ktv_scan_required'],
@@ -264,15 +264,15 @@ test('Host exports only the latest 20 displayed error identifiers, across langua
     show(catalog.en[key], true, key, code);
     assert.equal(state.recentDiagnosticErrors.at(-1).code, code);
   }
-  show('failure', true, 'purek.error.busy', 'cast_native_output_active_private');
+  show('failure', true, 'cast.receiverError.busy', 'cast_native_output_active_private');
   assert.equal(state.recentDiagnosticErrors.at(-1).code, null);
   for (let i = 0; i < 20; ++i) show('PrivateDevice', true, 'mediaOutput.error', 'cast_busy');
   state.language = 'ja';
-  show(catalog.ja['purek.error.busy'], true, 'purek.error.busy', 'purek_busy');
+  show(catalog.ja['cast.receiverError.busy'], true, 'cast.receiverError.busy', 'purek_busy');
   show('PrivateRoom', true, 'display.identificationFailed', 'private_device_name');
   assert.equal(state.recentDiagnosticErrors.length, 20);
   assert.deepEqual(JSON.parse(JSON.stringify(state.recentDiagnosticErrors.slice(-2))), [
-    {key:'purek.error.busy',code:'purek_busy'}, {key:'display.identificationFailed',code:null}
+    {key:'cast.receiverError.busy',code:'purek_busy'}, {key:'display.identificationFailed',code:null}
   ]);
   assert.ok(state.recentDiagnosticErrors.slice(0,18).every(row=>row.code==='cast_busy'));
   assert.match(app, /recent_errors: state\.recentDiagnosticErrors\.slice\(\)/);

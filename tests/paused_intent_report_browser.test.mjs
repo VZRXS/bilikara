@@ -12,7 +12,7 @@ import test, {after, before} from 'node:test';
 import {chromium} from 'playwright';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {waitFor} from './native_host_support.mjs';
-import {mediaFixtures, receiver, skip, startHost} from './purek_yield_real_support.mjs';
+import {mediaFixtures, receiver, skip, startHost} from './cast_real_host_support.mjs';
 
 let alpha, media;
 before(async () => {
@@ -239,10 +239,10 @@ test('a connection check right after a pause waits for the pause to reach Rust',
   await waitFor(async () => release, 'Rust has the early sample and its response is held', 10000);
   await waitFor(async () => (await host.api('/api/state')).player_status?.anchor?.play_intent === true,
     'Rust still holds the older play intent', 10000);
-  await page.evaluate(() => window.BilikaraPureK.show());
-  await page.locator('#purek-submit').click();
+  await page.evaluate(() => window.BilikaraCast.show());
+  await page.locator('#cast-submit').click();
   await page.waitForTimeout(500);
-  assert.equal(await page.locator('#purek-submit').getAttribute('aria-busy'), 'true', 'the check stays busy while it waits');
+  assert.equal(await page.locator('#cast-submit').getAttribute('aria-busy'), 'true', 'the check stays busy while it waits');
   assert.deepEqual(connects, [], 'no takeover is requested before the pause is acknowledged');
   await release();
   await page.unroute('**/api/player/status');
@@ -264,20 +264,20 @@ test('a takeover refuses instead of resending a failing pause report', {skip, ti
   await page.waitForFunction(() => !state.hostPlaybackSession.playerStatusInFlight);
   await page.evaluate(() => { const s = state.hostPlaybackSession; setSplitPlaybackIntent(s.video, s.audio, false, {source: 'test-button-pause'}); });
   await page.waitForFunction(() => !state.hostPlaybackSession.playerStatusInFlight);
-  await page.evaluate(() => window.BilikaraPureK.show());
+  await page.evaluate(() => window.BilikaraCast.show());
   const mark = reports.length;
   const clicked = Date.now();
-  await page.locator('#purek-submit').click();
-  await page.waitForFunction(() => !document.getElementById('purek-error').hidden, null, {timeout: 10000});
+  await page.locator('#cast-submit').click();
+  await page.waitForFunction(() => !document.getElementById('cast-error').hidden, null, {timeout: 10000});
   assert.ok(Date.now() - clicked < 2000, 'the refusal does not wait for the 4 s bound');
-  await page.waitForFunction(() => document.getElementById('purek-submit').getAttribute('aria-busy') === null);
+  await page.waitForFunction(() => document.getElementById('cast-submit').getAttribute('aria-busy') === null);
   // Other page paths resend after a failure (the failure clears the signature);
   // the takeover wait itself refuses on the failure instead of looping, which
   // sent well over a thousand reports here before.
   await page.waitForTimeout(Math.max(0, 4000 - (Date.now() - clicked)));
   const sent = reports.length - mark;
   assert.ok(sent >= 1 && sent <= 40, `the reports sent during the takeover window stay bounded (${sent})`);
-  assert.equal(await page.locator('#purek-error').textContent(), await page.evaluate(() => t('cast.error.cast_local_status_pending')));
+  assert.equal(await page.locator('#cast-error').textContent(), await page.evaluate(() => t('cast.error.cast_local_status_pending')));
   assert.deepEqual(connects, [], 'the takeover is refused');
   assert.deepEqual(await page.evaluate(() => ({paused: state.hostPlaybackSession.video.paused, intent: state.hostPlaybackSession.logicalPlayIntent})),
     {paused: true, intent: false}, 'the local player keeps its pause');
@@ -300,7 +300,7 @@ async function holdPresentation(page) {
     window.tauriInvoke = (capability = 'desktop') => capability === 'presentation' ? invoke : original(capability);
     state.presentationSession ||= {mode: 'singleScreen', phase: 'inactive', generation: 1};
     window.outputResult = null;
-    void BilikaraPureK.requestOutput('/api/player/output', {target: 'purek', experimental: true})
+    void BilikaraCast.requestOutput('/api/player/output', {target: 'purek', experimental: true})
       .then(() => { window.outputResult = 'accepted'; }, error => { window.outputResult = error?.code || 'failed'; });
   });
   await page.waitForFunction(() => typeof window.releasePresentation === 'function');

@@ -755,7 +755,7 @@
     root.classList.add("ktv-scan-view");
     root.innerHTML=`<video id="${prefix}-camera-preview" playsinline muted hidden></video>
       <button type="button" id="${prefix}-capture" class="ktv-scan-capture" data-i18n-aria-label="ktv.camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 8h3v3H8zm5 0h3v3h-3zm-5 5h3v3H8zm5 0h3v3h-3z"/></svg></button>
-      <button type="button" id="${prefix}-import" class="ktv-scan-gallery" data-i18n-aria-label="purek.import"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m4 17 5-5 4 4 3-3 5 5"/></svg></button>
+      <button type="button" id="${prefix}-import" class="ktv-scan-gallery" data-i18n-aria-label="cast.import"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m4 17 5-5 4 4 3-3 5 5"/></svg></button>
       <button type="button" id="${prefix}-camera-settings" class="ktv-scan-settings" hidden></button>
       <input id="${prefix}-image-input" type="file" accept="image/*" hidden>
       <input id="${prefix}-capture-input" type="file" accept="image/*" capture="environment" hidden>`;
@@ -828,7 +828,7 @@
     // App's system settings page, and only where the App can open it.
     const settingsPage=()=>cameraProvider("openAppSettings");
     const live=()=>window.isSecureContext&&Boolean(navigator.mediaDevices)&&typeof navigator.mediaDevices.getUserMedia==="function";
-    const localize=()=>{gallery.setAttribute("aria-label",translate("purek.import"));capture.setAttribute("aria-label",translate("ktv.camera"));settings.textContent=translate("ktv.cameraSettings");};
+    const localize=()=>{gallery.setAttribute("aria-label",translate("cast.import"));capture.setAttribute("aria-label",translate("ktv.camera"));settings.textContent=translate("ktv.cameraSettings");};
     localize();document.addEventListener("bilikara:i18n",localize);
     gallery.addEventListener("click",()=>{imageInput.value="";imageInput.click();});
     capture.addEventListener("click",onCamera);
@@ -907,7 +907,7 @@
     return result.kind === 'web' && result.vendor ? result : null;
   }
   function vendorHint(code) {
-    return ['purek_qr_lebo','purek_qr_youzi','purek_qr_dangbei'].includes(code) ? 'purek.error.'+code.slice(6) : '';
+    return ['purek_qr_lebo','purek_qr_youzi','purek_qr_dangbei'].includes(code) ? 'cast.receiverError.'+code.slice(6) : '';
   }
   window.BilikaraKtvScanner=Object.freeze({create,surface,decode,search,hotspots,classifyRemoteTarget,limits:Object.freeze({MAX_IMAGE_BYTES,MAX_IMAGE_PIXELS,WORK_EDGE,FINE_EDGE,FULL_DECODE_PIXELS,BUDGET_MS,IMPORT_MS}),validOfficial,coverRegion,classify,webHandoff,vendorHint});
 })();

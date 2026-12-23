@@ -5,15 +5,15 @@ import test,{before} from 'node:test';
 import {existsSync,mkdtempSync,readFileSync,rmSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {buildPurekTests} from './native_runtime_artifacts.mjs';
+import {buildNativeHostTests} from './native_runtime_artifacts.mjs';
 import {runNative,root} from './desktop_construction_support.mjs';
 import {isolatedEnvironment} from './native_host_support.mjs';
-import {inspectTs} from './purek_ts_observer.mjs';
+import {inspectTs} from './cast_ts_observer.mjs';
 import {testCompanionName} from './libav_prerequisite_support.mjs';
 
 const standaloneReceiver=process.argv.includes('--receiver')||process.argv.includes('--receiver-l1');
 let binary;
-if(!standaloneReceiver)before(async()=>{binary=await buildPurekTests();},{timeout:300000});
+if(!standaloneReceiver)before(async()=>{binary=await buildNativeHostTests();},{timeout:300000});
 
 if(standaloneReceiver){
   if(process.argv.includes('--receiver-l1'))await import(process.env.BILIKARA_TEST_L1_T4==='1'?'./cast_l1_receiver.mjs':'./native_output_receiver.mjs');
@@ -21,16 +21,16 @@ if(standaloneReceiver){
 }else {
 test('P1 real native pipeline and isolated Node MediaRenderer',{timeout:180000},async t=>{
   const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;assert.ok(companion&&path.isAbsolute(companion)&&existsSync(companion),'actual P1 companion is required');
-  const home=mkdtempSync(path.join(tmpdir(),'bilikara-purek-p1-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const home=mkdtempSync(path.join(tmpdir(),'bilikara-cast-p1-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
   const environment=isolatedEnvironment(home);
   environment.BILIKARA_TEST_CAST_COMPANION=process.env.BILIKARA_TEST_CAST_COMPANION||companion;environment.BILIKARA_TEST_LIBAV_COMPANION=companion;environment.BILIKARA_LIBAV_COMPANION=companion;
-  environment.BILIKARA_TEST_PUREK_TS=path.join(home,'live.ts');
+  environment.BILIKARA_TEST_CAST_TS=path.join(home,'live.ts');
   const pipeline=await runNative(binary,['--exact','experimental_libav::live_ts::tests::real_pipeline_copy_and_native_ts_inspection','--ignored','--nocapture'],environment,30000);
-  assert.equal(pipeline.status,0,pipeline.stdout+pipeline.stderr);inspectTs(readFileSync(environment.BILIKARA_TEST_PUREK_TS));
+  assert.equal(pipeline.status,0,pipeline.stdout+pipeline.stderr);inspectTs(readFileSync(environment.BILIKARA_TEST_CAST_TS));
   const data=path.join(home,'data');mkdirSync(data);
-  environment.BILIKARA_TEST_PUREK_HOME=data;environment.BILIKARA_TEST_NODE=process.execPath;
+  environment.BILIKARA_TEST_CAST_HOME=data;environment.BILIKARA_TEST_NODE=process.execPath;
   environment.BILIKARA_CF_API_URL='';environment.BILIKARA_CATALOG_SHEETS_URL='';
-  const result=await runNative(binary,['--exact','native_host::purek::tests::node_receiver_live_output_integration','--ignored','--nocapture'],environment,90000,root);
+  const result=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],environment,90000,root);
   assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/1 passed/);
 });
 

@@ -87,7 +87,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} phone Host compa
   const {page, reach, readable, errors} = await start(t, engine, 'phone');
   const go = name => page.evaluate(name => document.querySelector(`[data-android-page="${name}"]`).click(), name);
   await go('queue'); await reach('#next-button', 30); await reach('#open-rating-button', 30); await readable('.android-page-tabs > [aria-pressed="true"]'); await readable('.audio-variant-button.active, .android-page-tabs > [aria-pressed="false"]');
-  await go('my'); await reach('#runtime-playback-preferences', 30); await reach('#cache-clear-button', 30); await reach('#purek-open', 30); await reach('#bbdown-login-button', 30);
+  await go('my'); await reach('#runtime-playback-preferences', 30); await reach('#cache-clear-button', 30); await reach('#cast-open', 30); await reach('#bbdown-login-button', 30);
   await page.evaluate(() => document.querySelector('#android-open-settings').click());
   await reach('#language-switch .mode-button', 30, true); await reach('#theme-switch .mode-button', 32, true);
   await reach('#update-check-button', 30); await reach('#data-reset-button', 30); await readable('#data-reset-button');

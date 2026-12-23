@@ -395,7 +395,7 @@ the original deadline ends. After grace expiry the same Host-approved recovery
 operation is available for an eligible, unexpired candidate. A new document
 must obtain that approval before it can fetch the link or check the receiver.
 Peers without the capability negotiation retain the earlier disconnect and
-Host-approved recovery behavior. See [Pure K assistance](purek-media-output.md)
+Host-approved recovery behavior. See [Pure K assistance](cast-media-output.md)
 for the LAN transport and hardware checks.
 
 ### Queue mutation concurrency

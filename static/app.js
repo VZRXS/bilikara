@@ -1022,7 +1022,7 @@ function recordHostDiagnosticError(key, code) {
   const catalog = state.translations?.en || state.translations?.zh;
   if (!catalog || typeof key !== "string" || key.length > 96 || !Object.prototype.hasOwnProperty.call(catalog, key)) return;
   const knownCode = typeof code === "string" && code.length <= 64 && (
-    [`cast.error.${code}`, `ktv.error.${code}`, code.replace(/^(purek|ktv)_/, "$1.error.")].some(
+    [`cast.error.${code}`, `ktv.error.${code}`, code.replace(/^purek_/, "cast.receiverError.").replace(/^ktv_/, "ktv.error.")].some(
       candidate => candidate !== code && Object.prototype.hasOwnProperty.call(catalog, candidate))
     || ["qr_open_failed","network_switch_permission","network_switch_unsupported","purek_output_backend_unavailable",
       "cast_native_output_active","purek_native_output_active",
@@ -3299,7 +3299,7 @@ async function handlePresentationSession(candidate) {
     && session.recoveryReason.startsWith("output")) {
     setAppMessage(t("display.presentationTransitionFailed", {message:session.recoveryReason}), true, "display.presentationTransitionFailed");
   }
-  window.BilikaraPureK?.syncPresentation();
+  window.BilikaraCast?.syncPresentation();
   return session;
 }
 
@@ -11281,7 +11281,7 @@ function render() {
   // mounting its player or rendering the unresolved queue/roster.
   const networkTools = document.getElementById("host-network-tools");
   if (networkTools) networkTools.hidden = !Number.isSafeInteger(data.network?.generation) || state.networkRefreshUnsupported;
-  window.BilikaraPureK?.sync(data.purek);
+  window.BilikaraCast?.sync(data.purek);
   syncMediaOutputComponents();
   // Each start of a room hold retires playback-parameter writes queued before it.
   const handoffHeld = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
@@ -18801,8 +18801,8 @@ function networkOutputOwnsPlayback() {
 
 function syncMediaOutputComponents() {
   window.BilikaraMediaOutput?.sync(state.data, {host:true,t,
-    request:(...args)=>window.BilikaraPureK?.requestOutput?.(...args) || apiPost(...args),
-    openManagement:()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();window.BilikaraPureK?.show();},
+    request:(...args)=>window.BilikaraCast?.requestOutput?.(...args) || apiPost(...args),
+    openManagement:()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();window.BilikaraCast?.show();},
     // Rejects when the state cannot be reread, so the caller can say so.
     refresh:()=>fetchState(),
     bindHelp:bindHostContextualInfo,
@@ -18811,7 +18811,7 @@ function syncMediaOutputComponents() {
     onBusy:()=>renderPresentationHostSurface(),
     accept:snapshot=>{
       if(acceptHostStateSnapshot(snapshot))render();
-      window.BilikaraPureK?.settleOutput?.();
+      window.BilikaraCast?.settleOutput?.();
     },
     beforeNetwork:async()=>{
       if(state.presentationSession?.mode !== "networkRenderer" && state.presentationSession?.phase !== "inactive") throw {outputKey:"mediaOutput.closeDisplay"};
@@ -19641,7 +19641,7 @@ const LOCAL_STATUS_TAKEOVER_ROUNDS = 4;
 
 async function settleLocalStatusBeforeTakeover(expected = null) {
   const session = state.hostPlaybackSession;
-  // The Pure K dialog maps the code; the output group reads outputKey.
+  // The casting dialog maps the code; the output group reads outputKey.
   const refuse = () => Object.assign(new Error("cast_local_status_pending"), {
     code: "cast_local_status_pending",
     outputKey: "cast.error.cast_local_status_pending",

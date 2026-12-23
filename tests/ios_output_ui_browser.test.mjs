@@ -43,7 +43,7 @@ async function open(t,engine,platform){
   const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(host.base);
   try {
-    await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing'&&window.BilikaraPureK);
+    await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing'&&window.BilikaraCast);
   } catch (error) {
     const startup=await page.evaluate(()=>({
       phase:state.hostPlaybackSession?.phase, intent:state.hostPlaybackSession?.desiredPlaying,
@@ -97,7 +97,7 @@ const connectedLocal=()=>{
   const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
   return purek?.connected===true&&output?.authorized===true&&output.target==='local'
     &&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()&&control&&!control.checked
-    &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#purek-dlna-connect[aria-busy="true"]');
+    &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#cast-dlna-connect[aria-busy="true"]');
 };
 
 for(const [engineName,engine]of Object.entries({chromium,webkit})) {
@@ -107,28 +107,28 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     const {page,host}=await open(t,engine,platform),tv=await receiver(t),outputPosts=[];
     page.on('request',r=>{if(new URL(r.url()).pathname==='/api/player/output')outputPosts.push(r.postDataJSON());});
     await openHostDeviceTools(page);
-    await page.locator('#purek-settings').scrollIntoViewIfNeeded();
+    await page.locator('#cast-settings').scrollIntoViewIfNeeded();
     const toggle=page.locator('[data-media-output="settings"] .media-output-toggle');
     const targets=page.locator('[data-media-output="settings"] .media-output-targets');
     // B5b (R8 §14.3, user decision): with no device connected the switch stays off and disabled. It neither opens
-    // acquisition nor starts the standalone pipeline; the separate add-device entry (#purek-open) owns scanning.
+    // acquisition nor starts the standalone pipeline; the separate add-device entry (#cast-open) owns scanning.
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.isChecked(),false);
     await clickDisabledSwitchLabel(page, targets);
-    assert.equal(await page.locator('#purek-modal').isVisible(),false,'DLNA only changes output; it never opens acquisition');
+    assert.equal(await page.locator('#cast-modal').isVisible(),false,'DLNA only changes output; it never opens acquisition');
     assert.deepEqual(outputPosts,[],'the disabled switch sends no output request');
-    await page.locator('#purek-open').click();
-    await page.locator('#purek-modal').waitFor({state:'visible'});
+    await page.locator('#cast-open').click();
+    await page.locator('#cast-modal').waitFor({state:'visible'});
     assert.equal(await toggle.isChecked(),false);assert.deepEqual(outputPosts,[]);
-    await page.locator('#purek-dlna-entry summary').click();
-    await page.locator('#purek-dlna-url').fill(tv.description);
-    await page.locator('#purek-dlna-connect').click();
+    await page.locator('#cast-dlna-entry summary').click();
+    await page.locator('#cast-dlna-url').fill(tv.description);
+    await page.locator('#cast-dlna-connect').click();
     await page.waitForFunction(()=>state.data?.purek?.connected===true);
     assert.equal((await host.api('/api/state')).purek.connection_type,'dlna');
     assert.ok(tv.state.actions.includes('GetProtocolInfo'));
     assert.equal(tv.state.actions.includes('SetDeviceAuthorization'),false,'Plain DLNA classification comes from Rust, never a fabricated Pure K authorization');
     assert.deepEqual(outputPosts,[],'connection does not issue a browser-side duplicate output command');
-    await page.locator('#purek-close').click();
-    await page.locator('#purek-modal').waitFor({state:'hidden'});
+    await page.locator('#cast-close').click();
+    await page.locator('#cast-modal').waitFor({state:'hidden'});
     // Native Alpha has no packaged live-TS companion. This is actual missing
     // capability, distinct from an iOS marker pretending to disable Linux.
     assert.equal((await host.api('/api/state')).media_output.available,false);
@@ -143,16 +143,16 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       readyTargets.click(),
     ]);
     assert.deepEqual(request.postDataJSON(),{target:'purek',experimental:true});
-    assert.equal(await page.locator('#purek-modal').isVisible(),false,'a missing backend cannot turn the mode switch into a scanner launcher');
+    assert.equal(await page.locator('#cast-modal').isVisible(),false,'a missing backend cannot turn the mode switch into a scanner launcher');
     await page.waitForFunction(()=>!BilikaraMediaOutput.busy()&&state.data?.media_output?.target==='local'
       &&!state.data.media_output.busy&&!document.querySelector('[data-media-output="settings"] .media-output-toggle[aria-busy="true"]'));
-    await page.locator(platform==='desktop'?'#purek-output-manage':'#purek-open').click();
-    await page.locator('#purek-modal').waitFor({state:'visible'});
+    await page.locator(platform==='desktop'?'#cast-output-manage':'#cast-open').click();
+    await page.locator('#cast-modal').waitFor({state:'visible'});
     assert.equal(await toggle.isChecked(),false);
-    await page.locator('[aria-describedby="purek-dialog-info"]').click();
-    assert.ok((await page.locator('#purek-dialog-info').innerText()).includes(await page.evaluate(()=>t('mediaOutput.backendUnavailable'))));
+    await page.locator('[aria-describedby="cast-dialog-info"]').click();
+    assert.ok((await page.locator('#cast-dialog-info').innerText()).includes(await page.evaluate(()=>t('mediaOutput.backendUnavailable'))));
     assert.deepEqual(outputPosts,[{target:"purek",experimental:true}]);
-    await page.keyboard.press('Escape');await page.locator('#purek-close').click();
+    await page.keyboard.press('Escape');await page.locator('#cast-close').click();
     // The DLNA flow must not interrupt local playback or replace its media. Assert playback intent and ownership,
     // not an instantaneous video.paused sample: the split-player sync (holdVideoForAudio) may briefly hold video
     // while headless WebKit's audio clock lags, on e4d1ba3 as well (bilikara-next-8 b5b-r1-diagnosis.md).
@@ -217,9 +217,9 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       return route.fulfill({json:{ok:true,data}});
     });
     await openHostDeviceTools(page);
-    const group=page.locator('[data-media-output="settings"]'),entry=group.locator('#purek-open'),toggle=group.locator('.media-output-toggle');
+    const group=page.locator('[data-media-output="settings"]'),entry=group.locator('#cast-open'),toggle=group.locator('.media-output-toggle');
     const targets=group.locator('.media-output-targets'),status=group.locator('.media-output-status');
-    await page.locator('#purek-settings').scrollIntoViewIfNeeded();
+    await page.locator('#cast-settings').scrollIntoViewIfNeeded();
     const unconnected=async label=>{
       assert.equal(await entry.count(),1,`${label}: the output group hosts the existing scan action`);
       assert.equal(await entry.getAttribute('data-media-output-add-device'),'',`${label}: the entry is marked as the add-device role`);
@@ -233,7 +233,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.equal(await page.locator('#ktv-host-room-status').innerText(),notConnected,`${label}: heading keeps the visible connection summary`);
     };
     const geometry=()=>group.evaluate(n=>{
-      const box=n.getBoundingClientRect(),entry=n.querySelector('#purek-open'),tool=entry.closest('.purek-scan-tool'),targets=n.querySelector('.media-output-targets');
+      const box=n.getBoundingClientRect(),entry=n.querySelector('#cast-open'),tool=entry.closest('.cast-scan-tool'),targets=n.querySelector('.media-output-targets');
       const e=entry.getBoundingClientRect(),w=tool.getBoundingClientRect(),g=targets.getBoundingClientRect(),s=getComputedStyle(entry);
       return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::after').height,toolHeight:w.height,targetHeight:g.height,
         inside:[e,g].every(r=>r.left>=box.left-0.5&&r.right<=box.right+0.5),overlap:Math.min(e.right,g.right)>Math.max(e.left,g.left)&&Math.min(e.bottom,g.bottom)>Math.max(e.top,g.top)};
@@ -241,8 +241,8 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
       await page.setViewportSize({width,height});await page.evaluate(language=>setLanguage(language),language);await settle(page);
       // A narrow desktop window turns Tools into a closed tool sheet; reopen it rather than toggling it shut.
-      if(!mobile&&!await page.locator('#purek-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
-      await page.locator('#purek-settings').scrollIntoViewIfNeeded();
+      if(!mobile&&!await page.locator('#cast-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
+      await page.locator('#cast-settings').scrollIntoViewIfNeeded();
       const label=`${width}x${height} ${language}`;
       await unconnected(label);
       const g=await geometry();
@@ -256,26 +256,26 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.evaluate(()=>setLanguage('zh'));await settle(page);
     // The switch never opens Scan/Manage and sends nothing while disconnected.
     await clickDisabledSwitchLabel(page, targets);
-    assert.equal(await page.locator('#purek-modal').isVisible(),false);assert.deepEqual(outputPosts,[]);
+    assert.equal(await page.locator('#cast-modal').isVisible(),false);assert.deepEqual(outputPosts,[]);
     // The entry opens the existing acquisition dialog: local scan (mobile) or Remote request (desktop), plus plain DLNA.
-    await entry.click();await page.locator('#purek-modal').waitFor({state:'visible'});
-    assert.equal(await page.locator('#purek-dlna-entry').isVisible(),true,'ordinary DLNA address entry stays reachable');
+    await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
+    assert.equal(await page.locator('#cast-dlna-entry').isVisible(),true,'ordinary DLNA address entry stays reachable');
     assert.equal(await page.locator(mobile?'#ktv-host-local-scan':'#ktv-host-empty').isVisible(),true,mobile?'mobile scans locally':'desktop requests a Remote scan');
-    assert.equal(await page.locator('.purek-card').evaluate(n=>getComputedStyle(n).borderRadius),'18px','the dialog keeps the floating-panel corners');
+    assert.equal(await page.locator('.cast-card').evaluate(n=>getComputedStyle(n).borderRadius),'18px','the dialog keeps the floating-panel corners');
     assert.deepEqual(outputPosts,[]);
     // Plain DLNA connection through the existing dialog (real Rust admission, simulated receiver).
-    await page.locator('#purek-dlna-entry summary').click();await page.locator('#purek-dlna-url').fill(tv.description);
-    await page.locator('#purek-dlna-connect').click();
+    await page.locator('#cast-dlna-entry summary').click();await page.locator('#cast-dlna-url').fill(tv.description);
+    await page.locator('#cast-dlna-connect').click();
     await waitForOutput(connectedLocal,'finish connecting and return playback to local');
-    await page.locator('#purek-close').click();await page.locator('#purek-modal').waitFor({state:'hidden'});
+    await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});
     assert.equal(await entry.getAttribute('data-media-output-add-device'),null,'a connected device removes the add-device role');
-    assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'purek.manage':'purek.disconnect'));
+    assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'cast.manage':'cast.disconnect'));
     assert.equal(await entry.getAttribute('aria-haspopup'),mobile?'dialog':'false');
     assert.equal(await toggle.isEnabled(),true,'an authorized device enables the switch');
     assert.notEqual(await status.isVisible()&&await status.innerText(),await page.evaluate(()=>t('mediaOutput.status.notConnected')));
-    if(mobile){await entry.click();await page.locator('#purek-modal').waitFor({state:'visible'});
-      assert.equal(await page.locator('#purek-dlna-entry').isVisible(),false,'mobile Manage opens management, not a new connection');
-      await page.locator('#purek-close').click();await page.locator('#purek-modal').waitFor({state:'hidden'});}
+    if(mobile){await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
+      assert.equal(await page.locator('#cast-dlna-entry').isVisible(),false,'mobile Manage opens management, not a new connection');
+      await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});}
     // The switch commands below receive fixture snapshots. Pause polling only
     // after real connection and local handback have both completed.
     await page.evaluate(()=>{
@@ -287,7 +287,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     const onSwitch=targets.filter({has:page.locator('.media-output-toggle:enabled:checked')});
     await offSwitch.click();await waitForOutput(()=>state.data.media_output.target==='purek'&&!BilikaraMediaOutput.busy(),'start network output');
     assert.deepEqual(outputPosts,[{target:'purek',experimental:true}]);assert.equal(await toggle.isChecked(),true);
-    assert.equal(await page.locator('#purek-modal').isVisible(),false);
+    assert.equal(await page.locator('#cast-modal').isVisible(),false);
     await onSwitch.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
     // Restore polling against the real Rust output, which stayed local during the simulated switch.
@@ -297,13 +297,13 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       await entry.click();
       await page.waitForFunction(()=>{
         const {purek,media_output:output,cast}=state.data||{};
-        const button=document.getElementById('purek-open');
+        const button=document.getElementById('cast-open');
         const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
         return purek?.connected===false&&output?.authorized===false&&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()
           &&button?.hasAttribute('data-media-output-add-device')&&!button.matches(':disabled,[aria-busy="true"]')
           &&control&&!control.hasAttribute('aria-busy');
       });
-      assert.equal(await page.locator('#purek-modal').isVisible(),false,'disconnect does not open a dialog');
+      assert.equal(await page.locator('#cast-modal').isVisible(),false,'disconnect does not open a dialog');
       assert.equal(await toggle.isDisabled(),true);
       // Drain a real poll that could otherwise overwrite the fixture's native output.
       await page.evaluate(()=>{fetchState=async()=>{};});
@@ -357,7 +357,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // Ordinary control geometry and narrow layouts in three languages.
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
       await page.setViewportSize({width,height});await page.evaluate(language=>setLanguage(language),language);await settle(page);
-      if(!mobile&&!await page.locator('#purek-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
+      if(!mobile&&!await page.locator('#cast-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
       await action.scrollIntoViewIfNeeded();
       const label=`${width}x${height} ${language}`;
       assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineTest')));
@@ -380,7 +380,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await action.dispatchEvent('click');await action.dispatchEvent('click');await firstPost;
     assert.deepEqual(outputPosts,[{target:'native',experimental:true}],'duplicate activation is rejected while pending');
     assert.equal(await toggle.isDisabled(),true,'the switch stays disabled while the test starts');
-    assert.equal(await page.locator('#purek-modal').isVisible(),false,'the test never opens Scan/Manage');
+    assert.equal(await page.locator('#cast-modal').isVisible(),false,'the test never opens Scan/Manage');
     release();gate=null;
     await page.waitForFunction(()=>state.data.media_output.target==='native'&&!BilikaraMediaOutput.busy());
     assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineStop')));
@@ -519,15 +519,15 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     const background=await page.evaluate(()=>({canvas:getComputedStyle(document.body).backgroundImage,underlay:getComputedStyle(elements.hostWorkspaceRegion).backgroundImage}));
     assert.ok(background.underlay.includes('radial-gradient'));
     await openHostDeviceTools(page);
-    await page.locator('#purek-open').click();await page.locator('#purek-error:not([hidden])').waitFor();
+    await page.locator('#cast-open').click();await page.locator('#cast-error:not([hidden])').waitFor();
     for(const [width,height]of [[393,852],[320,568],[844,393],[1024,768]]){
       await page.setViewportSize({width,height});await settle(page);
       if(width>=700)assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--mobile-viewport-wash').trim()),'',
         'landscape Host/tablet layouts retain their existing backdrop');
       const geometry=await page.evaluate(()=>{
-        const outer=document.querySelector('.purek-card'),inner=document.getElementById('ktv-host-scan-view'),o=outer.getBoundingClientRect(),i=inner.getBoundingClientRect();
+        const outer=document.querySelector('.cast-card'),inner=document.getElementById('ktv-host-scan-view'),o=outer.getBoundingClientRect(),i=inner.getBoundingClientRect();
         return {insets:[i.left-o.left,o.right-i.right],radii:[parseFloat(getComputedStyle(outer).borderRadius),parseFloat(getComputedStyle(inner).borderRadius)],
-          bounds:[o.left,o.right,innerWidth],scroll:document.querySelector('.purek-body').scrollHeight,
+          bounds:[o.left,o.right,innerWidth],scroll:document.querySelector('.cast-body').scrollHeight,
           // Hidden controls (the camera-settings entry until a blocked camera) take no space.
           visible:[...inner.querySelectorAll('button')].filter(n=>n.getClientRects().length>0).map(n=>n.id),
           controls:[...inner.querySelectorAll('button')].filter(n=>n.getClientRects().length>0).map(n=>n.getBoundingClientRect().height),
@@ -549,7 +549,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.ok(geometry.bounds[0]>=0&&geometry.bounds[1]<=geometry.bounds[2]+1);
       await page.locator('#ktv-host-import').scrollIntoViewIfNeeded();assert.equal(await page.locator('#ktv-host-import').isEnabled(),true);
     }
-    await page.locator('#purek-close').click();
+    await page.locator('#cast-close').click();
     for(const [width,height]of [[844,390],[393,852]]){
       await page.setViewportSize({width,height});
       await page.evaluate(()=>{elements.playerPanel.classList.add('is-tauri-fullscreen');setPlayerFullscreenRemotePinned(true);});

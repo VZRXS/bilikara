@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {waitFor} from './native_host_support.mjs';
-import {companion, skip, mediaFixtures, receiver, startHost} from './purek_yield_real_support.mjs';
+import {companion, skip, mediaFixtures, receiver, startHost} from './cast_real_host_support.mjs';
 
 // The layout-only suite also runs this file without the Linux companion.
 test('a paused picture switch stays on the receiver without a local restart', {
@@ -34,7 +34,7 @@ test('a paused picture switch stays on the receiver without a local restart', {
   await host.api('/api/cast/connect', {device_key:device});
   await page.locator('#work-rail-tools').click();
   await page.waitForFunction(() => state.data.cast?.connected);
-  await page.locator('#purek-output-manage:visible, #purek-open[aria-haspopup="dialog"]:visible').click();
+  await page.locator('#cast-output-manage:visible, #cast-open[aria-haspopup="dialog"]:visible').click();
   await page.locator('[data-cast-picture="composited"]').click();
   const active = await waitFor(async () => {
     const s = await host.api('/api/state');

@@ -270,7 +270,7 @@ do not qualify an APK, Android loading, or physical DLNA operation.
 ### Runtime regression checks
 
 Build a same-source native **test** companion with
-`xtask libav-companion --test` (see `docs/purek-media-output.md`), keeping shared
+`xtask libav-companion --test` (see `docs/cast-media-output.md`), keeping shared
 library prefixes read-only, and set `BILIKARA_TEST_CAST_COMPANION` to it. On
 Windows copy the prefix's FFmpeg DLLs beside the test DLL. The startup matrix
 compiles `tests/fixtures/libav_incompatible.c` (ABI version 0, including the

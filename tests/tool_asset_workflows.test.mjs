@@ -531,7 +531,7 @@ test('Linux desktop Checks run every R1 cast session/self-test real-companion ca
     'native_host::cast_session:: --ignored --list', 'diff -u "$manifest" "$work/actual"',
     'diff -u "$manifest" "$work/union"', '--ignored --exact --test-threads=1 "${cases[@]}"',
     'grep -Eq "^test result: ok\\. ${#cases[@]} passed; 0 failed; 0 ignored;"']);
-  includes(step(desktopChecks, 'Verify real companion contracts'), ['npm run test:purek-output', 'npm run test:cast-scan']);
+  includes(step(desktopChecks, 'Verify real companion contracts'), ['npm run test:cast-output', 'npm run test:cast-scan']);
   assert.ok(desktopChecks.indexOf('- name: Prepare shared browser fixtures') < desktopChecks.indexOf('- name: Verify real companion contracts'));
   assert.match(read('package.json'), /"test:cast-scan": "node --test tests\/cast_scan_gate\.test\.mjs"/);
   assert.match(read('tests/cast_scan_gate.test.mjs'), /'native_host::cast_scan_gate_tests::[a-z0-9_]+'/);

@@ -58,7 +58,7 @@
     const title = document.createElement("div");title.className="media-output-title";
     nodes.experimental = document.createElement("span");nodes.experimental.className="experimental-label";
     nodes.experimental.hidden=root.dataset.mediaOutput==="settings";
-    const sharedHelpId = {settings:"purek-info",room:"purek-dialog-info"}[root.dataset.mediaOutput];
+    const sharedHelpId = {settings:"cast-info",room:"cast-dialog-info"}[root.dataset.mediaOutput];
     const sharedHelp = options.host && sharedHelpId && document.getElementById(sharedHelpId);
     if(sharedHelp){
       if(sharedHelp.hasAttribute("data-i18n")){
@@ -73,14 +73,14 @@
     if(options.host&&root.dataset.mediaOutput==="settings"){
       // Reuse the existing scan/authorization action, including its platform
       // labels, pending guard and connected Manage/Disconnect behavior.
-      nodes.addDevice=document.getElementById("purek-open");
-      const scanTool=nodes.addDevice?.closest(".purek-scan-tool");
+      nodes.addDevice=document.getElementById("cast-open");
+      const scanTool=nodes.addDevice?.closest(".cast-scan-tool");
       if(scanTool){
         header.prepend(scanTool);
         // This is a sibling action, never part of the DLNA label.
         header.insertBefore(nodes.pipeline,nodes.targets);
       }
-      header.classList.add("purek-settings-controls");
+      header.classList.add("cast-settings-controls");
     }
     // Its own row directly below the header (title, switch and tools).
     root.insertBefore(nodes.handoff,header.nextElementSibling??null);
@@ -276,14 +276,14 @@
       }
       const phase = network || ["unsupported","error","probing","unverified","waiting"].includes(output.status) ? output.status : noDevice ? "notConnected" : "authorized";
       text(nodes.heading, t("mediaOutput.title"));
-      text(nodes.experimental,t("purek.experimental"));
+      text(nodes.experimental,t("cast.experimental"));
       nodes.help.setAttribute("aria-label",t("common.moreInfo"));
       text(nodes.status, t(`mediaOutput.status.${["local","notConnected","authorized","probing","unverified","ready","unsupported","starting","streaming","paused","pausing","stopping","waiting","error","stopped"].includes(phase)?phase:"stopped"}`));
       if(waiting && ["song","cache","cache_failed"].includes(output.waiting_reason))
         text(nodes.status,t(`cast.waiting.${output.waiting_reason}`));
       // File delivery: delay/pitch edits wait for a regenerated file.
       if(network && output.file_regenerating)text(nodes.status,t("mediaOutput.fileRegenerating"));
-      text(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"purek.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "purek.output.unverified" : "mediaOutput.chooseHint"));
+      text(nodes.note, t(output.target==="native" ? "mediaOutput.standaloneHint" : network ? (Number.isFinite(output.measured_adjust_latency_ms)?"mediaOutput.experimentalHintMeasured":"mediaOutput.experimentalHint") : !output.available ? "mediaOutput.backendUnavailable" : noDevice ? (canDecode()?"cast.help":"mediaOutput.decoderUnavailable") : phase==="unverified" ? "cast.output.unverified" : "mediaOutput.chooseHint"));
       renderCapabilities(output, network, t);
       const localTest=standalone(), nativePreview=output.target==="native";
       if(localTest && phase==="streaming")text(nodes.status,t("mediaOutput.pipelinePreview"));
@@ -312,7 +312,7 @@
       nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy || held;
       const serverError = output.status==="error" || output.status==="unsupported";
       const deliveryError = ["cast_live_rejected", "cast_live_unsupported"].includes(output.last_error) ? `cast.error.${output.last_error}` : null;
-      const specific = deliveryError || {purek_authorization_required:"purek.error.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"purek.output.noAvTransport",purek_output_no_video_format:"purek.output.noVideoFormat",purek_output_not_requested:"purek.output.notRequested",purek_output_request_rejected:"purek.output.requestRejected",purek_output_no_delivery:"purek.output.noDelivery"}[output.last_error];
+      const specific = deliveryError || {purek_authorization_required:"cast.receiverError.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"cast.output.noAvTransport",purek_output_no_video_format:"cast.output.noVideoFormat",purek_output_not_requested:"cast.output.notRequested",purek_output_request_rejected:"cast.output.requestRejected",purek_output_no_delivery:"cast.output.noDelivery"}[output.last_error];
       // Host-only stable stage and code for reports; Remote never receives them.
       const failure=!trackError&&!errorKey&&options.host&&output.failure?.code===output.last_error&&["media_preparation","media_pipeline","control","before_play","starting","not_requested","request_rejected_or_interrupted","transport_stopped","delivered_unverified"].includes(output.failure?.stage)?output.failure:null;
       nodes.error.hidden = !errorKey && !serverError && !trackError;

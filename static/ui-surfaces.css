@@ -406,7 +406,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   outline-offset: var(--field-focus-outline-offset);
 }
 /* The filled action keeps that same fine geometry in its paired foreground. */
-:root :is(.action-primary, .next-button, .primary-button, .purek-primary,
+:root :is(.action-primary, .next-button, .primary-button, .cast-primary,
   .add-form button[type="submit"]):not(.action-destructive):focus-visible,
 :root .mode-switch:not(.theme-switch) .mode-button.active:focus-visible {
   outline: var(--filled-action-focus-outline);

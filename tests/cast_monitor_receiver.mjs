@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fixture} from './cast_receiver_support.mjs';
 import {waitFor} from './native_host_support.mjs';
-const eof=process.env.BILIKARA_TEST_PUREK_EOF==='1';
-const f=await fixture({vendor:process.env.BILIKARA_TEST_PUREK_DLNA!=='1'});
+const eof=process.env.BILIKARA_TEST_CAST_EOF==='1';
+const f=await fixture({vendor:process.env.BILIKARA_TEST_CAST_DLNA!=='1'});
 
 async function waitForNetworkExpiry(firstAttempt, description){
   const attempts=new Set([firstAttempt.cast.auto_reconnect.attempt]);
@@ -134,16 +134,16 @@ try{
     const atEnd=f.actions.length;
     f.options.silentPlays=1;
     f.transport='STOPPED';f.position='0';f.duration='0';
-    let s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-1'&&f.uri!==previousUri&&s.media_output.status==='streaming'&&!s.cast.busy&&s;},'receiver-confirmed finish and next delivery');
+    let s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='cast-fixture-1'&&f.uri!==previousUri&&s.media_output.status==='streaming'&&!s.cast.busy&&s;},'receiver-confirmed finish and next delivery');
     const successorSets=f.actions.flatMap((action,i)=>i>=atEnd&&action==='SetAVTransportURI'?[f.bodies[i]]:[]);
     assert.equal(successorSets.length,2,'the new song waits for delivery and retries once');
     assert.equal(successorSets[0],successorSets[1]);
     f.duration=120;
     const second=s.playback_generation;f.position=1;
     s=await waitFor(async()=>{const s=await f.state();return s.cast.position===1&&s;},'new receiver timeline');
-    assert.equal(s.current_item.id,'purek-fixture-1');assert.equal(s.playback_generation,second);
+    assert.equal(s.current_item.id,'cast-fixture-1');assert.equal(s.playback_generation,second);
     await f.remote.api('/api/player/next',{playback_generation:second});
-    s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-2'&&s.media_output.status==='waiting'&&s;},'manual Next retains receiver for uncached head');
+    s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='cast-fixture-2'&&s.media_output.status==='waiting'&&s;},'manual Next retains receiver for uncached head');
     assert.equal(s.playback_generation,second+1);assert.equal(s.cast.connected,true);assert.equal(s.cast.error_code,null);
     const remoteWaiting=(await f.remote.api('/api/state')).media_output;
     assert.equal(remoteWaiting.status,'waiting');assert.equal(remoteWaiting.waiting_reason,s.media_output.waiting_reason);
@@ -197,5 +197,5 @@ try{
     assert.equal(report.diagnostics.cast.output.failure,null);
   }
   assert.ok(f.actions.includes('GetTransportInfo'));assert.ok(f.media[0].bytes.length>0);
-  process.stdout.write('purek-node-receiver-ok\n');
+  process.stdout.write('node-receiver-ok\n');
 }finally{f.refuse=false;await f.close();}

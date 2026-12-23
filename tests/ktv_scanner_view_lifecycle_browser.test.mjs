@@ -17,7 +17,7 @@ import {chromium} from 'playwright';
 
 const asset = name => readFileSync(new URL(`../static/${name}`, import.meta.url));
 const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/ui-surfaces.css"><link rel="stylesheet" href="/purek-room.css"></head>
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/ui-surfaces.css"><link rel="stylesheet" href="/cast-ui.css"></head>
 <body style="margin:0">
 <div id="panel" style="height:420px;overflow:auto"><div id="list" style="height:0"></div><div id="holder"><div id="scan-view"></div></div><div style="height:1600px"></div></div>
 <dialog id="over"><p>A confirmation above the scanner</p><button type="button">OK</button></dialog>

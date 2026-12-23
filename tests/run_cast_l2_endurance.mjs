@@ -17,7 +17,7 @@ import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync}
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
-import {buildPurekTests} from './native_runtime_artifacts.mjs';
+import {buildNativeHostTests} from './native_runtime_artifacts.mjs';
 import {root} from './desktop_construction_support.mjs';
 import {isolatedEnvironment} from './native_host_support.mjs';
 import {SONGS, cadence, makeSongs, median, observeFile, readAudio, readPictures, segments, spread} from './cast_l2_media_observer.mjs';
@@ -31,14 +31,14 @@ async function runScenario({scenario, minutes, rounds, slowDisk, output, songsDi
   assert.ok(companion && path.isAbsolute(companion) && existsSync(companion), 'BILIKARA_TEST_LIBAV_COMPANION: actual L2 companion is required');
   const songs = await makeSongs(songsDirectory), home = mkdtempSync(path.join(tmpdir(), 'bilikara-l2-endurance-'));
   try {
-    const binary = await buildPurekTests(), environment = isolatedEnvironment(home), data = path.join(home, 'cast-data');
+    const binary = await buildNativeHostTests(), environment = isolatedEnvironment(home), data = path.join(home, 'cast-data');
     mkdirSync(data);
-    Object.assign(environment, {BILIKARA_TEST_LIBAV_COMPANION: companion, BILIKARA_LIBAV_COMPANION: companion, BILIKARA_TEST_PUREK_HOME: data, BILIKARA_TEST_NODE: process.execPath,
+    Object.assign(environment, {BILIKARA_TEST_LIBAV_COMPANION: companion, BILIKARA_LIBAV_COMPANION: companion, BILIKARA_TEST_CAST_HOME: data, BILIKARA_TEST_NODE: process.execPath,
       BILIKARA_CF_API_URL: '', BILIKARA_CATALOG_SHEETS_URL: '', BILIKARA_ENDURANCE_SCENARIO: scenario, BILIKARA_ENDURANCE_MINUTES: String(minutes), BILIKARA_ENDURANCE_ROUNDS: String(rounds), BILIKARA_ENDURANCE_SLOW_DISK: slowDisk,
       BILIKARA_ENDURANCE_OUTPUT: output, BILIKARA_ENDURANCE_SONGS: JSON.stringify(songs)});
     writeFileSync(path.join(output, 'run.json'), JSON.stringify({scenario, minutes, rounds, slow_disk_ms: slowDisk || null, started: new Date().toISOString(), binary, companion_sha256: createHash('sha256').update(readFileSync(companion)).digest('hex')}, null, 1));
     const status = await new Promise((resolve, reject) => {
-      const child = spawn(binary, ['--exact', 'native_host::purek::tests::node_receiver_endurance_host', '--ignored', '--nocapture'], {cwd: root, env: environment, stdio: ['ignore', 'inherit', 'inherit']});
+      const child = spawn(binary, ['--exact', 'native_host::node_receiver_tests::node_receiver_endurance_host', '--ignored', '--nocapture'], {cwd: root, env: environment, stdio: ['ignore', 'inherit', 'inherit']});
       child.on('error', reject); child.on('close', resolve);
     });
     if (!existsSync(path.join(output, 'result.json'))) throw new Error(`the Host or its driver stopped without a result (${status})`);

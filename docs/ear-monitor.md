@@ -10,7 +10,7 @@ Rust AppState 是许可、会话代次、音轨窗口和转码状态的唯一权
 
 ## 使用范围与浏览器限制
 
-- 只支持 Host 本地 Web 播放（锚点 `source: "web"`）。投屏或 native output 接管后停止耳返；转码工作也给投屏让位。输出所有权见[纯 K 媒体输出](purek-media-output.md)。
+- 只支持 Host 本地 Web 播放（锚点 `source: "web"`）。投屏或 native output 接管后停止耳返；转码工作也给投屏让位。输出所有权见[投屏媒体输出](cast-media-output.md)。
 - 耳返不跟随 Host 变调，始终是原调音轨；不把 Host 的音量、DSP 或变调图复制到手机。
 - 耳返音轨独立于 Host 的原唱/伴奏及分 P 选择。首次开启按已保存的耳返选择、Host 当前音轨、首条可播放音轨的顺序取默认；同一首歌内即使 Host 切换音轨或分 P 导致播放代次变化，也保留 Remote 当前选择，并照常按新节目/位置对齐。真正换歌时保持原行为：清除上一首的临时默认，优先复用用户明确保存的选择，否则重新取新歌的 Host 默认/首条可播放音轨。所选音轨不可用时沿用现有候选回退，并显示实际切换到的音轨；提示保留到用户重选或下一首，和“未转码，延迟可能不同”分别显示。
 - 首次开启必须由用户点击解锁音频。刷新、浏览器重启、系统中断后可能要再次点击；复用同一音频元素不能消除浏览器的自动播放限制。
@@ -156,7 +156,7 @@ Host 实时 `ear_monitor` 面板可含最近设备名与音轨 ID，仅供本机
 - `audio.listeners`（当前会话代次最近 60 秒请求过音频的设备数）、`audio.active_connections`（当前会话设备占用的音频响应许可数，含同设备尚未退完的旧代次响应），及最多 16 条匿名 `audio.recent`（`last_seen_ago_s`、`bytes`）。字节在响应完成、失败或取消时一次性提交，进行中的读取量尚未计入；旧代次完成不会记入新代次。
 - `transcode.queued/running/ready/failed`、`admission_closed`、累计 `attempts/completed/cancelled`，以及最后 20 条 `recent`：固定阶段 `stage`、`elapsed_ms`、`source_codec`、`source_rate`。未知阶段归为 `unknown`，白名单外编码为 `null`。
 
-耳返诊断不包含令牌、摘要、设备凭据、设备名、文件路径、歌曲标题或音轨标识，也不接收 Remote 传来的任意诊断文本。统计是瞬时观测，不是持久化的收听历史；不为了统计另增 SSE 状态修订。投屏的设备诊断和实际接收端资格仍由[投屏文档](purek-media-output.md)定义。
+耳返诊断不包含令牌、摘要、设备凭据、设备名、文件路径、歌曲标题或音轨标识，也不接收 Remote 传来的任意诊断文本。统计是瞬时观测，不是持久化的收听历史；不为了统计另增 SSE 状态修订。投屏的设备诊断和实际接收端资格仍由[投屏文档](cast-media-output.md)定义。
 
 Remote starts audio directly in the activating gesture. Once the engine accepts
 On, the switch can stop it even while the unlock or initial sampling is pending.

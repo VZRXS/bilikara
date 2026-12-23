@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {fixture,transfer} from './cast_receiver_support.mjs';
 import {waitFor} from './native_host_support.mjs';
-import {inspectTs} from './purek_ts_observer.mjs';
+import {inspectTs} from './cast_ts_observer.mjs';
 const cases=[
   {name:'ordinary',sink:'http-get:*:video/MP2T:*'},
   // T2 accepts the deployed namespace-free envelope, with an explicit empty Sink.
@@ -41,7 +41,7 @@ for(const c of cases){
       if(c.advisory){assert.deepEqual(caps.sink_formats,c.advisory);report.advisory.push(c.name);}
       for(const [key,value] of Object.entries(caps))if(key.startsWith('supports_'))assert.equal(value,false);
       const body=await transfer(f.uri);assert.equal(body.status,200);inspectTs(body.bytes,{profile:'cast-file'});
-      s=await f.status('streaming');assert.equal(s.media_output.qualified,false);assert.equal(s.current_item.id,'purek-fixture-0');report.played.push(c.name);
+      s=await f.status('streaming');assert.equal(s.media_output.qualified,false);assert.equal(s.current_item.id,'cast-fixture-0');report.played.push(c.name);
       await f.client.api('/api/player/output',{target:'local'});
       const suspendedStatus=c.state||c.advisory?'unverified':'authorized';
       s=await f.status(suspendedStatus);
@@ -51,5 +51,5 @@ for(const c of cases){
     await f.disconnect();assert.equal(f.releases>0,Boolean(c.vendor));
   }finally{await f.close();}
 }
-writeFileSync(process.env.BILIKARA_TEST_PUREK_REPORT,JSON.stringify(report)+'\n');
-process.stdout.write('purek-node-receiver-ok\n');
+writeFileSync(process.env.BILIKARA_TEST_CAST_REPORT,JSON.stringify(report)+'\n');
+process.stdout.write('node-receiver-ok\n');

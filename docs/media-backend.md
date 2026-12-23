@@ -23,7 +23,7 @@ packages.
 | EOS and failure | Existing startup watchdog/recovery and `handleSplitAudioEnded`; capture, pitch and alignment tails drain before the existing Host generation-checked transition. The backend only observes EOS |
 | Ordinary independent Audience | Separate muted video in `static/controller.js`, following Host clock publications through `static/presentation-sync.js`; it cannot choose Next or write history |
 | Native HLS preview | `static/native-output.js` consumes the Rust generation/period/lease-bound output timeline using admitted MSE or system HLS. In independent output the Audience may own the stream's audio while Host preview is muted; this differs from ordinary split output |
-| DLNA L0/L1 | Rust Native Host Pure K/output services and the admitted receiver transport. L0 packet delivery and L1 audio processing/TS timestamps are not equivalent to local WebView execution. `experimental_libav/live_audio.rs` is an existing L1 PCM/TS service, not a local platform audio sink |
+| DLNA L0/L1 | Rust Native Host cast/output services and the admitted receiver transport. L0 packet delivery and L1 audio processing/TS timestamps are not equivalent to local WebView execution. `experimental_libav/live_audio.rs` is an existing L1 PCM/TS service, not a local platform audio sink |
 | Window/display lifecycle | Desktop presentation WebView; iOS independent WKWebView scene; Android HostPresentation WebView. OS mirroring and independent extended output remain distinct |
 | UI and transport | Host/Remote controls, QR, overlay composition, presentation session/heartbeat, native audio-session policy and authorized network protocols remain outside a replaceable media engine |
 

@@ -84,7 +84,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
    });
    assert.equal(point.hit,true,'the disabled switch remains visible and unobscured');
    await page.mouse.click(point.x,point.y);
-   assert.equal(await page.locator('#purek-modal').isVisible(),false,'the switch never opens Scan/Manage');
+   assert.equal(await page.locator('#cast-modal').isVisible(),false,'the switch never opens Scan/Manage');
    assert.equal((await host.api('/api/state')).media_output.target,'local');
    assert.deepEqual(await page.evaluate(()=>({same:webPair.video===state.hostPlaybackSession.video&&webPair.audio===state.hostPlaybackSession.audio,playing:!webPair.video.paused&&!webPair.audio.paused})),{same:true,playing:true});
    assert.deepEqual(requests.filter(path=>path==='/api/player/output'),[]);assert.deepEqual(errors,[]);return;
@@ -117,7 +117,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  console.log('DECODER_CAPABILITIES',await page.evaluate(()=>({decoder:state.nativeOutputPreview.video().currentSrc.startsWith('blob:')?'mse':'native-hls',combined:globalThis.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42E01E,mp4a.40.2"'),video:globalThis.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.42E01E"'),audio:globalThis.MediaSource?.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')})));
  await page.evaluate(()=>{window.nativeSource=state.nativeOutputPreview.video().currentSrc;});
  const first=await host.api('/api/state');assert.equal(first.media_output.target,'native');assert.equal(first.media_output.authorized,false);assert.equal(first.media_output.pipeline_level,'L1');assert.equal(first.media_output.qualified,false);
- assert.equal(await page.locator('#purek-modal').isVisible(),false);
+ assert.equal(await page.locator('#cast-modal').isVisible(),false);
  assert.deepEqual(await page.evaluate(()=>({same:webPair.video===state.hostPlaybackSession.video&&webPair.audio===state.hostPlaybackSession.audio,paused:webPair.video.paused&&webPair.audio.paused})),{same:true,paused:true});
  const preview=await host.api('/api/player/output-preview');
  assert.equal((await host.request('/api/player/output-preview',{generation:preview.generation,phase:'ended'})).status,409,'producer is not finished; premature decoder EOF cannot advance');

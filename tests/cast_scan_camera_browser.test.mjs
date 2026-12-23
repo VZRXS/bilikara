@@ -1,4 +1,4 @@
-// The mobile Host's Scan / Manage panel (production Manage DOM, purek-room.js
+// The mobile Host's Scan / Manage panel (production Manage DOM, cast-ui.js
 // and the real scanner surface; the camera is a canvas stream). Device rows that
 // fill the panel push the scan view out of sight; the camera stops then instead
 // of running until the panel closes, and comes back when the scan view does.
@@ -42,7 +42,7 @@ test('device rows that push the scan view out of the mobile panel stop the camer
   await page.setViewportSize({width: 390, height: 760});
   await page.evaluate(devices => fixture.update({cast: {renderers: devices}}), rows(6));
   const out = await page.locator('#ktv-host-scan-view').evaluate(node => {
-    const box = node.getBoundingClientRect(), panel = node.closest('.purek-body')?.getBoundingClientRect() || {bottom: innerHeight};
+    const box = node.getBoundingClientRect(), panel = node.closest('.cast-body')?.getBoundingClientRect() || {bottom: innerHeight};
     return box.top >= Math.min(panel.bottom, innerHeight);
   });
   assert.equal(out, true, 'the scan view is below the visible panel');
@@ -63,15 +63,15 @@ test('device rows that push the scan view out of the mobile panel stop the camer
   // Closing the panel stops it for good, also across a background exit.
   await setBackground(page, true);
   await liveCount(page, 0);
-  await page.locator('#purek-close').click({force: true});
-  await page.waitForFunction(() => document.getElementById('purek-modal').classList.contains('hidden'));
+  await page.locator('#cast-close').click({force: true});
+  await page.waitForFunction(() => document.getElementById('cast-modal').classList.contains('hidden'));
   await setBackground(page, false);
   await page.waitForTimeout(400);
   assert.deepEqual(await cameras(page), {calls: 3, live: 0, shown: false, bound: false});
   // Reopening Manage for a listed room does not ask for the camera by itself.
   await page.evaluate(() => fixture.update({purek: {room_name: 'Living room'}}));
-  await page.locator('#purek-output-manage').evaluate(button => button.click());
-  await page.waitForFunction(() => !document.getElementById('purek-modal').classList.contains('hidden'));
+  await page.locator('#cast-output-manage').evaluate(button => button.click());
+  await page.waitForFunction(() => !document.getElementById('cast-modal').classList.contains('hidden'));
   await page.waitForTimeout(400);
   assert.equal(await page.locator('#ktv-host-scan-view').isVisible(), true, 'the scan area is shown, idle');
   assert.deepEqual(await cameras(page), {calls: 3, live: 0, shown: false, bound: false});
@@ -80,13 +80,13 @@ test('device rows that push the scan view out of the mobile panel stop the camer
 
 test('a retained room allows a manual camera scan during a network wait', async t => {
   const page = await openManage(t, {platform:'android', width:390, height:800, realScanner:true});
-  await page.locator('#purek-close').click({force:true});
+  await page.locator('#cast-close').click({force:true});
   await liveCount(page, 0);
   await page.evaluate(() => fixture.update({
     purek:{room_name:'Living room',connected:false},
     cast:{phase:'waiting_network',busy:false,renderers:[],waiting_network:{remaining_ms:600000}}
   }));
-  await page.locator('#purek-open').click();
+  await page.locator('#cast-open').click();
   const view = page.locator('#ktv-host-scan-view');
   assert.ok(await view.isVisible());
   assert.equal((await cameras(page)).live,0);
@@ -101,6 +101,6 @@ test('only the shared scanner surface opens the camera', () => {
   // Direct camera requests, and the scanner's internal factory used elsewhere.
   assert.deepEqual(sources.filter(name => /getUserMedia\s*\(/.test(read(name))), ['ktv-scanner.js']);
   assert.deepEqual(sources.filter(name => name !== 'ktv-scanner.js' && /BilikaraKtvScanner\.create\b/.test(read(name))), []);
-  for (const name of ['purek-room.js', 'ktv-remote.js', 'remote.js', 'android-remote-mode.js', 'ios-remote-mode.js'])
+  for (const name of ['cast-ui.js', 'ktv-remote.js', 'remote.js', 'android-remote-mode.js', 'ios-remote-mode.js'])
     assert.match(read(name), /BilikaraKtvScanner\.surface\(/, `${name} mounts the shared surface`);
 });

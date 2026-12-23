@@ -51,7 +51,7 @@ pub struct Control {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires actual companion and generated gap input; test:purek-l1 runs it"]
+    #[ignore = "requires actual companion and generated gap input; test:cast-l1 runs it"]
     fn real_l1_rejects_pcm_timestamp_holes() {
         let companion = std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").unwrap();
         let video = std::env::var_os("BILIKARA_TEST_L1_GAP_VIDEO").unwrap();
@@ -83,7 +83,7 @@ mod tests {
         assert!(!stop.load(std::sync::atomic::Ordering::Acquire));
     }
     #[test]
-    #[ignore = "requires actual L1 companion; npm run test:purek-l1 supplies inputs"]
+    #[ignore = "requires actual L1 companion; npm run test:cast-l1 supplies inputs"]
     fn real_l1_tracks_offsets_pitch_gain_and_resampling_keep_one_ts_clock() {
         let companion =
             std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").expect("L1 companion required");
@@ -1013,7 +1013,7 @@ mod native {
     }
     #[cfg(test)]
     #[test]
-    #[ignore = "requires native Signalsmith companion; test:purek-l1 runs it explicitly"]
+    #[ignore = "requires native Signalsmith companion; test:cast-l1 runs it explicitly"]
     fn real_signalsmith_pitch_and_impulse_verify_frequency_and_latency_compensation() {
         let companion =
             std::env::var_os("BILIKARA_TEST_LIBAV_COMPANION").expect("native companion");

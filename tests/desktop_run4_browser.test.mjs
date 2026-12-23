@@ -271,19 +271,19 @@ test('phone Host keeps its original quick request, console and tools layout', {s
 test('desktop output cards give the actual tools the same compact insets', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await page.locator('#work-rail-tools').click();
-  await page.evaluate(() => { for (const id of ['purek-settings', 'ear-monitor-host-settings']) document.getElementById(id).hidden = false; });
+  await page.evaluate(() => { for (const id of ['cast-settings', 'ear-monitor-host-settings']) document.getElementById(id).hidden = false; });
   for (const theme of THEMES) {
     await page.evaluate(theme => applyTheme(theme), theme);
     assert.equal(await page.locator('.output-route-figure').count(),0);
-    const card = await page.locator('.purek-settings-card').evaluate(n => {
+    const card = await page.locator('.cast-settings-card').evaluate(n => {
       const s=getComputedStyle(n);
       return [s.paddingTop,s.paddingBottom,n.getBoundingClientRect().height];
     });
     assert.deepEqual(card.slice(0,2),['7px','7px']);
     assert.ok(card[2]>=44);
   }
-  await page.evaluate(() => { document.getElementById('purek-output').hidden = false; });
-  assert.ok(await page.locator('#purek-output').isVisible());
+  await page.evaluate(() => { document.getElementById('cast-output').hidden = false; });
+  assert.ok(await page.locator('#cast-output').isVisible());
   assert.equal(await page.locator('#ear-monitor-host-title').innerText(), await page.evaluate(() => t('earMonitor.hostTitle')));
 });
 

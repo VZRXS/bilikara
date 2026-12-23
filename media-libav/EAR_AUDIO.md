@@ -1,6 +1,6 @@
 # LAN ear-monitor audio companion
 
-The [LAN ear-monitor service contract](../docs/ear-monitor.md) defines authorization, versioned HTTP routes, fallback, storage policy and diagnostics. [Pure K media output](../docs/purek-media-output.md) defines the cast owner to which ear conversion yields. This document owns the audio ABI and native encoding validation.
+The [LAN ear-monitor service contract](../docs/ear-monitor.md) defines authorization, versioned HTTP routes, fallback, storage policy and diagnostics. [Cast media output](../docs/cast-media-output.md) defines the cast owner to which ear conversion yields. This document owns the audio ABI and native encoding validation.
 
 `bm_ear_info_v1` and `bm_ear_audio_v1` form an independently negotiated schema 1.
 They do not extend or change cast schema 2. The ordinary metadata ABI and all

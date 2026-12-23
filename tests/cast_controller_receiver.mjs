@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {fixture} from './cast_receiver_support.mjs';
 import {waitFor} from './native_host_support.mjs';
-import {inspectTs} from './purek_ts_observer.mjs';
+import {inspectTs} from './cast_ts_observer.mjs';
 
-const dlna=process.env.BILIKARA_TEST_PUREK_DLNA==='1';
+const dlna=process.env.BILIKARA_TEST_CAST_DLNA==='1';
 const f=await fixture({vendor:!dlna,rejectMetadata:dlna});
 try{
   assert.equal((await f.remote.request('/api/player/output',{target:'purek',experimental:true})).status,403);
@@ -62,7 +62,7 @@ try{
   assert.equal((await f.remote.request('/api/player/next',{playback_generation:s.playback_generation,expected_queue_version:'stale'})).status,409);
   await f.remote.api('/api/player/next',{playback_generation:s.playback_generation});
   s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id!==initial.current_item.id&&s.media_output.status==='streaming'&&!s.media_output.busy&&s;},'next cached song');
-  assert.equal(s.current_item.id,'purek-fixture-1');assert.notEqual(f.uri,first);
+  assert.equal(s.current_item.id,'cast-fixture-1');assert.notEqual(f.uri,first);
   const generation=s.playback_generation;
   // Lose the same song while playing, then again after an explicit pause.
   // Local seek and receiver reconnection must both preserve the prior intent.
@@ -78,7 +78,7 @@ try{
     f.refuse=true;
     s=await waitFor(async()=>{const s=await f.state();return s.media_output.status==='error'&&s.media_output.target==='local'&&s;},'recovery returns local',20000);
     assert.equal(s.media_output.target,'local');assert.equal(s.cast.connected,false);
-    assert.equal(s.current_item.id,'purek-fixture-1');assert.equal(s.playback_generation,generation);
+    assert.equal(s.current_item.id,'cast-fixture-1');assert.equal(s.playback_generation,generation);
     for(const record of [s.cast.resume,s.player_control_command]){
       assert.equal(record.item_id,s.current_item.id);
       assert.equal(record.playback_generation,generation);
@@ -105,17 +105,17 @@ try{
     s=await f.status('streaming');
     await waitFor(()=>f.media.length>=3&&f.media.length>transfers,'real reconnected bytes');
     assert.equal(f.position,position,'receiver resumes the same song at its last position');
-    assert.equal(s.current_item.id,'purek-fixture-1');assert.equal(s.playback_generation,generation);
+    assert.equal(s.current_item.id,'cast-fixture-1');assert.equal(s.playback_generation,generation);
     assert.equal(s.media_output.recovery,null,'a completed reconnect ends the recovery');
   }
   f.position=119;await waitFor(async()=>(await f.state()).cast.position===119,'near-end observation');f.transport='STOPPED';
-  s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='purek-fixture-2'&&s.media_output.status==='waiting'&&s;},'receiver natural finish advances once and waits for cache');
+  s=await waitFor(async()=>{const s=await f.state();return s.current_item?.id==='cast-fixture-2'&&s.media_output.status==='waiting'&&s;},'receiver natural finish advances once and waits for cache');
   assert.equal(s.cast.connected,true);assert.equal(s.cast.owns_playback,false);assert.equal(s.cast.error_code,null);
   assert.equal(s.media_output.position,0);assert.equal(s.media_output.failure,null);
   assert.equal((await f.state()).playback_generation,s.playback_generation);
-  const full=f.media[0];inspectTs(full.bytes,{profile:'cast-file'});assert.ok(s.session_played.some(x=>x.item_id==='purek-fixture-1'&&x.threshold_reached));
+  const full=f.media[0];inspectTs(full.bytes,{profile:'cast-file'});assert.ok(s.session_played.some(x=>x.item_id==='cast-fixture-1'&&x.threshold_reached));
   await f.disconnect();const counts=Object.fromEntries([...new Set(f.actions)].map(a=>[a,f.actions.filter(v=>v===a).length]));
   assert.equal(f.registrations>0,!dlna);assert.equal(f.releases>0,!dlna);
-  writeFileSync(process.env.BILIKARA_TEST_PUREK_REPORT,JSON.stringify({connection_type:dlna?'dlna':'purek',qualified:false,actions:counts,empty_metadata_retry:dlna&&f.retried,stream_bytes:full.bytes.length,video_frames:24})+'\n');
-  process.stdout.write('purek-node-receiver-ok\n');
+  writeFileSync(process.env.BILIKARA_TEST_CAST_REPORT,JSON.stringify({connection_type:dlna?'dlna':'purek',qualified:false,actions:counts,empty_metadata_retry:dlna&&f.retried,stream_bytes:full.bytes.length,video_frames:24})+'\n');
+  process.stdout.write('node-receiver-ok\n');
 }finally{await f.close();}

@@ -6,7 +6,7 @@ import * as fixtures from '../tests/native_runtime_artifacts.mjs';
 
 export function fixtureBuilders(suite, files = []) {
   if (suite === 'libav') return [fixtures.buildMediaTests];
-  if (suite === 'companion') return [fixtures.buildPurekTests, fixtures.buildNativeAlpha];
+  if (suite === 'companion') return [fixtures.buildNativeHostTests, fixtures.buildNativeAlpha];
   if (suite === 'business') return [
     fixtures.buildPortableLoudnessAlpha, fixtures.buildNativeAlpha, fixtures.buildNativeHost,
     fixtures.buildCatalogMaintenance, fixtures.buildNativeHostHttp, fixtures.buildNativeImages,

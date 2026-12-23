@@ -245,7 +245,7 @@
     const destination=target;
     void guard.run(async()=>{
       const owner=scope.capture(),isCurrent=()=>scope.current(owner);
-      active=true;presented=false;attempt=new AbortController();confirm.textContent=t("purek.working");delete confirm.dataset.i18n;
+      active=true;presented=false;attempt=new AbortController();confirm.textContent=t("cast.working");delete confirm.dataset.i18n;
       try{
         if(window.BilikaraInternetRemoteHost?.ownsInvitation?.(destination))throw Error("self");
         await pauseAndEnter(destination,{read,post:(path,body)=>apiPost(path,body,{timeoutMs:15000}),

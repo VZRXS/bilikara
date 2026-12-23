@@ -12,7 +12,7 @@ const asset = name => readFileSync(new URL(`../static/${name}`, import.meta.url)
 const {languages} = JSON.parse(readFileSync(new URL('../static/i18n.json', import.meta.url), 'utf8'));
 const page = language => `<!doctype html><html lang="${language}" data-native-host="true" data-host-platform="android">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/ui-surfaces.css"><link rel="stylesheet" href="/purek-room.css"></head>
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/ui-surfaces.css"><link rel="stylesheet" href="/cast-ui.css"></head>
 <body style="margin:0;padding:14px"><div id="ktv-host-scan-view"></div>
 <script>
   window.cameraState = "blocked"; window.settingsOpened = 0;
@@ -24,7 +24,7 @@ const page = language => `<!doctype html><html lang="${language}" data-native-ho
 <script src="/qrcode-generator.js"></script><script src="/qr-decoder.js"></script><script src="/ktv-scanner.js"></script>
 <script>
   const copy = ${JSON.stringify(Object.fromEntries(Object.entries(languages).map(([lang, strings]) =>
-    [lang, Object.fromEntries(Object.entries(strings).filter(([key]) => key.startsWith('ktv.') || key === 'purek.import'))])))};
+    [lang, Object.fromEntries(Object.entries(strings).filter(([key]) => key.startsWith('ktv.') || key === 'cast.import'))])))};
   window.surface = BilikaraKtvScanner.surface({root: document.getElementById("ktv-host-scan-view"), prefix: "ktv-host",
     translate: key => copy["${language}"][key] || key, onDecode() {}, onError: error => { window.lastError = error.code; },
     onCamera() {}, onFile() {}});

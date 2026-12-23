@@ -2162,7 +2162,7 @@ test('public Remote scans a room photo, reports decode errors and cancels on a 3
     for (const lang of ['zh','en','ja']) {
       await page.evaluate(lang => setLanguage(lang),lang);
       assert.equal(await status.innerText(), await page.evaluate(key => t(key),key));
-      assert.equal(await gallery.getAttribute('aria-label'), await page.evaluate(() => t('purek.import')));
+      assert.equal(await gallery.getAttribute('aria-label'), await page.evaluate(() => t('cast.import')));
       for (const control of [status, gallery, sheet]) await withinPhone(control, lang);
     }
   };
@@ -3233,7 +3233,7 @@ test('Android Remote switch actions and My output group order', {timeout:90000,s
   await go(page,'my');
   const order=await page.evaluate(()=>[...document.getElementById('android-my-scroll').children]
     .filter(node=>node.matches('.android-my-card,.settings-section,#android-open-settings')).map(node=>node.id));
-  assert.deepEqual(order,['android-settings-slot','android-account-slot','purek-settings','ear-monitor-host-settings','android-open-settings'],
+  assert.deepEqual(order,['android-settings-slot','android-account-slot','cast-settings','ear-monitor-host-settings','android-open-settings'],
     'My keeps runtime/account content before tools and its single-row Settings entry');
 });
 test('Android page title shows the ellipsis alone when one glyph and the ellipsis do not fit', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
