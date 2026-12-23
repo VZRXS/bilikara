@@ -337,7 +337,11 @@ insertion and conservation, not assert a global rebuild after every operation.
   Keep cancellation, lost-reply attempt ownership, new-document recovery and
   retired-document/BFCache guards. Android process restart and APK resource
   interception are not iOS implementations. iOS currently loads the peer's own
-  Remote resources; it has no Android-style bundled Remote fallback.
+  Remote resources; it has no Android-style bundled Remote fallback. The
+  page's confirm() questions show as system dialogs that get exactly one answer,
+  Cancel when the view closes, reloads or fails. A tapped https link opens in
+  the system browser. The view cannot save files, so it carries the App Remote's
+  user-agent mark, which hides the export button.
 - **iOS compatibility:** `minimumSystemVersion` 15.0 is a deployment/build
   floor, not a support claim. Native HTML dialog remains a real admission
   requirement, excluding 15.0–15.3. The Host/startup/owned Audience adapters

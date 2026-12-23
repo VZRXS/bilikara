@@ -489,6 +489,16 @@ pub(crate) fn constrain_owned_view(view: &HostWebView) {
     }
 }
 
+/// The Host keeps the screen on, like the Android App. WebKit does so only for
+/// a video with its own sound; ours is silent beside a separate audio element,
+/// so the phone could lock itself, and stop the Host, in the middle of a song.
+/// The in-app Remote pauses the Host and follows the system setting.
+pub(crate) fn keep_awake(on: bool) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        UIApplication::sharedApplication(mtm).setIdleTimerDisabled(on);
+    }
+}
+
 pub(crate) fn install(
     view: &HostWebView,
     policy: HostFramePolicy,
