@@ -1570,19 +1570,17 @@ fn for_program<T>(waiting: &mut Option<(u64, T)>, program: u64) -> Option<T> {
     }
 }
 
-/// `later` are the songs after `next`; `waiting` counts all of those.
+/// `later` are the songs after `next`, and `songs` counts all of them.
 fn next_card(
     next: &PlaylistItem,
     later: &[PlaylistItem],
-    (waiting, songs): (usize, usize),
+    songs: usize,
     delay_seconds: i32,
 ) -> Card {
-    let listed: Vec<Song> = later.iter().take(LISTED).map(song_of).collect();
     Card::Next {
         next: song_of(next),
         total_seconds: u32::try_from(delay_seconds).unwrap_or(0),
-        more: waiting.saturating_sub(listed.len()),
-        later: listed,
+        later: later.iter().take(LISTED).map(song_of).collect(),
         songs,
     }
 }
@@ -1830,10 +1828,9 @@ impl Generator {
         };
         let up_next = |next: &PlaylistItem, advance: bool| {
             let later = &queue.upcoming[usize::from(advance).min(queue.upcoming.len())..];
-            let waiting = queue.waiting.saturating_sub(usize::from(advance));
             // The song that just ended no longer counts.
             let songs = queue.waiting + usize::from(!advance);
-            next_card(next, later, (waiting, songs), queue.advance_delay_seconds)
+            next_card(next, later, songs, queue.advance_delay_seconds)
         };
         let over = |shown, next: &PlaylistItem, behind, until_us| match behind {
             Behind::Still => Segment {
@@ -2940,13 +2937,12 @@ mod tests {
         ] {
             assert_eq!(song_of(&item("", status)).cache, cache);
         }
-        // Seven songs wait behind the next one, and one is just ending.
-        let later: Vec<_> = (0..6).map(|_| item("歌曲", "ready")).collect();
-        let card = next_card(&later[0], &later, (7, 9), 8);
+        // Ten songs wait behind the next one, and one is just ending.
+        let later: Vec<_> = (0..10).map(|_| item("歌曲", "ready")).collect();
+        let card = next_card(&later[0], &later, 12, 8);
         let Card::Next {
             total_seconds,
             later,
-            more,
             songs,
             ..
         } = card
@@ -2954,7 +2950,7 @@ mod tests {
             panic!("a next card");
         };
         assert_eq!(total_seconds, 8);
-        assert_eq!((later.len(), more, songs), (LISTED, 2, 9));
+        assert_eq!((later.len(), songs), (LISTED, 12));
     }
 
     #[test]
@@ -3187,7 +3183,6 @@ mod tests {
                 },
                 total_seconds: 3,
                 later: vec![],
-                more: 0,
                 songs: 1,
             })
         };

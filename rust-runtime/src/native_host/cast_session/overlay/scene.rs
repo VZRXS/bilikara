@@ -31,8 +31,6 @@ pub(super) enum Op {
     Shadow([f32; 4], f32, Shadow),
     Path(Box<str>, f32, [f32; 3], Option<f32>, Color),
     Glyph(CacheKey, [i32; 2], Color),
-    /// Nothing is drawn from this row on, until the next one lifts it.
-    Clip(Option<f32>),
 }
 impl Op {
     fn replay(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
@@ -54,7 +52,6 @@ impl Op {
                 canvas.path(data, *view, *at, *stroke, *color)
             }
             Self::Glyph(key, at, color) => canvas.glyph(fonts, *key, *at, *color),
-            Self::Clip(bottom) => canvas.clip(*bottom),
         }
     }
 }
@@ -608,7 +605,6 @@ mod tests {
             later: ["Lemon", "群青", "夜に駆ける", "平凡之路"]
                 .map(|title| song(title, Cache::Pending))
                 .to_vec(),
-            more: 3,
             songs: 8,
         }
     }

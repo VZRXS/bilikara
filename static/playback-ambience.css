@@ -84,6 +84,8 @@
   min-height: 0;
   padding: 8px 16px;
   border: 0;
+  /* The line above a row is its shadow: it stays straight only without corners. */
+  border-radius: 0;
   background: transparent;
 }
 :root[data-playback-ambience="on"] body:not(.is-presentation-control-host) .player-delay-overlay:not(.is-compact) .player-delay-list-row + .player-delay-list-row {

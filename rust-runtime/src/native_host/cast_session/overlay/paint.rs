@@ -25,7 +25,6 @@ pub(super) struct Canvas {
     pub height: i32,
     /// Nothing is drawn from this row on: the lower edge of a box that hides
     /// what does not fit.
-    end: i32,
     pub rgba: Vec<u8>,
     /// Notes what would be drawn, for a painter that is not this one.
     #[cfg(any(test, feature = "cast-skia"))]
@@ -67,28 +66,17 @@ impl Canvas {
             stride: rect.width as i32,
             width: width as i32,
             height: height as i32,
-            end: height as i32,
             rgba: vec![0; rect.area() as usize * 4],
             #[cfg(any(test, feature = "cast-skia"))]
             record: None,
         }
-    }
-    /// Cuts everything below `bottom` off until the next call; a browser
-    /// clips at whole pixels.
-    pub fn clip(&mut self, bottom: Option<f32>) {
-        #[cfg(any(test, feature = "cast-skia"))]
-        if let Some(list) = &mut self.record {
-            list.push(Op::Clip(bottom.map(f32::round)));
-            return;
-        }
-        self.end = bottom.map_or(self.height, |y| (y.round() as i32).min(self.height));
     }
     fn rows(&self) -> i32 {
         self.rgba.len() as i32 / 4 / self.stride.max(1)
     }
     /// Source-over with a straight-alpha color and coverage in 0..=255.
     pub fn blend(&mut self, x: i32, y: i32, rgb: [u8; 3], alpha: u32) {
-        if x < 0 || y < 0 || x >= self.width || y >= self.end || alpha == 0 {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height || alpha == 0 {
             return;
         }
         if y < self.top || x < self.left || x >= self.left + self.stride {
@@ -109,7 +97,7 @@ impl Canvas {
         let rows = (y.floor() as i32).max(self.top)
             ..((y + h).ceil() as i32)
                 .min(self.top + self.rows())
-                .min(self.end);
+                .min(self.height);
         let columns = (x.floor() as i32).max(self.left)
             ..((x + w).ceil() as i32)
                 .min(self.left + self.stride)

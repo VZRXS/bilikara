@@ -671,14 +671,6 @@ impl Brush {
                     at += ops[at..].iter().take_while(drawing).count();
                     self.held(canvas, fonts, size, ops, first, at)?;
                 }
-                Op::Clip(bottom) => {
-                    canvas.restore_to_count(depth);
-                    canvas.save();
-                    if let Some(bottom) = bottom {
-                        let above = [0., 0., size.0 as f32, *bottom];
-                        canvas.clip_rect(rect(above), None, false);
-                    }
-                }
                 Op::Rounded(area, r, color) => {
                     canvas.draw_rrect(rounded(*area, *r), &fill(*color));
                 }

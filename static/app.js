@@ -29,7 +29,8 @@ const appUpdateCheckTimeoutMs = 30000;
 const avDelayRequestTimeoutMs = 8000;
 const fullscreenRequestToastMs = 4200;
 const localAdvanceOverlayFadeMs = 500;
-const localAdvanceOverlayMaxRows = 5;
+// The list shows as many of them as fit.
+const localAdvanceOverlayMaxRows = 8;
 const smokeTestBypassPlayerFullscreen = new URLSearchParams(window.location.search)
   .has("bilikara_smoke_bypass_fullscreen");
 const developerModeRequesterName = "VZRXS";
@@ -1154,10 +1155,10 @@ function publishCastOverlay() {
     status: castOverlayStatus(),
     labels: Object.fromEntries(Object.entries({
       next: t("player.upNext"), later: t("player.followingQueue"), later_empty: t("player.followingQueueEmpty"),
-      remaining: t("player.remainingQueue"), total: t("player.totalSongs"), countdown: "{n}s",
+      total: t("player.totalSongs"), countdown: "{n}s",
       untitled: t("player.untitledSong"), empty: t("controller.noSong"), broken: t("controller.outputVideoFailed"),
       pending: t("status.pendingCache"), caching: t("status.caching"), cache_failed: t("cache.failed"),
-    }).map(([key, label]) => [key, castOverlayText(label, ["later_empty", "remaining"].includes(key) ? 80 : 40)])),
+    }).map(([key, label]) => [key, castOverlayText(label, key === "later_empty" ? 80 : 40)])),
     language: state.language,
     theme: state.theme,
     motion: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
@@ -1948,7 +1949,6 @@ function presentationOverlayModel() {
     ? Number(state.localAdvanceOverlayTotalCount)
     : (state.data?.current_item ? 1 : 0) + playlist.length;
   const visibleRows = followItems.slice(0, localAdvanceOverlayMaxRows);
-  const remainingCount = Math.max(0, followItems.length - visibleRows.length);
   return {
     visible,
     heading: t("player.upNext"),
@@ -1969,7 +1969,6 @@ function presentationOverlayModel() {
       cover: presentationCoverUrl(item),
     })),
     emptyText: visibleRows.length ? "" : t("player.followingQueueEmpty"),
-    remainingText: remainingCount > 0 ? t("player.remainingQueue", { count: remainingCount }) : "",
     totalText: t("player.totalSongs", { count: totalCount }),
   };
 }
@@ -3681,7 +3680,7 @@ function presentationPlaybackStateModel(session = state.hostPlaybackSession) {
 function presentationHostAnnouncementSnapshot() {
   const currentItem = state.data?.current_item || null;
   const playlist = Array.isArray(state.data?.playlist) ? state.data.playlist : [];
-  const announcementItems = playlist.slice(0, 3).map((item) => ({
+  const announcementItems = playlist.slice(0, 1 + localAdvanceOverlayMaxRows).map((item) => ({
     identity: String(item?.item_incarnation_id || item?.id || ""),
     title: delayOverlayTitleForItem(item),
     requester: String(item?.requester_name || ""),
@@ -3707,7 +3706,7 @@ function presentationHostAnnouncementSnapshot() {
   }
 
   const primaryItem = playlist[0] || null;
-  const followItems = playlist.slice(1, 3);
+  const followItems = playlist.slice(1, 1 + localAdvanceOverlayMaxRows);
   state.presentationHostAnnouncementKey = snapshotKey;
   state.presentationHostAnnouncementModel = {
     visible: true,
@@ -3731,7 +3730,6 @@ function presentationHostAnnouncementSnapshot() {
       cover: presentationCoverUrl(item),
     })),
     emptyText: "",
-    remainingText: "",
     totalText: "",
   };
   return state.presentationHostAnnouncementModel;

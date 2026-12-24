@@ -515,7 +515,6 @@ fn up_next() -> Card {
         later: ["Lemon", "群青", "夜に駆ける", "平凡之路", "海阔天空"]
             .map(|title| song(title, [Cache::Failed, Cache::Pending][title.len() % 2]))
             .to_vec(),
-        more: 3,
         songs: 9,
     }
 }
@@ -745,14 +744,8 @@ fn each_kind_of_drawing_alone_is_the_pixel_renderers() {
             },
         )
     };
-    // Through the middle of the request toast.
-    let cut = Op::Clip(Some(SIZE.1 as f32 / 18.));
     for (name, ops) in [
-        ("glyphs", texts.clone()),
-        (
-            "cut glyphs",
-            [vec![cut], texts, vec![Op::Clip(None)]].concat(),
-        ),
+        ("glyphs", texts),
         ("stroke", vec![path(Some(1.8))]),
         ("filled path", vec![path(None)]),
         ("box", vec![Op::Rounded(area, 18., ink)]),
@@ -884,7 +877,7 @@ fn the_blur_is_within_one_level_of_its_definition_and_stays_in_its_box() {
     }
 }
 
-/// Whole scenes: order, place, opacity, clipping, time and blur. Either painter
+/// Whole scenes: order, place, opacity, time and blur. Either painter
 /// rounds each translucent drawing on top of another. That gives up to three
 /// levels, and four in a handful of pixels on the rim of a badge, where five
 /// drawings meet. More only as far as the pixel renderer is `off`.
