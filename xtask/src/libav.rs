@@ -121,6 +121,36 @@ fn validate_manifest(vendor: &Path, data: &Value) -> Result<()> {
     Ok(())
 }
 
+/// What `media-libav/` gives the source kit of a desktop package besides the
+/// recipes of its platform. The kit also holds `xtask/`, which must compile there.
+const REBUILD_KIT: &[&str] = &[
+    "probe.h",
+    "probe.c",
+    "remux.c",
+    "pcm.c",
+    "live_ts.c",
+    "live_audio.c",
+    "composite.c",
+    "composite_blur.h",
+    "composite_gpu.h",
+    "composite_d3d11.c",
+    "composite_metal.m",
+    "cast_mux.c",
+    "cast_audio.c",
+    "ear_audio.c",
+    "EAR_AUDIO.md",
+    "CAST_MUX.md",
+    "stretch.cpp",
+    "test_shim.c",
+    "test_l2.c",
+    "test_metal.c",
+    "cast-exports.txt",
+    "windows_io.h",
+    "xtask.sh",
+    "REBUILD.md",
+    "fixtures/synthetic.h264",
+];
+
 pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<()> {
     let vendor = &layout.vendor;
     let docs = &layout.docs;
@@ -195,32 +225,7 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
             files::copy(&source.path(), &sources.join(source.file_name()))?;
         }
     }
-    let mut rebuild = vec![
-        "probe.h",
-        "probe.c",
-        "remux.c",
-        "pcm.c",
-        "live_ts.c",
-        "live_audio.c",
-        "composite.c",
-        "composite_blur.h",
-        "composite_gpu.h",
-        "composite_d3d11.c",
-        "composite_metal.m",
-        "cast_mux.c",
-        "cast_audio.c",
-        "ear_audio.c",
-        "EAR_AUDIO.md",
-        "CAST_MUX.md",
-        "stretch.cpp",
-        "test_shim.c",
-        "test_l2.c",
-        "test_metal.c",
-        "windows_io.h",
-        "xtask.sh",
-        "REBUILD.md",
-        "fixtures/synthetic.h264",
-    ];
+    let mut rebuild = REBUILD_KIT.to_vec();
     rebuild.extend(if config.platform.os == Os::Windows {
         vec![
             "build-windows.sh",
@@ -360,4 +365,33 @@ fn pe_imports(bytes: &[u8], platform: Platform) -> Result<Vec<String>> {
         }
     }
     Ok(imports)
+}
+
+#[cfg(test)]
+mod kit_tests {
+    use super::*;
+
+    /// A file that xtask includes at compile time and the kit lacks would keep
+    /// anyone from rebuilding the libraries.
+    #[test]
+    fn the_source_kit_has_every_file_that_xtask_includes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut included = Vec::new();
+        for entry in fs::read_dir(root.join("src")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|kind| kind != "rs") {
+                continue;
+            }
+            let text = fs::read_to_string(path).unwrap();
+            included.extend(
+                text.split(concat!("include_str!(\"../../", "media-libav/"))
+                    .skip(1)
+                    .map(|rest| rest.split('"').next().unwrap().to_owned()),
+            );
+        }
+        assert!(!included.is_empty());
+        for name in included {
+            assert!(REBUILD_KIT.contains(&name.as_str()), "{name}");
+        }
+    }
 }
