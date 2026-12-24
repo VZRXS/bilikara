@@ -166,7 +166,7 @@ test('manual discovery and connections can replace a network wait but not a reco
     await page.evaluate(() => fixture.update({cast:{phase:'waiting_network',busy:false,auto_reconnect:null,
       waiting_network:{remaining_ms:600000,attempts:0,limit_ms:600000}}}));
     assert.ok(await button.isVisible() && await button.isEnabled(), selector);
-    assert.ok(await page.locator('[data-cast-device="one"] [data-cast-mode="file"]').isDisabled());
+    assert.ok(await page.locator('[data-cast-device="one"] [data-cast-choice="mode"]').isDisabled());
     await button.click();
     assert.equal(await button.getAttribute('aria-busy'),'true');
     assert.ok(await button.isDisabled());

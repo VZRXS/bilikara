@@ -19,16 +19,38 @@ pub(super) async fn run(context: Arc<HostContext>, cancel: &CancellationToken) -
     let result = check(context.clone(), cancel).await;
     match result {
         Ok(()) => {
+            // A phone's system says what its encoder manages.
+            if let Some(hardware) = crate::cast_compositor::hardware() {
+                return json!({"ok":true,"first_byte":true,"sample_b":sample_b,"machine":hardware.json()});
+            }
             // Beside the local preview, so the measured speed is a cautious one.
+            let directory = context.directory.clone();
             let made = self_test::samples::cards(context, Quality::default(), true, cancel).await;
             if cancel.is_cancelled() {
                 return json!({"ok":false,"code":"cast_cancelled","sample_b":sample_b});
             }
             let machine = made.ok().map(|(_, _, machine)| machine);
+            keep(&directory, machine.as_ref());
             json!({"ok":true,"first_byte":true,"sample_b":sample_b,"machine":machine})
         }
         Err(code) => json!({"ok":false,"code":code,"sample_b":sample_b}),
     }
+}
+
+/// Automatic pictures and what the Host page offers follow the last run. A
+/// record that cannot be written only means that nothing is known.
+pub(super) fn keep(directory: &std::path::Path, machine: Option<&diagnostics::MachineCheck>) {
+    if machine.is_none_or(counts) {
+        let speed = machine.map(|m| m.speed_milli);
+        let _ = with_app(|app| app.cast_measured_machine(directory, speed));
+    }
+}
+
+/// Without a song the pictures are black and cost next to nothing: that says
+/// how a song would do only when even those come too slowly.
+fn counts(machine: &diagnostics::MachineCheck) -> bool {
+    use bilikara_rust::cast_capability::{Speed, encoding_speed};
+    machine.with_song || encoding_speed(machine.speed_milli) == Speed::TooSlow
 }
 
 async fn check(context: Arc<HostContext>, cancel: &CancellationToken) -> Result<(), &'static str> {
@@ -126,4 +148,31 @@ pub(super) fn start(context: &Arc<HostContext>) -> Result<(), ApiError> {
         app.native().revision += 1;
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn black_pictures_only_show_that_a_machine_is_too_slow() {
+        for (with_song, speed_milli, expected) in [
+            (true, 5_000, true),
+            (true, 700, true),
+            (false, 5_000, false),
+            (false, 700, true),
+        ] {
+            let machine = diagnostics::MachineCheck {
+                encoder: "h264_mf".into(),
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                bit_rate: 8_000_000,
+                speed_milli,
+                speed: "",
+                with_song,
+            };
+            assert_eq!(counts(&machine), expected, "{with_song} {speed_milli}");
+        }
+    }
 }

@@ -1,7 +1,7 @@
-//! What a test found out about each receiver, and how its composited picture
-//! is encoded. `cast-profiles.json` lies beside `cast-devices.json`: versions
+//! What a test found out about each receiver, how its composited picture is
+//! encoded, and how fast this machine makes one. `cast-profiles.json` lies beside `cast-devices.json`: versions
 //! without it refuse that whole file for one unknown field.
-use bilikara_rust::cast_capability::Evidence;
+use bilikara_rust::cast_capability::{Evidence, usual_bit_rate};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs::File, io, io::Read, path::Path};
 
@@ -11,8 +11,8 @@ const KEPT: usize = 128;
 const TEST: u32 = 1;
 /// A television gets new firmware, and people forget why something is off.
 const VALID_SECONDS: i64 = 180 * 24 * 3600;
-/// kbit/s of the composited picture; the first is the default.
-pub(crate) const BIT_RATES: [u32; 3] = [8_000, 4_000, 12_000];
+/// kbit/s of the composited picture; the first is usual for 30 pictures.
+pub(crate) const BIT_RATES: [u32; 6] = [8_000, 4_000, 6_000, 12_000, 16_000, 20_000];
 /// The most pictures a second that composited songs keep; the first is usual.
 pub(crate) const FRAME_RATES: [u32; 2] = [30, 60];
 
@@ -86,6 +86,7 @@ pub(crate) struct Profile {
     /// "Use anyway": answers can be wrong. The next test ends it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub anyway: bool,
+    /// Chosen by hand; `None` is automatic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bit_rate: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +94,10 @@ pub(crate) struct Profile {
     /// Only the screens between songs are composited (`Picture::Transitions`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub transitions: bool,
+    /// Pure media by choice. `cast-devices.json` cannot tell that from a
+    /// receiver whose picture was never chosen: there it is automatic.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pure: bool,
     pub used: i64,
     /// The receiver has no lasting identity: for this run only.
     #[serde(skip)]
@@ -127,12 +132,27 @@ impl Profile {
         self.tested.as_ref().filter(|t| t.valid(now))
     }
     pub fn quality(&self) -> Quality {
-        let usual = Quality::default();
+        self.quality_up_to(u32::MAX)
+    }
+    /// With at most `most` pictures a second. The automatic bit rate follows
+    /// the pictures; no receiver is asked for more than 30 without a choice,
+    /// because a test does not show more.
+    pub fn quality_up_to(&self, most: u32) -> Quality {
+        let frame_rate = self.frame_rate.unwrap_or(FRAME_RATES[0]).min(most);
         Quality {
-            bit_rate: self.bit_rate.unwrap_or(usual.bit_rate),
-            frame_rate: self.frame_rate.unwrap_or(usual.frame_rate),
+            bit_rate: self.bit_rate.unwrap_or_else(|| usual_bit_rate(frame_rate)),
+            frame_rate,
         }
     }
+}
+
+/// A measured run of this machine's own composited pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Machine {
+    at: i64,
+    /// Media time per wall time at 30 pictures a second, in thousandths.
+    speed_milli: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,21 +160,41 @@ impl Profile {
 pub(crate) struct Profiles {
     schema_version: u32,
     devices: BTreeMap<String, Profile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine: Option<Machine>,
 }
 impl Default for Profiles {
     fn default() -> Self {
         Self {
             schema_version: 1,
             devices: BTreeMap::new(),
+            machine: None,
         }
     }
 }
 impl Profiles {
+    /// The last measured speed, while it still counts.
+    pub fn machine(&self, now: i64) -> Option<u32> {
+        let measured = self.machine?;
+        let counts = (0..VALID_SECONDS).contains(&now.saturating_sub(measured.at));
+        counts.then_some(measured.speed_milli)
+    }
+    /// `None`: it cannot make them at the moment.
+    pub fn measured(&mut self, now: i64, speed_milli: Option<u32>) {
+        self.machine = speed_milli.map(|speed_milli| Machine {
+            at: now,
+            speed_milli,
+        });
+    }
     pub fn get(&self, key: &str) -> Option<&Profile> {
         self.devices.get(key)
     }
     pub fn quality(&self, key: &str) -> Quality {
-        self.get(key).map(Profile::quality).unwrap_or_default()
+        self.quality_up_to(key, u32::MAX)
+    }
+    pub fn quality_up_to(&self, key: &str, most: u32) -> Quality {
+        let profile = self.get(key);
+        profile.map_or_else(Quality::default, |p| p.quality_up_to(most))
     }
     /// Another firmware or device under a known key: its old answers are gone.
     pub fn meet(&mut self, key: &str, receiver: &str) {
@@ -191,7 +231,8 @@ impl Profiles {
             frame_rate,
         } = profile.quality();
         serde_json::json!({"tested": test, "anyway": profile.anyway, "bit_rate": bit_rate,
-            "frame_rate": frame_rate, "transitions": profile.transitions})
+            "frame_rate": frame_rate, "transitions": profile.transitions, "pure": profile.pure,
+            "automatic_rates": [profile.bit_rate.is_none(), profile.frame_rate.is_none()]})
     }
 
     /// For the Host page: answers that still count, by receiver.
@@ -203,7 +244,8 @@ impl Profiles {
             });
             let quality = profile.quality();
             let row = serde_json::json!({"tested": test, "bit_rate": quality.bit_rate,
-                "frame_rate": quality.frame_rate, "refused": profile.refused(now), "anyway": profile.anyway});
+                "frame_rate": quality.frame_rate, "refused": profile.refused(now), "anyway": profile.anyway,
+                "automatic": {"bit_rate": profile.bit_rate.is_none(), "frame_rate": profile.frame_rate.is_none()}});
             (key.clone(), row)
         });
         serde_json::Value::Object(rows.collect())
@@ -320,6 +362,45 @@ mod tests {
             assert_eq!(Profiles::load(&directory), Profiles::default(), "{bad}");
         }
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn automatic_rates_follow_the_pictures_and_a_choice_stays() {
+        let of = |bit_rate, frame_rate, most| {
+            let profile = Profile {
+                bit_rate,
+                frame_rate,
+                ..Profile::default()
+            };
+            let quality = profile.quality_up_to(most);
+            (quality.bit_rate, quality.frame_rate)
+        };
+        assert_eq!(of(None, None, u32::MAX), (8_000, 30));
+        assert_eq!(of(None, Some(60), u32::MAX), (12_000, 60));
+        assert_eq!(of(None, Some(60), 30), (8_000, 30));
+        assert_eq!(of(Some(20_000), Some(60), 30), (20_000, 30));
+        assert_eq!(Profile::default().quality(), Quality::default());
+        for rate in [30, 60] {
+            assert!(BIT_RATES.contains(&usual_bit_rate(rate)));
+        }
+    }
+
+    #[test]
+    fn a_measured_speed_counts_for_half_a_year() {
+        let mut profiles = Profiles::default();
+        assert_eq!(profiles.machine(0), None);
+        profiles.measured(1_000, Some(2_300));
+        assert_eq!(profiles.machine(1_000), Some(2_300));
+        assert_eq!(profiles.machine(999), None, "the clock was wrong");
+        assert_eq!(profiles.machine(1_000 + VALID_SECONDS), None);
+        let text = serde_json::to_string(&profiles).unwrap();
+        assert_eq!(serde_json::from_str::<Profiles>(&text).unwrap(), profiles);
+        // Files of versions that did not keep it.
+        let before = r#"{"schema_version":1,"devices":{}}"#;
+        assert_eq!(
+            serde_json::from_str::<Profiles>(before).unwrap(),
+            Profiles::default()
+        );
     }
 
     #[test]

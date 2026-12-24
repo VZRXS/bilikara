@@ -112,14 +112,14 @@ test('native player handback retains the observation sequence if receiver output
 });
 
 test('Manage rows retain identity, preference conflicts retry once, and pending actions reject duplicates',async t=>{
-  const page=await openManage(t),mode=page.locator('[data-cast-device="one"] [data-cast-mode="live"]');
-  await mode.click();assert.equal(await mode.isDisabled(),true);assert.equal(await mode.getAttribute('aria-busy'),'true');
-  await mode.dispatchEvent('click');assert.equal(await page.evaluate(()=>fixture.calls.length),1);
+  const page=await openManage(t),mode=page.locator('[data-cast-device="one"] [data-cast-choice="mode"]');
+  await mode.selectOption('live');assert.equal(await mode.isDisabled(),true);assert.equal(await mode.getAttribute('aria-busy'),'true');
+  await mode.dispatchEvent('change');assert.equal(await page.evaluate(()=>fixture.calls.length),1);
   assert.deepEqual(await page.evaluate(()=>fixture.calls[0].payload),{command:'cast.set_device_mode',device_key:'one',mode:'live',revision:5});
   await page.evaluate(()=>{window.row=document.querySelector('[data-cast-device="one"]');fixture.reject('cast_revision_conflict');});
   await page.waitForFunction(()=>fixture.calls.length===2);
   assert.equal(await page.evaluate(()=>fixture.calls[1].payload.revision),6);
-  await page.evaluate(()=>fixture.reject('cast_revision_conflict'));await idle(page,'[data-cast-mode="live"]');
+  await page.evaluate(()=>fixture.reject('cast_revision_conflict'));await idle(page,'[data-cast-choice="mode"]');
   assert.equal(await page.evaluate(()=>fixture.refreshes()),2);
   assert.equal(await page.locator('#cast-error').innerText(),dictionary.zh['cast.error.cast_revision_conflict']);
   assert.deepEqual(await page.evaluate(()=>state.recentDiagnosticErrors.at(-1)),
@@ -179,7 +179,7 @@ test('one device at a time shows its options, each choice with its own help',asy
     const help=row('two').locator(`[data-cast-help="${key}"]`),bubble=page.locator('#'+await help.getAttribute('aria-describedby'));
     assert.ok((await help.getAttribute('aria-label')).startsWith(dictionary.zh[label]));
     const lines=await bubble.evaluate(n=>[...n.querySelectorAll('.help-item')].map(item=>[getComputedStyle(item).display,item.querySelector('strong').textContent,item.textContent]));
-    assert.equal(lines.length,3,'one line per choice');
+    assert.equal(lines.length,key==='cast.picture.help'?4:3,'one line per choice');
     assert.ok(lines.every(([display,name,text])=>display==='block'&&text.startsWith(name)&&text.length>name.length),JSON.stringify(lines));
     assert.equal(lines.map(line=>line[2]).join('\n'),dictionary.zh[key]);
   }
@@ -297,11 +297,11 @@ test('receivers needing scan authorization are listed, open the scan path and se
 });
 
 test('Manage mode retry rechecks receiver existence and preserves a successful preference',async t=>{
-  const page=await openManage(t),mode=page.locator('[data-cast-device="one"] [data-cast-mode="live"]');
-  await mode.click();await page.evaluate(()=>fixture.reject('cast_revision_conflict'));await page.waitForFunction(()=>fixture.calls.length===2);
-  await page.evaluate(()=>fixture.resolve({...state.data,cast:{...state.data.cast,devices:{one:{mode:'live'}}}}));await idle(page,'[data-cast-mode="live"]');
-  assert.equal(await mode.getAttribute('aria-pressed'),'true');assert.equal(await mode.getAttribute('aria-selected'),null);
-  await page.locator('[data-cast-device="one"] [data-cast-mode="file"]').click();
+  const page=await openManage(t),mode=page.locator('[data-cast-device="one"] [data-cast-choice="mode"]');
+  await mode.selectOption('live');await page.evaluate(()=>fixture.reject('cast_revision_conflict'));await page.waitForFunction(()=>fixture.calls.length===2);
+  await page.evaluate(()=>fixture.resolve({...state.data,cast:{...state.data.cast,devices:{one:{mode:'live'}}}}));await idle(page,'[data-cast-choice="mode"]');
+  assert.equal(await mode.inputValue(),'live');
+  await mode.selectOption('file');
   await page.evaluate(()=>{state.data.cast.renderers=[];fixture.reject('cast_revision_conflict');});
   await page.waitForFunction(()=>!document.getElementById('cast-error').hidden);
   assert.equal(await page.evaluate(()=>fixture.calls.length),3);
@@ -332,7 +332,7 @@ test('a receiver found during discovery connects at once and later scan rows kee
   assert.equal(await page.locator('#cast-discover').getAttribute('aria-busy'),'true');
   const connect=page.locator('[data-cast-connect="one"]');
   assert.equal(await connect.isEnabled(),true,'a found receiver is connectable while the scan continues');
-  assert.equal(await page.locator('[data-cast-device="one"] [data-cast-mode="live"]').isEnabled(),true);
+  assert.equal(await page.locator('[data-cast-device="one"] [data-cast-choice="mode"]').isEnabled(),true);
   await page.evaluate(()=>{window.foundRow=document.querySelector('[data-cast-device="one"]');});
   await connect.click();
   assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/connect',payload:{device_key:'one'}});
@@ -723,7 +723,8 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
   for(const width of [700,360,320])for(const language of ['zh','en','ja']){
     await page.setViewportSize({width,height:800});await page.evaluate(language=>fixture.language(language),language);
     const row=page.locator('[data-cast-device="one"]');
-    assert.equal(await row.locator('.cast-modes').getAttribute('aria-label'),dictionary[language]['cast.deliveryThisRun']);
+    assert.equal(await row.locator('[data-cast-choice="mode"]').getAttribute('aria-label'),dictionary[language]['cast.delivery']);
+    assert.equal(await row.locator('.cast-this-run').innerText(),dictionary[language]['cast.optionsThisRun']);
     assert.equal(await page.evaluate(()=>window.originalRow===document.querySelector('[data-cast-device="one"]')),true);
     assert.equal(await page.locator('.cast-card').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
     assert.deepEqual(await page.locator('#cast-discover').evaluate(n=>{
@@ -732,8 +733,9 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
       const text=range.getBoundingClientRect(),box=n.getBoundingClientRect();
       return [box.height,s.fontSize,s.fontWeight,text.top>=box.top-.5&&text.bottom<=box.bottom+.5];
     }),[32,'12px','700',true]);
-    for(const [selector,height] of [['[data-cast-connect="one"]',32],['[data-cast-device="one"] [data-cast-compatibility-test]',44]])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),height);
-    assert.equal(await row.locator('.cast-modes').evaluate(n=>n.getBoundingClientRect().height),48);
+    for(const [selector,height] of [['[data-cast-connect="one"]',32],['[data-cast-device="one"] [data-cast-compatibility-test]',32]])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),height);
+    // A 34px surface around the 44px target that touch needs.
+    assert.deepEqual(await row.locator('[data-cast-choice="picture"]').evaluate(n=>{const shell=n.parentElement.getBoundingClientRect();return [shell.height,n.getBoundingClientRect().height,document.elementFromPoint(shell.left+20,shell.top-3)===n];}),[34,44,true]);
     const geometry=await page.locator('.cast-card').evaluate(n=>{
       const card=n.getBoundingClientRect(),close=n.querySelector('#cast-close').getBoundingClientRect(),title=getComputedStyle(n.querySelector('h2'));
       return {close:[close.width,close.height],right:card.right-close.right,top:close.top-card.top,title:[title.fontSize,title.lineHeight],inset:parseFloat(getComputedStyle(n).paddingLeft)};
@@ -747,26 +749,13 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
   const page = await openManage(t, {width:390, height:844, platform:'ios'});
   await page.evaluate(() => fixture.update({
     cast: {connected:true, phase:'active', selected:'one', owns_playback:true,
-      renderers:[{device_key:'one', label:'Living room'}], devices:{one:{mode:'live', picture:'composited'}}},
+      renderers:[{device_key:'one', label:'Living room'}], devices:{one:{mode:'live', picture:'composited', picture_automatic:false}}},
     purek:{connected:true, room_name:'Living room', room_kind:'home', output:{pipeline_level:'L2'}},
     media_output:{target:'purek', requested_target:'purek', authorized:true, status:'streaming'},
   }));
   const dialog = page.locator('#cast-modal');
   assert.equal(await dialog.getByText('Living room', {exact:true}).filter({visible:true}).count(), 1);
-  const picture = dialog.locator('[data-cast-picture="composited"]');
-  assert.equal(await picture.getAttribute('aria-pressed'), 'true');
-  for(const theme of ['light','dark','blue']){
-    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
-    const pressed=await dialog.evaluate(async root=>{
-      const picture=root.querySelector('[data-cast-picture="composited"]'),mode=root.querySelector('[data-cast-mode="live"]');
-      await Promise.all([picture,mode].flatMap(node=>node.getAnimations())
-        .filter(animation=>Number.isFinite(animation.effect.getComputedTiming().endTime))
-        .map(animation=>animation.finished.catch(()=>{})));
-      return {picture:getComputedStyle(picture).backgroundColor,mode:getComputedStyle(mode).backgroundColor};
-    });
-    assert.equal(pressed.picture,pressed.mode,theme);
-    assert.notEqual(pressed.picture,'rgba(0, 0, 0, 0)',theme+': the selected picture retains a visible surface');
-  }
+  assert.equal(await dialog.locator('[data-cast-choice="picture"]').evaluate(n=>n.selectedOptions[0].text),dictionary.zh['cast.picture.composited']);
   const contentAxis=await dialog.evaluate(root=>{
     const card=root.querySelector('.cast-card'),box=card.getBoundingClientRect(),style=getComputedStyle(card);
     const title=root.querySelector('.selection-modal-head').getBoundingClientRect();

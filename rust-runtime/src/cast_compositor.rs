@@ -10,6 +10,7 @@
 //! a run (`telemetry`).
 pub mod area;
 pub mod failure;
+pub mod hardware;
 mod ladder;
 pub mod select;
 pub mod switches;
@@ -23,6 +24,7 @@ pub use area::Rect;
 pub use bilikara_rust::codec_selection::{CodecCandidate, CodecSide};
 pub use bilikara_rust::overlay_ladder::{OverlayFault, OverlayLevel};
 pub use failure::{Failure, FailureKind};
+pub use hardware::{Hardware, hardware};
 pub use select::Session;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -153,6 +155,10 @@ pub trait Compositor: Send + Sync {
     fn name(&self) -> &'static str;
     /// `session` lasts for one published output, across its segments.
     fn open(&self, request: &Request, session: &Arc<Session>) -> Result<Box<dyn Stream>, Failure>;
+    /// What the system says about the chip and its encoder; asked once.
+    fn hardware(&self) -> Option<Hardware> {
+        None
+    }
 }
 
 static COMPOSITOR: OnceLock<Arc<dyn Compositor>> = OnceLock::new();
@@ -161,7 +167,9 @@ static COMPOSITOR: OnceLock<Arc<dyn Compositor>> = OnceLock::new();
 pub fn install(compositor: Arc<dyn Compositor>) -> Result<(), &'static str> {
     COMPOSITOR
         .set(compositor)
-        .map_err(|_| "cast_compositor_already_installed")
+        .map_err(|_| "cast_compositor_already_installed")?;
+    hardware::learn(COMPOSITOR.get().expect("just set"));
+    Ok(())
 }
 
 pub fn installed() -> Option<Arc<dyn Compositor>> {
@@ -186,6 +194,13 @@ pub(crate) mod tests {
 
     /// Session tests swap the platform; they are serialized by their App lock.
     pub(super) static REPLACEMENT: Mutex<Option<Arc<dyn Compositor>>> = Mutex::new(None);
+
+    pub(super) fn replacement() -> Option<Arc<dyn Compositor>> {
+        REPLACEMENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 
     pub(crate) struct Replaced;
     pub(crate) fn replace(compositor: Arc<dyn Compositor>) -> Replaced {

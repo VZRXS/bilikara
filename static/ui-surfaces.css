@@ -2491,14 +2491,14 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Keep the native select's intrinsic text width and 44px activation box.
    The shell owns the compact surface, including its single focus line. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
-  .requester-style-field > .runtime-settings-select-shell {
+  :is(.requester-style-field, .cast-field) > .runtime-settings-select-shell {
   overflow: visible;
   background: var(--input-bg);
   box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
   grid-template-rows: 34px;
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
-  .requester-style-field .runtime-settings-select {
+  :is(.requester-style-field, .cast-field) .runtime-settings-select {
   height: 44px;
   min-height: 44px;
   background-color: transparent;
@@ -2508,13 +2508,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
 @media (pointer: coarse) {
   :root .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
-  :root .requester-style-field > .runtime-settings-select-shell {
+  :root :is(.requester-style-field, .cast-field) > .runtime-settings-select-shell {
     overflow: visible;
     background: var(--input-bg);
     box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
     grid-template-rows: 34px;
   }
-  :root .requester-style-field .runtime-settings-select {
+  :root :is(.requester-style-field, .cast-field) .runtime-settings-select {
     background-color: transparent;
     border-color: transparent;
     height: 44px;

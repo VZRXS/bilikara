@@ -35,7 +35,7 @@ test('a paused picture switch stays on the receiver without a local restart', {
   await page.locator('#presentation-settings-toggle').click();
   await page.waitForFunction(() => state.data.cast?.connected);
   await page.locator('#cast-output-manage:visible, #cast-open[aria-haspopup="dialog"]:visible').click();
-  await page.locator('[data-cast-picture="composited"]').click();
+  await page.locator('[data-cast-choice="picture"]').selectOption('composited');
   const active = await waitFor(async () => {
     const s = await host.api('/api/state');
     return s.media_output.pipeline_level === 'L2' && !s.cast.busy && s;
@@ -61,7 +61,7 @@ test('a paused picture switch stays on the receiver without a local restart', {
     }
   });
   tv.actions.length = 0;
-  await page.locator('[data-cast-picture="pure"]').click();
+  await page.locator('[data-cast-choice="picture"]').selectOption('pure');
   await page.waitForFunction(() => switchFrames.some(f => f.picture === 'pure' && !f.busy));
   await page.waitForTimeout(6300);
   const frames = await page.evaluate(() => switchFrames);
@@ -76,7 +76,7 @@ test('a paused picture switch stays on the receiver without a local restart', {
   await page.evaluate(() => { switchFrames.length = 0; });
   requests.length = 0;
   tv.actions.length = 0;
-  await page.locator('[data-cast-picture="composited"]').click();
+  await page.locator('[data-cast-choice="picture"]').selectOption('composited');
   await page.waitForFunction(() => switchFrames.some(f => f.picture === 'composited' && !f.busy)
     && state.data.media_output.pipeline_level === 'L2');
   await page.waitForTimeout(6300);

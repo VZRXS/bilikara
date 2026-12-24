@@ -297,7 +297,7 @@
                       <h3 class="cache-panel-label" id="cast-title" data-i18n="cast.menuTitle">无线投屏</h3>
                       <span class="cache-advanced-info">
                         <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                        <span class="cache-advanced-tooltip" id="cast-info" role="tooltip" popover="manual" data-i18n="cast.help">局域网设备：自动查找支持 DLNA 的电视和盒子。
+                        <span class="cache-advanced-tooltip" id="cast-info" role="tooltip" popover="manual" data-i18n="cast.help">设备列表：自动查找局域网内支持 DLNA 的电视和盒子。
 扫描二维码：扫描投屏设备显示的二维码，部分设备需要微信授权或在微信中扫码。
 开关：连接设备后显示。关闭后恢复本机播放，连接保留。</span>
                       </span>
@@ -2340,13 +2340,13 @@
         <button type="button" class="banner-close" id="cast-close" data-i18n-aria-label="common.close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
       <div class="request-subview-tabs cast-views" role="tablist" aria-labelledby="cast-dialog-title">
-        <button type="button" role="tab" id="cast-view-devices" data-cast-view="devices" aria-controls="cast-body" data-i18n="cast.devices">局域网设备</button>
+        <button type="button" role="tab" id="cast-view-devices" data-cast-view="devices" aria-controls="cast-body" data-i18n="cast.devices">设备列表</button>
         <button type="button" role="tab" id="cast-view-scan" data-cast-view="scan" aria-controls="cast-body" data-i18n="ktv.scan">扫描二维码</button>
       </div>
       <div class="cast-body" id="cast-body" role="tabpanel" aria-labelledby="cast-view-devices">
         <section class="cast-receivers" id="cast-device-list" aria-labelledby="cast-devices-title">
           <div class="cast-room-line">
-            <h3 id="cast-devices-title" data-i18n="cast.devices">局域网设备</h3>
+            <h3 id="cast-devices-title" data-i18n="cast.devices">设备列表</h3>
             <p id="cast-status" role="status" aria-live="polite"></p>
             <p id="cast-empty" data-i18n="cast.empty"></p>
             <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>

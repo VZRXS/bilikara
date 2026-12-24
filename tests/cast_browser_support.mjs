@@ -91,7 +91,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
       update(patch){for(const key of ['cast','purek','media_output'])if(patch[key])patch[key]={...state.data[key],...patch[key]};Object.assign(state.data,patch);sync();},
       resolve(value,path){const at=path?waiting.findIndex(p=>p.path===path):0;if(at<0||!waiting.length)throw Error('No pending request '+path);waiting.splice(at,1)[0].resolve(value);},
       reject(code,path){const at=path?waiting.findIndex(p=>p.path===path):0;waiting.splice(at,1)[0].reject({code});},
-      language(value){window.language=value;document.querySelectorAll('[data-i18n]').forEach(n=>n.textContent=t(n.dataset.i18n));document.dispatchEvent(new Event('bilikara:i18n'));},
+      language(value){window.language=value;document.documentElement.lang=value;document.querySelectorAll('[data-i18n]').forEach(n=>n.textContent=t(n.dataset.i18n));document.dispatchEvent(new Event('bilikara:i18n'));},
       finishPhysical(){state.presentationSession={mode:'singleScreen',phase:'inactive',generation:2};BilikaraCast.syncPresentation();},
       native(){window.tauriInvoke=()=>async(command,args)=>{calls.push({native:command,args});return {mode:args.active?'networkRenderer':'singleScreen',phase:args.active?'active':'inactive',generation:args.generation+1};};},
     };

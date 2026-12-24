@@ -6,12 +6,15 @@ use crate::dlna::{
     CancellationToken, Renderer,
     diagnostics::{self, SessionTrace},
 };
+use bilikara_rust::cast_capability::{Shown, recommended};
+use machine::Machine;
 use profiles::{FRAME_RATES, Quality};
 use std::sync::Arc;
 
 mod diagnostic_context;
 mod handoff;
 mod l1;
+mod machine;
 mod media;
 pub(crate) mod overlay;
 pub(super) mod pipeline;
@@ -502,13 +505,33 @@ impl State {
             .then_some(receiver.description.location.as_str())
     }
 
-    fn picture_of(&self, key: &str, device: &crate::app_state::cast::Device) -> Picture {
-        let transitions = self.profiles.get(key).is_some_and(|p| p.transitions);
-        if device.picture.is_pure() && transitions {
-            Picture::Transitions
-        } else {
-            device.picture
+    /// `None` is automatic.
+    fn chosen_picture(
+        &self,
+        key: &str,
+        device: &crate::app_state::cast::Device,
+    ) -> Option<Picture> {
+        if !device.picture.is_pure() {
+            return Some(device.picture);
         }
+        match self.profiles.get(key)? {
+            profile if profile.transitions => Some(Picture::Transitions),
+            profile if profile.pure => Some(Picture::Pure),
+            _ => None,
+        }
+    }
+
+    fn picture_of(&self, key: &str, device: &crate::app_state::cast::Device) -> Picture {
+        self.chosen_picture(key, device).unwrap_or_else(|| {
+            let now = chrono::Utc::now().timestamp();
+            let test = self.profiles.get(key).and_then(|p| p.test(now));
+            let evidence = test.map(profiles::Tested::evidence).unwrap_or_default();
+            match recommended(&evidence, Machine::of(&self.profiles, now).speed()) {
+                Shown::Songs => Picture::Pure,
+                Shown::Transitions => Picture::Transitions,
+                Shown::Composited => Picture::Composited,
+            }
+        })
     }
 
     /// Which songs join the show in their own pictures. Someone who wants
@@ -538,11 +561,12 @@ impl State {
     /// Of the selected receiver's composited picture.
     pub(super) fn quality(&self) -> Quality {
         let key = self.selected.as_deref().unwrap_or("");
-        let mut quality = self.profiles.quality(key);
-        if self.composite_slower {
-            quality.frame_rate = FRAME_RATES[0];
-        }
-        quality
+        let most = if self.composite_slower {
+            FRAME_RATES[0]
+        } else {
+            u32::MAX
+        };
+        self.profiles.quality_up_to(key, most)
     }
 
     /// For reports: what tests found out about the selected receiver and
@@ -550,8 +574,9 @@ impl State {
     pub(crate) fn abilities(&self) -> Value {
         let key = self.selected.as_deref().unwrap_or("");
         let now = chrono::Utc::now().timestamp();
-        let machine = self.pipeline_result.as_ref().map(|r| &r["machine"]);
-        json!({"receiver": self.profiles.report(key, now), "machine": machine})
+        let checked = self.pipeline_result.as_ref().map(|r| &r["machine"]);
+        json!({"receiver": self.profiles.report(key, now), "machine": checked,
+            "machine_known": Machine::of(&self.profiles, now).snapshot()})
     }
 
     /// A test showed that this receiver does not play composited pictures.
@@ -600,10 +625,18 @@ impl State {
             let profile = self.profiles.get(key);
             profile.is_some_and(|p| p.refuses_composited(now))
         };
+        // A test may be all that is known about a listed receiver.
+        let untouched = crate::app_state::cast::Device::default();
+        let mut tested: Vec<_> = self.renderers.iter().map(renderer_key).collect();
+        tested.retain(|key| {
+            let stored = preferences.devices.contains_key(key);
+            !stored && !self.session_devices.contains_key(key) && self.profiles.get(key).is_some()
+        });
         let devices = preferences
             .devices
             .iter()
             .chain(self.session_devices.iter())
+            .chain(tested.iter().map(|key| (key, &untouched)))
             .map(|(key, device)| {
                 let picture = self.picture_of(key, device);
                 let (effective_mode, locked) = if in_use && self.selected.as_ref() == Some(key) {
@@ -622,6 +655,7 @@ impl State {
                     "mode": device.mode,
                     "learned_mode": device.learned_mode,
                     "picture": picture,
+                    "picture_automatic": self.chosen_picture(key, device).is_none(),
                     "effective_mode": effective_mode,
                     "delivery_locked": locked.then_some(picture),
                 });
@@ -641,7 +675,7 @@ impl State {
             // Host-only: the scanned code's receiver, compared in the Host page
             // with a listed receiver that asked for scan authorization.
             "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
-            "devices":devices,"profiles":self.profiles.snapshot(now),"bit_rates":profiles::BIT_RATES,"frame_rates":if show::expected_codec() == "h264" {&FRAME_RATES[..]} else {&[]},
+            "devices":devices,"profiles":self.profiles.snapshot(now),"machine":Machine::of(&self.profiles, now).snapshot(),"bit_rates":profiles::BIT_RATES,"frame_rates":if show::expected_codec() == "h264" {&FRAME_RATES[..]} else {&[]},
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,
@@ -1085,13 +1119,17 @@ fn change_profile(
     persistent: bool,
     body: &Value,
 ) -> Result<Value, ApiError> {
+    // `Some(None)` is the choice of automatic.
     let chosen = |field: &str, offered: &[u32]| {
+        if body[field] == "auto" {
+            return Ok(None);
+        }
         let rate = body[field].as_u64();
         let known = offered
             .iter()
             .find(|offer| rate == Some(u64::from(**offer)));
         known
-            .copied()
+            .map(|rate| Some(*rate))
             .ok_or_else(|| ApiError::invalid("Invalid rate"))
     };
     let (mut bit_rate, mut frame_rate) = (None, None);
@@ -1104,10 +1142,14 @@ fn change_profile(
         }
         _ => {}
     }
-    let insists = bit_rate.is_none() && frame_rate.is_none();
-    let selected = {
+    // With a choice: it is wanted although it is known not to work here.
+    let insists = bit_rate.is_none() && frame_rate.is_none() || body["anyway"] == true;
+    // Whether to try again what this connection gave up.
+    let slower = app.native().cast.composite_slower;
+    let (selected, before) = {
         let cast = &app.native().cast;
-        cast.owns_playback && cast.selected.as_deref() == Some(key)
+        let selected = cast.owns_playback && cast.selected.as_deref() == Some(key);
+        (selected, (cast.quality(), cast.composite_refusal))
     };
     if selected && app.native().cast.control_busy {
         return Err(ApiError::new(
@@ -1118,8 +1160,8 @@ fn change_profile(
     }
     app.cast_change_profile(&context.directory, key, |profile, _| {
         profile.transient = !persistent;
-        profile.bit_rate = bit_rate.or(profile.bit_rate);
-        profile.frame_rate = frame_rate.or(profile.frame_rate);
+        profile.bit_rate = bit_rate.unwrap_or(profile.bit_rate);
+        profile.frame_rate = frame_rate.unwrap_or(profile.frame_rate);
         profile.anyway |= insists;
     })?;
     let preference = app.cast_preferences()?.devices.get(key).cloned();
@@ -1134,7 +1176,8 @@ fn change_profile(
             state.configure_delivery(&preference.or(session).unwrap_or_default());
         }
         let composited = state.picture.continuous() && state.composite_refusal.is_none();
-        if composited && state.owns_playback {
+        let changed = before != (state.quality(), state.composite_refusal) || slower;
+        if composited && changed && state.owns_playback {
             state.control = Some(Control::Restart);
             state.control_busy = true;
         }
@@ -1412,15 +1455,17 @@ pub(super) fn route(
                 .cloned()
                 .or_else(|| app.native().cast.session_devices.get(&key).cloned())
                 .unwrap_or_default();
-            let mut transitions = None;
+            // Whether the profile says transitions, or pure media by choice.
+            let mut picked = None;
             if body["command"] == "cast.set_device_mode" {
                 device.mode = serde_json::from_value(body["mode"].clone())
                     .map_err(|_| ApiError::invalid("Invalid mode"))?;
                 device.live_pause = Default::default();
             } else if body["command"] == "cast.set_device_picture" {
-                transitions = Some(body["picture"] == "transitions");
-                device.picture = match transitions {
-                    Some(true) => Picture::Pure,
+                let name = body["picture"].as_str().unwrap_or("");
+                picked = Some((name == "transitions", name == "pure"));
+                device.picture = match name {
+                    "transitions" | "auto" => Picture::Pure,
                     _ => serde_json::from_value(body["picture"].clone())
                         .map_err(|_| ApiError::invalid("Invalid picture"))?,
                 };
@@ -1456,11 +1501,16 @@ pub(super) fn route(
                 app.cast_set_session_device(&key, revision, device)?;
             }
             let known = app.native().cast.profiles.get(&key);
-            let known = known.is_some_and(|p| p.transitions);
-            if let Some(transitions) = transitions.filter(|chosen| *chosen != known) {
+            let known = known.map_or((false, false), |p| (p.transitions, p.pure));
+            let insists = body["anyway"] == true;
+            let picked = picked.filter(|picked| *picked != known);
+            if picked.is_some() || insists {
                 app.cast_change_profile(&context.directory, &key, |profile, _| {
                     profile.transient = !persistent;
-                    profile.transitions = transitions;
+                    profile.anyway |= insists;
+                    if let Some(picked) = picked {
+                        (profile.transitions, profile.pure) = picked;
+                    }
                 })?;
             }
             let state = &mut app.native().cast;

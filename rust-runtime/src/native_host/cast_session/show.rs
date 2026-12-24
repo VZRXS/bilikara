@@ -164,9 +164,8 @@ fn plan_at(
     }: Quality,
 ) -> Result<Plan, &'static str> {
     let mpeg2 = match bit_rate {
-        4_000 => 5_000_000,
-        12_000 => 12_000_000,
-        _ => 7_500_000,
+        8_000 => 7_500_000,
+        rate => (rate * 1000).max(5_000_000),
     };
     let (video, (width, height), bit_rate) =
         match platform.filter(|_| kinds & composite::KIND_EXTERNAL != 0) {
@@ -2595,8 +2594,11 @@ mod tests {
     fn the_chosen_quality_reaches_either_encoder() {
         for (bit_rate, h264, mpeg2) in [
             (4_000, 4_000_000, 5_000_000),
+            (6_000, 6_000_000, 6_000_000),
             (8_000, 8_000_000, 7_500_000),
             (12_000, 12_000_000, 12_000_000),
+            (16_000, 16_000_000, 16_000_000),
+            (20_000, 20_000_000, 20_000_000),
         ] {
             assert!(BIT_RATES.contains(&bit_rate));
             for frame_rate in FRAME_RATES {

@@ -143,36 +143,52 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-device-more svg {width:12px;height:12px;vertical-align:-1px;margin-inline-start:1px;transition:transform 160ms ease;}
 .cast-device.is-open .cast-device-more svg {transform:rotate(180deg);}
 @media (prefers-reduced-motion: reduce) {.cast-device-more svg {transition:none;}}
-.cast-device-options:not([hidden]) {display:grid;gap:14px;padding-top:12px;min-width:0;}
-/* A label belongs to the control under it: 6px to it, 14px to the next one. */
-.cast-choice:not([hidden]) {display:grid;gap:6px;min-width:0;}
-.cast-choice-head {display:flex;align-items:center;gap:4px;min-height:20px;}
-.cast-choice-head > .cache-advanced-info {flex:none;display:inline-flex;align-items:center;height:20px;}
-/* One line per choice. */
-.cast-choice-head > .cache-advanced-info > .cache-advanced-tooltip {white-space:pre-line;}
-@media (hover: none), (pointer: coarse) {
-  /* Room for the 44px help target between the controls above and below. */
-  .cast-choice-head.cache-contextual-info-region {min-height:32px;}
-  .cast-choice-head > .cache-advanced-info {height:32px;}
-  .cast-device-options:not([hidden]) {gap:10px;padding-top:8px;}
+/* Steps of the ink over the panel, written out for WebViews without color-mix(). */
+:root {--cast-options-tint:rgba(29, 26, 24, 0.05);}
+:root[data-theme="dark"] {--cast-options-tint:rgba(255, 250, 244, 0.05);--cast-options-pill:rgba(255, 250, 244, 0.12);--cast-options-pill-hover:rgba(255, 250, 244, 0.18);}
+:root[data-theme="blue"] {--cast-options-tint:rgba(241, 245, 249, 0.05);--cast-options-pill:rgba(241, 245, 249, 0.12);--cast-options-pill-hover:rgba(241, 245, 249, 0.18);}
+/* The options of a device are one tinted card, so they read as part of the
+   device above and not as more of the list. */
+.cast-device-options:not([hidden]) {display:grid;gap:12px;margin-top:12px;padding:12px;min-width:0;border-radius:14px;background:var(--cast-options-tint);}
+.cast-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--cast-field-min,124px)),1fr));gap:12px 10px;min-width:0;}
+:root:lang(en) .cast-fields {--cast-field-min:140px;}
+.cast-field {display:grid;gap:4px;min-width:0;align-content:end;}
+.cast-field-head {display:flex;align-items:center;gap:var(--info-gap);min-height:24px;}
+.cast-field-head > .cast-mode-label {min-width:0;font-weight:700;}
+.cast-field-head > .cache-advanced-info {flex:none;display:inline-flex;align-items:center;height:24px;}
+.cast-field > .runtime-settings-select-shell, .cast-field .runtime-settings-select {width:100%;min-width:0;max-width:none;}
+/* Touch gets 44px around the 34px surface, as much above as below. */
+.cast-field > .runtime-settings-select-shell {display:grid;align-items:center;height:34px;}
+/* The chevron keeps its place; long names get the room beside it. */
+:root .cast-fields .cast-field .runtime-settings-select {padding-inline:12px 28px;}
+.cast-field.is-disabled > .runtime-settings-select-shell {opacity:0.48;}
+/* A press on the fixed transfer reaches its shell, which says why. */
+.cast-field.is-disabled > .runtime-settings-select-shell {cursor:not-allowed;}
+.cast-field.is-disabled .runtime-settings-select {pointer-events:none;}
+.cast-field option.is-refused {color:var(--muted);}
+.cast-compatibility, .cast-notice {display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;}
+.cast-compatibility {border-top:1px solid var(--line);padding-top:12px;}
+.cast-compatibility > div, .cast-notice > p {flex:1 1 0;min-width:0;}
+.cast-compatibility > button, .cast-notice > button {flex:none;}
+/* On the tinted card a pill needs more than the card's own step in the dark. */
+:root:is([data-theme="dark"],[data-theme="blue"]) #cast-modal .cast-device-options .panel-header-pill:not(:disabled):not(:active) {background-color:var(--cast-options-pill);}
+@media (hover: hover) and (pointer: fine) {
+  :root:is([data-theme="dark"],[data-theme="blue"]) #cast-modal .cast-device-options .panel-header-pill:not(:disabled):not(:active):hover {background-color:var(--cast-options-pill-hover);}
 }
+#cast-modal .cast-field-title {color:var(--ink);font-size:12px;font-weight:700;line-height:16px;}
+#cast-modal .cast-device-options .cast-mode-label {font-size:12px;line-height:16px;}
 .cast-device [hidden] {display:none;}
 /* Breaks between findings, not within one. */
-.cast-found {word-break:keep-all;overflow-wrap:anywhere;}
+:is(.cast-found, [data-test-found]) {white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;}
 #cast-safer-text {margin:0;flex:1 1 160px;font-size:14px;line-height:20px;}
 .cast-device + .cast-device {border-top:1px solid var(--line);}
-.cast-views, .cast-modes, .cast-pictures, .cast-rates, .cast-frames {display:flex;min-width:0;}
-:root :is(.cast-views,.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
-/* Longer names: as wide as each needs, on two lines when that is not enough. */
-:root .cast-pictures > button {min-width:min-content;flex-basis:auto;padding-block:0;line-height:18px;white-space:normal;}
-:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button[aria-pressed="true"],
+.cast-views {display:flex;min-width:0;}
+:root .cast-views > button {min-width:0;flex:1 1 0;padding-inline:4px;}
 :root .cast-views > button[aria-selected="true"] {
   background-color:var(--remote-segmented-control-active-bg);
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);
 }
-/* An unavailable choice (busy, or a delivery fixed by the picture) looks it. */
-:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button:disabled {opacity:0.48;cursor:not-allowed;}
 .cast-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;line-height:20px;}
 .cast-confirm-address input {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-device .cast-action {white-space:normal;line-height:18px;padding-inline:12px;}

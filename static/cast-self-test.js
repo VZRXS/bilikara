@@ -1,16 +1,31 @@
 /* R1 T8 (45a2e8dc, retained through b49e1ae). Rust owns timing, generations and conclusions. */
 (() => {
   "use strict";
-  /** What a test found out about a receiver; unknown abilities are left out. */
+  /** What a test found out about a receiver, in the names of the options:
+      what does not work, or that everything does. Live delivery counts as
+      working when any live picture arrived, as in Rust. */
   function findings(translate, receiver) {
-    return ["composited", "size_change", "live", "file", "mp4"]
-      .filter(name => typeof receiver?.[name] === "boolean")
-      .map(name => translate(`cast.found.${receiver[name] ? "works" : "fails"}`, { name: translate(`cast.found.${name}`) }))
-      .join(" · ");
+    if (!receiver) return "";
+    const failed = [
+      ...(receiver.composited === false ? ["picture.transitions", "picture.composited"] : []),
+      ...(receiver.live === false && receiver.composited !== true ? ["mode.live"] : []),
+      ...(receiver.file === false ? ["mode.file"] : []),
+    ].map(name => translate(`cast.${name}`));
+    if (failed.length) return translate("cast.compatibility.receiver", { list: list(failed) });
+    if (receiver.composited === true && (receiver.live === true || receiver.file === true)) return translate("cast.compatibility.all");
+    return ["composited", "live", "file", "mp4"].some(name => typeof receiver[name] === "boolean") ? translate("cast.compatibility.unclear") : "";
   }
-  /** How fast this machine makes the composited picture, with advice. */
+  const list = names => names.join(/^[ -~]*$/.test(names.join("")) ? ", " : "、");
+  /** How fast this machine makes the composited picture, with advice. A phone
+      answers with its chip and what its system says about the encoder. */
   function machine(translate, value) {
     if (!value) return translate("cast.machine.none");
+    if ("chip" in value) {
+      const fps = value.fps60 ? 60 : value.fps30 ? 30 : 0;
+      return (value.chip ? translate("cast.machine.phone", { chip: value.chip }) : "")
+        + (value.hardware !== false && fps ? translate(`cast.machine.${value.hardware ? "phoneEncoder" : "phoneEncoderUnsaid"}`, { fps }) : "")
+        + translate(`cast.machine.${value.speed || "unknown"}`);
+    }
     const kind = translate(`cast.machine.${/software/.test(value.encoder) ? "software" : "hardware"}`);
     const speed = (value.speed_milli / 1000).toFixed(1);
     // MPEG-2 has no higher picture rate to offer.
@@ -180,7 +195,6 @@
       const test = current(), running = Boolean(test.running);
       for (const trigger of triggers()) {
         trigger.hidden = adapter.selfTestAvailable?.() === false;
-        trigger.textContent = labelText("title");
         trigger.disabled = Boolean(adapter.castBusy?.() || adapter.physicalBusy());
       }
       for (const node of dialog.querySelectorAll("[data-test-text]")) node.textContent = labelText(node.dataset.testText);
@@ -272,5 +286,5 @@
     render();
     return { render, open, busy: () => buttons.size > 0 };
   }
-  globalThis.BilikaraCastSelfTest = { create, findings, machine };
+  globalThis.BilikaraCastSelfTest = { create, findings, list, machine };
 })();

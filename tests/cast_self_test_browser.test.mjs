@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 const read = name => readFileSync(new URL(`../static/${name}`, import.meta.url), 'utf8');
 const dictionary = JSON.parse(read('i18n.json')).languages;
 test('cast and compatibility translations retain Unicode and intentional question marks', () => {
-  const codecLabels = {'cast.capability.ts':'MPEG-TS','cast.capability.h264':'H.264','cast.capability.mpeg2':'MPEG-2','cast.capability.mp4':'MP4'};
+  const codecLabels = {'cast.capability.ts':'MPEG-TS','cast.capability.h264':'H.264','cast.capability.mpeg2':'MPEG-2','cast.capability.mp4':'MP4','cast.frames.value':'{count} fps','cast.frames.each':'{count} fps'};
   for (const language of ['zh', 'en', 'ja']) for (const [key, value] of Object.entries(dictionary[language])) {
     if (key.startsWith('cast.') || ['cast.manualAddress','cast.addressConfirmed','cast.manualAddressHint','mediaOutput.dspUnavailable'].includes(key)) {
       assert.doesNotMatch(value, /\?\?|\uFFFD|\?(?!$)/, key);
@@ -24,7 +24,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch });
   const errors = []; page.on('pageerror', e => errors.push(e.message)); t.after(() => assert.deepEqual(errors, []));
-  const trigger = '<button type="button" class="toolbar-button cast-action" data-cast-compatibility-test></button>';
+  const trigger = '<button type="button" class="toolbar-button cast-action" data-cast-compatibility-test>Test</button>';
   await page.setContent(`<style>${read('accent-palette.css')}\n${read('styles.css')}\n${read('ui-surfaces.css')}\n${read('cast-ui.css')}</style><div class="cast-device">${trigger}<button id="cast-close">Close</button></div><button id="cast-open">Manage</button><video id="retained-video"></video>`);
   await page.addScriptTag({ content: read('cast-self-test.js') });
   await page.evaluate(({ dictionary, language, share, save }) => {
@@ -170,11 +170,23 @@ test('the result names what works here and how fast this machine is', async t =>
     const { receiver, environment } = fixture.report.diagnostics.cast_self_test;
     return [BilikaraCastSelfTest.findings(translate, receiver), BilikaraCastSelfTest.machine(translate, environment.machine), BilikaraCastSelfTest.machine(translate, { ...environment.machine, encoder: 'videotoolbox', height: 1080 }), BilikaraCastSelfTest.machine(translate, null), BilikaraCastSelfTest.findings(translate, null)];
   }, dictionary.zh);
-  assert.deepEqual(texts, ['合成画面可用 · 中途换尺寸不可用 · 歌曲直播可用',
+  assert.deepEqual(texts, ['全部可用',
     // MPEG-2 stays at 30.
-    '本机合成：软件编码，720P 30 帧，约为播放速度的 5.2 倍。可以使用合成画面。',
-    '本机合成：硬件编码，1080P 30 帧，约为播放速度的 5.2 倍。余量充足，可以使用合成画面，也可以试 60 帧。', dictionary.zh['cast.machine.none'], '']);
+    '本机合成：软件编码，720P 30 fps，约为播放速度的 5.2 倍。可以使用“完整合成”。',
+    '本机合成：硬件编码，1080P 30 fps，约为播放速度的 5.2 倍。性能充足，可以使用“完整合成”和 60 fps。', dictionary.zh['cast.machine.none'], '']);
   assert.equal(await page.locator('[data-test-machine]').isVisible(), true);
+});
+
+test('a phone names its chip and what its encoder manages', async t => {
+  const page = await open(t);
+  const of = value => page.evaluate(([dictionary, value]) => {
+    const translate = (key, values = {}) => Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, value), dictionary[key]);
+    return BilikaraCastSelfTest.machine(translate, value);
+  }, [dictionary.zh, value]);
+  assert.equal(await of({ chip: 'QTI SM8550', hardware: true, fps30: true, fps60: true, speed: 'ample' }), '本机：QTI SM8550。支持 1080P 60 fps 硬件编码。性能充足，可以使用“完整合成”和 60 fps。');
+  assert.equal(await of({ chip: 'kirin990', hardware: null, fps30: true, fps60: null, speed: 'enough' }), '本机：kirin990。支持 1080P 30 fps 编码。可以使用“完整合成”。');
+  assert.equal(await of({ chip: '', hardware: null, fps30: null, fps60: null, speed: null }), dictionary.zh['cast.machine.unknown']);
+  assert.equal(await of({ chip: 'chip', hardware: false, fps30: true, fps60: false, speed: 'too_slow' }), '本机：chip。' + dictionary.zh['cast.machine.too_slow']);
 });
 
 test('server question timeout advances without a fabricated answer and cancel stays guarded', async t => {
