@@ -745,7 +745,7 @@ html[data-host-layout="portrait"] #android-settings-slot .cache-slider-row { min
 html[data-host-layout="portrait"] #android-settings-slot .cache-quality-select { max-width: 100%; }
 html[data-host-layout="portrait"] #android-settings-slot #cache-quality-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 /* Keep the original pair until the measured labels and controls no longer fit. */
-html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; letter-spacing: normal; text-transform: none; white-space: nowrap; }
+html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; white-space: nowrap; }
 html[data-host-layout="portrait"] #android-settings-slot #cache-source-row[data-layout="stacked"] .cache-panel-label { white-space: normal; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-panel-row { flex-direction: row; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-limit-slider { width: 100%; min-height: 32px; }

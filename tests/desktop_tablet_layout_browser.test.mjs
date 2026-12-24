@@ -59,6 +59,14 @@ for (const [engineName,engine] of Object.entries({chromium,webkit})) {
       assert.ok(end.y>=after.tray.y-1&&end.y+end.height<=after.tray.bottom+1,'Last control group is reachable');
       assert.deepEqual(after.frame,current.frame,'Only controls scroll, never the video');
     }
+    // A few missing pixels come from the video; the last row is never just cut.
+    const at=async height=>{await page.setViewportSize({width:1920,height});await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));return sample();};
+    const short=await at(960),missing=short.scroll-short.client;
+    assert.ok(short.layout==='inline-scrollable'&&missing>40,JSON.stringify(short));
+    const nearly=await at(960+missing-6),full=await at(960+missing+6),less=await at(960+missing-30);
+    assert.deepEqual([nearly.layout,full.layout,less.layout],['inline-natural','inline-natural','inline-scrollable'],JSON.stringify({missing,nearly,less}));
+    assert.ok(nearly.scroll<=nearly.client+1&&nearly.tray.bottom<=nearly.left.bottom+1,JSON.stringify(nearly));
+    assert.ok(nearly.frame.w<full.frame.w&&nearly.frame.w>full.frame.w-30,JSON.stringify([nearly.frame,full.frame]));
     const narrowColumns=platform==='android'?'phone':'compact';
     for(const [width,height] of [[900,700],[700,600],[1024,360]]) {
       await page.setViewportSize({width,height});

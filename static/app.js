@@ -6365,8 +6365,10 @@ function fitPersistentStage() {
         : previousLayout === "popup"
           ? fullFrameWithInlineControlsFits && inlineFitSlack >= fitHysteresis
           : fullFrameWithInlineControlsFits);
+  // A few missing pixels come from the video; controls that scroll by less than
+  // a row would only look cut off.
   const controlLayout = !inlineControls ? "popup" : narrowShell ? "inline"
-    : fullFrameWithInlineControlsFits ? "inline-natural" : "inline-scrollable";
+    : inlineHeightSlack >= -fitHysteresis ? "inline-natural" : "inline-scrollable";
   const popupHeightSlack = innerHeight - (
     headerHeight
       + variantHeight

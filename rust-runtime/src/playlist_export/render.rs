@@ -111,7 +111,7 @@ impl Fonts {
     ) -> Buffer {
         let mut buffer = Buffer::new(&mut self.system, Metrics::new(size, line_height));
         buffer.set_size(&mut self.system, Some(width), None);
-        buffer.set_wrap(&mut self.system, Wrap::Glyph);
+        buffer.set_wrap(&mut self.system, Wrap::WordOrGlyph);
         buffer.set_text(
             &mut self.system,
             text,
@@ -622,6 +622,31 @@ mod tests {
         assert_eq!(buffer.layout_runs().count(), 3);
         assert!(buffer.lines.last().unwrap().text().ends_with("..."));
         assert!(buffer.layout_runs().all(|r| r.line_w <= 160.));
+        // Lines end between words; only a word wider than the column is cut.
+        let title = "光放て！ - 柳麻美 - 『ATRI -My Dear Moments』 OP Supercalifragilistic";
+        for width in [90., 130., 170., 210., 250., 290.] {
+            let layout = fonts.layout(title, 24., 450, width, 29., 20, &mut missing);
+            let lines: Vec<&str> = (layout.layout_runs())
+                .map(|run| {
+                    // A space may hang over the edge, a visible glyph may not.
+                    let inked = (run.glyphs.iter())
+                        .filter(|g| !run.text[g.start..g.end].trim().is_empty())
+                        .map(|g| g.x + g.w)
+                        .fold(0., f32::max);
+                    assert!(inked <= width, "{inked} of {width}: {}", run.text);
+                    let from = run.glyphs.iter().map(|g| g.start).min().unwrap();
+                    let to = run.glyphs.iter().map(|g| g.end).max().unwrap();
+                    &run.text[from..to]
+                })
+                .collect();
+            // Nothing is lost but the spaces at the ends of lines.
+            let kept = |text: &str| text.replace(' ', "");
+            assert_eq!(kept(&lines.concat()), kept(title), "{width}");
+            for word in ["ATRI", "Dear", "Moments", "OP"] {
+                let whole = lines.iter().any(|line| line.contains(word));
+                assert!(whole || width < 130., "{word} at {width}: {lines:?}");
+            }
+        }
         for separator in ["\n", "\r", "\r\n", "\n\r"] {
             let text = ["你好", "日", "A", "界界界界"].join(separator);
             let layout = fonts.layout(&text, 24., 450, 160., 29., 3, &mut missing);

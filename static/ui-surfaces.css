@@ -2485,10 +2485,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   margin: 0;
   color: var(--muted);
   font-size: var(--text-caption);
-  font-weight: 400;
+  font-weight: 700;
   line-height: var(--text-caption-line);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
 }
 .requester-style-field {
   display: flex;
@@ -2505,13 +2503,6 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   margin-inline-start: auto;
 }
 :root .settings-requester-group .requester-style-field { gap: 8px; }
-:root .settings-requester-group .requester-style-field .cache-panel-label {
-  font-size: var(--text-caption);
-  color: var(--muted);
-  font-weight: 700;
-  letter-spacing: normal;
-  text-transform: none;
-}
 :root .requester-display-field { min-height: 36px; justify-content: flex-end; }
 :root .requester-style-field > .runtime-settings-select-shell {
   display: grid;

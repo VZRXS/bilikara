@@ -63,6 +63,9 @@ async function open(t, kind, width, {reducedMotion = 'no-preference'} = {}) {
   await page.locator('#history-stats-button').click();
   await page.locator('#play-stats .deck .sc.is-active').waitFor();
   await page.locator('#play-stats .sc--intro.is-active').evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+  // The queue's titles are ink; on a poster they would be dark on dark.
+  assert.equal(...await page.locator('#play-stats .sc--song').first().evaluate(card =>
+    [getComputedStyle(card.querySelector('.song-title')).color, getComputedStyle(card).color]), 'a title has its card\'s colour');
   const cdp = await context.newCDPSession(page);
   return {page, cdp};
 }
