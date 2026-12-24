@@ -419,6 +419,35 @@ for (const platform of ['android','ios']) test(`${platform} logout confirmation 
     assert.equal(requests,1);assert.equal(await label.textContent(),'未登录');
   });
 
+for (const platform of ['desktop','android','ios']) test(`${platform} Host starts with its volume display and offers the other one in the editor`,
+  {skip:unavailable,timeout:60000},async t=>{
+    const {page}=await open(t,platform),phone=platform!=='desktop';
+    if(phone)await go(page,'playback');else await page.setViewportSize({width:1280,height:800});
+    // The measured stage may still move the controls between its row and its popup.
+    while(!(await page.locator('#volume-value').isVisible())){
+      if(await page.locator('#stage-controls-toggle').isVisible())await page.locator('#stage-controls-toggle').click({timeout:1000}).catch(()=>{});
+      await page.waitForTimeout(50);
+    }
+    const layout=()=>page.evaluate(()=>{
+      const row=document.querySelector('#volume-panel .volume-controls'),value=document.getElementById('volume-value').getBoundingClientRect();
+      const box=n=>{const r=n.getBoundingClientRect();return {l:r.left,r:r.right,w:r.width,h:r.height};};
+      return {slider:row.querySelector('.volume-range-wrap').getClientRects().length,value:value.left,overflow:row.scrollWidth-row.clientWidth,
+        steps:[...row.querySelectorAll('[data-volume-inline-step]')].filter(n=>n.getClientRects().length).map(box)};
+    });
+    const check=(state,buttons)=>{
+      assert.equal(state.slider,buttons?0:1);assert.equal(state.steps.length,buttons?4:0);assert.ok(state.overflow<=0,JSON.stringify(state));
+      assert.ok(state.steps.every((b,i)=>b.w>=44&&Math.round(b.h)===44&&b.r<=(state.steps[i+1]?.l??state.value)+0.5),JSON.stringify(state));
+    };
+    check(await layout(),phone);
+    await page.locator('#volume-value').click();
+    const toggle=page.locator('.volume-adjust-popover[open] [data-volume-display-switch]');
+    assert.equal(await toggle.isChecked(),phone);
+    await page.locator('.volume-adjust-popover[open] .volume-display-row').click();
+    check(await layout(),!phone);
+    await page.reload();await page.waitForFunction(()=>document.querySelector('#volume-panel .volume-control'));
+    assert.equal(await page.locator('#volume-panel .volume-control').getAttribute('data-volume-display'),phone?'slider':'buttons','the choice survives a reload');
+});
+
 for (const platform of ['android','ios']) test(`${platform} phone subtitles, titles and unframed content share Playback geometry`,
   {skip:unavailable,timeout:90000},async t=>{
     const {page}=await open(t,platform);

@@ -338,7 +338,8 @@ all clients use a single 1px line with the paired foreground on filled primaries
 Only editable fields and selects add the 3px soft external halo. Help opens from the actual named info button, not the surrounding
 label or action row; its 32px desktop / 44px coarse-pointer slot occupies normal
 layout space. Switch labels retain their associated row target without overlapping
-neighbors, while the 48×30px visual track remains fixed. Normal ear-monitor
+neighbors, while the 48×30px visual track remains fixed (iOS 17.4 and later show
+the system switch in its own size). Normal ear-monitor
 On/Off text is redundant with the switch and stays hidden; saving/error feedback
 and the stable accessible name remain. Gacha's scope tabs start 12px below their
 dialog header and use a pointer cursor when enabled. Clearing history is a

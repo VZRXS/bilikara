@@ -211,7 +211,7 @@ test('phone Settings paints the section around its heading with shared My group 
   const css = load('host-layout.css');
   assert.match(load('styles.css'), /\.settings-section\s*\{\s*--settings-card-inset: 14px;/);
   assert.match(css, /html\[data-host-layout="portrait"\] \.settings-workspace-body\s*\{ --settings-section-gap: 12px; \}/);
-  const group = css.match(/html\[data-host-layout="portrait"\] \.settings-workspace-body > \.settings-section\s*\{([^}]+)\}/)?.[1];
+  const group = css.match(/html\[data-host-layout="portrait"\] :is\(\.settings-workspace-body, \.android-my-scroll\) > \.settings-section\s*\{([^}]+)\}/)?.[1];
   for (const declaration of ['gap: 12px', 'padding: var(--settings-card-inset)', 'border: 1px solid var(--line)', 'border-radius: 14px', 'background: var(--settings-group-bg)']) {
     assert.ok(group?.includes(declaration), declaration);
   }
@@ -223,7 +223,7 @@ test('collapsed phone account status has a 44px minimum without clipping expande
   const css = load('host-layout.css');
   const compact = css.match(/#android-account-slot:is\(:has\(\.bbdown-login-panel.hidden\), :where\(\[data-legacy-has~="r30"\]\)\)\s*\{([^}]+)\}/)?.[1];
   assert.match(compact || '', /min-height: 44px/);
-  assert.match(compact || '', /padding-block: 6px/);
+  assert.match(compact || '', /padding-block: 5px/); // around the 32px pill, with the border
   assert.doesNotMatch(compact || '', /(?:^|[;\s])(?:height|max-height|font-size|overflow)\s*:/);
   assert.match(css, /\.android-my-section-heading\s*\{ min-width: 0; flex-wrap: wrap; \}/);
   const relations = JSON.parse(/var relations = (\[[\s\S]*?\n\]);/.exec(load('webview-compat.js'))[1]);

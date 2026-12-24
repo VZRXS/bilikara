@@ -71,9 +71,10 @@ function gestureFixture(family) {
   if (family === 'touch') window.ontouchstart = null;
   window.matchMedia = () => ({matches: false});
   Object.assign(document, {body: root, hidden: false, querySelector: () => null, querySelectorAll: () => []});
+  const clock = {now: 1000};
   let key = 'request.quick', motions = 0, releases = 0, animations = 0;
   vm.runInNewContext(readFileSync(new URL('../static/subtab-swipe.js', import.meta.url), 'utf8'), {
-    window, document, Element, innerWidth: 800, performance: {now: () => 1000},
+    window, document, Element, innerWidth: 800, performance: {now: () => clock.now},
     MutationObserver: class { observe() {} disconnect() {} },
     getComputedStyle: node => ({overflowX: node.overflowX || 'visible'}),
   });
@@ -83,16 +84,16 @@ function gestureFixture(family) {
     fixedZones: () => [fixed, nestedFixed], motion: () => { motions++; return () => { releases++; }; },
   });
   const point = (target, x) => ({identifier: 1, target, clientX: x, clientY: 100});
-  const start = target => family === 'touch'
-    ? root.emit('touchstart', {target, touches: [point(target, 200)]})
-    : root.emit('pointerdown', {target, pointerId: 1, pointerType: 'pen', isPrimary: true, button: 0, ...point(target, 200)});
+  const start = (target, timeStamp) => family === 'touch'
+    ? root.emit('touchstart', {target, timeStamp, touches: [point(target, 200)]})
+    : root.emit('pointerdown', {target, timeStamp, pointerId: 1, pointerType: 'pen', isPrimary: true, button: 0, ...point(target, 200)});
   const move = (target, x = 80) => family === 'touch'
     ? root.emit('touchmove', {target, touches: [point(target, x)]})
     : window.emit('pointermove', {target, pointerId: 1, ...point(target, x)});
-  const finish = () => family === 'touch' ? root.emit('touchend') : window.emit('pointerup', {pointerId: 1});
+  const finish = timeStamp => family === 'touch' ? root.emit('touchend', {timeStamp}) : window.emit('pointerup', {timeStamp, pointerId: 1});
   const cancel = () => family === 'touch' ? root.emit('touchcancel') : window.emit('pointercancel', {pointerId: 1});
   const snapshot = () => ({key, transform: panel.style.transform, motions, releases, animations});
-  return {root, panel, fixed, nestedFixed, content, window, binding, start, move, finish, cancel, snapshot,
+  return {root, panel, fixed, nestedFixed, content, window, binding, clock, start, move, finish, cancel, snapshot,
     child: (selectors, parent = panel) => new Element(selectors, parent)};
 }
 
@@ -154,6 +155,18 @@ for (const family of ['touch', 'pointer']) {
     assert.equal(f.snapshot().animations, 1);
     f.binding.destroy();
     assert.equal(f.snapshot().releases, 2, 'preview and incoming motion both release');
+  });
+  test(`${family}: a short swipe is as quick as the finger was, not as the page that handled it`, () => {
+    for (const [label, moved, handled, expected] of [
+      ['quick swipe on a busy page', 60, 600, 'request.search'],
+      ['slow drag handled in one burst', 400, 5, 'request.quick'],
+    ]) {
+      const f = gestureFixture(family);
+      f.start(f.content, 900); f.move(f.content, 160);
+      f.clock.now += handled; f.finish(900 + moved);
+      assert.equal(f.snapshot().key, expected, label);
+      f.binding.destroy();
+    }
   });
   test(`${family}: interrupted content gestures restore presentation without changing the route`, () => {
     const f = gestureFixture(family);

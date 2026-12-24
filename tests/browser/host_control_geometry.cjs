@@ -23,6 +23,8 @@ const {chromium} = require("playwright");
       }
       return url.hostname === "127.0.0.1" ? route.continue() : route.abort();
     });
+    // These steps follow the range, not the buttons that phones and Remote start with.
+    await context.addInitScript(()=>localStorage.setItem('bilikara.volume.display','slider'));
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(bootstrap.bootstrapUrl || bootstrap.bootstrap_url);

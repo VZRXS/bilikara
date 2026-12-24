@@ -63,6 +63,9 @@ async function open(t, kind, width, {reducedMotion = 'no-preference'} = {}) {
   await page.locator('#history-stats-button').click();
   await page.locator('#play-stats .deck .sc.is-active').waitFor();
   await page.locator('#play-stats .sc--intro.is-active').evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
+  // The queue's titles are ink; on a poster they would be dark on dark.
+  assert.equal(...await page.locator('#play-stats .sc--song').first().evaluate(card =>
+    [getComputedStyle(card.querySelector('.song-title')).color, getComputedStyle(card).color]), 'a title has its card\'s colour');
   const cdp = await context.newCDPSession(page);
   return {page, cdp};
 }
@@ -258,4 +261,14 @@ for (const kind of ['host', 'remote']) {
 test('the six-card fixture renders the expected deck order', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, 'remote', 390);
   assert.deepEqual(await page.locator('#play-stats .deck > .sc').evaluateAll(cards => cards.map(card => card.dataset.card)), CARDS);
+  // Read in the same task as the scroll: the card is still inactive and scaled,
+  // and no later layout has had a chance to correct its snap position.
+  const place = await page.locator('#play-stats .deck').evaluate(deck => {
+    const card = deck.children[1], want = card.offsetLeft - deck.children[0].offsetLeft;
+    const scaled = getComputedStyle(card).transform;
+    deck.scrollTo({left: want, behavior: 'instant'});
+    return {scaled, want, got: deck.scrollLeft};
+  });
+  assert.notEqual(place.scaled, 'none', 'the target card is still scaled');
+  assert.ok(Math.abs(place.got - place.want) < 1, `a scaled card snaps at its own place ${JSON.stringify(place)}`);
 });

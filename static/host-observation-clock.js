@@ -130,9 +130,15 @@
       const enabled = options.enabled === true;
       if (enabled !== this.enabled) { this.invalidate(); this.enabled = enabled; }
       if (options.request) this.request = options.request;
-      const before = this.now();
-      const value = readPosition();
-      const after = this.now();
+      let before, value, after;
+      // A pause of the page between the two readings says nothing about the
+      // position; reading it again does.
+      for (let reads = 0; reads < 3; reads++) {
+        before = this.now();
+        value = readPosition();
+        after = this.now();
+        if (!(after - before > limits.maxSampleSpanMs)) break;
+      }
       const at = (before + after) / 2;
       const span = after - before;
       if (!finite(before) || !finite(after) || span < 0 || (this.best && at < this.best.at)) this.invalidate();

@@ -624,6 +624,26 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   box-shadow: var(--switch-checked-shadow, 0 0 transparent);
 }
 
+/* The system switch of iOS 17.4 and later (native-switch.js). It keeps its own
+   size, motion and disabled look; only the "on" color follows the theme. */
+:root[data-native-switch="true"] :is(.cache-preview-field, .cache-hires-field) input[type="checkbox"][switch] {
+  position: static;
+  flex: none;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  opacity: 1;
+  pointer-events: auto;
+  appearance: auto;
+  accent-color: var(--accent);
+}
+:root[data-native-switch="true"] :is(.cache-preview-field, .cache-hires-field) input[type="checkbox"][switch]:focus-visible {
+  border-radius: 999px;
+  outline: var(--action-focus-outline);
+  outline-offset: 2px;
+}
+:root[data-native-switch="true"] input[switch] + :is(.cache-preview-switch, .cache-hires-switch) { display: none; }
+
 @media (hover: none), (pointer: coarse) {
   .cache-preview-field, .cache-hires-field,
   .cache-update-preferences .cache-preview-field { min-height: 44px; }
@@ -991,6 +1011,12 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root :is(.selection-modal-card, .binding-sheet-panel, .remote-identity-card,
   .confirm-popover, .history-export-dialog, .volume-adjust-popover, .rating-body) {
   padding: 20px;
+}
+/* The last row is taller than its 30px switch. That spare height is part of
+   the bottom inset, so the switch itself ends 20px above the edge. */
+:root .volume-adjust-popover { padding-bottom: 19px; }
+@media (hover: none), (pointer: coarse) {
+  :root .volume-adjust-popover { padding-bottom: 13px; }
 }
 #confirm-title { min-height: var(--panel-header-control-size); padding-right: 40px; }
 #confirm-close { position: absolute; top: 20px; right: var(--panel-header-action-inset); }
@@ -1388,7 +1414,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 
 /* Small playback setting headings share one quiet label treatment. */
 :root :is(.media-output-heading, .av-sync-copy .section-tag, .volume-copy .section-tag,
-  .remote-setting-header .panel-tag, .automatic-volume-row [data-auto-label]) {
+  .remote-setting-header .panel-tag, .automatic-volume-row [data-auto-label],
+  .volume-display-row > [data-i18n]) {
   color: var(--muted);
   font-size: var(--text-caption);
   font-weight: 400;

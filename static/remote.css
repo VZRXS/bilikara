@@ -1,6 +1,8 @@
 @import url("./accent-palette.css");
 
-html { touch-action: manipulation; }
+/* No double-tap zoom; pinch zoom stays. Safari starts over at every scroll
+   container, so the root alone does not reach the content of one. */
+* { touch-action: manipulation; }
 
 :root {
   --remote-safe-area-top: env(safe-area-inset-top, 0px);
@@ -1638,25 +1640,13 @@ h1 {
 
 #remote-volume-panel .remote-setting-controls {
   display: grid;
-  grid-template-columns: 42px 44px minmax(0, 1fr) 44px auto;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
 }
 
-/* Shared inline -/+ steps (volume-control.js) snap to 10% on every Remote. */
-#remote-volume-panel .volume-control > .volume-inline-step {
-  display: flex;
-  box-sizing: border-box;
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  padding: 0;
-  /* Shared volume/delay step role: ordinary 16px type and the theme-aware
-     1px outline (.ghost-button would otherwise remove the border). */
-  border: var(--player-btn-border);
-  font-size: var(--text-body);
-}
+/* .ghost-button would otherwise remove the step role's outline. */
+#remote-volume-panel .volume-inline-steps > button { border: var(--player-btn-border); }
 
 #remote-volume-panel .remote-mute-button {
   width: 42px;
@@ -3679,7 +3669,7 @@ select:disabled {
   }
 
   #remote-volume-panel .remote-setting-controls {
-    grid-template-columns: 42px 44px minmax(0, 1fr) 44px auto;
+    grid-template-columns: 42px minmax(0, 1fr) auto;
     gap: 8px;
     align-items: center;
   }
@@ -4937,7 +4927,7 @@ body.remote-identity-modal-open {
 }
 
 .playback-sheet #remote-volume-panel .remote-setting-controls {
-  grid-template-columns: 44px 44px minmax(0, 1fr) 44px auto;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
 }
 
 .playback-sheet #remote-volume-panel .remote-mute-button {
@@ -5089,6 +5079,9 @@ html.remote-modal-scroll-locked {
   .playback-sheet-primary:not(.is-scrollable) {
     overflow-y: hidden;
     touch-action: pan-x;
+  }
+  @supports (-webkit-touch-callout: none) {
+    html .playback-sheet-primary:not(.is-scrollable) { touch-action: none; }
   }
 }
 
@@ -5974,4 +5967,14 @@ button:active { transform: none !important; }
   inset: 0 0 auto;
   height: 68px;
   pointer-events: none;
+}
+
+/* Safari also zooms on a double tap wherever only pan directions are named.
+   These areas follow the finger themselves and never pan natively. */
+@supports (-webkit-touch-callout: none) {
+  html .playback-dock,
+  html .playback-sheet-status-header,
+  html .playback-sheet-panel:not(.has-scrollable-body) { touch-action: none; }
+  html .remote-request-tabs-viewport,
+  html .audio-variant-popover.is-scrollable { touch-action: manipulation; }
 }

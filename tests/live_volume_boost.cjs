@@ -145,6 +145,7 @@ async function main() {
     const invite = await hostPage.evaluate(() => state.data.remote_access.local_url);
     // Host and Remote have distinct authentication cookies, as on real devices.
     const remoteContext = await browser.newContext({ viewport: { width: 375, height: 667 }, locale: "zh-CN", hasTouch: true });
+    await remoteContext.addInitScript(() => { try { localStorage.setItem("bilikara.volume.display", "slider"); } catch {} });
     remoteContext.setDefaultTimeout(15000);
     await remoteContext.route("**/*", onlyLocal);
     remote = await remoteContext.newPage();

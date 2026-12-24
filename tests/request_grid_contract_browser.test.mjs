@@ -439,7 +439,15 @@ for (const engine of engines) {
         await page.evaluate(() => activateHostWorkspace('request'));
       }
       await settle(page);
-      const grid = await page.evaluate(measureGrid, '.search-result-item');
+      // Crossing the boundary measures a page anew, in a few steps; look at the
+      // grid once it stays the same.
+      let grid = await page.evaluate(measureGrid, '.search-result-item');
+      for (let same = 0, tries = 0; same < 2 && tries < 20; tries++) {
+        await page.waitForTimeout(80);
+        const next = await page.evaluate(measureGrid, '.search-result-item');
+        same = JSON.stringify(next) === JSON.stringify(grid) ? same + 1 : 0;
+        grid = next;
+      }
       samples.push({width, ...grid});
       if (grid?.hostColumns === 'two') {
         assert.ok(grid.columns >= 2, `${width}x820 two-column layout keeps two song columns: ` + JSON.stringify(grid));

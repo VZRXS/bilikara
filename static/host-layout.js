@@ -7,6 +7,8 @@
   // Runtime settings share content-based wrapping on every Host platform.
   const sourceRow = document.getElementById?.("cache-source-row");
   let sourceRowFrame = null;
+  // The drawn switch, or the system one where iOS replaces it.
+  const switchWidth = field => Math.max(...[".cache-hires-switch", "input"].map(part => field.querySelector(part).getBoundingClientRect().width));
   function scheduleSourceRowLayout() {
     if (sourceRowFrame !== null || !sourceRow?.clientWidth) return;
     sourceRowFrame = window.requestAnimationFrame(() => {
@@ -26,7 +28,7 @@
         return width;
       });
       const required = Math.max(widths[0], parseFloat(style.getPropertyValue("--cache-source-control-width")))
-        + Math.max(widths[1], sourceRow.querySelector(".cache-hires-switch").getBoundingClientRect().width)
+        + Math.max(widths[1], switchWidth(sourceRow.querySelector(".cache-hires-field")))
         + parseFloat(style.getPropertyValue("--cache-source-inline-gap"));
       const layout = Math.ceil(required) > sourceRow.clientWidth ? "stacked" : "inline";
       if (sourceRow.dataset.layout !== layout) sourceRow.dataset.layout = layout;

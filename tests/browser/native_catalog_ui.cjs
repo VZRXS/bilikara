@@ -70,6 +70,7 @@ const notes=path.resolve(output);
   measurements.browser=browserName;
   async function context(viewport,options={}) {
    const c=await browser.newContext({viewport,locale:'zh-CN',...options});
+   await c.addInitScript(()=>{try{localStorage.setItem('bilikara.volume.display','slider');}catch{}}); // these checks drag the volume slider
    await c.route('**/*',r=>{
     const url=new URL(r.request().url());
     const image=/^\/bfs\/archive\/ui-fixture-([0-3])\.jpg$/.exec(url.pathname);
@@ -90,6 +91,8 @@ const notes=path.resolve(output);
   assert.match(await host.title(),/bilikara/i);assert.ok(await host.locator('.player-panel').count());
   const invitation=await host.evaluate(()=>state.data.remote_access.local_url);
   const remoteContext=await context({width:392,height:817});
+  // These steps follow the range, not the buttons that phones and Remote start with.
+  await remoteContext.addInitScript(()=>localStorage.setItem('bilikara.volume.display','slider'));
   const remote=await remoteContext.newPage();await remote.goto(invitation);await remote.waitForFunction(()=>typeof state!=='undefined'&&state.data?.capabilities);
   assert.equal(await remote.locator('label[for="remote-identity-input"]:visible').count(),0);
   assert.equal(await remote.locator('#remote-identity-input').getAttribute('aria-label'),'用户名');

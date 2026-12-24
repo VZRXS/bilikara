@@ -5,6 +5,15 @@
   const mix = (a, b, progress) => a + (b - a) * progress;
   const smooth = value => { const p = clamp(value); return p * p * (3 - 2 * p); };
 
+  // When the finger moved, not when a busy page came round to handling it.
+  const time = event => event.timeStamp || performance.now();
+  function recent(samples, at) {
+    const inside = samples.filter(sample => at - sample.at <= 100);
+    // A page that paints slowly gets few moves: two are enough for a speed,
+    // and after a rest that speed is close to zero anyway.
+    return (inside.length > 1 ? inside : samples.slice(-2)).slice(-8);
+  }
+
   function shouldExpand(progress, velocity, travel) {
     // A short, deliberate flick can finish a gesture; old samples do not count.
     return clamp(progress + Math.max(-1800, Math.min(1800, velocity)) * 0.18 / travel) >= 0.5;
@@ -158,8 +167,13 @@
         if (owner.key !== getKey() || !canUse()) { cancel(); return; }
         const time = duration ? clamp((now - started) / duration) : 1;
         paint(owner, mix(from, to, 1 - (1 - time) ** 3));
-        if (time >= 1) finish(expanded);
-        else frame = requestAnimationFrame(tick);
+        if (time >= 1) {
+          // Frames can be far apart on a busy device. Commit the final position
+          // while the sheet's own transition is still off; otherwise removing
+          // the gesture styles slides the panel again from the previous frame.
+          if (expanded) void panel.offsetHeight;
+          finish(expanded);
+        } else frame = requestAnimationFrame(tick);
       }
       tick(started);
     }
@@ -198,7 +212,7 @@
         }
       } else if (!dock.contains(event.target)) return;
       gesture = { id: event.pointerId, pointerDriven: true, wasOpen, x: event.clientX, y: event.clientY,
-        key: getKey(), fromControl, started: false, progress: wasOpen ? 1 : 0, samples: [], lastAt: performance.now() };
+        key: getKey(), fromControl, started: false, progress: wasOpen ? 1 : 0, samples: [] };
     }
     function pointerMove(event) {
       const owner = gesture;
@@ -215,10 +229,8 @@
       const distance = variant === "slide" && !owner.wasOpen
         ? upward + Math.min(upward, owner.catchUp) : -dy;
       const progress = clamp((owner.wasOpen ? 1 : 0) + distance / owner.travel);
-      const now = performance.now();
-      owner.samples.push({ at: now, progress });
-      owner.samples = owner.samples.filter(sample => now - sample.at <= 100).slice(-8);
-      owner.lastAt = now;
+      const at = time(event);
+      owner.samples = recent([...owner.samples, { at, progress }], at);
       owner.pendingProgress = progress;
       schedulePaint(owner);
     }
@@ -230,7 +242,7 @@
       suppressUntil = performance.now() + 700;
       paint(owner, owner.pendingProgress ?? owner.progress);
       const first = owner.samples[0], last = owner.samples.at(-1);
-      const velocity = first && last && last.at > first.at && performance.now() - owner.lastAt < 100
+      const velocity = first && last && last.at > first.at && time(event) - last.at < 100
         ? (last.progress - first.progress) * owner.travel * 1000 / (last.at - first.at) : 0;
       settle(owner, shouldExpand(owner.progress, velocity, owner.travel));
     }
