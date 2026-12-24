@@ -62,14 +62,17 @@ async function playingHost(t, host) {
 // The sample runs once the media elements and the audio clock have stopped but
 // before the element's pause event has been dispatched; the session is idle
 // so the sample is sent rather than coalesced behind an earlier request.
+// The idle check and the sample share one page task: a periodic report that
+// starts between two calls would queue the sample, and the pause replaces it.
 async function earlyPausedSample(page) {
-  await page.waitForFunction(() => !state.hostPlaybackSession.playerStatusInFlight);
-  await page.evaluate(() => {
+  await page.waitForFunction(() => {
     const session = state.hostPlaybackSession, {video, audio} = session;
+    if (session.playerStatusInFlight) return false;
     video.pause();
     audio.pause();
     audio.bilikaraAudioClock?.stop();
     reportPlayerStatus(video.dataset.playerItemId, video, session);
+    return true;
   });
 }
 
@@ -226,7 +229,7 @@ test('a connection check right after a pause waits for the pause to reach Rust',
   const connects = [];
   page.on('request', request => { if (new URL(request.url()).pathname === '/api/cast/connect') connects.push(Date.now()); });
   let release = null;
-  await page.route('**/api/player/status', async route => {
+  const hold = async route => {
     const body = route.request().postDataJSON();
     if (!release && body.is_paused === true && body.play_intent === true) {
       const response = await route.fetch();
@@ -234,7 +237,8 @@ test('a connection check right after a pause waits for the pause to reach Rust',
       return;
     }
     return route.continue();
-  });
+  };
+  await page.route('**/api/player/status', hold);
   await pauseBehindAnEarlySample(page);
   await waitFor(async () => release, 'Rust has the early sample and its response is held', 10000);
   await waitFor(async () => (await host.api('/api/state')).player_status?.anchor?.play_intent === true,
@@ -245,7 +249,8 @@ test('a connection check right after a pause waits for the pause to reach Rust',
   assert.equal(await page.locator('#cast-submit').getAttribute('aria-busy'), 'true', 'the check stays busy while it waits');
   assert.deepEqual(connects, [], 'no takeover is requested before the pause is acknowledged');
   await release();
-  await page.unroute('**/api/player/status');
+  // Only this handler: the one that records reports may be busy with one.
+  await page.unroute('**/api/player/status', hold);
   await waitFor(async () => connects.length === 1, 'the check connects once the pause is acknowledged', 10000);
   await handedBack(host, page, true);
   assertStaysPaused(await localAfterHandback(page, host));

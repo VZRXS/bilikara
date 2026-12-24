@@ -87,6 +87,18 @@ test('Host clock chooses minimum RTT, freezes the media sample and ignores wall-
   f.clock.destroy(); assert.equal(f.timers.size, 0);
 });
 
+test('a reading interrupted by a pause of the page is taken again', async () => {
+  const f = fixture(); f.capture(); await f.sync();
+  let reads = 0;
+  const sample = f.capture(() => { f.time += ++reads === 1 ? 40 : 1; return reads; });
+  assert.deepEqual([reads, sample.value, sample.timing.status, sample.timing.sample_span_ms], [2, 2, 'calibrated', 1]);
+  // Three readings at most; a page that is slow every time says so.
+  reads = 0;
+  assert.equal(f.capture(() => { f.time += 6; reads++; return 1; }).timing.status, 'sampling_gap');
+  assert.equal(reads, 3);
+  f.clock.destroy(); assert.equal(f.timers.size, 0);
+});
+
 test('Host timing rejects coarse samples, backwards time, stale calibration and poor RTT', async () => {
   const f = fixture(); f.capture(); await f.sync();
   assert.equal(f.capture(() => {f.time += 6; return 1;}).timing.status, 'sampling_gap');

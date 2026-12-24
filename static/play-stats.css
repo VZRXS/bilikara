@@ -113,7 +113,9 @@
 }
 #play-stats .deck::-webkit-scrollbar { display: none; }
 #play-stats .deck:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
-#play-stats .deck > .sc { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; }
+/* Snapping measures the scaled card. Cards scale about their centre, so only the
+   centre is the same place before and after a card becomes active. */
+#play-stats .deck > .sc { flex: 0 0 100%; scroll-snap-align: center; scroll-snap-stop: always; }
 #play-stats .deck > .sc { transition: transform var(--stats-dur-deck) var(--stats-ease-out), opacity var(--stats-dur-deck) var(--stats-ease-out); transform: scale(.94); opacity: .55; }
 #play-stats .deck > .sc.is-active { transform: none; opacity: 1; }
 #play-stats .deck-hint {

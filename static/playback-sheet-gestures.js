@@ -158,8 +158,13 @@
         if (owner.key !== getKey() || !canUse()) { cancel(); return; }
         const time = duration ? clamp((now - started) / duration) : 1;
         paint(owner, mix(from, to, 1 - (1 - time) ** 3));
-        if (time >= 1) finish(expanded);
-        else frame = requestAnimationFrame(tick);
+        if (time >= 1) {
+          // Frames can be far apart on a busy device. Commit the final position
+          // while the sheet's own transition is still off; otherwise removing
+          // the gesture styles slides the panel again from the previous frame.
+          if (expanded) void panel.offsetHeight;
+          finish(expanded);
+        } else frame = requestAnimationFrame(tick);
       }
       tick(started);
     }
