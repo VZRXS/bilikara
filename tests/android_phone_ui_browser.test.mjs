@@ -1846,6 +1846,8 @@ test('public Remote restores one role-specific focus owner after touch in each t
 test('public Remote reconnects both RTC lanes on the same favorites draft and stops on auth rejection',
   {timeout:45000}, async t=>{
     const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
+    // Timers set before the page's clock is replaced could never be cleared again.
+    await page.clock.install();
     await page.goto(entry.replace('#','?browser#'));
     const overlay=page.locator('.internet-remote-join-overlay');
     await overlay.locator('input[name=identity]').fill('Singer');
@@ -1877,7 +1879,6 @@ test('public Remote reconnects both RTC lanes on the same favorites draft and st
 
     // Retry from the failure UI using the saved identity and password.
     await page.evaluate(()=>{window.rejectRoomAuth=false; window.hostAbsent=true;});
-    await page.clock.install();
     const retry=page.locator('#remote-issue-reconnect');
     await retry.click();
     assert.equal(await retry.getAttribute('aria-busy'),'true');
@@ -2230,6 +2231,8 @@ test('public Remote closes a pending scan when its original room recovers', asyn
   const {page, entry, room} = await hostedRoomPage(t, '/remote.html', 200, true,
     {launchArgs:['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
   await trackCameraStreams(page);
+  // Timers set before the page's clock is replaced could never be cleared again.
+  await page.clock.install();
   await page.goto(entry.replace(/expires=\d+$/, 'expires='+(Date.now()+2*3600_000)));
   const form = page.locator('.internet-remote-join-overlay form');
   await form.locator('[name=identity]').fill('Singer');
@@ -2239,7 +2242,6 @@ test('public Remote closes a pending scan when its original room recovers', asyn
   const roomKey = 'bilikara.internetRemote.room.' + room;
   const savedRoom = await page.evaluate(key => localStorage.getItem(key), roomKey);
   assert.ok(savedRoom);
-  await page.clock.install();
   await page.evaluate(() => { window.hostAbsent = true; window.closeHostPeer(); });
   await page.waitForFunction(() => typeof window.returnHost === 'function');
   await page.clock.fastForward(16 * 60_000);
@@ -2815,13 +2817,14 @@ test('a scan sheet opened above a confirmation keeps the keys while a photo read
 
 test('foreground recovery after the public budget expires shows actionable localized failure and rejoins once', async t=>{
   const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
+  // Timers set before the page's clock is replaced could never be cleared again.
+  await page.clock.install();
   await page.goto(entry.replace('#','?browser#').replace(/expires=\d+$/, 'expires='+(Date.now()+2*3600_000)));
   const form=page.locator('.internet-remote-join-overlay form');
   await form.locator('[name=identity]').fill('Singer');
   await form.locator('[name=password]').fill('room-password');
   await form.locator('[type=submit]').click();
   await form.waitFor({state:'hidden'});
-  await page.clock.install();
   await page.evaluate(()=>{window.hostAbsent=true;window.closeHostPeer();});
   await page.waitForFunction(()=>typeof window.returnHost==='function');
   await page.clock.fastForward(16*60_000);

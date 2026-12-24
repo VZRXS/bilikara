@@ -7109,16 +7109,21 @@ mod tests {
         with_app(|_| Ok(())).unwrap();
         commit.join().unwrap().unwrap();
         assert!(heard.at.elapsed() >= wait);
-        assert!(heard.elapsed() < wait / 2, "{:?}", heard.elapsed());
+        let asked = heard.elapsed();
+        assert!(asked < wait / 2, "{asked:?}");
         // Its own commits take as long, and time spent asking still counts.
         with_app(|_| {
             std::thread::sleep(wait);
             Ok(())
         })
         .unwrap();
+        // A busy machine may sleep longer than told, so compare with the whole time.
         std::thread::sleep(wait / 2);
-        assert!((wait / 2..wait).contains(&heard.elapsed()));
-        assert!(heard.later(wait / 2).elapsed() < wait / 2);
+        let asked = heard.elapsed();
+        assert!(asked >= wait / 2);
+        assert!(asked + wait + wait / 2 <= heard.at.elapsed(), "{asked:?}");
+        let later = heard.later(wait / 2).elapsed();
+        assert!(later + wait / 2 <= heard.elapsed(), "{later:?}");
     }
 
     #[test]

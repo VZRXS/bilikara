@@ -111,7 +111,8 @@ test('catalog Gacha revalidates the Worker snapshot, falls back to Google and se
     mode = 'unchanged';
     host = await start();
     await waitFor(() => read().validated > 1, '304 did not renew receipt');
-    assert.equal((await host.api(draw)).catalog_stale, false);
+    // The receipt is on disk a moment before draws use it.
+    await waitFor(async () => (await host.api(draw)).catalog_stale === false, '304 did not renew draws');
     assert.equal(statSync(snapshot).mtimeMs, original.mtimeMs);
     assert.deepEqual(calls.splice(0), [[worker,null],[worker,weakTag]]);
     assert.equal(read().etag, '"worker1"', 'adopt the validator returned by the 304');
