@@ -50,9 +50,8 @@ pub(super) struct Palette {
     /// `--delay-overlay-bg`: a glow in the corner over a diagonal gradient.
     pub glow: (Color, f32),
     pub backdrop: &'static [([u8; 3], f32)],
-    /// `--delay-countdown-bg` and `--countdown-shadow`, `-track`, `-progress`.
+    /// `--delay-countdown-bg` and `--countdown-track`, `-progress`.
     pub count: Color,
-    pub count_shadow: Shadow,
     pub count_track: Color,
     pub count_progress: Color,
     /// `--dark-feature-row-bg`, `-border-color` and `-shadow`.
@@ -62,6 +61,9 @@ pub(super) struct Palette {
     /// `--dark-muted-chip-bg`.
     pub chip: Color,
     pub chip_ink: Color,
+    /// `--delay-list-row-bg` and `-border`.
+    pub row: Color,
+    pub row_border: Color,
     /// `--queue-order-bg`, `-border` and `-shadow`.
     pub badge: Color,
     pub badge_border: Color,
@@ -113,7 +115,6 @@ const LIGHT: Palette = Palette {
         ([234, 218, 199], 1.),
     ],
     count: Color([255, 255, 255], 0.6),
-    count_shadow: shadow(8., 22., Color([208, 90, 63], 0.15)),
     count_track: Color([208, 90, 63], 0.15),
     count_progress: Color([208, 90, 63], 0.82),
     feature: [Color([255, 255, 255], 0.7), Color([255, 255, 255], 0.4)],
@@ -121,6 +122,8 @@ const LIGHT: Palette = Palette {
     feature_shadows: &[shadow(10., 30., Color([88, 56, 30], 0.1))],
     chip: Color([255, 255, 255], 0.6),
     chip_ink: Color([29, 26, 24], 1.),
+    row: Color([255, 255, 255], 0.45),
+    row_border: Color([255, 255, 255], 0.6),
     badge: Color([255, 255, 255], 0.96),
     badge_border: Color([109, 98, 88], 0.18),
     badge_shadow: shadow(8., 18., Color([88, 56, 30], 0.05)),
@@ -144,7 +147,6 @@ const DARK: Palette = Palette {
     glow: (Color([0, 0, 0], 0.55), 0.5),
     backdrop: &[([28, 24, 21], 0.), ([19, 17, 15], 1.)],
     count: Color([48, 41, 37], 0.6),
-    count_shadow: shadow(8., 22., Color([224, 108, 83], 0.15)),
     count_track: Color([224, 108, 83], 0.15),
     count_progress: Color([224, 108, 83], 0.82),
     feature: [Color([48, 41, 37], 0.78), Color([30, 26, 23], 0.62)],
@@ -152,6 +154,8 @@ const DARK: Palette = Palette {
     feature_shadows: &[shadow(10., 30., Color([0, 0, 0], 0.22))],
     chip: Color([48, 41, 37], 0.72),
     chip_ink: Color([181, 168, 158], 1.),
+    row: Color([48, 41, 37], 0.45),
+    row_border: Color([246, 241, 235], 0.15),
     badge: Color([30, 26, 23], 0.96),
     badge_border: Color([246, 241, 235], 0.15),
     badge_shadow: shadow(8., 18., Color([0, 0, 0], 0.22)),
@@ -175,7 +179,6 @@ const BLUE: Palette = Palette {
     glow: (Color([0, 210, 255], 0.2), 0.48),
     backdrop: &[([11, 17, 32], 0.), ([5, 8, 16], 1.)],
     count: Color([15, 30, 50], 0.62),
-    count_shadow: shadow(8., 22., Color([0, 210, 255], 0.15)),
     count_track: Color([0, 210, 255], 0.15),
     count_progress: Color([0, 210, 255], 0.82),
     feature: [Color([15, 30, 50], 0.86), Color([8, 18, 32], 0.68)],
@@ -186,6 +189,8 @@ const BLUE: Palette = Palette {
     ],
     chip: Color([15, 30, 50], 0.76),
     chip_ink: Color([139, 155, 180], 1.),
+    row: Color([15, 30, 50], 0.48),
+    row_border: Color([148, 202, 233], 0.16),
     badge: Color([8, 18, 32], 0.96),
     badge_border: Color([148, 202, 233], 0.18),
     badge_shadow: shadow(8., 18., Color([2, 8, 23], 0.28)),

@@ -726,11 +726,11 @@ test('the cast overlay carries the page\'s own up-next words, operation, languag
     assert.deepEqual([body.feedback[0].kind,body.feedback[0].value],['delay-lock',words['presentation.feedback.locked']]);
     // Complete sentences and placeholders reach the television unshortened.
     assert.deepEqual(body.labels,{next:words['player.upNext'],later:words['player.followingQueue'],later_empty:words['player.followingQueueEmpty'],
-      remaining:words['player.remainingQueue'],total:words['player.totalSongs'],countdown:'{n}s',untitled:words['player.untitledSong'],
+      total:words['player.totalSongs'],countdown:'{n}s',untitled:words['player.untitledSong'],
       empty:words['controller.noSong'],broken:words['controller.outputVideoFailed'],pending:words['status.pendingCache'],
       caching:words['status.caching'],cache_failed:words['cache.failed']});
     assert.equal(body.status,null,'no song, nothing to say about its cache');
-    assert.match(body.labels.remaining,/\{count\}/);assert.match(body.labels.total,/\{count\}/);
+    assert.match(body.labels.total,/\{count\}/);
     state.theme='dark';publish();
     assert.equal(posts[1][1].theme,'dark','a theme change alone is posted');
     // The cache screen's own text, line breaks included, until the song is ready.

@@ -17,6 +17,9 @@ const VIEWPORT: f32 = 720.;
 /// Corners of the request toast and of the operation cards.
 pub(super) const TOAST_RADIUS: f32 = 14.;
 pub(super) const CARD_RADIUS: f32 = 18.;
+/// Corners of the next song and of the songs after it.
+pub(super) const FEATURE_RADIUS: f32 = 20.;
+pub(super) const ROW_RADIUS: f32 = 14.;
 const CARD: f32 = 112.;
 const CARD_EDGE: f32 = 16.;
 const CARD_GAP: f32 = 8.;
@@ -488,34 +491,6 @@ impl Status {
     }
 }
 
-/// Reduces `sizes` to `space` the way flex items shrink: by their own size,
-/// never below their minimum.
-fn shrink(sizes: &mut [f32], minimums: &[f32], space: f32) {
-    let mut frozen = vec![false; sizes.len()];
-    loop {
-        let excess = sizes.iter().sum::<f32>() - space;
-        let flexible: f32 = (sizes.iter().zip(&frozen))
-            .filter_map(|(size, frozen)| (!frozen).then_some(size))
-            .sum();
-        if excess <= 0.01 || flexible <= 0. {
-            return;
-        }
-        let keep = (1. - excess / flexible).max(0.);
-        let mut clamped = false;
-        for n in 0..sizes.len() {
-            if !frozen[n] && sizes[n] * keep < minimums[n] {
-                (sizes[n], frozen[n], clamped) = (minimums[n], true, true);
-            }
-        }
-        if !clamped {
-            for n in (0..sizes.len()).filter(|n| !frozen[*n]) {
-                sizes[n] *= keep;
-            }
-            return;
-        }
-    }
-}
-
 pub(super) struct SongRow {
     pub title: Text,
     pub requester: Text,
@@ -545,8 +520,6 @@ pub(super) struct UpNext {
     pub later: Text,
     later_top: f32,
     pub rows: Vec<SongRow>,
-    /// The lower edge of the list.
-    pub end: f32,
     pub note: Option<(Text, f32)>,
     pub total: Text,
     pub chip: [f32; 4],
@@ -559,31 +532,30 @@ impl UpNext {
             next,
             total_seconds,
             later,
-            more,
             songs,
         } = card
         else {
             unreachable!("only the next song has this screen");
         };
         let px = |css| at.px(css);
-        let left = at.vw(32., 8., 120.);
-        let edge = at.vw(32., 5., 64.);
-        let gap = at.vw(16., 2., 24.);
+        // The same share of the picture on every side.
+        let (left, edge) = (at.width * 0.07, at.height * 0.07);
+        let gap = at.vh(8., 1.7, 22.);
         let width = at.width - 2. * left;
-        let heading = Style::new(at.vw(28., 3.5, 42.), 700).spacing(0.02);
+        let heading = Style::new(at.vw(22., 2.5, 48.), 700).spacing(0.02);
         let heading = Text::fit(fonts, &labels.next, heading, width * 0.75, 1);
-        let diameter = at.vw(64., 6., 84.);
+        let diameter = at.vw(50., 4.5, 86.);
         let head = heading.height.max(diameter);
-        let badge = at.vw(34., 3.5, 44.);
-        let meta_size = at.vw(16., 2., 24.);
+        let badge = Self::badge(at);
+        let meta_size = at.vw(14., 1.56, 30.);
         let meta = Style::new(meta_size, 700).line(meta_size * 1.25);
-        let column = px(20.);
+        let column = Self::gap(at);
         let [first, who, time] = Self::widths(at);
         let mut row = |song: &Song, size: f32, [inset, pad]: [f32; 2], number: Option<usize>| {
             let room = width - 2. * inset - first - who - time - 3. * column;
-            let title = Style::new(size, 700).line(size * 1.55);
+            let title = Style::new(size, 700).line(size * 1.3);
             let number = number.map(|n| {
-                let size = at.vw(18., 2., 24.);
+                let size = at.vw(14., 1.45, 28.);
                 Text::shape(
                     fonts,
                     &n.to_string(),
@@ -608,62 +580,38 @@ impl UpNext {
             }
         };
         let border = at.hairline();
-        let inner = [px(32.) + border, px(24.) + border];
-        let mut primary = row(next, at.vw(22., 2.8, 36.), inner, None);
-        let size = at.vw(18., 2.2, 28.);
+        let inset = at.vw(14., 1.8, 34.) + border;
+        let mut primary = row(next, at.vw(18., 2.35, 46.), [inset, px(12.) + border], None);
+        let (size, inner) = (at.vw(16., 1.875, 36.), [inset, px(6.) + border]);
         let mut rows: Vec<SongRow> = later
             .iter()
             .enumerate()
-            .map(|(n, song)| row(song, size, [px(24.), px(16.)], Some(n + 1)))
+            .map(|(n, song)| row(song, size, inner, Some(n + 1)))
             .collect();
         let content = |row: &SongRow| badge.max(row.title.height).max(row.requester.height);
-        let title = Style::new(at.vw(20., 2.5, 30.), 700);
+        let title = Style::new(at.vw(15., 1.7, 33.), 700);
         let later = Text::fit(fonts, &labels.later, title, width, 1);
-        let note = if rows.is_empty() {
-            Some(labels.later_empty.clone())
-        } else {
-            (*more > 0).then(|| labels.remaining.replace("{count}", &more.to_string()))
-        };
-        let note = note.map(|text| {
-            let style = Style::new(at.vw(16., 2., 22.), 700);
-            Text::fit(fonts, &text, style, width - px(48.), 1)
-        });
+        let style = Style::new(at.vw(14., 1.56, 30.), 700);
+        let note = (rows.is_empty())
+            .then(|| Text::fit(fonts, &labels.later_empty, style, width - px(48.), 1));
         let total = labels.total.replace("{count}", &songs.to_string());
-        let total = Style::new(at.vw(18., 2.2, 26.), 700).fit(fonts, &total, width);
+        let total = Style::new(at.vw(14., 1.45, 28.), 700).fit(fonts, &total, width);
         let chip_height = total.height + px(12.);
-        // The column: the next song and the list give way when it is too tall.
-        let low = at.vh(70., 8., 90.);
-        let mut heights: Vec<f32> = rows
-            .iter()
-            .map(|row| low.max(content(row) + 2. * row.pad))
-            .collect();
-        let mut minimums = vec![low; rows.len()];
-        if let Some(note) = &note {
-            let height = note.height + px(32.);
-            heights.push(height);
-            minimums.push(height);
-        }
-        let gaps = px(12.) * (heights.len() - 1) as f32;
-        let fixed = head + px(12.) + px(12.) + later.height + chip_height + 4. * gap;
-        let primary_low = at.vh(100., 12., 140.);
-        let mut column = [
-            primary_low.max(content(&primary) + 2. * primary.pad),
-            heights.iter().sum::<f32>() + gaps,
-        ];
-        let space = at.height - 2. * edge - fixed;
-        shrink(&mut column, &[primary_low, 0.], space);
-        primary.top = edge + head + px(12.) + gap;
-        primary.height = column[0];
-        let later_top = primary.top + primary.height + gap + px(12.);
+        let fixed = head + px(4.) + later.height + chip_height + 4. * gap;
+        primary.top = edge + head + gap;
+        primary.height = (at.vh(64., 11.5, 132.)).max(content(&primary) + 2. * primary.pad);
+        let later_top = primary.top + primary.height + gap + px(4.);
         let list = later_top + later.height + gap;
-        shrink(&mut heights, &minimums, column[1] - gaps);
-        // Rows that do not fit are cut where the list ends.
+        // As many songs as fit, each of them whole.
+        let end = list + at.height - 2. * edge - fixed - primary.height;
+        let low = at.vh(42., 6.6, 80.);
         let mut top = list;
-        for (row, height) in rows.iter_mut().zip(&heights) {
-            (row.top, row.height) = (top, *height);
-            top += height + px(12.);
-        }
-        let note = note.map(|text| (text, top + px(16.)));
+        rows.retain_mut(|row| {
+            (row.top, row.height) = (top, low.max(content(row) + 2. * row.pad));
+            top += row.height + px(8.);
+            top - px(8.) <= end
+        });
+        let note = note.map(|text| (text, list + px(16.)));
         let chip = [
             left,
             at.height - edge - chip_height,
@@ -688,7 +636,6 @@ impl UpNext {
             later,
             later_top,
             rows,
-            end: list + column[1],
             note,
             total,
             chip,
@@ -701,16 +648,22 @@ impl UpNext {
         let at = self.at;
         let (start, end) = (self.badge_x(row), at.width - self.left - row.inset);
         let [first, who, time] = Self::widths(at);
-        let gap = at.px(20.);
+        let gap = Self::gap(at);
         [start + first + gap, end - time - gap - who, end]
     }
     /// Badge, requester and duration; the title takes the rest.
     fn widths(at: Scale) -> [f32; 3] {
         [
-            at.vw(38., 4., 48.),
-            at.vw(100., 15., 180.),
-            at.vw(70., 10., 100.),
+            at.vw(30., 3., 58.),
+            at.vw(90., 12.5, 240.),
+            at.vw(48., 5.5, 106.),
         ]
+    }
+    fn gap(at: Scale) -> f32 {
+        at.vw(12., 1.4, 22.)
+    }
+    fn badge(at: Scale) -> f32 {
+        at.vw(28., 2.7, 52.)
     }
     /// The next song's own surface.
     pub fn feature(&self) -> [f32; 4] {
@@ -731,19 +684,18 @@ impl UpNext {
         Rect::around([left, y + inset, widest, size - 2. * inset], frame)
     }
     fn count(&self, fonts: &mut Fonts, seconds: u32) -> Text {
-        let style = Style::new(self.at.vw(20., 2.5, 32.), 700);
+        let style = Style::new(self.at.vw(16., 1.7, 33.), 700);
         let text = self.countdown.replace("{n}", &seconds.to_string());
         Text::shape(fonts, &text, style.line(style.size), None)
     }
     /// The heading and the countdown's own surface.
     fn draw_head(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
-        let (at, palette) = (self.at, self.palette);
+        let palette = self.palette;
         let [_, y, size, _] = self.circle;
         let top = y + (size - self.heading.height) / 2.;
         self.heading
             .draw(fonts, canvas, [self.left, top, 0.], 0., palette.ink);
         let circle = snap(self.circle);
-        canvas.shadow(circle, size / 2., palette.count_shadow.scaled(at.s));
         canvas.rounded(circle, size / 2., palette.count);
         canvas.path(RING, 44., self.ring(), Some(3.2), palette.count_track);
     }
@@ -791,7 +743,7 @@ impl UpNext {
         self.draw_head(fonts, canvas);
         let width = at.width - 2. * self.left;
         let feature = snap(self.feature());
-        let r = at.px(24.);
+        let r = at.px(FEATURE_RADIUS);
         for shadow in palette.feature_shadows {
             canvas.shadow(feature, r, shadow.scaled(at.s));
         }
@@ -801,19 +753,16 @@ impl UpNext {
         let later = [self.left, self.later_top, 0.];
         self.later
             .draw(fonts, canvas, later, 0., palette.accent_text);
-        canvas.clip(Some(self.end));
-        for (n, row) in self.rows.iter().enumerate() {
-            if n > 0 {
-                let line = snap([self.left, row.top - at.px(1.), width, at.px(1.)]);
-                canvas.rounded(line, 0., palette.line);
-            }
+        for row in &self.rows {
+            let card = snap([self.left, row.top, width, row.height]);
+            canvas.rounded(card, at.px(ROW_RADIUS), palette.row);
+            canvas.border(card, at.px(ROW_RADIUS), at.hairline(), palette.row_border);
             self.draw_row(fonts, canvas, row);
         }
         if let Some((note, top)) = &self.note {
             let note_box = [self.left, *top, width];
             note.draw(fonts, canvas, note_box, 0.5, palette.muted);
         }
-        canvas.clip(None);
         let chip = snap(self.chip);
         canvas.rounded(chip, chip[3] / 2., palette.chip);
         let text = [self.chip[0] + at.px(16.), self.chip[1] + at.px(6.), 0.];
@@ -821,9 +770,8 @@ impl UpNext {
     }
     fn draw_row(&self, fonts: &mut Fonts, canvas: &mut Canvas, row: &SongRow) {
         let (at, palette) = (self.at, self.palette);
-        let size = at.vw(34., 3.5, 44.);
-        // A row that gave way keeps room for its badge; the title overflows.
-        let middle = row.top + row.pad + size.max(row.height - 2. * row.pad) / 2.;
+        let size = Self::badge(at);
+        let middle = row.top + row.height / 2.;
         let x = self.badge_x(row);
         let badge = snap([x, middle - size / 2., size, size]);
         let r = badge[2] / 2.;

@@ -77,7 +77,6 @@ const sources = theme => {
     glow: ['.player-delay-overlay', 'background', '--delay-overlay-bg'],
     backdrop: ['.player-delay-overlay', 'background', '--delay-overlay-bg'],
     count: ['.player-delay-countdown', 'backgroundColor', '--delay-countdown-bg'],
-    count_shadow: ['.player-delay-countdown', 'boxShadow', '--countdown-shadow', '0 8px 22px '],
     count_track: ['.player-delay-count-track', 'stroke', '--countdown-track'],
     count_progress: ['.player-delay-count-progress', 'stroke', '--countdown-progress'],
     feature: ['.player-delay-now-row', 'background', own(null, '--dark-feature-row-bg')],
@@ -85,6 +84,8 @@ const sources = theme => {
     feature_shadows: ['.player-delay-now-row', 'boxShadow', own(null, '--dark-feature-row-shadow')],
     chip: ['.player-delay-total', 'backgroundColor', own(null, '--dark-muted-chip-bg')],
     chip_ink: ['.player-delay-total', 'color', own('--ink', '--muted')],
+    row: ['.player-delay-list-row', 'backgroundColor', '--delay-list-row-bg'],
+    row_border: ['.player-delay-list-row', 'borderTopColor', '--delay-list-row-border'],
     badge: ['.player-delay-list-row .queue-order', 'backgroundColor', '--queue-order-bg'],
     badge_border: ['.player-delay-list-row .queue-order', 'borderTopColor', '--queue-order-border'],
     badge_shadow: ['.player-delay-list-row .queue-order', 'boxShadow', '--queue-order-shadow'],
@@ -141,11 +142,12 @@ function measure() {
     toast_label: rgba(css('.fullscreen-request-toast-label').backgroundColor), toast_label_ink: rgba(css('.fullscreen-request-toast-label').color),
     glow: [...colors(glow)[0], stops(glow).at(-1)[4]],
     backdrop: stops(backdrop).map(([r, g, b, , at]) => [r, g, b, at]),
-    count: rgba(css('.player-delay-countdown').backgroundColor), count_shadow: shadows(css('.player-delay-countdown').boxShadow),
+    count: rgba(css('.player-delay-countdown').backgroundColor),
     count_track: rgba(css('.player-delay-count-track').stroke), count_progress: rgba(css('.player-delay-count-progress').stroke),
     feature: colors(css('.player-delay-now-row').backgroundImage), feature_border: rgba(css('.player-delay-now-row').borderTopColor),
     feature_shadows: shadows(css('.player-delay-now-row').boxShadow),
     chip: rgba(css('.player-delay-total').backgroundColor), chip_ink: rgba(css('.player-delay-total').color),
+    row: rgba(css('.player-delay-list-row').backgroundColor), row_border: rgba(css('.player-delay-list-row').borderTopColor),
     badge: rgba(badge(0).backgroundColor), badge_border: rgba(badge(0).borderTopColor), badge_shadow: shadows(badge(0).boxShadow), pending: rgba(badge(0).color),
     ready: rgba(badge(1).color), ready_border: rgba(badge(1).borderTopColor), ready_halo: halo(badge(1).boxShadow),
     failed: rgba(badge(2).color), failed_halo: halo(badge(2).boxShadow),
@@ -184,7 +186,8 @@ function measure() {
       meta: type('.player-delay-requester'), section: type('.player-delay-section-title'), song: type('.player-delay-list-row .player-delay-song-title'),
       number: type('.player-delay-list-row .queue-order'), total: type('.player-delay-total'),
       title_x: box('.player-delay-now-row .player-delay-song-title')[0], requester_x: box('.player-delay-now-row .player-delay-requester')[0],
-      row_x: box('.player-delay-list-row .queue-order')[0], row_height: box('.player-delay-list-row')[3]},
+      row_x: box('.player-delay-list-row .queue-order')[0], row_height: box('.player-delay-list-row')[3],
+      row_y: [0, 1, 4].map(n => box('.player-delay-list-row', n)[1]), row_radius: css('.player-delay-list-row').borderRadius},
   };
   return {theme, lengths};
 }
@@ -246,4 +249,29 @@ test('the cast stage fixture is what the real Audience page computes', {timeout:
   if (process.env.CAST_STAGE_UPDATE) await writeFile(fixture, `${JSON.stringify(page, null, 1)}\n`);
   assert.deepEqual(page, JSON.parse(await readFile(fixture, 'utf8')),
     'the page changed: update the renderer (overlay/theme.rs, stage.rs) and this fixture together');
+});
+
+test('the list shows as many songs as fit, whole, and titles of two lines keep their distance', {timeout: 60_000}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await audience(browser);
+  const long = 'INFINITE SKY - KOTOKO - 『蒼の彼方のフォーリズム』 オープニングテーマ '.repeat(2);
+  const row = (title, n) => ({title, requester: 'A', duration: '4:21', cacheStatus: 'ready', key: n});
+  for (const [titles, shown] of [[Array(9).fill('曲'), 6], [Array(9).fill(long), 4], [['曲', '曲', '曲'], 2]]) {
+    await page.send({theme: 'light', currentItemIdentity: 'song', overlay: {visible: true, heading: '即将播放', ...row(titles[0]), queueHeading: '后续',
+      rows: titles.slice(1).map(row), totalText: '共 4 首'}});
+    await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
+    const seen = await page.evaluate(() => {
+      const box = node => { const r = node.getBoundingClientRect(); return {x: r.x, y: r.y, right: r.right, bottom: r.bottom, height: r.height}; };
+      const list = box(document.querySelector('.player-delay-list')), total = box(document.querySelector('.player-delay-total'));
+      const cards = [...document.querySelectorAll('.player-delay-now-row, .player-delay-list-row')].map(node => ({...box(node), title: box(node.querySelector('.player-delay-song-title'))}));
+      return {list, total, cards: cards.filter(card => card.x < list.right)};
+    });
+    const detail = JSON.stringify({titles, ...seen});
+    assert.equal(seen.cards.length, shown + 1, detail);
+    for (const card of seen.cards) assert.ok(card.title.y >= card.y + 6 && card.title.bottom <= card.bottom - 6, detail);
+    for (const card of seen.cards.slice(1)) assert.ok(card.bottom <= seen.list.bottom + 0.5, detail);
+    assert.ok(seen.list.bottom <= seen.total.y, detail);
+  }
+  await page.close();
 });

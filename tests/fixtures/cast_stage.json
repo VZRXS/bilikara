@@ -98,21 +98,6 @@
     255,
     0.6
    ],
-   "count_shadow": [
-    {
-     "color": [
-      208,
-      90,
-      63,
-      0.15
-     ],
-     "x": 0,
-     "y": 8,
-     "blur": 22,
-     "spread": 0,
-     "inset": false
-    }
-   ],
    "count_track": [
     208,
     90,
@@ -171,6 +156,18 @@
     26,
     24,
     1
+   ],
+   "row": [
+    255,
+    255,
+    255,
+    0.45
+   ],
+   "row_border": [
+    255,
+    255,
+    255,
+    0.6
    ],
    "badge": [
     255,
@@ -324,21 +321,6 @@
     37,
     0.6
    ],
-   "count_shadow": [
-    {
-     "color": [
-      224,
-      108,
-      83,
-      0.15
-     ],
-     "x": 0,
-     "y": 8,
-     "blur": 22,
-     "spread": 0,
-     "inset": false
-    }
-   ],
    "count_track": [
     224,
     108,
@@ -397,6 +379,18 @@
     168,
     158,
     1
+   ],
+   "row": [
+    48,
+    41,
+    37,
+    0.45
+   ],
+   "row_border": [
+    246,
+    241,
+    235,
+    0.15
    ],
    "badge": [
     30,
@@ -550,21 +544,6 @@
     50,
     0.62
    ],
-   "count_shadow": [
-    {
-     "color": [
-      0,
-      210,
-      255,
-      0.15
-     ],
-     "x": 0,
-     "y": 8,
-     "blur": 22,
-     "spread": 0,
-     "inset": false
-    }
-   ],
    "count_track": [
     0,
     210,
@@ -636,6 +615,18 @@
     155,
     180,
     1
+   ],
+   "row": [
+    15,
+    30,
+    50,
+    0.48
+   ],
+   "row_border": [
+    148,
+    202,
+    233,
+    0.16
    ],
    "badge": [
     8,
@@ -717,7 +708,6 @@
    "glow": "--delay-overlay-bg",
    "backdrop": "--delay-overlay-bg",
    "count": "--delay-countdown-bg",
-   "count_shadow": "--countdown-shadow",
    "count_track": "--countdown-track",
    "count_progress": "--countdown-progress",
    "feature": null,
@@ -725,6 +715,8 @@
    "feature_shadows": null,
    "chip": null,
    "chip_ink": "--ink",
+   "row": "--delay-list-row-bg",
+   "row_border": "--delay-list-row-border",
    "badge": "--queue-order-bg",
    "badge_border": "--queue-order-border",
    "badge_shadow": "--queue-order-shadow",
@@ -749,7 +741,6 @@
    "glow": "--delay-overlay-bg",
    "backdrop": "--delay-overlay-bg",
    "count": "--delay-countdown-bg",
-   "count_shadow": "--countdown-shadow",
    "count_track": "--countdown-track",
    "count_progress": "--countdown-progress",
    "feature": "--dark-feature-row-bg",
@@ -757,6 +748,8 @@
    "feature_shadows": "--dark-feature-row-shadow",
    "chip": "--dark-muted-chip-bg",
    "chip_ink": "--muted",
+   "row": "--delay-list-row-bg",
+   "row_border": "--delay-list-row-border",
    "badge": "--queue-order-bg",
    "badge_border": "--queue-order-border",
    "badge_shadow": "--queue-order-shadow",
@@ -781,7 +774,6 @@
    "glow": "--delay-overlay-bg",
    "backdrop": "--delay-overlay-bg",
    "count": "--delay-countdown-bg",
-   "count_shadow": "--countdown-shadow",
    "count_track": "--countdown-track",
    "count_progress": "--countdown-progress",
    "feature": "--dark-feature-row-bg",
@@ -789,6 +781,8 @@
    "feature_shadows": "--dark-feature-row-shadow",
    "chip": "--dark-muted-chip-bg",
    "chip_ink": "--muted",
+   "row": "--delay-list-row-bg",
+   "row_border": "--delay-list-row-border",
    "badge": "--queue-order-bg",
    "badge_border": "--queue-order-border",
    "badge_shadow": "--queue-order-shadow",
@@ -875,74 +869,80 @@
   },
   "next": {
    "circle": [
-    1100.81,
-    64,
-    76.8,
-    76.8
+    1132.81,
+    50.39,
+    57.59,
+    57.59
    ],
    "ring": [
-    1106.81,
-    70,
-    64.8,
-    64.8
+    1138.81,
+    56.39,
+    45.59,
+    45.59
    ],
    "feature": [
-    102.39,
-    176.8,
-    1075.22,
-    100
+    89.59,
+    120.22,
+    1100.81,
+    82.8
    ],
-   "radius": "24px",
+   "radius": "20px",
    "badge": [
-    135.39,
-    204.8,
-    44,
-    44
+    113.63,
+    144.34,
+    34.55,
+    34.55
    ],
    "heading": [
-    42,
+    32,
     700,
     null
    ],
    "count": [
-    32,
+    21.76,
     700,
-    32
+    21.76
    ],
    "title": [
-    35.84,
+    30.08,
     700,
-    55.552
+    39.104
    ],
    "meta": [
-    24,
+    19.968,
     700,
-    30
+    24.96
    ],
    "section": [
-    30,
+    21.76,
     700,
     null
    ],
    "song": [
-    28,
-    700,
-    43.4
-   ],
-   "number": [
     24,
     700,
-    24
+    31.2
+   ],
+   "number": [
+    18.56,
+    700,
+    18.56
    ],
    "total": [
-    26,
+    18.56,
     700,
     null
    ],
-   "title_x": 203.39,
-   "requester_x": 844.61,
-   "row_x": 126.39,
-   "row_height": 70
+   "title_x": 169.92,
+   "requester_x": 918.08,
+   "row_x": 113.63,
+   "row_height": 48.55,
+   "row_y": [
+    262.48,
+    319.03,
+    488.67
+   ],
+   "row_radius": "14px"
   }
  },
  "status": {

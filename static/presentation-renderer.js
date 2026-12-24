@@ -255,11 +255,10 @@
     }
     const list = overlay.querySelector("[data-delay-list]");
     if (list) {
-      const rows = Array.isArray(model?.rows) ? model.rows.slice(0, 5) : [];
+      const rows = Array.isArray(model?.rows) ? model.rows.slice(0, 8) : [];
       const rowsSignature = JSON.stringify({
         rows: rows.map((row) => ({ title: row?.title, requester: row?.requester, duration: row?.duration, cover: row?.cover })),
         emptyText: String(model?.emptyText || ""),
-        remainingText: String(model?.remainingText || ""),
       });
       if (list.dataset.presentationRows !== rowsSignature) {
         const nodes = rows.map((row) => createQueueRow(row));
@@ -267,11 +266,6 @@
           const empty = createElement("div", "player-delay-list-more");
           empty.textContent = String(model.emptyText);
           nodes.push(empty);
-        }
-        if (model?.remainingText) {
-          const remaining = createElement("div", "player-delay-list-more");
-          remaining.textContent = String(model.remainingText);
-          nodes.push(remaining);
         }
         list.replaceChildren(...nodes);
         list.dataset.presentationRows = rowsSignature;

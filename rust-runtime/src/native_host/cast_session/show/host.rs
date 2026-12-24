@@ -18,8 +18,8 @@ use std::cell::{Cell, RefCell};
 use std::sync::Condvar;
 use std::sync::atomic::AtomicU8;
 
-/// The songs after the next one that the card lists.
-pub(super) const LISTED: usize = 5;
+/// The songs after the next one that the card may list; it shows those that fit.
+pub(super) const LISTED: usize = 8;
 /// How old a copy may get while nothing announced a change.
 const REFRESH: Duration = Duration::from_millis(250);
 /// One song starts, ends and is followed by the next.

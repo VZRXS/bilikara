@@ -260,7 +260,8 @@ body.is-cursor-hidden * {
   display: none !important;
 }
 
-@media (max-width: 560px) {
+/* On a low window they keep clear of the countdown. */
+@media (max-width: 560px), (max-height: 800px) {
   .presentation-output-control {
     --presentation-action-collapsed-width: 80px;
     top: 10px;

@@ -895,6 +895,7 @@ html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-doc
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-section-title { flex-shrink: 0; padding: 0; font-size: 15px; }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-list {
     flex: 1 1 0;
+    flex-wrap: nowrap;
     gap: 6px;
     overflow-y: auto;
     pointer-events: auto;

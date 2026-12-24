@@ -2774,8 +2774,9 @@ body.is-tauri-fullscreen-active {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: clamp(16px, 2vw, 24px);
-  padding: clamp(32px, 5vw, 64px) clamp(32px, 8vw, 120px);
+  gap: clamp(8px, 1.7vh, 22px);
+  /* The same share of the picture on every side. */
+  padding: 7vh 7vw;
   overflow: hidden;
   border-radius: 0;
   background: transparent;
@@ -2875,11 +2876,10 @@ body.is-tauri-fullscreen-active {
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  margin-bottom: 12px;
 }
 
 .player-delay-heading {
-  font-size: clamp(28px, 3.5vw, 42px);
+  font-size: clamp(22px, 2.5vw, 48px);
   font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--ink);
@@ -2890,17 +2890,17 @@ body.is-tauri-fullscreen-active {
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: clamp(64px, 6vw, 84px);
-  height: clamp(64px, 6vw, 84px);
+  width: clamp(50px, 4.5vw, 86px);
+  height: clamp(50px, 4.5vw, 86px);
   border-radius: 999px;
   background: var(--delay-countdown-bg);
   color: var(--accent-text);
-  font-size: clamp(20px, 2.5vw, 32px);
+  font-size: clamp(16px, 1.7vw, 33px);
   font-weight: 700;
   line-height: 1;
   text-align: center;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 8px 22px var(--countdown-shadow);
+  box-shadow: none;
 }
 
 .player-delay-count-ring {
@@ -2938,15 +2938,16 @@ body.is-tauri-fullscreen-active {
 .player-delay-list-row {
   position: relative;
   display: grid;
-  grid-template-columns: clamp(38px, 4vw, 48px) minmax(0, 1fr) clamp(100px, 15vw, 180px) clamp(70px, 10vw, 100px);
-  gap: 20px;
+  grid-template-columns: clamp(30px, 3vw, 58px) minmax(0, 1fr) clamp(90px, 12.5vw, 240px) clamp(48px, 5.5vw, 106px);
+  gap: clamp(12px, 1.4vw, 22px);
   align-items: center;
 }
 
 .player-delay-now-row {
-  min-height: clamp(100px, 12vh, 140px);
-  padding: 24px 32px;
-  border-radius: 24px;
+  flex-shrink: 0;
+  min-height: clamp(64px, 11.5vh, 132px);
+  padding: 12px clamp(14px, 1.8vw, 34px);
+  border-radius: 20px;
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.4));
   border: 1px solid rgba(255, 255, 255, 0.8);
   box-shadow: 0 10px 30px rgba(88, 56, 30, 0.1);
@@ -2956,17 +2957,17 @@ body.is-tauri-fullscreen-active {
 .player-delay-play-icon,
 .player-delay-list-index {
   justify-self: start;
-  --queue-order-size: clamp(34px, 3.5vw, 44px);
-  --queue-order-font-size: clamp(18px, 2vw, 24px);
+  --queue-order-size: clamp(28px, 2.7vw, 52px);
+  --queue-order-font-size: clamp(14px, 1.45vw, 28px);
 }
 
 .player-delay-song-title {
   min-width: 0;
   align-self: center;
   overflow: hidden;
-  font-size: clamp(22px, 2.8vw, 36px);
+  font-size: clamp(18px, 2.35vw, 46px);
   font-weight: 700;
-  line-height: 1.55;
+  line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   line-clamp: 2;
@@ -2982,7 +2983,7 @@ body.is-tauri-fullscreen-active {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: clamp(16px, 2vw, 24px);
+  font-size: clamp(14px, 1.56vw, 30px);
   font-weight: 700;
   line-height: 1.25;
   white-space: nowrap;
@@ -3001,41 +3002,43 @@ body.is-tauri-fullscreen-active {
 }
 
 .player-delay-section-title {
-  padding-top: 12px;
+  padding-top: 4px;
   font-weight: 700;
   color: var(--accent-text);
-  font-size: clamp(20px, 2.5vw, 30px);
+  font-size: clamp(15px, 1.7vw, 33px);
 }
 
+/* Only whole rows: one that does not fit wraps out of sight beside the list. */
 .player-delay-list {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  gap: 8px;
   min-height: 0;
   overflow: hidden;
 }
 
 .player-delay-list-row {
-  min-height: clamp(70px, 8vh, 90px);
-  padding: 16px 24px;
-  border-radius: 0;
-  background: transparent;
-  border: 0;
+  width: 100%;
+  min-height: clamp(42px, 6.6vh, 80px);
+  padding: 6px clamp(14px, 1.8vw, 34px);
+  border-radius: 14px;
+  background: var(--delay-list-row-bg);
+  border: var(--delay-list-row-border);
   color: var(--ink);
 }
 
-.player-delay-list-row + .player-delay-list-row { box-shadow: 0 -1px 0 var(--line); }
-
 .player-delay-list-row .player-delay-song-title {
-  font-size: clamp(18px, 2.2vw, 28px);
+  font-size: clamp(16px, 1.875vw, 36px);
 }
 
 .player-delay-list-more {
+  width: 100%;
   padding: 16px 24px;
   font-weight: 700;
   text-align: center;
   color: var(--muted);
-  font-size: clamp(16px, 2vw, 22px);
+  font-size: clamp(14px, 1.56vw, 30px);
 }
 
 .player-delay-total {
@@ -3046,7 +3049,7 @@ body.is-tauri-fullscreen-active {
   font-weight: 700;
   background: rgba(255, 255, 255, 0.6);
   color: var(--ink);
-  font-size: clamp(18px, 2.2vw, 26px);
+  font-size: clamp(14px, 1.45vw, 28px);
 }
 
 .audio-variant-bar {
@@ -11840,7 +11843,7 @@ body.is-presentation-control-host .presentation-host-next-song-overlay .player-d
 body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-list-row {
   min-height: clamp(42px, calc(var(--legacy-cqh, 1cqh) * 13), 64px);
   padding: clamp(6px, calc(var(--legacy-cqh, 1cqh) * 1.7), 12px) clamp(10px, calc(var(--legacy-cqw, 1cqw) * 2.5), 18px);
-  border-radius: 0;
+  border-radius: clamp(10px, calc(var(--legacy-cqw, 1cqw) * 2), 14px);
 }
 
 body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-list-row .player-delay-song-title {

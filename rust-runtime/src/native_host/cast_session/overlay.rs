@@ -100,7 +100,6 @@ pub(crate) struct Labels {
     pub next: String,
     pub later: String,
     pub later_empty: String,
-    pub remaining: String,
     pub total: String,
     pub countdown: String,
     pub untitled: String,
@@ -117,7 +116,6 @@ impl Default for Labels {
             next: "即将播放".into(),
             later: "后续点歌列表".into(),
             later_empty: "后续点歌列表暂时为空".into(),
-            remaining: "还有 {count} 首点歌等待中".into(),
             total: "共 {count} 首".into(),
             countdown: "{n}s".into(),
             untitled: "未命名歌曲".into(),
@@ -129,11 +127,10 @@ impl Default for Labels {
         }
     }
 }
-const LABEL_KEYS: [&str; 12] = [
+const LABEL_KEYS: [&str; 11] = [
     "next",
     "later",
     "later_empty",
-    "remaining",
     "total",
     "countdown",
     "untitled",
@@ -149,12 +146,11 @@ const LABEL_KEYS: [&str; 12] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Card {
     /// Between songs: the next one, the seconds its countdown takes, the
-    /// songs after it, how many `more` wait and all `songs` together.
+    /// songs after it as far as they can be shown, and how many `songs` there are.
     Next {
         next: Song,
         total_seconds: u32,
         later: Vec<Song>,
-        more: usize,
         songs: usize,
     },
     /// Nobody requested a song.
@@ -244,14 +240,13 @@ impl Model {
                     .ok_or_else(|| ApiError::invalid("Invalid cast overlay labels"))?;
                 let mut labels = Labels::default();
                 for (key, _) in entries {
-                    // Two of them are whole sentences.
-                    let long = matches!(key.as_str(), "later_empty" | "remaining");
+                    // One of them is a whole sentence.
+                    let long = key == "later_empty";
                     let text = bounded(value, key, if long { 80 } else { 40 })?;
                     *match key.as_str() {
                         "next" => &mut labels.next,
                         "later" => &mut labels.later,
                         "later_empty" => &mut labels.later_empty,
-                        "remaining" => &mut labels.remaining,
                         "total" => &mut labels.total,
                         "countdown" => &mut labels.countdown,
                         "untitled" => &mut labels.untitled,
@@ -1259,7 +1254,6 @@ mod tests {
             next: song(next, "A"),
             total_seconds,
             later: vec![song(later, "")],
-            more: 0,
             songs: 2,
         })
     }
@@ -2139,7 +2133,7 @@ mod tests {
     }
 
     #[test]
-    fn the_up_next_screen_keeps_words_whole_and_cuts_rows_at_the_lists_end() {
+    fn the_up_next_screen_keeps_words_whole_and_shows_only_whole_rows() {
         let translations: Value =
             serde_json::from_str(include_str!("../../../../static/i18n.json")).unwrap();
         let mut fonts = fonts(&(Arc::new(|_: &str| None) as AssetSource))
@@ -2156,16 +2150,14 @@ mod tests {
                     next: word("player.upNext"),
                     later: word("player.followingQueue"),
                     later_empty: word("player.followingQueueEmpty"),
-                    remaining: word("player.remainingQueue"),
                     total: word("player.totalSongs"),
                     ..Labels::default()
                 };
-                for (title, count) in [("曲", 0), ("曲", 1), ("曲", 5), (long.as_str(), 5)] {
+                for (title, count) in [("曲", 0), ("曲", 3), ("曲", 8), (long.as_str(), 8)] {
                     let card = Card::Next {
                         next: song(title, title),
                         total_seconds: 5,
                         later: vec![song(title, title); count],
-                        more: 12,
                         songs: 18,
                     };
                     let next = stage::UpNext::new(&mut fonts, &card, &labels, Theme::Dark, at);
@@ -2176,8 +2168,9 @@ mod tests {
                     assert_eq!(next.primary.title.cut, title.len() > 9, "{what}");
                     assert!(next.primary.title.lines <= 2);
                     assert_eq!(next.rows.is_empty(), count == 0, "{what}");
-                    // The rest is counted below the last row, wherever that is.
-                    assert!(next.note.as_ref().is_some_and(|(note, _)| !note.cut));
+                    // An empty list says so; the total counts the rest.
+                    assert_eq!(next.note.is_some(), count == 0, "{what}");
+                    assert!(next.note.as_ref().is_none_or(|(note, _)| !note.cut));
                     // Platforms draw each second over whatever is there, so
                     // no notice may reach the ring, shadow included.
                     let ring = next.band(&mut fonts, size);
@@ -2195,8 +2188,17 @@ mod tests {
                         assert!(row.top > bottom, "{what}");
                         bottom = row.top + row.height;
                     }
-                    assert_eq!(bottom > next.end, count == 5, "{what}");
-                    assert!(next.end < next.chip[1], "{what}");
+                    assert!(bottom < next.chip[1] - at.px(10.), "{what}");
+                    let whole = if title.len() > 9 { 4 } else { 6 };
+                    assert_eq!(next.rows.len(), count.min(whole), "{what}");
+                    // Titles of two lines stay clear of their row's edges.
+                    let primary = [&next.primary];
+                    for row in primary.into_iter().chain(&next.rows) {
+                        assert!(
+                            row.title.height + 2. * at.px(6.) <= row.height + 0.5,
+                            "{what}"
+                        );
+                    }
                     let mut canvas = Canvas::window(Rect::frame(size), size);
                     next.draw(&mut fonts, &mut canvas);
                     let row = |y: f32| {
@@ -2204,10 +2206,7 @@ mod tests {
                         &canvas.rgba[at..at + size.0 as usize * 4]
                     };
                     let inked = |y| row(y).iter().any(|v| *v != 0);
-                    assert!(!inked(next.end) && !inked(next.chip[1] - 1.), "{what}");
-                    if count == 5 {
-                        assert!(inked(next.end - 1.), "{what}: a row is cut");
-                    }
+                    assert!(!inked(next.chip[1] - 1.), "{what}");
                 }
             }
         }
@@ -2447,7 +2446,7 @@ mod tests {
             let sources = page["tokens"][name].as_object().unwrap();
             let (ours, page) = (theme.palette(), &page["themes"][name]);
             let mut traced = vec!["glow", "backdrop", "feature"];
-            traced.extend(["feature_shadows", "count_shadow", "badge_shadow"]);
+            traced.extend(["feature_shadows", "badge_shadow"]);
             for (key, ours) in [
                 ("ink", ours.ink),
                 ("muted", ours.muted),
@@ -2466,6 +2465,8 @@ mod tests {
                 ("chip", ours.chip),
                 ("chip_ink", ours.chip_ink),
                 ("badge", ours.badge),
+                ("row", ours.row),
+                ("row_border", ours.row_border),
                 ("badge_border", ours.badge_border),
                 ("pending", ours.muted),
                 ("ready", ours.ready),
@@ -2483,7 +2484,6 @@ mod tests {
             let feature = [&page["feature"][0], &page["feature"][1]].map(color);
             assert_eq!(ours.feature, feature, "{name}");
             assert_eq!(ours.feature_shadows, shadows(&page["feature_shadows"]));
-            assert_eq!([ours.count_shadow], *shadows(&page["count_shadow"]));
             assert_eq!([ours.badge_shadow], *shadows(&page["badge_shadow"]));
             let (glow, end) = ours.glow;
             assert_eq!(
@@ -2595,7 +2595,6 @@ mod tests {
             next: song("曲", "A"),
             total_seconds: 5,
             later: rows,
-            more: 0,
             songs: 7,
         };
         let labels = Labels::default();
@@ -2608,6 +2607,10 @@ mod tests {
             &json!([css["row_x"], css["row_height"]]),
             "row",
         );
+        let tops = [&next.rows[0], &next.rows[1], &next.rows[4]].map(|row| row.top);
+        near(&tops, &css["row_y"], "rows");
+        assert_eq!(css["radius"], format!("{}px", stage::FEATURE_RADIUS));
+        assert_eq!(css["row_radius"], format!("{}px", stage::ROW_RADIUS));
         near(
             &next.columns(&next.primary)[..2],
             &json!([css["title_x"], css["requester_x"]]),
@@ -2690,8 +2693,7 @@ mod tests {
                     Some(Card::Next {
                         next: song(&card["primary"]),
                         total_seconds: number(&card["duration"]) as u32,
-                        later: rows.iter().take(5).map(song).collect(),
-                        more: rows.len().saturating_sub(5),
+                        later: rows.iter().take(8).map(song).collect(),
                         songs: number(&card["total"]) as usize,
                     })
                 }

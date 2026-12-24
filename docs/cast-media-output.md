@@ -565,6 +565,7 @@ Host 的操作在“生成领先量 2.5 秒加电视缓冲”之后出现在电�
 - **换歌**：先切到下一首的第一帧，“即将播放”画面用 0.5 秒淡入，倒计时按 Host 的换歌间隔进行，到 0 后停留 0.5 秒，然后歌曲开始，画面在歌曲上方用 0.5 秒淡出。两首歌之间共为间隔加 1 秒。淡入期间剩余时间也包含这 0.5 秒，所以 5 秒的间隔先显示 6s。间隔为 0 时直接切歌。
   - 当前歌曲变成另一首都会倒计时，包括手动切歌和空队列后的第一首。投屏开始时已在播放的歌曲、延后当前歌曲后接上的歌曲除外。
   - 下一首还没缓存好时先显示它的缓存画面，就绪后才倒计时。
+  - 画面四边各留 7%，按高度列出放得下的后续歌曲，最多 8 首。两行的歌名会把那一行撑高，放不下的整行不显示。
   - 自然结束时，画面之后才推进 Host 的队列，因为 Host 领先电视数秒。下一首在生成首个可播放关键帧后才记为开始。
   - 倒计时到 0 后最多用 1 秒领先量等待换歌写盘。磁盘更慢时停在 0，写盘完成后立即开始。
 - **等待**：没有当前歌曲时显示“暂无歌曲”，当前歌曲还在缓存时显示缓存明细和进度，就绪后自动开始。
@@ -635,7 +636,7 @@ Host 页面在合成投屏期间 `POST /api/cast/overlay`，只在内容变化�
 | `status` | 当前未就绪歌曲的 `item`、`detail`（可多行，1200 字）和 `progress`（0–100） |
 | `toast` | `key`（200 字）、`label`（40 字）、`title`（300 字）、`expires_at` |
 | `feedback` | 最多两项：`key`、`kind`、`label`、`value`（40 字）、`expires_at`。`kind` 与页面的操作类别相同 |
-| `labels` | `next`、`later`、`later_empty`、`remaining`、`total`、`countdown`、`untitled`、`empty`、`broken`、`pending`、`caching`、`cache_failed`。`later_empty` 和 `remaining` 80 字，其余 40 字，`{n}`、`{count}` 为占位符。未下发时用中文默认值 |
+| `labels` | `next`、`later`、`later_empty`、`total`、`countdown`、`untitled`、`empty`、`broken`、`pending`、`caching`、`cache_failed`。`later_empty` 80 字，其余 40 字，`{n}`、`{count}` 为占位符。未下发时用中文默认值 |
 | `theme`、`language`、`motion` | `light`／`dark`／`blue`，`zh`／`en`／`ja`，布尔值 |
 
 倒计时在 companion 上逐帧重画圆环所在的小矩形，在 Android 上按时间选用预先发送的矩形。

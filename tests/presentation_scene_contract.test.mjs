@@ -97,7 +97,7 @@ for (const forbidden of iterableValues(["audioUrl", "currentTime", "predictedTim
 assert.ok(!contains(forbidden, result));
 }
 },
-async test_overlay_is_bounded_to_five_safe_rows() {
+async test_overlay_is_bounded_to_eight_safe_rows() {
 let result;
 result = (await this.call(`
 scene.normalizeOverlay({
@@ -105,7 +105,7 @@ scene.normalizeOverlay({
   heading: 55,
   deadline: -10,
   durationMs: "2500",
-  rows: Array.from({ length: 8 }, (_, index) => ({
+  rows: Array.from({ length: 12 }, (_, index) => ({
     title: \`Song \${index}\`,
     requester: index,
     duration: null,
@@ -117,8 +117,8 @@ assert.ok(hasContent(result["visible"]));
 assert.deepEqual(result["heading"], "55");
 assert.deepEqual(result["deadline"], 0);
 assert.deepEqual(result["durationMs"], 2500);
-assert.deepEqual(result["rows"].length, 5);
-assert.deepEqual(result["rows"][4]["title"], "Song 4");
+assert.deepEqual(result["rows"].length, 8);
+assert.deepEqual(result["rows"][7]["title"], "Song 7");
 assert.deepEqual(new Set((Symbol.iterator in Object(result["rows"][0]) ? result["rows"][0] : Object.keys(result["rows"][0]))), new Set(["title", "requester", "duration", "cacheStatus", "cover"]));
 },
 async test_module_contains_no_playback_transport_or_follower_clock() {
@@ -129,5 +129,5 @@ assert.ok(!contains(forbidden, this.source));
 }
 };
 test("PresentationSceneTest.test_scene_normalizes_audience_visual_state_and_selected_video_url", async () => { const instance = Object.create(PresentationSceneTest); await instance.setUpClass(); await instance.test_scene_normalizes_audience_visual_state_and_selected_video_url(); });
-test("PresentationSceneTest.test_overlay_is_bounded_to_five_safe_rows", async () => { const instance = Object.create(PresentationSceneTest); await instance.setUpClass(); await instance.test_overlay_is_bounded_to_five_safe_rows(); });
+test("PresentationSceneTest.test_overlay_is_bounded_to_eight_safe_rows", async () => { const instance = Object.create(PresentationSceneTest); await instance.setUpClass(); await instance.test_overlay_is_bounded_to_eight_safe_rows(); });
 test("PresentationSceneTest.test_module_contains_no_playback_transport_or_follower_clock", async () => { const instance = Object.create(PresentationSceneTest); await instance.setUpClass(); await instance.test_module_contains_no_playback_transport_or_follower_clock(); });

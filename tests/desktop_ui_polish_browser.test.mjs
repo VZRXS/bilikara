@@ -165,6 +165,14 @@ test('playback ambience loads covers only when enabled and keeps the cache-state
   assert.equal(on.lazy, true);
   assert.equal(on.badgeState, 'ready');
   assert.equal(on.badge, on.reference, 'the up-next badge keeps the shared cache-state surface');
+  // The fixture's covers fail to load, so the row is given its state here.
+  const line = await page.evaluate(() => {
+    const row = elements.playerFrame.querySelector('.player-delay-list-row + .player-delay-list-row');
+    row.classList.add('has-cover');
+    const { borderRadius, boxShadow } = getComputedStyle(row);
+    return { borderRadius, drawn: boxShadow !== 'none' };
+  });
+  assert.deepEqual(line, { borderRadius: '0px', drawn: true }, 'the line between rows with covers is straight');
 
   await page.evaluate(() => new Promise(resolve => clearLocalAdvanceDelay({ resetInFlight: true, onOverlayHidden: resolve })));
   const next = await renderUpNext();

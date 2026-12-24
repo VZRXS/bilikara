@@ -8,7 +8,7 @@
   "use strict";
 
   const supportedThemes = new Set(["light", "dark", "blue"]);
-  const maxOverlayRows = 5;
+  const maxOverlayRows = 8;
 
   /** @param {unknown} value @param {number} fallback */
   function finiteNumber(value, fallback = 0) {
@@ -74,7 +74,6 @@
       queueHeading: text(candidate.queueHeading),
       rows,
       emptyText: text(candidate.emptyText),
-      remainingText: text(candidate.remainingText),
       totalText: text(candidate.totalText),
     };
   }

@@ -2187,7 +2187,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       'Leaving the dual-screen console must not overlay its numbered layout on fullscreen playback');
     assert.equal(await transition.locator('.player-delay-countdown').isVisible(), true);
     assert.equal(await transition.locator('.player-delay-section-title').isVisible(), true);
-    assert.equal(await transition.locator('.player-delay-heading').evaluate(node => parseFloat(getComputedStyle(node).fontSize)), 42,
+    assert.equal(await transition.locator('.player-delay-heading').evaluate(node => parseFloat(getComputedStyle(node).fontSize)), 48,
       'Fullscreen transitions retain the viewing-distance scale rather than the 24px console heading');
     await page.evaluate(() => {
       elements.playerPanel.classList.remove('is-tauri-fullscreen'); document.body.classList.remove('is-tauri-fullscreen-active');
