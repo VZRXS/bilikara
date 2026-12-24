@@ -127,7 +127,7 @@ function assertLowerLeft(list, detail) {
     assert.equal(cover.scrim.position, 'absolute', info);
     assert.deepEqual(cover.scrim.inset, ['0px', '0px', '0px', '0px'], info);
     assert.equal(cover.scrim.image, 'linear-gradient(rgba(0, 0, 0, 0) 40%, rgba(10, 6, 16, 0.7))', info);
-    assert.equal(cover.font.weight, '800', 'type weight stays with its owner');
+    assert.equal(cover.font.weight, '700', 'the bold of the text table');
   }
 }
 

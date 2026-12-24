@@ -2005,7 +2005,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   pointer-events: none;
 }
 .presentation-download-status[hidden] { display: none; }
-.presentation-download-title { max-width: 900px; font-size: clamp(18px, 2.4vw, 30px); font-weight: 650; }
+.presentation-download-title { max-width: 900px; font-size: clamp(18px, 2.4vw, 30px); font-weight: 700; }
 .presentation-download-detail { font-size: clamp(14px, 1.6vw, 20px); line-height: 1.5; white-space: pre-line; }
 .presentation-download-status progress { width: min(360px, 100%); height: 8px; border: 0; border-radius: 999px; accent-color: var(--accent); }
 .presentation-download-status progress[hidden] { display: none; }
@@ -2390,7 +2390,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--requester-fill);
   color: var(--requester-ink);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: var(--requester-line-height, 26px);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2429,7 +2429,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: transparent;
   color: var(--muted);
 }
-:root[data-requester-style="text"] .requester-name { font-weight: 600; }
+:root[data-requester-style="text"] .requester-name { font-weight: 700; }
 :root .playback-dock-requester .requester-meta:not(.hidden) { --requester-line-height: 18px; }
 :root .playback-dock-requester.is-scrolling .requester-meta:not(.hidden) { max-width: none; }
 @media (prefers-reduced-motion: reduce) {
@@ -2579,7 +2579,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   padding: 0 8px;
   border-radius: 999px;
   font-size: var(--row-menu-font-size);
-  font-weight: 600;
+  font-weight: 700;
   line-height: 1.2;
   white-space: normal;
   overflow-wrap: anywhere;

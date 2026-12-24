@@ -474,7 +474,7 @@ Text has one table of styles. Size and line height belong together, always whole
 | Page titles | desktop 24 / 32, phone 28 / 34 |
 | Song titles that may take two lines | cards 14 / 16, lists 16 / 20 |
 
-Do not add 11, 13, 15 or 17px or a fractional line height. One-line text in a control of fixed height is centered by the control. Icons, brand marks, overlays on covers, statistics posters and the scaled transition screens keep their own sizes. `static/ui-surfaces.css` starts with this table; `tests/text_styles_browser.test.mjs` reads every text of both clients.
+Do not add 11, 13, 15 or 17px or a fractional line height. One-line text in a control of fixed height is centered by the control. Icons, brand marks, overlays on covers, statistics posters and the scaled transition screens keep their own sizes. Only the posters may use heavier weights for their large figures. `static/ui-surfaces.css` starts with this table; `tests/text_styles_browser.test.mjs` reads every text of both clients.
 
 Text buttons have two shapes, and the place decides which one:
 

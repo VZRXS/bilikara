@@ -67,7 +67,7 @@
 
 .queue-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 20px;
   display: -webkit-box;
   overflow: hidden;
@@ -192,7 +192,7 @@
   padding: 0 12px;
   border-radius: 999px;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
   box-shadow: none;

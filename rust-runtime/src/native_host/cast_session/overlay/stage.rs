@@ -178,7 +178,7 @@ impl Piece {
         match card {
             Card::Next { .. } => unreachable!("the up-next screen has its own time"),
             Card::Empty => {
-                let style = Style::new(at.vw(17., 2.2, 28.), 650);
+                let style = Style::new(at.vw(17., 2.2, 28.), 700);
                 let text = Text::fit(fonts, &labels.empty, style, wide, 3);
                 status(vec![(text, STAGE_INK)], None)
             }
@@ -189,7 +189,7 @@ impl Piece {
                 percent,
                 ..
             } => {
-                let title_style = Style::new(at.vw(18., 2.4, 30.), 650);
+                let title_style = Style::new(at.vw(18., 2.4, 30.), 700);
                 let size = at.vw(14., 1.6, 20.);
                 let detail_style = Style::new(size, 400).line(size * 1.5);
                 let detail = detail.as_ref().unwrap_or(match cache {
@@ -270,13 +270,13 @@ impl Toast {
         let px = |css| at.px(css);
         let (left, right, gap, border) = (px(9.), px(13.), px(10.), at.hairline());
         let size = at.vw(15., 1.5, 22.);
-        let label_style = Style::new(size * 0.76, 800)
+        let label_style = Style::new(size * 0.76, 700)
             .line(size * 0.76 * 1.55)
             .spacing(0.04);
         let limit = at.width * 0.5 - 2. * border - left - right;
         let label = Text::fit(fonts, label, label_style, limit / 2., 1);
         let chip_width = label.width + 2. * px(8.);
-        let style = Style::new(size, 800).line(size * 1.55);
+        let style = Style::new(size, 700).line(size * 1.55);
         let title = Text::fit(fonts, title, style, limit - gap - chip_width, 1);
         let (x, y) = (px(18.), px(18.));
         let chip_height = label.height + 2. * px(4.);
@@ -570,7 +570,7 @@ impl UpNext {
         let edge = at.vw(32., 5., 64.);
         let gap = at.vw(16., 2., 24.);
         let width = at.width - 2. * left;
-        let heading = Style::new(at.vw(28., 3.5, 42.), 800).spacing(0.02);
+        let heading = Style::new(at.vw(28., 3.5, 42.), 700).spacing(0.02);
         let heading = Text::fit(fonts, &labels.next, heading, width * 0.75, 1);
         let diameter = at.vw(64., 6., 84.);
         let head = heading.height.max(diameter);
@@ -581,7 +581,7 @@ impl UpNext {
         let [first, who, time] = Self::widths(at);
         let mut row = |song: &Song, size: f32, [inset, pad]: [f32; 2], number: Option<usize>| {
             let room = width - 2. * inset - first - who - time - 3. * column;
-            let title = Style::new(size, 800).line(size * 1.55);
+            let title = Style::new(size, 700).line(size * 1.55);
             let number = number.map(|n| {
                 let size = at.vw(18., 2., 24.);
                 Text::shape(
@@ -617,7 +617,7 @@ impl UpNext {
             .map(|(n, song)| row(song, size, [px(24.), px(16.)], Some(n + 1)))
             .collect();
         let content = |row: &SongRow| badge.max(row.title.height).max(row.requester.height);
-        let title = Style::new(at.vw(20., 2.5, 30.), 800);
+        let title = Style::new(at.vw(20., 2.5, 30.), 700);
         let later = Text::fit(fonts, &labels.later, title, width, 1);
         let note = if rows.is_empty() {
             Some(labels.later_empty.clone())
@@ -629,7 +629,7 @@ impl UpNext {
             Text::fit(fonts, &text, style, width - px(48.), 1)
         });
         let total = labels.total.replace("{count}", &songs.to_string());
-        let total = Style::new(at.vw(18., 2.2, 26.), 800).fit(fonts, &total, width);
+        let total = Style::new(at.vw(18., 2.2, 26.), 700).fit(fonts, &total, width);
         let chip_height = total.height + px(12.);
         // The column: the next song and the list give way when it is too tall.
         let low = at.vh(70., 8., 90.);
@@ -731,7 +731,7 @@ impl UpNext {
         Rect::around([left, y + inset, widest, size - 2. * inset], frame)
     }
     fn count(&self, fonts: &mut Fonts, seconds: u32) -> Text {
-        let style = Style::new(self.at.vw(20., 2.5, 32.), 800);
+        let style = Style::new(self.at.vw(20., 2.5, 32.), 700);
         let text = self.countdown.replace("{n}", &seconds.to_string());
         Text::shape(fonts, &text, style.line(style.size), None)
     }

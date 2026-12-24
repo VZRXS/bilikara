@@ -132,7 +132,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-device-head {position:relative;display:flex;align-items:center;gap:12px;min-width:0;min-height:44px;}
 .cast-device-head > .presentation-device-icon {flex:none;}
 .cast-device-copy {flex:1 1 0;min-width:0;}
-.cast-device h4 {line-height:22px;}
+.cast-device h4 {line-height:24px;}
 /* The name opens the options; its target covers the icon and both text lines. */
 :root .cast-device-toggle {display:inline;min-width:0;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer;}
 .cast-device-toggle::after {content:"";position:absolute;inset:-2px auto -2px 0;width:calc(100% - var(--cast-connect-width, 96px));border-radius:12px;}

@@ -57,7 +57,7 @@ body {
   color: var(--ink);
   font-family: var(--font-display);
   font-size: clamp(52px, 48vh, 62px);
-  font-weight: 800;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 0.9;
   letter-spacing: -0.06em;

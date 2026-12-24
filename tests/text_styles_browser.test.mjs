@@ -1,6 +1,6 @@
 // Text uses the sizes and line heights of one table (AGENTS.md §5.3). This
 // reads every text of the Host and the Remote, hidden pages too, so that a new
-// size or a fractional line height is named here.
+// size, weight or a fractional line height is named here.
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import path from 'node:path';
@@ -42,21 +42,24 @@ test('text keeps to one table of sizes and line heights', {skip: process.platfor
     const page = await context.newPage();
     await page.goto(host.base + url);
     await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
-    const {count, odd} = await page.evaluate(([styles, other]) => {
+    const {count, odd, weights} = await page.evaluate(([styles, other]) => {
       setLanguage('zh');
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), odd = {};
       let count = 0;
+      const weights = new Set();
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const text = node.textContent.trim(), parent = node.parentElement;
+        if (text && !parent.closest('script, style, option, #play-stats')) weights.add(getComputedStyle(parent).fontWeight);
         if (!/\p{L}{2}/u.test(text) || parent.closest('script, style, option') || parent.closest(other.join())) continue;
         const style = getComputedStyle(parent), key = `${style.fontSize}/${style.lineHeight}`;
         count++;
         if (!styles.includes(key)) odd[`${parent.id ? '#' + parent.id : '.' + (parent.className || parent.parentElement.className || parent.parentElement.id)} ${text.slice(0, 16)}`] = key;
       }
-      return {count, odd};
+      return {count, odd, weights: [...weights].sort()};
     }, [STYLES, OTHER]);
     assert.ok(count > 80, `${platform}: ${count}`);
     assert.deepEqual(odd, {}, `${platform}: use a style of the table, or name the exception in this test`);
+    assert.deepEqual(weights, ['400', '700'], platform);
     await context.close();
   }));
 });

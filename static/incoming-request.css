@@ -19,7 +19,7 @@
   backdrop-filter: blur(18px) saturate(1.12);
   color: var(--ink);
   font-size: clamp(15px, 1.5vw, 22px);
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.55;
   white-space: nowrap;
   overflow: hidden;
@@ -50,7 +50,7 @@
   background: var(--fullscreen-toast-label-bg, #ca5b3c);
   color: var(--fullscreen-toast-label-color, #fff);
   font-size: 0.76em;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: 0.04em;
 }
 

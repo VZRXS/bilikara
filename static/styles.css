@@ -486,7 +486,7 @@ p {
 }
 
 .selection-option-title {
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .selection-option-meta {
@@ -1357,7 +1357,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   justify-content: center;
   font-size: 12px;
   line-height: 1;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .tool-status-indicator.is-ready {
@@ -1588,7 +1588,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   box-shadow: var(--shadow);
   color: var(--ink);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 16px;
   letter-spacing: normal;
   text-align: left;
@@ -1652,7 +1652,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .cache-panel-version {
   font-size: 12px;
   color: var(--muted);
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0.02em;
   line-height: 1;
 }
@@ -1840,7 +1840,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   background: var(--panel);
   color: var(--accent-text);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 16px;
   white-space: nowrap;
 }
@@ -2707,7 +2707,7 @@ body.is-tauri-fullscreen-active {
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.3);
   font: inherit;
   font-size: clamp(16px, 2vw, 24px);
-  font-weight: 800;
+  font-weight: 700;
   cursor: pointer;
 }
 
@@ -2909,7 +2909,7 @@ body.is-tauri-fullscreen-active {
 
 .player-delay-heading {
   font-size: clamp(28px, 3.5vw, 42px);
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: 0.02em;
   color: var(--ink);
 }
@@ -2925,7 +2925,7 @@ body.is-tauri-fullscreen-active {
   background: var(--delay-countdown-bg);
   color: var(--accent-text);
   font-size: clamp(20px, 2.5vw, 32px);
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -2994,7 +2994,7 @@ body.is-tauri-fullscreen-active {
   align-self: center;
   overflow: hidden;
   font-size: clamp(22px, 2.8vw, 36px);
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.55;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -3031,7 +3031,7 @@ body.is-tauri-fullscreen-active {
 
 .player-delay-section-title {
   padding-top: 12px;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--accent-text);
   font-size: clamp(20px, 2.5vw, 30px);
 }
@@ -3072,7 +3072,7 @@ body.is-tauri-fullscreen-active {
   margin-top: auto;
   padding: 6px 16px;
   border-radius: 999px;
-  font-weight: 800;
+  font-weight: 700;
   background: rgba(255, 255, 255, 0.6);
   color: var(--ink);
   font-size: clamp(18px, 2.2vw, 26px);
@@ -3683,7 +3683,7 @@ select:disabled {
   background: var(--session-user-badge-bg);
   color: var(--session-user-badge-color);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
   cursor: grab;
@@ -3820,7 +3820,7 @@ select:disabled {
   color: var(--session-user-badge-color);
   box-shadow: none;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
   pointer-events: none;
@@ -3958,7 +3958,7 @@ select:disabled {
 .queue-count {
   font-family: var(--font-sans);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--muted);
 }
 
@@ -4317,7 +4317,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   max-width: min(100%, 520px);
   color: var(--muted);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 16px;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -4590,7 +4590,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   height: 36px;
   border-radius: 14px;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4632,7 +4632,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   max-width: 100%;
   color: var(--ink);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 20px;
   white-space: normal;
   overflow: hidden;
@@ -4918,7 +4918,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .follow-up-name {
   min-width: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5111,7 +5111,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   padding: 0 16px;
   border-radius: 999px;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
 }
@@ -5865,7 +5865,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   color: var(--muted);
   font-family: var(--font-display);
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   text-align: center;
@@ -6471,7 +6471,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 1.25;
 }
 
@@ -6642,7 +6642,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   padding: clamp(8px, 7cqi, 18px);
   color: #fff;
   font-size: clamp(18px, 13cqi, 34px);
-  font-weight: 800;
+  font-weight: 700;
   text-align: left;
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
 }
@@ -6698,7 +6698,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   padding: 8px;
   color: var(--ink);
   font-size: 17px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.15;
   text-align: center;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.76);
@@ -10377,7 +10377,7 @@ body.is-presentation-stage-only .left-column {
 
 .queue-count {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .session-user-form {
@@ -11521,7 +11521,7 @@ body.is-tauri-fullscreen-active .left-column {
 }
 
 .ear-monitor-host-state {
-  font-weight: 500;
+  font-weight: 400;
 }
 .ear-monitor-host-state[hidden] { display: none; }
 
@@ -12000,7 +12000,7 @@ body.is-presentation-control-host .presentation-host-controls {
   fill: currentColor;
   font-family: inherit;
   font-size: 7px;
-  font-weight: 760;
+  font-weight: 700;
   stroke: none;
 }
 
@@ -12156,7 +12156,7 @@ body.is-presentation-control-host .presentation-host-controls {
   margin-top: 3px;
   color: var(--muted);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 16px;
   overflow-wrap: anywhere;
 }

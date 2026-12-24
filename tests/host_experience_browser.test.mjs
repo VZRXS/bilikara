@@ -2554,7 +2554,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
           assert.equal(paints.first.contextPosition === 'absolute', appearance === 'badge');
           for (const paint of [paints.first, paints.second]) {
             assert.ok(paint.contrast >= 4.5, `${theme} ${color} ${appearance}: ${JSON.stringify(paint)}`);
-            if (appearance === 'text') assert.equal(paint.weight, '600');
+            if (appearance === 'text') assert.equal(paint.weight, '700');
           }
         }
         if (!remote) await page.locator('#work-rail-settings').click();

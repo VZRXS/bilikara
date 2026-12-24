@@ -430,7 +430,7 @@ h1 {
   justify-content: center;
   font-size: 12px;
   line-height: 1;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .tool-status-indicator.is-ready {
@@ -828,7 +828,7 @@ h1 {
   max-width: 100%;
   color: var(--accent-text);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 16px;
   justify-self: stretch;
   text-align: center;
@@ -1739,7 +1739,7 @@ h1 {
   fill: currentColor;
   font-family: inherit;
   font-size: 7px;
-  font-weight: 760;
+  font-weight: 700;
   stroke: none;
 }
 
@@ -2482,7 +2482,7 @@ select:disabled {
 .list-count {
   color: var(--muted);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 20px;
   white-space: nowrap;
 }
@@ -3347,7 +3347,7 @@ select:disabled {
   padding: 6px 10px;
   border-radius: 999px;
   background: rgba(255, 250, 244, 0.78);
-  font-weight: 800;
+  font-weight: 700;
   text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4051,7 +4051,7 @@ body.remote-identity-modal-open {
   border-radius: 10px;
   color: var(--ink);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 16px;
   letter-spacing: normal;
   text-align: left;
@@ -4245,7 +4245,7 @@ body.remote-identity-modal-open {
   overflow: hidden;
   color: var(--ink);
   font-size: 16px;
-  font-weight: 760;
+  font-weight: 700;
   line-height: 24px;
   white-space: nowrap;
 }
@@ -4403,7 +4403,7 @@ body.remote-identity-modal-open {
   overflow: hidden;
   color: var(--muted);
   font-size: 12px;
-  font-weight: 760;
+  font-weight: 700;
   letter-spacing: 0.08em;
   line-height: 16px;
   text-overflow: ellipsis;

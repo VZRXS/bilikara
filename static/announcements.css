@@ -11,7 +11,7 @@
 #announcements-modal .announcement-card:is(:has(> #announcements-content:empty), :where([data-legacy-has~="r12"])) { grid-template-rows: auto auto; }
 #announcements-modal .selection-modal-head { display: flex; justify-content: space-between; gap: 16px; margin: 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 #announcements-close { flex-shrink: 0; }
-#announcements-status { margin: 0; color: var(--accent); font-size: 14px; font-weight: 500; line-height: 20px; }
+#announcements-status { margin: 0; color: var(--accent); font-size: 14px; font-weight: 400; line-height: 20px; }
 #announcements-status:empty { display: none; }
 /* Native classic scrollbars reserve width only when this content overflows. */
 #announcements-content { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-gutter: auto; padding-right: 4px; }
@@ -23,7 +23,7 @@
 .announcement-item h3 { font-size: 16px; line-height: 24px; margin: 0; }
 .announcement-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; line-height: 18px; color: var(--muted); }
 .announcement-kind { border-radius: 999px; padding: 2px 8px; background: var(--btn-secondary-bg); color: var(--muted); }
-.is-active-notice .announcement-kind { color: var(--accent); font-weight: 600; }
+.is-active-notice .announcement-kind { color: var(--accent); font-weight: 700; }
 .announcement-detail { margin: 0; }
 .announcement-markdown { font-size: 14px; line-height: 20px; }
 .announcement-markdown p { white-space: pre-line; margin: 10px 0; }

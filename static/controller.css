@@ -80,7 +80,7 @@ body.is-cursor-hidden * {
 .presentation-output-empty p {
   margin: 0;
   font-size: clamp(17px, 2.2vw, 28px);
-  font-weight: 650;
+  font-weight: 700;
 }
 
 .presentation-output-control {
