@@ -798,7 +798,7 @@ pub(super) async fn serve(
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let mut file = tokio::fs::File::open(lease.path())
         .await
-        .map_err(|_| ApiError::new(500, "ear_read", "无法读取耳返音轨"))?;
+        .map_err(|_| ApiError::new(500, "ear_read", "无法读取垫音音轨"))?;
     let length = lease.summary.bytes;
     let (start, end, partial) =
         match files::byte_range(headers.get("range").and_then(|v| v.to_str().ok()), length) {

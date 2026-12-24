@@ -544,7 +544,7 @@ pub(super) fn capture(
     let mut local_usernames = snapshot.session_users;
     local_usernames.extend(local_account_names());
     // Copy diagnostics renders runtime facts in Markdown too; browser facts in
-    // environment.json alone would be absent from the clipboard report.
+    // system.json alone would be absent from the clipboard report.
     let mut frontend = json!({
         "playback":system["browser"]["playback"],
         "volume_controls":system["browser"]["volume_controls"],

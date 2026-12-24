@@ -292,7 +292,7 @@ test('assembled Linux shell plays, seeks and advances songs on the native GStrea
       `video frame composited beneath the WebView at ${expectedVideo.toFixed(2)} s: ${JSON.stringify(shown)}`);
     assert.ok(monitor.describe().origin <= playing.at - 500, 'the sink monitor was recording before Play');
     assert.equal(heard, 1, 'the sink plays track second 1 at 1.5 s');
-    // The repository's virtual synchronization gate is 80 ms (round-a-validation.md).
+    // The repository's virtual synchronization gate is 80 ms (scripts/validate-media-timing.mjs).
     assert.ok(startSyncMs !== null && Math.abs(startSyncMs) <= 80, `audio follows the engine clock: ${startSyncMs} ms`);
     assert.ok(startOnset !== null && startOnset >= -50 && startOnset <= 300, `sound starts with Play: ${startOnset} ms`);
 

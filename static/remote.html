@@ -124,7 +124,7 @@
                     <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="ktv-menu-guidance" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
                     <span class="remote-tooltip-bubble" id="ktv-menu-guidance" role="tooltip" data-i18n="ktv.remoteGuide">图片只在本机识别，不会上传。</span>
                   </span>
-                  <button type="button" id="ktv-menu-scan" class="ghost-button settings-tool-button" data-i18n="ktv.scan">扫描房间二维码</button>
+                  <button type="button" id="ktv-menu-scan" class="ghost-button settings-tool-button" data-i18n="ktv.scan">扫描二维码</button>
                 </div>
                 <p id="ktv-menu-recovery" data-i18n="ktv.recoveryGuide" hidden></p>
                 <button type="button" id="ktv-menu-resume" class="ghost-button" data-i18n="ktv.requestResume" hidden>请求恢复上次授权</button>
@@ -254,7 +254,7 @@
             />
             <div class="action-row request-action-row">
               <button type="submit" class="primary-button" data-i18n="request.submit">点歌</button>
-              <button type="button" id="add-next-button" class="secondary-button" data-i18n="request.next">顶歌到下一首</button>
+              <button type="button" id="add-next-button" class="secondary-button" data-i18n="request.next">顶歌</button>
             </div>
           </form>
         </section>
@@ -490,11 +490,11 @@
             <label for="history-export-source" data-i18n="history.exportRange">导出范围</label>
             <span class="info-trigger-wrap">
               <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="history-export-source-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-              <span id="history-export-source-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="history.exportRangeHint">本场记录为本次启动后已播放的歌曲，历史记录为累积点歌历史</span>
+              <span id="history-export-source-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="history.exportRangeHint">本场记录：本场已播放的歌曲。全部历史：累计的点歌历史。</span>
             </span>
           </div>
           <select id="history-export-source" class="history-export-source" aria-label="导出范围" data-i18n-aria-label="history.exportRange">
-            <option value="played" data-i18n="history.playedSource">导出本场</option>
+            <option value="played" data-i18n="history.playedSource">本场记录</option>
             <option value="history" data-i18n="history.allSource">全部历史</option>
           </select>
           </div>
@@ -554,7 +554,7 @@
             <h3 id="gatcha-candidate-title" data-i18n="gatcha.titleLoading">歌曲标题加载中...</h3>
           </div>
           <div class="action-row gatcha-actions">
-            <button type="button" id="gatcha-confirm-button" class="primary-button" data-i18n="gatcha.confirm">确认点歌</button>
+            <button type="button" id="gatcha-confirm-button" class="primary-button" data-i18n="gatcha.confirm">确定点歌</button>
             <button type="button" id="gatcha-retry-button" class="secondary-button" data-i18n="gatcha.retry">重新再来</button>
           </div>
         </div>
@@ -1070,7 +1070,7 @@
                         aria-describedby="remote-key-shift-info" data-i18n-aria-label="common.moreInfo"
                         aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
                       <div class="remote-tooltip-bubble" id="remote-key-shift-info" role="tooltip"
-                        data-i18n="player.keyShiftHint">调整当前播放歌曲的音调，切歌时会自动复位。</div>
+                        data-i18n="player.keyShiftHint">调整歌曲的音调，切歌时自动复位。</div>
                     </div>
                   </div>
                 </div>
@@ -1235,7 +1235,7 @@
             <span class="remote-tooltip-bubble" id="ktv-transport-info" role="tooltip">
               <span data-i18n="ktv.remoteGuide"></span>
               <span id="ktv-connection-detail"></span>
-              <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。</span>
+              <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。仅在你信任的网络中使用；图片不会上传。</span>
             </span>
           </span>
         </div>
@@ -1265,12 +1265,12 @@
         <a id="ktv-qr-web-open" class="primary-button" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="qr.open">打开链接</a>
       </div>
       <div id="ktv-authorization" hidden>
-        <p id="ktv-wechat-help" data-i18n="ktv.wechatHelp">请复制官方授权链接，在微信中打开并完成授权。返回本页后检查连接。普通浏览器不能保证拉起微信。</p>
+        <p id="ktv-wechat-help" data-i18n="ktv.wechatHelp">复制官方链接，在微信完成授权后返回并检查。本地局域网断线后请重新申请并扫码；公网连接可单独申请恢复，仍须 Host 批准。普通浏览器不保证拉起微信。</p>
         <input id="ktv-authorization-url" type="text" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" aria-label="官方微信授权链接" />
         <div class="ktv-actions">
           <button type="button" id="ktv-copy-authorization" class="ghost-button" data-i18n="purek.authorize">复制微信授权链接</button>
           <button type="button" id="ktv-load-authorization" class="ghost-button" data-i18n="ktv.loadAuthorization" hidden>获取官方授权链接</button>
-          <a id="ktv-open-wechat" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="ktv.openWeChat" hidden>打开官方授权页</a>
+          <a id="ktv-open-wechat" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="ktv.openWeChat" hidden>在微信中打开官方授权页</a>
           <button type="button" id="ktv-share-authorization" class="ghost-button" data-i18n="ktv.shareWeChat" hidden>分享至微信（如可用）</button>
         </div>
       </div>

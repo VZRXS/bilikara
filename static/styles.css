@@ -12190,12 +12190,8 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) .native-alpha-
   font-size: 12px;
   line-height: 16px;
 }
-html[data-native-host="true"]:not([data-host-platform="desktop"]) .native-alpha-notice > [data-i18n="mobile.betaLabel"] {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
+/* An iPhone goes on playing when it is locked; see Playback & downloads. */
+html[data-host-platform="ios"] .native-alpha-notice > [data-i18n="mobile.betaNotice"] { display: none; }
 /* These desktop-only/deferred capabilities remain unavailable on Android.
    Keep the shared UI and supported queue/player/login controls intact. */
 html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(

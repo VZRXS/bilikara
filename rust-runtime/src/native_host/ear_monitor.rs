@@ -196,7 +196,7 @@ impl ClockRequests {
 }
 
 fn busy() -> ApiError {
-    ApiError::new(429, "ear_monitor_busy", "耳返请求较多，请稍后重试")
+    ApiError::new(429, "ear_monitor_busy", "垫音请求较多，请稍后重试")
 }
 
 fn lan_address(address: IpAddr) -> bool {
@@ -227,14 +227,14 @@ fn authorize_clock(
         return Err(ApiError::new(
             403,
             "ear_monitor_disabled",
-            "Host 已关闭局域网耳返",
+            "Host 已关闭耳机原唱垫音",
         ));
     }
     if !lan_address(address) {
         return Err(ApiError::new(
             403,
             "ear_monitor_unavailable",
-            "耳返仅限局域网使用",
+            "耳机原唱垫音仅限局域网使用",
         ));
     }
     app.native()
@@ -361,7 +361,7 @@ fn identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 fn unavailable() -> ApiError {
-    ApiError::new(403, "ear_monitor_unavailable", "耳返仅限局域网使用")
+    ApiError::new(403, "ear_monitor_unavailable", "耳机原唱垫音仅限局域网使用")
 }
 fn authorize_audio(
     app: &AppState,
@@ -587,10 +587,10 @@ pub(super) async fn route(
                 .map_err(|_| ApiError::new(408, "timeout", "请求接收超时"))?
                 .map_err(|_| ApiError::invalid("设置请求过大"))?;
         let body: Value =
-            serde_json::from_slice(&bytes).map_err(|_| ApiError::invalid("无效的耳返设置"))?;
+            serde_json::from_slice(&bytes).map_err(|_| ApiError::invalid("无效的垫音设置"))?;
         let enabled = body["enabled"]
             .as_bool()
-            .ok_or_else(|| ApiError::invalid("缺少耳返开关状态"))?;
+            .ok_or_else(|| ApiError::invalid("缺少垫音开关状态"))?;
         let snapshot = state_task(move |app| {
             app.native_authorize(&identity, true)?;
             app.native_execute(crate::app_state::AppStateRequest::SetEarMonitorEnabled {
@@ -631,7 +631,7 @@ pub(super) async fn route(
         || path.starts_with("/api/ear-monitor/original/"))
         || !matches!(*request.method(), Method::GET | Method::HEAD)
     {
-        return Err(ApiError::new(404, "not_found", "耳返接口不存在"));
+        return Err(ApiError::new(404, "not_found", "垫音接口不存在"));
     }
     let auth = identity.clone();
     state_task(move |app| authorize_audio(app, &auth, address)).await?;

@@ -81,7 +81,7 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     const button = page.locator('#network-status-button');
     await button.waitFor();
     await page.locator('#network-status.is-pinned').waitFor();
-    assert.match(await page.locator('#network-status-advice').innerText(), /Host 热点/);
+    assert.match(await page.locator('#network-status-advice').innerText(), /Host 的热点/);
     assert.match(await page.locator('#network-status-readings').innerText(), /310 ms/);
     const geometry = async () => {
       const result = await button.evaluate(node => {
