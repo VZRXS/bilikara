@@ -1929,6 +1929,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   gap: 4px 8px;
 }
 #network-diagnostics-row .cache-preview-field { width: 100%; justify-content: space-between; }
+#background-playback-settings:not([hidden]) { display: flex; align-items: center; min-height: 44px; }
+#background-playback-settings .cache-preview-field { flex: 1 1 auto; min-width: 0; justify-content: space-between; white-space: normal; }
+#background-playback-settings .cache-advanced-info { flex: none; margin-inline-start: 6px; }
 #performance-diagnostics-row:not([hidden]) {
   flex-wrap: wrap;
   border-top: 1px solid var(--line);

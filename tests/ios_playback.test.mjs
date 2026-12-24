@@ -166,7 +166,7 @@ test('pending WebKit play promises require actual current-attempt decoder progre
   }
 });
 
-test('iOS audio setup uses playback policy without activating on launch or enabling background execution',()=>{
+test('iOS audio setup uses playback policy without activating on launch; sound is the only background mode',()=>{
   const audio=readFileSync(new URL('../src-tauri/src/ios_audio.rs',import.meta.url),'utf8');
   assert.match(audio,/AVAudioSessionCategoryPlayback/);
   assert.match(audio,/setCategory_error/);
@@ -179,5 +179,6 @@ test('iOS audio setup uses playback policy without activating on launch or enabl
   assert.equal(config.bundle.iOS.minimumSystemVersion,'15.0','Xcode 27 supported deployment floor, not device acceptance');
   assert.ok(config.bundle.iOS.frameworks.includes('AVFAudio'),'Rust staticlib dependencies must also be linked by the native Xcode target');
   const plist=readFileSync(new URL('../src-tauri/Info.ios.plist',import.meta.url),'utf8');
-  assert.doesNotMatch(plist,/UIBackgroundModes|NSMicrophoneUsageDescription/);
+  assert.doesNotMatch(plist,/NSMicrophoneUsageDescription/);
+  assert.deepEqual(plist.match(/<key>UIBackgroundModes<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1].match(/(?<=<string>)[^<]+/g),['audio'],'a locked phone plays its song on');
 });

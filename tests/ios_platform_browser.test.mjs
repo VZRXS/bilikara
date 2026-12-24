@@ -31,6 +31,8 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
         } else if (request.action === 'native-media') {
           // The shell answers every native-media request; this is its reply without a native stage.
           queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
+        } else if (request.action === 'background-playback') {
+          queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:true,data:{active:request.active}}));
         } else if (request.id > 0) iosNativeRequests.push(request);}}}};
     });
     const source = readFileSync(new URL('../static/ios-platform.js', import.meta.url), 'utf8');

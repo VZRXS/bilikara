@@ -50,10 +50,11 @@ class IosManifestTests(unittest.TestCase):
                 "UISceneDelegateClassName": "TaoSceneDelegate",
             }])
 
-    def test_scanning_requests_camera_without_recording_or_background_privileges(self):
+    def test_scanning_requests_camera_without_recording_and_only_sound_runs_in_the_background(self):
         self.assertTrue(self.manifest["NSCameraUsageDescription"].strip())
         self.assertNotIn("NSMicrophoneUsageDescription", self.manifest)
-        self.assertNotIn("UIBackgroundModes", self.manifest)
+        # A locked phone plays its song on; nothing else runs in the background.
+        self.assertEqual(self.manifest["UIBackgroundModes"], ["audio"])
         self.assertEqual(self.manifest["CFBundleDisplayName"], "bilikara")
 
 

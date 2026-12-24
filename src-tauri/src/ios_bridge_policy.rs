@@ -92,6 +92,7 @@ impl Request {
                     | "cancel"
                     | "set-player-fullscreen"
                     | "dim-screen"
+                    | "background-playback"
                     | "document"
                     | "retire"
                     | "sync-dock"
@@ -187,7 +188,7 @@ impl Request {
                         .as_deref()
                         .is_some_and(|value| release_page_url(value).is_some())
             }
-            "set-player-fullscreen" | "dim-screen" => {
+            "set-player-fullscreen" | "dim-screen" | "background-playback" => {
                 request.active.is_some() && request.url.is_none()
             }
             _ => request.active.is_none() && request.url.is_none(),
@@ -985,6 +986,8 @@ mod tests {
         assert!(!session.accept(&parsed(&retire)));
         let mut dim = base.clone();
         dim["action"] = serde_json::json!("dim-screen");
+        assert!(Request::parse(&dim.to_string()).is_ok());
+        dim["action"] = serde_json::json!("background-playback");
         assert!(Request::parse(&dim.to_string()).is_ok());
         dim.as_object_mut().unwrap().remove("active");
         assert!(Request::parse(&dim.to_string()).is_err());

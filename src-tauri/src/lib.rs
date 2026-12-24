@@ -62,6 +62,8 @@ mod ios;
 mod ios_audio;
 #[cfg(target_os = "ios")]
 mod ios_back_gesture;
+#[cfg(target_os = "ios")]
+mod ios_background;
 #[cfg(any(target_os = "ios", test))]
 mod ios_bridge_policy;
 #[cfg(target_os = "ios")]

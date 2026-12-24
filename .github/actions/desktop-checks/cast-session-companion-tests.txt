@@ -18,6 +18,7 @@ native_host::cast_session::tests::android_output::android_output_stop_http_error
 native_host::cast_session::tests::android_output::android_output_stop_soap_fault_preserves_room_and_local_resume
 native_host::cast_session::tests::android_output::android_output_stop_timeout_preserves_room_and_local_resume
 native_host::cast_session::tests::android_output::android_purek_output_retains_registration_and_disconnect_awaits_release
+native_host::cast_session::tests::background::a_locked_phone_sings_on_and_hands_the_song_back
 native_host::cast_session::tests::endpoint::bind_failures_exhaust_retries_and_wait_for_network
 native_host::cast_session::tests::endpoint::file_pause_rebinds_without_play
 native_host::cast_session::tests::endpoint::initial_bind_failure_is_a_local_endpoint_error
