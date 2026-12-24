@@ -178,6 +178,8 @@ async function openRemote(t,{language='zh',mode='lan',hostReply=defaultReply,cam
 async function remoteCard(page,language){
   await page.waitForFunction(()=>!document.getElementById('ktv-qr-web').hidden,null,{timeout:15000});
   await page.waitForFunction(()=>!document.querySelector('#ktv-remote-modal [aria-busy="true"]'));
+  // Measure the settled dialog, not its opening motion.
+  await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));
   const card=await page.locator('#ktv-qr-web').evaluate(node=>{
     const open=node.querySelector('#ktv-qr-web-open'),r=open.getBoundingClientRect();
     return {visible:node.getBoundingClientRect().height>0,text:node.innerText,href:open.getAttribute('href'),target:open.target,rel:open.rel,

@@ -2176,7 +2176,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 }
 
 /* Related browse back actions share one role across Host and Remote. */
-:root :is(.tag-browser-back, .android-settings-back, #follow-browse-back, #favlist-browse-back, #catalog-advanced-back, #sources-follow-back) {
+:root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #catalog-advanced-back, #sources-follow-back) {
   height: var(--host-control-height, 44px);
   min-height: var(--host-control-height, 44px);
   padding: 0 14px;

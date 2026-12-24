@@ -121,7 +121,6 @@ const focusCalls = [];
 const elements = {
   remoteConnectionIndicator: element(),
   remoteConnectionStatusValue: element(),
-  remoteConnectionStatusText: element(),
   remoteMenuToggle: {
     ...element(),
     focus(options) { focusCalls.push(options); },
@@ -131,11 +130,9 @@ const elements = {
   remoteQrContent: element(),
   remoteSettingsToggle: element(),
   remoteSettingsContent: element(),
-  remoteConnectionStatusIndicator: element(),
-  remoteConnectionStatusTrigger: element(),
 };
 function t(key, replacements = {}) {
-  return key === "remote.menuLabel" || key === "remote.connectionIndicatorLabel"
+  return key === "remote.menuLabel"
     ? \`menu:\${replacements.status}\`
     : key;
 }
@@ -183,12 +180,13 @@ assert.ok(!contains("点歌台", header));
 assert.ok(!contains(">Remote<", header));
 assert.deepEqual(countOccurrences(header, "class=\"remote-menu-toggle\""), 1);
 assert.deepEqual(countOccurrences(header, "class=\"remote-menu-icon\""), 1);
-assert.deepEqual(countOccurrences(header, "class=\"tool-status-indicator is-loading\""), 2);
+assert.deepEqual(countOccurrences(header, "class=\"tool-status-indicator is-loading\""), 1);
 assert.deepEqual(countOccurrences(header, "class=\"remote-menu-section-toggle-chevron\""), 3);
 assert.deepEqual(countOccurrences(header, "class=\"remote-info-button"), 1);
-assert.ok(contains("id=\"remote-connection-status-trigger\"", header));
-assert.ok(contains("aria-describedby=\"remote-connection-status-text\"", header));
-assert.ok(contains("data-i18n-aria-label=\"remote.connectionIndicatorLabel\"", header));
+// The connection is told by the menu button and beside Phone access, not in a row of its own.
+assert.ok(sourceIndex(header, "id=\"remote-qr-toggle\"") < sourceIndex(header, "id=\"remote-connection-status-value\""));
+assert.ok(sourceIndex(header, "id=\"remote-connection-status-value\"") < sourceIndex(header, "id=\"remote-menu-reconnect\""));
+assert.ok(sourceIndex(header, "id=\"remote-menu-reconnect\"") < sourceIndex(header, "id=\"remote-qr-content\""));
 assert.ok(contains("aria-hidden=\"true\"", header));
 for (const obsolete_id of iterableValues(["display-settings-toggle", "display-settings-popover", "remote-qr-control", "remote-qr-popover", "remote-qr-popover-close", "remote-mini-qr-image", "remote-mini-qr-placeholder", "player-control-hint", "remote-layout-summary"])) {
 assert.ok(!contains(("id=\"" + String(obsolete_id) + "\""), this.markup));
@@ -200,7 +198,7 @@ assert.ok(!contains(("class=\"" + String(obsolete_class) + "\""), this.markup));
 async test_unified_menu_contains_status_settings_and_inline_qr_content() {
 let panel, required_id;
 panel = this.markup.match(new RegExp("<div\\s+id=\"remote-menu-panel\".*?</div>\\s*</div>\\s*</header>","s"))[0];
-for (const required_id of iterableValues(["remote-connection-status-row", "remote-connection-status-indicator", "remote-connection-status-trigger", "remote-connection-status-value", "remote-connection-status-text", "remote-settings-toggle", "remote-settings-content", "language-switch", "theme-switch", "remote-qr-toggle", "remote-qr-content", "remote-popover-qr-image", "remote-popover-url-link", "remote-popover-url-hint"])) {
+for (const required_id of iterableValues(["remote-connection-status-value", "remote-menu-reconnect", "remote-settings-toggle", "remote-settings-content", "language-switch", "theme-switch", "remote-qr-toggle", "remote-qr-content", "remote-popover-qr-image", "remote-popover-url-link", "remote-popover-url-hint"])) {
 assert.ok(contains(("id=\"" + String(required_id) + "\""), panel));
 }
 assert.ok(contains("data-i18n=\"top.language\"", panel));
@@ -210,7 +208,7 @@ assert.ok(contains("aria-controls=\"remote-qr-content\"", panel));
 assert.ok(contains("aria-controls=\"remote-settings-content\"", panel));
 assert.ok(contains("aria-expanded=\"false\"", panel));
 assert.deepEqual(countOccurrences(panel, "class=\"remote-menu-section-toggle\""), 3);
-assert.ok(sourceIndex(panel, "data-i18n=\"settings.appearance\"") < sourceIndex(panel, "id=\"ktv-menu-title\""));
+assert.ok(sourceIndex(panel, "id=\"ktv-menu-title\"") < sourceIndex(panel, "data-i18n=\"settings.appearance\""));
 assert.ok(contains("aria-controls=\"ktv-menu-content\"", panel));
 assert.deepEqual(countOccurrences(panel, "class=\"remote-menu-setting-label-row\""), 2);
 assert.ok(sourceIndex(panel, "data-i18n=\"top.mobileRemote\"") < sourceIndex(panel, "data-i18n=\"settings.appearance\""));
@@ -221,7 +219,7 @@ assert.ok(!contains("id=\"remote-layout-summary\"", panel));
 assert.ok(!contains("class=\"remote-menu-setting-hint\"", panel));
 assert.ok(!contains("class=\"remote-menu-section-action\"", panel));
 },
-async test_connection_status_uses_the_same_indicator_and_localized_bubble() {
+async test_connection_state_is_told_by_the_menu_button_and_beside_phone_access() {
 let result;
 result = (await this.run_node(`
 // Header-only fixture: the resident ear-monitor UI is outside this extraction.
@@ -229,52 +227,42 @@ function setRemoteEarMonitorConnected() {}
 renderRemoteConnectionStatus();
 const initial = {
   triggerPhase: elements.remoteConnectionIndicator.dataset.connectionPhase,
-  statusPhase: elements.remoteConnectionStatusIndicator.dataset.connectionPhase,
+  statePhase: elements.remoteConnectionStatusValue.dataset.phase,
   triggerGlyph: elements.remoteConnectionIndicator.textContent,
-  statusGlyph: elements.remoteConnectionStatusIndicator.textContent,
   visibleStatusText: elements.remoteConnectionStatusValue.textContent,
-  statusText: elements.remoteConnectionStatusText.textContent,
-  statusLabel: elements.remoteConnectionStatusTrigger.attributes["aria-label"],
+  menuLabel: elements.remoteMenuToggle.attributes["aria-label"],
 };
 setRemoteConnectionPhase("connected");
 const connected = {
   triggerPhase: elements.remoteConnectionIndicator.dataset.connectionPhase,
-  statusPhase: elements.remoteConnectionStatusIndicator.dataset.connectionPhase,
+  statePhase: elements.remoteConnectionStatusValue.dataset.phase,
   triggerGlyph: elements.remoteConnectionIndicator.textContent,
-  statusGlyph: elements.remoteConnectionStatusIndicator.textContent,
   visibleStatusText: elements.remoteConnectionStatusValue.textContent,
-  statusText: elements.remoteConnectionStatusText.textContent,
-  statusLabel: elements.remoteConnectionStatusTrigger.attributes["aria-label"],
+  menuLabel: elements.remoteMenuToggle.attributes["aria-label"],
 };
 setRemoteConnectionPhase("reconnecting");
 const reconnecting = {
   triggerPhase: elements.remoteConnectionIndicator.dataset.connectionPhase,
-  statusPhase: elements.remoteConnectionStatusIndicator.dataset.connectionPhase,
+  statePhase: elements.remoteConnectionStatusValue.dataset.phase,
   triggerGlyph: elements.remoteConnectionIndicator.textContent,
-  statusGlyph: elements.remoteConnectionStatusIndicator.textContent,
   visibleStatusText: elements.remoteConnectionStatusValue.textContent,
-  statusText: elements.remoteConnectionStatusText.textContent,
-  statusLabel: elements.remoteConnectionStatusTrigger.attributes["aria-label"],
+  menuLabel: elements.remoteMenuToggle.attributes["aria-label"],
 };
 setRemoteConnectionPhase("offline");
 console.log(JSON.stringify({ initial, connected, reconnecting, offline: {
   triggerPhase: elements.remoteConnectionIndicator.dataset.connectionPhase,
-  statusPhase: elements.remoteConnectionStatusIndicator.dataset.connectionPhase,
+  statePhase: elements.remoteConnectionStatusValue.dataset.phase,
   triggerGlyph: elements.remoteConnectionIndicator.textContent,
-  statusGlyph: elements.remoteConnectionStatusIndicator.textContent,
   visibleStatusText: elements.remoteConnectionStatusValue.textContent,
-  statusText: elements.remoteConnectionStatusText.textContent,
-  statusLabel: elements.remoteConnectionStatusTrigger.attributes["aria-label"],
+  menuLabel: elements.remoteMenuToggle.attributes["aria-label"],
 }}));
 `));
-assert.deepEqual(result["initial"], {["triggerPhase"]: "connecting", ["statusPhase"]: "connecting", ["triggerGlyph"]: "", ["statusGlyph"]: "", ["visibleStatusText"]: "remote.connectionConnecting", ["statusText"]: "remote.connectionConnecting", ["statusLabel"]: "menu:remote.connectionConnecting"});
-assert.deepEqual(result["connected"], {["triggerPhase"]: "connected", ["statusPhase"]: "connected", ["triggerGlyph"]: "", ["statusGlyph"]: "", ["visibleStatusText"]: "remote.connectionConnected", ["statusText"]: "remote.connectionConnected", ["statusLabel"]: "menu:remote.connectionConnected"});
-assert.deepEqual(result["reconnecting"], {["triggerPhase"]: "reconnecting", ["statusPhase"]: "reconnecting", ["triggerGlyph"]: "", ["statusGlyph"]: "", ["visibleStatusText"]: "remote.connectionReconnecting", ["statusText"]: "remote.connectionReconnecting", ["statusLabel"]: "menu:remote.connectionReconnecting"});
+assert.deepEqual(result["initial"], {["triggerPhase"]: "connecting", ["statePhase"]: "connecting", ["triggerGlyph"]: "", ["visibleStatusText"]: "remote.connectionConnecting", ["menuLabel"]: "menu:remote.connectionConnecting"});
+assert.deepEqual(result["connected"], {["triggerPhase"]: "connected", ["statePhase"]: "connected", ["triggerGlyph"]: "", ["visibleStatusText"]: "remote.connectionConnected", ["menuLabel"]: "menu:remote.connectionConnected"});
+assert.deepEqual(result["reconnecting"], {["triggerPhase"]: "reconnecting", ["statePhase"]: "reconnecting", ["triggerGlyph"]: "", ["visibleStatusText"]: "remote.connectionReconnecting", ["menuLabel"]: "menu:remote.connectionReconnecting"});
 assert.deepEqual(result["offline"]["triggerGlyph"], "");
-assert.deepEqual(result["offline"]["statusGlyph"], "");
 assert.deepEqual(result["offline"]["visibleStatusText"], "remote.connectionOffline");
-assert.deepEqual(result["offline"]["statusText"], "remote.connectionOffline");
-assert.deepEqual(result["offline"]["statusLabel"], "menu:remote.connectionOffline");
+assert.deepEqual(result["offline"]["menuLabel"], "menu:remote.connectionOffline");
 },
 async test_menu_toggle_and_qr_section_restore_focus_without_body_lock() {
 let result;
@@ -319,13 +307,11 @@ assert.ok(hasContent(result["closed"]["settingsHidden"]));
 assert.deepEqual(result["closed"]["focusCalls"], [{["preventScroll"]: true}]);
 },
 async test_remote_menu_matches_host_panel_primitives() {
-let _, attrs, chevron_contents, content, divider_elements, obsolete_variable, remote_chevron, remote_toggle, section_rule, status_rule;
+let _, attrs, chevron_contents, content, divider_elements, obsolete_variable, remote_chevron, remote_toggle, section_rule;
 (await this.assert_declaration_parity(".cache-panel", ".remote-menu-panel", ["top", "right", "width", "display", "flex-direction", "border-radius", "background", "border", "box-shadow", "backdrop-filter", "z-index"]));
 assert.deepEqual((await this._first_base_rule(this.styles, ".remote-menu-panel"))["-webkit-backdrop-filter"], "none");
 (await this.assert_declaration_parity(".cache-panel-divider", ".remote-menu-divider", ["height", "background", "margin"]));
 assert.deepEqual((await this._first_base_rule(this.styles, ".remote-menu-divider"))["flex"], "0 0 1px");
-(await this.assert_declaration_parity(".cache-panel-row", ".remote-menu-status-row", ["display", "justify-content", "gap"]));
-assert.deepEqual((await this._first_base_rule(this.styles, ".remote-menu-status-row"))["align-items"], "center");
 (await this.assert_declaration_parity(".cache-panel-menu-row", ".remote-menu-section-toggle", ["width", "display", "align-items", "justify-content", "background", "border", "padding", "cursor", "border-radius", "transition", "font-family"]));
 remote_toggle = (await this._first_base_rule(this.styles, ".remote-menu-section-toggle"));
 assert.deepEqual((await this._first_base_rule(this.styles, ".remote-menu-panel"))["padding"], "8px 16px");
@@ -338,7 +324,7 @@ assert.doesNotMatch(this.styles, new RegExp("\\.remote-menu-section-toggle:(?:ac
 remote_chevron = (await this._first_base_rule(this.styles, ".remote-menu-section-toggle-chevron"));
 assert.deepEqual(remote_chevron["flex"], "0 0 6px");
 divider_elements = Array.from(Array.from(iterableValues(this.elements)) .filter(([_, attrs]) => (contains("remote-menu-divider", words((Object.hasOwn(attrs, "class") ? attrs["class"] : "")))))).map(([_, attrs]) => attrs);
-assert.deepEqual(divider_elements.length, 3);
+assert.deepEqual(divider_elements.length, 2);
 assert.ok(hasContent(Array.from(Array.from(iterableValues(divider_elements))).map((attrs) => (((Object.hasOwn(attrs, "aria-hidden") ? attrs["aria-hidden"] : null) === "true"))).every(Boolean)));
 chevron_contents = Array.from(this.markup.matchAll(new RegExp("<span class=\"remote-menu-section-toggle-chevron\" aria-hidden=\"true\">(.*?)</span>","gs")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
 assert.deepEqual(chevron_contents.length, 3);
@@ -347,9 +333,6 @@ section_rule = (await this._first_base_rule(this.styles, ".remote-menu-section")
 assert.deepEqual(section_rule["min-height"], "0");
 assert.deepEqual(section_rule["box-shadow"], "none");
 assert.doesNotMatch(this.styles, new RegExp("\\.remote-menu-section \\+ \\.remote-menu-section\\s*\\{",""));
-status_rule = (await this._first_base_rule(this.styles, ".remote-menu-status-row"));
-assert.deepEqual(status_rule["min-height"], "44px");
-assert.ok(!contains("border-bottom", status_rule));
 for (const obsolete_variable of iterableValues(["--remote-menu-bg", "--remote-menu-border", "--remote-menu-shadow"])) {
 assert.ok(!contains(obsolete_variable, this.styles));
 }
@@ -357,7 +340,7 @@ assert.ok(!contains("styles.css", this.markup));
 assert.deepEqual((await this._first_base_rule(this.host_styles, ".cache-panel")), {["position"]: "absolute", ["top"]: "calc(100% + 12px)", ["right"]: "0", ["width"]: "min(340px, calc(100vw - 32px))", ["display"]: "flex", ["flex-direction"]: "column", ["gap"]: "14px", ["padding"]: "16px", ["border-radius"]: "20px", ["background"]: "var(--settings-panel-bg)", ["border"]: "var(--settings-panel-border)", ["box-shadow"]: "var(--shadow)", ["backdrop-filter"]: "none", ["z-index"]: "120"});
 },
 async test_connection_indicator_and_motion_contract_are_remote_local() {
-let action, brand_rule, expanded_trigger_rule, header_rule, icon_rule, identity_action, mode_button_rule, obsolete_property, queue_action, reduced_motion, shell_rule, status_opacity_rule, transport, trigger_rule;
+let action, brand_rule, expanded_trigger_rule, header_rule, icon_rule, identity_action, mode_button_rule, obsolete_property, queue_action, reduced_motion, shell_rule, transport, trigger_rule;
 assert.ok(!contains(".hero-card", this.styles));
 assert.ok(!contains(".player-control-hint", this.styles));
 assert.ok(!contains(".count-chip", this.styles));
@@ -402,8 +385,6 @@ assert.ok(!contains("border-color: transparent", expanded_trigger_rule));
 assert.ok(contains(".remote-menu-section-toggle", this.styles));
 assert.ok(contains(".remote-menu-section-toggle-chevron", this.styles));
 assert.ok(contains(".remote-menu-panel .remote-tooltip-bubble", this.styles));
-status_opacity_rule = this.styles.match(new RegExp("\\.remote-menu-status-info \\.remote-info-button\\s*\\{([^}]*)\\}",""))[1];
-assert.ok(contains("opacity: 1", status_opacity_rule));
 assert.ok(contains("max-height: var(--remote-menu-available-height, calc(calc(var(--legacy-vh, 1dvh) * 100) - 68px));", this.styles));
 assert.ok(!contains("max-height: min(620px", this.styles));
 (await this.assert_declaration_parity(".cache-panel-label", ".remote-menu-setting-label", ["color", "font-size", "line-height", "letter-spacing", "text-transform"]));
@@ -504,7 +485,7 @@ assert.ok(hasContent(((contains("(", language[key])) || (contains("（", languag
 },
 async test_new_remote_strings_exist_in_all_languages() {
 let key, language, required, translations;
-required = ["remote.menuLabel", "remote.connectionStatusLabel", "remote.connectionIndicatorLabel", "remote.connectionConnecting", "remote.connectionReconnecting", "remote.connectionConnected", "remote.connectionOffline", "remote.connectionOfflineToast", "remote.openInBrowser", "remote.controlRejected", "remote.controlCommandFailed", "display.themeLight", "display.themeDark", "display.themeBlue"];
+required = ["remote.menuLabel", "remote.connectionConnecting", "remote.connectionReconnecting", "remote.connectionConnected", "remote.connectionOffline", "remote.connectionOfflineToast", "remote.openInBrowser", "remote.controlRejected", "remote.controlCommandFailed", "display.themeLight", "display.themeDark", "display.themeBlue"];
 for (const [language, translations] of iterableValues(Object.entries(this.translations["languages"]))) {
 for (const key of iterableValues(required)) {
 assert.ok(hasContent((Object.hasOwn(translations, key) ? translations[key] : null)), ("missing " + String(language) + ":" + String(key)));
@@ -524,7 +505,7 @@ assert.deepEqual(translations["remote.heroTitle"], expected_label);
 test("RemoteHeaderRefinementTest.test_pointer_focus_suppression_keeps_keyboard_navigation_and_menu_border", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_pointer_focus_suppression_keeps_keyboard_navigation_and_menu_border(); });
 test("RemoteHeaderRefinementTest.test_compact_header_has_one_unified_menu_trigger", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_compact_header_has_one_unified_menu_trigger(); });
 test("RemoteHeaderRefinementTest.test_unified_menu_contains_status_settings_and_inline_qr_content", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_unified_menu_contains_status_settings_and_inline_qr_content(); });
-test("RemoteHeaderRefinementTest.test_connection_status_uses_the_same_indicator_and_localized_bubble", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_connection_status_uses_the_same_indicator_and_localized_bubble(); });
+test("RemoteHeaderRefinementTest.test_connection_state_is_told_by_the_menu_button_and_beside_phone_access", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_connection_state_is_told_by_the_menu_button_and_beside_phone_access(); });
 test("RemoteHeaderRefinementTest.test_menu_toggle_and_qr_section_restore_focus_without_body_lock", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_menu_toggle_and_qr_section_restore_focus_without_body_lock(); });
 test("RemoteHeaderRefinementTest.test_remote_menu_matches_host_panel_primitives", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_remote_menu_matches_host_panel_primitives(); });
 test("RemoteHeaderRefinementTest.test_connection_indicator_and_motion_contract_are_remote_local", async () => { const instance = Object.create(RemoteHeaderRefinementTest); await instance.setUpClass(); await instance.test_connection_indicator_and_motion_contract_are_remote_local(); });

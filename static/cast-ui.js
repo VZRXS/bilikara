@@ -373,6 +373,10 @@
     }
   }
 
+  // A labelled choice of a device, with its help beside the label.
+  const choice=(group,label,help="",after="")=>`<div class="cast-choice"><div class="cast-choice-head${help?" cache-contextual-info-region":""}"><p class="cast-mode-label ${label}"></p>${help?`<span class="cache-advanced-info"><button type="button" class="cache-advanced-info-button" aria-expanded="false" data-cast-help="${help}"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="cache-advanced-tooltip" role="tooltip" popover="manual"></span></span>`:""}</div><div class="request-subview-tabs ${group}" role="group"></div>${after}</div>`;
+  // One device at a time is open; null leaves that to the connection.
+  let openDevice=null;
   function paintReceivers(){
     const value=cast(),devices=Array.isArray(value.renderers)?value.renderers:[];
     const unavailable=pending||switching()||selfTest?.busy()||value.self_test?.running||active();
@@ -415,13 +419,31 @@
     text(retry,t(actions.has(retry)?"cast.retryingNow":"cast.retryNow"));
     text(disconnect,t(actions.has(disconnect)?"cast.working":"cast.disconnect"));
     status.hidden=!status.textContent;
+    // One line says how the list stands: progress or an error, else the count.
+    const listTitle=byId("cast-devices-title");
+    text(listTitle,devices.length?t("cast.foundCount",{count:devices.length}):t("cast.devices"));
+    listTitle.hidden=!devices.length||!status.hidden;
+    discover.hidden=Boolean(snapshot?.connected);
     const keys=new Set(devices.map(device=>device.device_key));
     for(const [key,row]of rows)if(!keys.has(key)){row.remove();rows.delete(key);}
     for(const device of devices){
       let row=rows.get(device.device_key);
       if(!row){
         row=document.createElement("section");row.className="cast-device";row.dataset.castDevice=device.device_key;
-        row.innerHTML='<div class="cast-room-line"><h4></h4><button type="button" class="toolbar-button cast-action" data-cast-connect></button></div><p class="cast-mode-label"></p><div class="request-subview-tabs cast-modes" role="group"></div><p class="cast-mode-label cast-picture-label"></p><div class="request-subview-tabs cast-pictures" role="group"></div><p class="cast-mode-label cast-picture-hint" hidden></p><p class="cast-mode-label cast-rate-label"></p><div class="request-subview-tabs cast-rates" role="group"></div><p class="cast-mode-label cast-frame-label"></p><div class="request-subview-tabs cast-frames" role="group"></div><p class="cast-mode-label cast-found" hidden></p><button type="button" class="toolbar-button cast-action" data-cast-anyway hidden></button><button type="button" class="toolbar-button cast-action" data-cast-compatibility-test hidden></button>';
+        // One line per device; what is rarely changed opens below its name.
+        row.innerHTML='<div class="cast-device-head"><span class="presentation-device-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="20" height="14" rx="2.4"/><path d="M8 21h8M6.1 10.8a2.6 2.6 0 0 1 2.6 2.6M6.1 7.5a5.9 5.9 0 0 1 5.9 5.9"/></svg></span>'
+          +'<div class="cast-device-copy"><h4><button type="button" class="cast-device-toggle" aria-expanded="false"></button></h4><p class="cast-device-summary"><span></span> <span class="cast-device-more" aria-hidden="true"><span></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></p></div>'
+          +'<button type="button" class="toolbar-button panel-header-pill" data-cast-connect></button></div><div class="cast-device-options" hidden>'
+          +choice("cast-modes","cast-delivery-label","cast.delivery.help")+choice("cast-pictures","cast-picture-label","cast.picture.help",'<p class="cast-mode-label cast-picture-hint" hidden></p>')
+          +choice("cast-rates","cast-rate-label")+choice("cast-frames","cast-frame-label")
+          +'<p class="cast-mode-label cast-found" hidden></p><button type="button" class="toolbar-button cast-action" data-cast-anyway hidden></button><button type="button" class="toolbar-button cast-action" data-cast-compatibility-test hidden></button></div>';
+        row.querySelector(".cast-device-options").id=`cast-device-options-${++hintIds}`;
+        row.querySelector(".cast-device-toggle").setAttribute("aria-controls",row.querySelector(".cast-device-options").id);
+        for(const head of row.querySelectorAll(".cache-contextual-info-region")){
+          const button=head.querySelector("button"),bubble=head.querySelector("[role=tooltip]");
+          bubble.id=`cast-choice-help-${++hintIds}`;button.setAttribute("aria-describedby",bubble.id);
+          window.bindHostContextualInfo?.(head);
+        }
         row.querySelector("[data-cast-connect]").dataset.castConnect=device.device_key;
         for(const mode of ["auto","file","live"]){const button=document.createElement("button");button.type="button";button.dataset.castMode=mode;row.querySelector(".cast-modes").append(button);}
         for(const rate of value.bit_rates||[]){const button=document.createElement("button");button.type="button";button.dataset.castRate=rate;row.querySelector(".cast-rates").append(button);}
@@ -430,19 +452,31 @@
         for(const picture of ["pure","transitions","composited"]){const button=document.createElement("button");button.type="button";button.dataset.castPicture=picture;row.querySelector(".cast-pictures").append(button);}
         rows.set(device.device_key,row);byId("cast-devices").append(row);
       }
-      text(row.querySelector("h4"),device.label);
+      const toggle=row.querySelector(".cast-device-toggle");
+      text(toggle,device.label);
       const selected=value.connected&&value.selected===device.device_key,connect=row.querySelector("[data-cast-connect]");
       connect.disabled=Boolean(rowBlocked||selected);
       text(connect,t(actions.has(connect)?"cast.working":selected?"cast.connected":"cast.connectShort"));
       const label=t(device.preferences_persisted===false?"cast.deliveryThisRun":"cast.delivery");
-      text(row.querySelector("p"),label);row.querySelector("[role=group]").setAttribute("aria-label",label);
+      text(row.querySelector(".cast-delivery-label"),label);row.querySelector(".cast-modes").setAttribute("aria-label",label);
       // Rust projects whether the picture fixes the delivery (a composited
       // picture is always live; a refused composite is not locked). While
       // fixed, the choice shows the delivery in use; the stored choice applies
       // again when the picture returns to pure media.
       const preference=value.devices?.[device.device_key]||{},picture=preference.picture||"pure";
       const locked=deliveryLocked(device.device_key);
+      // The connected device is here to be managed, so it starts open.
+      const open=openDevice===null?selected:openDevice===device.device_key;
+      toggle.setAttribute("aria-expanded",String(open));row.classList.toggle("is-open",open);row.querySelector(".cast-device-options").hidden=!open;
+      for(const button of row.querySelectorAll("[data-cast-help]")){
+        const name=t(button.dataset.castHelp==="cast.delivery.help"?"cast.delivery":"cast.picture");
+        button.setAttribute("aria-label",`${name} · ${t("common.moreInfo")}`);
+        text(row.querySelector("#"+button.getAttribute("aria-describedby")),t(button.dataset.castHelp));
+      }
       const shown=locked&&["file","live"].includes(preference.effective_mode)?preference.effective_mode:preference.mode||"auto";
+      const summary=row.querySelector(".cast-device-summary");
+      text(summary.firstElementChild,`${t(`cast.mode.${shown}`)} · ${t(`cast.picture.${picture}`)}`);
+      text(summary.querySelector(".cast-device-more > span"),t("cast.options"));
       // Rust names what did not play in this receiver's test.
       const profile=value.profiles?.[device.device_key],refusedHere=profile?.refused||[];
       for(const button of row.querySelectorAll("[data-cast-mode]")){
@@ -465,6 +499,7 @@
       if(!hint.id)hint.id=`cast-picture-hint-${++hintIds}`;
       const rates=row.querySelector(".cast-rates"),rateLabel=row.querySelector(".cast-rate-label");
       rates.hidden=rateLabel.hidden=picture!=="composited"||!rates.childElementCount;
+      rates.parentElement.hidden=rates.hidden;
       text(rateLabel,t("cast.rate"));rates.setAttribute("aria-label",t("cast.rate"));
       const chosenRate=String(profile?.bit_rate||value.bit_rates?.[0]);
       for(const button of rates.querySelectorAll("button")){
@@ -473,6 +508,7 @@
       }
       const frames=row.querySelector(".cast-frames"),frameLabel=row.querySelector(".cast-frame-label"),chosenFrames=String(profile?.frame_rate||value.frame_rates?.[0]);
       frames.hidden=frameLabel.hidden=picture!=="composited"||!frames.childElementCount;
+      frames.parentElement.hidden=frames.hidden;
       text(frameLabel,t(selected&&output?.composite_slower?"cast.frames.slower":"cast.frames"));frames.setAttribute("aria-label",t("cast.frames"));
       for(const button of frames.querySelectorAll("button")){
         button.disabled=Boolean(preferencesBlocked);button.setAttribute("aria-pressed",String(chosenFrames===button.dataset.castFrames));
@@ -493,7 +529,7 @@
       let row=gatedRows.get(device.device_key);
       if(!row){
         row=document.createElement("section");row.className="cast-device cast-gated";row.dataset.castGated=device.device_key;
-        row.innerHTML='<div class="cast-room-line"><h4></h4><button type="button" class="toolbar-button cast-action" data-cast-gated-scan></button></div><p class="cast-mode-label cast-gated-address"></p><p class="cast-mode-label cast-gated-hint" hidden></p>';
+        row.innerHTML='<div class="cast-room-line"><h4></h4><button type="button" class="toolbar-button panel-header-pill" data-cast-gated-scan></button></div><p class="cast-mode-label cast-gated-address"></p><p class="cast-mode-label cast-gated-hint" hidden></p>';
         row.querySelector("[data-cast-gated-scan]").addEventListener("click",event=>scanGated(row.dataset.address,event.currentTarget));
         gatedRows.set(device.device_key,row);byId("cast-devices").append(row);
       }
@@ -514,6 +550,8 @@
     selfTest?.render();wake();
   }
   const mobile = ["android","ios"].includes(document.documentElement.dataset.hostPlatform);
+  // The dialog either scans a code or lists devices; both lead to one connection.
+  let view="scan",wasConnecting=false;
   let officialUrl="", officialOwner="", localLife=0, localAcquisition=false, localPrepare=false, qrResult=null;
   const scanner=window.BilikaraKtvScanner.surface({root:byId("ktv-host-scan-view"),prefix:"ktv-host",translate:t,
     onCamera:event=>void openScanner(event.currentTarget),
@@ -639,9 +677,16 @@
     find.disabled = pending || discovering() || snapshot?.busy === true;
     byId("cast-open").setAttribute("aria-haspopup", quickDisconnect ? "false" : "dialog");
     byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
-    const dialogKey=waiting||snapshot?.connected?"cast.manage":mobile?(snapshot?.room_name?"cast.title":"ktv.scan"):"ktv.selectDevice";
+    const scanning=view==="scan";
+    const dialogKey=waiting||connected||snapshot?.room_name?"cast.manage":"cast.title";
+    byId("cast-device-list").hidden=scanning;
+    for(const tab of modal.querySelectorAll("[data-cast-view]")){
+      const active=tab.dataset.castView===view;
+      tab.setAttribute("aria-selected",String(active));tab.tabIndex=active?0:-1;
+      if(active)byId("cast-body").setAttribute("aria-labelledby",tab.id);
+    }
     byId("cast-dialog-title").dataset.i18n=dialogKey;byId("cast-dialog-title").textContent=t(dialogKey);
-    const help=byId("cast-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
+    const help=byId("cast-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":!scanning?"cast.devicesHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
     const listed = connected && cast().renderers?.some(device => device.device_key === cast().selected);
     byId("cast-authorization-step").hidden=!snapshot?.room_name;
     byId("cast-room-name").parentElement.hidden=listed;
@@ -677,7 +722,7 @@
       node.hidden=!opened;storedShown=!actionError;
     }
     else if(storedShown){byId("cast-error").hidden=true;storedShown=false;}
-    byId("ktv-host-local-scan").hidden=!mobile;
+    byId("ktv-host-local-scan").hidden=!mobile||!scanning;
     scanner.setDisabled(pending||waitBlocked);
     byId("ktv-host-authorization").hidden=connected||home||!officialUrl&&!candidateKey();
     byId("ktv-host-load-authorization").hidden=!!officialUrl||!candidateKey();
@@ -697,7 +742,7 @@
       :s?.status==="disconnected"&&s.end_reason==="remote_away_timeout"?"ktv.session.awayExpired"
       :active()&&s?.remote_presence==="away"?"ktv.session.remoteAway"
       :home&&s?.status==="authorization_pending"?"purek.homeHelp":`ktv.session.${s?.status}`;
-    byId("ktv-host-assistance").hidden=mobile&&!s&&!recovery;
+    byId("ktv-host-assistance").hidden=(mobile||!scanning)&&!s&&!recovery;
     byId("ktv-host-session").textContent=s?t(sessionKey):recovery?t("ktv.recoveryAvailable"):"";
     // Same-QR suppression keeps the session as is; only its error_code says so.
     const sameQr=s?.error_code==="purek_qr_unchanged";
@@ -764,8 +809,19 @@
     }
     finally{actions.delete(button);pending=foregroundPending();button.disabled=disabled;button.removeAttribute("aria-busy");paint();syncPresentation();}
   }
-  function show(){
-    if(opened||!snapshot)return;opened=true;previousFocus=document.activeElement;
+  function setView(next){
+    if(view===next)return;
+    view=next;if(next!=="scan"){stopScan();setQrResult(null);}
+    if(opened)paint();
+  }
+  const startScan=()=>{
+    setView("scan");
+    if(mobile){void openScanner(scanner.capture);return;}
+    void action(byId("cast-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});
+  };
+  const startDiscovery=()=>{if(!snapshot?.connected&&!discovering()&&!discoverButton.disabled)discoverButton.click();};
+  function show(next=snapshot?.connected||snapshot?.room_name||waitingForNetwork()?"devices":"scan"){
+    if(opened||!snapshot)return;setView(next);opened=true;previousFocus=document.activeElement;
     // The menu makes room for the dialog and comes back when it closes.
     menuWaits=state.presentationSettingsOpen===true;
     if(menuWaits){state.presentationSettingsOpen=false;syncPresentationPanelVisibility();}
@@ -791,7 +847,7 @@
   // Opens the existing acquisition: the local scanner on a mobile Host, the
   // Remote assistance chooser on desktop. Pairing still waits for a scan.
   function scanGated(address,button){
-    gatedTarget=address||"";paint();
+    gatedTarget=address||"";setView("scan");paint();
     if(mobile){void openScanner(button);return;}
     const chooser=byId("ktv-host-devices");chooser.scrollIntoView?.({block:"nearest"});
     (chooser.querySelector("button:not([disabled])")||byId("ktv-host-pair"))?.focus({preventScroll:true});
@@ -805,9 +861,28 @@
   // The worker still revokes its receiver registration before disconnect settles.
   const disconnectConnected = () => castAction("disconnect",
     snapshot?.connection_type==="purek"?{retain_room:true}:{});
-  byId("cast-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("cast-open"),disconnectConnected);return;}show();if(mobile&&!snapshot?.room_name)void openScanner(scanner.capture);if(!mobile&&!snapshot?.connected)void action(byId("cast-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
-  byId("cast-output-manage").addEventListener("click",show);
-  byId("cast-find").addEventListener("click",()=>{show();if(!discovering()&&!discoverButton.disabled)discoverButton.click();});
+  byId("cast-open").addEventListener("click",()=>{
+    if(cast().auto_reconnect||waitingForNetwork()){show("devices");return;}
+    if(snapshot?.connected&&!mobile){void action(byId("cast-open"),disconnectConnected);return;}
+    if(mobile&&(snapshot?.connected||snapshot?.room_name)){show("devices");return;}
+    show("scan");startScan();
+  });
+  const chooseView=next=>{
+    if(next===view)return;
+    if(next==="scan"){startScan();return;}
+    setView("devices");if(!cast().renderers?.length)startDiscovery();
+  };
+  const viewTabs=modal.querySelector(".cast-views");
+  viewTabs.addEventListener("click",event=>{const tab=event.target.closest("[data-cast-view]");if(tab)chooseView(tab.dataset.castView);});
+  viewTabs.addEventListener("keydown",event=>{
+    if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
+    event.preventDefault();
+    const tabs=[...viewTabs.children],at=tabs.indexOf(event.target.closest("[data-cast-view]"));
+    const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:(at+1)%tabs.length;
+    chooseView(tabs[next].dataset.castView);tabs[next].focus();
+  });
+  byId("cast-output-manage").addEventListener("click",()=>show("devices"));
+  byId("cast-find").addEventListener("click",()=>{show("devices");startDiscovery();});
   byId("cast-close").addEventListener("click",close);byId("cast-cancel").addEventListener("click",close);
   let backdrop=false;
   // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.
@@ -945,7 +1020,8 @@
     () => window.BilikaraDesktopPlatform.openLocationSettings()));
   byId("cast-devices").addEventListener("click",event=>{
     const button=event.target.closest("button"),row=button?.closest("[data-cast-device]");
-    if(!row||button.disabled)return;
+    if(!row||button.disabled||button.hasAttribute("data-cast-help"))return;
+    if(button.matches(".cast-device-toggle")){openDevice=button.getAttribute("aria-expanded")==="true"?"":row.dataset.castDevice;paintReceivers();return;}
     if(button.hasAttribute("data-cast-compatibility-test")){selfTest?.open(button,row.dataset.castDevice);return;}
     void action(button,()=>button.dataset.castMode?setDeviceMode(row.dataset.castDevice,button.dataset.castMode)
       :button.dataset.castPicture?setDeviceMode(row.dataset.castDevice,button.dataset.castPicture,"cast.set_device_picture","picture")
@@ -984,5 +1060,10 @@
   // Settings. This module owns receiver actions and their presentation only.
   document.addEventListener("bilikara:i18n",paint);
   window.BilikaraCast={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
-    applyAssistance(state.data?.ktv_assistance);paint();syncCastPreferences();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
+    applyAssistance(state.data?.ktv_assistance);
+    // A connection that begins or waits is managed in the list, with its own options open.
+    const connecting=snapshot.connected===true||waitingForNetwork()||["connecting","recovering"].includes(cast().phase);
+    if(connecting&&!wasConnecting){openDevice=null;setView("devices");}
+    wasConnecting=connecting;
+    paint();syncCastPreferences();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
 })();

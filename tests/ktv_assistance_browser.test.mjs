@@ -131,7 +131,8 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),platform!=='desktop');
   assert.equal(await host.locator('#cast-url,#cast-camera,#cast-import,#cast-authorize').count(),0,'retired legacy acquisition is not reintroduced');
   assert.equal(await host.locator('.cast-remote-guide').count(),0);assert.equal(await host.locator('#presentation-settings-panel').isVisible(),false,'the dialog takes the place of the menu');
-  assert.equal(await host.locator('#cast-dialog-title').textContent(),await host.evaluate(mobile=>t(mobile?'ktv.scan':'ktv.selectDevice'),platform!=='desktop'));
+  assert.equal(await host.locator('#cast-dialog-title').textContent(),await host.evaluate(()=>t('cast.title')));
+  assert.equal(await host.locator('#cast-view-scan').getAttribute('aria-selected'),'true','Scan opens the scan view');assert.equal(await host.locator('#cast-device-list').isVisible(),false);
   assert.deepEqual(assistanceReads,platform==='desktop'?['GET']:[]);
   await host.locator('#cast-dialog-help').click();await host.locator('#cast-dialog-info').waitFor({state:'visible'});
   if(platform!=='desktop')assert.doesNotMatch(await host.locator('#cast-dialog-acquisition-help').innerText(),/Remote|招待|邀请/);
@@ -175,8 +176,8 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
   for(const language of['zh','en','ja']){
     await remote.evaluate(l=>setLanguage(l),language);await remote.setViewportSize({width:320,height:740});
     await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();
-    assert.deepEqual(await remote.locator('#remote-menu-panel .remote-menu-section-toggle').evaluateAll(nodes=>nodes.map(n=>n.id)),['remote-qr-toggle','remote-settings-toggle','ktv-menu-toggle']);
-    assert.equal(await remote.locator('#ktv-menu-scan').isDisabled(),false);assert.doesNotMatch(await remote.locator('#ktv-menu-guidance').innerText(),/HTTPS/);
+    assert.deepEqual(await remote.locator('#remote-menu-panel .remote-menu-section-toggle').evaluateAll(nodes=>nodes.map(n=>n.id)),['remote-qr-toggle','ktv-menu-toggle','remote-settings-toggle']);
+    assert.equal(await remote.locator('#ktv-menu-scan').isDisabled(),false);assert.doesNotMatch(await remote.locator('#ktv-menu-guidance').textContent(),/HTTPS/);
     assert.equal(await remote.locator('#remote-menu-panel').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
     await remote.keyboard.press('Escape');assert.equal(await remote.locator('#remote-menu-toggle').evaluate(n=>n===document.activeElement),true);
   }
@@ -251,7 +252,8 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     tv.state.deny=false;await host.locator('#cast-submit').click();await waitFor(async()=>(await roomState(server)).connected,'authorized fixture connected');
     await host.waitForFunction(()=>document.querySelector('#ktv-host-authorization-url').value==='');
     assert.equal(await host.locator('#cast-open').textContent(),await host.evaluate(()=>t('cast.manage')));
-    assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),true,'connected device management retains the universal scanner');
+    assert.equal(await host.locator('#cast-device-list').isVisible(),true,'a connected device is managed in the list');
+    assert.equal(await host.locator('#cast-view-scan').isEnabled(),true,'connected device management retains the universal scanner');
     await host.locator('#cast-close').click();
     await host.locator('#cast-open').click();
     assert.equal(await host.locator('#cast-modal').isVisible(),true,'mobile management stays separate from the output switch');
@@ -270,7 +272,9 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     await host.locator('#cast-open').click();await host.waitForFunction(()=>!document.querySelector('#cast-close').disabled);
     await host.waitForFunction(()=>state.data.cast.phase==='idle'&&!state.data.cast.busy&&!state.data.purek.connected
       &&document.querySelector('#cast-open').textContent===t('cast.manage'));
-    assert.equal(await host.locator('#cast-dialog-title').textContent(),await host.evaluate(()=>t('cast.title')));
+    assert.equal(await host.locator('#cast-dialog-title').textContent(),await host.evaluate(()=>t('cast.manage')));
+    assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),false);
+    await host.locator('#cast-view-scan').click();
     assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),true,'retained-room management still admits a new scan');
     const authorizations=tv.state.actions.filter(a=>a==='SetDeviceAuthorization').length;
     const unexpectedPrepares=[];
@@ -963,7 +967,7 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   await page.evaluate(()=>setLanguage('zh'));
   await page.locator('#remote-menu-toggle').click();await page.locator('#ktv-menu-toggle').click();
   await page.locator('#ktv-menu-scan').waitFor({state:'visible'});assert.equal(await page.locator('#ktv-menu-scan').isEnabled(),true);
-  assert.doesNotMatch(await page.locator('#ktv-menu-guidance').innerText(),/HTTPS/);
+  assert.doesNotMatch(await page.locator('#ktv-menu-guidance').textContent(),/HTTPS/);
   const approve=async()=>{
     const pending=await waitFor(async()=>{const x=await server.api('/api/ktv/host');return x.session?.status==='approval_pending'&&x;},'LAN request awaits explicit Host approval');
     assert.ok(pending.session.request_id);

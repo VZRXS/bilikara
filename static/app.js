@@ -18857,7 +18857,7 @@ function networkOutputOwnsPlayback() {
 function syncMediaOutputComponents() {
   window.BilikaraMediaOutput?.sync(state.data, {host:true,t,
     request:(...args)=>window.BilikaraCast?.requestOutput?.(...args) || apiPost(...args),
-    openManagement:()=>window.BilikaraCast?.show(),
+    openManagement:()=>window.BilikaraCast?.show("scan"),
     // Rejects when the state cannot be reread, so the caller can say so.
     refresh:()=>fetchState(),
     bindHelp:bindHostContextualInfo,

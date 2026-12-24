@@ -41,7 +41,8 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
     get(name + "-heading").append(get("workspace-" + name + "-heading"));
   }
   get("android-my-heading").append(get("android-my-title"));
-  get("settings-heading").append(get("android-settings-back"));
+  get("settings-title").append(get("workspace-settings-heading"));
+  get("settings-heading").append(get("android-settings-back"), get("settings-title"));
   const workspaceButtons = Object.entries({queue:"queue",history:"queue",request:"request",random:"request",users:"users",settings:"my"})
     .map(([workspace,page])=>{const n=get("work-rail-"+workspace);n.dataset.hostWorkspace=workspace;n.dataset.compactPage=page;return n;});
   for(const [id,attr,modes] of [["android-layout-switch","androidLayoutMode",["auto","desktop","phone"]],["android-orientation-switch","androidOrientationMode",["system","landscape","portrait"]]]) {

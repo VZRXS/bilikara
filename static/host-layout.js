@@ -69,7 +69,7 @@
   tools.before(toolsAnchor);
   // Reuse the live desktop headings (including queue counts and translations).
   // Only their position changes; restore them before returning to desktop.
-  const headingPositions = ["workspace-queue-heading", "workspace-history-heading", "workspace-request-heading", "workspace-users-heading", "android-my-title"]
+  const headingPositions = ["workspace-queue-heading", "workspace-history-heading", "workspace-request-heading", "workspace-users-heading", "workspace-settings-heading", "android-my-title"]
     .map(id => {
       const heading = byId(id).parentElement;
       const anchor = document.createComment("desktop workspace heading position");
@@ -284,7 +284,7 @@
     const headingId = page === "queue" ? `workspace-${state.activeHostWorkspace}-heading`
       : page === "request" ? "workspace-request-heading"
       : page === "users" ? "workspace-users-heading"
-      : myHome ? "android-my-title" : "";
+      : myHome ? "android-my-title" : page === "my" ? "workspace-settings-heading" : "";
     for (const entry of headingPositions) {
       if (entry.id === headingId) {
         if (entry.heading.parentElement !== pageHeading) pageHeading.append(entry.heading);
@@ -296,12 +296,13 @@
       } else if (entry.anchor.nextSibling !== entry.toolbar) entry.anchor.after(entry.toolbar);
     }
     const settingsPage = page === "my" && settings;
-    pageHeading.classList.toggle("has-page-actions", page === "queue" || settingsPage);
+    pageHeading.classList.toggle("has-page-actions", page === "queue");
+    pageHeading.classList.toggle("has-page-back", settingsPage);
     tools.classList.toggle("is-title-only", page !== "queue" && page !== "request" && !settingsPage);
     if (settingsPage) {
       if (settingsBack.parentElement !== pageHeading) pageHeading.prepend(settingsBack);
     } else if (settingsBackAnchor.nextSibling !== settingsBack) settingsBackAnchor.after(settingsBack);
-    pageHeading.hidden = !headingId && !settingsPage;
+    pageHeading.hidden = !headingId;
     tools.hidden = queueTabs.hidden && requestTabs.hidden;
     for (const button of dock.querySelectorAll("[data-android-page]")) {
       if (button.dataset.androidPage === page) button.setAttribute("aria-current", "page");
@@ -331,7 +332,8 @@
   }
 
   function navigationHeader(openSettings) {
-    return {node: openSettings ? settingsBack : headingPositions.find(entry => entry.id === "android-my-title").heading,
+    const title = headingPositions.find(entry => entry.id === (openSettings ? "workspace-settings-heading" : "android-my-title")).heading;
+    return {nodes: openSettings ? [settingsBack, title] : [title],
       page: openSettings ? "settings" : "my", bounds: pageHeading.getBoundingClientRect(), className: pageHeading.className};
   }
 
@@ -348,7 +350,9 @@
   function mountNavigationHeaders(headers, bounds, interactive = false) {
     const bar = pageHeading.closest(".topbar"), barBounds = bar.getBoundingClientRect();
     const hidden = pageHeading.hidden, previous = root.dataset.hostNavigationTransition;
-    const positions = headers.map(({node}) => ({node, parent: node.parentNode, next: node.nextSibling, hidden: node.hidden}));
+    // Last first, so that each node finds its former neighbor in place again.
+    const positions = headers.flatMap(({nodes}) => nodes).reverse()
+      .map(node => ({node, parent: node.parentNode, next: node.nextSibling, hidden: node.hidden}));
     const frames = headers.map((header, index) => {
       const frame = document.createElement("div");
       frame.className = "mobile-navigation-header";
@@ -361,11 +365,11 @@
         width: `${bounds[index].width}px`, height: `${barBounds.height}px`, zIndex: String(index+1)});
       const content = document.createElement("div");
       content.className = header.className;
-      content.classList.toggle("has-page-actions", header.page === "settings");
+      content.classList.toggle("has-page-back", header.page === "settings");
       Object.assign(content.style, {position: "absolute", left: `${header.bounds.left-bounds[index].left}px`,
         top: `${header.bounds.top-barBounds.top}px`, width: `${header.bounds.width}px`, margin: "0"});
-      header.node.hidden = false;
-      content.append(header.node); frame.append(content);
+      header.nodes.forEach(node => { node.hidden = false; });
+      content.append(...header.nodes); frame.append(content);
       const divider = document.createElement("div");
       divider.className = "mobile-navigation-divider";
       Object.assign(divider.style, {left: `${header.bounds.left-bounds[index].left}px`, width: `${header.bounds.width}px`});

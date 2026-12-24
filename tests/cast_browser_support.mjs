@@ -46,7 +46,7 @@ export async function installCameraFixture(page,cameraQr=''){
   },cameraQr);
 }
 
-export async function openManage(t,{width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true,realScanner=false,cameraQr=''}={}){
+export async function openManage(t,{width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true,realScanner=false,cameraQr='',view=realScanner||cameraQr?'scan':'devices'}={}){
   const browser=await chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required']});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width,height},hasTouch});
@@ -110,6 +110,8 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   await page.addScriptTag({content:read('cast-ui.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
   await page.locator('#cast-open').click();
+  // The list with the first receiver's options open, or the scan view.
+  if(view==='devices'){await page.locator('#cast-view-devices').click();await openOptions(page,'one');}
   await page.waitForFunction(()=>!document.getElementById('cast-open').hasAttribute('aria-busy'));
   await page.locator('#cast-modal').evaluate(async modal=>{
     await Promise.all(modal.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));
@@ -117,4 +119,8 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   return page;
 }
 
+export async function openOptions(page,device){
+  const toggle=page.locator(`[data-cast-device="${device}"] .cast-device-toggle`);
+  if(await toggle.count()&&await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+}
 export async function idle(page,selector){await page.waitForFunction(selector=>!document.querySelector(selector).hasAttribute('aria-busy'),selector);}

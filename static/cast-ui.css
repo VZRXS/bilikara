@@ -52,13 +52,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   --ktv-scanner-radius: 14px;
   width: min(440px, 100%);
   max-height: calc(var(--legacy-vh, 1dvh) * 100 - var(--cast-top-inset) - var(--cast-bottom-inset));
-  box-sizing: border-box; display: grid; grid-template-rows: auto minmax(0,1fr) auto; gap: 12px;
+  box-sizing: border-box; display: grid; grid-template-rows: auto auto minmax(0,1fr) auto; gap: 12px;
 }
 #cast-modal .selection-modal-head { margin: 0; padding: 0; border: 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-#cast-modal #cast-discover {
-  margin-inline-start:auto; max-width:44%; flex:none;
-  white-space:normal; overflow-wrap:anywhere; line-height:1.1;
-}
 #ktv-host-assistance { display:grid; gap:12px; min-width:0; }
 #ktv-host-session { margin-inline-start:auto; }
 .cast-dialog-heading {display:flex;align-items:flex-start;gap:8px;min-width:0;}
@@ -67,7 +63,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
    header close control. Keep the title inset and the button's own hit box;
    no negative button margin or extra row-wide activation area is needed. */
 .cast-dialog-heading > .cache-advanced-info {
-  margin:0;flex-shrink:0;
+  /* As high as the close control: a larger touch target adds no room below. */
+  display:inline-flex;align-items:center;height:32px;margin:0;flex-shrink:0;
   transform:translateY(calc(var(--panel-title-line-height) / 2 - 50%));
 }
 #cast-dialog-info > span {display:block;}
@@ -101,7 +98,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 #ktv-host-empty {display:grid;gap:12px;}
 #ktv-host-empty[hidden] {display:none;}
 #ktv-host-room-status {color:var(--muted);font-size:13px;line-height:1.45;}
-#cast-modal.is-actions-empty .cast-card {grid-template-rows:auto minmax(0,1fr);}
+#cast-modal.is-actions-empty .cast-card {grid-template-rows:auto auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;}
 #ktv-host-qr-result:not([hidden]) {display:grid;gap:12px;}
 #ktv-host-authorization {display:grid;gap:8px;}
@@ -117,22 +114,58 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-dlna-entry > summary:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 
 /* R1 T6 receiver controls, inside next's shared Scan/Manage surface. */
-.cast-receivers, #cast-devices {display:grid;gap:12px;min-width:0;}
+.cast-receivers {display:grid;gap:12px;min-width:0;}
+/* The state of the list on the left, its one action on the right. */
+.cast-receivers > .cast-room-line {min-height:32px;flex-wrap:nowrap;}
+.cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:13px;line-height:18px;font-weight:400;color:var(--muted);text-align:start;}
+.cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
+/* The actions of the list are pills of one size, in line at its right edge. */
+#cast-modal :is(#cast-discover, [data-cast-connect], [data-cast-gated-scan]) {flex:none;margin:0;margin-inline-start:auto;}
+#cast-devices {display:grid;min-width:0;}
 #cast-devices:empty {display:none;}
 .cast-receivers h3, #ktv-host-heading, .cast-device h4 {margin:0;min-width:0;font-size:16px;overflow-wrap:anywhere;}
-.cast-device {display:grid;gap:8px;min-width:0;}
-.cast-device h4 {flex:1 1 100px;}
+/* One line per device: 12px above and below it, the options 12px under it. */
+.cast-device {display:grid;min-width:0;padding-block:12px;}
+.cast-device:first-child {padding-top:0;}
+.cast-device:last-child {padding-bottom:0;}
+.cast-device-head {position:relative;display:flex;align-items:center;gap:12px;min-width:0;min-height:44px;}
+.cast-device-head > .presentation-device-icon {flex:none;}
+.cast-device-copy {flex:1 1 0;min-width:0;}
+.cast-device h4 {line-height:22px;}
+/* The name opens the options; its target covers the icon and both text lines. */
+:root .cast-device-toggle {display:inline;min-width:0;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer;}
+.cast-device-toggle::after {content:"";position:absolute;inset:-2px auto -2px 0;width:calc(100% - var(--cast-connect-width, 96px));border-radius:12px;}
+:root .cast-device-toggle:focus-visible {outline:none;}
+.cast-device-toggle:focus-visible::after {outline:var(--action-focus-outline, 1px solid var(--accent));outline-offset:-1px;}
+#cast-modal .cast-device-summary {display:flex;flex-wrap:wrap;column-gap:8px;font-size:12px;line-height:18px;}
+.cast-device-more {white-space:nowrap;color:var(--accent-text);font-weight:700;}
+.cast-device-more svg {width:12px;height:12px;vertical-align:-1px;margin-inline-start:1px;transition:transform 160ms ease;}
+.cast-device.is-open .cast-device-more svg {transform:rotate(180deg);}
+@media (prefers-reduced-motion: reduce) {.cast-device-more svg {transition:none;}}
+.cast-device-options:not([hidden]) {display:grid;gap:14px;padding-top:12px;min-width:0;}
+/* A label belongs to the control under it: 6px to it, 14px to the next one. */
+.cast-choice:not([hidden]) {display:grid;gap:6px;min-width:0;}
+.cast-choice-head {display:flex;align-items:center;gap:4px;min-height:20px;}
+.cast-choice-head > .cache-advanced-info {flex:none;display:inline-flex;align-items:center;height:20px;}
+/* One line per choice. */
+.cast-choice-head > .cache-advanced-info > .cache-advanced-tooltip {white-space:pre-line;}
+@media (hover: none), (pointer: coarse) {
+  /* Room for the 44px help target between the controls above and below. */
+  .cast-choice-head.cache-contextual-info-region {min-height:32px;}
+  .cast-choice-head > .cache-advanced-info {height:32px;}
+  .cast-device-options:not([hidden]) {gap:10px;padding-top:8px;}
+}
 .cast-device [hidden] {display:none;}
 /* Breaks between findings, not within one. */
 .cast-found {word-break:keep-all;overflow-wrap:anywhere;}
 #cast-safer-text {margin:0;flex:1 1 160px;font-size:13px;line-height:1.45;}
-.cast-device + .cast-device {padding-top:12px;border-top:1px solid var(--line);}
-#cast-empty {text-align:center;padding-block:8px;}
-.cast-modes, .cast-pictures, .cast-rates, .cast-frames {display:flex;min-width:0;}
-:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
+.cast-device + .cast-device {border-top:1px solid var(--line);}
+.cast-views, .cast-modes, .cast-pictures, .cast-rates, .cast-frames {display:flex;min-width:0;}
+:root :is(.cast-views,.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
 /* Longer names: as wide as each needs, on two lines when that is not enough. */
 :root .cast-pictures > button {min-width:min-content;flex-basis:auto;padding-block:0;line-height:18px;white-space:normal;}
-:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button[aria-pressed="true"] {
+:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button[aria-pressed="true"],
+:root .cast-views > button[aria-selected="true"] {
   background-color:var(--remote-segmented-control-active-bg);
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);

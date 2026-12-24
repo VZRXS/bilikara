@@ -578,24 +578,35 @@ h1 {
   background: var(--line);
   margin: 2px 0;
 }
-
-.remote-menu-status-row {
-  display: flex;
-  min-height: 44px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.remote-menu-status-label,
-.remote-menu-section-title {
+/* Every row is alike: picture, title, and a state only where there is one. The
+   rules start under the titles. */
+.remote-menu-panel > .remote-menu-divider { margin-inline-start: 48px; }
+.remote-menu-panel .remote-menu-section-toggle { gap: 12px; min-height: 44px; padding-block: 4px; }
+.remote-menu-row-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: rgba(109, 98, 88, 0.11);
   color: var(--muted);
-  font-size: 12px;
-  line-height: 1.2;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
 }
+.remote-menu-row-icon svg { width: 20px; height: 20px; }
+.remote-menu-section-toggle.is-active .remote-menu-row-icon { background: var(--accent-soft); color: var(--accent-text); }
+.remote-menu-row-state { flex: none; color: var(--muted); font-size: 13px; line-height: 20px; white-space: nowrap; }
+/* Color is for what needs attention; the usual states stay quiet. */
+.remote-menu-row-state:is([data-phase="offline"], [data-phase="error"]) { color: var(--danger-btn-color, var(--red)); }
+/* Phone access also tells how this phone is connected; its remedy comes under it. */
+.remote-menu-section > .remote-reconnect-button { align-self: flex-start; margin: 4px 0 8px 48px; }
+.remote-menu-section-toggle > :is(.remote-menu-section-title, .remote-menu-section-toggle-label) { flex: 1 1 0; min-width: 0; }
 
+.remote-menu-section-title {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+}
 .remote-reconnect-button {
   min-width: 0;
   min-height: 30px;
@@ -615,28 +626,6 @@ h1 {
 .remote-reconnect-button:disabled { cursor: wait; }
 #remote-issue-reconnect, #remote-issue-rescan { margin-inline-start: 6px; pointer-events: auto; }
 .internet-remote-join-card button[hidden] { display: none; }
-
-.remote-menu-status-info {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  min-width: 0;
-}
-
-.remote-menu-status-value {
-  min-width: 0;
-  color: var(--muted);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.remote-menu-status-info .remote-info-button {
-  opacity: 1;
-}
 
 .remote-menu-section {
   display: flex;

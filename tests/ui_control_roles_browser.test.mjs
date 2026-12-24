@@ -462,8 +462,11 @@ for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the sha
   await page.locator('#gatcha-pool-config-sheet-close').click();
   await page.locator('#gatcha-pool-config-sheet').waitFor({state:'hidden'});
   await page.locator('#remote-menu-toggle').click();
-  const help=page.locator('#remote-connection-status-trigger');
-  const geometry=await help.evaluate(n=>{const r=n.getBoundingClientRect(),p=n.closest('.remote-menu-status-row').getBoundingClientRect();return {width:r.width,height:r.height,margin:getComputedStyle(n).margin,contained:r.left>=p.left&&r.right<=p.right};});
+  // The casting help is there once the Host has told this phone about the room.
+  await page.locator('#ktv-menu-toggle').click();
+  await page.evaluate(()=>{document.getElementById('ktv-menu-help').hidden=false;});
+  const help=page.locator('[aria-describedby="ktv-menu-guidance"]');
+  const geometry=await help.evaluate(n=>{const r=n.getBoundingClientRect(),p=n.closest('.ktv-menu-device').getBoundingClientRect();return {width:r.width,height:r.height,margin:getComputedStyle(n).margin,contained:r.left>=p.left&&r.right<=p.right};});
   assert.deepEqual(geometry,{width:44,height:44,margin:'0px',contained:true});
   await help.click();assert.equal(await help.getAttribute('aria-expanded'),'true');
   await help.click();assert.equal(await help.getAttribute('aria-expanded'),'false');
@@ -538,13 +541,8 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
         const tr=title.getBoundingClientRect(),hr=help.getBoundingClientRect(),cr=card.getBoundingClientRect(),close=modal.querySelector('#cast-close').getBoundingClientRect();
         const ts=getComputedStyle(title),cs=getComputedStyle(card);
         const firstLineCenter=tr.top+parseFloat(ts.paddingTop)+parseFloat(ts.lineHeight)/2;
-        const pill=modal.querySelector('#cast-discover'),discover=pill.getBoundingClientRect(),style=getComputedStyle(pill);
-        const hit=discover.height-2*(parseFloat(getComputedStyle(pill,'::before').top)||0);
-        const text = new Range(); text.selectNodeContents(pill);
-        const label = text.getBoundingClientRect();
-        return {pill:[discover.height,style.fontSize,style.fontWeight],hit, discover, label, hr, close,
-          delta:discover.top+discover.height/2-firstLineCenter,
-          headerFit:label.top>=discover.top-.5 && label.bottom<=discover.bottom+.5 && discover.left>=hr.right-.5 && discover.right<=close.left+.5 && close.right<=cr.right,
+        return {hr, close, oneLine:tr.height<=parseFloat(ts.lineHeight)+1,
+          headerFit:hr.right<=close.left+.5 && close.right<=cr.right,
           title:title.textContent,titleInset:tr.top-cr.top-parseFloat(cs.borderTopWidth),
           centerDelta:hr.top+hr.height/2-firstLineCenter,button:{width:hr.width,height:hr.height,margin:getComputedStyle(help).margin},
           contained:hr.left>=cr.left&&hr.right<=cr.right&&hr.top>=cr.top&&hr.bottom<=cr.bottom,
@@ -557,8 +555,7 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
       assert.ok(Math.abs(geometry.centerDelta)<.5,'help aligns with the first title line, not a wrapped-title block: '+JSON.stringify({platform,language,width,geometry}));
       assert.equal(geometry.titleInset,20,'alignment preserves the shared title inset');
       assert.deepEqual(geometry.button,{width:platform==='desktop'?32:44,height:platform==='desktop'?32:44,margin:'0px'});
-      assert.deepEqual(geometry.pill,[32,'14px','400']);
-      assert.ok(Math.abs(geometry.delta)<.5 && geometry.hit>=(platform==='desktop'?32:44),JSON.stringify(geometry));
+      assert.ok(geometry.oneLine,'the title fits beside its help and Close in every language');
       assert.ok(geometry.headerFit&&geometry.contained&&geometry.separate&&geometry.headerGap>=12,JSON.stringify(geometry));
       assert.deepEqual(geometry.hitOwners,Array(4).fill('cast-dialog-help'),'help has no separate overlay or neighboring action owner');
       await saveEvidence(page,`scanner-${engine.name()}-${platform}-${width}-${language}-${theme}`,geometry);
@@ -575,10 +572,6 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} scanner header he
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#cast-modal').isVisible(),true,'dismiss help without closing the acquisition');
     await page.locator('#cast-close').focus();await page.keyboard.press('Shift+Tab');
-    if (await page.locator('#cast-discover').isEnabled()) {
-      assert.equal(await page.evaluate(()=>document.activeElement.id),'cast-discover');
-      await page.keyboard.press('Shift+Tab');
-    }
     assert.equal(await page.evaluate(()=>document.activeElement.id),'cast-dialog-help');
     assert.equal(await page.locator('#cast-dialog-help').evaluate(n=>n.matches(':focus-visible')),true);
     await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});

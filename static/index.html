@@ -982,8 +982,8 @@
         <section class="settings-workspace host-workspace-fragment" id="host-workspace-settings" role="tabpanel"
           aria-labelledby="work-rail-settings" data-host-workspace-panel="settings" hidden inert>
           <header class="settings-workspace-head host-peer-head">
-            <button type="button" class="android-host-only android-settings-back secondary" id="android-settings-back" hidden>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg><span data-i18n="common.back">返回</span>
+            <button type="button" class="android-host-only android-settings-back secondary" id="android-settings-back" data-i18n-aria-label="common.back" aria-label="返回" hidden>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
             </button>
             <div class="host-peer-heading">
               <p class="section-tag" data-i18n="settings.workspaceTag">Settings</p>
@@ -2321,7 +2321,7 @@
     <div class="selection-modal-card cast-card">
       <div class="selection-modal-head">
         <div class="cast-dialog-heading cache-contextual-info-region">
-          <h2 id="cast-dialog-title" data-i18n="ktv.selectDevice">选择扫码设备</h2>
+          <h2 id="cast-dialog-title" data-i18n="cast.title">投屏设备</h2>
           <span class="cache-advanced-info">
             <button type="button" class="cache-advanced-info-button" id="cast-dialog-help" aria-expanded="false" aria-describedby="cast-dialog-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
             <span class="cache-advanced-tooltip" id="cast-dialog-info" role="tooltip">
@@ -2331,15 +2331,20 @@
             </span>
           </span>
         </div>
-        <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>
         <button type="button" class="banner-close" id="cast-close" data-i18n-aria-label="common.close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
-      <div class="cast-body">
-        <section class="cast-receivers" aria-labelledby="cast-devices-title">
+      <div class="request-subview-tabs cast-views" role="tablist" aria-labelledby="cast-dialog-title">
+        <button type="button" role="tab" id="cast-view-devices" data-cast-view="devices" aria-controls="cast-body" data-i18n="cast.devices">局域网设备</button>
+        <button type="button" role="tab" id="cast-view-scan" data-cast-view="scan" aria-controls="cast-body" data-i18n="ktv.scan">扫描二维码</button>
+      </div>
+      <div class="cast-body" id="cast-body" role="tabpanel" aria-labelledby="cast-view-devices">
+        <section class="cast-receivers" id="cast-device-list" aria-labelledby="cast-devices-title">
           <div class="cast-room-line">
             <h3 id="cast-devices-title" data-i18n="cast.devices">局域网设备</h3>
+            <p id="cast-status" role="status" aria-live="polite"></p>
+            <p id="cast-empty" data-i18n="cast.empty"></p>
+            <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>
           </div>
-          <p id="cast-status" role="status" aria-live="polite"></p>
           <button type="button" class="toolbar-button cast-action" id="cast-mark-problem" data-i18n="cast.markProblem" hidden>出问题了</button>
           <div class="cast-assistance-actions" id="cast-safer" hidden>
             <p id="cast-safer-text" role="status"></p>
@@ -2352,13 +2357,11 @@
           <p id="cast-switch-status" role="status" hidden></p>
           <p id="cast-switch-warning" hidden></p>
           <div id="cast-devices"></div>
-          <p id="cast-empty" data-i18n="cast.empty"></p>
           <p id="cast-empty-hint" role="status" hidden></p>
           <p id="cast-detection-status" role="status" hidden></p>
           <button type="button" class="toolbar-button cast-action" id="cast-detect-wifi" data-i18n="network.sameSsid.detect" hidden></button>
           <button type="button" class="toolbar-button cast-action" id="cast-open-location" data-i18n="network.openLocationSettings" hidden></button>
           <button type="button" class="toolbar-button cast-action" id="cast-open-wifi" data-i18n="network.openWifiSettings" hidden></button>
-          <p id="cast-gated-mismatch" class="cast-mode-label" role="status" hidden></p>
           <button type="button" class="toolbar-button cast-action" id="cast-cancel-operation" data-i18n="common.cancel" hidden>取消</button>
         </section>
         <section id="ktv-host-assistance" aria-labelledby="ktv-host-heading">
@@ -2389,6 +2392,7 @@
             <button type="button" class="toolbar-button cast-action cast-primary" id="ktv-host-qr-open" data-i18n="qr.open" hidden>打开链接</button>
           </div>
         </div>
+        <p id="cast-gated-mismatch" class="cast-mode-label" role="status" hidden></p>
         <div id="ktv-host-authorization" hidden>
           <p data-i18n="ktv.hostWechatHelp"></p>
           <button type="button" class="toolbar-button cast-action" id="ktv-host-load-authorization" data-i18n="ktv.loadAuthorization" hidden>获取官方授权链接</button>

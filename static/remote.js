@@ -281,10 +281,7 @@ const elements = {
   toastMessage: document.getElementById("remote-toast-message"),
   remoteMenuPanel: document.getElementById("remote-menu-panel"),
   remoteConnectionIndicator: document.getElementById("remote-connection-indicator"),
-  remoteConnectionStatusIndicator: document.getElementById("remote-connection-status-indicator"),
-  remoteConnectionStatusTrigger: document.getElementById("remote-connection-status-trigger"),
   remoteConnectionStatusValue: document.getElementById("remote-connection-status-value"),
-  remoteConnectionStatusText: document.getElementById("remote-connection-status-text"),
   remoteQrToggle: document.getElementById("remote-qr-toggle"),
   remoteQrContent: document.getElementById("remote-qr-content"),
   remoteSettingsToggle: document.getElementById("remote-settings-toggle"),
@@ -1445,7 +1442,6 @@ function syncRemoteConnectionIndicatorNode(indicator, phase) {
 function syncRemoteConnectionIndicator(phase) {
   const normalizedPhase = normalizeRemoteConnectionPhase(phase);
   syncRemoteConnectionIndicatorNode(elements.remoteConnectionIndicator, normalizedPhase);
-  syncRemoteConnectionIndicatorNode(elements.remoteConnectionStatusIndicator, normalizedPhase);
 }
 
 function renderRemoteConnectionStatus() {
@@ -1473,13 +1469,7 @@ function renderRemoteConnectionStatus() {
   }
   syncRemoteConnectionIndicator(phase);
   setTextContent(elements.remoteConnectionStatusValue, remoteConnectionStatusKey(phase));
-  setTextContent(elements.remoteConnectionStatusText, remoteConnectionStatusKey(phase));
-  if (elements.remoteConnectionStatusTrigger) {
-    elements.remoteConnectionStatusTrigger.setAttribute(
-      "aria-label",
-      t("remote.connectionIndicatorLabel", { status: statusText }),
-    );
-  }
+  if (elements.remoteConnectionStatusValue) elements.remoteConnectionStatusValue.dataset.phase = phase;
   if (elements.remoteMenuToggle) {
     elements.remoteMenuToggle.setAttribute("aria-label", t("remote.menuLabel", { status: statusText }));
   }
@@ -6340,7 +6330,7 @@ function render() {
   renderRemoteEarMonitor();
   window.BilikaraMediaOutput?.sync(data,{host:false,t,request:apiPost,bindHelp:bindRemoteContextualInfo,onError:message=>setFormMessage(message,true),accept:snapshot=>{if(applyStateSnapshot(snapshot))render();}});
   window.BilikaraCastRecovery?.sync();
-  window.BilikaraKtvRemote?.room(data.ktv_room);
+  window.BilikaraKtvRemote?.room(data.ktv_room, data.media_output);
   renderRemoteIdentity();
   renderCurrentItem(data.current_item, playbackMode);
   renderCurrentRatingButton(data.current_item);

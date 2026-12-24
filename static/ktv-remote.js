@@ -5,7 +5,7 @@
   const byId=id=>document.getElementById(id),dialog=byId("ktv-remote-modal");if(!dialog)return;
   // The shared Remote modal key dispatcher (remote.js); absent when this file loads alone.
   const modalLayers=typeof registerRemoteModal==="function"?{register:registerRemoteModal,opened:remoteModalOpened,closed:remoteModalClosed}:{register(){},opened(){},closed(){}};
-  let view=null,room={status:"disconnected"},officialUrl="",notice="",wantScanner=false,busy=false,requesting=false,restoring=false,reconnecting=false,presenceSeq=document.hidden?2:1,life=0,expiry=null,previousFocus=null,scrollY=0,closing=false,ignoredCloses=0;
+  let view=null,room={status:"disconnected"},output=null,officialUrl="",notice="",wantScanner=false,busy=false,requesting=false,restoring=false,reconnecting=false,presenceSeq=document.hidden?2:1,life=0,expiry=null,previousFocus=null,scrollY=0,closing=false,ignoredCloses=0;
   const retiredEpochs=new Set(),retiredConnections=new Set(),closedRequests=new Set(),controllers=new Set();
   function remember(set,key,limit=32){set.add(key);while(set.size>limit)set.delete(set.values().next().value);}
   const active=status=>["pending","approval_pending","accepted","authorization_pending","connecting","error"].includes(status);
@@ -78,7 +78,15 @@
     byId("ktv-cancel-session").hidden=!active(status)||status==="pending";
     byId("ktv-secure-fallback").hidden=view?.confidential!==false||!canScan();
     byId("ktv-menu-scan").hidden=room?.connected===true;
-    byId("ktv-menu-guidance").textContent=t(room?.connected===true?"ktv.deviceConnected":!view?"ktv.room.unavailable":view.recovery_available?"ktv.recoveryGuide":"ktv.remoteGuide");
+    const casting=room?.connected===true&&output?.target==="purek";
+    byId("ktv-menu-state").textContent=t(casting?"cast.phase.active":room?.connected===true?"cast.connected"
+      :room?.status==="connecting"?"cast.phase.connecting":room?.status==="error"?"ktv.state.error":"ktv.state.none");
+    byId("ktv-menu-state").dataset.phase=room?.connected===true?"connected":room?.status||"";
+    byId("ktv-menu-toggle").classList.toggle("is-active",room?.connected===true);
+    // The state line already says when there is no room to read.
+    byId("ktv-menu-help").hidden=!view;
+    byId("ktv-menu-guidance").textContent=t(room?.connected===true?"ktv.deviceConnected":"ktv.remoteGuide");
+    byId("ktv-menu-recovery").hidden=!view?.recovery_available||room?.connected===true;
     byId("ktv-menu-scan").textContent=t(owned?(home?"purek.continuePairing":"ktv.continueAuthorization"):"ktv.scan");
     byId("ktv-menu-resume").hidden=view?.capabilities?.resume!==true||!view?.recovery_available||active(status);
     byId("ktv-rescan").hidden=active(status)||!canScan();
@@ -341,5 +349,5 @@
   // pending request is kept (it holds no camera) within the same scan.
   document.addEventListener("visibilitychange",()=>{if(document.hidden){if(!scanner.waitingForAndroidPermission())scanner.suspend();}else void refreshView();});
   function restorePage(){advance(false);return refreshView();}
-  window.BilikaraKtvRemote=Object.freeze({presence:next=>presence(next,true),disconnected,away,transportAway(){retireActions();away();},suspendPage,restorePage,presenceSeq:()=>presenceSeq,room(value){if(roomStates.has(value?.status))room=value;paint();}});paint();
+  window.BilikaraKtvRemote=Object.freeze({presence:next=>presence(next,true),disconnected,away,transportAway(){retireActions();away();},suspendPage,restorePage,presenceSeq:()=>presenceSeq,room(value,media=null){if(roomStates.has(value?.status))room=value;output=media;paint();}});paint();
 })();

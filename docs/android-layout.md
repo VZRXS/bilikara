@@ -70,8 +70,7 @@ remain separate rounded groups; layout moves the original controls instead of
 creating mobile copies. The compact login status aligns with its heading. Queue, history,
 request, session-user and My pages place their shared bilingual heading outside
 the content card. Queue/history actions align with the top-right of the entire
-heading pair. Settings uses an external chevron Back action without a duplicate
-page title. Session-user prerequisites and editing guidance appear below the
+heading pair. Settings has the same pair after a square chevron Back. Session-user prerequisites and editing guidance appear below the
 form only while the roster is empty. Request search, discovery and source cards
 keep equal 14px top/side insets; contextual segmented fills stay inside their track.
 The audience-display menu reuses the

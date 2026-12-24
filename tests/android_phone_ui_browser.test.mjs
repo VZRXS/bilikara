@@ -820,17 +820,17 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} Android phone kee
       await page.locator(`#android-request-tabs [data-request-view="${view}"]`).click();
       const tabs=page.locator('#android-request-tabs > .request-mode-head');
       assert.equal(await tabs.count(),1);assert.equal(await tabs.isVisible(),true);
-      assert.equal(await page.locator('.request-subview-tabs').isVisible(),false);
+      assert.equal(await page.locator('.request-subview-tabs:not(#cast-modal *)').isVisible(),false);
       assert.equal(await page.locator('.request-subview:not([hidden])').evaluate(n=>getComputedStyle(n).gridTemplateRows.split(' ').length),1,'Moving the header releases its grid track instead of shrinking content after resize');
       await tabs.locator('[data-request-back]').click();
-      assert.equal(await page.locator('.request-subview-tabs').isVisible(),true);
+      assert.equal(await page.locator('.request-subview-tabs:not(#cast-modal *)').isVisible(),true);
     }
     await go(page,'my');
     assert.equal(await page.locator('#cache-usage-row .cache-panel-label').isVisible(),false);
     assert.equal(await page.locator('#android-open-settings').evaluate(n=>getComputedStyle(n).borderRadius),'14px');
     await page.locator('#android-open-settings').click();await settle(page);
     assert.equal(await page.locator('#android-settings-back').isVisible(),true);
-    assert.equal(await page.locator('#android-settings-back [data-i18n]').textContent(),await page.evaluate(()=>t('common.back')));
+    assert.equal(await page.locator('#android-settings-back').getAttribute('aria-label'),await page.evaluate(()=>t('common.back')));
     await page.evaluate(()=>{
       state.updateAutomaticEnabled=true;state.updateCheckRequestInFlight=false;
       state.data.app_update={state:'up_to_date',supported:true,include_preview:state.updatePreviewEnabled,message:'旧中文消息'};
@@ -964,7 +964,14 @@ test('Android headings, insets, empty guidance and segmented fills share one pho
     assert.equal(await settingsHead.count(),1,'Settings retains its own heading independently of Tools');
     assert.equal(await settingsHead.isVisible(),false);
     assert.equal(await page.locator('#android-page-heading #android-settings-back svg').isVisible(),true);
+    // Settings has the title of the other pages, with a square Back before it.
+    const heading=await page.locator('#android-page-heading').evaluate(n=>{
+      const back=n.querySelector('#android-settings-back').getBoundingClientRect(),title=n.querySelector('#workspace-settings-heading').getBoundingClientRect(),subtitle=n.querySelector('.section-tag').getBoundingClientRect();
+      return {back:[back.width,back.height,back.left-n.getBoundingClientRect().left],gap:title.left-back.right,title:title.top,below:subtitle.top>=title.bottom-1,center:Math.abs((back.top+back.bottom)/2-(title.top+subtitle.bottom)/2)};
+    });
+    assert.deepEqual(heading.back,[44,44,0]);assert.equal(heading.gap,12);assert.ok(heading.below&&heading.center<=1,JSON.stringify(heading));
     await page.locator('#android-settings-back').click();await settle(page);
+    assert.equal(await page.locator('#android-my-title').evaluate(n=>n.getBoundingClientRect().top),heading.title,'My and Settings share the title axis');
   }
   await host.api('/api/session-users/add',{name:'Visible singer'});await go(page,'users');
   await page.locator('.session-user-badge').waitFor();assert.equal(await page.locator('.session-user-empty').count(),0);

@@ -172,3 +172,67 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
     }
   });
 }
+
+// The Remote's menu: every row has its picture, title and place alike, and only
+// phone access (its connection) and casting show a state.
+for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue'], [390, 'zh', 'light']])
+  test(`Remote menu rows are alike at ${width}px in ${language}`, {skip, timeout: 60000}, async t => {
+    const host = await open(t, 'phone', {width, height: 740});
+    const page = await host.context().newPage(), errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(new URL('/remote', host.url()).href);
+    await page.locator('#remote-identity-input').fill('Rows');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => state.data && t('ktv.state.none') !== 'ktv.state.none'
+      && !document.querySelector('#remote-identity-modal:not(.hidden), dialog[open]'));
+    await page.evaluate(([language, theme]) => { setLanguage(language); applyTheme(theme); }, [language, theme]);
+    await page.locator('#remote-menu-toggle').click();
+    await page.evaluate(() => { window.menuRows = () => {
+      const panel = document.getElementById('remote-menu-panel'), left = node => node.getBoundingClientRect().left;
+      const list = [...panel.querySelectorAll('.remote-menu-section-toggle')];
+      const picture = row => row.querySelector('.remote-menu-row-icon').getBoundingClientRect();
+      const title = row => row.querySelector('.remote-menu-section-title');
+      return {ids: list.map(row => row.id), pictures: list.map(row => [picture(row).left - left(panel), picture(row).width]),
+        titles: list.map(row => left(title(row)) - left(panel)), fonts: list.map(row => { const s = getComputedStyle(title(row)); return [s.fontSize, s.fontWeight, s.color]; }),
+        dividers: [...panel.querySelectorAll('.remote-menu-divider')].map(node => left(node) - left(panel)),
+        heights: list.map(row => row.getBoundingClientRect().height),
+        colors: list.map(row => { const node = row.querySelector('.remote-menu-row-state'); return node && getComputedStyle(node).color; }),
+        states: list.map(row => [...row.querySelectorAll('.remote-menu-row-state')].map(node => node.getClientRects().length > 0 && node.textContent)),
+        overlap: list.some(row => { const end = title(row).getBoundingClientRect().right, next = [...row.querySelectorAll('.remote-menu-row-state')].filter(node => node.getClientRects().length); return next.some(node => left(node) < end); }),
+        overflow: panel.scrollWidth - panel.clientWidth};
+    }; });
+    const seen = await page.evaluate(() => { render(); return menuRows(); }), first = values => values.every(value => JSON.stringify(value) === JSON.stringify(values[0]));
+    assert.deepEqual(seen.ids, ['remote-qr-toggle', 'ktv-menu-toggle', 'remote-settings-toggle']);
+    for (const values of [seen.pictures, seen.titles, seen.fonts, seen.dividers]) assert.ok(first(values), JSON.stringify(seen));
+    assert.ok(Math.abs(seen.dividers[0] - seen.titles[0]) < 0.1, 'the dividers start under the titles');
+    assert.deepEqual(seen.fonts[0].slice(0, 2), ['16px', '700']);
+    assert.ok(seen.heights.every(height => height >= 44), JSON.stringify(seen.heights));
+    const words = await page.evaluate(() => [t('remote.connectionConnected'), t('ktv.state.none')]);
+    assert.deepEqual(seen.states, [[words[0]], [words[1]], []], 'only phone access and casting have a state');
+    assert.equal(seen.overlap, false); assert.equal(seen.overflow, 0);
+    const tones = await page.evaluate(() => {
+      const probe = document.createElement('i'); document.body.append(probe);
+      const tone = value => { probe.style.color = value; return getComputedStyle(probe).color; };
+      const result = [tone('var(--muted)'), tone('var(--danger-btn-color)')]; probe.remove();
+      BilikaraKtvRemote.room({status: 'error', connected: false}, null);
+      return [...result, menuRows().colors[1]];
+    });
+    assert.deepEqual(seen.colors, [tones[0], tones[0], null], 'the usual states are quiet');
+    assert.equal(tones[2], tones[1], 'failed casting is in the danger color');
+    // Casting accents its picture; a lost connection has its action below, under the title.
+    // Measured at once: the next snapshot of the real Host has no receiver.
+    const casting = await page.evaluate(() => {
+      BilikaraKtvRemote.room({status: 'connected', connected: true, connection_type: 'dlna'}, {target: 'purek'});
+      state.remoteConnectionPhase = 'offline'; renderRemoteConnectionStatus();
+      const action = document.getElementById('remote-menu-reconnect').getBoundingClientRect(), row = document.getElementById('remote-qr-toggle');
+      return {...menuRows(), active: document.getElementById('ktv-menu-toggle').classList.contains('is-active'), word: t('cast.phase.active'), offline: t('remote.connectionOffline'),
+        action: [action.left - row.querySelector('.remote-menu-section-title').getBoundingClientRect().left, action.top >= row.getBoundingClientRect().bottom, action.height >= 30]};
+    });
+    assert.deepEqual(casting.states[1], [casting.word]);
+    assert.equal(casting.active, true);
+    assert.deepEqual(casting.states[0], [casting.offline]);
+    assert.deepEqual(casting.colors, [tones[1], tones[0], null], 'offline is in the danger color, casting is not');
+    assert.deepEqual([Math.abs(casting.action[0]) < 0.1, ...casting.action.slice(1)], [true, true, true], JSON.stringify(casting.action));
+    assert.equal(casting.overlap, false, JSON.stringify(casting)); assert.equal(casting.overflow, 0);
+    assert.deepEqual(errors, []);
+  });
