@@ -1,7 +1,6 @@
 //! One desktop update operation, owned by the existing Host and AppState.
 use super::*;
 use crate::update_installer::native::{Installation, Prepared};
-use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicU8;
 
 const MAX_PACKAGE: u64 = 1024 * 1024 * 1024;
@@ -309,8 +308,9 @@ fn run(
         let expected = package["bytes"]
             .as_u64()
             .ok_or_else(|| failure("更新大小无效"))?;
-        let mut too_large = false;
-        let result = crate::http_downloader::download_release_to_path(
+        // Only a package with this size and digest comes back; other bytes from
+        // one source leave the turn to the next.
+        crate::http_downloader::download_release_to_path(
             &crate::DownloadRequest {
                 schema_version: 1,
                 candidates: candidates(&package),
@@ -319,11 +319,12 @@ fn run(
                 request_timeout_ms: 30_000,
                 attempts_per_candidate: 1,
             },
-            expected,
+            (expected, package["sha256"].as_str().unwrap_or_default()),
+            crate::native_host::environment::download_proxy().is_some(),
+            // Cancel and a stopping Host end every wait, the sample included.
+            &|| context.stop.load(Ordering::Acquire) || phase.load(Ordering::Acquire) >= ACTIVATING,
             |progress| {
-                too_large |= progress.downloaded_bytes > expected
-                    || progress.total_bytes.is_some_and(|n| n > expected);
-                if too_large || !current(&context, operation, &phase) {
+                if !current(&context, operation, &phase) {
                     return false;
                 }
                 with_app(|app| {
@@ -342,35 +343,12 @@ fn run(
             },
         )
         .map_err(|error| {
-            failure(
-                if too_large || error.kind == crate::DownloadErrorKind::SizeLimit {
-                    "更新包超过声明的大小限制"
-                } else {
-                    "更新下载未完成或已取消，可重新检查后重试"
-                },
-            )
+            failure(match error.kind {
+                crate::DownloadErrorKind::SizeLimit => "更新包超过声明的大小限制",
+                crate::DownloadErrorKind::DigestMismatch => "更新包 SHA-256 校验失败",
+                _ => "更新下载未完成或已取消，可重新检查后重试",
+            })
         })?;
-        if result.bytes_written != expected {
-            return Err(failure("更新包大小与发布信息不符"));
-        }
-        let mut hash = Sha256::new();
-        let mut file = std::fs::File::open(&archive).map_err(|_| failure("无法读取更新包"))?;
-        let mut buffer = [0_u8; 65536];
-        loop {
-            if !current(&context, operation, &phase) {
-                return Err(failure("更新已取消"));
-            }
-            let n = file
-                .read(&mut buffer)
-                .map_err(|_| failure("无法校验更新包"))?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buffer[..n]);
-        }
-        if format!("{:x}", hash.finalize()) != package["sha256"].as_str().unwrap_or_default() {
-            return Err(failure("更新包 SHA-256 校验失败"));
-        }
         with_app(|app| {
             let session = app.native();
             if session.updates.operation != operation {

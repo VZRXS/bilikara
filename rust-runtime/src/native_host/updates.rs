@@ -32,6 +32,10 @@ const DESKTOP_PREVIEW: [&str; 2] = [
 const DESKTOP_TIMEOUT_SECONDS: u64 = 10;
 const MAX_RELEASE_BYTES: usize = 1024 * 1024;
 const RELEASE_TAG_PREFIX: &str = "https://github.com/VZRXS/bilikara/releases/tag/";
+/// How long an Android download may take before its page counts as gone. It must
+/// outlast the page's own wait (`installUpdate` in `static/android-platform.js`,
+/// 65 minutes), which in turn outlasts the App's hour (`HostUpdate.kt`).
+const ANDROID_DOWNLOAD_SECONDS: f64 = 70.0 * 60.0;
 
 /// Trusted desktop facts resolved once from local version/launcher
 /// configuration. An empty `version` is a development build for the shared
@@ -86,10 +90,10 @@ impl UpdateState {
             return false;
         }
         let age = timestamp - self.status["updated_at"].as_f64().unwrap_or(0.0);
-        let limit = if self.status["state"] == "checking" {
-            60.0
-        } else {
-            600.0
+        let limit = match self.status["state"].as_str() {
+            Some("checking") => 60.0,
+            Some("downloading") => ANDROID_DOWNLOAD_SECONDS,
+            _ => 600.0,
         };
         if self.busy() && age > limit {
             self.operation += 1;
@@ -128,6 +132,44 @@ impl UpdateState {
         self.desktop
             .as_ref()
             .map(DesktopUpdateFacts::display_version)
+    }
+    /// Android: the page passes the package on to the App and reports how it ended.
+    /// The status names the operation, so that a page loaded meanwhile can do so too.
+    fn start_download(&mut self, body: &Value) -> Result<Value, ApiError> {
+        if self.busy() {
+            return Err(ApiError::new(409, "update_busy", "更新操作正在进行"));
+        }
+        if body["include_preview"] != self.status["include_preview"] {
+            return Err(ApiError::invalid("更新通道已更改，请重新检查"));
+        }
+        let package = self
+            .package
+            .clone()
+            .ok_or_else(|| ApiError::invalid("请先检查可安装的 Android 正式签名包"))?;
+        self.operation += 1;
+        self.status["state"] = json!("downloading");
+        self.status["operation"] = json!(self.operation);
+        self.status["updated_at"] = json!(now());
+        self.status["message"] = json!("正在下载并校验 APK；完成后由系统确认安装");
+        let mut result = self.snapshot();
+        result["android_package"] = package;
+        Ok(result)
+    }
+    fn finish_download(&mut self, body: &Value) -> Result<Value, ApiError> {
+        if body["operation"].as_u64() != Some(self.operation)
+            || self.status["state"] != "downloading"
+        {
+            return Err(ApiError::new(409, "stale_update", "更新操作已失效"));
+        }
+        self.status["state"] = json!("available");
+        self.status["operation"] = Value::Null;
+        self.status["updated_at"] = json!(now());
+        self.status["message"] = json!(match body["result"].as_str() {
+            Some("installer") => "系统安装器已打开；取消后可重新点击更新",
+            Some("permission") => "请允许安装此来源的应用，再返回点击更新",
+            _ => "APK 下载、校验或安装未完成，可重试；测试包不能覆盖正式签名包",
+        });
+        Ok(self.snapshot())
     }
     fn busy(&self) -> bool {
         matches!(
@@ -678,43 +720,15 @@ pub(super) fn route(
         }
         "/api/app/update/install" => with_app(|app| {
             let session = app.native();
-            if session.updates.busy() {
-                return Err(ApiError::new(409, "update_busy", "更新操作正在进行"));
-            }
-            if body["include_preview"] != session.updates.status["include_preview"] {
-                return Err(ApiError::invalid("更新通道已更改，请重新检查"));
-            }
-            let package = session
-                .updates
-                .package
-                .clone()
-                .ok_or_else(|| ApiError::invalid("请先检查可安装的 Android 正式签名包"))?;
-            session.updates.operation += 1;
-            session.updates.status["state"] = json!("downloading");
-            session.updates.status["updated_at"] = json!(now());
-            session.updates.status["message"] = json!("正在下载并校验 APK；完成后由系统确认安装");
+            let result = session.updates.start_download(body)?;
             session.revision += 1;
-            let mut result = session.updates.snapshot();
-            result["android_package"] = package;
-            result["operation"] = json!(session.updates.operation);
             Ok(result)
         }),
         "/api/app/update/finish" => with_app(|app| {
             let session = app.native();
-            if body["operation"].as_u64() != Some(session.updates.operation)
-                || session.updates.status["state"] != "downloading"
-            {
-                return Err(ApiError::new(409, "stale_update", "更新操作已失效"));
-            }
-            session.updates.status["state"] = json!("available");
-            session.updates.status["updated_at"] = json!(now());
-            session.updates.status["message"] = json!(match body["result"].as_str() {
-                Some("installer") => "系统安装器已打开；取消后可重新点击更新",
-                Some("permission") => "请允许安装此来源的应用，再返回点击更新",
-                _ => "APK 下载、校验或安装未完成，可重试；测试包不能覆盖正式签名包",
-            });
+            let result = session.updates.finish_download(body)?;
             session.revision += 1;
-            Ok(session.updates.snapshot())
+            Ok(result)
         }),
         _ => Err(ApiError::new(404, "not_found", "未知更新操作")),
     }
@@ -1489,11 +1503,12 @@ mod tests {
         let ready = wait("prepared");
         assert_eq!(ready["update_installable"], true);
         assert_eq!(ready["downloaded_bytes"], bytes.len());
-        assert!(
-            fixture
-                .hits()
-                .ends_with(&["/primary".into(), "/mirror".into()])
-        );
+        // Both are asked for a sample. The one that refused it is not asked for
+        // the package first: that would be its second request.
+        let hits = fixture.hits();
+        let refused = hits.iter().filter(|path| *path == "/primary").count();
+        assert_eq!(refused, 1, "{hits:?}");
+        assert!(hits.ends_with(&["/mirror".into()]), "{hits:?}");
         assert_eq!(
             post("/api/app/update/install", json!({"include_preview":false})).0,
             409
@@ -1739,13 +1754,49 @@ mod tests {
         assert!(update.expire(161.0));
         assert_eq!(update.operation, 1);
         assert_eq!(update.snapshot()["state"], "failed");
+        // As long as the Android page waits for its download, it is not abandoned.
+        let page = include_str!("../../../static/android-platform.js");
+        let call = "call(\"install-update\", {package:candidate}, ";
+        let wait = page.split_once(call).unwrap().1.split_once(')').unwrap().0;
+        let wait = wait.parse::<f64>().unwrap() / 1000.0;
         update.status = json!({"state":"downloading","updated_at":200.0});
         update.package = Some(json!({}));
-        assert!(!update.expire(799.0));
-        assert!(update.expire(801.0));
+        assert!(!update.expire(200.0 + wait + 60.0));
+        assert!(update.expire(200.0 + ANDROID_DOWNLOAD_SECONDS + 1.0));
         assert_eq!(update.operation, 2);
         assert_eq!(update.snapshot()["state"], "available");
         assert!(!update.expire(9000.0));
+    }
+    #[test]
+    fn the_status_of_an_android_download_names_the_operation_that_settles_it() {
+        let mut update = UpdateState {
+            status: json!({"state":"available","include_preview":false,"updated_at":0}),
+            package: Some(json!({"sha256":"fixture"})),
+            ..UpdateState::default()
+        };
+        let request = json!({"include_preview":false});
+        let started = update.start_download(&request).unwrap();
+        assert_eq!(started["android_package"]["sha256"], "fixture");
+        // Another page reads the snapshot, without the package.
+        let snapshot = update.snapshot();
+        assert_eq!(snapshot["operation"], started["operation"]);
+        assert!(snapshot.get("android_package").is_none());
+        assert_eq!(
+            update.start_download(&request).unwrap_err().code,
+            "update_busy"
+        );
+        let finish = json!({"operation":snapshot["operation"],"result":"failed"});
+        let finished = update.finish_download(&finish).unwrap();
+        assert_eq!(finished["state"], "available");
+        assert!(finished["operation"].is_null());
+        assert_eq!(
+            update.finish_download(&finish).unwrap_err().code,
+            "stale_update"
+        );
+        assert_ne!(
+            update.start_download(&request).unwrap()["operation"],
+            snapshot["operation"]
+        );
     }
     fn release(tag: &str) -> Value {
         json!({"tag_name":tag,"draft":false,"prerelease":tag.contains("preview"),"html_url":format!("https://github.com/VZRXS/bilikara/releases/tag/{tag}"),"assets":[{"name":format!("bilikara-{tag}-android-arm64.apk"),"digest":format!("sha256:{}","a".repeat(64)),"size":1234,"browser_download_url":"https://evil.test/x.apk"}]})

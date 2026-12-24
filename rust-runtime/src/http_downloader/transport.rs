@@ -12,8 +12,10 @@ pub(super) struct Client<'a> {
     pacing: Option<Arc<crate::download_pacing::Track>>,
     http: reqwest::Client,
     runtime: Arc<tokio::runtime::Runtime>,
-    cancel: &'a AtomicBool,
+    cancel: &'a CancelCheck<'a>,
     stopped: Option<Arc<AtomicBool>>,
+    /// Goes on with a piece whose connection broke.
+    pub(super) patient: bool,
     idle_timeout: Option<Duration>,
     // Native cache's 30-minute budget covers one track attempt, including
     // all candidates, mirror variants, ranges and their retry backoff.
@@ -25,7 +27,7 @@ impl<'a> Client<'a> {
     pub(super) fn new(
         request: &DownloadRequest,
         redirects: reqwest::redirect::Policy,
-        cancel: &'a AtomicBool,
+        cancel: &'a CancelCheck<'a>,
         idle_timeout: Option<Duration>,
         _purpose: TransferPurpose,
     ) -> Result<Self, DownloadError> {
@@ -59,6 +61,7 @@ impl<'a> Client<'a> {
         Ok(Self {
             #[cfg(feature = "native-host")]
             cache_transfer: matches!(_purpose, TransferPurpose::Cache(_)),
+            patient: matches!(_purpose, TransferPurpose::Other { patient: true, .. }),
             pacing: match _purpose {
                 TransferPurpose::Cache(track) => track,
                 _ => None,
@@ -80,8 +83,16 @@ impl<'a> Client<'a> {
         }
     }
 
+    /// The waits before a piece is asked for again.
+    pub(super) fn backoff(&self) -> &'static [Duration] {
+        match self.patient {
+            true => &RELEASE_BACKOFF,
+            false => &SEGMENT_BACKOFF,
+        }
+    }
+
     pub(super) fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Acquire)
+        (self.cancel)()
             || self
                 .stopped
                 .as_ref()

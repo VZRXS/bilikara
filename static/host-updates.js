@@ -24,25 +24,41 @@
         return result;
       },
     };
+    // The operations this page takes care of.
+    const own = new Set();
+    let starting = false;
+    const settle = async (operation, outcome) => {
+      let result = "failed", finished;
+      try {
+        result = (await outcome()).result;
+      } finally {
+        // The native APK adapter verifies signatures and requests system consent;
+        // shared Rust settles its operation, including failed adapter calls.
+        finished = await request("/api/app/update/finish", {operation, result});
+      }
+      return finished;
+    };
     if (platform === "android") return {
       manualRelease: false,
       preferences: android?.updatePreferences,
       environment: async () => android?.environment().catch(() => ({})) || {},
       async install(includePreview) {
         if (!android) throw new Error("Android update adapter unavailable");
-        const status = await request("/api/app/update/install", {include_preview: includePreview});
-        if (!status.android_package) return status;
-        let result = "failed";
-        let finished;
+        let status;
+        starting = true;
         try {
-          const outcome = await android.installUpdate(status.android_package);
-          result = outcome.result;
-        } finally {
-          // The native APK adapter verifies signatures and requests system consent;
-          // shared Rust settles its operation, including failed adapter calls.
-          finished = await request("/api/app/update/finish", {operation: status.operation, result});
-        }
-        return finished;
+          status = await request("/api/app/update/install", {include_preview: includePreview});
+          own.add(status.operation);
+        } finally { starting = false; }
+        if (!status.android_package) return status;
+        return settle(status.operation, () => android.installUpdate(status.android_package));
+      },
+      // A page that was loaded during a download did not start it: it asks the App
+      // how it ends, so that the update does not stay busy until its time is over.
+      async resume(status) {
+        if (!android || starting || status?.state !== "downloading" || !status.operation || own.has(status.operation)) return undefined;
+        own.add(status.operation);
+        return settle(status.operation, () => android.updateOutcome());
       },
     };
     return null;

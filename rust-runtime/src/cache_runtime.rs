@@ -2458,6 +2458,8 @@ fn cache_download_error(track: &TrackSpec, error: DownloadError) -> CacheRuntime
                 DownloadErrorKind::Io => "storage",
                 DownloadErrorKind::LengthMismatch => "length_mismatch",
                 DownloadErrorKind::SizeLimit => "size_limit",
+                // Only release packages have a digest.
+                DownloadErrorKind::DigestMismatch => "digest_mismatch",
                 DownloadErrorKind::EmptyBody => "empty_body",
                 DownloadErrorKind::Cancelled => "cancelled",
             };
