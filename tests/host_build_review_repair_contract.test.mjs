@@ -158,8 +158,8 @@ assert.ok(contains("--remote-close-control-size: 32px", this.remote_styles));
 assert.ok(contains(`.binding-sheet-close,
 .rating-close`, this.remote_styles));
 const shared = readFileSync(path.join(ROOT, "static", "ui-surfaces.css"), "utf8");
-pool_head_rule = shared.match(/\.panel-header-pill,[^{}]*\.pool-config-head-actions > \.ghost-button[^{}]*\{([^}]*)\}/)[1];
-for (const property of ["height: var(--panel-header-control-size)", "font-size: 14px", "font-weight: 400"]) {
+pool_head_rule = shared.match(/\.panel-header-pill,[^{}]*\.pool-config-head-actions[^{}]*\{([^}]*)\}/)[1];
+for (const property of ["height: var(--pill-action-size)", "font-size: var(--pill-action-font-size)", "font-weight: 700"]) {
   assert.ok(contains(property, pool_head_rule));
 }
 form_action_rule = this.remote_styles.match(new RegExp("\\.remote-identity-actions :is\\(\\.primary-button, \\.ghost-button\\),\\s*\\.internet-remote-join-card \\.primary-button\\s*\\{([^}]*)\\}",""))[1];

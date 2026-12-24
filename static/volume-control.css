@@ -169,4 +169,4 @@
 .is-remote-volume .automatic-volume-status { line-height: 1.2; }
 .automatic-volume-status { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .automatic-volume-status:is([data-status="automatic"], [data-status="manual"], [data-status="analyzing"], [data-status="waiting_baseline"]) { color: var(--accent); }
-.automatic-volume-section :is([data-auto-reference], [data-auto-resume]) { width: 100%; min-width: 0; height: 44px; font-size: 16px; font-weight: 400; line-height: 1.2; padding: 0 8px; border-radius: 14px; white-space: normal; }
+.automatic-volume-section :is([data-auto-reference], [data-auto-resume], [data-auto-cancel]) { width: 100%; min-width: 0; height: 44px; font-size: 16px; font-weight: 400; line-height: 1.2; padding: 0 8px; border-radius: 14px; white-space: normal; }

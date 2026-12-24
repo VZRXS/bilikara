@@ -192,7 +192,7 @@ test('diagnostic export tools fit the phone and require Android bridge support i
         assert.equal(await button.isVisible(),visible,prefix+platform+id);
         if (visible && supported) {
           const bounds = await button.boundingBox();
-          assert.equal(bounds.height,30);
+          assert.equal(bounds.height,32);
           assert.ok(bounds.x >= 0 && bounds.x+bounds.width <= width);
         }
       }

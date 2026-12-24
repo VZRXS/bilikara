@@ -405,7 +405,7 @@ for (const scale of [1, 1.25, 1.5]) {
           for (const {title, tools, button} of bounds.headings) {
             assert.ok(bounds.slider.bottom <= Math.min(title.top, tools.top) + 0.5, detail);
             assert.ok(title.right <= tools.left + 0.5 || title.bottom <= tools.top + 0.5, detail);
-            assert.equal(button.height, 30, detail);
+            assert.equal(button.height, 32, detail);
           }
           for (const [upper, lower] of [[bounds.header,bounds.scope], [bounds.scope,bounds.weight],
             [bounds.weight,bounds.slider], [bounds.slider,bounds.list], [bounds.list,bounds.actions]]) {

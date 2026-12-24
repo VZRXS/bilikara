@@ -166,7 +166,7 @@ test('Android semantic headings retain no visual track and tools keep their role
     await page.locator('[data-android-page="my"]').click();
     assert.equal(await page.locator('#android-page-heading .section-tag').textContent(), 'My Page');
     const login = await page.locator('#bbdown-login-button').boundingBox();
-    assert.equal(login.height, 30, 'Login status retains compact tool geometry');
+    assert.equal(login.height, 32, 'Login status retains compact tool geometry');
     const account = await page.evaluate(() => {
       const heading = document.getElementById('android-account-title').getBoundingClientRect();
       const row = document.getElementById('android-account-heading').getBoundingClientRect();
@@ -216,7 +216,7 @@ test('Android semantic headings retain no visual track and tools keep their role
     assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the Android phone fixture is touch-first');
     for (const id of ['diagnostic-copy-button']) {
       const tool = await page.locator('#' + id).evaluate(n => { const s = getComputedStyle(n); return [n.getBoundingClientRect().height, getComputedStyle(n, '::after').height, s.fontSize, s.fontWeight, s.borderRadius]; });
-      assert.deepEqual(tool, [30, '44px', '12px', '700', '999px'], id + ' is a compact settings tool with the phone touch target');
+      assert.deepEqual(tool, [32, '44px', '12px', '700', '999px'], id + ' is a compact settings tool with the phone touch target');
     }
     await page.locator('[data-android-page="playback"]').click();
     assert.equal(await page.locator('#presentation-settings').evaluate(n => Boolean(n.closest('.topbar'))), true);

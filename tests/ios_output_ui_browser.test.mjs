@@ -247,7 +247,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       await unconnected(label);
       const g=await geometry();
       assert.ok(g.overflow<=1,`${label}: no horizontal overflow `+JSON.stringify(g));
-      assert.deepEqual(g.pill,['30px','999px','12px'],`${label}: the entry keeps the compact settings-tool pill`);
+      assert.deepEqual(g.pill,['32px','999px','13px'],`${label}: the entry keeps the pill of small actions`);
       // The shared touch layer extends the target, not the shape, on coarse pointers.
       if(mobile)assert.equal(g.hit,'44px',`${label}: the compact pill keeps its 44px hit region`);
       assert.ok(g.toolHeight>=(mobile?44:30)&&g.targetHeight>=44,`${label}: entry row and switch keep 44px targets `+JSON.stringify(g));
@@ -363,7 +363,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineTest')));
       const g=await group.evaluate(n=>{const a=n.querySelector('.media-output-pipeline-test'),r=a.getBoundingClientRect(),b=n.getBoundingClientRect(),s=getComputedStyle(a);
         return {height:r.height,hit:getComputedStyle(a,'::after').height,font:s.fontSize,radius:s.borderRadius,inside:r.left>=b.left-0.5&&r.right<=b.right+0.5,overflow:n.scrollWidth-n.clientWidth,textFits:a.scrollWidth<=a.clientWidth+1};});
-      assert.equal(g.height,30,`${label}: compact action on every platform `+JSON.stringify(g));
+      assert.equal(g.height,32,`${label}: compact action on every platform `+JSON.stringify(g));
       if(mobile)assert.equal(g.hit,'44px',`${label}: touch-safe target `+JSON.stringify(g));
       assert.deepEqual([g.font,g.radius],['12px','999px'],`${label}: shared compact tool typography and corners (AGENTS §5.3) `+JSON.stringify(g));
       assert.equal(g.inside,true,`${label}: stays inside the group`);assert.ok(g.overflow<=1&&g.textFits,`${label}: no overflow `+JSON.stringify(g));

@@ -45,7 +45,7 @@ test('Host records committed geometry and keeps its video through freeze and tha
           pressed:button.getAttribute('aria-pressed')};
       });
       assert.equal(metrics.surface,metrics.peerSurface);
-      assert.equal(metrics.height,30);
+      assert.equal(metrics.height,32);
       assert.ok(metrics.rightGap >= -1 && metrics.rightGap < 2,JSON.stringify(metrics));
       assert.ok(metrics.overflow <= 1);
       assert.equal(metrics.labelCase,'none');

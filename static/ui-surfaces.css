@@ -14,22 +14,32 @@
   --queue-ready-border-color: rgba(43, 123, 96, 0.4);
   --queue-ready-shadow: 0 0 0 3px rgba(43, 123, 96, 0.07);
 }
-/* Compact settings tools keep their client's neutral button interaction
-   states and one 30px visual on every platform. The shared coarse-pointer
-   target below supplies the 44px touch height. */
+/* Buttons have two shapes, by where they stand. An action of its own is a
+   square: 44px, 14px corners, 16px regular text. A small action beside the
+   content of a row is a pill, and this is the only place that sizes one. The
+   coarse-pointer layer below extends its target to 44px. Text of an even size
+   in an even height has whole pixels above and below it. */
+:root {
+  --pill-action-size: 32px;
+  --pill-action-font-size: 12px;
+}
+:root :is(.settings-tool-button, .cache-mode-toggle, .cache-retry-current-button, .cache-update-button, .cache-data-reset-button,
+  .bbdown-login-badge, .presentation-identify-button, .remote-reconnect-button, .panel-header-pill,
+  :is(.pool-config-head-actions, .pool-config-bulk-actions) > :is(.toolbar-button, .ghost-button),
+  .playback-sheet-status-actions > .ghost-button) {
+  height: var(--pill-action-size);
+  min-height: var(--pill-action-size);
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: var(--pill-action-font-size);
+  font-weight: 700;
+  line-height: 1;
+}
 :root :is(.toolbar-button, .next-button, .ghost-button).settings-tool-button {
-  --cache-control-height: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 0;
-  min-height: var(--cache-control-height);
-  height: var(--cache-control-height);
-  padding: 0 12px;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  border-radius: 999px;
 }
 :root :is(.toolbar-button, .next-button, .ghost-button).settings-tool-button[hidden] { display: none; }
 /* Desktop Host retains Preview 2 spacing; unmarked Web Hosts are desktop.
@@ -679,19 +689,13 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root .pool-config-bulk-actions {
   flex: 0 0 auto;
   flex-wrap: nowrap;
+  gap: 6px;
   margin-inline-start: auto;
 }
 :root .pool-config-bulk-actions > :is(.toolbar-button, .ghost-button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
-  min-height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
   white-space: nowrap;
 }
 :root .pool-config-list-head + :is(.selection-option-list, .pool-config-option-list) { margin-top: 0; }
@@ -799,18 +803,11 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: var(--panel-header-control-size);
-  min-height: var(--panel-header-control-size);
   margin-top: var(--panel-header-control-offset);
   margin-bottom: calc(-1 * var(--panel-header-control-offset));
-  padding: 0 12px;
   border: 0;
-  border-radius: 999px;
   background: var(--btn-secondary-bg);
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 400;
-  line-height: 1;
   white-space: nowrap;
 }
 @media (pointer: coarse) {
@@ -866,7 +863,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   /* Maintenance and casting groups wrap: each tool keeps a 44px layout slot. */
   :root :is(.settings-workspace-body, .cast-menu-body, .ktv-menu-content, .ktv-dialog, .media-output-handoff-actions)
     :is(.settings-tool-button, .cache-retry-current-button, .cache-update-button, .cache-data-reset-button) {
-    margin-block: 7px;
+    margin-block: calc((44px - var(--pill-action-size)) / 2);
   }
 }
 :root :is(.session-user-rename-head .banner-close, .selection-modal-head .banner-close, .binding-sheet-close,

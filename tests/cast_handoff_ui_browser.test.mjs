@@ -355,7 +355,7 @@ test('CAST-HANDOFF real Host phone: 44px handoff targets in the management dialo
   await openCastMenu(view);
   await until(view, () => state.data.media_output?.room_handoff?.can_resume, 'page has both choices');
   for (const node of await card(view).locator('.media-output-handoff-actions > button:visible').all())
-    assert.deepEqual(await node.evaluate(n => [Math.round(n.getBoundingClientRect().height), getComputedStyle(n, '::after').height]), [30, '44px'], 'My handoff action');
+    assert.deepEqual(await node.evaluate(n => [Math.round(n.getBoundingClientRect().height), getComputedStyle(n, '::after').height]), [32, '44px'], 'My handoff action');
   await view.locator('#cast-open').click();
   await view.locator('#cast-modal').waitFor({state: 'visible'});
   for (const language of ['zh', 'en', 'ja']) {
@@ -367,7 +367,7 @@ test('CAST-HANDOFF real Host phone: 44px handoff targets in the management dialo
     }));
     assert.equal(boxes.length, 2, `${language} both choices`);
     for (const box of boxes) {
-      assert.deepEqual([Math.round(box.height), box.target], [30, '44px'], `${language} ${box.label} 30px shape, 44px target`);
+      assert.deepEqual([Math.round(box.height), box.target], [32, '44px'], `${language} ${box.label} 32px shape, 44px target`);
       assert.equal(box.inside, true, `${language} ${box.label} stays inside the dialog`);
     }
   }

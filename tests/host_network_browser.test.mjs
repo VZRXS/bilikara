@@ -79,7 +79,7 @@ test('Host access menu refreshes once and accepted network generations recover t
     }, snapshot);
   }
   await generation(1);
-  assert.equal((await button.boundingBox()).height,30);
+  assert.equal((await button.boundingBox()).height,32);
   const toast = page.locator('#app-toast');
   assert.equal(await toast.innerText(), await page.evaluate(() => t('network.portFallback',{previous:23455,port:23456})));
   await page.evaluate(() => setAppMessage('later notification'));

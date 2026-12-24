@@ -682,7 +682,6 @@ html[data-native-host="true"]:not([data-host-platform="desktop"])[data-native-ex
 .android-my-section-heading h3 { margin: 0; }
 html[data-host-layout="portrait"] #android-account-slot #bbdown-status-row { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; gap: 12px; margin: 0; }
 html[data-host-layout="portrait"] #android-account-slot #bbdown-status-row > span:first-child { display: none; }
-html[data-host-layout="portrait"] #android-account-slot .bbdown-login-badge { height: 30px; padding: 0 12px; font-size: 12px; }
 html[data-host-layout="portrait"] #android-account-slot .bbdown-login-panel { margin-top: 12px; padding: 0; border: 0; border-radius: 0; background: transparent; }
 html[data-host-layout="portrait"] #android-account-slot .bbdown-login-copy { display: none; }
 .android-menu-row {
@@ -1349,11 +1348,11 @@ html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card:not([hidden]) ~ .android-my-card:not([hidden]) {
   margin-top: 12px;
 }
-/* A collapsed account is one status row: 30px badge + 12px padding + border.
+/* A collapsed account is one status row: 32px pill + 10px padding + border.
    Expanded QR content keeps the ordinary 14px group padding. */
 html[data-host-layout="portrait"] .android-my-scroll > #android-account-slot:is(:has(.bbdown-login-panel.hidden), :where([data-legacy-has~="r30"])) {
   min-height: 44px;
-  padding-block: 6px;
+  padding-block: 5px;
 }
 html[data-host-layout="portrait"] .android-my-section-heading { min-width: 0; flex-wrap: wrap; }
 html[data-host-layout="portrait"] #android-settings-slot #cache-panel { gap: 0; }

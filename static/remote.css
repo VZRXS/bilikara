@@ -609,16 +609,10 @@ h1 {
 }
 .remote-reconnect-button {
   min-width: 0;
-  min-height: 30px;
-  padding: 3px 12px;
   border: 0;
-  border-radius: 999px;
   background: var(--switch-bg);
   color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 16px;
+  font-family: inherit;
   cursor: pointer;
 }
 
@@ -2121,12 +2115,6 @@ button[data-control-action="next-track"] {
   gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
-}
-
-.pool-config-bulk-actions .ghost-button {
-  min-height: 32px;
-  padding: 6px 10px;
-  font-size: 12px;
 }
 
 .pool-config-empty {
@@ -4853,7 +4841,7 @@ body.remote-identity-modal-open {
   font-size: 16px;
 }
 
-#remote-ear-monitor #ear-monitor-resume,
+#remote-ear-monitor #ear-monitor-resume { width: 100%; border-radius: 14px; }
 #remote-ear-monitor .runtime-settings-select-shell,
 #remote-ear-monitor select {
   width: 100%;

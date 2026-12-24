@@ -533,12 +533,6 @@ p {
   justify-content: flex-end;
 }
 
-.pool-config-bulk-actions .toolbar-button {
-  min-height: 32px;
-  padding: 6px 10px;
-  font-size: 12px;
-}
-
 .pool-config-empty {
   margin: 0;
   padding: 12px 14px;
@@ -1073,7 +1067,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   :root:lang(zh) #remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-qr { grid-row: 1 / 3; }
   :root:lang(zh) #app-remote-hint { grid-column: 2; }
 }
-.internet-remote-share-actions .toolbar-button { min-height: 36px; padding: 0 10px; border-radius: 12px; font-family: var(--font-sans); font-size: 12px; font-weight: 700; }
+.internet-remote-share-actions .toolbar-button { font-family: var(--font-sans); }
 .internet-remote-local-link { display: block; min-width: 0; max-width: 100%; color: var(--accent-text); font-size: var(--remote-access-meta-font-size, 12px); line-height: 1.35; overflow-wrap: anywhere; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .internet-remote-link-target { display: none; }
 .internet-remote-public-qr-wrap { width: 160px; height: 160px; }
@@ -1672,11 +1666,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   min-width: 52px;
   border: none;
   cursor: pointer;
-  border-radius: 999px;
-  padding: 3px 8px;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.2;
   transition:
     background 180ms ease,
     color 180ms ease;
@@ -1882,7 +1871,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   gap: 10px;
 }
 
-.cache-mode-control span {
+.cache-mode-control > span {
   color: var(--ink);
   font-size: 15px;
   font-weight: 700;
@@ -1894,18 +1883,10 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .cache-retry-current-button,
 .cache-update-button,
 .cache-data-reset-button {
-  --cache-control-height: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 0;
-  min-height: var(--cache-control-height);
-  height: var(--cache-control-height);
-  padding: 0 12px;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  border-radius: 999px;
 }
 
 .cache-panel-actions {
@@ -5708,14 +5689,9 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .presentation-identify-button {
-  min-height: 32px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 0 10px;
-  border-radius: 11px;
-  font-size: 11px;
-  font-weight: 700;
 }
 
 .presentation-identify-glyph {
@@ -9075,7 +9051,7 @@ body[data-tauri-platform="windows"] .window-drag-region {
   flex: 0 0 auto !important;
   padding: 0;
   border: var(--top-control-border);
-  border-radius: 11px;
+  border-radius: 14px;
   background: var(--panel);
   box-shadow: none;
   backdrop-filter: none;
@@ -9332,13 +9308,13 @@ body[data-tauri-platform="linux"] .app-shell {
   justify-self: start;
   gap: 8px;
   border: 1px solid var(--primary-action-bg);
-  border-radius: 11px;
+  border-radius: 14px;
   background: var(--primary-action-bg);
   color: var(--primary-action-color);
   box-shadow: none;
   font: inherit;
-  font-size: 13px;
-  font-weight: 800;
+  font-size: 14px;
+  font-weight: 700;
   line-height: 1;
   cursor: pointer;
 }
@@ -11732,14 +11708,21 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar :is(
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card {
   grid-auto-rows: max-content;
 }
-html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions button) {
+/* The row leaves room for 44px targets. A long name takes a second line
+   beside the QR code of a narrow phone instead of leaving the card. */
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions) {
   max-width: 100%;
   min-width: 0;
-  height: auto;
   min-height: 44px;
+  align-items: center;
+}
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card .internet-remote-share-actions button.settings-tool-button {
+  max-width: 100%;
+  height: auto;
+  padding-block: 4px;
   white-space: normal;
   overflow-wrap: anywhere;
-  line-height: 1.25;
+  line-height: 1.2;
 }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel { --panel-inset: 14px; }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading {

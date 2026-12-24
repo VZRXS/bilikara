@@ -171,7 +171,7 @@ test('desktop and Android share private sync settings, singer selection and mana
         const pill = await page.locator('#user-sync-manage .settings-tool-button').evaluate(el => ({
           height:el.getBoundingClientRect().height, fill:getComputedStyle(el).backgroundColor
         }));
-        assert.equal(pill.height, 30);
+        assert.equal(pill.height, 32);
         assert.notEqual(pill.fill, 'rgba(0, 0, 0, 0)');
       }
       if(evidence && !phone)await page.screenshot({path:path.join(evidence,'desktop-user-sync.png')});

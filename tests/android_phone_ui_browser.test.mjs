@@ -506,7 +506,7 @@ test('desktop phone-access menu explains the mobile Remote switch in all three l
       const s = getComputedStyle(el);
       return [s.backgroundColor, s.borderWidth, s.padding, el.tabIndex, el.querySelector('button').offsetHeight];
     }), ['rgba(0, 0, 0, 0)', '0px', '0px', -1, 32]);
-    assert.equal(await copy.evaluate(el => el.offsetHeight), 30);
+    assert.equal(await copy.evaluate(el => el.offsetHeight), 32);
   }
   for (const width of [700,360]) {
     await page.setViewportSize({width,height:760});
