@@ -110,7 +110,7 @@
       const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
       if (typeof invoke !== "function") {
         unreachable = true;
-        throw startupError("startup.android.openApp", "请在 bilikara beta Android 应用中打开此页面。");
+        throw startupError("startup.android.openApp", "请在 bilikara Android 应用中打开此页面。");
       }
       // Cold launch and return from Remote use the same bootstrap. Only the
       // explicit setup-in-progress signal is transient; preserve other errors.

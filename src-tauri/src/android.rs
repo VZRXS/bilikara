@@ -282,7 +282,7 @@ pub(crate) fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Android Beta application failed")
+        .expect("Android application failed")
         .run(move |app, event| {
             if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
                 exit.requested(

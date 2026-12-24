@@ -98,7 +98,7 @@ impl Default for CatalogRequest {
         Self {
             schema_version: 1,
             base_url: DEFAULT_API_URL.into(),
-            user_agent: "bilikara/0.8.0".into(),
+            user_agent: concat!("bilikara/", env!("CARGO_PKG_VERSION")).into(),
             timeout_ms: 8000,
             review_keywords: Vec::new(),
             sheets_url: None,

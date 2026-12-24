@@ -109,9 +109,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     const switchAtRight=n=>{n=n.querySelector('.cast-heading');const target=n.querySelector('.media-output-targets').getBoundingClientRect(),box=n.getBoundingClientRect(),s=getComputedStyle(n);return Math.abs(target.right-(box.right-parseFloat(s.borderRightWidth)-parseFloat(s.paddingRight)))<1;};
     assert.equal(await settings.evaluate(switchAtRight),true,'settings switch aligns with the right content edge');
     if(process.env.BILIKARA_OUTPUT_EVIDENCE){mkdirSync(process.env.BILIKARA_OUTPUT_EVIDENCE,{recursive:true});await page.screenshot({path:path.join(process.env.BILIKARA_OUTPUT_EVIDENCE,`${engine.name()}-${android?'android':'desktop'}-output-settings.png`),animations:'disabled'});}
-    assert.equal(await settings.locator('.experimental-label').isVisible(),false,'settings reuse the room marker without repetition');
-    const markerStyle=n=>{const s=getComputedStyle(n);return [s.fontSize,s.fontWeight,s.color];};
-    assert.deepEqual(await page.locator('#cast-settings .cast-heading .experimental-label').evaluate(markerStyle),await settings.locator('.media-output-heading').evaluate(markerStyle),'room experimental marker uses the quiet label treatment');
+    assert.doesNotMatch(await page.locator('#cast-settings').innerText(),/实验|xperimental|実験/,'casting carries no trial marker');
     await checkOutputHelp(page,settings);
     await page.evaluate(()=>{state.presentationSession.phase='active';});
     await settings.locator('.media-output-targets').click();
@@ -237,7 +235,6 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         assert.equal(await card.evaluate(n=>n.parentElement.id),'ktv-menu-content','output is one section of the menu casting group');
         assert.equal(await card.evaluate(n=>{const s=getComputedStyle(n);return s.borderRadius==='0px'&&s.backgroundColor==='rgba(0, 0, 0, 0)'&&s.borderTopWidth==='1px';}),true,'output has a section rule and no separate card surface');
         assert.equal(await card.locator('.media-output-targets').isVisible(),false,'Remote never offers room target management');
-        assert.equal(await card.locator('.experimental-label').isVisible(),true);
         await checkOutputHelp(remote,card);
         await card.locator('select').selectOption('gradual');await remote.waitForFunction(()=>state.data.media_output.offset_mode==='gradual');
         assert.deepEqual(remoteCalls.at(-1),{offset_mode:'gradual'});
@@ -252,8 +249,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
           for(const theme of ['light','dark','blue']) {
             await useTheme(theme);
             outputHeadings[language+theme]=await card.locator('.media-output-heading').evaluate(headingStyle);
-            assert.deepEqual(await card.locator('.experimental-label').evaluate(headingStyle),await card.locator('.media-output-heading').evaluate(headingStyle),'experimental marker uses the same quiet label across languages and themes');
-            assert.equal(await card.locator('.experimental-label').textContent(),await remote.evaluate(()=>t('cast.experimental')));
+            assert.doesNotMatch(await card.innerText(),/实验|xperimental|実験/);
             assert.equal(await card.locator('.media-output-status').textContent(),await remote.evaluate(()=>t('mediaOutput.status.streaming')));
             assert.doesNotMatch(await card.locator('.media-output-status').textContent(),/[()（）]/);
             assert.deepEqual(await card.locator('select').evaluate(n=>{const s=getComputedStyle(n);return [s.height,s.borderRadius,s.fontSize,s.fontWeight,s.appearance];}),['34px','999px','12px','700','none']);

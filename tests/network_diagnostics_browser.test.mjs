@@ -81,7 +81,7 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     const button = page.locator('#network-status-button');
     await button.waitFor();
     await page.locator('#network-status.is-pinned').waitFor();
-    assert.match(await page.locator('#network-status-advice').innerText(), /Host 热点/);
+    assert.match(await page.locator('#network-status-advice').innerText(), /Host 的热点/);
     assert.match(await page.locator('#network-status-readings').innerText(), /310 ms/);
     const line = page.locator('#network-status-summary');
     assert.match(await line.textContent(), /^↑1\.3 ↓[\d.]+ MiB\/s$/, 'one line with everything sent and received');

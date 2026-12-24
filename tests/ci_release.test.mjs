@@ -98,7 +98,7 @@ for (const event of ['push','workflow_dispatch']) test(`${event} offline distrib
   const artifactCommit = sourceCommit ?? sha;
   const sourceNames = ['windows-x64', 'windows-arm64', 'macos-arm64', 'macos-x64']
     .map(target => `bilikara-${target}-work-ci-validation-fixture-${artifactCommit.slice(0, 12)}.zip`);
-  sourceNames.push(`bilikara-beta-work-ci-validation-fixture-${artifactCommit.slice(0, 7)}-android-arm64-${event==='push'?'ephemeral-debug':'debug'}.apk`, names[5], ANDROID_SOURCE_KIT);
+  sourceNames.push(`bilikara-work-ci-validation-fixture-${artifactCommit.slice(0, 7)}-android-arm64-${event==='push'?'ephemeral-debug':'debug'}.apk`, names[5], ANDROID_SOURCE_KIT);
   input.artifacts.forEach((row, index) => {row.name = sourceNames[index];});
   const output = input.destination + '-dry-run';
   const sourceRun = {id:runId,head_sha:sha,head_branch:ref,event};

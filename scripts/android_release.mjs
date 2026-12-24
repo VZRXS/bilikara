@@ -47,7 +47,7 @@ export function buildMetadata(env, source = sourceVersion()) {
   const signing = env.GITHUB_EVENT_NAME === "workflow_dispatch" ? "beta" : "ephemeral";
   const suffix = signing === "beta" ? "debug" : "ephemeral-debug";
   return { release: false, signing, version: devVersion(source), sourceCommit, sourceCommitOrigin,
-    apk: `bilikara-beta-${ref}-${sourceCommit.slice(0, 7)}-android-arm64-${suffix}.apk` };
+    apk: `bilikara-${ref}-${sourceCommit.slice(0, 7)}-android-arm64-${suffix}.apk` };
 }
 
 export function prepareBetaSigning(env, expectedCertificate = betaCertificateSha256) {

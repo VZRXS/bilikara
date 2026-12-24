@@ -7,7 +7,7 @@ const {execFileSync} = require('node:child_process');
 const {once} = require('node:events');
 const {chromium} = require('playwright');
 const dir = path.resolve(process.argv[2] || '.tmp/android-remote-parity/emulator');
-const adb = 'C:/Users/kevin/AppData/Local/Android/Sdk/platform-tools/adb.exe';
+const adb = process.env.ANDROID_HOME ? path.join(process.env.ANDROID_HOME,'platform-tools','adb') : 'adb';
 const app = 'com.bilikara.app.alpha';
 const run = (...args) => execFileSync(adb, ['-s','emulator-5580',...args], {encoding:'utf8',windowsHide:true,timeout:30000});
 const sleep = ms => new Promise(r=>setTimeout(r,ms));

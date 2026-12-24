@@ -41,7 +41,7 @@ test("manual Bundle uses automatic naming and never accepts an embedded-version 
   const env = {GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'feature/ios', GITHUB_EVENT_NAME: 'workflow_dispatch',
     BILIKARA_SOURCE_COMMIT: declaredCommit};
   const original = buildMetadata(env);
-  assert.equal(original.apk, 'bilikara-beta-feature-ios-0123456-android-arm64-debug.apk');
+  assert.equal(original.apk, 'bilikara-feature-ios-0123456-android-arm64-debug.apk');
   assert.deepEqual(buildMetadata({...env, BILIKARA_BUNDLE_VERSION: 'v99.0.0'}), original);
   assert.equal(original.release, false);
 });
@@ -57,7 +57,7 @@ test("APK metadata separates the declared or checked-out commit from the applica
     const meta = buildMetadata({ ...env, ...overrides }, "0.9.0");
     assert.equal(meta.sourceCommit, commit);
     assert.equal(meta.sourceCommitOrigin, origin);
-    assert.equal(meta.apk, `bilikara-beta-feature-ios-${commit.slice(0, 7)}-android-arm64-ephemeral-debug.apk`);
+    assert.equal(meta.apk, `bilikara-feature-ios-${commit.slice(0, 7)}-android-arm64-ephemeral-debug.apk`);
     assert.deepEqual(meta.version, { name: "0.9.0-dev", code: 9000000 });
   }
 });

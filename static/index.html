@@ -162,7 +162,7 @@
                 </span>
                 <span class="remote-access-public-state">
                   <span class="internet-remote-disclosure-meta remote-access-status remote-access-public-status"
-                    id="internet-remote-public-meta" data-i18n="internetRemote.notCreated">尚未创建房间</span>
+                    id="internet-remote-public-meta" data-i18n="internetRemote.notCreated">未创建</span>
                   <span class="remote-access-public-connection-indicator" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                       stroke-linecap="round" stroke-linejoin="round">
@@ -196,7 +196,7 @@
                   </span>
                   <div class="internet-remote-field-heading cache-contextual-info-region">
                     <label class="internet-remote-field-label" for="internet-remote-duration"
-                      data-i18n="internetRemote.duration">房间有效期</label>
+                      data-i18n="internetRemote.duration">有效期</label>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false"
                         aria-describedby="internet-remote-duration-hint" data-i18n-aria-label="common.moreInfo"
@@ -216,7 +216,7 @@
                 </div>
                 <div class="internet-remote-actions">
                   <button type="button" class="toolbar-button action-destructive hidden" id="internet-remote-stop"
-                    data-i18n="internetRemote.stop">关闭公网房间</button>
+                    data-i18n="internetRemote.stop">关闭房间</button>
                   <button type="button" class="next-button action-primary" id="internet-remote-restart" disabled
                     data-i18n="internetRemote.create">创建房间</button>
                 </div>
@@ -389,9 +389,8 @@
                         <span class="contextual-info-glyph" aria-hidden="true">i</span>
                       </button>
                       <span class="cache-advanced-tooltip" id="presentation-host-target-description" role="tooltip" popover="manual"
-                        data-i18n="display.hostTargetDescription">
-                        当前 Host 所在屏幕将用于观众播放，因此需要选择另一块屏幕放置 Host 主控窗口。
-                      </span>
+                        data-i18n="display.hostTargetDescription">当观众屏使用当前 Host 所在屏幕时，Host 主控窗口会移至这里。
+默认使用内置屏，也可选择其他可用屏幕。</span>
                     </span>
                   </div>
                   <p class="presentation-host-target-summary" id="presentation-host-target-summary"></p>
@@ -552,8 +551,8 @@
           <span id="network-status-detail" class="cache-advanced-tooltip" role="tooltip">
             <strong data-i18n="network.title">网络诊断</strong>
             <span id="network-status-readings"></span>
-            <span data-i18n="network.scope">速率以 Host 为准。接收端时延和超时率来自最近的应用层请求。</span>
-            <span id="network-status-advice" data-i18n="network.advice" hidden></span>
+            <span data-i18n="network.scope">↑ Host 发送，↓ Host 接收。RTT 为最近最多 10 次投放查询的往返时延中位数，超时率按请求计算。数据仅在本机处理。</span>
+            <span id="network-status-advice" data-i18n="network.advice" hidden>接收端响应较慢或多次超时。可以更换网络，或让投屏设备和手机都连接 Host 的热点，Host 再用 Wi-Fi 下载。</span>
           </span>
         </div>
       </div>
@@ -639,7 +638,7 @@
           <div class="panel-head host-peer-head">
             <div class="host-peer-heading">
               <div class="stage-title-block">
-                <p class="section-tag" data-i18n="player.tag">Now Playing</p>
+                <p class="section-tag" data-i18n="player.tag">正在播放</p>
                 <p class="stage-context" id="stage-context" hidden><span class="stage-context-singer" id="stage-context-singer"></span><span class="stage-context-next" id="stage-context-next" hidden><span class="stage-context-label" data-i18n="player.nextSongLabel">下一首</span> <span id="stage-context-next-text"></span></span></p>
                 <h2 id="current-title">
                   <span id="current-title-text" class="current-title-text" data-i18n="player.noSong">还没有歌曲</span>
@@ -720,7 +719,7 @@
                           data-i18n="internetRemote.internetEntry">公网入口</strong>
                         <span class="remote-access-public-state">
                           <span class="internet-remote-disclosure-meta remote-access-status remote-access-public-status"
-                            id="player-fullscreen-public-meta" data-i18n="internetRemote.notCreated">尚未创建房间</span>
+                            id="player-fullscreen-public-meta" data-i18n="internetRemote.notCreated">未创建</span>
                           <span class="remote-access-public-connection-indicator" aria-hidden="true">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                               stroke-linecap="round" stroke-linejoin="round">
@@ -951,7 +950,7 @@
                     data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span
                       class="contextual-info-glyph" aria-hidden="true">i</span></button>
                   <span class="cache-advanced-tooltip" id="host-key-shift-info" role="tooltip">
-                    <span data-network-dsp-default data-i18n="player.keyShiftHint">调整当前播放歌曲的音调，切歌时会自动复位。</span>
+                    <span data-network-dsp-default data-i18n="player.keyShiftHint">调整歌曲的音调，切歌时自动复位。</span>
                     <span id="host-key-shift-network-dsp" data-i18n="mediaOutput.dspUnavailable" hidden></span>
                   </span>
                 </span>
@@ -1081,11 +1080,11 @@
                   <label class="cache-quality-field" for="playback-engine-select" title="选择本机播放引擎" data-i18n-title="playbackEngine.hint">
                     <span class="cache-panel-label" data-i18n="playbackEngine.label">播放引擎</span>
                     <span class="runtime-settings-select-shell"><select id="playback-engine-select" class="cache-quality-select">
-                      <option value="android" hidden disabled data-i18n="playbackEngine.android">Android native (experimental)</option>
-                      <option value="ios" hidden disabled data-i18n="playbackEngine.ios">iOS native (experimental)</option>
-                      <option value="macos" hidden disabled data-i18n="playbackEngine.macos">macOS native (experimental)</option>
-                      <option value="windows" hidden disabled data-i18n="playbackEngine.windows">Windows native (experimental)</option>
-                      <option value="gstreamer" data-i18n="playbackEngine.gstreamer">GStreamer</option>
+                      <option value="android" hidden disabled data-i18n="playbackEngine.android">Android 原生</option>
+                      <option value="ios" hidden disabled data-i18n="playbackEngine.ios">iOS 原生</option>
+                      <option value="macos" hidden disabled data-i18n="playbackEngine.macos">macOS 原生</option>
+                      <option value="windows" hidden disabled data-i18n="playbackEngine.windows">Windows 原生</option>
+                      <option value="gstreamer" data-i18n="playbackEngine.gstreamer">GStreamer（原生）</option>
                       <option value="legacy" data-i18n="playbackEngine.legacy">兼容模式（WebView）</option>
                     </select></span>
                   </label>
@@ -1196,10 +1195,10 @@
                   <input id="pool-contributor-key" class="host-text-input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="none" aria-describedby="pool-contributor-status">
                   <div class="settings-action-group">
                     <button class="toolbar-button action-primary settings-field-button" type="submit" id="pool-contributor-save" disabled>
-                      <span data-i18n="poolContributor.save">保存密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
+                      <span data-i18n="poolContributor.save">保存密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中...</span>
                     </button>
                     <button class="toolbar-button settings-field-button" type="button" id="pool-contributor-clear" disabled>
-                      <span data-i18n="poolContributor.clear">清除密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中</span>
+                      <span data-i18n="poolContributor.clear">清除密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中...</span>
                     </button>
                   </div>
                 </div>
@@ -1345,7 +1344,7 @@
                         <span data-i18n="service.webviewDiagnostics">WebView 兼容性自检</span>
                       </button>
                       <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-copy-button">
-                        <span data-i18n="service.copyDiagnosticsMarkdown">复制 .md</span>
+                        <span data-i18n="service.copyDiagnosticsMarkdown">复制报告</span>
                       </button>
                       <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="diagnostic-text-button" hidden>
                         <span data-i18n="service.shareDiagnosticsText">分享为 .txt</span>
@@ -1802,7 +1801,7 @@
                 <div class="cache-advanced-info queue-current-drag-info">
                 <button type="button" class="queue-current-progress-badge queue-current-drag-handle cache-advanced-info-button" id="queue-current-progress-badge"
                   disabled aria-expanded="false" aria-describedby="queue-defer-help"
-                  aria-label="拖回待播队列（实验）" data-i18n-aria-label="queue.deferCurrent">
+                  aria-label="拖回待播队列" data-i18n-aria-label="queue.deferCurrent">
                   <svg class="badge-loader circular" viewBox="25 25 50 50">
                     <circle class="path-fancy" cx="50" cy="50" r="20" fill="none" stroke-width="1.5"
                       stroke-miterlimit="10" pathLength="100" />
@@ -1821,7 +1820,7 @@
                     </svg>
                   </span>
                 </button>
-                <span class="cache-advanced-tooltip" id="queue-defer-help" role="tooltip" data-i18n="queue.deferHint">实验功能：将此徽标拖到待播队列的位置，立即播放下一首；当前歌曲保留在该位置，之后从头播放。</span>
+                <span class="cache-advanced-tooltip" id="queue-defer-help" role="tooltip" data-i18n="queue.deferHint">将此徽标拖到待播队列的位置，立即播放下一首；当前歌曲保留在该位置，之后从头播放。</span>
                 </div>
                 <button type="button" class="cache-retry-button queue-current-retry hidden" id="queue-current-retry"
                   title="重新下载缓存" aria-label="重新下载缓存" data-i18n-title="cache.retryDownload"
@@ -1840,7 +1839,7 @@
                   <p class="queue-current-requester requester-meta hidden" id="queue-current-requester"></p>
                   <div class="queue-current-actions">
                     <button type="button" class="toolbar-button settings-tool-button queue-current-rating" id="open-rating-button" disabled
-                      data-i18n="rating.rate">评分</button>
+                      data-i18n="rating.rate">评价</button>
                     <button type="button" class="next-button settings-tool-button queue-current-next" id="next-button"
                       data-i18n="player.nextSong">切歌</button>
                   </div>
@@ -1887,19 +1886,19 @@
           data-host-workspace="queue" data-compact-page="queue" aria-controls="host-workspace-queue" aria-selected="false" tabindex="-1">
           <svg class="work-rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="work-rail-icon-outline" transform="translate(1.5 0)"><path d="M6 5h12M6 12h12M6 19h12"></path><circle cx="3" cy="5" r=".7" fill="currentColor"></circle><circle cx="3" cy="12" r=".7" fill="currentColor"></circle><circle cx="3" cy="19" r=".7" fill="currentColor"></circle></g><g class="work-rail-icon-fill" transform="translate(1.5 0)"><path d="M6 5h13.5"></path><path d="M6 12h9M6 19h12"></path><circle cx="3" cy="5" r=".7" fill="currentColor"></circle><circle cx="3" cy="12" r=".7" fill="currentColor"></circle><circle cx="3" cy="19" r=".7" fill="currentColor"></circle></g></svg>
-          <span class="work-rail-label" data-i18n="shell.queue">Queue</span>
+          <span class="work-rail-label" data-i18n="shell.queue">队列</span>
         </button>
         <button type="button" class="work-rail-button" id="work-rail-history" role="tab"
           data-host-workspace="history" data-compact-page="queue" aria-controls="host-workspace-history" aria-selected="false" tabindex="-1">
           <svg class="work-rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="work-rail-icon-outline"><path d="M4 5v5h5"></path><path d="M5.5 16.5A8 8 0 1 0 5 8"></path><path d="M12 7.5V12l3.9 2.25"></path></g><g class="work-rail-icon-fill"><g transform="rotate(-30 12 12)"><path d="M4 5v5h5"></path><path d="M5.5 16.5A8 8 0 1 0 5 8"></path></g><path d="M12 7.5V12l3.9 2.25"></path></g></svg>
-          <span class="work-rail-label" data-i18n="shell.history">History</span>
+          <span class="work-rail-label" data-i18n="shell.history">历史</span>
         </button>
         <button type="button" class="work-rail-button" id="work-rail-request" role="tab"
           data-host-workspace="request" data-compact-page="request" aria-controls="host-workspace-request" aria-selected="true" tabindex="0">
           <svg class="work-rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="work-rail-icon-outline"><circle cx="10.5" cy="10.5" r="7"></circle><path d="m15.5 15.5 5.5 5.5M10.5 7.5v6M7.5 10.5h6"></path></g><g class="work-rail-icon-fill" fill="currentColor" stroke="none"><path fill-rule="evenodd" d="M18.3 10.5a7.8 7.8 0 1 0 -15.6 0a7.8 7.8 0 1 0 15.6 0z M9.5 6.8h2v2.7h2.7v2h-2.7v2.7h-2v-2.7H6.8v-2h2.7z"></path><path d="m16.1 16.1 4.9 4.9" fill="none" stroke="currentColor" stroke-width="3"></path></g></svg>
-          <span class="work-rail-label" data-i18n="shell.request">Request</span>
+          <span class="work-rail-label" data-i18n="shell.request">点歌</span>
         </button>
         <button type="button" class="work-rail-button" id="work-rail-random" role="tab"
           data-host-workspace="random" data-compact-page="request" aria-controls="gatcha-panel" aria-selected="false" tabindex="-1">
@@ -1925,7 +1924,7 @@
               <circle cx="9" cy="8" r="3"></circle><path d="M3.5 20v-1c.5-3.5 2.4-5.2 5.5-5.2s5 1.7 5.5 5.2v1z"></path>
             </g>
           </svg>
-          <span class="work-rail-label" data-i18n="shell.users">Session Users</span>
+          <span class="work-rail-label" data-i18n="shell.users">本场用户</span>
         </button>
         <button type="button" class="work-rail-button work-rail-settings" id="work-rail-settings" role="tab"
           data-host-workspace="settings" data-compact-page="my" aria-controls="host-workspace-settings" aria-selected="false" tabindex="-1">
@@ -2061,7 +2060,7 @@
       <label for="confirm-source" data-i18n="history.exportRange">导出范围</label>
       <span class="cache-advanced-info">
         <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="confirm-source-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-        <span id="confirm-source-info" class="cache-advanced-tooltip" role="tooltip" data-i18n="history.exportRangeHint">本场记录为本次启动后已播放的歌曲，历史记录为累积点歌历史</span>
+        <span id="confirm-source-info" class="cache-advanced-tooltip" role="tooltip" data-i18n="history.exportRangeHint">本场记录：本场已播放的歌曲。全部历史：累计的点歌历史。</span>
       </span>
     </div>
     <select id="confirm-source" class="confirm-source hidden" aria-label="导出范围"
@@ -2310,7 +2309,7 @@
       </button>
     </div>
     <div id="android-remote-scanner"></div>
-    <p id="android-remote-confirmation" hidden data-i18n="remoteMode.warning">本机 Host 将停止，其他点歌设备会断开。</p>
+    <p id="android-remote-confirmation" hidden data-i18n="remoteMode.warning">本机 Host 将停止，其他点歌设备会断开。切回 Host 后需要重新扫码。</p>
     <p id="android-remote-status" role="status"></p>
     <div class="android-remote-actions">
       <button type="button" class="toolbar-button cast-action" id="android-remote-force" hidden data-i18n="remoteMode.force">仍然切换</button>
@@ -2373,7 +2372,7 @@
           <p id="ktv-host-session-error" role="status" aria-live="polite" hidden></p>
           <div id="ktv-host-devices" class="ktv-host-devices"></div>
           <div id="ktv-host-empty" hidden>
-            <p data-i18n="ktv.noDevices">没有可邀请的在线 Remote。请用手机扫描 Host 的 Remote 连接二维码并登记身份。</p>
+            <p data-i18n="ktv.noDevices">没有已登记身份的在线 Remote。请用手机打开 Host 的 Remote 页面并登记身份。</p>
             <button type="button" class="toolbar-button cast-action" id="ktv-host-pair" data-i18n="ktv.pair">显示 Remote 连接二维码</button>
           </div>
           <div class="cast-assistance-actions">

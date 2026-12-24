@@ -869,7 +869,7 @@ impl AppState {
             return Err(ApiError::new(
                 403,
                 "ear_monitor_unavailable",
-                "耳返音轨只供局域网 Remote 使用",
+                "耳机原唱垫音只供局域网 Remote 使用",
             ));
         }
         let digest = device_digest(&identity.token);
@@ -890,7 +890,7 @@ impl AppState {
             return Err(ApiError::new(
                 403,
                 "ear_monitor_disabled",
-                "Host 已关闭局域网耳返",
+                "Host 已关闭耳机原唱垫音",
             ));
         }
         Ok(digest)
