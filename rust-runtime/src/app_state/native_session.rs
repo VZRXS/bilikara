@@ -2070,7 +2070,7 @@ impl AppState {
             return Err(ApiError::new(
                 409,
                 "network_output_active",
-                "电视输出正在接管播放",
+                "投屏正在接管播放",
             ));
         }
         let sequence = positive(body, "status_sequence")?;
@@ -2384,7 +2384,7 @@ impl AppState {
             return Err(ApiError::new(
                 409,
                 "network_output_active",
-                "电视输出正在接管播放",
+                "投屏正在接管播放",
             ));
         }
         let seq = positive(body, "seq")?;

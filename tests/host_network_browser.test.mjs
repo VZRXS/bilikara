@@ -151,8 +151,8 @@ test('manual discovery and connections can replace a network wait but not a reco
   const page = await openManage(t,{language:'en'});
   const cases = [
     ['#cast-discover', 'discover', {}],
-    ['[data-cast-connect="one"]', 'connect', {device_key:'one'}],
     ['[data-cast-connect="two"]', 'connect', {device_key:'two'}],
+    // The scan view has no Retry now, so the prepared room keeps its check there.
     ['#cast-submit', 'connect', {address_confirmed:false}],
   ];
   for (const [i, [selector, operation, payload]] of cases.entries()) {
@@ -161,12 +161,16 @@ test('manual discovery and connections can replace a network wait but not a reco
       cast:{phase:'recovering',selected:'one',busy:true,connected:false,operation_id:i,
         auto_reconnect:{attempt:1,limit:3},waiting_network:null}
     }), i);
+    if (selector === '#cast-submit') {
+      await page.locator('#cast-view-scan').click();
+      await idle(page,'#cast-open');
+    }
     const button = page.locator(selector);
     assert.ok(await button.isDisabled(), selector);
     await page.evaluate(() => fixture.update({cast:{phase:'waiting_network',busy:false,auto_reconnect:null,
       waiting_network:{remaining_ms:600000,attempts:0,limit_ms:600000}}}));
     assert.ok(await button.isVisible() && await button.isEnabled(), selector);
-    assert.ok(await page.locator('[data-cast-device="one"] [data-cast-mode="file"]').isDisabled());
+    assert.ok(await page.locator('[data-cast-device="one"] [data-cast-choice="mode"]').isDisabled());
     await button.click();
     assert.equal(await button.getAttribute('aria-busy'),'true');
     assert.ok(await button.isDisabled());
@@ -188,8 +192,24 @@ test('manual discovery and connections can replace a network wait but not a reco
       purek:{connected:!scan,busy:false}
     }), {scan,key:payload.device_key || 'one'});
     await idle(page,selector);
-    assert.equal(await button.isEnabled(), scan || selector === '#cast-submit');
+    assert.equal(await button.isEnabled(), true, 'a new search, or the end of the connection');
   }
+});
+
+test('a network wait has one action that reconnects and one that ends it', async t => {
+  const page = await openManage(t,{language:'en'});
+  const visible = () => page.evaluate(() => [...document.querySelectorAll('#cast-wait-reconnect, #cast-wait-disconnect, #cast-cancel-operation, #cast-cancel, #cast-submit, [data-cast-connect]')]
+    .filter(button => button.getClientRects().length).map(button => button.id || button.dataset.castConnect));
+  const wait = selected => page.evaluate(selected => fixture.update({
+    purek:{connected:false,room_name:'Fixture room',busy:false},
+    cast:{phase:'waiting_network',selected,busy:false,connected:false,waiting_network:{remaining_ms:600000,attempts:0,limit_ms:600000}}
+  }), selected);
+  await wait('one');
+  assert.deepEqual(await visible(), ['cast-wait-reconnect','cast-wait-disconnect','two'], 'another device can still be chosen');
+  await wait('two');
+  assert.deepEqual(await visible(), ['cast-wait-reconnect','cast-wait-disconnect','one']);
+  await page.evaluate(() => fixture.update({cast:{phase:'idle',waiting_network:null}}));
+  assert.deepEqual(await visible(), ['one','two','cast-cancel','cast-submit'], 'everything returns with the end of the wait');
 });
 
 test('network wait allows a gated receiver scan without bypassing authorization', async t => {
@@ -220,7 +240,7 @@ test('a retained cast retries in place and starts a fresh connection after its n
     cast:{phase:'waiting_network',busy:false,connected:false,waiting_network:{remaining_ms:1000}}
   }));
   const retry = page.locator('#cast-wait-reconnect'), reconnect = page.locator('#cast-submit');
-  assert.ok(await reconnect.isVisible() && await reconnect.isEnabled());
+  assert.equal(await reconnect.isVisible(),false);
   await retry.click();
   assert.deepEqual(await page.evaluate(() => fixture.calls),[{path:'/api/cast/retry-now',payload:{}}]);
   await page.evaluate(() => {

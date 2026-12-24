@@ -10,6 +10,25 @@ use std::borrow::Cow;
 
 const MAX_LINES: usize = 256;
 
+/// `HostCastCompositor.hardware`: the chip, then whether the encoder is a
+/// hardware one and manages 1080p at 30 and at 60 pictures a second.
+pub fn hardware(text: &str) -> Option<super::Hardware> {
+    let flag = |text: &str| match text {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    };
+    let mut fields = text.split('\t');
+    let chip = fields.next()?.trim().chars().take(64).collect();
+    let mut next = || fields.next().map(flag);
+    let encoder = bilikara_rust::cast_capability::Encoder {
+        hardware: next()?,
+        fps30: next()?,
+        fps60: next()?,
+    };
+    Some(super::Hardware { chip, encoder })
+}
+
 /// `HostCastCompositor.candidates`: codecs in platform order and the track.
 pub fn candidates(text: &str) -> Result<(Candidates, Option<Track>), Failure> {
     let mut list = Candidates::default();
@@ -209,6 +228,24 @@ pub fn facts(values: &[i64], input: Option<Track>, output: Track, bridge: Copies
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chip_and_its_encoder_keep_what_the_system_left_open() {
+        let of = |text| hardware(text).map(|h| h.json());
+        let known = of("QTI SM8550\t1\t1\t1").unwrap();
+        assert_eq!(
+            (&known["chip"], &known["speed"]),
+            (&"QTI SM8550".into(), &"ample".into())
+        );
+        let old = of("qcom\t\t1\t").unwrap();
+        assert_eq!(
+            (&old["hardware"], &old["speed"]),
+            (&serde_json::Value::Null, &"enough".into())
+        );
+        assert_eq!(of("chip\t0\t1\t1").unwrap()["speed"], "too_slow");
+        assert!(of("\t\t\t").unwrap()["speed"].is_null());
+        assert_eq!(of("chip\t1"), None);
+    }
 
     #[test]
     fn codec_lists_keep_unknown_flags_unknown_and_reject_other_text() {

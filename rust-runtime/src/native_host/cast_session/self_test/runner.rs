@@ -412,6 +412,7 @@ pub(super) async fn run(
     let numbers = cards.as_ref().map_or(0, |(_, numbers, _)| *numbers);
     let silent = cards.as_ref().is_ok_and(|(.., machine)| !machine.with_song);
     if let Ok((_, _, machine)) = &cards {
+        super::super::pipeline::keep(&context.directory, Some(machine));
         environment.machine = Some(machine.clone());
         trace.environment(environment);
     }

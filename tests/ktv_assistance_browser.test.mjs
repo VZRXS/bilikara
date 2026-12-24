@@ -257,7 +257,8 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     await host.locator('#cast-close').click();
     await host.locator('#cast-open').click();
     assert.equal(await host.locator('#cast-modal').isVisible(),true,'mobile management stays separate from the output switch');
-    await host.locator('#cast-submit').click();
+    assert.equal(await host.locator('#cast-submit').isVisible(),false,'a listed device disconnects from its own row');
+    await host.locator('#cast-modal [data-cast-connect]').click();
     // A manual disconnect revokes receiver registration but retains the room
     // already authorized by this Host for an explicit reconnect. Wait for the
     // authoritative terminal state, not the intermediate disconnected frame.
@@ -890,6 +891,8 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Desktop explicitly r
   await host.locator('#cast-submit').click();
   await host.waitForFunction(()=>document.querySelector('#ktv-host-session').textContent===t('ktv.session.connecting')&&!document.querySelector('#cast-submit').hasAttribute('aria-busy'));
   assert.equal(await host.locator('#cast-submit').isDisabled(),true,'an acknowledged background check stays disabled until its terminal state');
+  assert.deepEqual(await host.evaluate(()=>['ktv-host-cancel','cast-cancel-operation','cast-cancel'].filter(id=>document.getElementById(id).getClientRects().length)),
+    ['ktv-host-cancel'],'the session alone cancels its check');
   await host.locator('#cast-submit').evaluate(n=>n.click());
   await waitFor(()=>tv.state.actions.includes('SetDeviceAuthorization'),'the admitted worker reaches the independent receiver');
   assert.equal(tv.state.actions.filter(a=>a==='SetDeviceAuthorization').length,1,'a second activation cannot fall through to unbound room connection');

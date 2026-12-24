@@ -66,6 +66,10 @@ pub trait CodecPlatform: Send + Sync {
         encoder: &CodecCandidate,
         board: i64,
     ) -> Result<Box<dyn CodecStream>, Failure>;
+    /// See [`Compositor::hardware`].
+    fn hardware(&self) -> Option<super::Hardware> {
+        None
+    }
 }
 
 /// Profile and level of an H.264 stream; the size is fixed per output.
@@ -305,6 +309,9 @@ impl<P: CodecPlatform + 'static> Selecting<P> {
 impl<P: CodecPlatform + 'static> Compositor for Selecting<P> {
     fn name(&self) -> &'static str {
         self.platform.name()
+    }
+    fn hardware(&self) -> Option<super::Hardware> {
+        self.platform.hardware()
     }
     fn open(&self, request: &Request, session: &Arc<Session>) -> Result<Box<dyn Stream>, Failure> {
         let Candidates { decoders, encoders } = self.platform.candidates(request)?;

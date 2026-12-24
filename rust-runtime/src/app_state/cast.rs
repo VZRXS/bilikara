@@ -277,9 +277,19 @@ impl AppState {
         key: &str,
         change: impl FnOnce(&mut profiles::Profile, i64),
     ) -> Result<(), crate::native_host::ApiError> {
+        self.cast_change_profiles(directory, |profiles, now| {
+            profiles.change(key, now, |profile| change(profile, now));
+        })
+    }
+
+    fn cast_change_profiles(
+        &mut self,
+        directory: &std::path::Path,
+        change: impl FnOnce(&mut profiles::Profiles, i64),
+    ) -> Result<(), crate::native_host::ApiError> {
         let now = chrono::Utc::now().timestamp();
         let mut next = self.native_session.cast.profiles.clone();
-        next.change(key, now, |profile| change(profile, now));
+        change(&mut next, now);
         next.save(directory).map_err(|_| {
             crate::native_host::ApiError::new(
                 503,
@@ -290,6 +300,18 @@ impl AppState {
         self.native_session.cast.profiles = next;
         self.native_session.revision += 1;
         Ok(())
+    }
+
+    /// How fast this machine made composited pictures just now, or that it
+    /// made none.
+    pub(crate) fn cast_measured_machine(
+        &mut self,
+        directory: &std::path::Path,
+        speed_milli: Option<u32>,
+    ) -> Result<(), crate::native_host::ApiError> {
+        self.cast_change_profiles(directory, |profiles, now| {
+            profiles.measured(now, speed_milli);
+        })
     }
 
     /// A diagnostic record. The store's writer persists it outside this lock

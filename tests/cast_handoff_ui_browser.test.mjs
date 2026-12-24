@@ -99,6 +99,15 @@ async function parametersHeld(view, posts, label) {
 async function disconnects(view, host, posts, button) {
   const before = posts.length;
   assert.equal(await button.innerText(), await view.evaluate(() => t('cast.disconnect')));
+  // Ending the connection wears the danger tint, in the menu and in the row.
+  await button.evaluate(node => Promise.all(node.getAnimations().map(motion => motion.finished)));
+  const [shown, danger] = await button.evaluate(node => {
+    const probe = document.createElement('i');probe.style.cssText = 'background:var(--danger-btn-bg);color:var(--danger-btn-color,var(--red))';
+    node.parentElement.append(probe);
+    const colors = [node, probe].map(part => {const css = getComputedStyle(part);return [css.backgroundColor, css.color];});
+    probe.remove();return colors;
+  });
+  assert.deepEqual(shown, danger, 'the danger tint');
   await button.click();
   await waitFor(async () => { const s = await host.api('/api/state'); return s.cast.phase === 'idle' && !s.cast.busy && !s.media_output.room_handoff; }, 'Rust disconnects the held room', 20000);
   assert.deepEqual(controlPaths(posts.slice(before)), ['/api/cast/disconnect'], 'Disconnect sends exactly one disconnect');
@@ -373,5 +382,5 @@ test('CAST-HANDOFF real Host phone: 44px handoff targets in the management dialo
   }
   await view.evaluate(() => setLanguage('zh'));
   // The dialog's Disconnect.
-  await disconnects(view, host, posts, view.locator('#cast-submit'));
+  await disconnects(view, host, posts, view.locator('#cast-modal [data-cast-connect]'));
 });

@@ -80,6 +80,15 @@ impl CodecPlatform for AndroidCompositor {
     fn name(&self) -> &'static str {
         "android_mediacodec"
     }
+    fn hardware(&self) -> Option<cast_compositor::Hardware> {
+        let text = self.bridge.call(|env, class| {
+            let value = env
+                .call_static_method(class, "hardware", "()Ljava/lang/String;", &[])?
+                .l()?;
+            env.get_string(&JString::from(value)).map(String::from)
+        });
+        wire::hardware(&text.ok()?)
+    }
     fn candidates(&self, request: &Request) -> Result<Candidates, Failure> {
         let path = media_path(request)?;
         let text = self

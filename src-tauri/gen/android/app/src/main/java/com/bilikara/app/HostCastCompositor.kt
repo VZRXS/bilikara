@@ -129,6 +129,41 @@ object HostCastCompositor {
     return lines.joinToString("\n")
   }
 
+  /**
+   * One line, separated by tabs: the chip as the system names it, then whether
+   * the preferred H.264 encoder is a hardware one and manages 1080p at 30 and
+   * at 60 pictures a second (1, 0, or empty when the system does not say).
+   */
+  @JvmStatic @Keep
+  fun hardware(): String {
+    val avc = MediaFormat.MIMETYPE_VIDEO_AVC
+    val modern = Build.VERSION.SDK_INT >= 29
+    val encoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder && supports(it, avc) }
+    val encoder = encoders.firstOrNull { modern && it.isHardwareAccelerated } ?: encoders.firstOrNull()
+    val video = runCatching { encoder?.getCapabilitiesForType(avc)?.videoCapabilities }.getOrNull()
+    val named = if (Build.VERSION.SDK_INT >= 31) listOf(Build.SOC_MANUFACTURER, Build.SOC_MODEL) else listOf(Build.HARDWARE)
+    val chip = named.filter { it.isNotBlank() && it != Build.UNKNOWN }.joinToString(" ").replace(Regex("\\s+"), " ")
+    return listOf(
+      chip, if (modern && encoder != null) (if (encoder.isHardwareAccelerated) "1" else "0") else "",
+      manages(video, 30), manages(video, 60),
+    ).joinToString("\t")
+  }
+
+  /**
+   * The manufacturer's guarantee where there is one. Without it the format
+   * range answers for 30 pictures a second only: it promises no speed.
+   */
+  private fun manages(video: MediaCodecInfo.VideoCapabilities?, fps: Int): String {
+    if (video == null) return ""
+    if (!runCatching { video.areSizeAndRateSupported(1920, 1080, fps.toDouble()) }.getOrDefault(false)) return "0"
+    val unsaid = if (fps <= 30) "1" else ""
+    if (Build.VERSION.SDK_INT < 29) return unsaid
+    val points = video.supportedPerformancePoints
+    if (points.isNullOrEmpty()) return unsaid
+    val wanted = MediaCodecInfo.VideoCapabilities.PerformancePoint(1920, 1080, fps)
+    return if (points.any { it.covers(wanted) }) "1" else "0"
+  }
+
   private fun number(format: MediaFormat, key: String): Any =
     if (format.containsKey(key)) runCatching { format.getInteger(key) }.getOrNull() ?: "" else ""
 

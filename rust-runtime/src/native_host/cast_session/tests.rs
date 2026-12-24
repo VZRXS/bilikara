@@ -1271,7 +1271,7 @@ fn disconnected_device_snapshot_uses_edited_pure_preference() {
     let offline = state.snapshot(&preferences);
     assert_eq!(
         offline["devices"]["tv"],
-        json!({"mode":"file","learned_mode":null,"picture":"pure",
+        json!({"mode":"file","learned_mode":null,"picture":"pure","picture_automatic":true,
                "effective_mode":"file","delivery_locked":null})
     );
 }
@@ -1284,7 +1284,7 @@ fn disconnected_device_snapshot_forgets_previous_composite_refusal() {
     let refused = state.snapshot(&preferences);
     assert_eq!(
         refused["devices"]["tv"],
-        json!({"mode":"file","learned_mode":null,"picture":"composited",
+        json!({"mode":"file","learned_mode":null,"picture":"composited","picture_automatic":false,
                "effective_mode":"file","delivery_locked":null})
     );
 
@@ -1292,7 +1292,7 @@ fn disconnected_device_snapshot_forgets_previous_composite_refusal() {
     let offline = state.snapshot(&preferences);
     assert_eq!(
         offline["devices"]["tv"],
-        json!({"mode":"file","learned_mode":null,"picture":"composited",
+        json!({"mode":"file","learned_mode":null,"picture":"composited","picture_automatic":false,
                "effective_mode":"live","delivery_locked":"composited"})
     );
 }
@@ -1458,7 +1458,7 @@ fn offline_device_snapshot_respects_local_delivery_support() {
     for key in ["tv", "other"] {
         assert_eq!(
             live["devices"][key],
-            json!({"mode":"auto","learned_mode":null,"picture":"composited",
+            json!({"mode":"auto","learned_mode":null,"picture":"composited","picture_automatic":false,
                    "effective_mode":"live","delivery_locked":null})
         );
     }
@@ -1513,9 +1513,9 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
     assert_eq!(
         accepted["devices"],
         json!({
-            "tv": {"mode":"auto","learned_mode":"file","picture":"composited",
+            "tv": {"mode":"auto","learned_mode":"file","picture":"composited","picture_automatic":false,
                    "effective_mode":"live","delivery_locked":"composited"},
-            "box": {"mode":"auto","learned_mode":null,"picture":"pure",
+            "box": {"mode":"auto","learned_mode":null,"picture":"pure","picture_automatic":true,
                     "effective_mode":"live","delivery_locked":null}
         })
     );
@@ -1527,7 +1527,7 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
     assert_eq!(refused["effective_mode"], "file");
     assert_eq!(
         refused["devices"]["tv"],
-        json!({"mode":"auto","learned_mode":"file","picture":"composited",
+        json!({"mode":"auto","learned_mode":"file","picture":"composited","picture_automatic":false,
                "effective_mode":"file","delivery_locked":null})
     );
     assert_eq!(refused["devices"]["box"], accepted["devices"]["box"]);
@@ -1543,7 +1543,7 @@ fn device_snapshot_tracks_composite_refusal_and_selection() {
     assert_eq!(switched["devices"]["tv"], accepted["devices"]["tv"]);
     assert_eq!(
         switched["devices"]["box"],
-        json!({"mode":"auto","learned_mode":null,"picture":"pure",
+        json!({"mode":"auto","learned_mode":null,"picture":"pure","picture_automatic":true,
                "effective_mode":"file","delivery_locked":null})
     );
 }
@@ -1689,6 +1689,163 @@ fn a_receivers_quality_and_insistence_are_kept_on_disk() {
     .unwrap();
 }
 
+/// Automatic composes what the receiver was seen to show and this machine is
+/// known to keep up with. A choice by hand wins, also that of pure media.
+#[test]
+fn an_automatic_picture_follows_the_test_and_this_machine() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(20, false);
+    let receiver = Receiver::new();
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    with_app(|app| {
+        app.native().cast.renderers = vec![renderer];
+        Ok(())
+    })
+    .unwrap();
+    let command = |body: Value| host.post("/api/cast/command", body).unwrap();
+    let directory = host.context.directory.clone();
+    let known = |composited, speed: Option<u32>| {
+        with_app(|app| {
+            app.cast_change_profile(&directory, &key, |profile, now| {
+                let evidence = bilikara_rust::cast_capability::Evidence {
+                    composited,
+                    live: Some(true),
+                    ..Default::default()
+                };
+                profile.tested = Some(profiles::Tested::new(&evidence, "tv".into(), now));
+            })?;
+            speed.map_or(Ok(()), |speed| {
+                app.cast_measured_machine(&directory, Some(speed))
+            })
+        })
+        .unwrap();
+        let cast = host.snapshot()["cast"].clone();
+        (
+            cast["devices"][&key]["picture"].clone(),
+            cast["machine"]["refused"].clone(),
+        )
+    };
+    let revision = host.snapshot()["revision"].clone();
+    command(
+        json!({"command":"cast.set_device_mode","device_key":key,"revision":revision,"mode":"auto"}),
+    );
+    assert_eq!(known(Some(true), None), (json!("pure"), json!([])));
+    for (composited, speed, picture, refused) in [
+        (Some(true), 3_000, "composited", json!([])),
+        (Some(true), 1_200, "transitions", json!(["60"])),
+        (
+            Some(true),
+            700,
+            "pure",
+            json!(["composited", "transitions", "60"]),
+        ),
+        (None, 3_000, "pure", json!([])),
+        (Some(false), 3_000, "pure", json!([])),
+        (Some(true), 5_000, "composited", json!([])),
+    ] {
+        assert_eq!(
+            known(composited, Some(speed)),
+            (json!(picture), refused),
+            "{speed}"
+        );
+    }
+    // It is on disk: another start knows it as well.
+    let now = chrono::Utc::now().timestamp();
+    let kept = profiles::Profiles::load(&host.context.directory);
+    assert_eq!(kept.machine(now), Some(5_000));
+
+    let rates = || {
+        let row = host.snapshot()["cast"]["profiles"][&key].clone();
+        (
+            row["bit_rate"].clone(),
+            row["frame_rate"].clone(),
+            row["automatic"].clone(),
+        )
+    };
+    let automatic =
+        |bit_rate: bool, frame_rate: bool| json!({"bit_rate":bit_rate,"frame_rate":frame_rate});
+    assert_eq!(rates(), (json!(8_000), json!(30), automatic(true, true)));
+    command(json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":60}));
+    assert_eq!(rates(), (json!(12_000), json!(60), automatic(true, false)));
+    command(json!({"command":"cast.set_device_bit_rate","device_key":key,"bit_rate":20_000}));
+    command(json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":"auto"}));
+    assert_eq!(rates(), (json!(20_000), json!(30), automatic(false, true)));
+    command(json!({"command":"cast.set_device_bit_rate","device_key":key,"bit_rate":"auto"}));
+    assert_eq!(rates(), (json!(8_000), json!(30), automatic(true, true)));
+
+    let revision = host.snapshot()["revision"].clone();
+    command(
+        json!({"command":"cast.set_device_picture","device_key":key,"revision":revision,"picture":"pure"}),
+    );
+    assert_eq!(known(Some(true), None).0, "pure");
+
+    // Wanted although the test says no: one command stores both.
+    assert_eq!(known(Some(false), None).0, "pure");
+    let row = || host.snapshot()["cast"]["profiles"][&key].clone();
+    assert_eq!(row()["refused"], json!(["composited", "transitions"]));
+    let revision = host.snapshot()["revision"].clone();
+    command(
+        json!({"command":"cast.set_device_picture","device_key":key,"revision":revision,"picture":"transitions","anyway":true}),
+    );
+    let device = host.snapshot()["cast"]["devices"][&key].clone();
+    assert_eq!(
+        (
+            device["picture"].clone(),
+            device["picture_automatic"].clone()
+        ),
+        (json!("transitions"), json!(false))
+    );
+    assert_eq!(
+        (row()["refused"].clone(), row()["anyway"].clone()),
+        (json!([]), json!(true))
+    );
+}
+
+/// A test may be all that is known about a receiver: nobody chose anything
+/// for it and no way of sending a song worked.
+#[test]
+fn a_tested_receiver_without_a_choice_shows_what_automatic_does() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_storage(20, false);
+    let renderer = Receiver::new().renderer();
+    let key = renderer_key(&renderer);
+    let directory = host.context.directory.clone();
+    with_app(|app| {
+        app.native().cast.renderers = vec![renderer];
+        app.native().cast.operation = 1;
+        app.cast_measured_machine(&directory, Some(3_000))
+    })
+    .unwrap();
+    assert_eq!(host.snapshot()["cast"]["devices"][&key], Value::Null);
+    with_app(|app| {
+        app.cast_change_profile(&directory, &key, |profile, now| {
+            let evidence = bilikara_rust::cast_capability::Evidence {
+                composited: Some(true),
+                ..Default::default()
+            };
+            profile.tested = Some(profiles::Tested::new(&evidence, "tv".into(), now));
+        })
+    })
+    .unwrap();
+    let device = host.snapshot()["cast"]["devices"][&key].clone();
+    assert_eq!(
+        (
+            &device["picture"],
+            &device["picture_automatic"],
+            &device["effective_mode"]
+        ),
+        (&json!("composited"), &json!(true), &json!("live"))
+    );
+    // A check that makes no picture ends what an earlier one said.
+    with_app(|app| app.cast_measured_machine(&directory, None)).unwrap();
+    assert_eq!(host.snapshot()["cast"]["devices"][&key]["picture"], "pure");
+}
+
 #[test]
 fn a_picture_between_songs_is_kept_beside_what_older_versions_read() {
     let _serial = GLOBAL_APP_TEST_LOCK
@@ -1712,20 +1869,37 @@ fn a_picture_between_songs_is_kept_beside_what_older_versions_read() {
         let file = host.context.directory.join("cast-devices.json");
         let kept: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         let profiles = profiles::Profiles::load(&host.context.directory);
-        let transitions = profiles.get(&key).is_some_and(|p| p.transitions);
-        (kept["devices"][&key]["picture"].clone(), transitions)
+        let known = |f: fn(&profiles::Profile) -> bool| profiles.get(&key).is_some_and(f);
+        (
+            kept["devices"][&key]["picture"].clone(),
+            known(|p| p.transitions),
+            known(|p| p.pure),
+        )
     };
-    let shown = || host.snapshot()["cast"]["devices"][&key]["picture"].clone();
+    let shown = || {
+        let device = host.snapshot()["cast"]["devices"][&key].clone();
+        (
+            device["picture"].clone(),
+            device["picture_automatic"].clone(),
+        )
+    };
+    let composited = json!("composited");
     for (picture, kept) in [
-        ("composited", (json!("composited"), false)),
-        ("transitions", (Value::Null, true)),
-        ("composited", (json!("composited"), false)),
-        ("transitions", (Value::Null, true)),
-        ("pure", (Value::Null, false)),
+        ("composited", (composited.clone(), false, false)),
+        ("transitions", (Value::Null, true, false)),
+        ("composited", (composited, false, false)),
+        ("transitions", (Value::Null, true, false)),
+        ("pure", (Value::Null, false, true)),
+        ("transitions", (Value::Null, true, false)),
     ] {
         choose(picture).unwrap();
-        assert_eq!((shown(), stored()), (json!(picture), kept), "{picture}");
+        assert_eq!(shown(), (json!(picture), json!(false)), "{picture}");
+        assert_eq!(stored(), kept, "{picture}");
     }
+    // Automatic is the absence of a choice, like a receiver nobody touched.
+    choose("auto").unwrap();
+    assert_eq!(shown(), (json!("pure"), json!(true)));
+    assert_eq!(stored(), (Value::Null, false, false));
     assert!(choose("between").is_err());
 
     // Which songs pass depends on what the receiver was seen to follow.
