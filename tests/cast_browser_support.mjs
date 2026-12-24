@@ -96,6 +96,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
       native(){window.tauriInvoke=()=>async(command,args)=>{calls.push({native:command,args});return {mode:args.active?'networkRenderer':'singleScreen',phase:args.active?'active':'inactive',generation:args.generation+1};};},
     };
   },{dictionary,language,selfTest});
+  await page.addScriptTag({content:read('help-text.js')});
   await page.addScriptTag({content:read('media-output.js')});
   await page.addScriptTag({content:read('cast-self-test.js')});
   await page.addScriptTag({content:appSection('function syncMediaOutputComponents()', 'function holdLocalPlaybackForNetworkOutput()')+'\nwindow.syncOutput=syncMediaOutputComponents;'});
@@ -107,6 +108,8 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   if(!realScanner)await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
   await page.addScriptTag({content:appSection('function recordHostDiagnosticError(', 'function setAppMessage(')});
   await page.addScriptTag({content:appSection('function syncCastPreferences()','function renderEarMonitorHostSetting()')});
+  // This Host scanned a code last time, so the dialog opens at the scanner.
+  await page.evaluate(()=>{const kept=new Map([['bilikara.cast.view','scan']]);Object.defineProperty(window,'localStorage',{configurable:true,value:{getItem:key=>kept.get(key)??null,setItem:(key,value)=>{kept.set(key,String(value));}}});});
   await page.addScriptTag({content:read('cast-ui.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
   await page.locator('#cast-open').click();

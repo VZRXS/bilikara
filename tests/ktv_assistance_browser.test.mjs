@@ -71,7 +71,7 @@ async function checkScannerGeometry(page) {
 async function browserContext(t,engine,server,{host=false,ios=false,phone=false}={}){
   const browser=await engine.launch();t.after(()=>browser.close());const context=await browser.newContext({viewport:{width:host&&!phone?700:393,height:host&&!phone?700:844},hasTouch:true});
   if(host)await context.addCookies([...server.cookies].map(([name,value])=>({name,value,url:server.base})));
-  await context.addInitScript(()=>{localStorage.setItem('bilikara.update.automatic','false');window.__ktvCameraCalls=0;if(navigator.mediaDevices?.getUserMedia){const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=(...args)=>{__ktvCameraCalls++;return get(...args);};}});
+  await context.addInitScript(()=>{localStorage.setItem('bilikara.update.automatic','false');localStorage.setItem('bilikara.cast.view','scan');window.__ktvCameraCalls=0;if(navigator.mediaDevices?.getUserMedia){const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=(...args)=>{__ktvCameraCalls++;return get(...args);};}});
   if(host&&phone&&!ios)await context.addInitScript(()=>{
     window.__unsafeDetectorCalls=0;
     window.BarcodeDetector=class{constructor(){window.__unsafeDetectorCalls++;throw Error('Unsafe embedded native QR provider');}};
@@ -105,20 +105,20 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     // target to 44px without changing the shape.
     assert.deepEqual(styles.scan.slice(2),styles.reference.slice(2),'Scan entry reuses the settings-tool type, shape and palette');
     assert.deepEqual(styles.reference.slice(0,2),['32px','32px'],'Settings maintenance tool height');
-    assert.deepEqual(styles.scan.slice(0,7),['32px','32px','13px','700','999px','12px','12px']);
+    assert.deepEqual(styles.scan.slice(0,7),['32px','32px','12px','700','999px','12px','12px']);
     const size=await host.locator('.cast-scan-tool').boundingBox();// CI-1 diagnostics: when the 44 px hit area is not met, report what was measured (count, computed box, transforms,
     // workspace transition classes and running animations). The assertion itself is unchanged.
     const scanDiag=size.height>=44?null:await host.evaluate(()=>{const nodes=[...document.querySelectorAll('.cast-scan-tool')];const n=nodes[0];const cs=getComputedStyle(n);const chain=[];for(let a=n;a;a=a.parentElement){const t=getComputedStyle(a).transform;if(t&&t!=='none')chain.push((a.id||a.className||a.tagName)+':'+t);}const fragment=document.querySelector('.host-workspace-fragment');return {count:nodes.length,display:cs.display,minHeight:cs.minHeight,height:cs.height,transform:cs.transform,rect:n.getBoundingClientRect().toJSON(),chain,fragment:fragment&&fragment.className,animations:document.getAnimations().map(a=>(a.animationName||a.transitionProperty||'anim')+'@'+((a.effect&&a.effect.target&&(a.effect.target.id||a.effect.target.className))||'')).slice(0,12),settingsHidden:document.getElementById('cast-settings')?.hidden};});
     assert.ok(size.height>=44,`scan tool ${JSON.stringify(size)} ${JSON.stringify(scanDiag)}`);
     if(await host.evaluate(()=>matchMedia('(pointer:coarse)').matches))assert.equal(await host.locator('#cast-open').evaluate(n=>getComputedStyle(n,'::after').height),'44px','theme borders must not shrink the hit region');
     {
-      // Heading and tools share the panel's inset; the switch ends at its right edge.
+      // Heading and action share the panel's inset, as the external screen's switch does.
       const geometry=await host.locator('#cast-settings').evaluate(section=>{
         const box=selector=>section.querySelector(selector).getBoundingClientRect(),panel=section.closest('#presentation-settings-panel').getBoundingClientRect();
-        const icon=box('.presentation-output-icon'),title=box('#cast-title'),toggle=box('.cast-heading .cache-preview-switch'),scan=box('#cast-open'),external=section.parentElement.querySelector('#presentation-output-button').getBoundingClientRect();
-        return {left:icon.left-panel.left,scan:scan.left-icon.left,right:panel.right-toggle.right,external:external.right-toggle.right,separate:title.right<=toggle.left,below:scan.top-Math.max(icon.bottom,title.bottom)};
+        const icon=box('.presentation-output-icon'),title=box('#cast-title'),scan=box('#cast-open'),external=section.parentElement.querySelector('#presentation-output-button').getBoundingClientRect();
+        return {left:icon.left-panel.left,right:panel.right-scan.right,external:external.right-scan.right,separate:title.right<=scan.left,level:scan.top+scan.height/2-icon.top-icon.height/2};
       });
-      assert.ok(Math.abs(geometry.left-geometry.right)<=1&&Math.abs(geometry.scan)<1&&Math.abs(geometry.external)<=1&&geometry.separate&&geometry.below>=4,JSON.stringify(geometry));
+      assert.ok(Math.abs(geometry.left-geometry.right)<=1&&Math.abs(geometry.level)<=1&&Math.abs(geometry.external)<=1&&geometry.separate,JSON.stringify(geometry));
     }
   }
   await host.evaluate(()=>{setLanguage('zh');applyTheme('light');});
@@ -217,7 +217,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     assert.equal(await host.locator('#ktv-host-scan-view #ktv-host-import').getAttribute('aria-label'),'导入图片');
     assert.equal(await host.locator('#cast-cancel').isVisible(),false,'no orphan Cancel footer');
     assert.equal(await host.locator('#cast-settings [aria-describedby="cast-info"]').count(),1);
-    assert.equal(await host.locator('#cast-settings .media-output-help').count(),0);
+    assert.equal(await host.locator('#cast-settings .media-output-help:not(.media-output-mode-help)').count(),0);
     for(const size of [{width:393,height:844},{width:393,height:520},{width:844,height:393},{width:1024,height:768}]){
       await host.setViewportSize(size);await checkScannerGeometry(host);
     }
@@ -251,7 +251,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     assert.equal((await roomState(server)).connected,false,'official authorization denial cannot be bypassed');
     tv.state.deny=false;await host.locator('#cast-submit').click();await waitFor(async()=>(await roomState(server)).connected,'authorized fixture connected');
     await host.waitForFunction(()=>document.querySelector('#ktv-host-authorization-url').value==='');
-    assert.equal(await host.locator('#cast-open').textContent(),await host.evaluate(()=>t('cast.manage')));
+    assert.equal(await host.locator('#cast-open').textContent(),await host.evaluate(()=>t('cast.menuManage')));
     assert.equal(await host.locator('#cast-device-list').isVisible(),true,'a connected device is managed in the list');
     assert.equal(await host.locator('#cast-view-scan').isEnabled(),true,'connected device management retains the universal scanner');
     await host.locator('#cast-close').click();
@@ -271,7 +271,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     await host.locator('#cast-close').click();
     await host.locator('#cast-open').click();await host.waitForFunction(()=>!document.querySelector('#cast-close').disabled);
     await host.waitForFunction(()=>state.data.cast.phase==='idle'&&!state.data.cast.busy&&!state.data.purek.connected
-      &&document.querySelector('#cast-open').textContent===t('cast.manage'));
+      &&document.querySelector('#cast-open').textContent===t('cast.menuManage'));
     assert.equal(await host.locator('#cast-dialog-title').textContent(),await host.evaluate(()=>t('cast.manage')));
     assert.equal(await host.locator('#ktv-host-local-scan').isVisible(),false);
     await host.locator('#cast-view-scan').click();
@@ -318,7 +318,7 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   await hc.addCookies([...server.cookies].map(([name,value])=>({name,value,url:server.base})));
   const errors=[],wire=[],httpBodies=[];
   for(const [context,host]of[[hc,true],[rc,false]]){
-    await context.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
+    await context.addInitScript(()=>{localStorage.setItem('bilikara.update.automatic','false');localStorage.setItem('bilikara.cast.view','scan');});
     // Observe every frame either side actually sends over any DataChannel.
     await context.addInitScript(()=>{window.__channelFrames=[];const send=RTCDataChannel.prototype.send;
       RTCDataChannel.prototype.send=function(data){window.__channelFrames.push({label:this.label,data:String(data)});return send.call(this,data);};});
@@ -956,7 +956,7 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   const client=new HttpClient(lanBase);await client.request('/remote');await client.api('/api/remote-identity/register',{name:'示例手机'});
   const browser=await engine.launch();t.after(()=>browser.close());const context=await browser.newContext({viewport:{width:393,height:844},hasTouch:true});
   await context.addCookies([...client.cookies].map(([name,value])=>({name,value,url:lanBase})));
-  const bodies=[],errors=[];await context.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
+  const bodies=[],errors=[];await context.addInitScript(()=>{localStorage.setItem('bilikara.update.automatic','false');localStorage.setItem('bilikara.cast.view','scan');});
   await context.route('**/*',route=>new URL(route.request().url()).origin===lanBase?route.continue():route.abort());
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.postData())bodies.push(r.postData());});
   const hc=await browserContext(t,engine,server,{host:true}),host=await hc.newPage();host.on('pageerror',e=>errors.push(e.message));

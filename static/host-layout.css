@@ -1000,9 +1000,8 @@ html[data-host-layout="portrait"] #cache-usage-row {
 }
 html[data-host-layout="portrait"] #cache-usage-row .cache-panel-side { min-width: 0; }
 @media (max-width: 359px) {
-  /* At 320px, the full Japanese usage line and 30px compact tool fit with a
-     6px gutter. Override the slot's generic row gap without changing row-gap,
-     tool padding or any other cache row. */
+  /* At 320px, the full Japanese usage line and the pill fit with a 6px gutter.
+     No other cache row changes. */
   html[data-host-layout="portrait"] #android-settings-slot #cache-usage-row { column-gap: 6px; }
 }
 html[data-host-layout="portrait"] .bbdown-login-hover-label { display: none; }

@@ -72,8 +72,10 @@ const menu = page => page.evaluate(() => {
       text: box([...heading.querySelectorAll('.cache-panel-hint')].at(-1))};
   };
   const external = document.querySelector('[data-i18n="display.outputPanelTitle"]'); external.id = 'external-title';
-  return {cast: part('cast-title', '.cache-preview-switch'), external: part('external-title', '#presentation-output-button'),
-    tools: [...document.querySelectorAll('.cast-menu-tools button')].filter(n => n.getClientRects().length).map(box),
+  const idle = document.getElementById('cast-settings').classList.contains('is-idle');
+  return {idle, cast: part('cast-title', idle ? '#cast-open' : '.cache-preview-switch'), external: part('external-title', '#presentation-output-button'),
+    delay: (node => node?.getClientRects().length ? box(node) : null)(document.querySelector('.cast-menu-tools .media-output-mode')),
+    tools: [...document.querySelectorAll('.cast-menu-tools > button, .cast-menu-tools > .cast-scan-tool button')].filter(n => n.getClientRects().length).map(box),
     inside: edge.left >= 0 && edge.right <= innerWidth + 1, sideways: panel.scrollWidth - panel.clientWidth,
     titles: [...panel.querySelectorAll('.cache-panel-label')].filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth + 1).length};
 });
@@ -83,8 +85,16 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
     const page = await open(t, kind, size);
     await openCastMenu(page);
     const gaps = new Set();
-    for (const theme of THEMES) for (const language of ['zh', 'en', 'ja']) {
-      await page.evaluate(([theme, language]) => { applyTheme(theme); setLanguage(language); }, [theme, language]);
+    for (const connected of [false, true]) for (const theme of THEMES) for (const language of ['zh', 'en', 'ja']) {
+      await page.evaluate(([theme, language, connected]) => {
+        applyTheme(theme); setLanguage(language);
+        const target = connected ? 'purek' : 'local', data = state.data;
+        fetchState = async () => {}; state.eventSource?.close();
+        state.data = {...data, cast: {...data.cast, phase: connected ? 'active' : 'idle', connected, busy: false},
+          purek: {...data.purek, connected, connection_type: 'dlna', room_name: connected ? 'Living room TV' : null, busy: false},
+          media_output: {...data.media_output, available: true, can_manage: true, authorized: connected, busy: false, target, requested_target: target, status: connected ? 'streaming' : 'local'}};
+        BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();
+      }, [theme, language, connected]);
       const m = await menu(page), detail = `${size.width} ${theme} ${language} ${JSON.stringify(m)}`;
       assert.ok(m.inside && m.sideways <= 1, detail);
       assert.equal(m.titles, 0, detail);
@@ -94,9 +104,19 @@ for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop',
       // One distance between title and text, also under a title of two lines.
       for (const part of [m.cast, m.external]) gaps.add(Math.round((part.text.top - part.title.top - part.title.height) * 2) / 2);
       for (const part of [m.cast, m.external]) assert.ok(Math.abs(part.icon.top + part.icon.height / 2 - part.toggle.top - part.toggle.height / 2) <= 1, detail);
-      // Scan and find start at the inset and stay apart.
-      assert.equal(m.tools.length, 2, detail);
+      // Without a device its one action takes the switch's place. With one,
+      // the tools start at the inset and the delay setting ends their row or,
+      // when that is full, the next one. It is only as wide as its content.
+      assert.equal(m.idle, !connected, detail);
+      assert.equal(m.tools.length, connected ? (kind === 'phone' ? 1 : 2) : 0, detail);
+      assert.equal(m.delay === null, !connected, detail);
+      if (!connected) continue;
       assert.ok(Math.abs(m.tools[0].left - m.cast.icon.left) <= 1, detail);
+      assert.ok(Math.abs(m.delay.right - m.cast.toggle.right) <= 1, detail);
+      const sameRow = m.delay.top < m.tools[0].top + m.tools[0].height;
+      if (sameRow) assert.ok(m.delay.left >= m.tools.at(-1).left + m.tools.at(-1).width, detail);
+      assert.ok(m.delay.width <= 260 && m.delay.left >= m.cast.icon.left - 1, detail);
+      if (language === 'zh' && size.width !== 700) assert.ok(sameRow, detail);
       assert.ok(m.tools.every(tool => tool.height >= 29.5 && tool.right >= m.cast.toggle.right - 1), detail);
     }
     assert.deepEqual([...gaps], [4], 'title and text keep one distance');
@@ -236,3 +256,29 @@ for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue']
     assert.equal(casting.overlap, false, JSON.stringify(casting)); assert.equal(casting.overflow, 0);
     assert.deepEqual(errors, []);
   });
+
+test('without a device the menu has one action, which opens where a device was looked for last time', {skip, timeout: 90000}, async t => {
+  const page = await open(t, 'desktop', {width: 1280, height: 800}), searches = [];
+  await page.route('**/api/cast/discover', route => { searches.push(1); return route.continue(); });
+  const selected = () => page.evaluate(() => document.querySelector('.cast-views [aria-selected="true"]').dataset.castView);
+  const visit = async () => {
+    await openCastMenu(page);
+    assert.equal(await page.locator('#cast-settings :is(button, input):not(.cache-advanced-info-button):visible').count(), 1);
+    await page.locator('#cast-open').click();
+    await page.locator('#cast-modal').waitFor({state: 'visible'});
+  };
+  const leave = async () => { await page.locator('#cast-close').click(); await page.locator('#cast-modal').waitFor({state: 'hidden'}); };
+  const answered = page.waitForResponse('**/api/cast/discover');
+  await visit();
+  assert.equal(await selected(), 'devices');
+  await answered;
+  assert.equal(searches.length, 1, 'the list looks for devices at once');
+  await page.locator('#cast-view-scan').click();
+  assert.equal(await selected(), 'scan');
+  await leave(); await visit();
+  assert.equal(await selected(), 'scan', 'the scanner is remembered');
+  assert.equal(searches.length, 1);
+  await page.locator('#cast-view-devices').click();
+  await leave(); await visit();
+  assert.equal(await selected(), 'devices');
+});

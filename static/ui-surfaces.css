@@ -578,6 +578,27 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   min-height: var(--panel-header-control-size);
   align-items: start;
 }
+/* A help button reaches beyond the title's first line without moving it. */
+:root :is(.binding-modal-title-row, .binding-sheet-head .binding-sheet-title-row) { align-items: flex-start; }
+:root :is(.binding-modal-title-row, .binding-sheet-head .binding-sheet-title-row) > :is(.cache-advanced-info, .info-trigger-wrap) {
+  display: inline-flex;
+  align-items: center;
+  height: var(--panel-title-line-height);
+}
+/* The sections of a menu that a button opens carry equal headings, on every
+   client. A dialog's own title is larger. */
+:root { --menu-heading-font-size: 16px; }
+:root :is(.presentation-panel-heading .cache-panel-label, .is-qr-pinned .internet-remote-entry-title, .remote-menu-section-title) {
+  font-size: var(--menu-heading-font-size);
+}
+/* Help buttons: the icon is 13px behind its text on every client, 6px between
+   the two and 7px inside the target. A larger touch target grows away from the
+   text. */
+:root { --info-gap: 6px; }
+:root :is(.cache-advanced-info-button, .remote-info-button) > .contextual-info-glyph { justify-self: start; margin-inline-start: 7px; }
+:root :is(.binding-modal-title-row, .binding-sheet-title-row, .cast-dialog-heading, .ktv-dialog-heading, .remote-setting-header, .media-output-title,
+  .internet-remote-status-summary, .internet-remote-public-row) { column-gap: var(--info-gap); }
+:root .media-output-mode > :is(.cache-advanced-info, .info-trigger-wrap) { margin-inline-start: var(--info-gap); }
 /* Rating uses the same stable title/close row before its shared scope tabs. */
 :root .rating-header {
   display: flex;
@@ -689,7 +710,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root .pool-config-bulk-actions {
   flex: 0 0 auto;
   flex-wrap: nowrap;
-  gap: 6px;
   margin-inline-start: auto;
 }
 :root .pool-config-bulk-actions > :is(.toolbar-button, .ghost-button) {
@@ -1849,6 +1869,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   transition-delay: 0s;
 }
 :root :is(.cache-advanced-tooltip, .remote-tooltip-bubble)::before,
+/* Help that explains several choices: one per line, the name in bold. */
+:root .help-item { display: block; }
+:root .help-item + .help-item { margin-top: 6px; }
+:root .help-item > strong { font-weight: 700; }
 :root :is(.cache-advanced-info .cache-advanced-tooltip, .remote-tooltip-bubble)::after {
   content: "";
   position: absolute;

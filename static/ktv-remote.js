@@ -287,6 +287,8 @@
   byId("ktv-menu-resume").addEventListener("click",()=>void action(byId("ktv-menu-resume"),()=>beginAssistance(true)));
   byId("ktv-accept").addEventListener("click",()=>void action(byId("ktv-accept"),async()=>{const ticket=life,bound=binding();wantScanner=true;const result=await post("ktv.scan.accept",bound);if(ticket!==life||binding()?.request_id!==bound?.request_id)return;presence(result);if(view?.session?.status==="accepted")openScanner();}));
   byId("ktv-decline").addEventListener("click",()=>exit(true));byId("ktv-remote-close").addEventListener("click",()=>exit(true));byId("ktv-cancel-session").addEventListener("click",()=>exit(true));
+  // An authorization under way ends only by its own buttons, not by a stray tap.
+  window.BilikaraExportGuard?.bindBackdropDismiss(dialog,()=>!["approval_pending","authorization_pending","connecting"].includes(view?.session?.status),()=>exit(true));
   dialog.addEventListener("cancel",event=>{event.preventDefault();exit(true);});dialog.addEventListener("close",()=>{if(ignoredCloses){ignoredCloses--;return;}exit(true);});
   // Native dialogs can stack above an existing export/rating modal: the shared
   // Remote modal dispatcher gives Tab and Escape to the most recently opened

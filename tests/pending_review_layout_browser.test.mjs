@@ -292,7 +292,7 @@ test('single approval keeps the review page and scroll position, and restores ac
           clearStats:a.bottom<=stats.top, heights:[a.height,d.height,r.height],
           labels:[...node.querySelectorAll('.review-cover-actions button')].every(b=>b.scrollWidth<=b.clientWidth+1)};
       });
-      assert.deepEqual(box,{contained:true,ordered:true,clearStats:true,heights:[32,32,32],labels:true},`${width}px ${language}`);
+      assert.deepEqual(box,{contained:true,ordered:true,clearStats:true,heights:[30,30,30],labels:true},`${width}px ${language}`);
       const scroll = () => page.locator(native ? '.pending-review-browser .result-page-viewport' : '.pending-review-browser .catalog-tool-scroll').evaluate(node=>node.scrollTop);
       await approve.click();
       const firstClickTop = await scroll();

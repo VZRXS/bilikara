@@ -151,6 +151,7 @@
     n.retry.addEventListener("click", function () { void act("retry"); });
     n.local.addEventListener("click", function () { void act("local"); });
     if (n.close) n.close.addEventListener("click", function () { close(); });
+    global.BilikaraExportGuard.bindBackdropDismiss(n.dialog, function () { return !pending; }, close);
     // The close event is queued: a rapid reopen may already have shown the
     // dialog again, so follow its actual state.
     n.dialog.addEventListener("close", function () { opened = n.dialog.open; });

@@ -37,12 +37,12 @@ test('headphone delay help uses the shared focusable info button and complete tr
   assert.match(header, /id="ear-monitor-delay-info"[^>]*class="remote-tooltip-bubble"[^>]*role="tooltip"[^>]*data-i18n="earMonitor.delayHelp"/);
   const languages = JSON.parse(read('i18n.json')).languages;
   const expected = {
-    zh: '有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。',
-    en: 'Wired headphones are typically around 200 ms and wireless (Bluetooth) headphones around 400 ms. Start with these values and fine-tune by ear.',
-    ja: '有線イヤホンは通常約 200 ms、無線（Bluetooth）イヤホンは通常約 400 ms です。この値を目安に微調整してください。',
+    zh: "有线耳机：约 200 ms\n蓝牙耳机：约 400 ms\n可从以上数值开始微调。",
+    en: "Wired: about 200 ms\nBluetooth: about 400 ms\nUse these values as a starting point.",
+    ja: "有線：約 200 ms\nBluetooth：約 400 ms\n上記の値を目安に微調整してください。",
   };
   for (const [language, value] of Object.entries(expected)) assert.equal(languages[language]['earMonitor.delayHelp'], value);
-  assert.match(header, /有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。/);
+  assert.match(header, /有线耳机：约 200 ms\n蓝牙耳机：约 400 ms\n可从以上数值开始微调。/);
 });
 
 function ui() {

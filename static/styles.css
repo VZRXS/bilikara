@@ -1258,7 +1258,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 @media (pointer: coarse) {
   #remote-mini-control.is-qr-pinned .internet-remote-public-row > .internet-remote-disclosure { align-self: end; }
-  #remote-mini-control.is-qr-pinned .internet-remote-disclosure .remote-access-title { line-height: 1; }
+  /* Both headings keep one distance to what follows them. */
+  #remote-mini-control.is-qr-pinned .internet-remote-disclosure .remote-access-title { position: relative; top: 1px; line-height: 1; }
 }
 #remote-mini-control.is-qr-pinned .internet-remote-public-info .cache-advanced-info-button {
   padding-top: min(calc(var(--info-target) - 18px), calc(2 * var(--heading-slack)));
@@ -5597,7 +5598,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   border-bottom: 1px solid var(--line);
 }
 .presentation-panel-heading .presentation-panel-label-row .cache-panel-label {
-  font: 700 18px/24px var(--font-sans);
+  font: 700 16px/24px var(--font-sans);
   color: var(--ink);
   letter-spacing: normal;
   text-transform: none;
@@ -11708,12 +11709,13 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar :is(
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card {
   grid-auto-rows: max-content;
 }
-/* The row leaves room for 44px targets. A long name takes a second line
-   beside the QR code of a narrow phone instead of leaving the card. */
+/* Pills one above the other leave room for their 44px targets. A long name
+   takes a second line beside the QR code of a narrow phone instead of leaving
+   the card. */
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions) {
   max-width: 100%;
   min-width: 0;
-  min-height: 44px;
+  row-gap: 12px;
   align-items: center;
 }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card .internet-remote-share-actions button.settings-tool-button {
@@ -11726,7 +11728,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini
 }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel { --panel-inset: 14px; }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading {
-  padding: 16px 14px 12px;
+  /* With the icon's own 4px this is the 14px of the other edges. */
+  padding: 10px 14px 12px;
   min-height: 0;
   gap: 12px;
 }

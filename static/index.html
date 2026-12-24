@@ -297,7 +297,9 @@
                       <h3 class="cache-panel-label" id="cast-title" data-i18n="cast.menuTitle">无线投屏</h3>
                       <span class="cache-advanced-info">
                         <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                        <span class="cache-advanced-tooltip" id="cast-info" role="tooltip" popover="manual" data-i18n="cast.help">纯 K 使用房间投屏二维码并在微信中完成官方授权；普通 DLNA 使用局域网设备描述地址，无需纯 K 授权。</span>
+                        <span class="cache-advanced-tooltip" id="cast-info" role="tooltip" popover="manual" data-i18n="cast.help">局域网设备：自动查找支持 DLNA 的电视和盒子。
+扫描二维码：扫描投屏设备显示的二维码，部分设备需要微信授权或在微信中扫码。
+开关：连接设备后显示。关闭后恢复本机播放，连接保留。</span>
                       </span>
                     </div>
                     <p class="cache-panel-hint cast-output" id="cast-output">
@@ -310,10 +312,9 @@
               <div class="cast-menu-body">
                 <div class="cast-menu-tools">
                   <span class="cast-scan-tool">
-                    <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-open" data-i18n="ktv.requestScan" aria-haspopup="dialog" aria-controls="cast-modal">请求 Remote 扫码</button>
+                    <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-open" data-i18n="cast.connect" aria-haspopup="dialog" aria-controls="cast-modal">连接设备</button>
                   </span>
-                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-find" data-i18n="cast.discover" aria-haspopup="dialog" aria-controls="cast-modal">查找设备</button>
-                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-output-manage" data-i18n="cast.manage" aria-haspopup="dialog" aria-controls="cast-modal" hidden>管理设备</button>
+                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-output-manage" data-i18n="cast.menuManage" aria-haspopup="dialog" aria-controls="cast-modal" hidden>管理设备</button>
                 </div>
                 <div data-media-output="settings" hidden></div>
               </div>
@@ -1108,7 +1109,8 @@
                     <span id="background-playback-label" data-i18n="playback.background.label">锁屏后继续播放</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="background-playback-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <span class="cache-advanced-tooltip" id="background-playback-help" role="tooltip" data-i18n="playback.background.help">本机播放时锁屏或切到其他 App，歌曲声音继续，会自动切歌，Remote 也不会断开；回到 bilikara 后画面恢复。暂停较久、没有歌曲或投屏时，锁屏约半分钟后仍会断开。</span>
+                      <span class="cache-advanced-tooltip" id="background-playback-help" role="tooltip" data-i18n="playback.background.help">锁屏后保持：本机播放期间，声音、自动切歌和 Remote 连接均不中断，返回 bilikara 后恢复画面。
+锁屏后断开：长时间暂停、无歌曲或投屏时，约半分钟后断开。</span>
                     </span>
                   </div>
                   <label class="cache-preview-field" for="background-playback-toggle">
@@ -2325,7 +2327,11 @@
           <span class="cache-advanced-info">
             <button type="button" class="cache-advanced-info-button" id="cast-dialog-help" aria-expanded="false" aria-describedby="cast-dialog-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
             <span class="cache-advanced-tooltip" id="cast-dialog-info" role="tooltip">
-              <span id="cast-dialog-acquisition-help" data-i18n="ktv.hostHelp">已认证并登记身份的本地局域网或公网 Remote 均可协助。邀请 60 秒内有效，许可限时 5 分钟并绑定当前连接，须经 Host 批准。Host 必须能访问房台。本地 HTTP 未加密，二维码授权信息经局域网传输，图片只在手机识别。跨断线恢复仅支持公网连接；本地连接断线后重新申请并扫码。</span>
+              <span id="cast-dialog-acquisition-help" data-i18n="ktv.hostHelp">协助设备：已登记名称的 Remote，可在同一局域网或公网房间内；Remote 也可主动申请，由 Host 确认。
+时限：邀请 60 秒内有效，授权须在 5 分钟内完成。
+网络：Host 须能访问房台。
+断线恢复：公网房间可继续原流程，局域网须重新扫码。
+隐私：图片仅在手机上识别。本地连接未加密，请仅在可信网络中使用。</span>
               <span id="cast-output-details" hidden></span>
               <span id="cast-output-hint" data-i18n="cast.outputHint" hidden>外接屏幕在同一菜单中选择。</span>
             </span>
@@ -2425,6 +2431,7 @@
   </div>
 
   <script src="/native-switch.js"></script>
+  <script src="/help-text.js"></script>
   <script src="/part-selector.js" defer></script>
   <script src="/qr-decoder.js" defer></script>
   <script src="/ktv-scanner.js" defer></script>

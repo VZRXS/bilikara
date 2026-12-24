@@ -738,7 +738,9 @@ function setElementTitle(element, key, replacements = {}) {
 
 function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((element) => {
-    setTextContent(element, element.dataset.i18n);
+    const text = t(element.dataset.i18n);
+    if (window.BilikaraHelpText?.isList(text) && element.closest(".remote-tooltip-bubble")) window.BilikaraHelpText.fill(element, text);
+    else setTextContent(element, element.dataset.i18n);
   });
   root.querySelectorAll("[data-i18n-placeholder]").forEach((element) => {
     setElementAttribute(element, "placeholder", element.dataset.i18nPlaceholder);
@@ -10451,6 +10453,7 @@ function closeRescanForRecovery() {
   if (rescanDialog?.open) closeRescan();
 }
 document.getElementById("remote-rescan-close")?.addEventListener("click", closeRescan);
+if (rescanDialog) window.BilikaraExportGuard.bindBackdropDismiss(rescanDialog, () => true, closeRescan);
 rescanDialog?.addEventListener("cancel", event => {
   event.preventDefault();
   closeRescan();
@@ -10559,6 +10562,14 @@ function hideRemoteContextualInfo(wrap) {
   });
 }
 
+// A help bubble belongs to the icon. Its touch target is larger and reaches to
+// one side, so the bubble keeps the distance it has around a mouse target.
+function helpAnchorRect(button) {
+  const icon = button.querySelector?.(".contextual-info-glyph")?.getBoundingClientRect();
+  if (!icon?.width) return button.getBoundingClientRect();
+  return new DOMRect(icon.left - 7, icon.top - 7, icon.width + 14, icon.height + 14);
+}
+
 function positionRemoteContextualTooltip(wrap) {
   const button = wrap?.querySelector?.(".remote-info-button");
   const tooltip = remoteContextualTooltipForWrap(wrap);
@@ -10580,7 +10591,7 @@ function positionRemoteContextualTooltip(wrap) {
     window.innerHeight - viewportInset,
     (containerRect?.bottom ?? (window.innerHeight - viewportInset)) - (containerRect ? 8 : 0),
   );
-  const buttonRect = button.getBoundingClientRect();
+  const buttonRect = helpAnchorRect(button);
   const widthLimit = Math.min(320, Math.max(0, boundaryRight - boundaryLeft));
   tooltip.style.width = "max-content";
   tooltip.style.maxWidth = `${Math.round(widthLimit)}px`;
@@ -11372,8 +11383,6 @@ window.BilikaraCastRecovery?.install({
 // Buttons, programmatic close, cancel, native close and pagehide all end in
 // the close event; a rapid reopen keeps the layer (it is still open).
 elements.castRecoveryDialog?.addEventListener("close", () => remoteModalClosed("castRecovery"));
-if (elements.castRecoveryDialog) window.BilikaraExportGuard.bindBackdropDismiss(elements.castRecoveryDialog,
-  () => !elements.castRecoveryDialog.querySelector("[aria-busy='true']"));
 window.addEventListener("resize", positionDuplicateDialog);
 window.visualViewport?.addEventListener("resize", positionDuplicateDialog);
 window.visualViewport?.addEventListener("scroll", positionDuplicateDialog);

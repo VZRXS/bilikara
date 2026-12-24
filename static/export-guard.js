@@ -57,7 +57,7 @@
 
   // Native dialog backdrop events target the dialog itself. Require a
   // stationary primary pointer that both began and ended outside its box.
-  function bindBackdropDismiss(dialog, canDismiss) {
+  function bindBackdropDismiss(dialog, canDismiss, dismiss = () => dialog.close()) {
     let start = null;
     const outside = event => {
       const r = dialog.getBoundingClientRect();
@@ -74,7 +74,7 @@
       const down = start;
       reset();
       if (down && outside(event) && canDismiss()
-          && Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < 8) dialog.close();
+          && Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < 8) dismiss();
     });
   }
 

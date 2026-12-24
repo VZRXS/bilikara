@@ -115,6 +115,7 @@
     }
     el("[data-test-close]").addEventListener("click", close);
     dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
+    window.BilikaraExportGuard?.bindBackdropDismiss(dialog, () => true, close);
     el("[data-test-start]").addEventListener("click", event => action(event.currentTarget, async () => {
       const payload = selectedPayload();
       // Revoke the ordinary session but keep the prepared Pure K room for S2/S3.

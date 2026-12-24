@@ -11,11 +11,17 @@
 #cast-output-name { min-width: 0; color: var(--ink); font-weight: 700; }
 .cast-menu-body { padding: 0 20px 14px; }
 .cast-menu-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The delay setting ends the row of tools, or takes the next one when a
+   language or a narrow phone leaves too little room. */
+.cast-menu-tools > .media-output-mode { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto; }
+.cast-settings.is-idle :is(.media-output-targets, .cast-menu-tools) { display: none; }
+.cast-settings.is-idle .cast-menu-body { padding-block: 0; }
+.cast-heading > .cast-scan-tool { flex: none; min-height: 44px; }
 .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 12px; }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding: 0 14px 8px; }
 @media (hover: none), (pointer: coarse) {
   /* The 44px targets of the tools bring the room around them. */
-  html .topbar .presentation-output-panel .cast-heading { padding-bottom: 5px; }
+  html .topbar .presentation-output-panel .cast-heading { padding-bottom: 0; }
   .cast-menu-tools { gap: 0 8px; }
   .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 5px; }
 }

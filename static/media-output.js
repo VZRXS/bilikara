@@ -22,10 +22,11 @@
   const SNAPSHOT_WAIT_MS = 15000;
   function create(root, options) {
     root.classList.add("media-output-card");
+    const modeId = `media-output-mode-${++nextHelpId}`;
     const heading = options.host?'<span class="media-output-heading"></span>':'<p class="media-output-heading panel-tag"></p>';
-    root.innerHTML = heading+'<span class="media-output-status" role="status"></span><p class="media-output-note"></p><label class="cache-preview-field media-output-targets"><span>DLNA</span><input type="checkbox" role="switch" class="media-output-toggle" switch /><span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span></label><button type="button" class="toolbar-button cache-retry-current-button settings-tool-button media-output-retry" hidden></button><label class="media-output-mode"><span></span><span class="runtime-settings-select-shell"><select class="runtime-settings-select"><option value="splice"></option><option value="gradual"></option></select></span></label><p class="media-output-error" role="alert" hidden></p>';
+    root.innerHTML = heading+'<span class="media-output-status" role="status"></span><p class="media-output-note"></p><label class="cache-preview-field media-output-targets"><span>DLNA</span><input type="checkbox" role="switch" class="media-output-toggle" switch /><span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span></label><button type="button" class="toolbar-button cache-retry-current-button settings-tool-button media-output-retry" hidden></button><div class="media-output-mode '+(options.host?"cache":"remote")+'-contextual-info-region"><label for="'+modeId+'"></label><span class="'+(options.host?"cache-advanced-info":"info-trigger-wrap")+'"><button type="button" class="media-output-help '+(options.host?"cache-advanced-info-button":"remote-info-button")+' media-output-mode-help" aria-expanded="false" aria-describedby="'+modeId+'-help"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="media-output-mode-text '+(options.host?"cache-advanced-tooltip":"remote-tooltip-bubble")+'" id="'+modeId+'-help" role="tooltip"'+(options.host?' popover="manual"':"")+'></span></span><span class="runtime-settings-select-shell"><select class="runtime-settings-select" id="'+modeId+'"><option value="splice"></option><option value="gradual"></option></select></span></div><p class="media-output-error" role="alert" hidden></p>';
     const find = s => root.querySelector(s);
-    const nodes = {heading:find(".media-output-heading"),status:find(".media-output-status"),note:find(".media-output-note"),targets:find(".media-output-targets"),toggle:find(".media-output-toggle"),retry:find(".media-output-retry"),mode:find(".media-output-mode"),select:find("select"),error:find(".media-output-error")};
+    const nodes = {heading:find(".media-output-heading"),status:find(".media-output-status"),note:find(".media-output-note"),targets:find(".media-output-targets"),toggle:find(".media-output-toggle"),retry:find(".media-output-retry"),mode:find(".media-output-mode"),select:find("select"),modeHelp:find(".media-output-mode-help"),modeText:find(".media-output-mode-text"),error:find(".media-output-error")};
     nodes.pipeline=document.createElement("button");nodes.pipeline.type="button";
     nodes.pipeline.className="toolbar-button cache-retry-current-button settings-tool-button media-output-pipeline-test";nodes.pipeline.hidden=true;
     root.append(nodes.pipeline);
@@ -62,7 +63,7 @@
     const sharedHelp = options.host && sharedHelpId && document.getElementById(sharedHelpId);
     if(sharedHelp){
       if(sharedHelp.hasAttribute("data-i18n")){
-        const intro=document.createElement("span");intro.dataset.i18n=sharedHelp.dataset.i18n;intro.textContent=sharedHelp.textContent;
+        const intro=document.createElement("span");intro.dataset.i18n=sharedHelp.dataset.i18n;if(window.BilikaraHelpText)window.BilikaraHelpText.fill(intro,options.t(intro.dataset.i18n));else intro.textContent=sharedHelp.textContent;
         sharedHelp.removeAttribute("data-i18n");sharedHelp.replaceChildren(intro);
       }
       sharedHelp.append(nodes.note,nodes.capabilities,nodes.error);
@@ -75,6 +76,7 @@
       // The menu's heading holds the switch and the state, as the external
       // screen's does. Checking this machine is a setting.
       document.querySelector("#cast-settings .cast-heading")?.append(nodes.targets);
+      document.querySelector("#cast-settings .cast-menu-tools")?.append(nodes.mode);
       nodes.connection=document.getElementById("ktv-host-room-status");
       nodes.connection?.after(nodes.status);
       document.getElementById("cast-pipeline-row")?.append(nodes.pipeline);
@@ -82,6 +84,7 @@
     // Its own row directly below the header (title, switch and tools).
     root.insertBefore(nodes.handoff,header.nextElementSibling??null);
     options.bindHelp?.(header);
+    options.bindHelp?.(nodes.mode);
     let current = null, errorKey = "", errorContext = "", actionEpoch = 0, acting = null, handoffWatch = null, handoffFocus = null;
     // Progress, latency and unrelated snapshot revisions do not retire a failure.
     const context = data => JSON.stringify(["target","requested_target","status","authorized","available","offset_mode","last_error"].map(key=>data?.media_output?.[key]));
@@ -303,6 +306,8 @@
       nodes.retry.disabled=pending||output.busy||held;
       nodes.mode.hidden = !network;
       text(nodes.mode.firstElementChild,t("mediaOutput.mode"));
+      nodes.modeHelp.setAttribute("aria-label",`${t("mediaOutput.mode")} · ${t("common.moreInfo")}`);
+      window.BilikaraHelpText?.fill(nodes.modeText,t("mediaOutput.modeHelp"));
       text(nodes.select.options[0],t("mediaOutput.splice"));text(nodes.select.options[1],t("mediaOutput.gradual"));
       if (!nodes.select.hasAttribute("aria-busy")) nodes.select.value=output.offset_mode||"splice";
       nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy || held;

@@ -458,11 +458,11 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
  for(const key of ['purek.homeReady','purek.homeHelp','purek.homeAuthorizationFailed','purek.continuePairing','ktv.error.qr_encoding']){
   assert.equal(strings.split(JSON.stringify(key)+':').length-1,3,`${key}: exactly one entry per locale`);
  }
- const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',dataset:{},children:[],classList:{toggle(){}},setAttribute(){},hasAttribute(){return false;},parentElement:{}});return nodes.get(id);};
+ const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',dataset:{},children:[],classList:{toggle(){}},setAttribute(){},hasAttribute(){return false;},querySelector:()=>({append(){},prepend(){}}),parentElement:{}});return nodes.get(id);};
  const {scanner}=environment();
  const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
   officialOwner:'',officialUrl:homePrefix+'fixture',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
-  state:{data:{}},byId:node,paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
+  state:{data:{}},byId:node,document:{activeElement:null},fillHelp:(target,value)=>{target.textContent=value;},paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
   scanner:{setDisabled(){}},modal:{classList:{toggle(){}},querySelectorAll:()=>[]},selfTest:null,view:'scan'};
  const part=(source,first,next)=>{
   const start=sourceIndex(source,first);

@@ -96,7 +96,7 @@ async function open(t, engine, platform, {history = false, remote = false} = {})
   browser = await engine.launch();
   const context = await browser.newContext({viewport:platform === 'desktop' ? {width:1280,height:800} : {width:393,height:844}, hasTouch:platform !== 'desktop'});
   if (!remote) await context.addCookies([...host.cookies].map(([name,value]) => ({name,value,url:host.base})));
-  await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
+  await context.addInitScript(() => { localStorage.setItem('bilikara.update.automatic', 'false'); localStorage.setItem('bilikara.cast.view', 'scan'); });
   await context.route('**/*', async route => {
     const u = new URL(route.request().url());
     if (u.origin !== host.base) return route.abort();

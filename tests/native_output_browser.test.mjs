@@ -60,7 +60,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  // pipeline. The explicit standalone test has its own row in Settings (AGENTS §5.3).
  const group=page.locator('#cast-settings'),target=group.locator('.media-output-targets'),pipeline=page.locator('#cast-pipeline-row .media-output-pipeline-test');
  await group.waitFor({state:'visible'});
- await target.scrollIntoViewIfNeeded();
+ assert.equal(await target.isVisible(),false,'no device: the menu offers connecting instead of the DLNA switch');
  assert.equal(await target.locator('input').isDisabled(),true,'no device: the DLNA switch is disabled');
  assert.equal(await target.locator('input').isChecked(),false);
  const kind=await page.evaluate(()=>BilikaraNativeOutput.decoderKind());
@@ -68,22 +68,15 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  if(kind==='mse')await page.route('**/vendor/hls/hls.light.min.js',route=>++decoderLoads===1?route.abort():route.continue());
  if(kind==='unavailable'){
    // Linux GTK WebKit lacks native HLS. AGENTS §5.3: report the pipeline unavailable and keep the working Web
-   // player; the test action is not offered and the disabled switch cannot start it. Apple hardware native HLS
+   // player; the test action is not offered and the menu has no switch that could start it. Apple hardware native HLS
    // is a separate device gate; no simulated decoder acceptance.
    assert.equal(engine.name(),'webkit');
    assert.equal(await page.evaluate(()=>document.createElement('video').canPlayType('application/vnd.apple.mpegurl')),'');
    assert.equal((await host.api('/api/state')).media_output.available,true,'the real companion is available; only the decoder is missing');
    assert.equal(await pipeline.isVisible(),false,'no local decoder: the pipeline test action is not offered');
    assert.ok(await page.evaluate(()=>[...document.querySelectorAll('.media-output-note')].some(n=>n.textContent===t('mediaOutput.decoderUnavailable'))),'the output group reports the decoder as unavailable');
-   // A real pointer can hit a disabled switch's label; an actionability-forced
-   // click could instead conceal a hidden group or an overlay blocking input.
-   const point=await target.evaluate(label=>{
-     const rect=label.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
-     return {x,y,hit:label.contains(document.elementFromPoint(x,y))};
-   });
-   assert.equal(point.hit,true,'the disabled switch remains visible and unobscured');
-   await page.mouse.click(point.x,point.y);
-   assert.equal(await page.locator('#cast-modal').isVisible(),false,'the switch never opens Scan/Manage');
+   assert.equal(await page.locator('#cast-open').isVisible(),true,'the action that connects a receiver stands in the place of the switch');
+   assert.equal(await page.locator('#cast-modal').isVisible(),false,'nothing opened by itself');
    assert.equal((await host.api('/api/state')).media_output.target,'local');
    assert.deepEqual(await page.evaluate(()=>({same:webPair.video===state.hostPlaybackSession.video&&webPair.audio===state.hostPlaybackSession.audio,playing:!webPair.video.paused&&!webPair.audio.paused})),{same:true,playing:true});
    assert.deepEqual(requests.filter(path=>path==='/api/player/output'),[]);assert.deepEqual(errors,[]);return;

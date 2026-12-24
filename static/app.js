@@ -1308,7 +1308,9 @@ function activeLocale() {
 
 function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((node) => {
-    setTextContent(node, t(node.dataset.i18n));
+    const text = t(node.dataset.i18n);
+    if (window.BilikaraHelpText?.isList(text) && node.closest(".cache-advanced-tooltip")) window.BilikaraHelpText.fill(node, text);
+    else setTextContent(node, text);
   });
   root.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
     node.setAttribute("placeholder", t(node.dataset.i18nPlaceholder));
@@ -11572,6 +11574,14 @@ const cacheAdvancedInfoLeaveDelayMs = 90;
 let cacheAdvancedInfoHoverTimer = null;
 let cacheAdvancedInfoLeaveTimer = null;
 
+// A help bubble belongs to the icon. Its touch target is larger and reaches to
+// one side, so the bubble keeps the distance it has around a mouse target.
+function helpAnchorRect(button) {
+  const icon = button.querySelector?.(".contextual-info-glyph")?.getBoundingClientRect();
+  if (!icon?.width) return button.getBoundingClientRect();
+  return new DOMRect(icon.left - 7, icon.top - 7, icon.width + 14, icon.height + 14);
+}
+
 function positionContextualTooltip(info) {
   const button = info?.querySelector?.(".cache-advanced-info-button, [data-contextual-info-anchor]");
   const tooltip = info?.querySelector?.(".cache-advanced-tooltip");
@@ -11592,7 +11602,7 @@ function positionContextualTooltip(info) {
     window.innerHeight - viewportInset,
     boundaryRect?.bottom ?? (window.innerHeight - viewportInset),
   );
-  const buttonRect = button.getBoundingClientRect();
+  const buttonRect = helpAnchorRect(button);
   tooltip.style.width = "max-content";
   tooltip.style.maxWidth = `${Math.round(Math.min(320, Math.max(0, boundaryRight - boundaryLeft)))}px`;
   const width = tooltip.offsetWidth;

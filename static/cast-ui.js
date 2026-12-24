@@ -373,6 +373,7 @@
     }
   }
 
+  const fillHelp=(node,value)=>{if(window.BilikaraHelpText)window.BilikaraHelpText.fill(node,value);else text(node,value);};
   // A labelled choice of a device, with its help beside the label.
   const choice=(group,label,help="",after="")=>`<div class="cast-choice"><div class="cast-choice-head${help?" cache-contextual-info-region":""}"><p class="cast-mode-label ${label}"></p>${help?`<span class="cache-advanced-info"><button type="button" class="cache-advanced-info-button" aria-expanded="false" data-cast-help="${help}"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="cache-advanced-tooltip" role="tooltip" popover="manual"></span></span>`:""}</div><div class="request-subview-tabs ${group}" role="group"></div>${after}</div>`;
   // One device at a time is open; null leaves that to the connection.
@@ -471,7 +472,7 @@
       for(const button of row.querySelectorAll("[data-cast-help]")){
         const name=t(button.dataset.castHelp==="cast.delivery.help"?"cast.delivery":"cast.picture");
         button.setAttribute("aria-label",`${name} · ${t("common.moreInfo")}`);
-        text(row.querySelector("#"+button.getAttribute("aria-describedby")),t(button.dataset.castHelp));
+        fillHelp(row.querySelector("#"+button.getAttribute("aria-describedby")),t(button.dataset.castHelp));
       }
       const shown=locked&&["file","live"].includes(preference.effective_mode)?preference.effective_mode:preference.mode||"auto";
       const summary=row.querySelector(".cast-device-summary");
@@ -669,12 +670,20 @@
     const waiting=waitingForNetwork();
     if (waiting) text(byId("ktv-host-room-status"), t("cast.phase.waiting_network"));
     const quickDisconnect = connected && !mobile && !reconnecting && !waiting;
-    const entryKey=reconnecting?"cast.manage":canRetryNow()||canReconnectFresh()?"cast.reconnect":quickDisconnect?"cast.disconnect":connected?"cast.manage":mobile?(snapshot?.room_name?"cast.manage":"ktv.scan"):"ktv.requestScan";
+    const entryKey=reconnecting?"cast.menuManage":canRetryNow()||canReconnectFresh()?"cast.reconnect":quickDisconnect?"cast.disconnect":connected||mobile&&snapshot?.room_name?"cast.menuManage":"cast.connect";
     byId("cast-output-manage").hidden = !quickDisconnect;
-    // Finding devices is one step away while nothing is connected or coming back.
-    const find = byId("cast-find");
-    find.hidden = connected || reconnecting || waiting;
-    find.disabled = pending || discovering() || snapshot?.busy === true;
+    // Without a device there is nothing to switch on: its place offers the one
+    // thing to do. With one, the switch is there and the tools stand below it.
+    const media = state.data?.media_output;
+    const idle = !connected && !reconnecting && !waiting && media?.authorized !== true && ![media?.target, media?.requested_target].includes("purek");
+    const settings = byId("cast-settings"), entry = byId("cast-open");
+    settings.classList.toggle("is-idle", idle);
+    const place = settings.querySelector(idle ? ".cast-heading" : ".cast-menu-tools"), tool = entry.parentElement;
+    if (tool.parentElement !== place) {
+      const focused = document.activeElement === entry;
+      if (idle) place.append(tool); else place.prepend(tool);
+      if (focused) entry.focus({preventScroll: true});
+    }
     byId("cast-open").setAttribute("aria-haspopup", quickDisconnect ? "false" : "dialog");
     byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
     const scanning=view==="scan";
@@ -686,7 +695,7 @@
       if(active)byId("cast-body").setAttribute("aria-labelledby",tab.id);
     }
     byId("cast-dialog-title").dataset.i18n=dialogKey;byId("cast-dialog-title").textContent=t(dialogKey);
-    const help=byId("cast-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":!scanning?"cast.devicesHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";help.textContent=t(help.dataset.i18n);
+    const help=byId("cast-dialog-acquisition-help");help.dataset.i18n=home?"purek.homeHelp":!scanning?"cast.devicesHelp":mobile?"ktv.hostLocalHelp":"ktv.hostHelp";fillHelp(help,t(help.dataset.i18n));
     const listed = connected && cast().renderers?.some(device => device.device_key === cast().selected);
     byId("cast-authorization-step").hidden=!snapshot?.room_name;
     byId("cast-room-name").parentElement.hidden=listed;
@@ -809,6 +818,9 @@
     }
     finally{actions.delete(button);pending=foregroundPending();button.disabled=disabled;button.removeAttribute("aria-busy");paint();syncPresentation();}
   }
+  // The dialog opens where a device was looked for last time.
+  const VIEW_KEY="bilikara.cast.view";
+  const lastView=()=>{try{return localStorage.getItem(VIEW_KEY)==="scan"?"scan":"devices";}catch{return "devices";}};
   function setView(next){
     if(view===next)return;
     view=next;if(next!=="scan"){stopScan();setQrResult(null);}
@@ -865,10 +877,12 @@
     if(cast().auto_reconnect||waitingForNetwork()){show("devices");return;}
     if(snapshot?.connected&&!mobile){void action(byId("cast-open"),disconnectConnected);return;}
     if(mobile&&(snapshot?.connected||snapshot?.room_name)){show("devices");return;}
-    show("scan");startScan();
+    if(lastView()==="scan"){show("scan");startScan();return;}
+    show("devices");startDiscovery();
   });
   const chooseView=next=>{
     if(next===view)return;
+    try{localStorage.setItem(VIEW_KEY,next);}catch{/* The next visit starts with the list. */}
     if(next==="scan"){startScan();return;}
     setView("devices");if(!cast().renderers?.length)startDiscovery();
   };
@@ -882,7 +896,6 @@
     chooseView(tabs[next].dataset.castView);tabs[next].focus();
   });
   byId("cast-output-manage").addEventListener("click",()=>show("devices"));
-  byId("cast-find").addEventListener("click",()=>{show("devices");startDiscovery();});
   byId("cast-close").addEventListener("click",close);byId("cast-cancel").addEventListener("click",close);
   let backdrop=false;
   // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.

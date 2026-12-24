@@ -4756,8 +4756,8 @@ body.remote-identity-modal-open {
 
 .playback-sheet-secondary .remote-setting-panel {
   margin: 0;
-  gap: 4px;
-  padding: 4px 0 10px;
+  gap: 0;
+  padding: 0 0 13px;
   border: 0;
   border-radius: 0;
   background: transparent;

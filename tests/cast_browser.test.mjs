@@ -163,7 +163,7 @@ test('the actions of the list are pills of one size at its right edge, in every 
       },theme);
       assert.equal(look.length,4);
       for(const item of look){assert.deepEqual(item.look,look[0].look,theme);assert.ok(Math.abs(item.right-look[0].right)<=1,JSON.stringify(look));assert.ok(item.hit>=44,'touch target');}
-      assert.deepEqual(look[0].look.slice(0,4),[32,'999px','13px','700']);
+      assert.deepEqual(look[0].look.slice(0,4),[32,'999px','12px','700']);
     }
   }
 });
@@ -178,9 +178,10 @@ test('one device at a time shows its options, each choice with its own help',asy
   for(const [key,label] of [['cast.delivery.help','cast.delivery'],['cast.picture.help','cast.picture']]){
     const help=row('two').locator(`[data-cast-help="${key}"]`),bubble=page.locator('#'+await help.getAttribute('aria-describedby'));
     assert.ok((await help.getAttribute('aria-label')).startsWith(dictionary.zh[label]));
-    const lines=(await bubble.textContent()).split('\n');
+    const lines=await bubble.evaluate(n=>[...n.querySelectorAll('.help-item')].map(item=>[getComputedStyle(item).display,item.querySelector('strong').textContent,item.textContent]));
     assert.equal(lines.length,3,'one line per choice');
-    assert.equal(await bubble.evaluate(n=>getComputedStyle(n).whiteSpace),'pre-line');
+    assert.ok(lines.every(([display,name,text])=>display==='block'&&text.startsWith(name)&&text.length>name.length),JSON.stringify(lines));
+    assert.equal(lines.map(line=>line[2]).join('\n'),dictionary.zh[key]);
   }
   assert.equal(await page.evaluate(()=>fixture.calls.length),0,'looking at the options changes nothing');
   await row('two').locator('.cast-device-toggle').click();
@@ -730,7 +731,7 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
       const range=new Range();range.selectNodeContents(n);
       const text=range.getBoundingClientRect(),box=n.getBoundingClientRect();
       return [box.height,s.fontSize,s.fontWeight,text.top>=box.top-.5&&text.bottom<=box.bottom+.5];
-    }),[32,'13px','700',true]);
+    }),[32,'12px','700',true]);
     for(const [selector,height] of [['[data-cast-connect="one"]',32],['[data-cast-device="one"] [data-cast-compatibility-test]',44]])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),height);
     assert.equal(await row.locator('.cast-modes').evaluate(n=>n.getBoundingClientRect().height),48);
     const geometry=await page.locator('.cast-card').evaluate(n=>{

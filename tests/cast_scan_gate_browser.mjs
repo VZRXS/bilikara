@@ -26,7 +26,7 @@ try{
   await page.locator('#cast-open').click();
   await page.locator('#cast-modal:not(.hidden)').waitFor({timeout:10000});
   assert.equal(await page.locator('[data-cast-gated]').count(),0);
-  await page.locator('#cast-discover').click();
+  // Opening the list starts the search.
 
   const row=page.locator('[data-cast-gated]');
   await row.waitFor({state:'visible',timeout:15000})
@@ -54,7 +54,7 @@ try{
   assert.ok(rendered.expectedTitle&&rendered.title===rendered.expectedTitle,JSON.stringify(rendered));
   assert.ok(rendered.expectedScan&&rendered.scan===rendered.expectedScan,JSON.stringify(rendered));
   assert.equal(rendered.disabled,false);
-  assert.equal(rendered.height,44);
+  assert.equal(rendered.height,32);
   assert.equal(rendered.empty,true);
   assert.equal(rendered.inDevices,'cast-devices');
   // Listing never pairs: one discovery; opening Manage only reads assistance state.

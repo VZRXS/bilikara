@@ -2438,7 +2438,8 @@ test('a confirmation opened above the scan sheet keeps its own Tab and Escape', 
   await confirm.waitFor({state:'hidden'});
   await page.waitForFunction(() => window.duplicateConfirmed === false);
   assert.equal(await sheet.isVisible(), true);
-  assert.equal(await page.evaluate(() => document.activeElement?.id), 'remote-rescan-import');
+  // The dialog's close event, which gives the focus back, follows a moment later.
+  await page.waitForFunction(() => document.activeElement?.id === 'remote-rescan-import');
   // The sheet owns its keys again once it is the topmost layer.
   for (let i = 0; i < 4; i++) { await page.keyboard.press('Tab'); assert.equal(await inside('remote-rescan-dialog'), true, 'sheet Tab ' + i); }
   // Focus may rest on the info button: its bubble closes first, then the sheet.
@@ -2575,6 +2576,8 @@ test('phone play statistics keep Escape above a binding sheet that arrives later
   assert.equal(await entry.evaluate(node => node.getClientRects().length > 0), true);
   await entry.click();
   await page.waitForFunction(() => document.getElementById('play-stats')?.matches(':modal'));
+  // The range in use is disabled while its figures load, which changes the focus order.
+  await page.waitForFunction(() => document.querySelector('#play-stats .stats-body:not([aria-busy])'));
   await page.evaluate(() => openBindingSheet({}, {preferred_page:1, pages:[{page:1, part:'主歌', duration:30}, {page:2, part:'副歌', duration:40}]}));
   await page.waitForFunction(() => state.bindingSheetOpen && document.getElementById('binding-sheet').classList.contains('is-open'));
   // The native statistics sheet stays on top of the later div sheet.

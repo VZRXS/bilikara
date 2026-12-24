@@ -16,7 +16,7 @@ let alpha;
 before(async()=>{alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 async function checkOutputHelp(page,card) {
   const sharedHelpId={settings:'cast-info',room:'cast-dialog-info'}[await card.evaluate(n=>n.id==='cast-settings'?'settings':n.dataset.mediaOutput)];
-  const button=sharedHelpId?page.locator(`[aria-describedby="${sharedHelpId}"]`):card.locator('.media-output-help');
+  const button=sharedHelpId?page.locator(`[aria-describedby="${sharedHelpId}"]`):card.locator('.media-output-help:not(.media-output-mode-help)');
   const bubble=page.locator('#'+await button.getAttribute('aria-describedby'));
   assert.equal(await bubble.isVisible(),false,'long output guidance is collapsed');
   await button.click();await bubble.waitFor({state:'visible'});

@@ -31,7 +31,7 @@ async function open(t,engine,platform){
   const context=await browser.newContext({viewport:platform==='desktop'?{width:1024,height:768}:{width:393,height:852},hasTouch:true});
   await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
   await context.addInitScript(()=>{
-    localStorage.setItem('bilikara.update.automatic','false');
+    localStorage.setItem('bilikara.update.automatic','false');localStorage.setItem('bilikara.cast.view','scan');
     if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('Fixture permission denial','NotAllowedError'));
   });
   await context.route('**/*',async r=>{
@@ -79,17 +79,6 @@ const settle=page=>page.evaluate(async()=>{
 
 // Locator activation waits for an enabled switch. Exercise the disabled
 // label with a physical-coordinate click after checking its actual hit target.
-async function clickDisabledSwitchLabel(page, label) {
-  await label.scrollIntoViewIfNeeded();
-  const point = await label.evaluate(node => {
-    const box = node.getBoundingClientRect();
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    return {x, y, hit:node.contains(document.elementFromPoint(x, y)), disabled:node.control.disabled};
-  });
-  assert.ok(point.hit && point.disabled, JSON.stringify(point));
-  await page.mouse.click(point.x, point.y);
-}
-
 // The receiver can become authorized while Rust still owns the temporary cast
 // output. Wait for local handback as well as connection before testing the switch.
 const connectedLocal=()=>{
@@ -113,9 +102,8 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // B5b (R8 §14.3, user decision): with no device connected the switch stays off and disabled. It neither opens
     // acquisition nor starts the standalone pipeline; the separate add-device entry (#cast-open) owns scanning.
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.isChecked(),false);
-    await clickDisabledSwitchLabel(page, targets);
-    assert.equal(await page.locator('#cast-modal').isVisible(),false,'DLNA only changes output; it never opens acquisition');
-    assert.deepEqual(outputPosts,[],'the disabled switch sends no output request');
+    assert.equal(await targets.isVisible(),false,'without a device there is nothing to switch on');
+    assert.deepEqual(outputPosts,[]);
     await page.locator('#cast-open').click();
     await page.locator('#cast-modal').waitFor({state:'visible'});
     assert.equal(await toggle.isChecked(),false);assert.deepEqual(outputPosts,[]);
@@ -224,18 +212,18 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.equal(await entry.count(),1,`${label}: the output group hosts the existing scan action`);
       assert.equal(await entry.getAttribute('data-media-output-add-device'),'',`${label}: the entry is marked as the add-device role`);
       assert.equal(await entry.isVisible(),true);assert.equal(await entry.isEnabled(),true,`${label}: the entry stays operable without a companion`);
-      assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'ktv.scan':'ktv.requestScan'));
+      assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),'cast.connect'));
       assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,`${label}: no device means the switch is off and disabled`);
       const notConnected=await page.evaluate(()=>t('mediaOutput.status.notConnected'));
       assert.equal(await toggle.getAttribute('aria-label'),await page.evaluate(()=>t('mediaOutput.dlna'))+' · '+notConnected,`${label}: accessible name carries the reason`);
-      assert.equal(await targets.getAttribute('title'),notConnected);
+      assert.equal(await targets.isVisible(),false,`${label}: without a device its action takes the switch's place`);
       assert.equal(await status.isVisible(),false,`${label}: no duplicate disconnected caption inside the card`);
       assert.equal(await page.locator('#ktv-host-room-status').innerText(),notConnected,`${label}: heading keeps the visible connection summary`);
     };
     const geometry=()=>group.evaluate(n=>{
-      const box=n.getBoundingClientRect(),entry=n.querySelector('#cast-open'),tool=entry.closest('.cast-scan-tool'),targets=n.querySelector('.media-output-targets');
-      const e=entry.getBoundingClientRect(),w=tool.getBoundingClientRect(),g=targets.getBoundingClientRect(),s=getComputedStyle(entry);
-      return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::after').height,toolHeight:w.height,targetHeight:g.height,
+      const box=n.getBoundingClientRect(),entry=n.querySelector('#cast-open'),tool=entry.closest('.cast-scan-tool'),icon=n.querySelector('.presentation-output-icon');
+      const e=entry.getBoundingClientRect(),w=tool.getBoundingClientRect(),g=icon.getBoundingClientRect(),s=getComputedStyle(entry);
+      return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::after').height,toolHeight:w.height,centered:Math.abs(e.top+e.height/2-g.top-g.height/2),
         inside:[e,g].every(r=>r.left>=box.left-0.5&&r.right<=box.right+0.5),overlap:Math.min(e.right,g.right)>Math.max(e.left,g.left)&&Math.min(e.bottom,g.bottom)>Math.max(e.top,g.top)};
     });
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
@@ -247,15 +235,15 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       await unconnected(label);
       const g=await geometry();
       assert.ok(g.overflow<=1,`${label}: no horizontal overflow `+JSON.stringify(g));
-      assert.deepEqual(g.pill,['32px','999px','13px'],`${label}: the entry keeps the pill of small actions`);
+      assert.deepEqual(g.pill,['32px','999px','12px'],`${label}: the entry keeps the pill of small actions`);
       // The shared touch layer extends the target, not the shape, on coarse pointers.
       if(mobile)assert.equal(g.hit,'44px',`${label}: the compact pill keeps its 44px hit region`);
-      assert.ok(g.toolHeight>=(mobile?44:30)&&g.targetHeight>=44,`${label}: entry row and switch keep 44px targets `+JSON.stringify(g));
-      assert.equal(g.inside,true,`${label}: entry and switch stay inside the group`);assert.equal(g.overlap,false,`${label}: entry and switch do not overlap`);
+      assert.ok(g.toolHeight>=44&&g.centered<=1,`${label}: the entry keeps a 44px target beside its icon `+JSON.stringify(g));
+      assert.equal(g.inside,true,`${label}: entry and icon stay inside the group`);assert.equal(g.overlap,false,`${label}: entry and icon do not overlap`);
     }
     await page.evaluate(()=>setLanguage('zh'));await settle(page);
-    // The switch never opens Scan/Manage and sends nothing while disconnected.
-    await clickDisabledSwitchLabel(page, targets);
+    // The switch is away while nothing is connected.
+    assert.equal(await targets.isVisible(),false);
     assert.equal(await page.locator('#cast-modal').isVisible(),false);assert.deepEqual(outputPosts,[]);
     // The entry opens the existing acquisition dialog: local scan (mobile) or Remote request (desktop), plus plain DLNA.
     await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
@@ -269,7 +257,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await waitForOutput(connectedLocal,'finish connecting and return playback to local');
     await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});
     assert.equal(await entry.getAttribute('data-media-output-add-device'),null,'a connected device removes the add-device role');
-    assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'cast.manage':'cast.disconnect'));
+    assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'cast.menuManage':'cast.disconnect'));
     assert.equal(await entry.getAttribute('aria-haspopup'),mobile?'dialog':'false');
     assert.equal(await toggle.isEnabled(),true,'an authorized device enables the switch');
     assert.notEqual(await status.isVisible()&&await status.innerText(),await page.evaluate(()=>t('mediaOutput.status.notConnected')));
