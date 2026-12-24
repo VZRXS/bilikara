@@ -1,0 +1,327 @@
+// A card, menu or dialog has as much room above its rows as below them
+// (AGENTS.md §5.3): from the text or the control to the edge or divider, never
+// from the boxes. A row that is 44px high for a touch target already brings
+// room of its own, so a card that adds its padding looks larger on that side.
+// This measures every group on the page in the states that hide or show rows,
+// so that a new one is named here.
+import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {chromium} from 'playwright';
+import {root} from './desktop_construction_support.mjs';
+import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
+import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+
+const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
+const skip = process.platform !== 'linux' && !alphaBinary && 'Set BILIKARA_TEST_NATIVE_ALPHA_BINARY outside Linux';
+
+const show = (...selectors) => selectors.map(selector => `document.querySelector('${selector}').hidden = false;`).join(' ');
+const press = selector => `document.querySelector('${selector}').click();`;
+const settings = `document.querySelector('#work-rail-settings')?.getClientRects().length ? document.querySelector('#work-rail-settings').click()
+  : (document.querySelector('[data-android-page="my"]').click(), document.querySelector('#android-open-settings').click());`;
+// The page keeps what the test shows: no snapshot paints over it.
+const freeze = `fetchState = async () => {}; state.eventSource?.close();`;
+const casting = `state.data = {...state.data, cast: {...state.data.cast, phase: 'active', connected: true, busy: false}, purek: {...state.data.purek, connected: true, room_name: 'TV', connection_type: 'dlna', busy: false},
+    media_output: {...state.data.media_output, available: true, can_manage: true, authorized: true, busy: false, target: 'purek', requested_target: 'purek', status: 'streaming'}};
+  BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();`;
+const automaticStatus = `(dialog => { dialog.querySelector('.automatic-volume-toggle').hidden = false; const line = dialog.querySelector('[data-auto-status]'); line.hidden = false; line.textContent = 'Status'; })(document.querySelector('.volume-adjust-popover[open]'));`;
+// Rows that need another platform, a receiver or a result of the check.
+const castRows = `${show('#cast-wifi-settings', '#cast-download-pacing-settings', '#cast-dim-settings', '#cast-pipeline-row', '#ear-monitor-host-settings')} syncCastPreferences();
+  (check => { check.hidden = false; check.textContent = t('mediaOutput.pipelineTest'); })(document.querySelector('.media-output-pipeline-test'));
+  document.getElementById('cast-wifi-label').textContent = t('cast.autoSwitch.label');`;
+const checkResult = `(row => { let line = row.querySelector('.media-output-pipeline-check');
+  if (!line) { line = document.createElement('p'); line.className = 'media-output-pipeline-check'; row.append(line); }
+  line.hidden = false; line.textContent = 'Result'; row.parentElement.append(row); })(document.getElementById('cast-pipeline-row'));`;
+const syncActions = `${show('#user-sync-actions', '#user-sync-toggle')} document.querySelector('#user-sync-toggle > span').textContent = t('userSync.enable');`;
+
+const CARDS = 'html[data-host-layout="portrait"] .settings-section, html:not([data-host-layout="portrait"]) .settings-section-card';
+const PHONE_ACCESS = '#remote-mini-popover .remote-access-card';
+// [what opens it, the cards, options]. `inner` reads only what stands between
+// two dividers: a dialog has its 20px inset (§5.3) and less around its lines.
+const HOST = {
+  settings: [settings, CARDS],
+  'settings, all casting rows': [settings + castRows, CARDS],
+  'settings, result of the check': [settings + castRows + checkResult, CARDS],
+  'settings, account sync off': [settings + syncActions, CARDS],
+  'settings, account sync on': [settings + syncActions + show('#remote-names-setting'), CARDS],
+  'cast menu': [press('#presentation-settings-toggle'), '#presentation-settings-panel'],
+  'cast menu, connected': [casting + press('#presentation-settings-toggle'), '#presentation-settings-panel'],
+  'volume editor': [press('#volume-value'), '.volume-adjust-popover[open]', {inner: true}],
+  'volume editor, status': [press('#volume-value') + automaticStatus, '.volume-adjust-popover[open]', {inner: true}],
+  'device dialog': [`BilikaraCast.show('devices');`, '#cast-modal .selection-modal-card'],
+  'prompt for earlier names': [`document.getElementById('remote-names-prompt').showModal();`, '#remote-names-prompt'],
+};
+const PHONE = {
+  playback: ['0;', '.stage-extended-controls'],
+  'My page': [press('[data-android-page="my"]'), '.android-my-card'],
+  // Both headings stand in the row of their help button at one distance, and the
+  // open public section ends with a button (§5.6).
+  'phone access': ['setRemoteQrPinned(true);', PHONE_ACCESS, {within: 14}],
+};
+const WIDE = {
+  playback: [`document.querySelector('#stage-controls-toggle').getClientRects().length && document.querySelector('#stage-controls-toggle').click();`, '.stage-extended-controls'],
+};
+const DESKTOP = {
+  ...WIDE,
+  'runtime settings': [press('#cache-settings-toggle'), '#cache-panel'],
+  // These rows belong to the desktop shell.
+  'settings, performance': [settings + show('#network-diagnostics-row', '#performance-diagnostics-row'), CARDS],
+  'cast menu, place of the Host': [press('#presentation-settings-toggle') + `document.getElementById('presentation-host-target-section').classList.remove('hidden');
+    document.getElementById('presentation-host-display-list').innerHTML = '<p class="presentation-display-empty">Screen</p>';`, '#presentation-settings-panel'],
+  'random pool': [`document.getElementById('gatcha-pool-config-modal').classList.remove('hidden');
+    for (const part of document.querySelectorAll('#gatcha-pool-config-modal [data-gatcha-personal-pool]')) part.hidden = false;
+    for (const id of ['gatcha-pool-uid-options', 'gatcha-pool-favlist-options']) document.getElementById(id).innerHTML = '<p class="pool-config-empty">Empty</p>';`, '#gatcha-pool-config-modal .pool-config-column'],
+};
+const IOS = {'settings, playing on when locked': [settings + show('#background-playback-settings'), CARDS]};
+const REMOTE = {
+  'playback sheet': [press('#playback-dock'), '.playback-sheet-settings-card'],
+  'playback sheet, ear monitor': [press('#playback-dock') + show('#remote-ear-monitor'), '.playback-sheet-settings-card'],
+  'playback sheet, ear monitor error': [press('#playback-dock') + show('#remote-ear-monitor', '#ear-monitor-error'), '.playback-sheet-settings-card'],
+  menu: [press('#remote-menu-toggle'), '#remote-menu-panel'],
+  'menu, phone access': [press('#remote-menu-toggle') + press('#remote-qr-toggle'), '#remote-menu-panel'],
+  'menu, casting': [press('#remote-menu-toggle') + press('#ktv-menu-toggle'), '#remote-menu-panel'],
+  // An open section keeps the ordinary 16px of the menu below it (§5.6).
+  'menu, appearance': [press('#remote-menu-toggle') + press('#remote-settings-toggle'), '#remote-menu-panel', {end: 16}],
+  'volume editor': [press('#remote-volume-value'), '.volume-adjust-popover[open]', {inner: true}],
+  // This dialog paints whenever the assistance or the connection changes, so
+  // its state is set in the moment of measuring.
+  'casting dialog, status': [`document.getElementById('ktv-remote-modal').showModal();`, '#ktv-remote-modal', {now: `document.querySelector('#ktv-remote-modal > .ktv-actions').hidden = true;
+    document.getElementById('ktv-session-status').textContent = 'Status';`}],
+  'casting dialog, scan again': [`document.getElementById('ktv-remote-modal').showModal();`, '#ktv-remote-modal', {now: `document.querySelector('#ktv-remote-modal > .ktv-actions').hidden = false;
+    document.getElementById('ktv-session-status').textContent = '';
+    for (const button of document.querySelectorAll('#ktv-remote-modal > .ktv-actions > button')) button.hidden = button.id !== 'ktv-rescan';`}],
+  'export dialog': [`document.getElementById('history-export-dialog').showModal();`, '#history-export-dialog'],
+};
+
+const CLIENTS = [
+  {name: 'desktop', platform: 'desktop', viewport: {width: 1280, height: 900}, places: {...HOST, ...DESKTOP,
+    // With a mouse the text above the QR code stands in the row of its help
+    // button, and the line for the App keeps one distance on both sides (§5.6).
+    'phone access': ['setRemoteQrPinned(true);', PHONE_ACCESS, {within: 7}]}},
+  {name: 'narrow desktop', platform: 'desktop', viewport: {width: 720, height: 1050}, places: WIDE},
+  {name: 'touch desktop', platform: 'desktop', touch: true, viewport: {width: 1280, height: 900}, places: {...HOST, ...DESKTOP, 'phone access': PHONE['phone access']}},
+  {name: 'iPad', platform: 'ios', touch: true, viewport: {width: 820, height: 1180}, places: {...WIDE, ...IOS}},
+  {name: 'iPhone', platform: 'ios', touch: true, viewport: {width: 390, height: 844}, places: {...HOST, ...PHONE, ...IOS}},
+  {name: 'Android', platform: 'android', touch: true, viewport: {width: 390, height: 844}, places: {...HOST, ...PHONE}},
+  // Long names wrap their row on a small phone.
+  {name: 'small Android', platform: 'android', touch: true, language: 'en', viewport: {width: 360, height: 740}, places: {settings: HOST.settings, ...PHONE}},
+];
+const REMOTES = [
+  {name: 'phone', touch: true, viewport: {width: 390, height: 844}, places: REMOTE},
+  {name: 'small phone', touch: true, language: 'en', viewport: {width: 360, height: 740}, places: REMOTE},
+  {name: 'computer', viewport: {width: 1100, height: 800}, places: REMOTE},
+];
+
+// Per card, the distance from every edge or divider to the nearest text and the
+// nearest control, above and below. Text in a control belongs to the control.
+const measure = ([selector, {inner = false}]) => [...document.querySelectorAll(selector)].filter(card => card.getClientRects().length).flatMap(card => {
+  card.scrollTop = 0;
+  const box = card.getBoundingClientRect(), top = box.top + card.clientTop, wide = box.width / 2;
+  const lines = [], marks = [];
+  const solid = color => color !== 'transparent' && !/^rgba\(.*, 0\)$|\/ 0\)$/.test(color);
+  const line = (from, height) => lines.push({top: from, bottom: from + height});
+  const walk = node => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (!child.textContent.trim()) continue;
+        const range = document.createRange(), height = parseFloat(getComputedStyle(node).lineHeight);
+        range.selectNodeContents(child);
+        // The line of the text table, not the font's own height.
+        for (const rect of range.getClientRects()) if (rect.width > 1) {
+          const middle = rect.top + rect.height / 2, half = (height || rect.height) / 2;
+          marks.push({top: middle - half, bottom: middle + half, text: true});
+        }
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE || child.matches('svg, option, script, style, template, [role="tooltip"], .contextual-info-glyph')) continue;
+      const style = getComputedStyle(child), rect = child.getBoundingClientRect();
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0' || style.clipPath === 'inset(50%)') continue;
+      if (style.display === 'contents') { walk(child); continue; }
+      const painted = solid(style.backgroundColor);
+      if (rect.height <= 1.5 || rect.width <= 1.5) {
+        if (painted && rect.width >= wide) line(rect.top, rect.height);
+        continue;
+      }
+      for (const pseudo of ['::before', '::after']) {
+        const own = getComputedStyle(child, pseudo);
+        if (!['none', 'normal'].includes(own.content) && own.position === 'absolute' && parseFloat(own.borderBottomWidth) && parseFloat(own.width) >= wide)
+          line(rect.top + child.clientTop + parseFloat(own.top), parseFloat(own.borderBottomWidth));
+      }
+      const framed = parseFloat(style.borderLeftWidth) > 0 && solid(style.borderLeftColor);
+      // A closed disclosure ends its panel on the title's axis (§5.3).
+      if (!framed && rect.width >= wide && !child.matches('.disclosure-row')) {
+        const above = parseFloat(style.borderTopWidth), below = parseFloat(style.borderBottomWidth);
+        if (above && solid(style.borderTopColor)) line(rect.top, above);
+        if (below && solid(style.borderBottomColor)) line(rect.bottom - below, below);
+      }
+      if (child.matches('input[type="range"]')) marks.push({top: rect.top + rect.height / 2 - 9, bottom: rect.top + rect.height / 2 + 9});
+      else if (painted || framed || child.matches('img')) marks.push({top: rect.top, bottom: rect.bottom});
+      else walk(child);
+    }
+  };
+  walk(card);
+  lines.sort((a, b) => a.top - b.top);
+  const bounds = [{bottom: top}, ...lines, {top: top + Math.max(card.clientHeight, card.scrollHeight)}];
+  const name = card.id || card.getAttribute('aria-labelledby') || card.closest('[id]')?.id || card.className;
+  // Text counts beside the control that is nearest, not from a row further in.
+  const side = distances => {
+    const control = Math.min(...distances.map(([distance]) => distance)), text = Math.min(...distances.filter(([distance, words]) => words && distance <= control + 20).map(([distance]) => distance));
+    return {nearest: Math.round(control * 10) / 10, text: Number.isFinite(text) ? Math.round(text * 10) / 10 : null};
+  };
+  return bounds.slice(1).map((end, index) => {
+    const start = bounds[index].bottom, row = marks.filter(mark => (mark.top + mark.bottom) / 2 > start && (mark.top + mark.bottom) / 2 < end.top);
+    if (inner && (index === 0 || index === bounds.length - 2)) return null;
+    // Two dividers, or one with nothing beside it.
+    if (!row.length) return {card: name, row: index, empty: end.top - start};
+    return {card: name, row: index, last: index === bounds.length - 2, above: side(row.map(mark => [mark.top - start, mark.text])), below: side(row.map(mark => [end.top - mark.bottom, mark.text]))};
+  }).filter(Boolean);
+});
+
+// Text is compared with text and control with control. Where only one side has
+// text, that side may answer with either.
+const even = ({above, below, empty}, within) => empty === undefined && [[above.nearest, below.nearest],
+  above.text !== null && below.text !== null ? [above.text, below.text] : [above.text ?? above.nearest, below.text ?? below.nearest]]
+  .some(([a, b]) => Math.abs(a - b) <= within + 0.5);
+
+async function start(t, songs = []) {
+  mkdirSync(path.join(root, '.tmp'), {recursive: true});
+  const home = mkdtempSync(path.join(root, '.tmp/Card room '));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); } finally {
+      try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); }
+    }
+  });
+  host = await RunningHost.start(alphaBinary || await buildNativeAlpha(), home, [home, path.join(root, 'static'), ...songs], isolatedEnvironment(home), true);
+  await host.api('/api/session-users/add', {name: 'Singer'});
+  browser = await chromium.launch({headless: true});
+  return {host, browser};
+}
+
+async function measureClient({host, browser}, url, {name, platform, touch = false, language = 'zh', viewport, places}) {
+  const context = await browser.newContext({viewport, hasTouch: touch, isMobile: touch, reducedMotion: 'reduce'}), odd = [];
+  await context.addCookies([...host.cookies].map(([key, value]) => ({name: key, value, url: host.base})));
+  if (platform) await context.route(target => target.pathname === '/', async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, body: (await response.text()).replace(/data-host-platform="[^"]*"/, `data-host-platform="${platform}"`)});
+  });
+  const page = await context.newPage();
+  const settled = () => page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect.getTiming().iterations === Infinity));
+  const open = async code => {
+    await page.goto(host.base + url);
+    await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
+    if (!platform) {
+      if (!await page.evaluate(async () => { await fetchRemoteIdentity(); return Boolean(state.remoteIdentity?.registered); })) {
+        await page.locator('#remote-identity-input').fill('Phone ' + name);
+        await page.locator('#remote-identity-submit').click();
+      }
+      await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+    }
+    await page.evaluate(([code, language]) => { setLanguage(language); (0, eval)(code); document.activeElement?.blur(); }, [freeze + code, language]);
+    await settled();
+  };
+  for (const [place, [code, selector, options = {}]] of Object.entries(places)) {
+    await open(code);
+    const rows = await page.evaluate(([now, measure, input]) => { (0, eval)(now); return (0, eval)(`(${measure})`)(input); }, [options.now ?? '', String(measure), [selector, options]]);
+    assert.ok(rows.length, `${name}, ${place}: nothing to measure at ${selector}`);
+    for (const row of rows) {
+      const fits = row.last && options.end ? Math.abs(row.below.nearest - options.end) <= 1 : even(row, options.within ?? 4);
+      if (!fits) odd.push({where: `${name}, ${place}`, ...row});
+    }
+  }
+  return {odd, page, open, close: () => context.close()};
+}
+
+test('Host cards have as much room above their rows as below', {skip, timeout: 360000}, async t => {
+  const running = await start(t);
+  const odd = (await Promise.all(CLIENTS.map(async client => {
+    const measured = await measureClient(running, '/', client);
+    if (client.name === 'desktop') {
+      // A room whose output has nothing to say ends with its own line.
+      await measured.open(casting + `BilikaraCast.show('devices');`);
+      // Painted and measured in one step: the dialog reads the Host again.
+      const {shown, gap} = await measured.page.evaluate(code => {
+        (0, eval)(code);
+        const step = document.getElementById('cast-authorization-step'), line = step.querySelector('.cast-room-line').getBoundingClientRect();
+        return {shown: line.height > 0, gap: step.getBoundingClientRect().bottom - line.bottom};
+      }, casting);
+      assert.ok(shown && Math.abs(gap) <= 1, `an empty output group leaves ${gap}px, room shown: ${shown}`);
+    }
+    await measured.close();
+    return measured.odd;
+  }))).flat();
+  assert.deepEqual(odd, [], 'take the room of a 44px row out of the padding of its card, or name the reason in this test');
+});
+
+test('Remote cards have as much room above their rows as below', {skip, timeout: 240000}, async t => {
+  const running = await start(t);
+  const odd = (await Promise.all(REMOTES.map(async client => {
+    const measured = await measureClient(running, '/remote', client);
+    await measured.close();
+    return measured.odd;
+  }))).flat();
+  assert.deepEqual(odd, [], 'take the room of a 44px row out of the padding of its card, or name the reason in this test');
+});
+
+// The rows of a song list meet at their divider. Above it stands the last line
+// of one song, below it the title of the next.
+const rows = () => {
+  const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
+  const songs = [...document.querySelectorAll('.song-item, .queue-item, .history-item')].filter(visible);
+  const edges = song => {
+    const title = song.querySelector('.song-title, .queue-title, .history-title'), style = getComputedStyle(title);
+    // The letters, not the line around them.
+    const air = (parseFloat(style.lineHeight) - parseFloat(style.fontSize)) / 2;
+    const last = [...song.querySelectorAll('.requester-badge, .menu-toggle, .history-meta')].filter(visible).map(node => node.getBoundingClientRect().bottom);
+    return {top: song.getBoundingClientRect().top, title: title.getBoundingClientRect().top + air, bottom: Math.max(...last)};
+  };
+  const list = songs.map(edges);
+  return list.slice(1).map((song, index) => ({above: song.top - list[index].bottom, below: song.title - song.top}));
+};
+test('song lists have as much room above their dividers as below, and their columns stand under the current song', {skip, timeout: 120000}, async t => {
+  const {host, browser} = await start(t, [path.join(root, 'tests/fixtures/bbdown/video-reordered-start.mp4'), path.join(root, 'tests/fixtures/bbdown/audio.m4a'), '3']);
+  for (const [name, url, platform, viewport] of [['phone Host', '/', 'android', {width: 390, height: 844}], ['Remote', '/remote', null, {width: 390, height: 844}]]) {
+    const {page, open, close} = await measureClient({host, browser}, url, {name, platform, touch: true, viewport, places: {}});
+    await open(platform ? press('[data-android-page="queue"]') : '0;');
+    await page.waitForFunction(() => document.querySelectorAll('.song-item, .queue-item').length === 2);
+    const found = await page.evaluate(rows);
+    assert.ok(found.length === 1 && found.every(({above, below}) => above >= 10 && Math.abs(above - below) <= 3), `${name} ${JSON.stringify(found)}`);
+    // The first title has that distance from the current song or the tabs.
+    const first = await page.evaluate(() => {
+      const visible = selector => [...document.querySelectorAll(selector)].find(node => node.getClientRects().length);
+      const title = visible('.song-title, .queue-title'), {lineHeight, fontSize} = getComputedStyle(title);
+      return title.getBoundingClientRect().top + (parseFloat(lineHeight) - parseFloat(fontSize)) / 2 - (visible('.queue-current') || visible('.view-toggle')).getBoundingClientRect().bottom;
+    });
+    assert.ok(Math.abs(first - found[0].below) <= 2, `${name} first ${first} others ${found[0].below}`);
+    // Inside the tabs or the card of the current song: badge, title and the circle of the menu.
+    const insets = await page.evaluate(() => {
+      const box = selector => [...document.querySelectorAll(selector)].find(node => node.getClientRects().length)?.getBoundingClientRect();
+      const frame = box('.queue-current') || box('.view-toggle');
+      const from = (badge, title, menu) => badge && [badge.left + badge.width / 2 - frame.left, frame.right - title.right, frame.right - menu.right].map(Math.round);
+      return {current: from(box('.queue-current-progress-badge'), box('.queue-current-title'), box('.queue-current-actions') || box('.queue-current-title')),
+        row: from(box('.song-item .song-progress-badge, .queue-item .queue-order'), box('.song-title, .queue-main'), box('.song-item .menu-toggle, .queue-item .menu-toggle'))};
+    });
+    if (platform) assert.deepEqual(insets.row, insets.current, name);
+    else {
+      const badge = await page.evaluate(() => document.querySelector('.queue-item .queue-badge-column').getBoundingClientRect().left - document.querySelector('.view-toggle').getBoundingClientRect().left);
+      assert.deepEqual([Math.round(badge), ...insets.row.slice(1)], [11, 13, 13], 'the edges of the phone Host');
+      // The document scrolls, so no result list keeps a gap for a scrollbar of its own.
+      const uneven = await page.evaluate(() => [...document.querySelectorAll('.request-panel :is(.search-results, .tag-browser-tags, .category-browser-grid, .follow-up-grid)')]
+        .filter(node => getComputedStyle(node).paddingLeft !== getComputedStyle(node).paddingRight).map(node => node.id || node.className));
+      assert.deepEqual(uneven, []);
+      assert.ok(await page.evaluate(() => document.querySelectorAll('.request-panel .search-results').length) >= 3);
+    }
+    // Both clients show the same row: a title whose second line is whole, and a
+    // singer's pill as high as the menu button beside it.
+    const row = await page.evaluate(() => {
+      const song = document.querySelector('.song-item, .queue-item'), title = song.querySelector('.song-title, .queue-title');
+      const pill = song.querySelector('.song-requester, .queue-requester'), style = getComputedStyle(title);
+      title.innerHTML = '一<br>二'; pill.textContent = 'Singer'; pill.classList.remove('hidden');
+      return {text: [style.fontSize, style.lineHeight, style.fontWeight], title: title.getBoundingClientRect().height,
+        pill: pill.getBoundingClientRect().height, menu: song.querySelector('.menu-toggle').getBoundingClientRect().height};
+    });
+    assert.deepEqual(row, {text: ['16px', '20px', '700'], title: 40, pill: 28, menu: 28}, name);
+    await close();
+  }
+});

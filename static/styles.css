@@ -1261,6 +1261,10 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   #remote-mini-control.is-qr-pinned .internet-remote-public-row > .internet-remote-disclosure { align-self: end; }
   /* Both headings keep one distance to what follows them. */
   #remote-mini-control.is-qr-pinned .internet-remote-disclosure .remote-access-title { position: relative; top: 1px; line-height: 1; }
+  /* The title stands at the lower end of its 44px row: that row is the room
+     above it, and while the section is closed as much room ends the card. */
+  #remote-mini-control.is-qr-pinned .remote-access-entry--public { padding-top: 0; padding-bottom: 12px; }
+  #remote-mini-control.is-qr-pinned .internet-remote-internet-content { margin-bottom: -12px; }
 }
 #remote-mini-control.is-qr-pinned .internet-remote-public-info .cache-advanced-info-button {
   padding-top: min(calc(var(--info-target) - 18px), calc(2 * var(--heading-slack)));
@@ -1535,8 +1539,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   --info-target: 32px;
   /* A heading that carries a help button is as high as its target. What a
      group still adds above and below that row, so that the text keeps the
-     same distance as in groups without one. */
-  --info-heading-inset: 13px;
+     same 13px to the edge as the controls under it. */
+  --info-heading-inset: 5px;
   --info-heading-gap: 8px;
 }
 .cache-advanced-info-button {
@@ -1934,7 +1938,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 #performance-diagnostics-row:not([hidden]) {
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
-  padding-top: 8px;
 }
 #user-sync-status { min-width: 0; margin-block: 0; overflow-wrap: anywhere; }
 .diagnostic-heading > .diagnostic-panel-actions { margin-inline-start: auto; min-width: 0; max-width: 100%; flex-wrap: wrap; }
@@ -4347,6 +4350,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   min-width: 0;
 }
 
+/* The rows meet at their divider and hold the room on both sides of it, so that
+   there is as much above a title as below the last line of the row before. */
 .playlist,
 .history-list {
   flex: 1;
@@ -4355,7 +4360,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
   padding-top: 2px;
   padding-right: 4px;
   overscroll-behavior: contain;
@@ -4380,8 +4385,10 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   grid-template-columns: var(--queue-badge-column-width) minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
+  --row-divider-start: calc(var(--queue-badge-column-width) + 22px);
+  --row-divider-end: 10px;
   min-height: 96px;
-  padding: 12px 10px;
+  padding: 16px 10px 18px;
   border: 1px solid transparent;
   flex: 0 0 auto;
   cursor: default;
@@ -4631,7 +4638,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   align-items: stretch;
-  padding: 8px;
+  padding: 12px 8px 14px;
   flex-shrink: 0;
 }
 
@@ -9473,6 +9480,14 @@ body[data-tauri-platform="linux"] .app-shell {
   max-width: 100%;
 }
 
+/* Outside the phone layout a label is as high as its text, and the help button
+   reaches beyond it: every panel keeps 13px above and below, with the label
+   beside its controls or 16px above them, clear of the help target. */
+:root:not([data-host-layout="portrait"]) .stage-extended-controls .cache-advanced-info { height: 16px; }
+:root:not([data-host-layout="portrait"]) .app-shell[data-stage-controls-layout] .stage-control-tray .stage-extended-controls > :is(.av-sync-panel, .volume-panel) {
+  row-gap: 16px;
+}
+
 .stage-extended-controls .volume-slider {
   width: 220px;
   flex: 0 1 220px;
@@ -10700,8 +10715,6 @@ body.is-presentation-stage-only .left-column {
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .stage-extended-controls > .av-sync-panel,
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .stage-extended-controls > .volume-panel {
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--info-heading-gap);
-  padding-top: var(--info-heading-inset);
 }
 
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .av-sync-controls > button {
@@ -11108,14 +11121,14 @@ body.is-tauri-fullscreen-active .left-column {
   border-bottom: 1px solid var(--line);
 }
 
-/* The settings finder sits beside the bilingual title; the title keeps its
-   original block rhythm (no gap between the eyebrow and the heading). */
+/* The settings finder sits beside the bilingual title; its
+   two lines keep the distance they have on the other pages. */
 :root:not([data-host-layout="portrait"]) .settings-workspace-head.host-peer-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto auto;
   column-gap: 12px;
-  row-gap: 0;
+  row-gap: 3px;
   align-items: center;
 }
 
@@ -11384,6 +11397,16 @@ body.is-tauri-fullscreen-active .left-column {
 .settings-section-card > .cache-panel-row:not([hidden]):not(.hidden) ~ .cache-panel-row:not([hidden]):not(.hidden) {
   border-top: 1px solid var(--line);
 }
+
+/* A switch row after the fields (iOS: go on playing when locked). */
+.settings-section-card > .cache-panel-row ~ .settings-switch-row:not([hidden]) {
+  padding-block: 7px;
+  border-top: 1px solid var(--line);
+}
+
+/* Long names push the buttons below their label. The help target then must not
+   make the room above the label larger than the room below the buttons. */
+.settings-section-card > .cache-panel-danger-row .cache-advanced-info { height: 24px; }
 
 /* Network is part of the reports group. Only visible performance tools
    start a separate maintenance row. */
@@ -12160,6 +12183,7 @@ body.is-presentation-control-host .presentation-host-controls {
 .presentation-host-target-section .presentation-target-heading {
   margin: 14px 0 10px;
 }
+.presentation-host-target-section .cache-advanced-info { height: 32px; }
 
 .presentation-host-target-summary {
   margin-top: 3px;

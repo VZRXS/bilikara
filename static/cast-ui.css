@@ -20,8 +20,9 @@
 .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 12px; }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding: 0 14px 8px; }
 @media (hover: none), (pointer: coarse) {
-  /* The 44px targets of the tools bring the room around them. */
-  html .topbar .presentation-output-panel .cast-heading { padding-bottom: 0; }
+  /* The 44px targets of the tools bring the room around them. Without tools the
+     state line ends the section and keeps its own. */
+  .topbar .cast-settings:not(.is-idle) .cast-heading { padding-bottom: 0; }
   .cast-menu-tools { gap: 0 8px; }
   .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 5px; }
 }
@@ -34,7 +35,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-pipeline-row:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-height: 44px; }
 .cast-pipeline-row > [hidden] { display: none; }
 .cast-pipeline-label { flex: 1 1 0; min-width: 88px; color: var(--muted); font-size: var(--text-caption); font-weight: 700; }
-.cast-pipeline-row > .media-output-pipeline-check { flex: 1 0 100%; }
+/* The result ends its row and needs the room that the button brings itself. */
+.cast-pipeline-row > .media-output-pipeline-check { flex: 1 0 100%; padding-bottom: 10px; }
 .cast-dim-cover { width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; background: #000; color: #8a8a8a; }
 .cast-dim-cover[open] { display: grid; place-items: center; }
 .cast-dim-cover::backdrop { background: #000; }
@@ -83,7 +85,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   /* Reaches into the inset below, where a closed last row ends. */
   margin-bottom: -12px; padding-bottom: 12px;
 }
-#cast-input-step, #cast-authorization-step { display: grid; gap: 14px; }
+#cast-input-step { display: grid; gap: 14px; }
+/* An output group with nothing to say leaves no gap below the room. */
+#cast-media-controls > .media-output-card:not(.is-empty) { margin-top: 14px; }
 #cast-modal p { margin: 0; color: var(--muted); font-size: var(--text-help); line-height: var(--text-help-line); overflow-wrap: anywhere; }
 .cast-room-line { display: flex; flex-wrap:wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .cast-room-line strong { min-width: 0; overflow-wrap: anywhere; font-size: var(--text-body); }

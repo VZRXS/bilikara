@@ -54,7 +54,7 @@
 /* The rules below complete text whose own rule names a size only. */
 :root :is(.section-tag, .gatcha-label, .cast-pipeline-label, .catalog-advanced summary, .internet-remote-duration-unit, #app-remote-hint > span,
   .stage-invite-url, #background-playback-label, #cast-dim-label, #cast-download-pacing-label, #cast-wifi-label) { line-height: var(--text-caption-line); }
-:root :is(.gatcha-desc, .backup-text, .result-pager-total, .queue-count, .history-export-field label, .automatic-volume-status) { line-height: var(--text-help-line); }
+:root :is(.gatcha-desc, .backup-text, .result-pager-total, .queue-count, .history-export-field label) { line-height: var(--text-help-line); }
 :root :is(#android-account-title, #android-download-settings-title, #favlist-browse-title, #sources-follow-title, #user-sync-member-label, #user-sync-limit,
   #android-remote-confirmation, #gatcha-favlist-sheet-text, .stage-invite-copy > p, .user-sync-dialog > label > span, .empty-state > p,
   .remote-identity-description, .remote-identity-summary) { line-height: var(--text-body-line); }
@@ -956,6 +956,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   :root .tag-letter-button::after { content: ""; position: absolute; inset: -3px; }
   /* These headings touch a scroll edge that would clip the target. */
   :root .pool-config-list-head { min-height: 44px; align-items: center; }
+  .pool-config-column { padding-top: 10px; }
   /* The BV id above stays selectable, so the link grows downward; in the
      rating card it stops at the stars. */
   :root .song-detail-bilibili-link::after { content: ""; position: absolute; inset: -4px -8px -22px; }
@@ -2378,6 +2379,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   --requester-theme-fill: #f7e7de;
   --requester-identity-ink-lightness: 28%;
   --requester-identity-fill-lightness: 91%;
+  --requester-warm-saturation: 78%;
+  --requester-warm-lightness: 89%;
   --requester-ink: var(--requester-theme-ink);
   --requester-fill: var(--requester-theme-fill);
 }
@@ -2389,6 +2392,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   --requester-theme-fill: #55362e;
   --requester-identity-ink-lightness: 80%;
   --requester-identity-fill-lightness: 24%;
+  --requester-warm-saturation: 38%;
+  --requester-warm-lightness: 24%;
 }
 :root[data-theme="blue"] {
   --media-row-control-bg: #2e4159;
@@ -2398,12 +2403,19 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   --requester-theme-fill: #203b51;
   --requester-identity-ink-lightness: 83%;
   --requester-identity-fill-lightness: 25%;
+  --requester-warm-saturation: 38%;
+  --requester-warm-lightness: 25%;
 }
+/* Orange and yellow need more colour than the others: at the common saturation
+   they are the cream of the light theme's own surfaces. */
+[data-requester-tone="0"], [data-requester-tone="4"] { --requester-saturation: var(--requester-warm-saturation); --requester-fill-lightness: var(--requester-warm-lightness); }
+/* The same for blue on the blue theme. */
+:root[data-theme="blue"] [data-requester-tone="1"] { --requester-saturation: 62%; --requester-fill-lightness: 28%; }
 [data-requester-tone="0"] { --requester-hue: 20; }
 [data-requester-tone="1"] { --requester-hue: 205; }
 [data-requester-tone="2"] { --requester-hue: 262; }
 [data-requester-tone="3"] { --requester-hue: 325; }
-[data-requester-tone="4"] { --requester-hue: 40; }
+[data-requester-tone="4"] { --requester-hue: 46; }
 [data-requester-tone="5"] { --requester-hue: 183; }
 [data-requester-tone="6"] { --requester-hue: 228; }
 [data-requester-tone="7"] { --requester-hue: 292; }
@@ -2433,7 +2445,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root[data-host-layout="portrait"] { --requester-line-height: 28px; }
 :root[data-requester-colors="identity"] [data-requester-tone] {
   --requester-ink: hsl(var(--requester-hue), 63%, var(--requester-identity-ink-lightness));
-  --requester-fill: hsl(var(--requester-hue), 38%, var(--requester-identity-fill-lightness));
+  --requester-fill: hsl(var(--requester-hue), var(--requester-saturation, 38%), var(--requester-fill-lightness, var(--requester-identity-fill-lightness)));
 }
 /* Session-user tags use the same identity pair as requester pills, so one
    person keeps one hue in Session Users, the queue and history. Multicolor
@@ -2625,22 +2637,31 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   color: var(--primary-action-color);
 }
 /* Keep dividers out of the row layout so drag targets and scroll budgets
-   do not change. Current song and drop feedback own their surfaces. */
-:root :is(.queue-card-head, .queue-panel-head) {
+   do not change. Current song and drop feedback own their surfaces. Beside a
+   number column a divider starts where the song starts, so that the numbers
+   stand free and the list looks no wider than its heading. */
+:root .queue-card-head, :root[data-ui-client="remote"] .panel-head {
   border-bottom: 1px solid var(--line);
   padding-bottom: 10px;
 }
 :root :is(.song-item, .queue-item, .history-item):not(:first-child):not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after) {
-  background: linear-gradient(var(--line), var(--line)) no-repeat center top / calc(100% - 16px) 1px;
+  background: linear-gradient(var(--line), var(--line)) no-repeat right var(--row-divider-end, 8px) top / calc(100% - var(--row-divider-start, 8px) - var(--row-divider-end, 8px)) 1px;
   border-radius: 0;
 }
+/* Below the current song, the tabs or a heading the first title has the distance
+   that the others have below their divider: the gap above the list is enough. */
+:root :is(.song-item, .queue-item, .history-item):first-child { padding-top: 0; }
 :root { --row-toggle-size: 32px; --row-toggle-hit: 32px; }
 :root[data-host-layout="portrait"] { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
 @media (pointer: coarse) {
   :root { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
+  /* The pill beside it is as high, as on the phone Host. */
+  :root[data-ui-client="remote"] :is(.queue-item, .history-item) { --requester-line-height: 28px; }
 }
 :root[data-ui-client="remote"] :is(.queue-actions-wrap, .history-actions-wrap) { min-height: 36px; }
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) {
+  /* The circle, not its touch target, ends where the title and the buttons of the current song end. */
+  margin-inline-end: calc((var(--row-toggle-size) - var(--row-toggle-hit)) / 2);
   min-width: var(--row-toggle-hit);
   /* The remaining 6px per side are within the metadata gap and row padding. */
   min-height: 32px;

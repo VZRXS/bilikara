@@ -534,14 +534,15 @@ h1 {
 
 .remote-menu-panel > * { flex-shrink: 0; }
 .remote-menu-panel:is(:has(.remote-menu-settings-content:not(.hidden)), :where([data-legacy-has~="r17"])) {
-  padding-bottom: 16px;
+  /* 16px as at the sides, with the 5px that the last field has around it. */
+  padding-bottom: 11px;
 }
 .remote-menu-panel .remote-tooltip-bubble:not(.is-visible):not(.is-closing):not(:popover-open) { display: none; }
 .remote-menu-panel:is(:has(.remote-share-card.is-dual), :where([data-legacy-has~="r18"])) { width: min(390px, calc(100vw - 32px)); }
 .remote-menu-panel .remote-share-card {
   width: 100%;
   min-width: 0;
-  padding: 10px 0 0;
+  padding: 10px 0;
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -897,6 +898,12 @@ h1 {
   margin-bottom: 12px;
 }
 
+/* The title, then the small line in the other language, as on the phone Host. */
+.panel-head .panel-tag {
+  margin-top: 2px;
+  letter-spacing: 0.16em;
+}
+
 .panel-head-stack {
   align-items: flex-start;
 }
@@ -914,7 +921,6 @@ h1 {
 
 .remote-request-head {
   display: block;
-  margin-bottom: 10px;
 }
 
 .remote-request-head > :first-child {
@@ -1013,8 +1019,9 @@ h1 {
   min-width: 0;
 }
 
-/* The four-arrow pager can use the panel's inner gutters for its counts. */
-@media (min-width: 375px) and (max-width: 420px) {
+/* The four-arrow pager can use the panel's inner gutters for its counts. The
+   largest phones (428 to 440px) need them too for a range of three digits. */
+@media (min-width: 375px) and (max-width: 460px) {
   .remote-shell .request-panel .result-pager {
     margin-inline: -14px;
     column-gap: 0;
@@ -1175,14 +1182,12 @@ h1 {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding-right: 4px;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb-bg) var(--scrollbar-track-bg);
 }
 
 .list-heading {
-  margin-top: 6px;
-  display: inline-flex;
+  display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 7px;
@@ -1192,7 +1197,6 @@ h1 {
 }
 
 .panel-title {
-  margin-top: 6px;
   font-size: var(--text-section);
   line-height: var(--text-section-line);
 }
@@ -2649,7 +2653,6 @@ select:disabled {
   min-height: 0;
   max-height: none;
   overflow: visible;
-  padding-right: 4px;
 }
 
 .search-results::-webkit-scrollbar,
@@ -2813,7 +2816,7 @@ select:disabled {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 4px 4px 4px 0;
+  padding: 4px 0;
 }
 
 .follow-up-button {
@@ -2963,7 +2966,7 @@ select:disabled {
   align-items: start;
   align-content: start;
   grid-auto-rows: max-content;
-  padding: 2px 4px 2px 0;
+  padding: 2px 0;
   max-height: none;
   min-height: 0;
   overflow-x: hidden;
@@ -3207,7 +3210,6 @@ select:disabled {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding-right: 4px;
 }
 
 
@@ -3289,7 +3291,6 @@ select:disabled {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--request-song-grid-gap);
   overflow: visible;
-  padding-right: 4px;
 }
 
 
@@ -4782,8 +4783,8 @@ body.remote-identity-modal-open {
 }
 
 /* Closed, the panel is one row, and that row already holds the room around its
-   text: the group adds as much below it as above. */
-.playback-sheet-secondary .remote-ear-monitor-panel { padding-bottom: var(--info-heading-inset); }
+   text: the group adds none below it, as above. */
+.playback-sheet-secondary .remote-ear-monitor-panel { padding-bottom: 0; }
 .ear-monitor-settings {
   display: grid;
   min-width: 0;

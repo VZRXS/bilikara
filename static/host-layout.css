@@ -356,12 +356,11 @@ html[data-host-layout="portrait"] .audio-variant-bar.is-expanded {
   max-width: calc(100vw - 24px);
 }
 html[data-host-layout="portrait"] :is(.queue-current-title, .song-title, .history-title) {
-  font-size: var(--text-body);
-  line-height: var(--text-body-line);
+  font-size: var(--text-list-title);
+  line-height: var(--text-list-title-line);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  max-height: 2.8em;
   overflow: hidden;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -406,6 +405,8 @@ html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-cont
   transform: none;
 }
 html[data-host-layout="portrait"] .song-item {
+  --row-divider-start: calc(var(--queue-badge-column-width) + 20px);
+  --row-divider-end: 12px;
   grid-template-columns: var(--queue-badge-column-width) minmax(0, 1fr);
   padding-inline: 12px;
   column-gap: 8px;
@@ -829,10 +830,12 @@ html[data-host-layout="portrait"] :is(.request-discover-view, .request-search-vi
 html[data-host-layout="portrait"] .category-browser-detail { --category-browser-tab-height: var(--host-control-height); }
 html[data-host-layout="portrait"] #host-workspace-request .search-results { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--request-song-grid-gap); }
 /* Phone feed density: desktop's 118/150px minimum distorts narrow covers.
-   Keep one renderer for category/search/source cards, including missing art. */
+   Keep one renderer for category/search/source cards, including missing art.
+   The letters stand 7px from the cover, from each other and from the edge, so
+   that three whole rows fit a phone of 393 x 852px. */
 html[data-host-layout="portrait"] #host-workspace-request .search-result-item {
-  gap: 5px;
-  padding: 0 0 6px;
+  gap: 4px;
+  padding: 0 0 5px;
 }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-cover {
   flex: 0 0 auto;
@@ -846,16 +849,8 @@ html[data-host-layout="portrait"] #host-workspace-request .search-result-cover i
   position: absolute;
   inset: 0;
 }
-html[data-host-layout="portrait"] #host-workspace-request .search-result-meta {
-  gap: 3px;
-  padding: 0 7px;
-}
-html[data-host-layout="portrait"] #host-workspace-request .search-result-title {
-  font-size: var(--text-help);
-  line-height: var(--text-help-line);
-  min-height: 2.7em;
-  max-height: 2.7em;
-}
+/* ui-surfaces.css owns the title box and the 10px beside the text. */
+html[data-host-layout="portrait"] #host-workspace-request .search-result-meta { gap: 2px; }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-url {
   gap: 4px;
   font-size: var(--text-caption);
@@ -1289,6 +1284,8 @@ html[data-host-layout="portrait"] .android-my-scroll {
 }
 html[data-host-layout="portrait"] .app-shell .host-workspace-region .session-users-panel { padding: 0; }
 html[data-host-layout="portrait"] :is(.queue-current, .song-item, .history-item) { padding-block: 8px; min-height: 0; }
+html[data-host-layout="portrait"] :is(.song-item, .history-item) { padding-block: 13px; }
+html[data-host-layout="portrait"] .history-item { --row-divider-start: 12px; --row-divider-end: 12px; padding-inline: 12px; }
 html[data-host-layout="portrait"] .history-item { flex-shrink: 0; }
 html[data-host-layout="portrait"] :is(.queue-current-side, .song-badge-column) { min-height: 0; }
 
@@ -1328,16 +1325,20 @@ html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row { pa
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:first-child { padding-top: 0; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:last-child,
 html[data-host-layout="portrait"] .settings-section-card > .settings-requester-group { padding-bottom: 0; }
-/* Diagnostic subrows end the maintenance group even when a later desktop-only
-   subrow stays hidden; two visible subrows keep the ordinary 12px spacing. */
-html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.cache-panel-subrow { padding-bottom: 0; }
-html[data-host-layout="portrait"] .settings-section-card > .cache-panel-subrow:not([hidden]) ~ .cache-panel-subrow { padding-top: 12px; }
+/* These rows end their group although a row for another platform follows them in
+   the markup, hidden. Where that one shows, it brings the room between them. */
+html[data-host-layout="portrait"] .settings-section-card > :is(#cache-source-row, .diagnostic-panel-row, .cache-panel-subrow) { padding-bottom: 0; }
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row ~ .settings-switch-row:not([hidden]) { margin-top: 12px; padding: 12px 0 0; }
+/* A switch row has 7px around its switch: with them the inset below is 14px. */
+html[data-host-layout="portrait"] .settings-section > .cast-settings-card { margin-bottom: -7px; }
 /* Touch: the heading row brings the room above and below its text itself. */
 @media (hover: none), (pointer: coarse) {
   html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.diagnostic-panel-row {
     padding-top: var(--info-heading-inset);
     row-gap: var(--info-heading-gap);
   }
+  /* The last row does too: its text ends 18px above the edge, not 28px. */
+  html[data-host-layout="portrait"] .settings-section > .cache-advanced-inline-view { margin-bottom: -10px; }
 }
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
   margin: 0;

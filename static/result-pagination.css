@@ -34,11 +34,17 @@
   overflow: visible;
   overscroll-behavior-y: auto;
 }
+/* The document scrolls, so no grid keeps room for a scrollbar: the cards end
+   where the form above them and the pager below them end. */
+.remote-shell .request-panel :is(.search-results, .tag-browser-tags, .follow-up-grid,
+  .category-browser-home, .category-browser-grid) {
+  padding-right: 0;
+}
 
 /* A paged category home needs the same row gap as the search/source views. */
 .remote-shell .request-panel .category-browser-home:is(:has(> .result-pager), :where([data-legacy-has~="r14"])) {
   display: grid;
-  gap: 12px;
+  gap: calc(var(--request-top-content-gap) - var(--request-content-paint-inset));
 }
 
 /* Reserve focus-ring space inside the shared footer gap, not in addition to it. */
@@ -99,7 +105,7 @@
   height: var(--host-result-pager-block-size);
   min-height: var(--host-result-pager-block-size);
   padding-block: 4px;
-  /* Lists have no trailing padding: 12px grid gap - 8px leaves 4px. */
+  /* The 10px row gap - 8px and the grid's 2px of paint room leave 4px. */
   margin-top: -8px;
   color: var(--muted);
   font-size: var(--text-help);
@@ -154,6 +160,7 @@
   touch-action: manipulation;
 }
 .result-pager button:disabled { cursor: default; }
+.result-pager button:not(:disabled):active { background: var(--host-control-pressed-bg); }
 .result-pager [data-page-action] {
   width: 44px;
   min-width: 44px;
@@ -229,7 +236,8 @@
   height: 32px;
   min-height: 32px;
   padding: 2px;
-  border: var(--input-border);
+  /* --input-border exists on the Remote only; both clients have --line. */
+  border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--input-bg);
   color: var(--ink);

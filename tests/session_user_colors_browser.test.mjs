@@ -171,6 +171,17 @@ test('desktop session tags take distinct tones in join order in every theme and 
       assert.deepEqual(tag.font, ['14px', '400'], 'fonts unchanged');
       assert.ok(tag.text >= 4.5 && tag.dotText >= 4.5, `${theme} ${tag.name} contrast ${tag.text.toFixed(2)} / ${tag.dotText.toFixed(2)}`);
     }
+    // None of the eight looks like the neutral buttons beside it.
+    const apart = await page.evaluate(() => {
+      const row = document.querySelector('#playlist .song-item .requester-meta').parentElement;
+      const color = (name, tone) => {
+        const node = document.createElement('span'); node.className = name; if (tone != null) node.dataset.requesterTone = tone; else node.style.background = 'var(--media-row-control-bg)';
+        row.append(node); const value = getComputedStyle(node).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(Number); node.remove(); return value;
+      };
+      const neutral = color('');
+      return Array.from({length: 8}, (_, tone) => color('requester-meta', tone).reduce((sum, value, index) => sum + Math.abs(value - neutral[index]), 0));
+    });
+    assert.ok(apart.every(value => value >= 15), `${theme} ${apart.map(Math.round)}`);
     // The stage names the current singer in that member's tone.
     assert.equal(await page.locator('#stage-context-singer').evaluate(node => node.dataset.requesterTone), tags[2].tone);
     // Multicolor off: the unified session palette for every tag.

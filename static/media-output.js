@@ -72,6 +72,8 @@
     }else title.append(nodes.heading,help,nodes.status);
     root.prepend(header);header.append(title,nodes.retry,nodes.targets);
     if(options.host&&root.dataset.mediaOutput==="settings"){
+      // The section around it is already named "Casting".
+      nodes.heading.hidden=true;
       nodes.addDevice=document.getElementById("cast-open");
       // The menu's heading holds the switch and the state, as the external
       // screen's does. Checking this machine is a setting.
@@ -350,6 +352,9 @@
         hostNotice = !nodes.error.hidden ? nodes.error.textContent
           : !nodes.handoffStatus.hidden ? nodes.handoffStatus.textContent
           : data.cast?.auto_reconnect || waiting || output.file_regenerating || output.status === "starting" ? nodes.status.textContent : "";
+      } else if (root.dataset.mediaOutput === "room") {
+        header.hidden = nodes.retry.hidden;
+        root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
       }
     }
     return {render,refresh:()=>render(current)};

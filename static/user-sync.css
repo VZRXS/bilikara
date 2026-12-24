@@ -14,6 +14,12 @@
   display:inline-flex; align-items:center; min-height:44px; padding:0;
   background:transparent; border:0; border-radius:999px; cursor:pointer;
 }
+/* The pills stand in 44px, and so does the switch by touch. Below the last row
+   that spare height is part of the card's inset; a row that follows the pills
+   keeps its distance. */
+#user-sync-actions { margin-bottom:-6px; }
+#remote-names-setting, #user-sync-actions:not([hidden]) + #remote-names-setting[hidden] + #user-sync-message { margin-top:6px; }
+@media (hover: none), (pointer: coarse) { #remote-names-setting { margin-bottom:-7px; } }
 #user-sync-settings .user-sync-tools > button:disabled { opacity:.55; cursor:not-allowed; }
 #user-sync-settings .user-sync-tools > button:not(:disabled):active > span { background:var(--cache-retry-hover-bg); }
 @media (hover: hover) and (pointer: fine) {
