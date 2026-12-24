@@ -1,0 +1,284 @@
+// The casting menu and its settings group on the real Host: both outputs share
+// one layout, the button is as large as its neighbor and shows the state by its
+// icon, and every setting has its name and help on the left, its switch at the
+// right edge.
+import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import path from 'node:path';
+import test, {before} from 'node:test';
+import {chromium} from 'playwright';
+import {root} from './desktop_construction_support.mjs';
+import {buildNativeAlpha, buildNativeHost} from './native_runtime_artifacts.mjs';
+import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {openCastMenu, openHostSettingControl} from './browser/host_tool_navigation.mjs';
+
+const hostBinary = process.env.BILIKARA_TEST_NATIVE_HOST_BINARY;
+const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
+const skip = process.platform !== 'linux' && !(hostBinary && alphaBinary)
+  && 'Set BILIKARA_TEST_NATIVE_HOST_BINARY and BILIKARA_TEST_NATIVE_ALPHA_BINARY outside Linux';
+let desktop, alpha;
+before(async () => {
+  if (skip) return;
+  desktop = hostBinary || await buildNativeHost();
+  alpha = alphaBinary || await buildNativeAlpha();
+}, {timeout: 300000});
+
+const THEMES = ['light', 'dark', 'blue'];
+
+async function open(t, kind, {width, height}) {
+  const isAlpha = kind === 'phone';
+  mkdirSync(path.join(root, '.tmp'), {recursive: true});
+  const home = mkdtempSync(path.join(root, '.tmp/Cast menu '));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); } finally {
+      try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); }
+    }
+  });
+  host = await RunningHost.start(isAlpha ? alpha : desktop, home, isAlpha
+    ? [home, path.join(root, 'static')]
+    : ['--headless', '--port', '0', '--data-dir', path.join(home, 'data'), '--static-dir', path.join(root, 'static')],
+  isolatedEnvironment(home), isAlpha);
+  browser = await chromium.launch({headless: true});
+  const context = await browser.newContext({viewport: {width, height}, hasTouch: isAlpha, reducedMotion: 'reduce'});
+  await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
+  if (isAlpha) await context.addInitScript(() => {
+    window.BilikaraHostWindow = {postMessage(raw) {
+      if (['enter', 'exit'].includes(raw)) return;
+      const {id} = JSON.parse(raw);
+      queueMicrotask(() => this.onmessage({data: JSON.stringify({id, ok: true, data: {layout: 'auto', orientation: 'system'}})}));
+    }};
+  });
+  await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.goto(host.base);
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
+  await page.evaluate(() => { fetchState = async () => false; state.eventSource?.close(); setLanguage('zh'); });
+  return page;
+}
+
+// Both sections of the menu, measured from the panel's own edges.
+const menu = page => page.evaluate(() => {
+  const panel = document.getElementById('presentation-settings-panel'), edge = panel.getBoundingClientRect();
+  const role = node => { const s = getComputedStyle(node); return [s.fontSize, s.fontWeight, s.lineHeight, s.color]; };
+  const box = node => { const r = node.getBoundingClientRect(); return {left: r.left - edge.left, right: edge.right - r.right, top: r.top - edge.top, width: r.width, height: r.height}; };
+  const part = (title, toggle) => {
+    const heading = document.getElementById(title).closest('.presentation-panel-heading');
+    return {icon: box(heading.querySelector('.presentation-output-icon')), title: box(document.getElementById(title)),
+      toggle: box(heading.querySelector(toggle)), role: role(document.getElementById(title)),
+      text: box([...heading.querySelectorAll('.cache-panel-hint')].at(-1))};
+  };
+  const external = document.querySelector('[data-i18n="display.outputPanelTitle"]'); external.id = 'external-title';
+  const idle = document.getElementById('cast-settings').classList.contains('is-idle');
+  return {idle, cast: part('cast-title', idle ? '#cast-open' : '.cache-preview-switch'), external: part('external-title', '#presentation-output-button'),
+    delay: (node => node?.getClientRects().length ? box(node) : null)(document.querySelector('.cast-menu-tools .media-output-mode')),
+    tools: [...document.querySelectorAll('.cast-menu-tools > button, .cast-menu-tools > .cast-scan-tool button')].filter(n => n.getClientRects().length).map(box),
+    inside: edge.left >= 0 && edge.right <= innerWidth + 1, sideways: panel.scrollWidth - panel.clientWidth,
+    titles: [...panel.querySelectorAll('.cache-panel-label')].filter(n => n.getClientRects().length && n.scrollWidth > n.clientWidth + 1).length};
+});
+
+for (const [kind, size] of [['desktop', {width: 1280, height: 800}], ['desktop', {width: 700, height: 700}], ['phone', {width: 390, height: 844}], ['phone', {width: 360, height: 740}]]) {
+  test(`${kind} ${size.width}px casting menu gives both outputs one layout`, {skip, timeout: 180000}, async t => {
+    const page = await open(t, kind, size);
+    await openCastMenu(page);
+    const gaps = new Set();
+    for (const connected of [false, true]) for (const theme of THEMES) for (const language of ['zh', 'en', 'ja']) {
+      await page.evaluate(([theme, language, connected]) => {
+        applyTheme(theme); setLanguage(language);
+        const target = connected ? 'purek' : 'local', data = state.data;
+        fetchState = async () => {}; state.eventSource?.close();
+        state.data = {...data, cast: {...data.cast, phase: connected ? 'active' : 'idle', connected, busy: false},
+          purek: {...data.purek, connected, connection_type: 'dlna', room_name: connected ? 'Living room TV' : null, busy: false},
+          media_output: {...data.media_output, available: true, can_manage: true, authorized: connected, busy: false, target, requested_target: target, status: connected ? 'streaming' : 'local'}};
+        BilikaraCast.sync(state.data.purek); syncMediaOutputComponents();
+      }, [theme, language, connected]);
+      const m = await menu(page), detail = `${size.width} ${theme} ${language} ${JSON.stringify(m)}`;
+      assert.ok(m.inside && m.sideways <= 1, detail);
+      assert.equal(m.titles, 0, detail);
+      assert.deepEqual(m.cast.role, m.external.role, detail);
+      for (const [a, b] of [[m.cast.icon.left, m.external.icon.left], [m.cast.title.left, m.external.title.left], [m.cast.toggle.right, m.external.toggle.right], [m.cast.icon.left, m.cast.toggle.right]])
+        assert.ok(Math.abs(a - b) <= 1, detail);
+      // One distance between title and text, also under a title of two lines.
+      for (const part of [m.cast, m.external]) gaps.add(Math.round((part.text.top - part.title.top - part.title.height) * 2) / 2);
+      for (const part of [m.cast, m.external]) assert.ok(Math.abs(part.icon.top + part.icon.height / 2 - part.toggle.top - part.toggle.height / 2) <= 1, detail);
+      // Without a device its one action takes the switch's place. With one,
+      // the tools start at the inset and the delay setting ends their row or,
+      // when that is full, the next one. It is only as wide as its content.
+      assert.equal(m.idle, !connected, detail);
+      assert.equal(m.tools.length, connected ? (kind === 'phone' ? 1 : 2) : 0, detail);
+      assert.equal(m.delay === null, !connected, detail);
+      if (!connected) continue;
+      assert.ok(Math.abs(m.tools[0].left - m.cast.icon.left) <= 1, detail);
+      assert.ok(Math.abs(m.delay.right - m.cast.toggle.right) <= 1, detail);
+      const sameRow = m.delay.top < m.tools[0].top + m.tools[0].height;
+      if (sameRow) assert.ok(m.delay.left >= m.tools.at(-1).left + m.tools.at(-1).width, detail);
+      assert.ok(m.delay.width <= 260 && m.delay.left >= m.cast.icon.left - 1, detail);
+      if (language === 'zh' && size.width !== 700) assert.ok(sameRow, detail);
+      assert.ok(m.tools.every(tool => tool.height >= 29.5 && tool.right >= m.cast.toggle.right - 1), detail);
+    }
+    assert.deepEqual([...gaps], [4], 'title and text keep one distance');
+  });
+
+  test(`${kind} ${size.width}px casting button shows the output by its icon`, {skip, timeout: 120000}, async t => {
+    const page = await open(t, kind, size);
+    const shown = () => page.evaluate(() => {
+      const icon = document.getElementById('cast-output-icon'), toggle = document.getElementById('presentation-settings-toggle');
+      const seen = [...icon.children].filter(n => getComputedStyle(n).display !== 'none').map(n => n.getAttribute('class'));
+      const screen = getComputedStyle(icon.querySelector('.output-screen'));
+      const a = toggle.getBoundingClientRect(), b = document.getElementById('remote-mini-trigger').getBoundingClientRect();
+      return {state: icon.dataset.outputState, glyph: seen.filter(name => !['output-screen', 'output-stand'].includes(name)).join(),
+        filled: screen.fill !== 'none', dashed: screen.strokeDasharray !== 'none', name: toggle.getAttribute('aria-label'),
+        text: a.width >= 60, height: Math.abs(a.height - b.height), width: a.width < 60 ? Math.abs(a.width - b.width) : 0};
+    });
+    // As Rust projects each case; the page only reads it.
+    const cases = [
+      ['off', {}, {}, null, 'output-waves', false, false],
+      ['ready', {connected: true}, {}, null, 'output-waves', false, false],
+      ['connecting', {phase: 'connecting'}, {}, null, 'output-waves', false, true],
+      ['casting', {connected: true}, {target: 'purek', requested_target: 'purek', status: 'streaming'}, null, 'output-waves', true, false],
+      ['connecting', {connected: true, phase: 'recovering'}, {target: 'purek', requested_target: 'purek', status: 'streaming'}, null, 'output-waves', false, true],
+      ['error', {connected: true}, {target: 'purek', requested_target: 'purek', status: 'error'}, null, 'output-alert', false, false],
+      ['screen', {}, {}, 'active', 'output-play', true, false],
+      ['connecting', {}, {}, 'activating', 'output-waves', false, true],
+    ];
+    const names = new Set();
+    for (const [state_, cast, output, phase, glyph, filled, dashed] of cases) {
+      await page.evaluate(([cast, output, phase]) => {
+        state.data = {...state.data, cast: {phase: 'idle', connected: false, ...cast}, media_output: {target: 'local', requested_target: 'local', status: 'local', ...output}};
+        state.presentationSession = {mode: 'localDualScreen', phase: phase || 'inactive', generation: 1};
+        renderCastOutputIcon();
+      }, [cast, output, phase]);
+      const now = await shown(), detail = `${state_} ${JSON.stringify(now)}`;
+      assert.deepEqual([now.state, now.glyph, now.filled, now.dashed], [state_, glyph, filled, dashed], detail);
+      assert.deepEqual([now.height, now.width], [0, 0], detail);
+      assert.equal(now.text, kind === 'desktop' && size.width > 1000, detail);
+      names.add(now.name);
+    }
+    assert.equal(names.size, 6, 'every state has its own name: ' + [...names].join(' | '));
+  });
+
+  test(`${kind} ${size.width}px casting settings keep names, help and switches in line`, {skip, timeout: 120000}, async t => {
+    const page = await open(t, kind, size);
+    await openHostSettingControl(page, 'ear-monitor-host-toggle');
+    for (const theme of THEMES) for (const language of ['zh', 'en', 'ja']) {
+      const result = await page.evaluate(([theme, language]) => {
+        applyTheme(theme); setLanguage(language);
+        // The same-SSID switch, dimming and the check are capability gated.
+        for (const id of ['cast-wifi-settings', 'cast-dim-settings', 'cast-pipeline-row']) document.getElementById(id).hidden = false;
+        const check = document.querySelector('.media-output-pipeline-test');
+        check.hidden = false; check.textContent = t('mediaOutput.pipelineTest');
+        document.getElementById('cast-wifi-label').textContent = t('cast.autoSwitch.label');
+        const card = document.getElementById('cast-preferences-card'), style = getComputedStyle(card), edge = card.getBoundingClientRect();
+        const left = edge.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft), right = edge.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+        const rows = [...card.children].filter(n => n.getClientRects().length).map(row => {
+          const label = row.querySelector('.settings-switch-name > span:first-child, .ear-monitor-host-label, .cast-pipeline-label');
+          const text = label.getBoundingClientRect(), end = row.querySelector('.cache-preview-switch, .media-output-pipeline-test').getBoundingClientRect(), help = row.querySelector('.cache-advanced-info-button')?.getBoundingClientRect();
+          const s = getComputedStyle(label), r = row.getBoundingClientRect(), own = getComputedStyle(row);
+          return {id: row.id, left: text.left - left, right: right - end.right, height: r.height, line: own.borderTopWidth,
+            helpBeside: !help || help.left >= text.right - 1 && help.left - text.right < 12 && help.right <= end.left + 1, role: [s.fontSize, s.fontWeight, s.color]};
+        });
+        return {rows, overflow: document.documentElement.scrollWidth - innerWidth};
+      }, [theme, language]);
+      const detail = `${size.width} ${theme} ${language} ${JSON.stringify(result)}`;
+      assert.ok(result.rows.length >= 5 && result.overflow <= 1, detail);
+      result.rows.forEach((row, index) => {
+        assert.ok(Math.abs(row.left) <= 1 && Math.abs(row.right) <= 1 && row.helpBeside && row.height >= 43.5, row.id + ' ' + detail);
+        assert.deepEqual(row.role, result.rows[0].role, detail);
+        assert.equal(row.line, index ? '1px' : '0px', detail);
+      });
+    }
+  });
+}
+
+// The Remote's menu: every row has its picture, title and place alike, and only
+// phone access (its connection) and casting show a state.
+for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue'], [390, 'zh', 'light']])
+  test(`Remote menu rows are alike at ${width}px in ${language}`, {skip, timeout: 60000}, async t => {
+    const host = await open(t, 'phone', {width, height: 740});
+    const page = await host.context().newPage(), errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(new URL('/remote', host.url()).href);
+    await page.locator('#remote-identity-input').fill('Rows');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => state.data && t('ktv.state.none') !== 'ktv.state.none'
+      && !document.querySelector('#remote-identity-modal:not(.hidden), dialog[open]'));
+    await page.evaluate(([language, theme]) => { setLanguage(language); applyTheme(theme); }, [language, theme]);
+    await page.locator('#remote-menu-toggle').click();
+    await page.evaluate(() => { window.menuRows = () => {
+      const panel = document.getElementById('remote-menu-panel'), left = node => node.getBoundingClientRect().left;
+      const list = [...panel.querySelectorAll('.remote-menu-section-toggle')];
+      const picture = row => row.querySelector('.remote-menu-row-icon').getBoundingClientRect();
+      const title = row => row.querySelector('.remote-menu-section-title');
+      return {ids: list.map(row => row.id), pictures: list.map(row => [picture(row).left - left(panel), picture(row).width]),
+        titles: list.map(row => left(title(row)) - left(panel)), fonts: list.map(row => { const s = getComputedStyle(title(row)); return [s.fontSize, s.fontWeight, s.color]; }),
+        dividers: [...panel.querySelectorAll('.remote-menu-divider')].map(node => left(node) - left(panel)),
+        heights: list.map(row => row.getBoundingClientRect().height),
+        colors: list.map(row => { const node = row.querySelector('.remote-menu-row-state'); return node && getComputedStyle(node).color; }),
+        states: list.map(row => [...row.querySelectorAll('.remote-menu-row-state')].map(node => node.getClientRects().length > 0 && node.textContent)),
+        overlap: list.some(row => { const end = title(row).getBoundingClientRect().right, next = [...row.querySelectorAll('.remote-menu-row-state')].filter(node => node.getClientRects().length); return next.some(node => left(node) < end); }),
+        overflow: panel.scrollWidth - panel.clientWidth};
+    }; });
+    const seen = await page.evaluate(() => { render(); return menuRows(); }), first = values => values.every(value => JSON.stringify(value) === JSON.stringify(values[0]));
+    assert.deepEqual(seen.ids, ['remote-qr-toggle', 'ktv-menu-toggle', 'remote-settings-toggle']);
+    for (const values of [seen.pictures, seen.titles, seen.fonts, seen.dividers]) assert.ok(first(values), JSON.stringify(seen));
+    assert.ok(Math.abs(seen.dividers[0] - seen.titles[0]) < 0.1, 'the dividers start under the titles');
+    assert.deepEqual(seen.fonts[0].slice(0, 2), ['16px', '700']);
+    assert.ok(seen.heights.every(height => height >= 44), JSON.stringify(seen.heights));
+    const words = await page.evaluate(() => [t('remote.connectionConnected'), t('ktv.state.none')]);
+    assert.deepEqual(seen.states, [[words[0]], [words[1]], []], 'only phone access and casting have a state');
+    assert.equal(seen.overlap, false); assert.equal(seen.overflow, 0);
+    const tones = await page.evaluate(() => {
+      const probe = document.createElement('i'); document.body.append(probe);
+      const tone = value => { probe.style.color = value; return getComputedStyle(probe).color; };
+      const result = [tone('var(--muted)'), tone('var(--danger-btn-color)')]; probe.remove();
+      BilikaraKtvRemote.room({status: 'error', connected: false}, null);
+      return [...result, menuRows().colors[1]];
+    });
+    assert.deepEqual(seen.colors, [tones[0], tones[0], null], 'the usual states are quiet');
+    assert.equal(tones[2], tones[1], 'failed casting is in the danger color');
+    // Casting accents its picture; a lost connection has its action below, under the title.
+    // Measured at once: the next snapshot of the real Host has no receiver.
+    const casting = await page.evaluate(() => {
+      BilikaraKtvRemote.room({status: 'connected', connected: true, connection_type: 'dlna'}, {target: 'purek'});
+      state.remoteConnectionPhase = 'offline'; renderRemoteConnectionStatus();
+      const action = document.getElementById('remote-menu-reconnect').getBoundingClientRect(), row = document.getElementById('remote-qr-toggle');
+      return {...menuRows(), active: document.getElementById('ktv-menu-toggle').classList.contains('is-active'), word: t('cast.phase.active'), offline: t('remote.connectionOffline'),
+        action: [action.left - row.querySelector('.remote-menu-section-title').getBoundingClientRect().left, action.top >= row.getBoundingClientRect().bottom, action.height >= 30]};
+    });
+    assert.deepEqual(casting.states[1], [casting.word]);
+    assert.equal(casting.active, true);
+    assert.deepEqual(casting.states[0], [casting.offline]);
+    assert.deepEqual(casting.colors, [tones[1], tones[0], null], 'offline is in the danger color, casting is not');
+    assert.deepEqual([Math.abs(casting.action[0]) < 0.1, ...casting.action.slice(1)], [true, true, true], JSON.stringify(casting.action));
+    assert.equal(casting.overlap, false, JSON.stringify(casting)); assert.equal(casting.overflow, 0);
+    assert.deepEqual(errors, []);
+  });
+
+test('without a device the menu has one action, which opens where a device was looked for last time', {skip, timeout: 90000}, async t => {
+  const page = await open(t, 'desktop', {width: 1280, height: 800}), searches = [];
+  await page.route('**/api/cast/discover', route => { searches.push(1); return route.continue(); });
+  const selected = () => page.evaluate(() => document.querySelector('.cast-views [aria-selected="true"]').dataset.castView);
+  const visit = async () => {
+    await openCastMenu(page);
+    assert.equal(await page.locator('#cast-settings :is(button, input):not(.cache-advanced-info-button):visible').count(), 1);
+    await page.locator('#cast-open').click();
+    await page.locator('#cast-modal').waitFor({state: 'visible'});
+  };
+  const leave = async () => { await page.locator('#cast-close').click(); await page.locator('#cast-modal').waitFor({state: 'hidden'}); };
+  const answered = page.waitForResponse('**/api/cast/discover');
+  await visit();
+  assert.equal(await selected(), 'devices');
+  await answered;
+  assert.equal(searches.length, 1, 'the list looks for devices at once');
+  await page.locator('#cast-view-scan').click();
+  assert.equal(await selected(), 'scan');
+  await leave(); await visit();
+  assert.equal(await selected(), 'scan', 'the scanner is remembered');
+  assert.equal(searches.length, 1);
+  await page.locator('#cast-view-devices').click();
+  await leave(); await visit();
+  assert.equal(await selected(), 'devices');
+});

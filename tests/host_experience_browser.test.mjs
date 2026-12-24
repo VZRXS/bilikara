@@ -1630,9 +1630,13 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     await page.evaluate(role => {
       fetchState = async () => {}; state.eventSource?.close();
       if (role === 'host') setRemoteQrPinned(true);
-      else { setRemoteMenuOpen(true); setRemoteSettingsSectionOpen(true); }
+      else {
+        // The casting help is there once the Host has told this phone about the room.
+        setRemoteMenuOpen(true); document.getElementById('ktv-menu-toggle').click();
+        document.getElementById('ktv-menu-help').hidden = false;
+      }
     }, role);
-    const id = role === 'host' ? 'internet-remote-mode-description' : 'remote-connection-status-text';
+    const id = role === 'host' ? 'internet-remote-mode-description' : 'ktv-menu-guidance';
     const bubble = page.locator(`#${id}`), button = page.locator(`button[aria-describedby="${id}"]`);
     for (const theme of ['light', 'dark', 'blue']) {
       await page.evaluate(theme => applyTheme(theme), theme);
@@ -1753,7 +1757,9 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await page.waitForFunction(() => !document.querySelector('.remote-tooltip-bubble.is-visible, .remote-tooltip-bubble.is-closing'));
     }
     assert.equal(await page.locator('#remote-settings-content .remote-info-button').count(), 0);
-    await entry(page.locator('button[aria-describedby="remote-connection-status-text"]'));
+    // The casting help is there once the Host has told this phone about the room.
+    await page.evaluate(() => { document.getElementById('ktv-menu-toggle').click(); document.getElementById('ktv-menu-help').hidden = false; });
+    await entry(page.locator('button[aria-describedby="ktv-menu-guidance"]'));
     await page.evaluate(() => {
       setRemoteMenuOpen(false);
       state.data.current_item = { id: 'help-song', play_id: 'help-song', display_title: '歌曲', requester_name: 'Alice', cache_status: 'ready' };

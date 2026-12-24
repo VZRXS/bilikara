@@ -1,7 +1,7 @@
-// The mobile Host's Scan / Manage panel (production Manage DOM, cast-ui.js
-// and the real scanner surface; the camera is a canvas stream). Device rows that
-// fill the panel push the scan view out of sight; the camera stops then instead
-// of running until the panel closes, and comes back when the scan view does.
+// The mobile Host's device dialog (production DOM, cast-ui.js and the real
+// scanner surface; the camera is a canvas stream). The camera runs only while the
+// scan view is in sight: the device list or anything that pushes the view out of
+// the panel stops it, and it comes back when the scan view does.
 // Every stream the fixture hands out is counted, never two live at once.
 // Every other scan entry (browser and App Remote, Remote rescan, the in-app
 // Remote modes) mounts the same surface; the last test keeps it that way.
@@ -30,17 +30,20 @@ const setBackground = (page, value) => page.evaluate(value => {
   document.dispatchEvent(new Event('visibilitychange'));
 }, value);
 
-test('device rows that push the scan view out of the mobile panel stop the camera; scrolling back asks again', async t => {
+test('the camera stops when the scan view leaves the panel or the device list takes its place', async t => {
   // A tall phone first, so the scanner opened with the panel is on screen.
   const page = await openManage(t, {platform: 'android', width: 390, height: 2400, realScanner: true});
   await trackMaximum(page);
   await page.evaluate(() => fixture.update({cast: {renderers: []}}));
   await liveCount(page, 1);
   assert.deepEqual(await cameras(page), {calls: 1, live: 1, shown: true, bound: true});
-  // Discovery lists several receivers on an ordinary phone height: the scan
-  // view now sits below the panel's visible area.
+  // Something tall above it on an ordinary phone height: the scan view now
+  // sits below the panel's visible area.
   await page.setViewportSize({width: 390, height: 760});
-  await page.evaluate(devices => fixture.update({cast: {renderers: devices}}), rows(6));
+  await page.evaluate(() => {
+    const tall = document.createElement('div');tall.style.height = '900px';tall.id = 'tall';
+    document.getElementById('ktv-host-local-scan').before(tall);
+  });
   const out = await page.locator('#ktv-host-scan-view').evaluate(node => {
     const box = node.getBoundingClientRect(), panel = node.closest('.cast-body')?.getBoundingClientRect() || {bottom: innerHeight};
     return box.top >= Math.min(panel.bottom, innerHeight);
@@ -60,6 +63,16 @@ test('device rows that push the scan view out of the mobile panel stop the camer
   await liveCount(page, 1);
   await page.waitForFunction(() => document.getElementById('ktv-host-camera-preview').srcObject === window.fixtureCameraStreams.at(-1));
   assert.deepEqual(await cameras(page), {calls: 3, live: 1, shown: true, bound: true});
+  // The device list replaces the scan view and lets the camera go.
+  await page.evaluate(devices => { document.getElementById('tall').remove(); fixture.update({cast: {renderers: devices}}); }, rows(6));
+  await page.locator('#cast-view-devices').click();
+  await liveCount(page, 0);
+  assert.equal(await page.locator('#ktv-host-scan-view').isVisible(), false);
+  assert.equal(await page.locator('[data-cast-device]').count(), 6);
+  await page.locator('#cast-view-scan').click();
+  await liveCount(page, 1);
+  await page.waitForFunction(() => document.getElementById('ktv-host-camera-preview').srcObject === window.fixtureCameraStreams.at(-1));
+  assert.deepEqual(await cameras(page), {calls: 4, live: 1, shown: true, bound: true});
   // Closing the panel stops it for good, also across a background exit.
   await setBackground(page, true);
   await liveCount(page, 0);
@@ -67,14 +80,15 @@ test('device rows that push the scan view out of the mobile panel stop the camer
   await page.waitForFunction(() => document.getElementById('cast-modal').classList.contains('hidden'));
   await setBackground(page, false);
   await page.waitForTimeout(400);
-  assert.deepEqual(await cameras(page), {calls: 3, live: 0, shown: false, bound: false});
-  // Reopening Manage for a listed room does not ask for the camera by itself.
+  assert.deepEqual(await cameras(page), {calls: 4, live: 0, shown: false, bound: false});
+  // Managing a listed room opens the list and does not ask for the camera.
   await page.evaluate(() => fixture.update({purek: {room_name: 'Living room'}}));
   await page.locator('#cast-output-manage').evaluate(button => button.click());
   await page.waitForFunction(() => !document.getElementById('cast-modal').classList.contains('hidden'));
   await page.waitForTimeout(400);
-  assert.equal(await page.locator('#ktv-host-scan-view').isVisible(), true, 'the scan area is shown, idle');
-  assert.deepEqual(await cameras(page), {calls: 3, live: 0, shown: false, bound: false});
+  assert.equal(await page.locator('#cast-view-devices').getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('#ktv-host-scan-view').isVisible(), false);
+  assert.deepEqual(await cameras(page), {calls: 4, live: 0, shown: false, bound: false});
   assert.ok(await page.evaluate(() => window.maxLive) <= 1, 'never two live cameras at once');
 });
 
@@ -88,10 +102,10 @@ test('a retained room allows a manual camera scan during a network wait', async 
   }));
   await page.locator('#cast-open').click();
   const view = page.locator('#ktv-host-scan-view');
-  assert.ok(await view.isVisible());
+  assert.equal(await view.isVisible(),false,'a waiting connection is managed in the list');
   assert.equal((await cameras(page)).live,0);
-  await view.scrollIntoViewIfNeeded();
-  await page.locator('#ktv-host-capture').click({timeout:3000});
+  await page.locator('#cast-view-scan').click();
+  assert.ok(await view.isVisible());
   await liveCount(page,1);
   assert.deepEqual(await page.evaluate(() => fixture.calls),[]);
 });

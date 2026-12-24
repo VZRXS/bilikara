@@ -1301,7 +1301,7 @@ icons = (await this.source_slice("function createPresentationDeviceIcon", "funct
 assert.ok(contains("id=\"presentation-output-description\" role=\"tooltip\"", index));
 assert.ok(contains("id=\"presentation-host-target-description\" role=\"tooltip\"", index));
 assert.ok(!contains("id=\"presentation-host-target-hint\"", index));
-assert.ok(contains("data-i18n=\"display.outputPanelTitle\">观众屏", index));
+assert.ok(contains("data-i18n=\"display.outputPanelTitle\">外接屏幕", index));
 assert.ok(contains("data-i18n=\"display.hostTargetTitle\">Host 目标位置", index));
 assert.ok(contains("id=\"presentation-host-target-summary\"", index));
 assert.ok(!contains("<rect x=\"14.5\" y=\"8\" width=\"7\" height=\"9\"", index));
@@ -1315,7 +1315,7 @@ assert.ok(!contains("controller:", icon_shapes));
 async test_unavailable_output_is_not_presented_as_busy() {
 let render, result, script, styles;
 render = (await this.source_slice("function presentationDiscoveryStatus", "function renderPresentationDisplayList"))
-  + (await this.source_slice("function renderPresentationOutputControl", "async function handlePresentationSession"));
+  + (await this.source_slice("const castOutputStateNames", "async function handlePresentationSession"));
 styles = readFileSync(path.join(path.join(ROOT, "static"), "styles.css"), "utf8");
 script = (`
 const state = {
@@ -1362,7 +1362,8 @@ const elements = {
   presentationOutputStatus: { textContent: "" },
   presentationOutputSummary: { textContent: "" },
   presentationOutputMeta: { textContent: "" },
-  presentationStateDot: { classList: classList() },
+  castOutputIcon: buttonLike(),
+  presentationSettingsToggle: buttonLike(),
   presentationRefreshButton: buttonLike(),
   presentationDisplayList: {},
 };

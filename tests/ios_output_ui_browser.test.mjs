@@ -1,5 +1,5 @@
 import {assertFocusBoundary} from './browser/focus_boundary.mjs';
-import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_navigation.mjs';
+import {openCastMenu,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Actual isolated Rust Host + Linux browser. Native iOS markers/IPC replies
 // are fixtures, never physical AirPlay/Scene/receiver acceptance.
 import assert from 'node:assert/strict';
@@ -31,7 +31,7 @@ async function open(t,engine,platform){
   const context=await browser.newContext({viewport:platform==='desktop'?{width:1024,height:768}:{width:393,height:852},hasTouch:true});
   await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
   await context.addInitScript(()=>{
-    localStorage.setItem('bilikara.update.automatic','false');
+    localStorage.setItem('bilikara.update.automatic','false');localStorage.setItem('bilikara.cast.view','scan');
     if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('Fixture permission denial','NotAllowedError'));
   });
   await context.route('**/*',async r=>{
@@ -79,22 +79,11 @@ const settle=page=>page.evaluate(async()=>{
 
 // Locator activation waits for an enabled switch. Exercise the disabled
 // label with a physical-coordinate click after checking its actual hit target.
-async function clickDisabledSwitchLabel(page, label) {
-  await label.scrollIntoViewIfNeeded();
-  const point = await label.evaluate(node => {
-    const box = node.getBoundingClientRect();
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    return {x, y, hit:node.contains(document.elementFromPoint(x, y)), disabled:node.control.disabled};
-  });
-  assert.ok(point.hit && point.disabled, JSON.stringify(point));
-  await page.mouse.click(point.x, point.y);
-}
-
 // The receiver can become authorized while Rust still owns the temporary cast
 // output. Wait for local handback as well as connection before testing the switch.
 const connectedLocal=()=>{
   const {purek,media_output:output,cast}=state.data||{};
-  const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
+  const control=document.querySelector('#cast-settings .media-output-toggle');
   return purek?.connected===true&&output?.authorized===true&&output.target==='local'
     &&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()&&control&&!control.checked
     &&!control.matches(':disabled,[aria-busy="true"]')&&!document.querySelector('#cast-dlna-connect[aria-busy="true"]');
@@ -106,16 +95,15 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
   },async t=>{
     const {page,host}=await open(t,engine,platform),tv=await receiver(t),outputPosts=[];
     page.on('request',r=>{if(new URL(r.url()).pathname==='/api/player/output')outputPosts.push(r.postDataJSON());});
-    await openHostDeviceTools(page);
+    await openCastMenu(page);
     await page.locator('#cast-settings').scrollIntoViewIfNeeded();
-    const toggle=page.locator('[data-media-output="settings"] .media-output-toggle');
-    const targets=page.locator('[data-media-output="settings"] .media-output-targets');
+    const toggle=page.locator('#cast-settings .media-output-toggle');
+    const targets=page.locator('#cast-settings .media-output-targets');
     // B5b (R8 §14.3, user decision): with no device connected the switch stays off and disabled. It neither opens
     // acquisition nor starts the standalone pipeline; the separate add-device entry (#cast-open) owns scanning.
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.isChecked(),false);
-    await clickDisabledSwitchLabel(page, targets);
-    assert.equal(await page.locator('#cast-modal').isVisible(),false,'DLNA only changes output; it never opens acquisition');
-    assert.deepEqual(outputPosts,[],'the disabled switch sends no output request');
+    assert.equal(await targets.isVisible(),false,'without a device there is nothing to switch on');
+    assert.deepEqual(outputPosts,[]);
     await page.locator('#cast-open').click();
     await page.locator('#cast-modal').waitFor({state:'visible'});
     assert.equal(await toggle.isChecked(),false);assert.deepEqual(outputPosts,[]);
@@ -145,7 +133,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     assert.deepEqual(request.postDataJSON(),{target:'purek',experimental:true});
     assert.equal(await page.locator('#cast-modal').isVisible(),false,'a missing backend cannot turn the mode switch into a scanner launcher');
     await page.waitForFunction(()=>!BilikaraMediaOutput.busy()&&state.data?.media_output?.target==='local'
-      &&!state.data.media_output.busy&&!document.querySelector('[data-media-output="settings"] .media-output-toggle[aria-busy="true"]'));
+      &&!state.data.media_output.busy&&!document.querySelector('#cast-settings .media-output-toggle[aria-busy="true"]'));
     await page.locator(platform==='desktop'?'#cast-output-manage':'#cast-open').click();
     await page.locator('#cast-modal').waitFor({state:'visible'});
     assert.equal(await toggle.isChecked(),false);
@@ -200,7 +188,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       };
     });
     const outputDiagnostics=async()=>JSON.stringify({posts:outputPosts,page:await page.evaluate(()=>{
-      const control=document.querySelector('[data-media-output="settings"] .media-output-toggle'),output=state.data?.media_output;
+      const control=document.querySelector('#cast-settings .media-output-toggle'),output=state.data?.media_output;
       return {ms:Math.round(performance.now()),output:output&&{busy:output.busy,target:output.target,status:output.status,authorized:output.authorized},
         control:control&&{disabled:control.disabled,checked:control.checked,busy:control.getAttribute('aria-busy'),focused:document.activeElement===control},pending:BilikaraMediaOutput.busy(),
         presentation:state.presentationSession&&{mode:state.presentationSession.mode,phase:state.presentationSession.phase},snapshots:window.outputSnapshots};
@@ -216,32 +204,32 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         Object.assign(d.media_output,{target:body.target,requested_target:body.target,status:body.target==='local'?'stopped':'streaming',busy:false,desired_playing:true});return d;},body);
       return route.fulfill({json:{ok:true,data}});
     });
-    await openHostDeviceTools(page);
-    const group=page.locator('[data-media-output="settings"]'),entry=group.locator('#cast-open'),toggle=group.locator('.media-output-toggle');
+    await openCastMenu(page);
+    const group=page.locator('#cast-settings'),entry=group.locator('#cast-open'),toggle=group.locator('.media-output-toggle');
     const targets=group.locator('.media-output-targets'),status=group.locator('.media-output-status');
     await page.locator('#cast-settings').scrollIntoViewIfNeeded();
     const unconnected=async label=>{
       assert.equal(await entry.count(),1,`${label}: the output group hosts the existing scan action`);
       assert.equal(await entry.getAttribute('data-media-output-add-device'),'',`${label}: the entry is marked as the add-device role`);
       assert.equal(await entry.isVisible(),true);assert.equal(await entry.isEnabled(),true,`${label}: the entry stays operable without a companion`);
-      assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'ktv.scan':'ktv.requestScan'));
+      assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),'cast.connect'));
       assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,`${label}: no device means the switch is off and disabled`);
       const notConnected=await page.evaluate(()=>t('mediaOutput.status.notConnected'));
       assert.equal(await toggle.getAttribute('aria-label'),await page.evaluate(()=>t('mediaOutput.dlna'))+' · '+notConnected,`${label}: accessible name carries the reason`);
-      assert.equal(await targets.getAttribute('title'),notConnected);
+      assert.equal(await targets.isVisible(),false,`${label}: without a device its action takes the switch's place`);
       assert.equal(await status.isVisible(),false,`${label}: no duplicate disconnected caption inside the card`);
       assert.equal(await page.locator('#ktv-host-room-status').innerText(),notConnected,`${label}: heading keeps the visible connection summary`);
     };
     const geometry=()=>group.evaluate(n=>{
-      const box=n.getBoundingClientRect(),entry=n.querySelector('#cast-open'),tool=entry.closest('.cast-scan-tool'),targets=n.querySelector('.media-output-targets');
-      const e=entry.getBoundingClientRect(),w=tool.getBoundingClientRect(),g=targets.getBoundingClientRect(),s=getComputedStyle(entry);
-      return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::after').height,toolHeight:w.height,targetHeight:g.height,
+      const box=n.getBoundingClientRect(),entry=n.querySelector('#cast-open'),tool=entry.closest('.cast-scan-tool'),icon=n.querySelector('.presentation-output-icon');
+      const e=entry.getBoundingClientRect(),w=tool.getBoundingClientRect(),g=icon.getBoundingClientRect(),s=getComputedStyle(entry);
+      return {overflow:n.scrollWidth-n.clientWidth,pill:[s.height,s.borderRadius,s.fontSize],hit:getComputedStyle(entry,'::after').height,toolHeight:w.height,centered:Math.abs(e.top+e.height/2-g.top-g.height/2),
         inside:[e,g].every(r=>r.left>=box.left-0.5&&r.right<=box.right+0.5),overlap:Math.min(e.right,g.right)>Math.max(e.left,g.left)&&Math.min(e.bottom,g.bottom)>Math.max(e.top,g.top)};
     });
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
       await page.setViewportSize({width,height});await page.evaluate(language=>setLanguage(language),language);await settle(page);
       // A narrow desktop window turns Tools into a closed tool sheet; reopen it rather than toggling it shut.
-      if(!mobile&&!await page.locator('#cast-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
+      if(!mobile&&!await page.locator('#cast-settings').isVisible()){await openCastMenu(page);await settle(page);}
       await page.locator('#cast-settings').scrollIntoViewIfNeeded();
       const label=`${width}x${height} ${language}`;
       await unconnected(label);
@@ -250,12 +238,12 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       assert.deepEqual(g.pill,['30px','999px','12px'],`${label}: the entry keeps the compact settings-tool pill`);
       // The shared touch layer extends the target, not the shape, on coarse pointers.
       if(mobile)assert.equal(g.hit,'44px',`${label}: the compact pill keeps its 44px hit region`);
-      assert.ok(g.toolHeight>=(mobile?44:30)&&g.targetHeight>=44,`${label}: entry row and switch keep 44px targets `+JSON.stringify(g));
-      assert.equal(g.inside,true,`${label}: entry and switch stay inside the group`);assert.equal(g.overlap,false,`${label}: entry and switch do not overlap`);
+      assert.ok(g.toolHeight>=44&&g.centered<=1,`${label}: the entry keeps a 44px target beside its icon `+JSON.stringify(g));
+      assert.equal(g.inside,true,`${label}: entry and icon stay inside the group`);assert.equal(g.overlap,false,`${label}: entry and icon do not overlap`);
     }
     await page.evaluate(()=>setLanguage('zh'));await settle(page);
-    // The switch never opens Scan/Manage and sends nothing while disconnected.
-    await clickDisabledSwitchLabel(page, targets);
+    // The switch is away while nothing is connected.
+    assert.equal(await targets.isVisible(),false);
     assert.equal(await page.locator('#cast-modal').isVisible(),false);assert.deepEqual(outputPosts,[]);
     // The entry opens the existing acquisition dialog: local scan (mobile) or Remote request (desktop), plus plain DLNA.
     await entry.click();await page.locator('#cast-modal').waitFor({state:'visible'});
@@ -269,7 +257,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await waitForOutput(connectedLocal,'finish connecting and return playback to local');
     await page.locator('#cast-close').click();await page.locator('#cast-modal').waitFor({state:'hidden'});
     assert.equal(await entry.getAttribute('data-media-output-add-device'),null,'a connected device removes the add-device role');
-    assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'cast.manage':'cast.disconnect'));
+    assert.equal(await entry.innerText(),await page.evaluate(key=>t(key),mobile?'cast.menuManage':'cast.disconnect'));
     assert.equal(await entry.getAttribute('aria-haspopup'),mobile?'dialog':'false');
     assert.equal(await toggle.isEnabled(),true,'an authorized device enables the switch');
     assert.notEqual(await status.isVisible()&&await status.innerText(),await page.evaluate(()=>t('mediaOutput.status.notConnected')));
@@ -298,7 +286,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
       await page.waitForFunction(()=>{
         const {purek,media_output:output,cast}=state.data||{};
         const button=document.getElementById('cast-open');
-        const control=document.querySelector('[data-media-output="settings"] .media-output-toggle');
+        const control=document.querySelector('#cast-settings .media-output-toggle');
         return purek?.connected===false&&output?.authorized===false&&!output.busy&&!cast?.busy&&!BilikaraMediaOutput.busy()
           &&button?.hasAttribute('data-media-output-add-device')&&!button.matches(':disabled,[aria-busy="true"]')
           &&control&&!control.hasAttribute('aria-busy');
@@ -313,9 +301,9 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.evaluate(mobile=>{if(mobile)fetchState=async()=>{};state.data.state_revision++;
       Object.assign(state.data.media_output,{authorized:false,target:'native',requested_target:'native',status:'streaming',busy:false});render();},mobile);
     assert.equal(await toggle.isChecked(),false);assert.equal(await toggle.isDisabled(),true,'standalone output leaves the DLNA switch off');
-    const stop=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
+    const stop=page.locator('#cast-pipeline-row .media-output-pipeline-test');
     assert.equal(await stop.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineStop')));
-    await stop.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return from standalone output to local');
+    await openHostSettingControl(page,'cast-pipeline-row');await stop.click();await waitForOutput(()=>state.data.media_output.target==='local'&&!BilikaraMediaOutput.busy(),'return from standalone output to local');
     assert.deepEqual(outputPosts.at(-1),{target:'local'});
     assert.equal(await toggle.isDisabled(),true,'back to local without a device, the switch is disabled again');
     assert.deepEqual(await page.evaluate(()=>({same:state.hostPlaybackSession.video===pair.video&&state.hostPlaybackSession.audio===pair.audio})),{same:true});
@@ -335,8 +323,8 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         Object.assign(d.media_output,{target:body.target,requested_target:body.target,status:body.target==='local'?'stopped':'streaming',busy:false,desired_playing:true});return d;},body);
       return route.fulfill({json:{ok:true,data}});
     });
-    await openHostDeviceTools(page);
-    const group=page.locator('[data-media-output="settings"]'),action=group.locator('.media-output-pipeline-test'),toggle=group.locator('.media-output-toggle');
+    await openHostSettingControl(page,'ear-monitor-host-toggle');
+    const group=page.locator('#cast-preferences'),action=group.locator('.media-output-pipeline-test'),toggle=page.locator('#cast-settings .media-output-toggle');
     await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};window.realNativeOutput=window.BilikaraNativeOutput;});
     const snapshot=patch=>page.evaluate(patch=>{state.data.state_revision++;Object.assign(state.data.media_output,patch);render();},patch);
     const decoder=kind=>page.evaluate(kind=>{window.BilikaraNativeOutput=Object.create(realNativeOutput,{decoderKind:{value:()=>kind,enumerable:true}});render();},kind);
@@ -357,7 +345,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     // Ordinary control geometry and narrow layouts in three languages.
     for(const [width,height] of mobile?[[360,780]]:[[1024,768],[700,700]])for(const language of ['zh','en','ja']){
       await page.setViewportSize({width,height});await page.evaluate(language=>setLanguage(language),language);await settle(page);
-      if(!mobile&&!await page.locator('#cast-settings').isVisible()){await openHostDeviceTools(page);await settle(page);}
+      if(!mobile&&!await group.isVisible()){await openHostSettingControl(page,'ear-monitor-host-toggle');await settle(page);}
       await action.scrollIntoViewIfNeeded();
       const label=`${width}x${height} ${language}`;
       assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.pipelineTest')));
@@ -375,7 +363,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     const firstPost=new Promise(resolve=>posted=resolve);
     gate=new Promise(resolve=>release=resolve);
     await action.click();
-    await page.waitForFunction(()=>document.querySelector('[data-media-output="settings"] .media-output-pipeline-test').getAttribute('aria-busy')==='true');
+    await page.waitForFunction(()=>document.querySelector('#cast-pipeline-row .media-output-pipeline-test').getAttribute('aria-busy')==='true');
     assert.equal(await action.isDisabled(),true);assert.equal(await action.innerText(),await page.evaluate(()=>t('mediaOutput.working')));
     await action.dispatchEvent('click');await action.dispatchEvent('click');await firstPost;
     assert.deepEqual(outputPosts,[{target:'native',experimental:true}],'duplicate activation is rejected while pending');
@@ -518,7 +506,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
     await page.locator('[data-android-page="my"]').click();
     const background=await page.evaluate(()=>({canvas:getComputedStyle(document.body).backgroundImage,underlay:getComputedStyle(elements.hostWorkspaceRegion).backgroundImage}));
     assert.ok(background.underlay.includes('radial-gradient'));
-    await openHostDeviceTools(page);
+    await openCastMenu(page);
     await page.locator('#cast-open').click();await page.locator('#cast-error:not([hidden])').waitFor();
     for(const [width,height]of [[393,852],[320,568],[844,393],[1024,768]]){
       await page.setViewportSize({width,height});await settle(page);

@@ -4,6 +4,8 @@
   const instances = new WeakMap();
   let pending = false;
   let nextHelpId = 0;
+  // What the Host's player page says: the state only when it needs attention.
+  let hostNotice = "";
   const refresh = () => document.querySelectorAll("[data-media-output]").forEach(root => instances.get(root)?.refresh());
   const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
   const selected = data => ["purek","native"].includes(data?.media_output?.target);
@@ -20,15 +22,16 @@
   const SNAPSHOT_WAIT_MS = 15000;
   function create(root, options) {
     root.classList.add("media-output-card");
+    const modeId = `media-output-mode-${++nextHelpId}`;
     const heading = options.host?'<span class="media-output-heading"></span>':'<p class="media-output-heading panel-tag"></p>';
-    root.innerHTML = heading+'<span class="media-output-status" role="status"></span><p class="media-output-note"></p><label class="cache-preview-field media-output-targets"><span>DLNA</span><input type="checkbox" role="switch" class="media-output-toggle" /><span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span></label><button type="button" class="toolbar-button cache-retry-current-button settings-tool-button media-output-retry" hidden></button><label class="media-output-mode"><span></span><span class="runtime-settings-select-shell"><select class="runtime-settings-select"><option value="splice"></option><option value="gradual"></option></select></span></label><p class="media-output-error" role="alert" hidden></p>';
+    root.innerHTML = heading+'<span class="media-output-status" role="status"></span><p class="media-output-note"></p><label class="cache-preview-field media-output-targets"><span>DLNA</span><input type="checkbox" role="switch" class="media-output-toggle" switch /><span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span></label><button type="button" class="toolbar-button cache-retry-current-button settings-tool-button media-output-retry" hidden></button><div class="media-output-mode '+(options.host?"cache":"remote")+'-contextual-info-region"><label for="'+modeId+'"></label><span class="'+(options.host?"cache-advanced-info":"info-trigger-wrap")+'"><button type="button" class="media-output-help '+(options.host?"cache-advanced-info-button":"remote-info-button")+' media-output-mode-help" aria-expanded="false" aria-describedby="'+modeId+'-help"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="media-output-mode-text '+(options.host?"cache-advanced-tooltip":"remote-tooltip-bubble")+'" id="'+modeId+'-help" role="tooltip"'+(options.host?' popover="manual"':"")+'></span></span><span class="runtime-settings-select-shell"><select class="runtime-settings-select" id="'+modeId+'"><option value="splice"></option><option value="gradual"></option></select></span></div><p class="media-output-error" role="alert" hidden></p>';
     const find = s => root.querySelector(s);
-    const nodes = {heading:find(".media-output-heading"),status:find(".media-output-status"),note:find(".media-output-note"),targets:find(".media-output-targets"),toggle:find(".media-output-toggle"),retry:find(".media-output-retry"),mode:find(".media-output-mode"),select:find("select"),error:find(".media-output-error")};
+    const nodes = {heading:find(".media-output-heading"),status:find(".media-output-status"),note:find(".media-output-note"),targets:find(".media-output-targets"),toggle:find(".media-output-toggle"),retry:find(".media-output-retry"),mode:find(".media-output-mode"),select:find("select"),modeHelp:find(".media-output-mode-help"),modeText:find(".media-output-mode-text"),error:find(".media-output-error")};
     nodes.pipeline=document.createElement("button");nodes.pipeline.type="button";
     nodes.pipeline.className="toolbar-button cache-retry-current-button settings-tool-button media-output-pipeline-test";nodes.pipeline.hidden=true;
     root.append(nodes.pipeline);
-    // Yield / resume. Host cast groups get the explicit actions; the Host
-    // console and Remote only describe the state.
+    // Yield / resume. Host cast groups get the explicit actions; Remote only
+    // describes the state.
     const handoffActions = options.host && ["settings","room"].includes(root.dataset.mediaOutput);
     nodes.handoff=document.createElement("div");nodes.handoff.className="media-output-handoff";nodes.handoff.hidden=true;
     nodes.handoffStatus=document.createElement("span");nodes.handoffStatus.className="media-output-handoff-status";
@@ -62,7 +65,7 @@
     const sharedHelp = options.host && sharedHelpId && document.getElementById(sharedHelpId);
     if(sharedHelp){
       if(sharedHelp.hasAttribute("data-i18n")){
-        const intro=document.createElement("span");intro.dataset.i18n=sharedHelp.dataset.i18n;intro.textContent=sharedHelp.textContent;
+        const intro=document.createElement("span");intro.dataset.i18n=sharedHelp.dataset.i18n;if(window.BilikaraHelpText)window.BilikaraHelpText.fill(intro,options.t(intro.dataset.i18n));else intro.textContent=sharedHelp.textContent;
         sharedHelp.removeAttribute("data-i18n");sharedHelp.replaceChildren(intro);
       }
       sharedHelp.append(nodes.note,nodes.capabilities,nodes.error);
@@ -71,20 +74,19 @@
     }else title.append(nodes.heading,help,nodes.experimental,nodes.status);
     root.prepend(header);header.append(title,nodes.retry,nodes.targets);
     if(options.host&&root.dataset.mediaOutput==="settings"){
-      // Reuse the existing scan/authorization action, including its platform
-      // labels, pending guard and connected Manage/Disconnect behavior.
       nodes.addDevice=document.getElementById("cast-open");
-      const scanTool=nodes.addDevice?.closest(".cast-scan-tool");
-      if(scanTool){
-        header.prepend(scanTool);
-        // This is a sibling action, never part of the DLNA label.
-        header.insertBefore(nodes.pipeline,nodes.targets);
-      }
-      header.classList.add("cast-settings-controls");
+      // The menu's heading holds the switch and the state, as the external
+      // screen's does. Checking this machine is a setting.
+      document.querySelector("#cast-settings .cast-heading")?.append(nodes.targets);
+      document.querySelector("#cast-settings .cast-menu-tools")?.append(nodes.mode);
+      nodes.connection=document.getElementById("ktv-host-room-status");
+      nodes.connection?.after(nodes.status);
+      document.getElementById("cast-pipeline-row")?.append(nodes.pipeline);
     }
     // Its own row directly below the header (title, switch and tools).
     root.insertBefore(nodes.handoff,header.nextElementSibling??null);
     options.bindHelp?.(header);
+    options.bindHelp?.(nodes.mode);
     let current = null, errorKey = "", errorContext = "", actionEpoch = 0, acting = null, handoffWatch = null, handoffFocus = null;
     // Progress, latency and unrelated snapshot revisions do not retire a failure.
     const context = data => JSON.stringify(["target","requested_target","status","authorized","available","offset_mode","last_error"].map(key=>data?.media_output?.[key]));
@@ -264,8 +266,8 @@
       const output = data?.media_output, network = selected(data), t = options.t;
       const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
       const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
-      root.hidden = !output || (!network && !waiting && !receiverReconnecting && (!options.host || root.dataset.mediaOutput === "console"));
-      if (root.hidden) { actionEpoch++; clearError(); return; }
+      root.hidden = !output || (!network && !waiting && !receiverReconnecting && !options.host);
+      if (root.hidden) { actionEpoch++; clearError(); if (nodes.connection) hostNotice = ""; return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       const handoff = handoffOf(data), held = handoffHeld(data);
       renderHandoff(output, handoff, host, t);
@@ -305,8 +307,10 @@
       nodes.retry.hidden=!host||!network||!output.last_error||Boolean(trackError && phase!=="error");
       text(nodes.retry,t(nodes.retry.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineRetry":"mediaOutput.retry"));
       nodes.retry.disabled=pending||output.busy||held;
-      nodes.mode.hidden = !network || root.dataset.mediaOutput === "console";
+      nodes.mode.hidden = !network;
       text(nodes.mode.firstElementChild,t("mediaOutput.mode"));
+      nodes.modeHelp.setAttribute("aria-label",`${t("mediaOutput.mode")} · ${t("common.moreInfo")}`);
+      window.BilikaraHelpText?.fill(nodes.modeText,t("mediaOutput.modeHelp"));
       text(nodes.select.options[0],t("mediaOutput.splice"));text(nodes.select.options[1],t("mediaOutput.gradual"));
       if (!nodes.select.hasAttribute("aria-busy")) nodes.select.value=output.offset_mode||"splice";
       nodes.select.setAttribute("aria-label",t("mediaOutput.mode"));nodes.select.disabled = pending || output.busy || held;
@@ -320,7 +324,7 @@
       if(errorKey)text(nodes.status,t("mediaOutput.actionFailed"));
       // The Settings/Tools heading owns the connection summary. Keep this
       // row for distinct media activity, recovery and actionable failures.
-      nodes.status.hidden=!errorKey&&options.host&&root.dataset.mediaOutput!=="console"
+      nodes.status.hidden=!errorKey&&options.host
         &&(["local","authorized"].includes(phase)||root.dataset.mediaOutput==="settings"&&phase==="notConnected");
       if (host && data.cast?.auto_reconnect) {
         nodes.status.hidden=false;
@@ -333,6 +337,19 @@
       } else if (host && data.cast?.error_code==="cast_reconnect_exhausted") {
         nodes.error.hidden=false;
         text(nodes.error,t("cast.error.cast_reconnect_exhausted"));
+      }
+      if (nodes.connection) {
+        // The check of this machine keeps its retry beside its own button.
+        const row = nodes.pipeline.parentElement, retryHome = nativePreview ? row : header;
+        if (nodes.retry.parentElement !== retryHome) retryHome.insertBefore(nodes.retry, nativePreview ? nodes.pipeline : null);
+        // One line for the state: what the output does, or else the connection.
+        nodes.connection.hidden = !nodes.status.hidden;
+        header.hidden = nativePreview || nodes.retry.hidden;
+        row.hidden = nodes.pipeline.hidden && row.querySelector(".media-output-pipeline-check")?.hidden !== false;
+        root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
+        hostNotice = !nodes.error.hidden ? nodes.error.textContent
+          : !nodes.handoffStatus.hidden ? nodes.handoffStatus.textContent
+          : data.cast?.auto_reconnect || waiting || output.file_regenerating || output.status === "starting" ? nodes.status.textContent : "";
       }
     }
     return {render,refresh:()=>render(current)};
@@ -366,7 +383,7 @@
       instance.render(data);
     }
     for (const node of document.querySelectorAll("[data-media-output-notice]")) {
-      const message=drawerNotice(data,options.t);
+      const message=options.host?hostNotice:drawerNotice(data,options.t);
       node.hidden=!message;
       text(node,message);
     }

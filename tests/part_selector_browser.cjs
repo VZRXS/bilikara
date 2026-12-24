@@ -103,12 +103,12 @@ const slice = (text, start, end) => text.slice(text.indexOf(start), text.indexOf
     }
     await menu.addStyleTag({ content: "#remote-menu-panel{position:relative;top:16px;right:auto;margin:0 auto}" });
     await menu.evaluate(() => document.querySelector("#remote-menu-panel").classList.remove("hidden"));
-    const rows = await menu.evaluate(() => ["#remote-connection-status-row", ".remote-menu-qr-section", ".remote-menu-settings-section"].map(selector => {
+    const rows = await menu.evaluate(() => [".remote-menu-qr-section", ".remote-menu-settings-section"].map(selector => {
       const row = document.querySelector(selector), box = row.getBoundingClientRect();
       const button = row.querySelector("button").getBoundingClientRect();
       return { height: box.height, contained: button.top >= box.top && button.bottom <= box.bottom };
     }));
-    assert.deepEqual(rows.map(row => row.height), [44, 44, 44]);
+    assert.deepEqual(rows.map(row => row.height), [44, 44]);
     assert(rows.every(row => row.contained), "menu hit boxes must stay within their own rows");
     const overlap = await menu.evaluate(() => {
       const panel = document.querySelector("#remote-menu-panel");

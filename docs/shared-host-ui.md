@@ -20,15 +20,12 @@ Continuing keeps the saved session; dismissing the banner or letting its
 10-second countdown finish starts a new session through the same Rust command.
 Hover, keyboard focus and a hidden page pause the countdown. A failed command
 leaves the banner available for retry without retrying automatically.
-The desktop rail has separate Tools & Devices and Settings destinations, also
-in the compact desktop sheet. Phone navigation retains Playback, Queue,
-Request, Session Users and My; My → Settings starts with Casting devices and
-LAN ear monitor before the ordinary preference groups. `host-layout.js` moves
-the same device sections between these destinations. It alone owns placement,
-hidden/inert state and focus restoration; device controllers keep their existing
-nodes, handlers and state. Returning to a rail layout reveals Tools before
-restoring focus to a device control. No extra phone dock item or duplicate card
-is created.
+The desktop rail ends with Settings, also in the compact desktop sheet. Phone
+navigation retains Playback, Queue, Request, Session Users and My; My opens
+Settings. Casting is in the Cast devices menu of the top bar in every layout,
+its preferences in Settings → Casting and headphones, so no device section moves
+between layouts. `host-layout.js` alone owns the placement, hidden/inert state
+and focus restoration of the nodes that do move.
 
 The desktop runtime popover and phone My retain cache occupancy/count,
 capacity, advance delay, quality, Hi-Res, the default audio track for new
@@ -132,7 +129,7 @@ the badge's height.
 | Surface | Placement and scroll owner |
 | --- | --- |
 | Queue and History | Direct destinations on an independent fixed right-side tool rail. Queue's Now Playing card owns the current-song actions; the waiting queue and history list own their scrolling. |
-| Tools & Devices | A separate rail destination for casting and LAN ear monitoring. Phone layout moves those original sections to the top of Settings, retaining the five-item dock. |
+| Cast devices menu | Casting and the external screen, one section each with the same layout. The menu scrolls when a short window cannot hold it. |
 | Settings | Appearance, Playback & downloads, contributor/account forms and Advanced & system maintenance retain their existing controllers. Update, repair, diagnostics and data actions are subgroups of that single maintenance card. Desktop section headings sit outside cards; phone section surfaces include their headings, without a second inner card. |
 | Request workspaces | Use the same width at a fixed viewport. Search, discovery and source detail keep one scroll owner for the active list, without scrolling their controls away. |
 | Player Stage | Uses width-and-height measured Stage modes. Song and playback controls fit the available frame; they do not change the workspace width or replace media nodes. |
@@ -350,9 +347,7 @@ a tinted surface and a transparent resting border. Reset player uses this restra
 role at entry and confirmation; its copy explains playback reload/defaults,
 100% volume and unmuting while keeping queue/history/cache.
 
-The desktop rail's bottom utility group contains Tools & Devices immediately
-above Settings, with flexible space before the group and reachable short-height
-overflow. Diagnostic report actions occupy their own row below the heading/help,
+Diagnostic report actions occupy their own row below the heading/help,
 including platform-specific format/save/share controls under their existing gates.
 
 Platform adapters stay narrow:

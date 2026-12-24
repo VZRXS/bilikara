@@ -1,4 +1,4 @@
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openCastMenu} from './browser/host_tool_navigation.mjs';
 // Driven by the Rust test host_find_devices_lists_unpaired_dpsplayer_for_scan_authorization:
 // a real native Host serving the production pages, real Rust discovery, and a
 // loopback receiver that refuses its description like an unpaired DpsPlayer.
@@ -22,11 +22,11 @@ try{
     .catch(async error=>{throw new Error('Host page never received its purek snapshot: '+await describe(),{cause:error});});
   assert.equal(await page.evaluate(()=>state.data.cast),undefined);
 
-  await openHostDeviceTools(page);
+  await openCastMenu(page);
   await page.locator('#cast-open').click();
   await page.locator('#cast-modal:not(.hidden)').waitFor({timeout:10000});
   assert.equal(await page.locator('[data-cast-gated]').count(),0);
-  await page.locator('#cast-discover').click();
+  // Opening the list starts the search.
 
   const row=page.locator('[data-cast-gated]');
   await row.waitFor({state:'visible',timeout:15000})
@@ -54,7 +54,7 @@ try{
   assert.ok(rendered.expectedTitle&&rendered.title===rendered.expectedTitle,JSON.stringify(rendered));
   assert.ok(rendered.expectedScan&&rendered.scan===rendered.expectedScan,JSON.stringify(rendered));
   assert.equal(rendered.disabled,false);
-  assert.equal(rendered.height,44);
+  assert.equal(rendered.height,32);
   assert.equal(rendered.empty,true);
   assert.equal(rendered.inDevices,'cast-devices');
   // Listing never pairs: one discovery; opening Manage only reads assistance state.

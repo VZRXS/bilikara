@@ -268,6 +268,9 @@
   });
   byId("user-sync-clear").onclick = () => edit(content, "confirmClear", () => command("clear"));
   byId("user-sync-close").onclick = () => dialog.close();
+  const idle = node => () => !node.querySelector("[aria-busy='true']");
+  window.BilikaraExportGuard.bindBackdropDismiss(dialog, idle(dialog));
+  window.BilikaraExportGuard.bindBackdropDismiss(prompt, idle(prompt), () => byId("remote-names-close").click());
   tab.onchange = () => { page = 0; render(); };
   byId("user-sync-prev").onclick = () => { page--; render(); };
   byId("user-sync-next").onclick = () => { page++; render(); };

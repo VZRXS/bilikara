@@ -1,4 +1,4 @@
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Host LAN ear-monitor permission (E2, plan Q5) against a real Rust Host: the Settings switch
 // #ear-monitor-host-toggle defaults on, persists, drives capabilities.ear_monitor and closes the ear-monitor API
 // (403 ear_monitor_disabled) while off. Desktop and Android Host layouts, Chromium and WebKit.
@@ -87,7 +87,7 @@ async function open(t, browser, host, platform, viewport) {
 }
 
 async function openSettings(page, platform) {
-  await openHostDeviceTools(page);
+  await openHostSettingControl(page, 'ear-monitor-host-toggle');
   await page.locator(toggleField).waitFor({state: 'visible', timeout: 10000});
   await page.locator(toggleField).scrollIntoViewIfNeeded();
   await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });

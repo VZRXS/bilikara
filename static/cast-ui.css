@@ -1,44 +1,47 @@
-/* The section heading sits outside its control card on desktop. Phone settings
-   retain the shared single group surface; dialog action roles are unchanged. */
 .cast-settings-card {padding-block:7px;}
 .cast-settings[hidden], #cast-modal [hidden] { display: none !important; }
-.cast-heading { justify-content: flex-start; gap: 6px; }
-#cast-wifi-settings:not([hidden]),
-#cast-download-pacing-settings:not([hidden]),
-#cast-dim-settings:not([hidden]) {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  min-height: 30px;
+/* The menu's upper section, laid out like the external screen below it. */
+.cast-settings { position: relative; }
+.cast-settings::after { content: ""; position: absolute; bottom: 0; left: var(--panel-inset, 20px); right: var(--panel-inset, 20px); border-bottom: 1px solid var(--line); }
+.cast-heading h3 { margin: 0; }
+.cast-heading .media-output-targets { flex: none; margin: 0; }
+.cast-heading .media-output-targets > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.cast-output { display: flex; flex-wrap: wrap; gap: 0 8px; margin: 0; overflow-wrap: anywhere; }
+.cast-output > [hidden] { display: none; }
+#cast-output-name { min-width: 0; color: var(--ink); font-weight: 700; }
+.cast-menu-body { padding: 0 20px 14px; }
+.cast-menu-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The delay setting ends the row of tools, or takes the next one when a
+   language or a narrow phone leaves too little room. */
+.cast-menu-tools > .media-output-mode { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto; }
+.cast-settings.is-idle :is(.media-output-targets, .cast-menu-tools) { display: none; }
+.cast-settings.is-idle .cast-menu-body { padding-block: 0; }
+.cast-heading > .cast-scan-tool { flex: none; min-height: 44px; }
+.cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 12px; }
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding: 0 14px 8px; }
+@media (hover: none), (pointer: coarse) {
+  /* The 44px targets of the tools bring the room around them. */
+  html .topbar .presentation-output-panel .cast-heading { padding-bottom: 0; }
+  .cast-menu-tools { gap: 0 8px; }
+  .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 5px; }
 }
-#cast-wifi-settings > * + *,
-#cast-download-pacing-settings > * + *,
-#cast-dim-settings > * + * { margin-inline-start: 6px; }
-/* Longer translations wrap inside the label so the help button stays beside it. */
-#cast-wifi-settings:not([hidden]),
-#cast-download-pacing-settings:not([hidden]),
-#cast-dim-settings:not([hidden]) { flex-wrap: nowrap; }
-:is(#cast-wifi-settings, #cast-download-pacing-settings, #cast-dim-settings) .cache-preview-field { flex: 0 1 auto; white-space: normal; }
-#cast-wifi-label, #cast-download-pacing-label, #cast-dim-label { min-width: 0; }
-:is(#cast-wifi-settings, #cast-download-pacing-settings, #cast-dim-settings) :is(.cache-preview-switch, .cache-advanced-info) { flex: none; }
-/* Visible functions in the cast card are separated like .cast-output below:
-   a content-wide line only after an earlier visible row, never above the first. */
-.cast-settings-card > :is(#cast-wifi-settings, #cast-download-pacing-settings, #cast-dim-settings, [data-media-output="settings"]):not([hidden])
-  ~ :is(#cast-download-pacing-settings, #cast-dim-settings, [data-media-output="settings"]):not([hidden]) {
-  margin-top: 12px;
-  padding-top: 12px;
+/* Rows of the settings group: a line only between two that show. */
+.cast-preferences .cast-settings-card > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 7px;
+  padding-top: 7px;
   border-top: 1px solid var(--line);
 }
+.cast-pipeline-row:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-height: 44px; }
+.cast-pipeline-row > [hidden] { display: none; }
+.cast-pipeline-label { flex: 1 1 0; min-width: 88px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.cast-pipeline-row > .media-output-pipeline-check { flex: 1 0 100%; }
 .cast-dim-cover { width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; background: #000; color: #8a8a8a; }
 .cast-dim-cover[open] { display: grid; place-items: center; }
 .cast-dim-cover::backdrop { background: #000; }
 .cast-dim-cover p { margin: 0; font-size: 14px; }
 #cast-empty-hint, #cast-detection-status, #cast-switch-status, #cast-switch-warning { text-align: center; }
-.cast-heading h3 { margin: 0; }
-.cast-scan-tool {position:relative;display:inline-flex;align-items:center;min-height:44px;margin-inline-start:auto;}
+.cast-scan-tool {position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%;}
 #cast-open {position:relative;}
-/* The shared 30px settings pill has its own 44px hit region. Reserve that
-   space in the wrapper so the target cannot overlap another control. */
 :root .cast-action { min-width: 0; height: 44px; min-height: 44px; padding: 0 16px; border-radius: var(--host-control-radius, 14px); font-size: 16px; line-height: 1; font-weight: 400; }
 :root .cast-primary:not(:disabled) { background: var(--primary-action-bg); color: var(--primary-action-color); }
 :root .cast-action:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
@@ -55,13 +58,9 @@
   --ktv-scanner-radius: 14px;
   width: min(440px, 100%);
   max-height: calc(var(--legacy-vh, 1dvh) * 100 - var(--cast-top-inset) - var(--cast-bottom-inset));
-  box-sizing: border-box; display: grid; grid-template-rows: auto minmax(0,1fr) auto; gap: 12px;
+  box-sizing: border-box; display: grid; grid-template-rows: auto auto minmax(0,1fr) auto; gap: 12px;
 }
 #cast-modal .selection-modal-head { margin: 0; padding: 0; border: 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-#cast-modal #cast-discover {
-  margin-inline-start:auto; max-width:44%; flex:none;
-  white-space:normal; overflow-wrap:anywhere; line-height:1.1;
-}
 #ktv-host-assistance { display:grid; gap:12px; min-width:0; }
 #ktv-host-session { margin-inline-start:auto; }
 .cast-dialog-heading {display:flex;align-items:flex-start;gap:8px;min-width:0;}
@@ -70,7 +69,8 @@
    header close control. Keep the title inset and the button's own hit box;
    no negative button margin or extra row-wide activation area is needed. */
 .cast-dialog-heading > .cache-advanced-info {
-  margin:0;flex-shrink:0;
+  /* As high as the close control: a larger touch target adds no room below. */
+  display:inline-flex;align-items:center;height:32px;margin:0;flex-shrink:0;
   transform:translateY(calc(var(--panel-title-line-height) / 2 - 50%));
 }
 #cast-dialog-info > span {display:block;}
@@ -97,11 +97,6 @@
 }
 .cast-action:not(:disabled):active { transform: none; }
 @media (prefers-reduced-motion: reduce) { .cast-action { transition: none !important; } }
-.cast-output { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
-.cast-output[hidden] { display: none; }
-#cast-output-name { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
-.cast-settings .cast-heading {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0;}
-.cast-settings .cast-heading h3 { margin: 0; }
 .ktv-host-devices {display:grid;gap:8px;min-width:0;}
 .ktv-host-devices:empty {display:none;}
 .ktv-host-devices .cast-action {height:auto;min-height:44px;padding-block:10px;white-space:normal;overflow-wrap:anywhere;text-align:start;}
@@ -109,20 +104,7 @@
 #ktv-host-empty {display:grid;gap:12px;}
 #ktv-host-empty[hidden] {display:none;}
 #ktv-host-room-status {color:var(--muted);font-size:13px;line-height:1.45;}
-.cast-settings #ktv-host-room-status {min-width:0;margin-inline-start:auto;text-align:end;flex:0 0 auto;}
-.media-output-header.cast-settings-controls {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
-.cast-settings-controls .media-output-pipeline-test {margin-inline-start:auto;}
-.cast-settings-controls .media-output-pipeline-test:not([hidden]) ~ .media-output-targets {margin-inline-start:0;}
-.cast-settings-controls .media-output-pipeline-check {flex:1 0 100%;order:3;}
-.cast-settings-controls .media-output-status {flex:1 0 100%;order:2;overflow-wrap:anywhere;}
-html[data-host-layout="portrait"] #cast-settings .cast-heading {column-gap:4px;row-gap:0;}
-html[data-host-layout="portrait"] #cast-settings #ktv-host-room-status {flex:1 1 64px;overflow-wrap:anywhere;}
-
-.cast-settings-controls > .cast-scan-tool {min-width:0;max-width:100%;margin-inline-start:0;}
-.cast-settings-controls .media-output-title {display:contents;}
-.cast-settings-controls :is(.media-output-heading,.experimental-label) {display:none;}
-.cast-settings-controls .media-output-retry {grid-column:1;justify-self:start;}
-#cast-modal.is-actions-empty .cast-card {grid-template-rows:auto minmax(0,1fr);}
+#cast-modal.is-actions-empty .cast-card {grid-template-rows:auto auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;}
 #ktv-host-qr-result:not([hidden]) {display:grid;gap:12px;}
 #ktv-host-authorization {display:grid;gap:8px;}
@@ -138,22 +120,58 @@ html[data-host-layout="portrait"] #cast-settings #ktv-host-room-status {flex:1 1
 .cast-dlna-entry > summary:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 
 /* R1 T6 receiver controls, inside next's shared Scan/Manage surface. */
-.cast-receivers, #cast-devices {display:grid;gap:12px;min-width:0;}
+.cast-receivers {display:grid;gap:12px;min-width:0;}
+/* The state of the list on the left, its one action on the right. */
+.cast-receivers > .cast-room-line {min-height:32px;flex-wrap:nowrap;}
+.cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:13px;line-height:18px;font-weight:400;color:var(--muted);text-align:start;}
+.cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
+/* The actions of the list are pills of one size, in line at its right edge. */
+#cast-modal :is(#cast-discover, [data-cast-connect], [data-cast-gated-scan]) {flex:none;margin:0;margin-inline-start:auto;}
+#cast-devices {display:grid;min-width:0;}
 #cast-devices:empty {display:none;}
 .cast-receivers h3, #ktv-host-heading, .cast-device h4 {margin:0;min-width:0;font-size:16px;overflow-wrap:anywhere;}
-.cast-device {display:grid;gap:8px;min-width:0;}
-.cast-device h4 {flex:1 1 100px;}
+/* One line per device: 12px above and below it, the options 12px under it. */
+.cast-device {display:grid;min-width:0;padding-block:12px;}
+.cast-device:first-child {padding-top:0;}
+.cast-device:last-child {padding-bottom:0;}
+.cast-device-head {position:relative;display:flex;align-items:center;gap:12px;min-width:0;min-height:44px;}
+.cast-device-head > .presentation-device-icon {flex:none;}
+.cast-device-copy {flex:1 1 0;min-width:0;}
+.cast-device h4 {line-height:22px;}
+/* The name opens the options; its target covers the icon and both text lines. */
+:root .cast-device-toggle {display:inline;min-width:0;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer;}
+.cast-device-toggle::after {content:"";position:absolute;inset:-2px auto -2px 0;width:calc(100% - var(--cast-connect-width, 96px));border-radius:12px;}
+:root .cast-device-toggle:focus-visible {outline:none;}
+.cast-device-toggle:focus-visible::after {outline:var(--action-focus-outline, 1px solid var(--accent));outline-offset:-1px;}
+#cast-modal .cast-device-summary {display:flex;flex-wrap:wrap;column-gap:8px;font-size:12px;line-height:18px;}
+.cast-device-more {white-space:nowrap;color:var(--accent-text);font-weight:700;}
+.cast-device-more svg {width:12px;height:12px;vertical-align:-1px;margin-inline-start:1px;transition:transform 160ms ease;}
+.cast-device.is-open .cast-device-more svg {transform:rotate(180deg);}
+@media (prefers-reduced-motion: reduce) {.cast-device-more svg {transition:none;}}
+.cast-device-options:not([hidden]) {display:grid;gap:14px;padding-top:12px;min-width:0;}
+/* A label belongs to the control under it: 6px to it, 14px to the next one. */
+.cast-choice:not([hidden]) {display:grid;gap:6px;min-width:0;}
+.cast-choice-head {display:flex;align-items:center;gap:4px;min-height:20px;}
+.cast-choice-head > .cache-advanced-info {flex:none;display:inline-flex;align-items:center;height:20px;}
+/* One line per choice. */
+.cast-choice-head > .cache-advanced-info > .cache-advanced-tooltip {white-space:pre-line;}
+@media (hover: none), (pointer: coarse) {
+  /* Room for the 44px help target between the controls above and below. */
+  .cast-choice-head.cache-contextual-info-region {min-height:32px;}
+  .cast-choice-head > .cache-advanced-info {height:32px;}
+  .cast-device-options:not([hidden]) {gap:10px;padding-top:8px;}
+}
 .cast-device [hidden] {display:none;}
 /* Breaks between findings, not within one. */
 .cast-found {word-break:keep-all;overflow-wrap:anywhere;}
 #cast-safer-text {margin:0;flex:1 1 160px;font-size:13px;line-height:1.45;}
-.cast-device + .cast-device {padding-top:12px;border-top:1px solid var(--line);}
-#cast-empty {text-align:center;padding-block:8px;}
-.cast-modes, .cast-pictures, .cast-rates, .cast-frames {display:flex;min-width:0;}
-:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
+.cast-device + .cast-device {border-top:1px solid var(--line);}
+.cast-views, .cast-modes, .cast-pictures, .cast-rates, .cast-frames {display:flex;min-width:0;}
+:root :is(.cast-views,.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
 /* Longer names: as wide as each needs, on two lines when that is not enough. */
 :root .cast-pictures > button {min-width:min-content;flex-basis:auto;padding-block:0;line-height:18px;white-space:normal;}
-:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button[aria-pressed="true"] {
+:root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button[aria-pressed="true"],
+:root .cast-views > button[aria-selected="true"] {
   background-color:var(--remote-segmented-control-active-bg);
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);

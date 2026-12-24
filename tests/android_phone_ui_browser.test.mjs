@@ -818,17 +818,17 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} Android phone kee
       await page.locator(`#android-request-tabs [data-request-view="${view}"]`).click();
       const tabs=page.locator('#android-request-tabs > .request-mode-head');
       assert.equal(await tabs.count(),1);assert.equal(await tabs.isVisible(),true);
-      assert.equal(await page.locator('.request-subview-tabs').isVisible(),false);
+      assert.equal(await page.locator('.request-subview-tabs:not(#cast-modal *)').isVisible(),false);
       assert.equal(await page.locator('.request-subview:not([hidden])').evaluate(n=>getComputedStyle(n).gridTemplateRows.split(' ').length),1,'Moving the header releases its grid track instead of shrinking content after resize');
       await tabs.locator('[data-request-back]').click();
-      assert.equal(await page.locator('.request-subview-tabs').isVisible(),true);
+      assert.equal(await page.locator('.request-subview-tabs:not(#cast-modal *)').isVisible(),true);
     }
     await go(page,'my');
     assert.equal(await page.locator('#cache-usage-row .cache-panel-label').isVisible(),false);
     assert.equal(await page.locator('#android-open-settings').evaluate(n=>getComputedStyle(n).borderRadius),'14px');
     await page.locator('#android-open-settings').click();await settle(page);
     assert.equal(await page.locator('#android-settings-back').isVisible(),true);
-    assert.equal(await page.locator('#android-settings-back [data-i18n]').textContent(),await page.evaluate(()=>t('common.back')));
+    assert.equal(await page.locator('#android-settings-back').getAttribute('aria-label'),await page.evaluate(()=>t('common.back')));
     await page.evaluate(()=>{
       state.updateAutomaticEnabled=true;state.updateCheckRequestInFlight=false;
       state.data.app_update={state:'up_to_date',supported:true,include_preview:state.updatePreviewEnabled,message:'旧中文消息'};
@@ -962,7 +962,14 @@ test('Android headings, insets, empty guidance and segmented fills share one pho
     assert.equal(await settingsHead.count(),1,'Settings retains its own heading independently of Tools');
     assert.equal(await settingsHead.isVisible(),false);
     assert.equal(await page.locator('#android-page-heading #android-settings-back svg').isVisible(),true);
+    // Settings has the title of the other pages, with a square Back before it.
+    const heading=await page.locator('#android-page-heading').evaluate(n=>{
+      const back=n.querySelector('#android-settings-back').getBoundingClientRect(),title=n.querySelector('#workspace-settings-heading').getBoundingClientRect(),subtitle=n.querySelector('.section-tag').getBoundingClientRect();
+      return {back:[back.width,back.height,back.left-n.getBoundingClientRect().left],gap:title.left-back.right,title:title.top,below:subtitle.top>=title.bottom-1,center:Math.abs((back.top+back.bottom)/2-(title.top+subtitle.bottom)/2)};
+    });
+    assert.deepEqual(heading.back,[44,44,0]);assert.equal(heading.gap,12);assert.ok(heading.below&&heading.center<=1,JSON.stringify(heading));
     await page.locator('#android-settings-back').click();await settle(page);
+    assert.equal(await page.locator('#android-my-title').evaluate(n=>n.getBoundingClientRect().top),heading.title,'My and Settings share the title axis');
   }
   await host.api('/api/session-users/add',{name:'Visible singer'});await go(page,'users');
   await page.locator('.session-user-badge').waitFor();assert.equal(await page.locator('.session-user-empty').count(),0);
@@ -2425,7 +2432,8 @@ test('a confirmation opened above the scan sheet keeps its own Tab and Escape', 
   await confirm.waitFor({state:'hidden'});
   await page.waitForFunction(() => window.duplicateConfirmed === false);
   assert.equal(await sheet.isVisible(), true);
-  assert.equal(await page.evaluate(() => document.activeElement?.id), 'remote-rescan-import');
+  // The dialog's close event, which gives the focus back, follows a moment later.
+  await page.waitForFunction(() => document.activeElement?.id === 'remote-rescan-import');
   // The sheet owns its keys again once it is the topmost layer.
   for (let i = 0; i < 4; i++) { await page.keyboard.press('Tab'); assert.equal(await inside('remote-rescan-dialog'), true, 'sheet Tab ' + i); }
   // Focus may rest on the info button: its bubble closes first, then the sheet.
@@ -2562,6 +2570,8 @@ test('phone play statistics keep Escape above a binding sheet that arrives later
   assert.equal(await entry.evaluate(node => node.getClientRects().length > 0), true);
   await entry.click();
   await page.waitForFunction(() => document.getElementById('play-stats')?.matches(':modal'));
+  // The range in use is disabled while its figures load, which changes the focus order.
+  await page.waitForFunction(() => document.querySelector('#play-stats .stats-body:not([aria-busy])'));
   await page.evaluate(() => openBindingSheet({}, {preferred_page:1, pages:[{page:1, part:'主歌', duration:30}, {page:2, part:'副歌', duration:40}]}));
   await page.waitForFunction(() => state.bindingSheetOpen && document.getElementById('binding-sheet').classList.contains('is-open'));
   // The native statistics sheet stays on top of the later div sheet.
@@ -3233,8 +3243,8 @@ test('Android Remote switch actions and My output group order', {timeout:90000,s
   await go(page,'my');
   const order=await page.evaluate(()=>[...document.getElementById('android-my-scroll').children]
     .filter(node=>node.matches('.android-my-card,.settings-section,#android-open-settings')).map(node=>node.id));
-  assert.deepEqual(order,['android-settings-slot','android-account-slot','cast-settings','ear-monitor-host-settings','android-open-settings'],
-    'My keeps runtime/account content before tools and its single-row Settings entry');
+  assert.deepEqual(order,['android-settings-slot','android-account-slot','android-open-settings'],
+    'My keeps runtime/account content before its single-row Settings entry');
 });
 test('Android page title shows the ellipsis alone when one glyph and the ellipsis do not fit', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});

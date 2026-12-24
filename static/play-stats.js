@@ -466,6 +466,7 @@ function install({t, request, workspace, modal}) {
     root: () => panel, initialFocus: () => panel.querySelector(".icon-close"), escape: () => close(),
   });
   panel.addEventListener("cancel",e=>{e.preventDefault();close();});
+  window.BilikaraExportGuard?.bindBackdropDismiss(panel, () => phone && exitTimer === null, close);
   panel.addEventListener("keydown",e=>{
     if (exitTimer !== null) return;
     if(e.key==="Escape"){e.preventDefault();e.stopPropagation();close();}

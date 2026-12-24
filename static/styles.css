@@ -1264,7 +1264,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 @media (pointer: coarse) {
   #remote-mini-control.is-qr-pinned .internet-remote-public-row > .internet-remote-disclosure { align-self: end; }
-  #remote-mini-control.is-qr-pinned .internet-remote-disclosure .remote-access-title { line-height: 1; }
+  /* Both headings keep one distance to what follows them. */
+  #remote-mini-control.is-qr-pinned .internet-remote-disclosure .remote-access-title { position: relative; top: 1px; line-height: 1; }
 }
 #remote-mini-control.is-qr-pinned .internet-remote-public-info .cache-advanced-info-button {
   padding-top: min(calc(var(--info-target) - 18px), calc(2 * var(--heading-slack)));
@@ -1527,7 +1528,14 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   align-items: center;
 }
 
-:root { --info-target: 32px; }
+:root {
+  --info-target: 32px;
+  /* A heading that carries a help button is as high as its target. What a
+     group still adds above and below that row, so that the text keeps the
+     same distance as in groups without one. */
+  --info-heading-inset: 13px;
+  --info-heading-gap: 8px;
+}
 .cache-advanced-info-button {
   width: var(--info-target);
   height: var(--info-target);
@@ -1617,7 +1625,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 @media (hover: none), (pointer: coarse) {
-  :root { --info-target: 44px; }
+  :root { --info-target: 44px; --info-heading-inset: 0px; --info-heading-gap: 0px; }
   .cache-advanced-info-button {
     opacity: 1;
   }
@@ -1929,9 +1937,10 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   gap: 4px 8px;
 }
 #network-diagnostics-row .cache-preview-field { width: 100%; justify-content: space-between; }
-#background-playback-settings:not([hidden]) { display: flex; align-items: center; min-height: 44px; }
-#background-playback-settings .cache-preview-field { flex: 1 1 auto; min-width: 0; justify-content: space-between; white-space: normal; }
-#background-playback-settings .cache-advanced-info { flex: none; margin-inline-start: 6px; }
+/* A setting with a switch: its name and help on the left, the switch at the right edge. */
+.settings-switch-row:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.settings-switch-name { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 700; }
+.settings-switch-name > .cache-advanced-info, .settings-switch-row > .cache-preview-field { flex: none; }
 #performance-diagnostics-row:not([hidden]) {
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
@@ -5568,58 +5577,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   z-index: 5;
 }
 
-.presentation-status-chip.is-active {
-  border-color: var(--green);
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .presentation-status-chip.is-active {
-    border-color: color-mix(in srgb, var(--green) 40%, transparent);
-  }
-}
-
-.presentation-state-dot {
-  width: 9px;
-  height: 9px;
-  flex: 0 0 9px;
-  border-radius: 999px;
-  background: rgba(109, 98, 88, 0.28);
-  box-shadow: 0 0 0 4px rgba(109, 98, 88, 0.08);
-}
-
-.presentation-state-dot.is-connecting {
-  background: var(--accent);
-  box-shadow: 0 0 0 4px var(--accent-soft);
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .presentation-state-dot.is-connecting {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-}
-
-.presentation-state-dot.is-active {
-  background: var(--green);
-  box-shadow: 0 0 0 4px var(--tool-ready-bg);
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .presentation-state-dot.is-active {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 14%, transparent);
-  }
-}
-
-.presentation-state-dot.is-error {
-  background: var(--red);
-  box-shadow: 0 0 0 4px var(--status-failed-bg);
-}
-
-@supports (color: color-mix(in srgb, black, white)) {
-  .presentation-state-dot.is-error {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--red) 14%, transparent);
-  }
-}
-
 .presentation-output-panel {
   width: min(420px, calc(100vw - 32px));
   max-height: min(650px, calc(100vh - 150px));
@@ -5636,20 +5593,31 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   gap: 16px;
 }
 
+/* Title and text keep one distance in every language and on every input: the
+   help button reaches beyond the title's line without making it taller, and
+   icon and switch belong to the first two lines however long the text gets. */
 .presentation-panel-heading {
-  position: relative;
-  padding: 12px 20px;
+  align-items: flex-start;
+  padding: 16px 20px 12px;
 }
-.presentation-panel-heading::after {
+.presentation-panel-heading .presentation-panel-heading-main,
+.presentation-panel-heading .presentation-panel-label-row { align-items: flex-start; }
+.presentation-panel-heading .presentation-panel-label-row > .cache-advanced-info { display: inline-flex; align-items: center; height: 24px; }
+.presentation-panel-heading .cache-panel-hint { margin: 4px 0 0; }
+.presentation-panel-heading .presentation-output-icon { margin-top: 4px; }
+.presentation-panel-heading > .presentation-output-switch { margin-top: 8px; }
+/* A part of the menu that shows brings its own line; one that is away leaves none. */
+.presentation-target-section { position: relative; }
+.presentation-target-section::before {
   content: "";
   position: absolute;
-  bottom: 0;
+  top: 0;
   left: var(--panel-inset, 20px);
   right: var(--panel-inset, 20px);
   border-bottom: 1px solid var(--line);
 }
 .presentation-panel-heading .presentation-panel-label-row .cache-panel-label {
-  font: 700 18px/24px var(--font-sans);
+  font: 700 16px/24px var(--font-sans);
   color: var(--ink);
   letter-spacing: normal;
   text-transform: none;
@@ -9169,6 +9137,19 @@ body[data-tauri-platform="windows"] .window-drag-region {
   height: 19px;
   flex: 0 0 19px;
 }
+/* The television shows what goes to it: waves for casting, a picture for an
+   external screen. A filled screen is in use, a dashed one is on its way. */
+.cast-output-icon :is(.output-play, .output-alert) { display: none; }
+.cast-output-icon:not([data-output-state="off"]) .output-waves { stroke: var(--accent-text); }
+.cast-output-icon:is([data-output-state="connecting"], [data-output-state="casting"], [data-output-state="screen"])
+  :is(.output-screen, .output-stand) { stroke: var(--primary-action-bg); }
+.cast-output-icon[data-output-state="connecting"] .output-screen { stroke-dasharray: 3 2.8; }
+.cast-output-icon:is([data-output-state="casting"], [data-output-state="screen"]) .output-screen { fill: var(--primary-action-bg); }
+.cast-output-icon[data-output-state="casting"] .output-waves { stroke: var(--primary-action-color); }
+.cast-output-icon:is([data-output-state="screen"], [data-output-state="error"]) .output-waves { display: none; }
+.cast-output-icon[data-output-state="screen"] .output-play { display: inline; fill: var(--primary-action-color); stroke: none; }
+.cast-output-icon[data-output-state="error"] { color: var(--danger-text, var(--red)); }
+.cast-output-icon[data-output-state="error"] .output-alert { display: inline; stroke-width: 2; }
 
 .topbar .control-label,
 .topbar .status-chip-toggle .control-label {
@@ -9960,7 +9941,6 @@ body[data-tauri-platform="linux"] .app-shell {
     padding: 0;
   }
 
-  .topbar #presentation-settings-toggle,
   .topbar #cache-settings-toggle {
     width: var(--host-compact-status-width);
   }
@@ -10730,6 +10710,8 @@ body.is-presentation-stage-only .left-column {
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .stage-extended-controls > .av-sync-panel,
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .stage-extended-controls > .volume-panel {
   grid-template-columns: minmax(0, 1fr);
+  gap: var(--info-heading-gap);
+  padding-top: var(--info-heading-inset);
 }
 
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .av-sync-controls > button {
@@ -11095,8 +11077,8 @@ body.is-tauri-fullscreen-active .left-column {
   min-height: 0;
 }
 
-/* Tools and Settings form the lower utility group without changing tab order. */
-#work-rail-tools {
+/* Settings sits at the lower end without changing the tab order. */
+#work-rail-settings {
   margin-top: auto;
 }
 
@@ -11451,10 +11433,12 @@ body.is-tauri-fullscreen-active .left-column {
 }
 
 .settings-control-row .language-switch .mode-button {
+  /* A circle like the theme choices; a longer or enlarged label widens it. */
   width: auto;
-  height: auto;
-  min-width: 32px;
-  padding: 6px 8px;
+  min-width: var(--theme-switch-size);
+  height: var(--theme-switch-size);
+  min-height: var(--theme-switch-size);
+  padding: 0 5px;
   aspect-ratio: auto;
   flex: 0 0 auto;
 }
@@ -11749,18 +11733,27 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar :is(
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card {
   grid-auto-rows: max-content;
 }
-html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions button) {
+/* Pills one above the other leave room for their 44px targets. A long name
+   takes a second line beside the QR code of a narrow phone instead of leaving
+   the card. */
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions) {
   max-width: 100%;
   min-width: 0;
+  row-gap: 12px;
+  align-items: center;
+}
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card .internet-remote-share-actions button.settings-tool-button {
+  max-width: 100%;
   height: auto;
   min-height: 44px;
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.25;
 }
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel { --panel-inset: 14px; }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .presentation-output-panel .presentation-panel-heading {
-  --panel-inset: 14px;
-  padding: 12px 14px;
+  /* With the icon's own 4px this is the 14px of the other edges. */
+  padding: 10px 14px 12px;
   min-height: 0;
   gap: 12px;
 }
@@ -12246,7 +12239,8 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
   html[data-host-layout="portrait"] .app-shell .stage-extended-controls > .av-sync-panel,
   html[data-host-layout="portrait"] .app-shell .stage-extended-controls > .volume-panel {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: var(--info-heading-gap);
+    padding-top: var(--info-heading-inset);
     overflow: visible;
   }
 

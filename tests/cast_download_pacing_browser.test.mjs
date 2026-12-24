@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test, {after, before} from 'node:test';
 import {chromium, webkit} from 'playwright';
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
 import {watchStateReload} from './browser_state_reload.mjs';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
@@ -57,7 +57,7 @@ async function open(t, browser, host, platform, viewport = platform === 'desktop
 }
 
 async function showSwitch(page) {
-  await openHostDeviceTools(page);
+  await openHostSettingControl(page, 'cast-download-pacing-toggle');
   await page.locator(field).waitFor({state: 'visible', timeout: 10000});
   await page.locator(field).scrollIntoViewIfNeeded();
 }
@@ -169,22 +169,22 @@ const cardRows = (page, wifi) => page.evaluate(wifi => {
     state.data.network = {...state.data.network, switch_capability: wifi ? 'supported' : 'unsupported', settings: {auto_switch_same_ssid: false}};
     render();
   }
-  const card = document.querySelector('#cast-settings .settings-section-card'), style = getComputedStyle(card), box = card.getBoundingClientRect();
+  const card = document.getElementById('cast-preferences-card'), style = getComputedStyle(card), box = card.getBoundingClientRect();
   const content = {left: box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
     right: box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight)};
   const probe = card.appendChild(document.createElement('div'));
   probe.style.borderTop = '1px solid var(--line)';
   const line = getComputedStyle(probe).borderTopColor; probe.remove();
-  const rows = [...card.children].filter(n => n.matches('#cast-wifi-settings, #cast-download-pacing-settings, [data-media-output="settings"], #cast-output') && n.getClientRects().length)
+  const rows = [...card.children].filter(n => n.matches('#cast-wifi-settings, #cast-download-pacing-settings, #ear-monitor-host-settings') && n.getClientRects().length)
     .map(n => { const r = n.getBoundingClientRect(), s = getComputedStyle(n);
-      return {id: n.id || n.dataset.mediaOutput, left: r.left, right: r.right, width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor}; });
+      return {id: n.id, left: r.left, right: r.right, width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor}; });
   const outside = [...card.querySelectorAll('*')].filter(n => n.getClientRects().length && !n.closest('.cache-advanced-tooltip'))
     .map(n => n.getBoundingClientRect()).filter(r => r.width && (r.left < box.left - 0.5 || r.right > box.right + 0.5)).length;
   return {content, line, rows, outside, pageOverflow: document.documentElement.scrollWidth - innerWidth};
 }, wifi);
 
 for (const engine of [chromium, webkit]) {
-  test(`${engine.name()} cast card separates visible functions at 320px on desktop and Android`, {skip: !linux, timeout: 240000}, async t => {
+  test(`${engine.name()} casting settings separate visible functions at 320px on desktop and Android`, {skip: !linux, timeout: 240000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
     const host = await startHost();
     for (const platform of ['desktop', 'android']) {
@@ -194,7 +194,7 @@ for (const engine of [chromium, webkit]) {
         for (const wifi of platform === 'desktop' ? [true, false] : [null]) {
           const g = await cardRows(page, wifi), label = `${platform} ${language} wifi=${wifi}`;
           assert.deepEqual(g.rows.map(row => row.id).slice(0, platform === 'desktop' && wifi ? 3 : 2),
-            [...(platform === 'desktop' && wifi ? ['cast-wifi-settings'] : []), 'cast-download-pacing-settings', 'settings'], `${label}: ${JSON.stringify(g.rows)}`);
+            [...(platform === 'desktop' && wifi ? ['cast-wifi-settings'] : []), 'cast-download-pacing-settings', 'ear-monitor-host-settings'], `${label}: ${JSON.stringify(g.rows)}`);
           assert.deepEqual([g.rows[0].width, g.rows[0].style], ['0px', 'none'], `${label}: no line above the first visible function`);
           for (const row of g.rows.slice(1)) {
             assert.deepEqual([row.width, row.style, row.color], ['1px', 'solid', g.line], `${label}: ${row.id} has the theme line`);

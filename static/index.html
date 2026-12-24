@@ -175,7 +175,7 @@
                 <svg class="internet-remote-disclosure-chevron" viewBox="0 0 24 24" fill="none"
                   stroke="currentColor" stroke-width="1.8"
                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m7 10 5 5 5-5"></path>
+                  <path d="m6 9 6 6 6-6"></path>
                 </svg>
               </div>
               <div id="internet-remote-internet-content" class="internet-remote-internet-content hidden">
@@ -258,41 +258,79 @@
           <svg class="global-action-icon" viewBox="0 0 24 24" aria-hidden="true">
             <symbol id="android-remote-mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
               stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="11" height="18" rx="2"/><path d="M9 12h12m-4-4 4 4-4 4"/>
+              <rect x="3" y="3" width="8.4" height="18" rx="3"/><circle cx="7.2" cy="7.6" r="1.6"/>
+              <path d="M7.2 12.9h.01M7.2 16.7h.01" stroke-width="2.2"/><path d="M14.6 9.3H21m-2.2-2.2L21 9.3l-2.2 2.2M21 15h-6.4m2.2-2.2L14.6 15l2.2 2.2" stroke-width="1.6"/>
             </symbol>
             <use href="#android-remote-mode-icon"/>
           </svg>
         </button>
         <div class="status-chip presentation-status-chip hidden" id="presentation-settings">
-          <button type="button" class="status-chip-toggle" id="presentation-settings-toggle" aria-expanded="false" aria-label="双屏显示" data-i18n-aria-label="display.outputTitle"
+          <button type="button" class="status-chip-toggle" id="presentation-settings-toggle" aria-expanded="false" aria-label="投屏设备" data-i18n-aria-label="display.outputTitle"
             aria-controls="presentation-settings-panel">
             <span class="status-chip-label-row">
-              <svg class="global-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6 16H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2"></path>
-                <rect x="8" y="9" width="14" height="12" rx="2"></rect>
+              <svg class="global-action-icon cast-output-icon" id="cast-output-icon" data-output-state="off" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect class="output-screen" x="2" y="3.5" width="20" height="14" rx="2.4"></rect>
+                <path class="output-stand" d="M8 21h8"></path>
+                <path class="output-waves" d="M6.1 10.8a2.6 2.6 0 0 1 2.6 2.6M6.1 7.5a5.9 5.9 0 0 1 5.9 5.9"></path>
+                <path class="output-play" d="m10 7.3 5.2 3.2-5.2 3.2z"></path>
+                <path class="output-alert" d="M12 7.2v3.4M12 13.6v.01"></path>
               </svg>
-              <span class="control-label" data-i18n="display.outputTitle">双屏显示</span>
-              <span class="presentation-state-dot" id="presentation-state-dot" aria-hidden="true"></span>
+              <span class="control-label" data-i18n="display.outputTitle">投屏设备</span>
             </span>
             <div class="service-mode-summary" id="presentation-output-summary" data-i18n="display.outputOff">已关闭</div>
             <p class="cache-chip-meta" id="presentation-output-meta" data-i18n="display.detectingDisplays">正在检测显示器</p>
           </button>
           <div class="cache-panel presentation-output-panel hidden" id="presentation-settings-panel" role="region"
             aria-labelledby="presentation-settings-toggle">
+            <section class="cast-settings" id="cast-settings" aria-labelledby="cast-title" hidden>
+              <div class="presentation-panel-heading cast-heading">
+                <div class="presentation-panel-heading-main">
+                  <span class="presentation-device-icon presentation-output-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="2" y="3.5" width="20" height="14" rx="2.4"></rect><path d="M8 21h8"></path>
+                      <path d="M6.1 10.8a2.6 2.6 0 0 1 2.6 2.6M6.1 7.5a5.9 5.9 0 0 1 5.9 5.9"></path>
+                    </svg>
+                  </span>
+                  <div>
+                    <div class="presentation-panel-label-row cache-contextual-info-region">
+                      <h3 class="cache-panel-label" id="cast-title" data-i18n="cast.menuTitle">无线投屏</h3>
+                      <span class="cache-advanced-info">
+                        <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                        <span class="cache-advanced-tooltip" id="cast-info" role="tooltip" popover="manual" data-i18n="cast.help">局域网设备：自动查找支持 DLNA 的电视和盒子。
+扫描二维码：扫描投屏设备显示的二维码，部分设备需要微信授权或在微信中扫码。
+开关：连接设备后显示。关闭后恢复本机播放，连接保留。</span>
+                      </span>
+                    </div>
+                    <p class="cache-panel-hint cast-output" id="cast-output">
+                      <span id="cast-output-name" hidden></span>
+                      <span id="ktv-host-room-status" role="status"></span>
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div class="cast-menu-body">
+                <div class="cast-menu-tools">
+                  <span class="cast-scan-tool">
+                    <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-open" data-i18n="cast.connect" aria-haspopup="dialog" aria-controls="cast-modal">连接设备</button>
+                  </span>
+                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-output-manage" data-i18n="cast.menuManage" aria-haspopup="dialog" aria-controls="cast-modal" hidden>管理设备</button>
+                </div>
+                <div data-media-output="settings" hidden></div>
+              </div>
+            </section>
             <div class="presentation-panel-heading">
               <div class="presentation-panel-heading-main">
                 <span class="presentation-device-icon presentation-output-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                     stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="2.5" y="3.5" width="19" height="14" rx="2"></rect>
-                    <path d="M8 21h8M12 17.5V21"></path>
-                    <path d="m10 7.5 5 3-5 3z" fill="currentColor" stroke="none"></path>
+                    <rect x="2" y="3.5" width="20" height="14" rx="2.4"></rect><path d="M8 21h8"></path>
+                    <path d="m10 7.3 5.2 3.2-5.2 3.2z" fill="currentColor" stroke="none"></path>
                   </svg>
                 </span>
                 <div>
                   <div class="presentation-panel-label-row cache-contextual-info-region">
-                    <p class="cache-panel-label" data-i18n="display.outputPanelTitle">观众屏</p>
+                    <p class="cache-panel-label" data-i18n="display.outputPanelTitle">外接屏幕</p>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false"
                         aria-describedby="presentation-output-description" data-i18n-aria-label="common.moreInfo"
@@ -317,7 +355,7 @@
             <div class="presentation-target-section">
               <div class="presentation-target-heading">
                 <div>
-                  <p class="cache-panel-label" data-i18n="display.targetTitle">选择观众屏</p>
+                  <p class="cache-panel-label" data-i18n="display.targetTitle">选择屏幕</p>
                 </div>
                 <div class="presentation-target-actions">
                   <button type="button" class="toolbar-button ghost presentation-identify-button settings-tool-button"
@@ -607,7 +645,7 @@
                   <span id="current-title-text" class="current-title-text" data-i18n="player.noSong">还没有歌曲</span>
                 </h2>
               </div>
-              <div data-media-output="console" hidden></div>
+              <p class="stage-output-notice" data-media-output-notice role="status" hidden></p>
             </div>
             <div class="stage-actions">
               <div class="fullscreen-action-control" id="player-fullscreen-control">
@@ -942,98 +980,11 @@
           <section class="host-workspace-region" id="host-workspace-region" role="region"
             aria-labelledby="work-rail-request" data-active-workspace="request">
 
-        <section class="settings-workspace host-workspace-fragment" id="host-workspace-tools" role="tabpanel"
-          aria-labelledby="work-rail-tools" data-host-workspace-panel="tools" hidden inert>
-          <header class="settings-workspace-head host-peer-head">
-            <div class="host-peer-heading">
-              <p class="section-tag" data-i18n="settings.toolsTag">Tools &amp; devices</p>
-              <h2 id="workspace-tools-heading" data-host-workspace-heading tabindex="-1"
-                data-i18n="settings.toolsTitle">工具与设备</h2>
-            </div>
-          </header>
-          <div class="settings-workspace-body" id="host-device-tools">
-            <section class="settings-section cast-settings" id="cast-settings" aria-labelledby="cast-title" hidden>
-              <div class="settings-section-heading cast-heading cache-contextual-info-region">
-                <h3 id="cast-title" data-i18n="cast.title">投屏设备</h3>
-                <span class="cache-advanced-info">
-                  <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                  <span class="cache-advanced-tooltip" id="cast-info" role="tooltip" data-i18n="cast.help">实验性功能。纯 K 使用房间投屏二维码并在微信中完成官方授权；普通 DLNA 使用局域网设备描述地址，无需纯 K 授权。</span>
-                </span>
-                <span class="experimental-label" data-i18n="cast.experimental">实验性</span>
-                <span id="ktv-host-room-status" role="status"></span>
-                <span class="cast-scan-tool">
-                  <button type="button" class="toolbar-button settings-tool-button cache-retry-current-button" id="cast-open" data-i18n="ktv.requestScan" aria-haspopup="dialog" aria-controls="cast-modal">请求 Remote 扫码</button>
-                </span>
-              </div>
-              <div class="settings-section-card cast-settings-card">
-                <div id="cast-wifi-settings" class="cache-contextual-info-region" hidden>
-                  <label class="cache-preview-field" for="cast-wifi-toggle">
-                    <span id="cast-wifi-label"></span>
-                    <input type="checkbox" role="switch" id="cast-wifi-toggle" aria-describedby="cast-wifi-help">
-                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
-                  </label>
-                  <span class="cache-advanced-info">
-                    <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-wifi-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                    <span class="cache-advanced-tooltip" id="cast-wifi-help" role="tooltip"></span>
-                  </span>
-                </div>
-                <div id="cast-download-pacing-settings" class="cache-contextual-info-region" hidden>
-                  <label class="cache-preview-field" for="cast-download-pacing-toggle">
-                    <span id="cast-download-pacing-label">投屏时下载让路</span>
-                    <input type="checkbox" role="switch" id="cast-download-pacing-toggle" aria-labelledby="cast-download-pacing-label" aria-describedby="cast-download-pacing-help" checked>
-                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
-                  </label>
-                  <span class="cache-advanced-info">
-                    <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-download-pacing-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                    <span class="cache-advanced-tooltip" id="cast-download-pacing-help" role="tooltip" data-i18n="cast.downloadPacing.help">仅在 DLNA 投屏（含纯 K）时生效：新歌下载只用推流剩下的网速，避免电视卡顿。关闭后下载更快，但网络较差时电视可能卡顿或断开。</span>
-                  </span>
-                </div>
-                <div id="cast-dim-settings" class="cache-contextual-info-region" hidden>
-                  <label class="cache-preview-field" for="cast-dim-toggle">
-                    <span id="cast-dim-label" data-i18n="cast.dim.label">投屏时调暗屏幕</span>
-                    <input type="checkbox" role="switch" id="cast-dim-toggle" aria-labelledby="cast-dim-label" aria-describedby="cast-dim-help">
-                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
-                  </label>
-                  <span class="cache-advanced-info">
-                    <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-dim-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                    <span class="cache-advanced-tooltip" id="cast-dim-help" role="tooltip" data-i18n="cast.dim.help">iPhone 锁屏或切到后台后，投屏会停止。打开此项后，两分钟没有操作就调暗屏幕，投屏继续；轻点屏幕恢复。</span>
-                  </span>
-                </div>
-                <button type="button" class="toolbar-button settings-tool-button" id="cast-location-settings" data-i18n="network.openLocationSettings" hidden></button>
-                <div data-media-output="settings" hidden></div>
-                <div class="cast-output" id="cast-output" hidden>
-                  <span id="cast-output-name"></span>
-                  <button type="button" class="toolbar-button settings-tool-button" id="cast-output-manage" data-i18n="cast.manage">管理设备</button>
-                </div>
-              </div>
-            </section>
-            <section class="settings-section" id="ear-monitor-host-settings" aria-labelledby="ear-monitor-host-title" hidden>
-              <div class="settings-section-heading">
-                <h3 id="ear-monitor-host-title" data-i18n="earMonitor.hostTitle">局域网耳机原唱垫音</h3>
-              </div>
-              <div class="settings-section-card">
-                <div class="cache-panel-row ear-monitor-host-row">
-                  <label class="cache-preview-field ear-monitor-host-field" for="ear-monitor-host-toggle">
-                    <span class="ear-monitor-host-label" id="ear-monitor-host-label" data-i18n="earMonitor.hostAllow">允许局域网耳机原唱垫音</span>
-                    <span class="ear-monitor-host-control">
-                      <span class="ear-monitor-host-state" id="ear-monitor-host-state" aria-live="polite" hidden></span>
-                      <input id="ear-monitor-host-toggle" type="checkbox" role="switch" aria-labelledby="ear-monitor-host-label" aria-checked="true" checked />
-                      <span class="cache-preview-switch" aria-hidden="true">
-                        <span class="cache-preview-switch-thumb"></span>
-                      </span>
-                    </span>
-                  </label>
-                </div>
-              </div>
-            </section>
-          </div>
-        </section>
-
         <section class="settings-workspace host-workspace-fragment" id="host-workspace-settings" role="tabpanel"
           aria-labelledby="work-rail-settings" data-host-workspace-panel="settings" hidden inert>
           <header class="settings-workspace-head host-peer-head">
-            <button type="button" class="android-host-only android-settings-back secondary" id="android-settings-back" hidden>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg><span data-i18n="common.back">返回</span>
+            <button type="button" class="android-host-only android-settings-back secondary" id="android-settings-back" data-i18n-aria-label="common.back" aria-label="返回" hidden>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
             </button>
             <div class="host-peer-heading">
               <p class="section-tag" data-i18n="settings.workspaceTag">Settings</p>
@@ -1153,16 +1104,84 @@
                     </span>
                   </label>
                 </div>
-                <div id="background-playback-settings" class="cache-contextual-info-region" hidden>
-                  <label class="cache-preview-field" for="background-playback-toggle">
+                <div id="background-playback-settings" class="settings-switch-row" hidden>
+                  <div class="settings-switch-name cache-contextual-info-region">
                     <span id="background-playback-label" data-i18n="playback.background.label">锁屏后继续播放</span>
+                    <span class="cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="background-playback-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <span class="cache-advanced-tooltip" id="background-playback-help" role="tooltip" data-i18n="playback.background.help">锁屏后保持：本机播放期间，声音、自动切歌和 Remote 连接均不中断，返回 bilikara 后恢复画面。
+锁屏后断开：长时间暂停、无歌曲或投屏时，约半分钟后断开。</span>
+                    </span>
+                  </div>
+                  <label class="cache-preview-field" for="background-playback-toggle">
                     <input type="checkbox" role="switch" id="background-playback-toggle" aria-labelledby="background-playback-label" aria-describedby="background-playback-help">
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
-                  <span class="cache-advanced-info">
-                    <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="background-playback-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                    <span class="cache-advanced-tooltip" id="background-playback-help" role="tooltip" data-i18n="playback.background.help">本机播放时锁屏或切到其他 App，歌曲声音继续，会自动切歌，Remote 也不会断开；回到 bilikara 后画面恢复。暂停较久、没有歌曲或投屏时，锁屏约半分钟后仍会断开。</span>
-                  </span>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-section cast-preferences" id="cast-preferences" aria-labelledby="cast-preferences-title" hidden>
+              <div class="settings-section-heading">
+                <h3 id="cast-preferences-title" data-i18n="cast.preferencesTitle">投屏与耳机</h3>
+              </div>
+              <div class="settings-section-card cast-settings-card" id="cast-preferences-card">
+                <div id="cast-wifi-settings" class="settings-switch-row" hidden>
+                  <div class="settings-switch-name cache-contextual-info-region">
+                    <span id="cast-wifi-label"></span>
+                    <span class="cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-wifi-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <span class="cache-advanced-tooltip" id="cast-wifi-help" role="tooltip"></span>
+                    </span>
+                  </div>
+                  <label class="cache-preview-field" for="cast-wifi-toggle">
+                    <input type="checkbox" role="switch" id="cast-wifi-toggle" aria-describedby="cast-wifi-help">
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                </div>
+                <div id="cast-download-pacing-settings" class="settings-switch-row" hidden>
+                  <div class="settings-switch-name cache-contextual-info-region">
+                    <span id="cast-download-pacing-label">投屏时下载让路</span>
+                    <span class="cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-download-pacing-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <span class="cache-advanced-tooltip" id="cast-download-pacing-help" role="tooltip" data-i18n="cast.downloadPacing.help">仅在 DLNA 投屏（含纯 K）时生效：新歌下载只用推流剩下的网速，避免电视卡顿。关闭后下载更快，但网络较差时电视可能卡顿或断开。</span>
+                    </span>
+                  </div>
+                  <label class="cache-preview-field" for="cast-download-pacing-toggle">
+                    <input type="checkbox" role="switch" id="cast-download-pacing-toggle" aria-labelledby="cast-download-pacing-label" aria-describedby="cast-download-pacing-help" checked>
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                </div>
+                <div id="cast-dim-settings" class="settings-switch-row" hidden>
+                  <div class="settings-switch-name cache-contextual-info-region">
+                    <span id="cast-dim-label" data-i18n="cast.dim.label">投屏时调暗屏幕</span>
+                    <span class="cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-dim-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <span class="cache-advanced-tooltip" id="cast-dim-help" role="tooltip" data-i18n="cast.dim.help">iPhone 锁屏或切到后台后，投屏会停止。打开此项后，两分钟没有操作就调暗屏幕，投屏继续；轻点屏幕恢复。</span>
+                    </span>
+                  </div>
+                  <label class="cache-preview-field" for="cast-dim-toggle">
+                    <input type="checkbox" role="switch" id="cast-dim-toggle" aria-labelledby="cast-dim-label" aria-describedby="cast-dim-help">
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                </div>
+                <div class="cast-location-row" id="cast-location-row" hidden>
+                  <button type="button" class="toolbar-button settings-tool-button" id="cast-location-settings" data-i18n="network.openLocationSettings" hidden></button>
+                </div>
+                <div class="cast-pipeline-row" id="cast-pipeline-row" hidden>
+                  <span class="cast-pipeline-label" data-i18n="cast.check.label">本机投屏能力</span>
+                </div>
+                <div class="ear-monitor-host-row" id="ear-monitor-host-settings" hidden>
+                  <label class="cache-preview-field ear-monitor-host-field" for="ear-monitor-host-toggle">
+                    <span class="ear-monitor-host-label" id="ear-monitor-host-label" data-i18n="earMonitor.hostAllow">允许局域网耳机原唱垫音</span>
+                    <span class="ear-monitor-host-control">
+                      <span class="ear-monitor-host-state" id="ear-monitor-host-state" aria-live="polite" hidden></span>
+                      <input id="ear-monitor-host-toggle" type="checkbox" role="switch" aria-labelledby="ear-monitor-host-label" aria-checked="true" checked />
+                      <span class="cache-preview-switch" aria-hidden="true">
+                        <span class="cache-preview-switch-thumb"></span>
+                      </span>
+                    </span>
+                  </label>
                 </div>
               </div>
             </section>
@@ -1439,7 +1458,7 @@
               data-request-panel="search" aria-labelledby="workspace-request-heading" hidden inert>
               <header class="request-mode-head">
                 <button type="button" class="request-mode-back" data-request-back>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
                   <span data-i18n="common.back">返回</span>
                 </button>
                 <div class="request-mode-tabs" role="tablist" aria-label="搜索范围"
@@ -1490,7 +1509,7 @@
               data-request-panel="discover" aria-labelledby="workspace-request-heading" hidden inert>
               <header class="request-mode-head">
                 <button type="button" class="request-mode-back" data-request-back>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
                   <span data-i18n="common.back">返回</span>
                 </button>
                 <div class="request-mode-tabs" role="tablist" aria-label="发现方式"
@@ -1538,7 +1557,7 @@
               data-request-panel="sources" aria-labelledby="workspace-request-heading" hidden inert>
               <header class="request-mode-head">
                 <button type="button" class="request-mode-back" data-request-back>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
                   <span data-i18n="common.back">返回</span>
                 </button>
                 <div class="request-mode-tabs" role="tablist" aria-label="来源类型"
@@ -1907,16 +1926,6 @@
             </g>
           </svg>
           <span class="work-rail-label" data-i18n="shell.users">Session Users</span>
-        </button>
-        <button type="button" class="work-rail-button" id="work-rail-tools" role="tab"
-          data-host-workspace="tools" data-compact-page="my" data-compact-workspace="settings"
-          aria-controls="host-workspace-tools" aria-selected="false" tabindex="-1">
-          <svg class="work-rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <g class="work-rail-icon-outline"><path d="M8 6V4h8v2"/><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 11h18M8 10v3m8-3v3"/></g>
-            <g class="work-rail-icon-fill" fill="currentColor" stroke="none"><path fill-rule="evenodd" d="M7.1 3.1h9.8V6H18a3.9 3.9 0 0 1 3.9 3.9v7.2A3.9 3.9 0 0 1 18 21H6a3.9 3.9 0 0 1-3.9-3.9V9.9A3.9 3.9 0 0 1 6 6h1.1zm1.8 1.8V6h6.2V4.9zM4 10.1v1.8h3.1v1.6h1.8v-1.6h6.2v1.6h1.8v-1.6H20v-1.8h-3.1V9.5h-1.8v.6H8.9V9.5H7.1v.6z"/></g>
-          </svg>
-          <span class="work-rail-label" data-i18n="shell.tools">工具设备</span>
         </button>
         <button type="button" class="work-rail-button work-rail-settings" id="work-rail-settings" role="tab"
           data-host-workspace="settings" data-compact-page="my" aria-controls="host-workspace-settings" aria-selected="false" tabindex="-1">
@@ -2314,25 +2323,34 @@
     <div class="selection-modal-card cast-card">
       <div class="selection-modal-head">
         <div class="cast-dialog-heading cache-contextual-info-region">
-          <h2 id="cast-dialog-title" data-i18n="ktv.selectDevice">选择扫码设备</h2>
+          <h2 id="cast-dialog-title" data-i18n="cast.title">投屏设备</h2>
           <span class="cache-advanced-info">
             <button type="button" class="cache-advanced-info-button" id="cast-dialog-help" aria-expanded="false" aria-describedby="cast-dialog-info" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
             <span class="cache-advanced-tooltip" id="cast-dialog-info" role="tooltip">
-              <span id="cast-dialog-acquisition-help" data-i18n="ktv.hostHelp">已认证并登记身份的本地局域网或公网 Remote 均可协助。邀请 60 秒内有效，许可限时 5 分钟并绑定当前连接，须经 Host 批准。Host 必须能访问房台。本地 HTTP 未加密，二维码授权信息经局域网传输，图片只在手机识别。跨断线恢复仅支持公网连接；本地连接断线后重新申请并扫码。</span>
+              <span id="cast-dialog-acquisition-help" data-i18n="ktv.hostHelp">协助设备：已登记名称的 Remote，可在同一局域网或公网房间内；Remote 也可主动申请，由 Host 确认。
+时限：邀请 60 秒内有效，授权须在 5 分钟内完成。
+网络：Host 须能访问房台。
+断线恢复：公网房间可继续原流程，局域网须重新扫码。
+隐私：图片仅在手机上识别。本地连接未加密，请仅在可信网络中使用。</span>
               <span id="cast-output-details" hidden></span>
-              <span id="cast-output-hint" data-i18n="cast.outputHint" hidden>实验性媒体输出尚未通过实机验证。系统扩展显示器仍可从双屏菜单选择。</span>
+              <span id="cast-output-hint" data-i18n="cast.outputHint" hidden>外接屏幕在同一菜单中选择。</span>
             </span>
           </span>
         </div>
-        <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>
         <button type="button" class="banner-close" id="cast-close" data-i18n-aria-label="common.close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
-      <div class="cast-body">
-        <section class="cast-receivers" aria-labelledby="cast-devices-title">
+      <div class="request-subview-tabs cast-views" role="tablist" aria-labelledby="cast-dialog-title">
+        <button type="button" role="tab" id="cast-view-devices" data-cast-view="devices" aria-controls="cast-body" data-i18n="cast.devices">局域网设备</button>
+        <button type="button" role="tab" id="cast-view-scan" data-cast-view="scan" aria-controls="cast-body" data-i18n="ktv.scan">扫描二维码</button>
+      </div>
+      <div class="cast-body" id="cast-body" role="tabpanel" aria-labelledby="cast-view-devices">
+        <section class="cast-receivers" id="cast-device-list" aria-labelledby="cast-devices-title">
           <div class="cast-room-line">
             <h3 id="cast-devices-title" data-i18n="cast.devices">局域网设备</h3>
+            <p id="cast-status" role="status" aria-live="polite"></p>
+            <p id="cast-empty" data-i18n="cast.empty"></p>
+            <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>
           </div>
-          <p id="cast-status" role="status" aria-live="polite"></p>
           <button type="button" class="toolbar-button cast-action" id="cast-mark-problem" data-i18n="cast.markProblem" hidden>出问题了</button>
           <div class="cast-assistance-actions" id="cast-safer" hidden>
             <p id="cast-safer-text" role="status"></p>
@@ -2345,13 +2363,11 @@
           <p id="cast-switch-status" role="status" hidden></p>
           <p id="cast-switch-warning" hidden></p>
           <div id="cast-devices"></div>
-          <p id="cast-empty" data-i18n="cast.empty"></p>
           <p id="cast-empty-hint" role="status" hidden></p>
           <p id="cast-detection-status" role="status" hidden></p>
           <button type="button" class="toolbar-button cast-action" id="cast-detect-wifi" data-i18n="network.sameSsid.detect" hidden></button>
           <button type="button" class="toolbar-button cast-action" id="cast-open-location" data-i18n="network.openLocationSettings" hidden></button>
           <button type="button" class="toolbar-button cast-action" id="cast-open-wifi" data-i18n="network.openWifiSettings" hidden></button>
-          <p id="cast-gated-mismatch" class="cast-mode-label" role="status" hidden></p>
           <button type="button" class="toolbar-button cast-action" id="cast-cancel-operation" data-i18n="common.cancel" hidden>取消</button>
         </section>
         <section id="ktv-host-assistance" aria-labelledby="ktv-host-heading">
@@ -2382,6 +2398,7 @@
             <button type="button" class="toolbar-button cast-action cast-primary" id="ktv-host-qr-open" data-i18n="qr.open" hidden>打开链接</button>
           </div>
         </div>
+        <p id="cast-gated-mismatch" class="cast-mode-label" role="status" hidden></p>
         <div id="ktv-host-authorization" hidden>
           <p data-i18n="ktv.hostWechatHelp"></p>
           <button type="button" class="toolbar-button cast-action" id="ktv-host-load-authorization" data-i18n="ktv.loadAuthorization" hidden>获取官方授权链接</button>
@@ -2413,6 +2430,7 @@
     </div>
   </div>
 
+  <script src="/help-text.js"></script>
   <script src="/part-selector.js" defer></script>
   <script src="/qr-decoder.js" defer></script>
   <script src="/ktv-scanner.js" defer></script>

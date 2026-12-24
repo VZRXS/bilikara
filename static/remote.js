@@ -281,10 +281,7 @@ const elements = {
   toastMessage: document.getElementById("remote-toast-message"),
   remoteMenuPanel: document.getElementById("remote-menu-panel"),
   remoteConnectionIndicator: document.getElementById("remote-connection-indicator"),
-  remoteConnectionStatusIndicator: document.getElementById("remote-connection-status-indicator"),
-  remoteConnectionStatusTrigger: document.getElementById("remote-connection-status-trigger"),
   remoteConnectionStatusValue: document.getElementById("remote-connection-status-value"),
-  remoteConnectionStatusText: document.getElementById("remote-connection-status-text"),
   remoteQrToggle: document.getElementById("remote-qr-toggle"),
   remoteQrContent: document.getElementById("remote-qr-content"),
   remoteSettingsToggle: document.getElementById("remote-settings-toggle"),
@@ -741,7 +738,9 @@ function setElementTitle(element, key, replacements = {}) {
 
 function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((element) => {
-    setTextContent(element, element.dataset.i18n);
+    const text = t(element.dataset.i18n);
+    if (window.BilikaraHelpText?.isList(text) && element.closest(".remote-tooltip-bubble")) window.BilikaraHelpText.fill(element, text);
+    else setTextContent(element, element.dataset.i18n);
   });
   root.querySelectorAll("[data-i18n-placeholder]").forEach((element) => {
     setElementAttribute(element, "placeholder", element.dataset.i18nPlaceholder);
@@ -1445,7 +1444,6 @@ function syncRemoteConnectionIndicatorNode(indicator, phase) {
 function syncRemoteConnectionIndicator(phase) {
   const normalizedPhase = normalizeRemoteConnectionPhase(phase);
   syncRemoteConnectionIndicatorNode(elements.remoteConnectionIndicator, normalizedPhase);
-  syncRemoteConnectionIndicatorNode(elements.remoteConnectionStatusIndicator, normalizedPhase);
 }
 
 function renderRemoteConnectionStatus() {
@@ -1473,13 +1471,7 @@ function renderRemoteConnectionStatus() {
   }
   syncRemoteConnectionIndicator(phase);
   setTextContent(elements.remoteConnectionStatusValue, remoteConnectionStatusKey(phase));
-  setTextContent(elements.remoteConnectionStatusText, remoteConnectionStatusKey(phase));
-  if (elements.remoteConnectionStatusTrigger) {
-    elements.remoteConnectionStatusTrigger.setAttribute(
-      "aria-label",
-      t("remote.connectionIndicatorLabel", { status: statusText }),
-    );
-  }
+  if (elements.remoteConnectionStatusValue) elements.remoteConnectionStatusValue.dataset.phase = phase;
   if (elements.remoteMenuToggle) {
     elements.remoteMenuToggle.setAttribute("aria-label", t("remote.menuLabel", { status: statusText }));
   }
@@ -6340,7 +6332,7 @@ function render() {
   renderRemoteEarMonitor();
   window.BilikaraMediaOutput?.sync(data,{host:false,t,request:apiPost,bindHelp:bindRemoteContextualInfo,onError:message=>setFormMessage(message,true),accept:snapshot=>{if(applyStateSnapshot(snapshot))render();}});
   window.BilikaraCastRecovery?.sync();
-  window.BilikaraKtvRemote?.room(data.ktv_room);
+  window.BilikaraKtvRemote?.room(data.ktv_room, data.media_output);
   renderRemoteIdentity();
   renderCurrentItem(data.current_item, playbackMode);
   renderCurrentRatingButton(data.current_item);
@@ -10461,6 +10453,7 @@ function closeRescanForRecovery() {
   if (rescanDialog?.open) closeRescan();
 }
 document.getElementById("remote-rescan-close")?.addEventListener("click", closeRescan);
+if (rescanDialog) window.BilikaraExportGuard.bindBackdropDismiss(rescanDialog, () => true, closeRescan);
 rescanDialog?.addEventListener("cancel", event => {
   event.preventDefault();
   closeRescan();
@@ -10569,6 +10562,14 @@ function hideRemoteContextualInfo(wrap) {
   });
 }
 
+// A help bubble belongs to the icon. Its touch target is larger and reaches to
+// one side, so the bubble keeps the distance it has around a mouse target.
+function helpAnchorRect(button) {
+  const icon = button.querySelector?.(".contextual-info-glyph")?.getBoundingClientRect();
+  if (!icon?.width) return button.getBoundingClientRect();
+  return new DOMRect(icon.left - 7, icon.top - 7, icon.width + 14, icon.height + 14);
+}
+
 function positionRemoteContextualTooltip(wrap) {
   const button = wrap?.querySelector?.(".remote-info-button");
   const tooltip = remoteContextualTooltipForWrap(wrap);
@@ -10590,7 +10591,7 @@ function positionRemoteContextualTooltip(wrap) {
     window.innerHeight - viewportInset,
     (containerRect?.bottom ?? (window.innerHeight - viewportInset)) - (containerRect ? 8 : 0),
   );
-  const buttonRect = button.getBoundingClientRect();
+  const buttonRect = helpAnchorRect(button);
   const widthLimit = Math.min(320, Math.max(0, boundaryRight - boundaryLeft));
   tooltip.style.width = "max-content";
   tooltip.style.maxWidth = `${Math.round(widthLimit)}px`;
@@ -11382,8 +11383,6 @@ window.BilikaraCastRecovery?.install({
 // Buttons, programmatic close, cancel, native close and pagehide all end in
 // the close event; a rapid reopen keeps the layer (it is still open).
 elements.castRecoveryDialog?.addEventListener("close", () => remoteModalClosed("castRecovery"));
-if (elements.castRecoveryDialog) window.BilikaraExportGuard.bindBackdropDismiss(elements.castRecoveryDialog,
-  () => !elements.castRecoveryDialog.querySelector("[aria-busy='true']"));
 window.addEventListener("resize", positionDuplicateDialog);
 window.visualViewport?.addEventListener("resize", positionDuplicateDialog);
 window.visualViewport?.addEventListener("scroll", positionDuplicateDialog);

@@ -36,19 +36,21 @@ function fixture(initial={}) {
     getClientRects(){return this.hidden||this.parentElement?.hidden?[]:[{}];}
   }
   const root=new Node(),page=new Node(),errors=[],observers=new Set(),scanButton=new Node(),scanTool=new Node(),scans=[],created=[];
+  // Where the menu and Settings keep the switch, the delay setting and the check of this machine.
+  const places={heading:new Node(),tools:new Node(),pipeline:new Node()};
   root.parentElement=page;root.dataset.mediaOutput='settings';
   // The real #cast-open already owns local camera / Remote invitation /
   // authorization and connected management. The output component must reuse it.
   scanButton.closest=selector=>selector==='.cast-scan-tool'?scanTool:null;
   scanButton.addEventListener('click',()=>scans.push('existing-scan-flow'));
   root.querySelector('select').options=[new Node(),new Node()];root.querySelector('.media-output-mode').firstElementChild=new Node();
-  const context={BilikaraNativeOutput:{decoderKind:()=> 'mse'},document:{querySelectorAll:selector=>selector==='[data-media-output]'?[root]:[],getElementById:id=>id==='cast-open'?scanButton:null,createElement:()=>{const node=new Node();created.push(node);return node;}},getComputedStyle:()=>({visibility:'visible'}),
+  const context={BilikaraNativeOutput:{decoderKind:()=> 'mse'},document:{querySelectorAll:selector=>selector==='[data-media-output]'?[root]:[],querySelector:selector=>({'#cast-settings .cast-heading':places.heading,'#cast-settings .cast-menu-tools':places.tools})[selector]??null,getElementById:id=>({'cast-open':scanButton,'cast-pipeline-row':places.pipeline})[id]??null,createElement:()=>{const node=new Node();created.push(node);return node;}},getComputedStyle:()=>({visibility:'visible'}),
     MutationObserver:class{constructor(fn){this.fn=fn;}observe(){observers.add(this);}disconnect(){observers.delete(this);}}};
   context.window=context;vm.runInNewContext(readFileSync(new URL('../static/media-output.js',import.meta.url),'utf8'),context);
   const options={host:true,t:key=>key,onError:key=>errors.push(key),request:async()=>{throw Error('request failed');}};
   let data={...initial,media_output:{target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,offset_mode:'splice',busy:false,...initial.media_output}};
   const sync=patch=>{data={...data,...patch};context.BilikaraMediaOutput.sync(data,options);};sync();
-  return {root,page,options,errors,sync,scanButton,scans,created,setDecoder:kind=>{context.BilikaraNativeOutput=kind?{decoderKind:()=>kind}:undefined;},output:patch=>sync({media_output:{...data.media_output,...patch}}),
+  return {root,page,places,options,errors,sync,scanButton,scans,created,setDecoder:kind=>{context.BilikaraNativeOutput=kind?{decoderKind:()=>kind}:undefined;},output:patch=>sync({media_output:{...data.media_output,...patch}}),
     node:key=>root.querySelector(key),status:()=>root.querySelector('.media-output-status').textContent,
     fail:async()=>{await root.querySelector('.media-output-toggle').listeners.change();await new Promise(resolve=>setImmediate(resolve));},
     visibility:()=>{for(const observer of [...observers])observer.fn();}};
@@ -190,10 +192,9 @@ test('R8 14.3 an active standalone pipeline can still return to local without op
   const f=fixture(),requests=[];f.options.request=async(...args)=>requests.push(args);
   f.output({authorized:false,target:'native',status:'streaming'});
   const toggle=f.node('.media-output-toggle'),stop=f.node('.media-output-pipeline-test');
-  const header=f.node('.media-output-header');
-  assert.equal(stop.parentElement,header);
-  assert.deepEqual(header.childNodes.slice(-2),[stop,f.node('.media-output-targets')],
-    'the pipeline action precedes the DLNA label as an independent sibling');
+  assert.equal(stop.parentElement,f.places.pipeline,'the check of this machine is a setting');
+  assert.equal(f.node('.media-output-targets').parentElement,f.places.heading,'the switch stands beside the menu\'s title');
+  assert.equal(f.node('.media-output-mode').parentElement,f.places.tools,'the delay setting ends the row of tools');
   assert.equal(toggle.disabled,true);assert.equal(toggle.checked,false);
   assert.equal(stop.hidden,false);assert.equal(stop.textContent,'mediaOutput.pipelineStop');
   stop.click();stop.click();await new Promise(resolve=>setImmediate(resolve));

@@ -751,7 +751,7 @@ const elements = {
   presentationOutputStatus: document.getElementById("presentation-output-status"),
   presentationOutputSummary: document.getElementById("presentation-output-summary"),
   presentationOutputMeta: document.getElementById("presentation-output-meta"),
-  presentationStateDot: document.getElementById("presentation-state-dot"),
+  castOutputIcon: document.getElementById("cast-output-icon"),
   presentationDisplayList: document.getElementById("presentation-display-list"),
   presentationDisplayMap: document.getElementById("presentation-display-map"),
   presentationHostTargetSection: document.getElementById("presentation-host-target-section"),
@@ -1308,7 +1308,9 @@ function activeLocale() {
 
 function applyStaticI18n(root = document) {
   root.querySelectorAll("[data-i18n]").forEach((node) => {
-    setTextContent(node, t(node.dataset.i18n));
+    const text = t(node.dataset.i18n);
+    if (window.BilikaraHelpText?.isList(text) && node.closest(".cache-advanced-tooltip")) window.BilikaraHelpText.fill(node, text);
+    else setTextContent(node, text);
   });
   root.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
     node.setAttribute("placeholder", t(node.dataset.i18nPlaceholder));
@@ -2966,6 +2968,9 @@ function renderPresentationDisplayList() {
     ? state.presentationDisplayInfo.displays.filter(display => display && typeof display === "object") : [];
   const discovery = presentationDiscoveryStatus();
   list.dataset.discoveryStatus = discovery;
+  // Without support there is nothing to choose; the line above says so already.
+  const section = list.closest(".presentation-target-section");
+  if (section) section.hidden = discovery === "unsupported";
   const fragment = document.createDocumentFragment();
   for (const display of displays) {
     fragment.append(createPresentationDisplayOption(display));
@@ -3134,7 +3139,37 @@ if (typeof ResizeObserver === "function" && elements.presentationDisplayList) {
   }).observe(elements.presentationDisplayList);
 }
 
+// One icon stands for both outputs and shows what is going on; the button's
+// name says the same in words.
+const castOutputStateNames = Object.freeze({
+  off: "mediaOutput.status.notConnected",
+  ready: "cast.connected",
+  connecting: "display.presentationTransitioning",
+  casting: "mediaOutput.status.streaming",
+  screen: "display.dualOutputOn",
+  error: "mediaOutput.status.error",
+});
+function castOutputState() {
+  const output = state.data?.media_output, cast = state.data?.cast, session = state.presentationSession;
+  const recovering = Boolean(cast?.auto_reconnect) || ["recovering", "waiting_network"].includes(cast?.phase);
+  if (output?.target === "purek" || (output?.requested_target === "purek" && output.status === "waiting")) {
+    if (recovering || ["starting", "stopping", "probing"].includes(output.status)) return "connecting";
+    return ["error", "unsupported"].includes(output.status) ? "error" : "casting";
+  }
+  const screen = !session || session.mode === "networkRenderer" ? "inactive" : session.phase;
+  if (screen === "active") return "screen";
+  if (screen !== "inactive" || recovering || cast?.phase === "connecting") return "connecting";
+  return cast?.connected ? "ready" : "off";
+}
+function renderCastOutputIcon() {
+  const value = castOutputState();
+  setElementAttribute(elements.castOutputIcon, "data-output-state", value);
+  setElementAttribute(elements.presentationSettingsToggle, "aria-label",
+    `${t("display.outputTitle")} · ${t(castOutputStateNames[value])}`);
+}
+
 function renderPresentationOutputControl() {
+  renderCastOutputIcon();
   const settings = elements.presentationSettings;
   const button = elements.presentationOutputButton;
   const status = elements.presentationOutputStatus;
@@ -3250,12 +3285,6 @@ function renderPresentationOutputControl() {
     button.removeAttribute("aria-busy");
   }
   setClassToggle(settings, "is-active", session.phase === "active");
-  setClassToggle(elements.presentationStateDot, "is-active", session.phase === "active");
-  setClassToggle(
-    elements.presentationStateDot,
-    "is-connecting",
-    session.phase === "activating" || session.phase === "recovering",
-  );
   setClassToggle(elements.presentationRefreshButton, "is-loading", state.presentationDisplayBusy);
   if (elements.presentationRefreshButton) {
     elements.presentationRefreshButton.disabled = discovery === "unsupported" || state.presentationDisplayBusy
@@ -5272,7 +5301,9 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
 
 function normalizeHostWorkspaceName(value, fallback = "queue") {
   const candidate = String(value || "").trim().toLowerCase();
-  return ["queue", "history", "request", "random", "users", "tools", "settings"].includes(candidate)
+  // Earlier versions remembered a separate tools page.
+  if (candidate === "tools") return "settings";
+  return ["queue", "history", "request", "random", "users", "settings"].includes(candidate)
     ? candidate
     : fallback;
 }
@@ -5283,7 +5314,6 @@ const hostWorkspaceRailOrder = Object.freeze([
   "request",
   "random",
   "users",
-  "tools",
   "settings",
 ]);
 
@@ -11544,6 +11574,14 @@ const cacheAdvancedInfoLeaveDelayMs = 90;
 let cacheAdvancedInfoHoverTimer = null;
 let cacheAdvancedInfoLeaveTimer = null;
 
+// A help bubble belongs to the icon. Its touch target is larger and reaches to
+// one side, so the bubble keeps the distance it has around a mouse target.
+function helpAnchorRect(button) {
+  const icon = button.querySelector?.(".contextual-info-glyph")?.getBoundingClientRect();
+  if (!icon?.width) return button.getBoundingClientRect();
+  return new DOMRect(icon.left - 7, icon.top - 7, icon.width + 14, icon.height + 14);
+}
+
 function positionContextualTooltip(info) {
   const button = info?.querySelector?.(".cache-advanced-info-button, [data-contextual-info-anchor]");
   const tooltip = info?.querySelector?.(".cache-advanced-tooltip");
@@ -11564,7 +11602,7 @@ function positionContextualTooltip(info) {
     window.innerHeight - viewportInset,
     boundaryRect?.bottom ?? (window.innerHeight - viewportInset),
   );
-  const buttonRect = button.getBoundingClientRect();
+  const buttonRect = helpAnchorRect(button);
   tooltip.style.width = "max-content";
   tooltip.style.maxWidth = `${Math.round(Math.min(320, Math.max(0, boundaryRight - boundaryLeft)))}px`;
   const width = tooltip.offsetWidth;
@@ -18829,7 +18867,7 @@ function networkOutputOwnsPlayback() {
 function syncMediaOutputComponents() {
   window.BilikaraMediaOutput?.sync(state.data, {host:true,t,
     request:(...args)=>window.BilikaraCast?.requestOutput?.(...args) || apiPost(...args),
-    openManagement:()=>{state.presentationSettingsOpen=false;syncPresentationPanelVisibility();window.BilikaraCast?.show();},
+    openManagement:()=>window.BilikaraCast?.show("scan"),
     // Rejects when the state cannot be reread, so the caller can say so.
     refresh:()=>fetchState(),
     bindHelp:bindHostContextualInfo,
@@ -18849,6 +18887,7 @@ function syncMediaOutputComponents() {
     },
   });
   window.BilikaraCastRecovery?.sync();
+  syncCastPreferences();
 }
 
 function holdLocalPlaybackForNetworkOutput() {
@@ -23056,6 +23095,12 @@ function handleEarMonitorHostKeydown(event) {
   setEarMonitorHostEnabled(event);
 }
 
+// The settings group shows as soon as one of its rows does.
+function syncCastPreferences() {
+  const card = document.getElementById("cast-preferences-card");
+  if (card) card.parentElement.hidden = [...card.children].every(row => row.hidden);
+}
+
 function renderEarMonitorHostSetting() {
   const group = document.getElementById("ear-monitor-host-settings");
   const toggle = document.getElementById("ear-monitor-host-toggle");
@@ -23066,6 +23111,7 @@ function renderEarMonitorHostSetting() {
     toggle.addEventListener("keydown", handleEarMonitorHostKeydown);
     earMonitorHostBoundControls.add(toggle);
   }
+  syncCastPreferences();
   const enabled = state.data?.player_settings?.ear_monitor_enabled !== false;
   toggle.checked = enabled;
   toggle.setAttribute("aria-checked", String(enabled));
@@ -25699,7 +25745,7 @@ document.addEventListener("click", (event) => {
   const presentationClickPath = typeof event.composedPath === "function" ? event.composedPath() : [];
   const clickedInsidePresentationSettings = presentationClickPath.includes(
     elements.presentationSettings,
-  ) || Boolean(event.target.closest("#presentation-settings"));
+  ) || Boolean(event.target.closest("#presentation-settings, #cast-modal"));
   if (state.presentationSettingsOpen && !clickedInsidePresentationSettings) {
     state.presentationSettingsOpen = false;
     syncPresentationPanelVisibility();

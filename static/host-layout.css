@@ -547,7 +547,10 @@ html[data-host-platform="android"][data-host-layout="portrait"] .android-page-he
   top: 0;
   -webkit-text-fill-color: currentColor;
 }
-html[data-host-layout="portrait"] .android-page-heading > .android-settings-back { grid-area: 1 / 1; justify-self: start; }
+/* Settings: a square Back beside the page title, on the title axis of the other pages. */
+html[data-host-layout="portrait"] .android-page-heading.has-page-back { grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; }
+html[data-host-layout="portrait"] .android-page-heading > .android-settings-back { grid-area: 1 / 1; }
+html[data-host-layout="portrait"] .android-page-heading.has-page-back > .host-peer-heading { grid-column: 2; }
 html[data-host-layout="portrait"] .android-page-heading[hidden] { display: none; }
 /* My/Settings move their original heading nodes and divider with the body.
    These temporary layers contain no player or duplicated controls. */
@@ -973,9 +976,6 @@ html[data-host-layout="portrait"] .topbar :is(#remote-mini-trigger, #presentatio
   height: 44px;
   padding: 0;
 }
-html[data-host-layout="portrait"] .topbar #presentation-settings-toggle {
-  width: var(--host-compact-status-width);
-}
 html[data-host-layout="portrait"] .topbar :is(.control-label, .remote-mini-qr-wrap, .service-mode-summary, .cache-chip-meta) { display: none; }
 html[data-host-layout="portrait"] .topbar .global-action-icon { display: block; width: 24px; height: 24px; flex: none; }
 html[data-host-layout="portrait"] .request-subview-tabs[hidden] { display: none; }
@@ -1001,9 +1001,8 @@ html[data-host-layout="portrait"] #cache-usage-row {
 }
 html[data-host-layout="portrait"] #cache-usage-row .cache-panel-side { min-width: 0; }
 @media (max-width: 359px) {
-  /* At 320px, the full Japanese usage line and 30px compact tool fit with a
-     6px gutter. Override the slot's generic row gap without changing row-gap,
-     tool padding or any other cache row. */
+  /* At 320px, the full Japanese usage line and the pill fit with a 6px gutter.
+     No other cache row changes. */
   html[data-host-layout="portrait"] #android-settings-slot #cache-usage-row { column-gap: 6px; }
 }
 html[data-host-layout="portrait"] .bbdown-login-hover-label { display: none; }
@@ -1021,13 +1020,16 @@ html[data-host-layout="portrait"] .android-settings-back {
   align-items: center;
   justify-content: center;
   flex: none;
+  width: 44px;
+  height: 44px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: 14px;
   font: inherit;
   color: var(--ink);
   background: var(--btn-secondary-bg);
+  box-shadow: none;
 }
 .android-dock-short-label { display: none; }
 html[data-host-layout="portrait"] .android-host-dock svg { flex: 0 0 24px; min-width: 24px; min-height: 24px; }
@@ -1059,7 +1061,6 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-dis
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags.has-request-session-user-notice > .request-session-user-notice { grid-row: 2; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags.has-request-session-user-notice > :is(.tag-browser-tags, [data-d1-browse-results]) { grid-row: 3; }
 html[data-host-layout="portrait"] .settings-workspace-head .host-peer-heading { display: grid; gap: 3px; }
-html[data-host-layout="portrait"] .android-settings-back { gap: 6px; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) #android-fullscreen-remote-button > svg { width: 20px; height: 20px; }
 /* Contextual headers live above the card, leaving one bounded content track. */
 html[data-host-layout="portrait"] :is(.request-search-view, .request-discover-view, .request-sources-view) {
@@ -1330,13 +1331,12 @@ html[data-host-layout="portrait"] .settings-section-card > .settings-requester-g
    subrow stays hidden; two visible subrows keep the ordinary 12px spacing. */
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.cache-panel-subrow { padding-bottom: 0; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-subrow:not([hidden]) ~ .cache-panel-subrow { padding-top: 12px; }
-/* Both device headings use the row height of their info trigger so each sits
-   the same distance above its controls. */
-html[data-host-layout="portrait"] #cast-settings > .settings-section-heading,
-html[data-host-layout="portrait"] #ear-monitor-host-settings > .settings-section-heading {
-  display: flex;
-  align-items: center;
-  min-height: var(--info-target);
+/* Touch: the heading row brings the room above and below its text itself. */
+@media (hover: none), (pointer: coarse) {
+  html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.diagnostic-panel-row {
+    padding-top: var(--info-heading-inset);
+    row-gap: var(--info-heading-gap);
+  }
 }
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
   margin: 0;

@@ -132,6 +132,65 @@ test('Manage rows retain identity, preference conflicts retry once, and pending 
   assert.equal(await page.locator('#cast-error').isVisible(),false);
 });
 
+test('the device list and the scan view are separate, and arrow keys change between them',async t=>{
+  const page=await openManage(t),list=page.locator('#cast-device-list'),scan=page.locator('#ktv-host-assistance');
+  const shown=async()=>[await list.isVisible(),await scan.isVisible(),await page.locator('[data-cast-view][aria-selected="true"]').getAttribute('id'),await page.locator('#cast-body').getAttribute('aria-labelledby')];
+  assert.deepEqual(await shown(),[true,false,'cast-view-devices','cast-view-devices']);
+  await page.locator('#cast-view-devices').focus();await page.keyboard.press('ArrowRight');
+  assert.deepEqual(await shown(),[false,true,'cast-view-scan','cast-view-scan']);
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'cast-view-scan');
+  assert.equal(await page.locator('#cast-dlna-entry').isVisible(),true,'an address can be entered in both views');
+  await page.keyboard.press('Home');
+  assert.deepEqual(await shown(),[true,false,'cast-view-devices','cast-view-devices']);
+  // A connection that begins is shown in the list.
+  await page.locator('#cast-view-scan').click();
+  await page.evaluate(()=>fixture.update({cast:{phase:'connecting',busy:true}}));
+  assert.equal((await shown())[2],'cast-view-devices');
+});
+
+test('the actions of the list are pills of one size at its right edge, in every theme',async t=>{
+  for(const platform of ['desktop','android']){
+    const page=await openManage(t,{platform,width:360});
+    await page.evaluate(()=>fixture.update({cast:{authorization_required:[{device_key:'gated',address:'192.168.0.5:1234'}]}}));
+    for(const theme of ['light','dark','blue']){
+      const look=await page.evaluate(async theme=>{
+        document.documentElement.dataset.theme=theme;
+        await Promise.allSettled(document.getAnimations().map(a=>a.finished));
+        return [...document.querySelectorAll('#cast-discover,[data-cast-connect],[data-cast-gated-scan]')].map(n=>{
+          const r=n.getBoundingClientRect(),s=getComputedStyle(n),hit=getComputedStyle(n,'::before');
+          return {right:r.right,look:[r.height,s.borderRadius,s.fontSize,s.fontWeight,s.backgroundColor,s.color,s.borderTopWidth],hit:r.height-2*(parseFloat(hit.top)||0)};
+        });
+      },theme);
+      assert.equal(look.length,4);
+      for(const item of look){assert.deepEqual(item.look,look[0].look,theme);assert.ok(Math.abs(item.right-look[0].right)<=1,JSON.stringify(look));assert.ok(item.hit>=44,'touch target');}
+      assert.deepEqual(look[0].look.slice(0,4),[32,'999px','14px','400']);
+    }
+  }
+});
+
+test('one device at a time shows its options, each choice with its own help',async t=>{
+  const page=await openManage(t),row=device=>page.locator(`[data-cast-device="${device}"]`);
+  const open=()=>page.evaluate(()=>[...document.querySelectorAll('[data-cast-device]')].map(n=>[n.dataset.castDevice,n.querySelector('.cast-device-toggle').getAttribute('aria-expanded'),n.querySelector('.cast-device-options').getClientRects().length>0]));
+  assert.deepEqual(await open(),[['one','true',true],['two','false',false]]);
+  await row('two').locator('.cast-device-toggle').click();
+  assert.deepEqual(await open(),[['one','false',false],['two','true',true]]);
+  assert.equal(await row('two').locator('.cast-device-summary > span').first().innerText(),`${dictionary.zh['cast.mode.auto']} · ${dictionary.zh['cast.picture.pure']}`);
+  for(const [key,label] of [['cast.delivery.help','cast.delivery'],['cast.picture.help','cast.picture']]){
+    const help=row('two').locator(`[data-cast-help="${key}"]`),bubble=page.locator('#'+await help.getAttribute('aria-describedby'));
+    assert.ok((await help.getAttribute('aria-label')).startsWith(dictionary.zh[label]));
+    const lines=await bubble.evaluate(n=>[...n.querySelectorAll('.help-item')].map(item=>[getComputedStyle(item).display,item.querySelector('strong').textContent,item.textContent]));
+    assert.equal(lines.length,3,'one line per choice');
+    assert.ok(lines.every(([display,name,text])=>display==='block'&&text.startsWith(name)&&text.length>name.length),JSON.stringify(lines));
+    assert.equal(lines.map(line=>line[2]).join('\n'),dictionary.zh[key]);
+  }
+  assert.equal(await page.evaluate(()=>fixture.calls.length),0,'looking at the options changes nothing');
+  await row('two').locator('.cast-device-toggle').click();
+  assert.deepEqual(await open(),[['one','false',false],['two','false',false]]);
+  // The connected device opens by itself.
+  await page.evaluate(()=>fixture.update({cast:{phase:'active',connected:true,selected:'two'},purek:{connected:true}}));
+  assert.deepEqual(await open(),[['one','false',false],['two','true',true]]);
+});
+
 test('a manual description authorization refusal keeps scan available and explains the next step',async t=>{
   const page=await openManage(t,{platform:'ios'});
   const before=await page.evaluate(()=>fixture.calls.length);
@@ -143,17 +202,19 @@ test('a manual description authorization refusal keeps scan available and explai
   assert.ok(message);
   assert.equal(await page.locator('#cast-status').innerText(),message);
   assert.match(await page.locator('#cast-error').innerText(),/二维码/);
-  assert.equal(await page.locator('#ktv-host-local-scan').getAttribute('hidden'),null);
   assert.equal(await page.evaluate(()=>fixture.calls.length),before,'a refused description does not initiate another request');
+  await page.locator('#cast-view-scan').click();
+  assert.equal(await page.locator('#ktv-host-local-scan').getAttribute('hidden'),null);
 });
 
 test('iOS can reopen the camera from the scanner surface while the dialog entry is disabled',async t=>{
   const page=await openManage(t,{platform:'ios',width:390,height:844,realScanner:true});
   await page.locator('#cast-close').click();
   await page.evaluate(()=>fixture.update({purek:{room_name:'Fixture room',room_kind:'home',connection_type:'purek'}}));
-  await page.locator('#cast-open').click();
   await page.evaluate(()=>fixture.update({cast:{phase:'connecting'},purek:{busy:true}}));
   assert.equal(await page.locator('#cast-open').isDisabled(),true);
+  // The scan view itself, without the entry that starts its camera.
+  await page.evaluate(()=>BilikaraCast.show('scan'));
   const scanner=page.locator('#ktv-host-scan-view');
   await scanner.scrollIntoViewIfNeeded();
   const capture=scanner.locator('.ktv-scan-capture');
@@ -478,12 +539,12 @@ test('connection preserves physical output; the output switch reserves native ow
   await idle(page,'[data-cast-connect="one"]');
   assert.equal(await page.evaluate(()=>state.presentationSession.mode),'localDualScreen');
   await page.locator('#cast-close').click();
-  await page.locator('[data-media-output="settings"] .media-output-targets').click();
+  await page.locator('#cast-settings .media-output-targets').click();
   await page.waitForFunction(()=>!BilikaraMediaOutput.busy());
   assert.equal(await page.evaluate(()=>fixture.calls.length),1,'physical display must be closed explicitly before changing output');
   assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),dictionary.zh['mediaOutput.closeDisplay']);
   await page.evaluate(()=>fixture.finishPhysical());
-  await page.locator('[data-media-output="settings"] .media-output-targets').click();
+  await page.locator('#cast-settings .media-output-targets').click();
   await page.waitForFunction(()=>fixture.calls.some(c=>c.path==='/api/player/output'));
   assert.equal(await page.locator('#cast-open').isDisabled(),true,'connection actions cannot race pending output admission');
   assert.deepEqual(await page.evaluate(()=>fixture.calls.slice(-2)),[{native:'set_network_presentation',args:{active:true,generation:2}},{path:'/api/player/output',payload:{target:'purek',experimental:true}}]);
@@ -671,7 +732,7 @@ test('temporary preferences and Manage geometry remain stable at 700/360/320px i
       const text=range.getBoundingClientRect(),box=n.getBoundingClientRect();
       return [box.height,s.fontSize,s.fontWeight,text.top>=box.top-.5&&text.bottom<=box.bottom+.5];
     }),[32,'14px','400',true]);
-    for(const selector of ['[data-cast-connect="one"]','[data-cast-device="one"] [data-cast-compatibility-test]'])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),44);
+    for(const [selector,height] of [['[data-cast-connect="one"]',32],['[data-cast-device="one"] [data-cast-compatibility-test]',44]])assert.equal(await page.locator(selector).evaluate(n=>n.getBoundingClientRect().height),height);
     assert.equal(await row.locator('.cast-modes').evaluate(n=>n.getBoundingClientRect().height),48);
     const geometry=await page.locator('.cast-card').evaluate(n=>{
       const card=n.getBoundingClientRect(),close=n.querySelector('#cast-close').getBoundingClientRect(),title=getComputedStyle(n.querySelector('h2'));
@@ -719,13 +780,14 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
   const card = page.locator('#cast-settings');
   assert.equal(await card.getByRole('button',{name:dictionary.zh['cast.manage'],exact:true}).count(), 1);
   const connection=card.locator('.cast-heading #ktv-host-room-status');
-  const activity=card.locator('.cast-settings-card [data-media-output="settings"] .media-output-status');
-  assert.equal(await connection.isVisible(),true);
-  assert.equal(await connection.innerText(),dictionary.zh['cast.connected']);
+  const activity=card.locator('.media-output-status');
+  // One state at a time: what the output does replaces the plain connection.
+  assert.equal(await connection.isVisible(),false);
+  assert.equal(await card.locator('#cast-output-name').innerText(),'Living room');
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.streaming']);
   await page.evaluate(()=>fixture.update({media_output:{status:'error',last_error:'purek_output_codec'}}));
-  assert.equal(await connection.innerText(),dictionary.zh['cast.connected']);
+  assert.equal(await connection.isVisible(),false);
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.error']);
   const error=card.locator('#cast-info .media-output-error');
@@ -1216,8 +1278,8 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   const page=await openManage(t,{language});
   // A usable decoder makes next's pipeline test action available in settings.
   await page.evaluate(()=>{window.BilikaraNativeOutput={decoderKind:()=>'mse'};render();});
-  const button=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
-  const line=page.locator('[data-media-output="settings"] .media-output-pipeline-check');
+  const button=page.locator('#cast-pipeline-row .media-output-pipeline-test');
+  const line=page.locator('#cast-pipeline-row .media-output-pipeline-check');
   assert.equal(await button.isVisible(),true);
   assert.equal(await line.isVisible(),false);
   const text=dictionary[language];
@@ -1225,7 +1287,7 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.running']);
   assert.equal(await line.isVisible(),true);
   assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
-    await page.locator('[data-media-output="settings"] .media-output-status').evaluate(node=>getComputedStyle(node).color));
+    await page.locator('#cast-settings .media-output-status').evaluate(node=>getComputedStyle(node).color));
   await page.evaluate(()=>fixture.update({cast:{pipeline_running:false,pipeline_result:{ok:true,first_byte:true,sample_b:'verified'}}}));
   assert.equal(await line.isVisible(),false);
   assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),text['mediaOutput.pipelineCheck.passed']);
@@ -1256,7 +1318,7 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   assert.equal(await button.isVisible(),true);
   assert.equal(await line.isVisible(),false);
   assert.equal(await line.textContent(),'');
-  assert.equal((await page.locator('[data-media-output="settings"]').innerText()).includes(text['cast.error.cast_cancelled']),false);
+  assert.equal((await page.locator('#cast-settings').innerText()).includes(text['cast.error.cast_cancelled']),false);
 });
 
 test('Host can confirm a scanned web handoff while casting without calling Pure K or replacing the output', async t => {
@@ -1358,7 +1420,7 @@ test('pipeline feedback distinguishes prerequisites, cancellation and failures, 
   });
   const result=page.locator('.media-output-pipeline-check');
   assert.equal(await result.innerText(),dictionary.en['mediaOutput.pipelineCheck.running']);
-  const stop=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
+  const stop=page.locator('#cast-pipeline-row .media-output-pipeline-test');
   assert.equal(await stop.innerText(),dictionary.en['mediaOutput.pipelineStop']);
   assert.ok(await stop.evaluate(button=>button.offsetWidth<button.parentElement.clientWidth));
   const update=(running,result)=>page.evaluate(({running,result})=>fixture.update({cast:{pipeline_running:running,pipeline_result:result}}),{running,result});

@@ -55,9 +55,12 @@
 .media-output-handoff-error {color:var(--danger-btn-color, var(--red));}
 .media-output-handoff-actions {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
 .media-output-handoff-actions > button {max-width:100%;white-space:normal;line-height:1.2;}
-.media-output-mode {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;min-width:0;}
-.media-output-mode > span:first-child {color:var(--muted);font-size:12px;line-height:1.4;}
-.media-output-mode select {width:100%;}
+/* Caption and help, then a field as wide as its longest choice at the end. */
+.media-output-mode {display:flex;align-items:center;min-width:0;}
+.media-output-mode > label {min-width:0;color:var(--muted);font-size:12px;font-weight:700;line-height:1.4;}
+.media-output-mode > :is(.cache-advanced-info,.info-trigger-wrap) {flex:none;}
+.media-output-mode > .runtime-settings-select-shell {flex:none;width:auto;max-width:100%;margin-inline-start:auto;}
+.media-output-mode select {width:auto;max-width:100%;}
 [data-media-output-latency] {font-size:13px;line-height:1.45;}
 @media (hover:hover) and (pointer:fine) {
   [data-ui-client="host"] .media-output-card button:not(.media-output-help):not(.settings-tool-button):not(:disabled):hover {border-color:var(--accent);transform:translateY(-1px);}
@@ -65,11 +68,13 @@
 }
 @media (prefers-reduced-motion:reduce) {.media-output-card button,.media-output-card select {transition:none;transform:none !important;}}
 
-[data-media-output="console"] {grid-column:1 / -1;grid-row:3;justify-self:stretch;width:100%;padding:0;border:0;background:transparent;}
-[data-media-output="console"] .media-output-heading {display:none;}
+/* The player page only says what needs attention; the switch is in the menu. */
+.stage-output-notice {grid-column:1 / -1;grid-row:3;margin:0;color:var(--accent-text);font-size:13px;line-height:1.45;overflow-wrap:anywhere;}
+.stage-output-notice[hidden] {display:none;}
 
 /* Keep the mounted Web split pair and DSP graph for a reversible mode change. */
 #player-frame.has-native-output > :is(video:not(.native-output-video),audio) {visibility:hidden;pointer-events:none;}
 #player-frame > .native-output-video {position:absolute;inset:0;width:100%;height:100%;object-fit:contain;}
 
 #player-frame > .native-output-video[hidden] {display:none !important;}
+.cache-advanced-tooltip > .media-output-note:not([hidden]) {margin-top:6px;}

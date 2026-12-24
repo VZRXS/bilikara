@@ -7,7 +7,8 @@ import {chromium} from 'playwright';
 export const read=name=>readFileSync(new URL(`../static/${name}`,import.meta.url),'utf8');
 export const dictionary=JSON.parse(read('i18n.json')).languages;
 const html=read('index.html');
-const settings=html.slice(html.indexOf('<section class="settings-section cast-settings"'),html.indexOf('</section>',html.indexOf('id="cast-settings"'))+10);
+const section=id=>html.slice(html.lastIndexOf('<section',html.indexOf(`id="${id}"`)),html.indexOf('</section>',html.indexOf(`id="${id}"`))+10);
+const settings=section('cast-settings')+section('cast-preferences');
 const modal=html.slice(html.indexOf('<div class="selection-modal hidden" id="cast-modal"'),html.indexOf('<script src="/part-selector.js"'));
 export function appSection(start,end){const app=read('app.js'),a=app.indexOf(start),b=app.indexOf(end,a);assert.ok(a>=0&&b>a,start);return app.slice(a,b);}
 
@@ -45,7 +46,7 @@ export async function installCameraFixture(page,cameraQr=''){
   },cameraQr);
 }
 
-export async function openManage(t,{width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true,realScanner=false,cameraQr=''}={}){
+export async function openManage(t,{width=700,height=800,language='zh',platform='desktop',selfTest=false,hasTouch=true,realScanner=false,cameraQr='',view=realScanner||cameraQr?'scan':'devices'}={}){
   const browser=await chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required']});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width,height},hasTouch});
@@ -95,6 +96,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
       native(){window.tauriInvoke=()=>async(command,args)=>{calls.push({native:command,args});return {mode:args.active?'networkRenderer':'singleScreen',phase:args.active?'active':'inactive',generation:args.generation+1};};},
     };
   },{dictionary,language,selfTest});
+  await page.addScriptTag({content:read('help-text.js')});
   await page.addScriptTag({content:read('media-output.js')});
   await page.addScriptTag({content:read('cast-self-test.js')});
   await page.addScriptTag({content:appSection('function syncMediaOutputComponents()', 'function holdLocalPlaybackForNetworkOutput()')+'\nwindow.syncOutput=syncMediaOutputComponents;'});
@@ -105,9 +107,14 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   await page.addScriptTag({content:read('ktv-scanner.js')});
   if(!realScanner)await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
   await page.addScriptTag({content:appSection('function recordHostDiagnosticError(', 'function setAppMessage(')});
+  await page.addScriptTag({content:appSection('function syncCastPreferences()','function renderEarMonitorHostSetting()')});
+  // This Host scanned a code last time, so the dialog opens at the scanner.
+  await page.evaluate(()=>{const kept=new Map([['bilikara.cast.view','scan']]);Object.defineProperty(window,'localStorage',{configurable:true,value:{getItem:key=>kept.get(key)??null,setItem:(key,value)=>{kept.set(key,String(value));}}});});
   await page.addScriptTag({content:read('cast-ui.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
   await page.locator('#cast-open').click();
+  // The list with the first receiver's options open, or the scan view.
+  if(view==='devices'){await page.locator('#cast-view-devices').click();await openOptions(page,'one');}
   await page.waitForFunction(()=>!document.getElementById('cast-open').hasAttribute('aria-busy'));
   await page.locator('#cast-modal').evaluate(async modal=>{
     await Promise.all(modal.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));
@@ -115,4 +122,8 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   return page;
 }
 
+export async function openOptions(page,device){
+  const toggle=page.locator(`[data-cast-device="${device}"] .cast-device-toggle`);
+  if(await toggle.count()&&await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+}
 export async function idle(page,selector){await page.waitForFunction(selector=>!document.querySelector(selector).hasAttribute('aria-busy'),selector);}

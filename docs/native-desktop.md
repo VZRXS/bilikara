@@ -1763,9 +1763,8 @@ Host permission (`player_settings.ear_monitor_enabled`, default true). It also
 covers browser restrictions, demand-driven AAC conversion, the independent
 256 MiB `.ear` storage budget and anonymous diagnostic-package fields.
 
-The desktop **Tools & Devices** rail destination shows **LAN ear monitor →
-Allow LAN ear monitoring**. Phone Host puts the same section at the top of
-**My → Settings**, keeping its five primary dock entries.
+**Settings → Casting and headphones** holds **Allow LAN guide vocal** on every
+Host; phones reach Settings from **My**.
 Only Host may change the permission through `POST /api/ear-monitor/settings`;
 Remote clients consume the dedicated LAN interfaces and the capability flag.
 See the service contract for shutdown/lease behavior and current error codes.

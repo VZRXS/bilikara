@@ -221,7 +221,7 @@ test('Android semantic headings retain no visual track and tools keep their role
     await page.locator('[data-android-page="playback"]').click();
     assert.equal(await page.locator('#presentation-settings').evaluate(n => Boolean(n.closest('.topbar'))), true);
     assert.equal((await page.locator('#presentation-settings-toggle').boundingBox()).height, 44);
-    assert.equal((await page.locator('#presentation-settings-toggle').boundingBox()).width, 60);
+    assert.equal((await page.locator('#presentation-settings-toggle').boundingBox()).width, 44, 'without a dot it is as wide as its neighbor');
     assert.equal((await page.locator('#remote-mini-trigger').boundingBox()).width, 44);
     await page.locator('#presentation-settings-toggle').click();
     assert.equal(await page.locator('#presentation-settings-toggle').getAttribute('aria-expanded'), 'true');

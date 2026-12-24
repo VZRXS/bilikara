@@ -71,7 +71,7 @@
   tools.before(toolsAnchor);
   // Reuse the live desktop headings (including queue counts and translations).
   // Only their position changes; restore them before returning to desktop.
-  const headingPositions = ["workspace-queue-heading", "workspace-history-heading", "workspace-request-heading", "workspace-users-heading", "android-my-title"]
+  const headingPositions = ["workspace-queue-heading", "workspace-history-heading", "workspace-request-heading", "workspace-users-heading", "workspace-settings-heading", "android-my-title"]
     .map(id => {
       const heading = byId(id).parentElement;
       const anchor = document.createComment("desktop workspace heading position");
@@ -127,15 +127,6 @@
     head.before(anchor);
     return {head, anchor, view: head.parentElement.dataset.requestPanel};
   });
-  // One live set of device controls: desktop owns a Tools workspace; phone
-  // My places the same sections after runtime controls and before Settings.
-  const deviceSections = Array.from(byId("host-device-tools").children, section => {
-    const anchor = document.createComment("desktop device section position");
-    section.before(anchor);
-    return { section, anchor };
-  });
-  const phoneToolsAnchor = document.createComment("phone device tools position");
-  byId("android-open-settings").before(phoneToolsAnchor);
   const cacheSettings = byId("cache-settings");
   const cacheAnchor = document.createComment("desktop cache settings position");
   cacheSettings.before(cacheAnchor);
@@ -295,7 +286,7 @@
     const headingId = page === "queue" ? `workspace-${state.activeHostWorkspace}-heading`
       : page === "request" ? "workspace-request-heading"
       : page === "users" ? "workspace-users-heading"
-      : myHome ? "android-my-title" : "";
+      : myHome ? "android-my-title" : page === "my" ? "workspace-settings-heading" : "";
     for (const entry of headingPositions) {
       if (entry.id === headingId) {
         if (entry.heading.parentElement !== pageHeading) pageHeading.append(entry.heading);
@@ -307,12 +298,13 @@
       } else if (entry.anchor.nextSibling !== entry.toolbar) entry.anchor.after(entry.toolbar);
     }
     const settingsPage = page === "my" && settings;
-    pageHeading.classList.toggle("has-page-actions", page === "queue" || settingsPage);
+    pageHeading.classList.toggle("has-page-actions", page === "queue");
+    pageHeading.classList.toggle("has-page-back", settingsPage);
     tools.classList.toggle("is-title-only", page !== "queue" && page !== "request" && !settingsPage);
     if (settingsPage) {
       if (settingsBack.parentElement !== pageHeading) pageHeading.prepend(settingsBack);
     } else if (settingsBackAnchor.nextSibling !== settingsBack) settingsBackAnchor.after(settingsBack);
-    pageHeading.hidden = !headingId && !settingsPage;
+    pageHeading.hidden = !headingId;
     tools.hidden = queueTabs.hidden && requestTabs.hidden;
     for (const button of dock.querySelectorAll("[data-android-page]")) {
       if (button.dataset.androidPage === page) button.setAttribute("aria-current", "page");
@@ -342,7 +334,8 @@
   }
 
   function navigationHeader(openSettings) {
-    return {node: openSettings ? settingsBack : headingPositions.find(entry => entry.id === "android-my-title").heading,
+    const title = headingPositions.find(entry => entry.id === (openSettings ? "workspace-settings-heading" : "android-my-title")).heading;
+    return {nodes: openSettings ? [settingsBack, title] : [title],
       page: openSettings ? "settings" : "my", bounds: pageHeading.getBoundingClientRect(), className: pageHeading.className};
   }
 
@@ -359,7 +352,9 @@
   function mountNavigationHeaders(headers, bounds, interactive = false) {
     const bar = pageHeading.closest(".topbar"), barBounds = bar.getBoundingClientRect();
     const hidden = pageHeading.hidden, previous = root.dataset.hostNavigationTransition;
-    const positions = headers.map(({node}) => ({node, parent: node.parentNode, next: node.nextSibling, hidden: node.hidden}));
+    // Last first, so that each node finds its former neighbor in place again.
+    const positions = headers.flatMap(({nodes}) => nodes).reverse()
+      .map(node => ({node, parent: node.parentNode, next: node.nextSibling, hidden: node.hidden}));
     const frames = headers.map((header, index) => {
       const frame = document.createElement("div");
       frame.className = "mobile-navigation-header";
@@ -372,11 +367,11 @@
         width: `${bounds[index].width}px`, height: `${barBounds.height}px`, zIndex: String(index+1)});
       const content = document.createElement("div");
       content.className = header.className;
-      content.classList.toggle("has-page-actions", header.page === "settings");
+      content.classList.toggle("has-page-back", header.page === "settings");
       Object.assign(content.style, {position: "absolute", left: `${header.bounds.left-bounds[index].left}px`,
         top: `${header.bounds.top-barBounds.top}px`, width: `${header.bounds.width}px`, margin: "0"});
-      header.node.hidden = false;
-      content.append(header.node); frame.append(content);
+      header.nodes.forEach(node => { node.hidden = false; });
+      content.append(...header.nodes); frame.append(content);
       const divider = document.createElement("div");
       divider.className = "mobile-navigation-divider";
       Object.assign(divider.style, {left: `${header.bounds.left-bounds[index].left}px`, width: `${header.bounds.width}px`});
@@ -497,11 +492,11 @@
     if (target === "request") requestView = workspace;
     if (!portrait) {
       page = target;
-      settings = target === "my" && workspace !== "tools";
+      settings = target === "my";
       saveRoute(true);
       return;
     }
-    navigate(target, {openSettings: target === "my" && workspace !== "tools"});
+    navigate(target, {openSettings: target === "my"});
   }
 
   // Android phone page titles: when the space beside the actions and complete
@@ -640,7 +635,6 @@
     if (root.dataset.hostLayout && next === portrait) return;
     if (state.requestWorkspaceExpansion) closeExpandedRequestWorkspace({ restoreFocus: false });
     const focused = document.activeElement;
-    const focusedDeviceSection = deviceSections.some(entry => entry.section.contains(focused));
     const selection = focused && typeof focused.selectionStart === "number"
       ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     const scrolls = Array.from(document.querySelectorAll(".host-workspace-panel, .settings-workspace-body, #cache-panel, .android-my-scroll"))
@@ -668,7 +662,6 @@
       for (const property of ["position", "left", "right", "top"]) {
         elements.cachePanel.style.removeProperty(property);
       }
-      phoneToolsAnchor.after(...deviceSections.map(entry => entry.section));
       byId("android-settings-slot").append(cacheSettings);
       byId("android-account-slot").append(account);
       byId("android-account-heading").append(accountStatus);
@@ -684,10 +677,6 @@
       for (const entry of contextualHeads) entry.anchor.after(entry.head);
       sharedRequestTabs.hidden = false;
       requestTabsAnchor.after(sharedRequestTabs);
-      for (const entry of deviceSections) entry.anchor.after(entry.section);
-      // A focused device control moves from phone My back into Tools.
-      // Reveal its new parent before restoring focus; do not focus a hidden tree.
-      if (focusedDeviceSection) activateHostWorkspace("tools", {inputOrigin: "host-navigation"});
       cacheAnchor.after(cacheSettings);
       accountAnchor.after(account);
       accountStatusAnchor.after(accountStatus);

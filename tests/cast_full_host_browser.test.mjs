@@ -32,7 +32,7 @@ test('a paused picture switch stays on the receiver without a local restart', {
     return !cast.busy && cast.renderers[0]?.device_key;
   }, 'DLNA renderer discovered', 15000);
   await host.api('/api/cast/connect', {device_key:device});
-  await page.locator('#work-rail-tools').click();
+  await page.locator('#presentation-settings-toggle').click();
   await page.waitForFunction(() => state.data.cast?.connected);
   await page.locator('#cast-output-manage:visible, #cast-open[aria-haspopup="dialog"]:visible').click();
   await page.locator('[data-cast-picture="composited"]').click();

@@ -71,30 +71,6 @@
             role="region"
             aria-labelledby="remote-menu-toggle"
           >
-            <div class="remote-menu-status-row remote-contextual-info-region" id="remote-connection-status-row" role="status">
-              <span class="remote-menu-status-label" data-i18n="remote.connectionStatusLabel">连接状态</span>
-              <button type="button" id="remote-menu-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
-              <span class="remote-menu-status-info">
-                <span id="remote-connection-status-value" class="remote-menu-status-value" aria-hidden="true" data-i18n="remote.connectionConnecting">正在连接</span>
-                <span class="info-trigger-wrap remote-menu-status-info-trigger">
-                  <button
-                    type="button"
-                    id="remote-connection-status-trigger"
-                    class="remote-info-button remote-connection-status-trigger"
-                    aria-expanded="false"
-                    aria-describedby="remote-connection-status-text"
-                    data-i18n-aria-label="remote.connectionIndicatorLabel"
-                    aria-label="连接状态：正在连接"
-                  >
-                    <span id="remote-connection-status-indicator" class="tool-status-indicator is-loading" aria-hidden="true"></span>
-                  </button>
-                  <span id="remote-connection-status-text" class="remote-tooltip-bubble" role="tooltip" data-i18n="remote.connectionConnecting">正在连接</span>
-                </span>
-              </span>
-            </div>
-
-            <div class="remote-menu-divider" aria-hidden="true"></div>
-
             <section class="remote-menu-section remote-menu-qr-section" aria-labelledby="remote-menu-qr-title">
               <button
                 type="button"
@@ -103,11 +79,14 @@
                 aria-expanded="false"
                 aria-controls="remote-qr-content"
               >
+                <span class="remote-menu-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2"></rect><path d="M10.5 18.5h3"></path></svg></span>
                 <span class="remote-menu-section-toggle-label">
                   <span class="remote-menu-section-title" id="remote-menu-qr-title" data-i18n="top.mobileRemote">手机点歌</span>
                 </span>
+                <span id="remote-connection-status-value" class="remote-menu-row-state" data-i18n="remote.connectionConnecting">正在连接</span>
                 <span class="remote-menu-section-toggle-chevron" aria-hidden="true"></span>
               </button>
+              <button type="button" id="remote-menu-reconnect" class="remote-reconnect-button" hidden data-i18n="remote.reconnect">重新连接</button>
               <div id="remote-qr-content" class="remote-access-card remote-share-card hidden">
                 <section id="remote-share-local" class="remote-access-entry remote-access-entry--local">
                 <h3 class="remote-access-title" data-i18n="internetRemote.localEntry">本地入口</h3>
@@ -131,6 +110,28 @@
 
             <div class="remote-menu-divider" aria-hidden="true"></div>
 
+            <section class="remote-menu-section" aria-labelledby="ktv-menu-title">
+              <button type="button" id="ktv-menu-toggle" class="remote-menu-section-toggle" aria-expanded="false" aria-controls="ktv-menu-content">
+                <span class="remote-menu-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="20" height="14" rx="2.4"></rect><path d="M8 21h8M6.1 10.8a2.6 2.6 0 0 1 2.6 2.6M6.1 7.5a5.9 5.9 0 0 1 5.9 5.9"></path></svg></span>
+                <span id="ktv-menu-title" class="remote-menu-section-title" data-i18n="ktv.title">投屏设备</span>
+                <span id="ktv-menu-state" class="remote-menu-row-state"></span>
+                <span class="remote-menu-section-toggle-chevron" aria-hidden="true"></span>
+              </button>
+              <div id="ktv-menu-content" class="ktv-menu-content hidden">
+                <div class="ktv-menu-device remote-contextual-info-region">
+                  <p id="ktv-room-status" role="status"></p>
+                  <span class="info-trigger-wrap" id="ktv-menu-help">
+                    <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="ktv-menu-guidance" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                    <span class="remote-tooltip-bubble" id="ktv-menu-guidance" role="tooltip" data-i18n="ktv.remoteGuide">图片只在本机识别，不会上传。</span>
+                  </span>
+                  <button type="button" id="ktv-menu-scan" class="ghost-button settings-tool-button" data-i18n="ktv.scan">扫描房间二维码</button>
+                </div>
+                <p id="ktv-menu-recovery" data-i18n="ktv.recoveryGuide" hidden></p>
+                <button type="button" id="ktv-menu-resume" class="ghost-button" data-i18n="ktv.requestResume" hidden>请求恢复上次授权</button>
+                <section data-media-output="remote" hidden></section>
+              </div>
+            </section>
+            <div class="remote-menu-divider" aria-hidden="true"></div>
             <section class="remote-menu-section remote-menu-settings-section" aria-labelledby="remote-menu-settings-title">
               <button
                 type="button"
@@ -139,6 +140,7 @@
                 aria-expanded="false"
                 aria-controls="remote-settings-content"
               >
+                <span class="remote-menu-row-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"></circle><path d="M12 3.4a8.6 8.6 0 0 1 0 17.2z" fill="currentColor"></path></svg></span>
                 <span class="remote-menu-section-title" id="remote-menu-settings-title" data-i18n="settings.appearance">外观</span>
                 <span class="remote-menu-section-toggle-chevron" aria-hidden="true"></span>
               </button>
@@ -192,20 +194,6 @@
                 </div>
               </div>
             </section>
-            <div class="remote-menu-divider" aria-hidden="true"></div>
-            <section class="remote-menu-section" aria-labelledby="ktv-menu-title">
-              <button type="button" id="ktv-menu-toggle" class="remote-menu-section-toggle" aria-expanded="false" aria-controls="ktv-menu-content">
-                <span id="ktv-menu-title" class="remote-menu-section-title" data-i18n="ktv.title">投屏设备</span>
-                <span class="remote-menu-section-toggle-chevron" aria-hidden="true"></span>
-              </button>
-              <div id="ktv-menu-content" class="ktv-menu-content hidden">
-                <p id="ktv-room-status" role="status"></p>
-                <button type="button" id="ktv-menu-scan" class="ghost-button settings-tool-button" data-i18n="ktv.scan">扫描房间二维码</button>
-                <button type="button" id="ktv-menu-resume" class="ghost-button" data-i18n="ktv.requestResume" hidden>请求恢复上次授权</button>
-                <p id="ktv-menu-guidance" data-i18n="ktv.remoteGuide">需要 Host 批准此次协助。照片只在本机识别。</p>
-                <section data-media-output="remote" hidden></section>
-              </div>
-            </section>
             <button type="button" id="remote-menu-leave" class="ghost-button" data-i18n="remote.leaveRoom" hidden>离开房间</button>
           </div>
         </div>
@@ -238,7 +226,7 @@
             <button type="button" id="remote-request-secondary-back" class="remote-request-secondary-back"
               data-i18n-aria-label="common.back" aria-label="返回">
               <svg class="remote-request-secondary-back-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m14.5 6-6 6 6 6"></path>
+                <path d="m15 18-6-6 6-6"></path>
               </svg>
               <span data-i18n="common.back">返回</span>
             </button>
@@ -1118,7 +1106,9 @@
                         <button type="button" id="ear-monitor-delay-info-button" class="remote-info-button" aria-expanded="false"
                           aria-describedby="ear-monitor-delay-info" data-i18n-aria-label="common.moreInfo"
                           aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                        <span id="ear-monitor-delay-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.delayHelp">有线耳机一般约 200 ms，无线（蓝牙）耳机一般约 400 ms，可从这个值开始微调。</span>
+                        <span id="ear-monitor-delay-info" class="remote-tooltip-bubble" role="tooltip" data-i18n="earMonitor.delayHelp">有线耳机：约 200 ms
+蓝牙耳机：约 400 ms
+可从以上数值开始微调。</span>
                       </span>
                       <p id="ear-monitor-status" class="ear-monitor-header-status" role="status" aria-live="polite" aria-atomic="true" data-i18n="earMonitor.off">耳机原唱垫音已关闭</p>
                     </div>
@@ -1303,6 +1293,7 @@
     <script src="/catalog-categories.js" defer></script>
     <script src="/browse-search.js" defer></script>
     <script src="/volume-control.js" defer></script>
+    <script src="/help-text.js"></script>
     <script src="/part-selector.js" defer></script>
     <script src="/request-input.js" defer></script>
     <script src="/playback-restart.js" defer></script>

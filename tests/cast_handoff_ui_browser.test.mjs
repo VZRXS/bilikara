@@ -10,7 +10,7 @@ import test, {after, before} from 'node:test';
 import {chromium} from 'playwright';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {waitFor} from './native_host_support.mjs';
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openCastMenu} from './browser/host_tool_navigation.mjs';
 import {connectRoom, handoffState, mediaFixtures, receiver, skip, startHost, waitHandoff} from './cast_real_host_support.mjs';
 
 const ZH = {yield: '让给房台', resume: '继续 bilikara', yielded: '已让给房台', foreign: '检测到其他媒体，已暂停', resuming: '正在继续 bilikara…'};
@@ -63,7 +63,7 @@ async function open(t, host, role, {phone = false} = {}) {
   await view.evaluate(() => setLanguage('zh'));
   return {view, posts};
 }
-const card = view => view.locator('[data-media-output="settings"]');
+const card = view => view.locator('#cast-settings');
 const room = view => view.locator('[data-media-output="room"]');
 const until = (view, predicate, label, argument) => view.waitForFunction(predicate, argument, {timeout: 30000})
   .catch(error => { throw new Error(`${label}: ${error.message}`); });
@@ -111,7 +111,7 @@ test('CAST-HANDOFF real Host: yield, held controls, read-only Remote, then resum
   t.after(() => tv.verify());
   const {view, posts} = await open(t, host, 'host');
   // Without a room the field is absent and the group is unchanged.
-  await openHostDeviceTools(view);
+  await openCastMenu(view);
   assert.equal(await handoffState(host), undefined);
   assert.equal(await card(view).locator('.media-output-handoff').isVisible(), false);
   const remote = await open(t, host, 'remote');
@@ -184,7 +184,7 @@ test('CAST-HANDOFF real Host: yield, held controls, read-only Remote, then resum
   await resume.click();
   await waitHandoff(host, h => h.state === 'resuming', 'Rust is resuming');
   await statusIs(view, 'settings', ZH.resuming);
-  await until(view, () => !BilikaraMediaOutput.busy() && document.querySelector('[data-media-output="settings"] .media-output-resume')?.getAttribute('aria-busy') === 'true',
+  await until(view, () => !BilikaraMediaOutput.busy() && document.querySelector('#cast-settings .media-output-resume')?.getAttribute('aria-busy') === 'true',
     'resuming itself stays busy after the request settles');
   assert.equal(await resume.isDisabled(), true);
   assert.ok((await playbackControls(view)).every(Boolean), 'resuming: playback controls stay disabled');
@@ -214,7 +214,7 @@ test('CAST-HANDOFF real Host: foreign media pauses with both choices; a failed r
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view, posts} = await open(t, host, 'host');
-  await openHostDeviceTools(view);
+  await openCastMenu(view);
   await connectRoom(host, tv);
   await view.locator('#cast-settings').scrollIntoViewIfNeeded();
   const group = card(view), yieldButton = group.locator('.media-output-yield'), resume = group.locator('.media-output-resume');
@@ -246,13 +246,13 @@ test('CAST-HANDOFF real Host: foreign media pauses with both choices; a failed r
   // Resume while the receiver does not answer: Rust reports the failure and
   // playback stays paused; the action settles without a stale busy mark.
   await waitHandoff(host, h => h.can_resume, 'resume available');
-  await until(view, () => !document.querySelector('[data-media-output="settings"] .media-output-resume')?.disabled, 'Resume enabled');
+  await until(view, () => !document.querySelector('#cast-settings .media-output-resume')?.disabled, 'Resume enabled');
   tv.refuse = true;
   await resume.click();
   const failed = await waitHandoff(host, h => h.error_code && h.state !== 'resuming', 'Rust reports the failed resume', 40000);
   assert.equal(failed.error_code, 'purek_network');
   assert.equal(failed.state, 'foreign', 'a failed resume keeps the protective pause');
-  await until(view, () => document.querySelector('[data-media-output="settings"] .media-output-handoff-error')?.textContent === t('cast.handoff.error.purek_network'), 'failure reason');
+  await until(view, () => document.querySelector('#cast-settings .media-output-handoff-error')?.textContent === t('cast.handoff.error.purek_network'), 'failure reason');
   await busyFree(view);
   await labelsRestored(view);
   assert.equal(await group.locator('.media-output-handoff-status').innerText(), ZH.foreign, 'playback stays paused');
@@ -277,7 +277,7 @@ test('CAST-HANDOFF real Host: keyboard focus follows the replacing action', {ski
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view} = await open(t, host, 'host');
-  await openHostDeviceTools(view);
+  await openCastMenu(view);
   await connectRoom(host, tv);
   await view.locator('#cast-settings').scrollIntoViewIfNeeded();
   const group = card(view);
@@ -302,7 +302,7 @@ test('CAST-HANDOFF real Host: queued delay and key-shift writes never leave once
   const tv = await receiver(t), host = await startHost(t, alpha, media);
   t.after(() => tv.verify());
   const {view, posts} = await open(t, host, 'host');
-  await openHostDeviceTools(view);
+  await openCastMenu(view);
   await connectRoom(host, tv);
   await until(view, () => state.data.media_output?.room_handoff?.state === 'active', 'active');
   const writes = from => posts.slice(from).filter(post => ['/api/player/key-shift', '/api/player/av-delay-action'].includes(post.path)).map(post => post.path);
@@ -312,8 +312,8 @@ test('CAST-HANDOFF real Host: queued delay and key-shift writes never leave once
   await view.route('**/api/player/key-shift', async route => { posts.push({path: '/api/player/key-shift', body: route.request().postDataJSON()}); await gate; await route.continue(); });
   const resumeNow = async () => {
     await waitHandoff(host, h => h.can_resume, 'resume available');
-    await until(view, () => !document.querySelector('[data-media-output="settings"] .media-output-resume')?.disabled, 'Resume enabled');
-    await view.locator('[data-media-output="settings"] .media-output-resume').evaluate(node => node.click());
+    await until(view, () => !document.querySelector('#cast-settings .media-output-resume')?.disabled, 'Resume enabled');
+    await view.locator('#cast-settings .media-output-resume').evaluate(node => node.click());
     await waitHandoff(host, h => h.state === 'active', 'resumed', 40000);
     await until(view, () => state.data.media_output?.room_handoff?.state === 'active', 'page back to active');
   };
@@ -352,7 +352,7 @@ test('CAST-HANDOFF real Host phone: 44px handoff targets in the management dialo
   await connectRoom(host, tv);
   tv.playForeign();
   await waitHandoff(host, h => h.state === 'foreign' && h.can_yield && h.can_resume, 'foreign with both choices', 30000);
-  await openHostDeviceTools(view);
+  await openCastMenu(view);
   await until(view, () => state.data.media_output?.room_handoff?.can_resume, 'page has both choices');
   for (const node of await card(view).locator('.media-output-handoff-actions > button:visible').all())
     assert.deepEqual(await node.evaluate(n => [Math.round(n.getBoundingClientRect().height), getComputedStyle(n, '::after').height]), [30, '44px'], 'My handoff action');

@@ -1,4 +1,4 @@
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openCastMenu} from './browser/host_tool_navigation.mjs';
 // Browser plugin is unavailable. Use the repository's pinned Playwright engines.
 // Native controller/renderer integration is separately required by test:cast-controller.
 import assert from 'node:assert/strict';
@@ -15,8 +15,8 @@ import {root,runNative} from './desktop_construction_support.mjs';
 let alpha;
 before(async()=>{alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 async function checkOutputHelp(page,card) {
-  const sharedHelpId={settings:'cast-info',room:'cast-dialog-info'}[await card.getAttribute('data-media-output')];
-  const button=sharedHelpId?page.locator(`[aria-describedby="${sharedHelpId}"]`):card.locator('.media-output-help');
+  const sharedHelpId={settings:'cast-info',room:'cast-dialog-info'}[await card.evaluate(n=>n.id==='cast-settings'?'settings':n.dataset.mediaOutput)];
+  const button=sharedHelpId?page.locator(`[aria-describedby="${sharedHelpId}"]`):card.locator('.media-output-help:not(.media-output-mode-help)');
   const bubble=page.locator('#'+await button.getAttribute('aria-describedby'));
   assert.equal(await bubble.isVisible(),false,'long output guidance is collapsed');
   await button.click();await bubble.waitFor({state:'visible'});
@@ -83,8 +83,8 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       state.data.media_output={schema_version:1,target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,qualified:false,offset_mode:'splice',position:3,duration:120,busy:false,desired_playing:true,measured_adjust_latency_ms:null};
       render();
     },android);
-    const goSettings=async()=>{await openHostDeviceTools(page);await page.locator('#cast-settings').scrollIntoViewIfNeeded();};
-    await goSettings();const settings=page.locator('[data-media-output="settings"]');
+    const goSettings=async()=>{await openCastMenu(page);await page.locator('#cast-settings').scrollIntoViewIfNeeded();};
+    await goSettings();const settings=page.locator('#cast-settings');
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'ordinary local/authorized state does not add a redundant caption row');
     await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='purek_protocol_info';render();});
     for(const [language,label] of [['zh','媒体能力待验证'],['en','Media support unverified'],['ja','メディア対応は未検証']]){
@@ -97,7 +97,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     // IOS-R2-04b: actual navigation hides ancestors without requiring a snapshot.
     failOutput=true;
     await settings.locator('.media-output-targets').click();
-    await page.waitForFunction(()=>document.querySelector('[data-media-output="settings"] .media-output-status').textContent===t('mediaOutput.actionFailed'));
+    await page.waitForFunction(()=>document.querySelector('#cast-settings .media-output-status').textContent===t('mediaOutput.actionFailed'));
     const previousPosition=await page.evaluate(()=>{const position=state.data.media_output.position;state.data.state_revision++;state.data.media_output.position++;render();return position;});
     assert.equal(await settings.locator('.media-output-status').innerText(),await page.evaluate(()=>t('mediaOutput.actionFailed')));
     await page.evaluate(position=>{state.data.media_output.position=position;render();},previousPosition);
@@ -106,7 +106,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'re-entering clears temporary action failure');
     assert.equal(await page.locator('#cast-info .media-output-error').evaluate(n=>n.hidden),true);
     failOutput=false;
-    const switchAtRight=n=>{const target=n.querySelector('.media-output-targets').getBoundingClientRect(),box=n.getBoundingClientRect(),s=getComputedStyle(n);return Math.abs(target.right-(box.right-parseFloat(s.borderRightWidth)-parseFloat(s.paddingRight)))<1;};
+    const switchAtRight=n=>{n=n.querySelector('.cast-heading');const target=n.querySelector('.media-output-targets').getBoundingClientRect(),box=n.getBoundingClientRect(),s=getComputedStyle(n);return Math.abs(target.right-(box.right-parseFloat(s.borderRightWidth)-parseFloat(s.paddingRight)))<1;};
     assert.equal(await settings.evaluate(switchAtRight),true,'settings switch aligns with the right content edge');
     if(process.env.BILIKARA_OUTPUT_EVIDENCE){mkdirSync(process.env.BILIKARA_OUTPUT_EVIDENCE,{recursive:true});await page.screenshot({path:path.join(process.env.BILIKARA_OUTPUT_EVIDENCE,`${engine.name()}-${android?'android':'desktop'}-output-settings.png`),animations:'disabled'});}
     assert.equal(await settings.locator('.experimental-label').isVisible(),false,'settings reuse the room marker without repetition');
@@ -138,18 +138,20 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     assert.equal(await settings.locator('.runtime-settings-select-shell').evaluate(n=>{const s=getComputedStyle(n),a=n.getBoundingClientRect(),b=n.firstElementChild.getBoundingClientRect();return s.overflow==='hidden'&&s.borderRadius==='999px'&&Math.abs(a.width-b.width)<1;}),true,'native select paint is clipped to the visible pill without clipping its text');
     assert.equal(await settings.locator('.media-output-mode').evaluate(n=>{const a=n.firstElementChild.getBoundingClientRect(),b=n.lastElementChild.getBoundingClientRect();return Math.abs((a.top+a.bottom-b.top-b.bottom)/2)<1;}),true,'delay mode label and select share one row');
     await page.locator(android?'[data-android-page="playback"]':'#work-rail-playback').count().then(async count=>{if(count)await page.locator(android?'[data-android-page="playback"]':'#work-rail-playback').click();});
-    await page.locator('[data-media-output="console"]').waitFor({state:'visible'});
     await page.locator('#presentation-host-announcement').waitFor({state:'visible'});
     assert.equal(await page.evaluate(()=>window.outputIdentity.controls===elements.presentationHostControls&&window.outputIdentity.announcement===elements.presentationHostAnnouncement&&window.outputIdentity.progress===elements.presentationHostProgress),true,'DLNA reuses the original dual-screen console nodes');
     assert.equal(await page.evaluate(()=>{const{video,audio,pitch,gain}=window.outputIdentity;return video===state.hostPlaybackSession.video&&audio===state.hostPlaybackSession.audio&&audio.bilikaraPitch===pitch&&audio.bilikaraVolumeGain===gain&&gain&&audio.bilikaraPitchSource===window.outputIdentity.source&&video.paused&&audio.paused;}),true);
     const stage=page.locator('#presentation-host-controls');
-    const consoleCard=page.locator('[data-media-output="console"]');
-    await checkOutputHelp(page,consoleCard);
+    // The player page has no switch; one line appears only while output needs attention.
+    const notice=page.locator('[data-media-output-notice]');
+    assert.equal(await notice.isVisible(),false);
+    await page.evaluate(()=>{state.data.media_output.file_regenerating=true;render();});
+    assert.equal(await notice.innerText(),await page.evaluate(()=>t('mediaOutput.fileRegenerating')));
     const spansHeading=n=>{
       const row=n.getBoundingClientRect(),heading=n.closest('.panel-head').getBoundingClientRect();
       return Math.abs(row.left-heading.left)<1 && Math.abs(row.right-heading.right)<1;
     };
-    assert.equal(await consoleCard.evaluate(spansHeading),true,'DLNA console spans both Host heading columns');
+    assert.equal(await notice.evaluate(spansHeading),true,'the notice spans both Host heading columns');
     const pause=stage.locator('#presentation-host-play'),beforePause=commands.length;
     gate=new Promise(resolve=>release=resolve);
     await pause.click();assert.equal(await pause.isDisabled(),true);assert.equal(await pause.getAttribute('aria-busy'),'true');
@@ -174,9 +176,8 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       for(const theme of ['light','dark','blue']) {
         await page.evaluate(theme=>applyTheme(theme),theme);
         if(!android)await page.setViewportSize({width:700,height:700});
-        assert.equal(await consoleCard.evaluate(spansHeading),true,'narrow DLNA console retains both heading edges');
+        assert.equal(await notice.evaluate(spansHeading),true,'the notice keeps both heading edges in a narrow window');
         assert.equal(await stage.evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
-        assert.equal(await consoleCard.evaluate(switchAtRight),true,'DLNA switch stays on the right edge across languages, themes and viewport sizes');
         for(const button of await stage.locator('button:visible').all())assert.ok(await button.evaluate(n=>n.getBoundingClientRect().height>=44));
       }
     }
@@ -186,8 +187,9 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     }),true,'shared dual-screen transport targets fit the console');
     const evidence=process.env.BILIKARA_OUTPUT_EVIDENCE;
     if(evidence){mkdirSync(evidence,{recursive:true});await page.screenshot({path:path.join(evidence,`${engine.name()}-${android?'android':'desktop'}-network.png`),animations:'disabled'});}
-    await consoleCard.locator('.media-output-toggle').focus();await page.keyboard.press('Space');await page.waitForFunction(()=>state.data.media_output.target==='local');
-    assert.equal(await stage.isVisible(),false);assert.equal(await consoleCard.isVisible(),false);
+    await page.evaluate(()=>{state.data.media_output.file_regenerating=false;render();});assert.equal(await notice.isVisible(),false);
+    await goSettings();await settings.locator('.media-output-toggle').focus();await page.keyboard.press('Space');await page.waitForFunction(()=>state.data.media_output.target==='local');
+    assert.equal(await stage.isVisible(),false);assert.equal(await notice.isVisible(),false);
     assert.equal(await page.locator('#presentation-host-announcement').isVisible(),false);
     assert.equal(await page.evaluate(()=>window.outputIdentity.video===state.hostPlaybackSession.video&&window.outputIdentity.audio===state.hostPlaybackSession.audio&&window.outputIdentity.gain===state.hostPlaybackSession.audio.bilikaraVolumeGain),true,'return to local preserves media and DSP graph');
     if(!android) {

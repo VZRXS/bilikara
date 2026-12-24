@@ -1,5 +1,5 @@
 import {assertFocusBoundary} from './browser/focus_boundary.mjs';
-import {openHostDeviceTools,openHostSettingControl} from './browser/host_tool_navigation.mjs';
+import {openCastMenu,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Browser presentation evidence over an actual isolated Rust Host. The iOS
 // HTML marker is a transport fixture; this does not run UIKit or WKWebView.
 // Flow: shared Host -> mobile pages/settings/search -> bounded controls with
@@ -480,7 +480,7 @@ test('casting from an iPhone can dim the screen: two idle minutes, one tap back,
   const cover=page.locator('.cast-dim-cover'),toggle=page.locator('#cast-dim-toggle');
   await page.clock.fastForward(125000);
   assert.equal(await cover.isVisible(),false,'off until someone chooses it');
-  await go(page,'my');
+  await openHostSettingControl(page,'cast-dim-toggle');
   const label=page.locator('label[for="cast-dim-toggle"]');await label.scrollIntoViewIfNeeded();await label.tap();
   assert.equal(await toggle.getAttribute('aria-checked'),'true');
   assert.equal(await page.evaluate(()=>localStorage.getItem('bilikara.cast.dim')),'on');
@@ -1168,9 +1168,8 @@ for(const platform of ['android','ios'])test(`${platform} unframed phone pages k
         await page.evaluate(theme=>applyTheme(theme),theme);
         const groups=await page.locator('.android-my-scroll > .android-my-card').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>{const s=getComputedStyle(n);return {id:n.id,height:n.getBoundingClientRect().height,border:s.borderTopWidth,bg:s.backgroundColor,radius:s.borderRadius,padding:s.padding,inline:s.paddingLeft+' '+s.paddingRight,margin:s.marginBottom};}));
         assert.deepEqual(groups.map(group=>group.id),['android-settings-slot','android-account-slot'],'My retains runtime quick controls before account');
-        for(const id of ['cast-settings','ear-monitor-host-settings']){
-          assert.equal(await page.locator('#'+id).evaluate(node=>node.closest('#android-my-page')?.id),'android-my-page',id+' belongs to resident My');
-          assert.equal(await page.locator('#'+id).isVisible(),true,id+' remains reachable before Settings');
+        for(const [id,home] of [['cast-settings','presentation-settings-panel'],['ear-monitor-host-settings','host-workspace-settings']]){
+          assert.equal(await page.locator('#'+id).evaluate((node,home)=>Boolean(node.closest('#'+home)),home),true,id+' has one home in every layout');
           assert.equal(await page.locator('#'+id).count(),1,id+' keeps its single controller-bound node');
         }
         // B3 D4: the collapsed one-row login card is 44px with 14px inline insets; other groups keep 14px on every side.
@@ -1738,7 +1737,7 @@ test('Host song detail opens at full size on the first reduced-motion frame', {s
 
 test('Host selection cards open at their final scale with reduced motion', {skip: unavailable}, async t => {
   const {page} = await open(t, 'android');
-  await openHostDeviceTools(page);
+  await openCastMenu(page);
   const dialog = page.locator('#cast-modal');
   for (const reducedMotion of ['no-preference', 'reduce']) {
     await page.emulateMedia({reducedMotion});
@@ -1930,10 +1929,8 @@ test('iOS native dock keeps continuous content and a bounded overlay indicator',
   await visit(4);
   await inspect('#android-my-scroll');
   const order=await page.locator('#android-my-scroll').evaluate(n=>[...n.children].filter(n=>!n.hidden&&n.getClientRects().length).map(n=>n.id));
-  assert.deepEqual(order,['android-settings-slot','android-account-slot','cast-settings','ear-monitor-host-settings','android-open-settings'],
-    'My presents runtime controls, account, the original tools, then the one Settings entry');
-  const tools=await page.locator('#android-my-scroll > .settings-section button.settings-tool-button').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).map(n=>({id:n.id||n.className,height:Math.round(n.getBoundingClientRect().height),target:getComputedStyle(n,'::after').height})));
-  assert.ok(tools.length>0&&tools.every(n=>n.height===30&&n.target==='44px'),'moving tools to My keeps the 30px shape and 44px target: '+JSON.stringify(tools));
+  assert.deepEqual(order,['android-settings-slot','android-account-slot','android-open-settings'],
+    'My presents runtime controls, account, then the one Settings entry');
   await page.locator('#android-open-settings').evaluate(n=>n.scrollIntoView({block:'end'}));
   await page.locator('#android-open-settings').click();
   await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished)));

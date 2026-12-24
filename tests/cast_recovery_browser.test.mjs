@@ -60,6 +60,7 @@ async function open(t, {client = 'host', platform = 'desktop', width = 700, lang
       close: dialog => dialog.close(),
     };
   }, {dictionary, language, client, transport});
+  await page.addScriptTag({content: read('export-guard.js')});
   await page.addScriptTag({content: read('cast-recovery.js')});
   await page.evaluate(() => { BilikaraCastRecovery.install(fixtureOptions); fixture.language(fixtureLanguage); });
   return page;
