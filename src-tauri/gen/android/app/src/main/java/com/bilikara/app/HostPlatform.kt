@@ -83,6 +83,13 @@ internal class HostPlatform(private val activity: AppCompatActivity,
         }
         return@addWebMessageListener
       }
+      if (action == "update-outcome") {
+        updater.outcome { outcome ->
+          result.put("ok", true).put("data", JSONObject().put("result", outcome))
+          runCatching { reply.postMessage(result.toString()) }
+        }
+        return@addWebMessageListener
+      }
       if (input.optString("action") == "install-update") {
         updater.install(input.optJSONObject("package") ?: JSONObject()) { data, error ->
           if (error == null) result.put("ok", true).put("data", data)

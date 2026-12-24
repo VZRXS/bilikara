@@ -17,11 +17,33 @@ const MAX_HEADERS: usize = 64;
 const MAX_HEADER_VALUE_BYTES: usize = 16 * 1024;
 const MAX_ATTEMPTS_PER_CANDIDATE: u32 = 5;
 const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
+/// One source of a release package: 90 MB at 0.2 Mbit/s, with room to spare.
+#[cfg(feature = "native-host")]
+const RELEASE_TIMEOUT_MS: u64 = 2 * 60 * 60 * 1000;
+/// What each source sends for the choice between them.
+#[cfg(feature = "native-host")]
+const SAMPLE: (u64, Duration) = (1024 * 1024, Duration::from_secs(4));
+/// After this long a source that would need `SLOW_REST` more makes way for the
+/// next one, if that one answered its sample.
+#[cfg(feature = "native-host")]
+const SLOW_AFTER: Duration = Duration::from_secs(60);
+#[cfg(feature = "native-host")]
+const SLOW_REST: Duration = Duration::from_secs(10 * 60);
 const COPY_BUFFER_BYTES: usize = 256 * 1024;
 const MULTIPART_SEGMENT_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_MULTIPART_WORKERS: usize = 16;
 pub(crate) const MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
 const SEGMENT_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
+/// A package has no other quality to fall back on and a network may be gone for
+/// a minute.
+const RELEASE_BACKOFF: [Duration; 6] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+];
 const PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(250);
 const BILIBILI_UPOS_MIRROR_HOST: &str = "upos-sz-mirrorcoso1.bilivideo.com";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -88,6 +110,8 @@ pub enum DownloadErrorKind {
     Io,
     LengthMismatch,
     SizeLimit,
+    /// A complete release package with other bytes than the release names.
+    DigestMismatch,
     EmptyBody,
     Cancelled,
 }
@@ -134,6 +158,8 @@ pub struct DownloadProgress {
 
 // The optional retry description is built only from transfer metadata, never URLs or headers.
 type TransferCallback<'a> = dyn FnMut(DownloadProgress, Option<&str>) -> bool + 'a;
+// Asked every 50 ms by each waiting request, so it must not lock anything.
+type CancelCheck<'a> = dyn Fn() -> bool + Sync + 'a;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DownloadResult {
@@ -179,9 +205,10 @@ where
         request,
         TransferPurpose::Other {
             maximum_bytes: None,
+            patient: false,
         },
         media_redirects(),
-        &AtomicBool::new(false),
+        &|| false,
         Some(MEDIA_IDLE_TIMEOUT),
         &mut |progress, _| continue_download(progress),
     )
@@ -200,43 +227,292 @@ where
         request,
         TransferPurpose::Cache(pacing),
         media_redirects(),
-        cancel,
+        &|| cancel.load(Ordering::Acquire),
         Some(MEDIA_IDLE_TIMEOUT),
         &mut continue_download,
     )
 }
 
 #[cfg(feature = "native-host")]
+/// `request_timeout_ms` is how long nothing may arrive. A package is large and
+/// a hotspot slow, so the whole transfer has its own, generous limit.
+/// `package`: its size and its SHA-256 in lower case; nothing else is a result.
+/// `keep_order`: the user chose which source comes first.
 pub(crate) fn download_release_to_path<F>(
     request: &DownloadRequest,
-    maximum_bytes: u64,
+    package: (u64, &str),
+    keep_order: bool,
+    cancelled: &CancelCheck<'_>,
     mut continue_download: F,
 ) -> Result<DownloadResult, DownloadError>
 where
     F: FnMut(DownloadProgress) -> bool,
 {
-    download_with_redirects(
-        request,
-        TransferPurpose::Other {
-            maximum_bytes: Some(maximum_bytes),
-        },
-        crate::http_client::release_redirects(),
-        &AtomicBool::new(false),
-        None,
-        &mut |progress, _| continue_download(progress),
+    validate_request(request)?;
+    let order = match keep_order {
+        true => unsampled(request),
+        false => fastest_first(request, cancelled, SAMPLE),
+    };
+    let request = DownloadRequest {
+        candidates: order
+            .iter()
+            .map(|&(index, _)| request.candidates[index].clone())
+            .collect(),
+        ..request.clone()
+    };
+    // A source that was not sampled may answer.
+    let answers: Vec<bool> = order
+        .iter()
+        .map(|&(_, speed)| speed.is_none_or(|speed| speed > 0.0))
+        .collect();
+    let slow = (SLOW_AFTER, SLOW_REST);
+    download_release(
+        &request,
+        package,
+        &answers,
+        cancelled,
+        slow,
+        &mut continue_download,
     )
+    .map(|result| DownloadResult {
+        candidate_index: order[result.candidate_index].0,
+        ..result
+    })
+    .map_err(|error| DownloadError {
+        candidate_index: error.candidate_index.map(|index| order[index].0),
+        ..error
+    })
+}
+
+#[cfg(feature = "native-host")]
+fn unsampled(request: &DownloadRequest) -> Vec<(usize, Option<f64>)> {
+    (0..request.candidates.len())
+        .map(|index| (index, None))
+        .collect()
+}
+
+/// Which source is quick depends on the network: GitHub in one country, the
+/// mirror in another. Both send the start of the package at the same time; the
+/// one that sent more per second comes first. A silent one is still tried last.
+/// Each source has its bytes per second, if there was a choice to make.
+#[cfg(feature = "native-host")]
+fn fastest_first(
+    request: &DownloadRequest,
+    cancelled: &CancelCheck<'_>,
+    (bytes, time): (u64, Duration),
+) -> Vec<(usize, Option<f64>)> {
+    if request.candidates.len() < 2 {
+        return unsampled(request);
+    }
+    let sample = |candidate: &DownloadCandidate| {
+        let started = Instant::now();
+        let request = DownloadRequest {
+            request_timeout_ms: time.as_millis() as u64,
+            ..request.clone()
+        };
+        let purpose = TransferPurpose::Other {
+            maximum_bytes: None,
+            patient: false,
+        };
+        let redirects = crate::http_client::release_redirects();
+        let Ok(client) = Client::new(&request, redirects, cancelled, Some(time), purpose) else {
+            return 0.0;
+        };
+        let Ok(mut headers) = candidate_headers(candidate) else {
+            return 0.0;
+        };
+        headers.insert(
+            RANGE,
+            HeaderValue::from_str(&format!("bytes=0-{}", bytes - 1)).expect("numeric range header"),
+        );
+        let Ok(response) = client.get(candidate.url.trim(), headers) else {
+            return 0.0;
+        };
+        if !response.status().is_success() {
+            return 0.0;
+        }
+        let (mut response, mut buffer, mut got) = (response, vec![0; COPY_BUFFER_BYTES], 0);
+        while got < bytes {
+            match response.read(&mut buffer) {
+                Ok(count) if count > 0 => got += count as u64,
+                _ => break,
+            }
+        }
+        got as f64 / started.elapsed().as_secs_f64().max(0.001)
+    };
+    let speeds: Vec<f64> = thread::scope(|scope| {
+        let samples: Vec<_> = request
+            .candidates
+            .iter()
+            .map(|candidate| scope.spawn(|| sample(candidate)))
+            .collect();
+        samples
+            .into_iter()
+            .map(|sample| sample.join().unwrap_or(0.0))
+            .collect()
+    });
+    let mut order: Vec<(usize, f64)> = speeds.into_iter().enumerate().collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1));
+    order
+        .into_iter()
+        .map(|(index, speed)| (index, Some(speed)))
+        .collect()
+}
+
+/// `answers`: which of the sources may be worth leaving a slow one for.
+#[cfg(feature = "native-host")]
+fn download_release(
+    request: &DownloadRequest,
+    package: (u64, &str),
+    answers: &[bool],
+    cancelled: &CancelCheck<'_>,
+    (after, rest): (Duration, Duration),
+    continue_download: &mut dyn FnMut(DownloadProgress) -> bool,
+) -> Result<DownloadResult, DownloadError> {
+    let idle = Duration::from_millis(request.request_timeout_ms);
+    let mut last_error = DownloadError::new(DownloadErrorKind::Network, "no release source");
+    // Each source once, and whether it may be left for the next one. One that
+    // was left comes back after the others and may then take its time.
+    let mut turns: std::collections::VecDeque<(usize, bool)> = (0..request.candidates.len())
+        .map(|index| (index, answers.get(index + 1) == Some(&true)))
+        .collect();
+    while let Some((index, another)) = turns.pop_front() {
+        let started = Instant::now();
+        let mut slow = false;
+        let outcome = download_with_redirects(
+            &DownloadRequest {
+                candidates: vec![request.candidates[index].clone()],
+                request_timeout_ms: RELEASE_TIMEOUT_MS,
+                ..request.clone()
+            },
+            TransferPurpose::Other {
+                maximum_bytes: Some(package.0),
+                patient: true,
+            },
+            crate::http_client::release_redirects(),
+            cancelled,
+            Some(idle),
+            &mut |progress, _| {
+                let elapsed = started.elapsed();
+                slow = another && elapsed >= after && needs_more_than(rest, progress, elapsed);
+                !slow && continue_download(progress)
+            },
+        );
+        let error = match outcome.and_then(|result| keep_verified(result, package, cancelled)) {
+            Ok(result) => {
+                return Ok(DownloadResult {
+                    candidate_index: index,
+                    ..result
+                });
+            }
+            Err(error) => error.for_candidate(index),
+        };
+        if slow {
+            turns.push_back((index, false));
+        } else if matches!(
+            error.kind,
+            DownloadErrorKind::InvalidRequest
+                | DownloadErrorKind::DestinationExists
+                | DownloadErrorKind::Io
+                | DownloadErrorKind::Cancelled
+        ) {
+            return Err(error);
+        }
+        // Wrong bytes say more than another source that did not answer.
+        if !matches!(
+            last_error.kind,
+            DownloadErrorKind::SizeLimit | DownloadErrorKind::DigestMismatch
+        ) {
+            last_error = error;
+        }
+    }
+    Err(last_error)
+}
+
+/// A file with other bytes than the release names is removed, so that nothing
+/// unverified stays where the installer looks and the next source has room.
+#[cfg(feature = "native-host")]
+fn keep_verified(
+    result: DownloadResult,
+    package: (u64, &str),
+    cancelled: &CancelCheck<'_>,
+) -> Result<DownloadResult, DownloadError> {
+    match verify_release(&result, package, cancelled) {
+        Ok(()) => Ok(result),
+        Err(error) => match fs::remove_file(&result.destination) {
+            Ok(()) => Err(error),
+            Err(_) => Err(DownloadError::new(
+                DownloadErrorKind::Io,
+                "failed to remove an unverified package",
+            )),
+        },
+    }
+}
+
+#[cfg(feature = "native-host")]
+fn verify_release(
+    result: &DownloadResult,
+    (bytes, sha256): (u64, &str),
+    cancelled: &CancelCheck<'_>,
+) -> Result<(), DownloadError> {
+    use sha2::{Digest, Sha256};
+    if result.bytes_written != bytes {
+        return Err(DownloadError::new(
+            DownloadErrorKind::DigestMismatch,
+            "the package has another size than the release names",
+        ));
+    }
+    let mut file = File::open(&result.destination)
+        .map_err(|_| DownloadError::new(DownloadErrorKind::Io, "failed to open the package"))?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+    loop {
+        if cancelled() {
+            return Err(DownloadError::new(
+                DownloadErrorKind::Cancelled,
+                "download cancelled",
+            ));
+        }
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| DownloadError::new(DownloadErrorKind::Io, "failed to read the package"))?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    if format!("{:x}", hash.finalize()) != sha256 {
+        return Err(DownloadError::new(
+            DownloadErrorKind::DigestMismatch,
+            "the package has another SHA-256 than the release names",
+        ));
+    }
+    Ok(())
+}
+
+/// At the average rate so far.
+#[cfg(feature = "native-host")]
+fn needs_more_than(rest: Duration, progress: DownloadProgress, elapsed: Duration) -> bool {
+    let done = progress.downloaded_bytes as f64;
+    progress.total_bytes.is_some_and(|total| {
+        elapsed.as_secs_f64() * (total as f64 - done) > rest.as_secs_f64() * done
+    })
 }
 
 enum TransferPurpose {
     Cache(Option<Arc<crate::download_pacing::Track>>),
-    Other { maximum_bytes: Option<u64> },
+    /// `patient`: a broken connection resumes instead of starting over elsewhere.
+    Other {
+        maximum_bytes: Option<u64>,
+        patient: bool,
+    },
 }
 
 fn download_with_redirects(
     request: &DownloadRequest,
     purpose: TransferPurpose,
     redirects: reqwest::redirect::Policy,
-    cancel: &AtomicBool,
+    cancelled: &CancelCheck<'_>,
     idle_timeout: Option<Duration>,
     continue_download: &mut TransferCallback<'_>,
 ) -> Result<DownloadResult, DownloadError> {
@@ -250,9 +526,9 @@ fn download_with_redirects(
 
     let maximum_bytes = match purpose {
         TransferPurpose::Cache(_) => None,
-        TransferPurpose::Other { maximum_bytes } => maximum_bytes,
+        TransferPurpose::Other { maximum_bytes, .. } => maximum_bytes,
     };
-    let client = Client::new(request, redirects, cancel, idle_timeout, purpose)?;
+    let client = Client::new(request, redirects, cancelled, idle_timeout, purpose)?;
 
     let mut last_error =
         DownloadError::new(DownloadErrorKind::Network, "all download candidates failed");
@@ -268,7 +544,7 @@ fn download_with_redirects(
         variants.push((candidate.url.trim().to_string(), false));
         for (url, host_rewritten) in variants {
             for attempt in 1..=request.attempts_per_candidate {
-                if cancel.load(Ordering::Acquire) {
+                if cancelled() {
                     return Err(DownloadError::new(
                         DownloadErrorKind::Cancelled,
                         "download cancelled",
@@ -314,7 +590,7 @@ fn download_with_redirects(
                     maximum_bytes,
                     continue_download,
                 );
-                if cancel.load(Ordering::Acquire) {
+                if cancelled() {
                     return Err(DownloadError::new(
                         DownloadErrorKind::Cancelled,
                         "download cancelled",
@@ -682,17 +958,44 @@ enum SegmentMessage {
     Finished,
 }
 
-fn retry_idle_segment(
+fn retry_segment(
     client: &Client,
-    mut transfer: impl FnMut() -> Result<(), MultipartError>,
+    next_byte: &mut u64,
+    mut transfer: impl FnMut(&mut u64) -> Result<(), MultipartError>,
     mut notify: impl FnMut(usize),
 ) -> Result<(), MultipartError> {
-    for (index, delay) in SEGMENT_BACKOFF.iter().enumerate() {
-        match transfer() {
-            Err(MultipartError::Idle) if !client.cancelled() && !client.expired() => {}
-            result => return result,
+    let mut retry = 0;
+    loop {
+        let before = *next_byte;
+        let result = transfer(next_byte);
+        let advanced = *next_byte > before;
+        // A CDN that drops a cached song is left for the next one; a package
+        // goes on where its connection broke, as long as something arrives.
+        let again = match &result {
+            Err(MultipartError::Idle) => true,
+            Err(MultipartError::Download(error)) if client.patient => match error.kind {
+                DownloadErrorKind::Network => true,
+                DownloadErrorKind::LengthMismatch => advanced,
+                // A busy server or a gateway in between says nothing about the
+                // package; every other status is an answer.
+                DownloadErrorKind::HttpStatus => error
+                    .http_status
+                    .is_some_and(|status| status == 429 || (500..=599).contains(&status)),
+                _ => false,
+            },
+            _ => false,
+        };
+        if client.patient && advanced {
+            retry = 0;
         }
-        notify(index + 1);
+        let Some(delay) = client.backoff().get(retry) else {
+            return result;
+        };
+        if !again || client.cancelled() || client.expired() {
+            return result;
+        }
+        retry += 1;
+        notify(retry);
         let resume = Instant::now() + *delay;
         while !client.cancelled() && !client.expired() && Instant::now() < resume {
             thread::sleep(
@@ -702,7 +1005,6 @@ fn retry_idle_segment(
             );
         }
     }
-    transfer()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -766,15 +1068,16 @@ fn stream_multipart(
                         break;
                     };
                     let mut next_byte = start;
-                    let result = retry_idle_segment(
+                    let result = retry_segment(
                         &client,
-                        || {
+                        &mut next_byte,
+                        |next_byte| {
                             download_segment(
                                 &client,
                                 &url,
                                 headers.clone(),
                                 &temp_path,
-                                &mut next_byte,
+                                next_byte,
                                 end,
                                 content_length,
                                 candidate_index,
@@ -806,7 +1109,7 @@ fn stream_multipart(
                     "candidate {} (mirror={host_rewritten}) segment {} idle; retry {retry}/{}",
                     candidate_index + 1,
                     segment + 1,
-                    SEGMENT_BACKOFF.len()
+                    client.backoff().len()
                 )),
                 Ok(SegmentMessage::Failed(error)) => {
                     if matches!(error, MultipartError::RangeUnsupported) {
@@ -1444,7 +1747,7 @@ mod tests {
                 &input,
                 TransferPurpose::Cache(None),
                 media_redirects(),
-                &AtomicBool::new(false),
+                &|| false,
                 Some(Duration::from_millis(750)),
                 &mut |progress, retry| {
                     assert!(progress.downloaded_bytes >= previous);
@@ -1498,7 +1801,7 @@ mod tests {
                 &input,
                 TransferPurpose::Cache(None),
                 media_redirects(),
-                &cancel,
+                &|| cancel.load(Ordering::Acquire),
                 Some(Duration::from_millis(400)),
                 &mut |_, retry| {
                     if retry.is_some_and(|notice| notice.contains("segment 1 idle")) {
@@ -1538,6 +1841,333 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "native-host")]
+    fn digest(body: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(body))
+    }
+
+    /// What happens to the first request for a range from 0.
+    #[cfg(feature = "native-host")]
+    #[derive(Clone, Copy)]
+    enum Trouble {
+        /// The connection ends after so many bytes.
+        Cut(usize),
+        /// This status is the whole answer.
+        Status(&'static str),
+    }
+
+    /// Accepts every connection and closes it without an answer.
+    #[cfg(feature = "native-host")]
+    fn serve_nothing() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/package.zip", listener.local_addr().unwrap());
+        // Ends with the test process.
+        thread::spawn(move || listener.incoming().for_each(drop));
+        url
+    }
+
+    /// Answers every request with `body`, or the range asked for, in pieces of
+    /// `piece` bytes with `pause` between them.
+    #[cfg(feature = "native-host")]
+    fn serve_package(
+        body: Vec<u8>,
+        piece: usize,
+        pause: Duration,
+        trouble: Option<Trouble>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/package.zip", listener.local_addr().unwrap());
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let (seen, body) = (ranges.clone(), Arc::new(body));
+        // Ends with the test process.
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, seen, body) = (stream.unwrap(), seen.clone(), body.clone());
+                thread::spawn(move || {
+                    let mut request = vec![0; 4096];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]).to_lowercase();
+                    let range = request
+                        .lines()
+                        .find_map(|line| line.strip_prefix("range: bytes="))
+                        .unwrap_or("")
+                        .to_owned();
+                    let first = !seen.lock().unwrap().contains(&range);
+                    seen.lock().unwrap().push(range.clone());
+                    let trouble = trouble.filter(|_| first && range.starts_with("0-"));
+                    if let Some(Trouble::Status(status)) = trouble {
+                        let head = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        return;
+                    }
+                    let total = body.len();
+                    let (head, from, to) = match range.split_once('-') {
+                        Some((from, to)) => {
+                            let from: usize = from.parse().unwrap();
+                            let to = to.parse::<usize>().unwrap().min(total - 1);
+                            (
+                                format!(
+                                    "206 Partial Content\r\nContent-Range: bytes {from}-{to}/{total}"
+                                ),
+                                from,
+                                to + 1,
+                            )
+                        }
+                        None => ("200 OK".to_owned(), 0, total),
+                    };
+                    let head = format!("HTTP/1.1 {head}\r\nContent-Length: {}\r\n\r\n", to - from);
+                    if stream.write_all(head.as_bytes()).is_err() {
+                        return;
+                    }
+                    let end = match trouble {
+                        Some(Trouble::Cut(cut)) => cut,
+                        _ => to,
+                    };
+                    for part in body[from..end].chunks(piece) {
+                        thread::sleep(pause);
+                        if stream.write_all(part).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (url, ranges)
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn a_slow_package_arrives_and_a_silent_server_ends_the_download() {
+        let root = test_dir("slow-package");
+        let sha256 = digest(&[b'x'; 12]);
+        // The whole takes three times as long as nothing may arrive.
+        for (name, bytes, expected) in [("whole", 12, true), ("silent", 0, false)] {
+            let (url, _) = serve_package(vec![b'x'; 12], 1, Duration::from_millis(150), None);
+            let url = match bytes {
+                0 => {
+                    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let url = format!("http://{}/package.zip", listener.local_addr().unwrap());
+                    std::mem::forget(listener);
+                    url
+                }
+                _ => url,
+            };
+            let mut input = request(root.join(name), vec![candidate(url)]);
+            input.request_timeout_ms = 600;
+            let package = (12, sha256.as_str());
+            let result = download_release_to_path(&input, package, false, &|| false, |_| true);
+            assert_eq!(result.is_ok(), expected, "{result:?}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn the_quicker_source_comes_first_and_a_silent_one_last() {
+        let body = vec![b'x'; 64 * 1024];
+        let sha256 = digest(&body);
+        let (slow, _) = serve_package(body.clone(), 1024, Duration::from_millis(20), None);
+        let (quick, _) = serve_package(body, 64 * 1024, Duration::ZERO, None);
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = (format!("http://{}/a", silent.local_addr().unwrap()), silent);
+        let root = test_dir("sources");
+        let input = request(
+            root.join("package"),
+            vec![candidate(silent.0), candidate(slow), candidate(quick)],
+        );
+        let sample = (64 * 1024, Duration::from_millis(900));
+        let order: Vec<_> = fastest_first(&input, &|| false, sample)
+            .into_iter()
+            .map(|(index, speed)| (index, speed > Some(0.0)))
+            .collect();
+        assert_eq!(order, [(2, true), (1, true), (0, false)]);
+        // The result names the source by its place in the request; an order that
+        // the user chose stays.
+        for (keep_order, sources, chosen) in [(false, 0, 2), (true, 1, 0)] {
+            let name = format!("package-{keep_order}");
+            let input = request(root.join(name), input.candidates[sources..].to_vec());
+            let package = (64 * 1024, sha256.as_str());
+            let result = download_release_to_path(&input, package, keep_order, &|| false, |_| true);
+            assert_eq!(result.unwrap().candidate_index, chosen);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn a_source_that_turns_slow_makes_way_but_the_last_one_may_take_its_time() {
+        let body = vec![b'x'; 40];
+        let pause = Duration::from_millis(50);
+        let (slow, asked) = serve_package(body.clone(), 1, pause, None);
+        let (quick, _) = serve_package(body.clone(), 40, Duration::ZERO, None);
+        let dead = serve_nothing();
+        let root = test_dir("slow-source");
+        let sha256 = digest(&body);
+        let package = (40, sha256.as_str());
+        let limits = (Duration::from_millis(400), Duration::from_millis(500));
+        // Which source gave the package, and how often the slow one was asked.
+        let get = |name: &str, urls: [&String; 2], answers: [bool; 2]| {
+            asked.lock().unwrap().clear();
+            let sources = urls.into_iter().cloned().map(candidate).collect();
+            let input = request(root.join(name), sources);
+            let result =
+                download_release(&input, package, &answers, &|| false, limits, &mut |_| true);
+            (result.unwrap().candidate_index, asked.lock().unwrap().len())
+        };
+        assert_eq!(get("other", [&slow, &quick], [true, true]), (1, 1));
+        // The other one gives nothing: back to the slow one, which may now take
+        // all the time it needs.
+        assert_eq!(get("back", [&slow, &dead], [true, true]), (0, 2));
+        // One that did not answer its sample is no reason to leave.
+        assert_eq!(get("stays", [&slow, &dead], [true, false]), (0, 1));
+        let cancelled = download_release(
+            &request(
+                root.join("cancelled"),
+                vec![candidate(slow), candidate(quick)],
+            ),
+            package,
+            &[true, true],
+            &|| false,
+            limits,
+            &mut |progress| progress.total_bytes.is_none(),
+        );
+        assert_eq!(cancelled.unwrap_err().kind, DownloadErrorKind::Cancelled);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn wrong_bytes_leave_the_turn_to_the_next_source_and_nothing_behind() {
+        let body = b"the package that the release names".to_vec();
+        let sha256 = digest(&body);
+        let package = (body.len() as u64, sha256.as_str());
+        let root = test_dir("wrong-bytes");
+        let (good, _) = serve_package(body.clone(), 64, Duration::ZERO, None);
+        for (name, bytes, kind) in [
+            (
+                "other",
+                vec![b'x'; body.len()],
+                DownloadErrorKind::DigestMismatch,
+            ),
+            (
+                "short",
+                body[1..].to_vec(),
+                DownloadErrorKind::DigestMismatch,
+            ),
+            (
+                "long",
+                [body.as_slice(), b"!"].concat(),
+                DownloadErrorKind::SizeLimit,
+            ),
+        ] {
+            let (bad, _) = serve_package(bytes, 64, Duration::ZERO, None);
+            let sources = vec![candidate(bad.clone()), candidate(good.clone())];
+            let input = request(root.join(name), sources);
+            let result = download_release_to_path(&input, package, true, &|| false, |_| true);
+            assert_eq!(result.unwrap().candidate_index, 1, "{name}");
+            assert_eq!(fs::read(&input.destination).unwrap(), body, "{name}");
+            // Without a good one the wrong bytes are the reason, and are gone.
+            let sources = vec![candidate(bad), candidate(serve_nothing())];
+            let input = request(root.join("unverified"), sources);
+            let result = download_release_to_path(&input, package, true, &|| false, |_| true);
+            assert_eq!(result.unwrap_err().kind, kind, "{name}");
+            assert!(!input.destination.exists(), "{name}");
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn a_busy_server_is_asked_again_for_a_piece_of_a_package_only() {
+        let body: Vec<u8> = (0..MULTIPART_SEGMENT_BYTES as usize + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let sha256 = digest(&body);
+        let package = (body.len() as u64, sha256.as_str());
+        let piece = format!("0-{}", MULTIPART_SEGMENT_BYTES - 1);
+        for (status, patient, arrives) in [
+            ("429 Too Many Requests", true, true),
+            ("503 Service Unavailable", true, true),
+            ("404 Not Found", true, false),
+            ("503 Service Unavailable", false, false),
+        ] {
+            let trouble = Some(Trouble::Status(status));
+            let (url, ranges) = serve_package(body.clone(), 256 * 1024, Duration::ZERO, trouble);
+            let root = test_dir("busy-server");
+            let input = request(root.join("package"), vec![candidate(url)]);
+            let result = match patient {
+                true => download_release_to_path(&input, package, false, &|| false, |_| true),
+                false => download_to_path(&input, |_| true),
+            };
+            if arrives {
+                assert_eq!(fs::read(result.unwrap().destination).unwrap(), body);
+            } else {
+                assert_eq!(result.unwrap_err().kind, DownloadErrorKind::HttpStatus);
+            }
+            let ranges = ranges.lock().unwrap();
+            let asked = ranges.iter().filter(|range| **range == piece).count();
+            assert_eq!(asked, 1 + usize::from(arrives), "{status}, {patient}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn cancel_ends_the_sample_of_silent_sources() {
+        let asked = Arc::new(AtomicBool::new(false));
+        let silent = || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/package.zip", listener.local_addr().unwrap());
+            let asked = asked.clone();
+            // Keeps the connections open; ends with the test process.
+            thread::spawn(move || {
+                let mut held = Vec::new();
+                for stream in listener.incoming() {
+                    held.push(stream);
+                    asked.store(true, Ordering::Release);
+                }
+            });
+            candidate(url)
+        };
+        let root = test_dir("cancelled-sample");
+        let input = request(root.join("package"), vec![silent(), silent()]);
+        let started = Instant::now();
+        let cancelled = || asked.load(Ordering::Acquire);
+        let result = download_release_to_path(&input, (1, ""), false, &cancelled, |_| true);
+        assert_eq!(result.unwrap_err().kind, DownloadErrorKind::Cancelled);
+        assert!(started.elapsed() < SAMPLE.1, "{:?}", started.elapsed());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "native-host")]
+    fn a_package_goes_on_where_its_connection_broke() {
+        let body: Vec<u8> = (0..MULTIPART_SEGMENT_BYTES as usize + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let trouble = Some(Trouble::Cut(1024 * 1024));
+        let (url, ranges) = serve_package(body.clone(), 256 * 1024, Duration::ZERO, trouble);
+        let root = test_dir("broken-connection");
+        let input = request(root.join("package"), vec![candidate(url)]);
+        let sha256 = digest(&body);
+        let package = (body.len() as u64, sha256.as_str());
+        let result = download_release_to_path(&input, package, false, &|| false, |_| true);
+        assert_eq!(result.unwrap().bytes_written, body.len() as u64);
+        assert_eq!(fs::read(root.join("package")).unwrap(), body);
+        let last = MULTIPART_SEGMENT_BYTES - 1;
+        assert!(
+            ranges
+                .lock()
+                .unwrap()
+                .contains(&format!("{}-{last}", 1024 * 1024))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     #[cfg(feature = "native-host")]
     fn pacing_does_not_hide_a_stalled_body() {
@@ -1558,7 +2188,7 @@ mod tests {
             &input,
             TransferPurpose::Cache(Some(gate.track(8))),
             media_redirects(),
-            &AtomicBool::new(false),
+            &|| false,
             Some(Duration::from_millis(500)),
             &mut |_, retry| {
                 gate.publish(policy, 0);

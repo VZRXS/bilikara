@@ -12447,6 +12447,10 @@ function renderUpdatePreviewControl() {
   if (update.state === "prepared") {
     globalThis.BilikaraHostUpdates?.applyPrepared?.(update).catch((error) => setAppMessage(error.message, true));
   }
+  if (update.state === "downloading") {
+    // The Host's own status names a failure; an operation that is over needs none.
+    globalThis.BilikaraHostUpdates?.resume?.(update).catch(() => {});
+  }
   const cancelButton = elements.updateCancelButton;
   if (cancelButton) cancelButton.hidden = update.cancellable !== true;
   maybeReportManualUpdateCheckOutcome(update);

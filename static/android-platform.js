@@ -69,7 +69,9 @@
     shareCastReport: () => call("share-cast-report", {}, 60000),
     shareDiagnostics: (token, format) => call("share-diagnostics", {token, format}, 60000),
     copyDiagnostics: token => call("copy-diagnostics", {token}),
-    installUpdate: candidate => call("install-update", {package:candidate}, 540000),
+    installUpdate: candidate => call("install-update", {package:candidate}, 3900000),
+    // How the download that runs, or the last one, ends: for a page that was loaded during it.
+    updateOutcome: () => call("update-outcome", {}, 3900000),
   };
   const diagnosticsButton = document.getElementById("webview-diagnostics-button");
   if (diagnosticsButton) {
