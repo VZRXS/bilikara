@@ -17,6 +17,10 @@
     if (value < 1048576) return (value / 1024).toFixed(1) + " KiB/s";
     return (value / 1048576).toFixed(1) + " MiB/s";
   }
+  // One line beside the other menus: everything sent and received, in one unit so
+  // that its width hardly changes. The bubble has the parts.
+  const megabytes = value => Number.isFinite(value) ? (value / 1048576).toFixed(value < 104857600 ? 1 : 0) : "—";
+  const total = (...values) => values.some(Number.isFinite) ? values.reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0) : null;
   function paint(data) {
     const rows = [
       t("network.remote") + " ↑" + rate(data.remote_up) + " ↓" + rate(data.remote_down),
@@ -31,7 +35,7 @@
       const node = byId(id), next = lines.join("\n");
       if (node.textContent !== next) node.textContent = next;
     };
-    update("network-status-summary", rows);
+    update("network-status-summary", ["↑" + megabytes(total(data.remote_up, data.cast_up)) + " ↓" + megabytes(total(data.remote_down, data.cast_down, data.download)) + " MiB/s"]);
     update("network-status-readings", rows.concat(
       t("network.lanRtt") + " " + lanRtt,
       t("network.receiver") + " " + rtt,

@@ -6,7 +6,8 @@ main {
   padding: 1.5rem;
   padding: max(1.5rem, env(safe-area-inset-top)) max(1.5rem, env(safe-area-inset-right))
     max(1.5rem, env(safe-area-inset-bottom)) max(1.5rem, env(safe-area-inset-left));
-  line-height: 1.7;
+  font-size: 16px;
+  line-height: 24px;
 }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 20px; }
 button { min-height: 44px; padding: 8px 16px; border-radius: 14px; font: inherit; cursor: pointer; }

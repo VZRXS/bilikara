@@ -101,11 +101,11 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     const reference=await host.locator('#diagnostic-copy-button').evaluate(toolStyle);
     await openCastMenu(host);
     const styles={scan,reference};
-    // Compact pills keep 30px visuals everywhere; touch input extends the
+    // Pills keep 32px visuals everywhere; touch input extends the
     // target to 44px without changing the shape.
     assert.deepEqual(styles.scan.slice(2),styles.reference.slice(2),'Scan entry reuses the settings-tool type, shape and palette');
-    assert.deepEqual(styles.reference.slice(0,2),['30px','30px'],'Settings maintenance tool height');
-    assert.deepEqual(styles.scan.slice(0,7),['30px','30px','12px','700','999px','12px','12px']);
+    assert.deepEqual(styles.reference.slice(0,2),['32px','32px'],'Settings maintenance tool height');
+    assert.deepEqual(styles.scan.slice(0,7),['32px','32px','12px','700','999px','12px','12px']);
     const size=await host.locator('.cast-scan-tool').boundingBox();// CI-1 diagnostics: when the 44 px hit area is not met, report what was measured (count, computed box, transforms,
     // workspace transition classes and running animations). The assertion itself is unchanged.
     const scanDiag=size.height>=44?null:await host.evaluate(()=>{const nodes=[...document.querySelectorAll('.cast-scan-tool')];const n=nodes[0];const cs=getComputedStyle(n);const chain=[];for(let a=n;a;a=a.parentElement){const t=getComputedStyle(a).transform;if(t&&t!=='none')chain.push((a.id||a.className||a.tagName)+':'+t);}const fragment=document.querySelector('.host-workspace-fragment');return {count:nodes.length,display:cs.display,minHeight:cs.minHeight,height:cs.height,transform:cs.transform,rect:n.getBoundingClientRect().toJSON(),chain,fragment:fragment&&fragment.className,animations:document.getAnimations().map(a=>(a.animationName||a.transitionProperty||'anim')+'@'+((a.effect&&a.effect.target&&(a.effect.target.id||a.effect.target.className))||'')).slice(0,12),settingsHidden:document.getElementById('cast-settings')?.hidden};});

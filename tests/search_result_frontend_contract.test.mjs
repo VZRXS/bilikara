@@ -109,7 +109,7 @@ assert.ok(contains("padding-inline:", badge_rule));
 assert.ok(contains("border: 1.3px solid currentColor;", badge_rule));
 assert.ok(contains("border-radius: 0.22em;", badge_rule));
 assert.ok(!contains("corner-shape:", badge_rule));
-assert.ok(contains("font-weight: 500;", badge_rule));
+assert.ok(contains("font-weight: 400;", badge_rule));
 assert.ok(contains("line-height: 1;", badge_rule));
 assert.ok(contains("letter-spacing: normal;", badge_rule));
 }

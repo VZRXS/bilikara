@@ -158,8 +158,8 @@ assert.ok(contains("--remote-close-control-size: 32px", this.remote_styles));
 assert.ok(contains(`.binding-sheet-close,
 .rating-close`, this.remote_styles));
 const shared = readFileSync(path.join(ROOT, "static", "ui-surfaces.css"), "utf8");
-pool_head_rule = shared.match(/\.panel-header-pill,[^{}]*\.pool-config-head-actions > \.ghost-button[^{}]*\{([^}]*)\}/)[1];
-for (const property of ["height: var(--panel-header-control-size)", "font-size: 14px", "font-weight: 400"]) {
+pool_head_rule = shared.match(/\.panel-header-pill,[^{}]*\.pool-config-head-actions[^{}]*\{([^}]*)\}/)[1];
+for (const property of ["height: var(--pill-action-size)", "font-size: var(--pill-action-font-size)", "font-weight: 700"]) {
   assert.ok(contains(property, pool_head_rule));
 }
 form_action_rule = this.remote_styles.match(new RegExp("\\.remote-identity-actions :is\\(\\.primary-button, \\.ghost-button\\),\\s*\\.internet-remote-join-card \\.primary-button\\s*\\{([^}]*)\\}",""))[1];
@@ -340,7 +340,7 @@ async test_toolbar_badge_messages_and_product_copy_match_review() {
 let expected_gatcha, language, service_wrap, topbar_rule, update_dot, values;
 assert.ok(contains("class=\"global-action-icon\"", this.markup));
 assert.ok(countOccurrences(this.markup, "class=\"global-action-icon\"") >= 3);
-assert.match(this.styles, new RegExp("\\.topbar \\.control-label[^}]*font-size:\\s*(?:13|14|15|16)px",""));
+assert.match(this.styles, new RegExp("\\.topbar \\.control-label[^}]*font-size:\\s*var\\(--text-(?:help|body)\\)",""));
 service_wrap = this.styles.match(new RegExp("\\.service-status-wrap\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(!contains("border:", service_wrap));
 assert.ok(!contains("service-status-ring", this.markup));
@@ -406,8 +406,8 @@ assert.ok(contains(("data-i18n=\"player.empty\">" + String(expected) + "</p>"), 
 },
 async test_peer_workspace_and_dialog_headers_share_one_geometry_contract() {
 let selector;
-assert.ok(contains("--host-peer-eyebrow-size: 12px", this.styles));
-assert.ok(contains("--host-peer-title-size: 24px", this.styles));
+assert.ok(contains("--host-peer-eyebrow-size: var(--text-caption)", this.styles));
+assert.ok(contains("--host-peer-title-size: var(--text-page)", this.styles));
 assert.ok(contains("--host-peer-action-height: 44px", this.styles));
 assert.ok(contains("--host-peer-head-padding-inline: 16px", this.styles));
 for (const selector of iterableValues([".panel-head", ".host-workspace-region .queue-card-head", ".request-workspace-head", ".host-workspace-region .request-head", ".selection-modal-head"])) {
@@ -624,7 +624,7 @@ assert.ok(contains("const inlineControls = scrollableControlsFit || (narrowShell
 request_follow_grids = Array.from(this.styles.matchAll(new RegExp("#host-workspace-request \\.follow-up-grid,\\s*\\.request-workspace \\.follow-up-grid\\s*\\{([^}]*)\\}","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
 assert.ok(hasContent(Array.from(Array.from(iterableValues(request_follow_grids))).map((rule) => (contains("min(100%, 112px)", rule))).some(Boolean)));
 request_follow_name = this.styles.match(new RegExp("#host-workspace-request \\.follow-up-name,\\s*\\.request-workspace \\.follow-up-name\\s*\\{([^}]*)\\}",""))[1];
-assert.ok(contains("font-size: 14px", request_follow_name));
+assert.ok(contains("font-size: var(--text-help)", request_follow_name));
 assert.ok(!contains("抽卡缓存", this.markup));
 for (const values of iterableValues(Object.values(this.translations["languages"]))) {
 assert.ok(!contains("抽卡缓存", Array.from(Array.from(iterableValues(Object.values(values)))).map((value) => String(value)).join(`
@@ -834,7 +834,7 @@ assert.ok(contains("width: 18px", service_wraps.at((-1))));
 assert.ok(contains("height: 18px", service_wraps.at((-1))));
 toolbar_indicator = Array.from(this.styles.matchAll(new RegExp("\\.service-status-wrap \\.tool-status-indicator\\s*\\{([^}]*)\\}","g")), m => m.length === 1 ? m[0] : m.length === 2 ? m[1] : m.slice(1));
 assert.ok(hasContent(toolbar_indicator));
-assert.ok(contains("font-size: 12px", toolbar_indicator.at((-1))));
+assert.ok(contains("font-size: var(--text-caption)", toolbar_indicator.at((-1))));
 shared_ready = this.styles.match(new RegExp("\\.service-status-wrap \\.tool-status-indicator\\.is-ready\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("background: var(--tool-ready-bg)", shared_ready));
 assert.ok(!contains("setTextContent(indicator, \"✓\")", this.script));
@@ -850,8 +850,8 @@ assert.ok(contains("scrollbar-color: var(--scrollbar-thumb-bg) var(--scrollbar-t
 assert.ok(contains("*::-webkit-scrollbar-thumb", this.styles));
 assert.ok(contains("scrollbar-gutter: auto", this.styles));
 assert.ok(contains("--host-control-height: var(--host-peer-action-height)", this.styles));
-assert.ok(contains("--host-control-font-size: 16px", this.styles));
-assert.ok(contains("--host-peer-action-font-size: 16px", this.styles));
+assert.ok(contains("--host-control-font-size: var(--text-body)", this.styles));
+assert.ok(contains("--host-peer-action-font-size: var(--text-body)", this.styles));
 assert.ok(contains(`.request-subview-tabs,
 .request-mode-tabs`, this.styles));
 assert.ok(contains("container-type: inline-size", this.styles));

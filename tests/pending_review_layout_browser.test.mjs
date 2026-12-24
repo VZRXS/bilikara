@@ -91,6 +91,8 @@ async function assertFooter(page, native, label) {
   if (native) await page.waitForFunction(() => Number(document.querySelector('.pending-review-browser .result-pager')?.dataset.pageSize) > 0);
   await settleLayout(page);
   const selectors = ['[data-pending-review-approve]', '[data-pending-review-reject]'];
+  assert.deepEqual(await page.evaluate(selectors => selectors.map(selector => document.querySelector(selector).classList.contains('action-destructive')), selectors),
+    [false, true], `${label}: only rejecting the page wears the danger color`);
   if (native) selectors.push('.pending-review-browser [data-page-input]', '.pending-review-browser [data-page-action="next"]');
   const geometry = await page.evaluate(({selectors, native}) => {
     const review = document.querySelector('[data-pending-review-view]');

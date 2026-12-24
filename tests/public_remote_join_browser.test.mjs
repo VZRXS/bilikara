@@ -220,7 +220,7 @@ test('Remote reconnect controls wait for a live LAN snapshot and fit a 360px men
     for (const button of [issue,menu]) {
       assert.equal(await button.innerText(),label);
       const bounds = await button.boundingBox();
-      assert.equal(bounds.height,30,language + ' ' + label);
+      assert.equal(bounds.height,32,language + ' ' + label);
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 360);
     }
   }

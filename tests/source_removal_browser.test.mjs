@@ -479,7 +479,7 @@ test('favorite chooser puts the count beside its heading and keeps equal footer 
       return {gap:a.top-c.bottom,bottom:b.bottom-a.bottom-parseFloat(getComputedStyle(card).borderBottomWidth),countFont:getComputedStyle(count).fontSize,width:document.documentElement.scrollWidth,viewport:innerWidth,left:b.left,right:innerWidth-b.right};
     });
     assert.ok(Math.abs(geometry.gap-geometry.bottom)<1,'body/actions gap equals the bottom content inset');
-    assert.equal(geometry.countFont,'13px');assert.ok(geometry.width<=geometry.viewport);
+    assert.equal(geometry.countFont,'14px');assert.ok(geometry.width<=geometry.viewport);
     assert.ok(geometry.left>=12&&geometry.right>=12&&Math.abs(geometry.left-geometry.right)<1,`modal stays centered inside both viewport insets: ${JSON.stringify({size,geometry})}`);
     await screenshot(page,`favorite-chooser-${size.width}x${size.height}`);
     await page.locator('#gatcha-favlist-modal-cancel').click();
@@ -1484,7 +1484,7 @@ test('editing tooltips share geometry and switching workspaces or source tabs ex
       const control=footer.locator(selector),id=await control.getAttribute('aria-describedby');assert.ok(id);
       await control.locator('..').hover();await page.waitForFunction(id=>document.getElementById(id).matches(':popover-open'),id);
       const tip=page.locator(`#${id}`);await tip.waitFor({state:'visible'});await tip.evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
-      assert.ok((await tip.innerText()).length>0,id);assert.equal(await tip.evaluate(n=>getComputedStyle(n).fontSize),'13px');
+      assert.ok((await tip.innerText()).length>0,id);assert.equal(await tip.evaluate(n=>getComputedStyle(n).fontSize),'14px');
       await page.mouse.move(1,1);
     }
     await page.locator('[data-host-workspace="users"]').click();await page.locator('[data-host-workspace="request"]').click();

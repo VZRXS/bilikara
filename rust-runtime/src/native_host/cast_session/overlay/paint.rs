@@ -358,7 +358,7 @@ pub(super) struct Fonts {
 }
 
 /// Every weight a `Style` may ask for.
-pub(super) const WEIGHTS: [u16; 4] = [400, 650, 700, 800];
+pub(super) const WEIGHTS: [u16; 2] = [400, 700];
 
 /// A CSS text style in output pixels.
 #[derive(Clone, Copy, Debug)]
@@ -613,7 +613,7 @@ mod tests {
         }
         let assets: crate::native_host::AssetSource = std::sync::Arc::new(|_| None);
         let mut fonts = super::super::spoken(&assets, Han::Japanese).unwrap();
-        let style = Style::new(20., 800);
+        let style = Style::new(20., 700);
         let mut rows = |width| {
             let text = Text::fit(&mut fonts, "ライブバージョン", style, width, 3);
             let runs = text.buffer.layout_runs();

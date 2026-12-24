@@ -59,7 +59,7 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
   background: transparent;
   box-shadow: none;
   font: inherit;
-  font-weight: 650;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--accent-text);
@@ -104,9 +104,9 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
 }
 .volume-adjust-popover form { display: grid; gap: 10px; margin: 0; }
 .volume-adjust-heading { display: flex; align-items: center; gap: 6px; }
-.volume-adjust-heading h2 { margin: 0; min-width: 0; font-size: 18px; line-height: 1.25; }
+.volume-adjust-heading h2 { margin: 0; min-width: 0; font-size: var(--text-title); line-height: var(--text-title-line); }
 .volume-adjust-popover :is([data-volume-step], [data-volume-reset]) {
-  font-size: 16px;
+  font-size: var(--text-body);
   line-height: normal;
 }
 
@@ -121,7 +121,7 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
   margin-left: auto;
 }
 .volume-adjust-fields { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px; align-items: stretch; }
-.volume-adjust-fields label { font-size: 16px; line-height: normal; grid-column: auto; min-width: 0; justify-content: center; gap: 3px; padding-inline: 8px; }
+.volume-adjust-fields label { font-size: var(--text-body); line-height: normal; grid-column: auto; min-width: 0; justify-content: center; gap: 3px; padding-inline: 8px; }
 .volume-adjust-fields input[type="number"] {
   box-sizing: border-box;
   width: 3ch;
@@ -141,13 +141,13 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
 #host-volume-info, #remote-volume-info { white-space: normal; }
 #host-automatic-volume-help, #remote-automatic-volume-help { white-space: pre-line; }
 .volume-adjust-popover [data-volume-reset] { width: 100%; min-width: 0; }
-.volume-adjust-error { margin: 0; font-size: 12px; line-height: 1.5; color: var(--red); }
+.volume-adjust-error { margin: 0; font-size: var(--text-caption); line-height: var(--text-caption-line); color: var(--red); }
 .volume-adjust-popover [aria-busy="true"] { cursor: wait; }
 
 .volume-adjust-popover [hidden] { display: none; }
 
 .automatic-volume-section { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
-.automatic-volume-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 6px; align-items: center; min-height: 32px; font-size: 13px; }
+.automatic-volume-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 6px; align-items: center; min-height: 32px; font-size: var(--text-help); }
 .automatic-volume-row > :is(.info-trigger-wrap, .cache-advanced-info) { display: inline-flex; align-items: center; }
 .is-remote-volume .automatic-volume-section { padding-top: 2px; }
 .is-remote-volume .automatic-volume-row { grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr); }
@@ -156,6 +156,6 @@ html[data-host-platform="android"][data-host-layout="portrait"] .app-shell .volu
 .automatic-volume-status { grid-column: 1 / -1; }
 .is-remote-volume .automatic-volume-status { grid-column: 3; grid-row: 1; text-align: right; }
 .is-remote-volume .automatic-volume-status { line-height: 1.2; }
-.automatic-volume-status { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.automatic-volume-status { margin: 0; font-size: var(--text-help); line-height: var(--text-help-line); color: var(--muted); }
 .automatic-volume-status:is([data-status="automatic"], [data-status="manual"], [data-status="analyzing"], [data-status="waiting_baseline"]) { color: var(--accent); }
-.automatic-volume-section :is([data-auto-reference], [data-auto-resume]) { width: 100%; min-width: 0; height: 44px; font-size: 16px; font-weight: 400; line-height: 1.2; padding: 0 8px; border-radius: 14px; white-space: normal; }
+.automatic-volume-section :is([data-auto-reference], [data-auto-resume], [data-auto-cancel]) { width: 100%; min-width: 0; height: 44px; font-size: var(--text-body); font-weight: 400; line-height: var(--text-body-line); padding: 0 8px; border-radius: 14px; white-space: normal; }

@@ -24,7 +24,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-caption);
 }
 .source-tools :is(.source-select-page, .source-retry-cleanup) { flex: 0 0 auto; }
 .source-tools button { pointer-events: auto; }

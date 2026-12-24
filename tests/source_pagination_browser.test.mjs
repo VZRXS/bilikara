@@ -946,7 +946,7 @@ for(const client of ['desktop','android','remote'])test(`${client} pool bulk too
         const s=getComputedStyle(button),b=button.getBoundingClientRect();return {height:b.height,font:s.fontSize,weight:s.fontWeight,radius:s.borderRadius,clipped:button.scrollWidth>button.clientWidth};})};
     }));
     for(const row of rows){assert.equal(row.within,true);assert.equal(row.overlap,false);assert.ok(row.height<=63,JSON.stringify({client,width,language,row}));for(const b of row.buttons){
-      assert.ok(Math.abs(b.height-30)<.01,JSON.stringify({client,width,language,row}));assert.equal(b.font,'12px');assert.equal(b.weight,'700');assert.equal(b.radius,'999px');assert.equal(b.clipped,false);
+      assert.ok(Math.abs(b.height-32)<.01,JSON.stringify({client,width,language,row}));assert.equal(b.font,'12px');assert.equal(b.weight,'700');assert.equal(b.radius,'999px');assert.equal(b.clipped,false);
     }}
   }
   if(evidence){mkdirSync(evidence,{recursive:true});await page.setViewportSize({width:client==='desktop'?1280:393,height:844});await page.evaluate(()=>setLanguage('zh'));

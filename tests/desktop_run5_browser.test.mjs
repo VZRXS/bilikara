@@ -431,7 +431,7 @@ const mapState = page => page.evaluate(() => {
     within: map.getBoundingClientRect().right <= innerWidth && map.scrollWidth <= map.clientWidth + 1};
 });
 
-// Each cell keeps its 13px number inside the border and clear of the Host underline.
+// Each cell keeps its 14px number inside the border and clear of the Host underline.
 const cellLayout = page => page.evaluate(() => [...document.querySelectorAll('#presentation-display-map .presentation-display-screen')].map(screen => {
   const glass = screen.querySelector('.presentation-display-glass'), number = screen.querySelector('.presentation-display-index');
   const g = glass.getBoundingClientRect(), n = number.getBoundingClientRect(), style = getComputedStyle(glass), after = getComputedStyle(glass, '::after');
@@ -444,7 +444,7 @@ const cellLayout = page => page.evaluate(() => [...document.querySelectorAll('#p
 }));
 const assertCells = (cells, detail) => {
   assert.ok(cells.length > 0, detail);
-  for (const cell of cells) assert.deepEqual([cell.font, cell.inside, cell.clear], ['13px', true, true], detail + ' ' + JSON.stringify(cell));
+  for (const cell of cells) assert.deepEqual([cell.font, cell.inside, cell.clear], ['14px', true, true], detail + ' ' + JSON.stringify(cell));
 };
 
 test('13 desktop audience-screen map follows reported placement in every theme', {skip, timeout: 120000}, async t => {

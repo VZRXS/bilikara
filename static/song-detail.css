@@ -154,7 +154,7 @@
   border-radius: 10px;
   background: rgba(27, 38, 48, 0.74);
   color: #fff;
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
 }
 
@@ -178,9 +178,9 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 5;
   line-clamp: 5;
-  font-size: 16px;
+  font-size: var(--text-title);
   font-weight: 700;
-  line-height: 1.45;
+  line-height: var(--text-title-line);
   overflow-wrap: anywhere;
 }
 
@@ -190,7 +190,7 @@
   align-items: center;
   gap: 8px;
   color: var(--muted, #766d66);
-  font-size: 14px;
+  font-size: var(--text-help);
 }
 
 .owner-badge-label {
@@ -211,7 +211,7 @@
   border: 1.3px solid currentColor;
   border-radius: 0.22em;
   font-size: 0.8em;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   letter-spacing: normal;
 }
@@ -241,25 +241,25 @@
   overflow: hidden;
   color: var(--ink, #1f1b18);
   font-size: inherit;
-  font-weight: 500;
-  line-height: 1.35;
+  font-weight: 400;
+  line-height: var(--text-help-line);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .song-detail-bvid {
   color: var(--muted, #766d66);
-  font-size: 13px;
+  font-size: var(--text-help);
   font-weight: 400;
-  line-height: 1.4;
+  line-height: var(--text-help-line);
   overflow-wrap: anywhere;
 }
 
 .song-detail-bilibili-link {
   align-self: flex-start;
   color: var(--accent-text);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: var(--text-help);
+  line-height: var(--text-help-line);
   overflow-wrap: anywhere;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -291,16 +291,16 @@
 
 .song-detail-metric span {
   color: var(--muted, #766d66);
-  font-size: 12px;
-  line-height: 1.3;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
 }
 
 .song-detail-metric strong {
   overflow: hidden;
-  font-size: 16px;
-  font-weight: 600;
+  font-size: var(--text-body);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
-  line-height: 1.35;
+  line-height: var(--text-body-line);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -389,11 +389,12 @@
     padding-right: 0;
     -webkit-line-clamp: 4;
     line-clamp: 4;
-    font-size: 15px;
+    font-size: var(--text-title);
+  line-height: var(--text-title-line);
   }
 
   .song-detail-owner {
-    font-size: 13px;
+    font-size: var(--text-help);
   }
 
   .song-detail-owner-avatar {
@@ -408,7 +409,8 @@
   }
 
   .song-detail-metric strong {
-    font-size: 15px;
+    font-size: var(--text-body);
+  line-height: var(--text-body-line);
   }
 
   .song-detail-actions {
@@ -504,7 +506,8 @@
 
 .rating-title {
   padding-right: 24px;
-  font-size: 22px;
+  font-size: var(--text-title);
+  line-height: var(--text-title-line);
 }
 
 .rating-score {

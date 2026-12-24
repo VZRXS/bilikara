@@ -360,7 +360,7 @@ assert.ok(contains("height: 22px", icon_rule));
 assert.ok(contains("color: var(--muted)", icon_rule));
 trigger_rule = this.styles.match(new RegExp("\\.remote-menu-toggle\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("min-height: 44px", trigger_rule));
-assert.ok(contains("border-radius: 12px", trigger_rule));
+assert.ok(contains("border-radius: var(--remote-peer-action-radius)", trigger_rule));
 assert.ok(contains("var(--remote-menu-trigger-bg)", trigger_rule));
 assert.ok(contains("var(--remote-menu-trigger-border)", trigger_rule));
 assert.ok(contains("var(--remote-menu-trigger-color)", trigger_rule));

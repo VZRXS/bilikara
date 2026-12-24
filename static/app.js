@@ -8164,7 +8164,11 @@ function renderDeveloperTagResetModal() {
           : isDelete
             ? t("developer.confirmDelete")
             : t("developer.confirmReset");
-    elements.developerTagResetConfirm.classList.toggle("danger-button", isDelete || isReject || isRejectPage);
+    // Only lifting a block loses nothing.
+    const destructive = !isBlacklistRelease && !isBlacklistRestore;
+    elements.developerTagResetConfirm.classList.toggle("next-button", !destructive);
+    elements.developerTagResetConfirm.classList.toggle("toolbar-button", destructive);
+    elements.developerTagResetConfirm.classList.toggle("action-destructive", destructive);
   }
   if (elements.developerTagResetDeleteMid) {
     const mid = String(snapshot.fields?.mid || "").trim();
@@ -9499,7 +9503,7 @@ function ensurePendingReviewView() {
       <button type="button" class="toolbar-button" data-review-step="1"></button>
     </div>
     <div class="pending-review-actions">
-      <button type="button" class="toolbar-button danger-button" data-pending-review-reject></button>
+      <button type="button" class="toolbar-button action-destructive" data-pending-review-reject></button>
       <button type="button" class="next-button" data-pending-review-approve></button>
     </div>
   `;
@@ -9870,7 +9874,7 @@ function ensureBlacklistView() {
       <button type="button" class="toolbar-button" data-blacklist-refresh></button>
     </div>
     <form class="blacklist-search-form" data-blacklist-search>
-      <input type="search" data-blacklist-query autocomplete="off">
+      <input type="search" class="host-text-input" data-blacklist-query autocomplete="off">
       <button type="submit" class="next-button" data-blacklist-search-submit></button>
     </form>
     <div class="search-results pending-review-results hidden" data-blacklist-results></div>
@@ -16056,7 +16060,7 @@ function createSplitPlaybackStartOverlay(video, audio) {
   overlay.setAttribute("aria-hidden", "true");
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "split-playback-start-button";
+  button.className = "split-playback-start-button next-button";
   // The label has no busy variant; a runtime language change localizes it in place.
   button.dataset.i18n = "player.startPlayback";
   button.addEventListener("click", (event) => {
@@ -20465,6 +20469,8 @@ function renderBackupBanner(
     startBackupBannerTimer();
   }
 
+  // Discarding the backup also clears the restored list.
+  elements.backupActionButton.classList.toggle("action-destructive", mode !== "previous_session");
   if (mode === "previous_session") {
     elements.backupTitle.textContent = t("backup.previousSessionTag");
     elements.backupText.textContent = t("backup.previousSessionDetected", {
@@ -20930,9 +20936,11 @@ function renderConfirmPopover() {
   elements.confirmOk.textContent = isExport ? t("history.exportImage")
     : intent.type === "clear-history" ? t("history.clearAction")
       : intent.type === "reset-player" ? t("service.resetPlayerAction") : intent.primaryLabel || t("common.confirm");
-  // Resetting the player discards custom playback settings and unmutes at full
-  // volume, so its confirmation shares the restrained destructive treatment.
-  const destructive = intent.type === "clear-playlist" || intent.type === "reset-data" || intent.type === "clear-history" || intent.type === "reset-player";
+  // A confirmation has the role of the action that opened it. Resetting the
+  // player belongs here too: it discards custom playback settings and unmutes
+  // at full volume.
+  const destructive = ["clear-playlist", "clear-history", "clear-cache", "reset-data", "reset-player",
+    "remove-item", "remove-history", "remove-sources"].includes(intent.type);
   elements.confirmOk.classList.toggle("next-button", !isExport && !destructive);
   elements.confirmOk.classList.toggle("toolbar-button", isExport || destructive);
   elements.confirmOk.classList.toggle("action-destructive", destructive);

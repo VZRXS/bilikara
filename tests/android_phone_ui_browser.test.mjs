@@ -371,7 +371,7 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
   for (const lang of ['en','ja','zh']) {
     await page.evaluate(lang=>setLanguage(lang),lang);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-    // The wordmark scales only when its slot is too narrow, never below 3/4 of 27px.
+    // The wordmark scales only when its slot is too narrow, never below 3/4 of 28px.
     assert.ok(await page.locator('.host-brand h1').evaluate(n=>parseFloat(getComputedStyle(n).fontSize))>=20.25);
     const box = await trigger.boundingBox(), brand = await page.locator('.host-brand h1').boundingBox();
     const dual = await page.locator('#presentation-settings-toggle').boundingBox();
@@ -381,9 +381,9 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
     assert.ok(dual.x+dual.width <= 360);
     assert.equal(await trigger.getAttribute('aria-label'),await page.evaluate(()=>t('remoteMode.enter')));
   }
-  // With room beside the actions the wordmark keeps its full 27px size.
+  // With room beside the actions the wordmark keeps its full 28px size.
   await page.setViewportSize({width:412,height:760});
-  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.host-brand h1')).fontSize==='27px');
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.host-brand h1')).fontSize==='28px');
   const roomyBrand = await page.locator('.host-brand h1').boundingBox(), roomyBox = await trigger.boundingBox();
   assert.ok(roomyBrand.x+roomyBrand.width <= roomyBox.x+1, JSON.stringify({roomyBrand, roomyBox}));
   await page.setViewportSize({width:360,height:760});
@@ -504,7 +504,7 @@ test('desktop phone-access menu explains the mobile Remote switch in all three l
       const s = getComputedStyle(el);
       return [s.backgroundColor, s.borderWidth, s.padding, el.tabIndex, el.querySelector('button').offsetHeight];
     }), ['rgba(0, 0, 0, 0)', '0px', '0px', -1, 32]);
-    assert.equal(await copy.evaluate(el => el.offsetHeight), 30);
+    assert.equal(await copy.evaluate(el => el.offsetHeight), 32);
   }
   for (const width of [700,360]) {
     await page.setViewportSize({width,height:760});
@@ -1442,7 +1442,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android fullscreen 
   await page.mouse.move(x,y);await page.mouse.down();
   const bubble=page.locator('.playback-control-hint.is-visible');await bubble.waitFor();
   assert.equal(await bubble.textContent(),await full.getAttribute('aria-label'));
-  assert.deepEqual(await bubble.evaluate(n=>{const s=getComputedStyle(n);return [s.fontSize,s.fontWeight,s.borderRadius];}),['13px','400','12px']);
+  assert.deepEqual(await bubble.evaluate(n=>{const s=getComputedStyle(n);return [s.fontSize,s.fontWeight,s.borderRadius];}),['14px','400','12px']);
   assert.ok((await full.getAttribute('aria-describedby')).includes(await bubble.getAttribute('id')));
   assert.equal(await bubble.evaluate(n=>{const r=n.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}),true);
   if(process.env.BILIKARA_ANDROID_UI_SCREENSHOTS&&engine===chromium){
@@ -1537,7 +1537,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
   if(menuEvidence)writeFileSync(path.join(menuEvidence,`menu-anchor-${platform}-${engine.name()}.json`),JSON.stringify({queue:queueGeometry,history:historyGeometry},null,2));
   assert.ok(Math.abs(historyGeometry.centerDelta)<1,'history menu uses the same center axis');
   for(const key of ['radius','padding','gap','shadow'])assert.equal(historyGeometry[key],queueGeometry[key],'queue/history share their '+key);
-  assert.ok([...queueGeometry.actions,...historyGeometry.actions].every(a=>a.height===36&&a.font==='13px'),'both menus share their action surface and typography');
+  assert.ok([...queueGeometry.actions,...historyGeometry.actions].every(a=>a.height===36&&a.font==='14px'),'both menus share their action surface and typography');
   assert.equal(await historyMenu.evaluate(n=>getComputedStyle(n).gap),'8px');
   assert.equal(await historyMenu.evaluate(n=>[...n.querySelectorAll('button')].every(b=>{const s=getComputedStyle(b,'::before');return b.offsetWidth-parseFloat(s.left)-parseFloat(s.right)>=44&&b.offsetHeight-parseFloat(s.top)-parseFloat(s.bottom)>=44;})),true,'history actions keep the same full hit targets');
   if(evidence)await page.screenshot({path:path.join(evidence,`history-open-${platform}-${engine.name()}.png`)});
@@ -1946,6 +1946,7 @@ test('public Remote explains a live session change and forgets the room on expli
     await page.evaluate(lang => setLanguage(lang), lang);
     assert.equal(await form.locator('[data-room-error]').innerText(), reason);
   }
+  assert.equal(await form.locator('[data-room-error]').evaluate(n => getComputedStyle(n).fontSize + '/' + getComputedStyle(n).lineHeight), '14px/20px');
   await join();
   await page.evaluate(key => localStorage.setItem(key + '.other', localStorage.getItem(key)), key);
   await page.locator('#remote-menu-toggle').click();

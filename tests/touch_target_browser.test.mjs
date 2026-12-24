@@ -110,16 +110,16 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} phone Host compa
   const {page, reach, readable, errors} = await start(t, engine, 'phone');
   const go = name => page.evaluate(name => document.querySelector(`[data-android-page="${name}"]`).click(), name);
   balanced(await page.evaluate(headingRoom, ['#av-sync-panel', '#volume-panel', '#key-shift-panel'].map(panel => panel + ' .cache-advanced-label-row')));
-  await go('queue'); await reach('#next-button', 30); await reach('#open-rating-button', 30); await readable('.android-page-tabs > [aria-pressed="true"]'); await readable('.audio-variant-button.active, .android-page-tabs > [aria-pressed="false"]');
-  await go('my'); await reach('#runtime-playback-preferences', 30); await reach('#cache-clear-button', 30); await reach('#bbdown-login-button', 30);
-  await go('playback'); await page.locator('#presentation-settings-toggle').tap(); await reach('#cast-open', 30);
+  await go('queue'); await reach('#next-button', 32); await reach('#open-rating-button', 32); await readable('.android-page-tabs > [aria-pressed="true"]'); await readable('.audio-variant-button.active, .android-page-tabs > [aria-pressed="false"]');
+  await go('my'); await reach('#runtime-playback-preferences', 32); await reach('#cache-clear-button', 32); await reach('#bbdown-login-button', 32);
+  await go('playback'); await page.locator('#presentation-settings-toggle').tap(); await reach('#cast-open', 32);
   await page.locator('#presentation-settings-toggle').tap(); await go('my');
   await page.evaluate(() => document.querySelector('#android-open-settings').click());
   await reach('#language-switch .mode-button', 32, true); await reach('#theme-switch .mode-button', 32, true);
   assert.deepEqual(await page.evaluate(circles), {plain: [32, 32, 32], enlarged: true});
   await page.locator('.diagnostic-heading').scrollIntoViewIfNeeded();
   balanced(await page.evaluate(headingRoom, ['.diagnostic-heading .cache-advanced-label-row']));
-  await reach('#update-check-button', 30); await reach('#data-reset-button', 30); await readable('#data-reset-button');
+  await reach('#update-check-button', 32); await reach('#data-reset-button', 32); await readable('#data-reset-button');
   await page.evaluate(() => openConfirm({type: 'install-app-update', message: 'x', primaryLabel: 'OK', x: 100, y: 100}));
   await reach('#confirm-close', 32, true);
   assert.deepEqual(errors, []);
@@ -128,12 +128,12 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} phone Host compa
 for (const engine of [chromium, webkit]) test(`${engine.name()} tablet Host and Remote compact controls share the 44px target`, {timeout: 120000, skip: process.platform !== 'linux'}, async t => {
   const tablet = await start(t, engine, 'tablet');
   await tablet.page.evaluate(() => document.querySelector('#work-rail-settings').click());
-  await tablet.reach('#update-check-button', 30); await tablet.reach('#player-reset-button', 30); await tablet.readable('.work-rail-button[aria-selected="true"]');
+  await tablet.reach('#update-check-button', 32); await tablet.reach('#player-reset-button', 32); await tablet.readable('.work-rail-button[aria-selected="true"]');
   assert.deepEqual(tablet.errors, []);
   const remote = await start(t, engine, 'remote');
   await remote.readable('.remote-request-tabs > [aria-selected="true"]'); await remote.readable('#queue-view-button');
   await remote.page.evaluate(() => { setRemoteMenuOpen(true); for (const id of ['remote-settings-toggle', 'ktv-menu-toggle']) document.getElementById(id).click(); });
-  await remote.reach('#ktv-menu-scan', 30); await remote.reach('#language-switch .mode-button', 32, true); await remote.reach('#theme-switch .mode-button', 32, true);
+  await remote.reach('#ktv-menu-scan', 32); await remote.reach('#language-switch .mode-button', 32, true); await remote.reach('#theme-switch .mode-button', 32, true);
   assert.deepEqual(await remote.page.evaluate(circles), {plain: [32, 32, 32], enlarged: true});
   await remote.page.evaluate(() => { setRemoteMenuOpen(false); openPlaybackSheet({animate: false}); });
   await remote.readable('.audio-variant-button.active'); await remote.readable('#remote-volume-value');

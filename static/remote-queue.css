@@ -66,9 +66,9 @@
 }
 
 .queue-title {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.3;
+  font-size: var(--text-help);
+  font-weight: 700;
+  line-height: var(--text-help-line);
   display: -webkit-box;
   overflow: hidden;
   line-clamp: 2;
@@ -79,8 +79,8 @@
 
 .queue-note {
   margin-top: 0;
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
   color: var(--muted);
   display: -webkit-box;
   overflow: hidden;
@@ -158,8 +158,8 @@
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
-  line-height: 1.1;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
   text-align: center;
   white-space: nowrap;
 }
@@ -191,8 +191,8 @@
   min-height: 32px;
   padding: 0 12px;
   border-radius: 999px;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--text-help);
+  font-weight: 400;
   line-height: 1;
   white-space: nowrap;
   box-shadow: none;
@@ -336,9 +336,9 @@
 
 .queue-title,
 .history-title {
-  font-size: 17px;
+  font-size: var(--text-list-title);
   font-weight: 700;
-  line-height: 1.35;
+  line-height: var(--text-list-title-line);
 }
 
 
@@ -354,7 +354,8 @@
 
   .queue-title,
   .history-title {
-    font-size: 16px;
+    font-size: var(--text-list-title);
+  line-height: var(--text-list-title-line);
   }
 }
 

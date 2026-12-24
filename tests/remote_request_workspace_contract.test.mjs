@@ -281,7 +281,7 @@ root_rule = this.styles.match(new RegExp(":root\\s*\\{([^}]*)\\}",""));
 tabs_rule = this.styles.match(new RegExp("\\.remote-request-tab,\\s*\\.remote-search-mode-tab,\\s*\\.remote-discover-mode-tab,\\s*\\.remote-sources-mode-tab,\\s*\\.toggle-button\\s*\\{([^}]*)\\}",""));
 assert.notEqual(root_rule, null);
 assert.notEqual(tabs_rule, null);
-for (const declaration of iterableValues(["--remote-segmented-control-font-size: 16px", "--remote-form-control-height: var(--remote-peer-action-height)", "--remote-form-control-radius: var(--remote-peer-action-radius)", "--remote-peer-action-height: 44px", "--remote-peer-action-font-size: 16px", "--remote-peer-action-radius: 14px", "--remote-segmented-control-active-bg: rgba(255, 255, 255, 0.95)", "--remote-segmented-control-active-color: var(--accent-text)"])) {
+for (const declaration of iterableValues(["--remote-segmented-control-font-size: var(--text-body)", "--remote-form-control-height: var(--remote-peer-action-height)", "--remote-form-control-radius: var(--remote-peer-action-radius)", "--remote-peer-action-height: 44px", "--remote-peer-action-font-size: var(--text-body)", "--remote-peer-action-radius: 14px", "--remote-segmented-control-active-bg: rgba(255, 255, 255, 0.95)", "--remote-segmented-control-active-color: var(--accent-text)"])) {
 assert.ok(contains(declaration, ((contains("segmented-control", declaration)) ? shared_root : root_rule[1])));
 }
 assert.ok(!contains(":root[lang=\"en\"]", this.styles));

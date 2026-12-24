@@ -404,7 +404,7 @@ for (const scale of [1, 1.25, 1.5]) {
           for (const {title, tools, button} of bounds.headings) {
             assert.ok(bounds.slider.bottom <= Math.min(title.top, tools.top) + 0.5, detail);
             assert.ok(title.right <= tools.left + 0.5 || title.bottom <= tools.top + 0.5, detail);
-            assert.equal(button.height, 30, detail);
+            assert.equal(button.height, 32, detail);
           }
           for (const [upper, lower] of [[bounds.header,bounds.scope], [bounds.scope,bounds.weight],
             [bounds.weight,bounds.slider], [bounds.slider,bounds.list], [bounds.list,bounds.actions]]) {
@@ -1196,7 +1196,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         assert.equal(measured.find(card => card.category === 'delay-lock')?.label, label);
         for (const card of measured) {
           assert.equal(card.width, 112); assert.equal(card.height, 112);
-          assert.equal(card.labelFont, '13px'); assert.deepEqual(card.icon, [32, 32]);
+          assert.equal(card.labelFont, '14px'); assert.deepEqual(card.icon, [32, 32]);
           assert.equal(card.balancedEdges, true, 'visible content has equal top and bottom insets');
           assert.equal(card.iconColor, card.colors[0]); assert.equal(card.labelColor, card.colors[0]);
           assert.equal(card.valueColor, card.colors[1], 'only the information value receives the theme accent');
@@ -1377,7 +1377,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         painted: node.contains(document.elementFromPoint(r.left + 10, r.top + 10)) };
     });
     assert.match(help.text, /拖.*删除/); assert.ok(help.topLayer && help.within && help.painted);
-    assert.equal(help.opacity, '1'); assert.equal(help.font, '13px'); assert.equal(help.radius, '12px');
+    assert.equal(help.opacity, '1'); assert.equal(help.font, '14px'); assert.equal(help.radius, '12px');
     await page.keyboard.press('Escape');
     await bubble.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
     assert.equal(await bubble.evaluate(node => node.matches(':popover-open')), false);
@@ -1649,7 +1649,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
           layer: node.matches(':popover-open'), width: r.width };
       });
       assert.deepEqual({font: style.font, weight: style.weight, line: style.line, radius: style.radius, padding: style.padding},
-        {font: '13px', weight: '400', line: '18.85px', radius: '12px', padding: '10px 14px'}, theme);
+        {font: '14px', weight: '400', line: '20px', radius: '12px', padding: '10px 14px'}, theme);
       assert.equal(style.transform, 'matrix(1, 0, 0, 1, 0, 0)');
       assert.ok(style.layer && style.painted && style.width <= 320);
       const exit = await button.evaluate(node => {
@@ -2553,7 +2553,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
           assert.equal(paints.first.contextPosition === 'absolute', appearance === 'badge');
           for (const paint of [paints.first, paints.second]) {
             assert.ok(paint.contrast >= 4.5, `${theme} ${color} ${appearance}: ${JSON.stringify(paint)}`);
-            if (appearance === 'text') assert.equal(paint.weight, '600');
+            if (appearance === 'text') assert.equal(paint.weight, '700');
           }
         }
         if (!remote) await page.locator('#work-rail-settings').click();

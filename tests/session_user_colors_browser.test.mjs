@@ -168,7 +168,7 @@ test('desktop session tags take distinct tones in join order in every theme and 
       assert.ok(tag.pill, `${tag.name} has a queue pill ${detail}`);
       assert.deepEqual([tag.tone, tag.background, tag.color], [tag.pill.tone, tag.pill.background, tag.pill.color], detail);
       assert.equal(tag.nameColor, tag.color, detail);
-      assert.deepEqual(tag.font, ['14px', '500'], 'fonts unchanged');
+      assert.deepEqual(tag.font, ['14px', '400'], 'fonts unchanged');
       assert.ok(tag.text >= 4.5 && tag.dotText >= 4.5, `${theme} ${tag.name} contrast ${tag.text.toFixed(2)} / ${tag.dotText.toFixed(2)}`);
     }
     // The stage names the current singer in that member's tone.

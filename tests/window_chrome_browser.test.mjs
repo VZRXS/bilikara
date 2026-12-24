@@ -52,7 +52,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} macOS runtime selec
       for(const theme of ['light','dark','blue']){
         await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
         assert.equal(await shell.evaluate(n=>getComputedStyle(n).overflow),'visible','AppKit painting and native focus must not be clipped');
-        assert.deepEqual(await select.evaluate(n=>{const s=getComputedStyle(n);return [s.height,s.fontSize,s.fontWeight,s.appearance,s.borderRadius];}),['34px','13px','700','none','999px']);
+        assert.deepEqual(await select.evaluate(n=>{const s=getComputedStyle(n);return [s.height,s.fontSize,s.fontWeight,s.appearance,s.borderRadius];}),['34px','12px','700','none','999px']);
         assert.match(await select.evaluate(n=>getComputedStyle(n).backgroundImage),/m6 9 6 6 6-6/,'the shared chevron is painted on the native select');
         assert.equal(await select.evaluate(n=>getComputedStyle(n).colorScheme),theme==='light'?'light':'dark',
           'native menu colors follow the selected app theme when the system theme differs');

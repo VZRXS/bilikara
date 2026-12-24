@@ -46,7 +46,7 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
 
   assert.equal(await page.locator('.bbdown-login-refresh').count(),0,'no separate text refresh button');
   assert.equal(await page.locator('#bbdown-login-message').textContent(),await page.evaluate(()=>t('service.scanWithBilibiliApp')));
-  assert.equal(await page.locator('#bbdown-login-message').evaluate(n=>getComputedStyle(n).fontSize),'13px');
+  assert.equal(await page.locator('#bbdown-login-message').evaluate(n=>getComputedStyle(n).fontSize),'14px');
   let calls=0,nextFailure=false,release;
   await page.route('**/api/bbdown/login/start',async route=>{
     const key=String(++calls);assert.equal(route.request().postDataJSON().force,true);

@@ -273,7 +273,7 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
       const secondary = await readControl(page, '#update-check-button');
       assert.notEqual(secondary.background, secondary.accent, 'routine update check is a neutral tool');
       assert.ok(contrast(secondary.color, secondary.background) >= 4.5, 'neutral tool text is readable');
-      assert.equal(secondary.height, 30, 'compact tools keep one visible size on every platform');
+      assert.equal(secondary.height, 32, 'compact tools keep one visible size on every platform');
       if (platform !== 'desktop') assert.equal(await page.locator('#update-check-button').evaluate(n => getComputedStyle(n, '::after').height), '44px', 'touch input still gets a 44px target');
       sample.secondary = secondary;
       await revealOwner(page, platform, '#data-reset-button');
@@ -505,7 +505,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
         return {containerWidth:p.width,overflow:n.scrollWidth-n.clientWidth,inside:b.left>=p.left-.5&&b.right<=p.right+.5,
           outsideIsButton:n===outside||n.contains(outside),radius:getComputedStyle(n).borderRadius};
       });
-      assert.equal(style.height,30,'shared compact-tool visible height');
+      assert.equal(style.height,32,'shared compact-tool visible height');
       if(platform!=='desktop')assert.equal(await button.evaluate(n=>getComputedStyle(n,'::after').height),'44px','shared compact-tool touch target');
       assert.equal(style.fontSize,'12px');assert.equal(style.fontWeight,'700');
       assert.equal(geometry.radius,'999px');

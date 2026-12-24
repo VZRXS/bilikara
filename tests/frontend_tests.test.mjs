@@ -53,6 +53,7 @@ import './fullscreen_player_interaction.test.mjs';
 import './player_health_contract.test.mjs';
 import './player_control_consumption.test.mjs';
 import './host_observation_clock.test.mjs';
+import './text_style_tokens.test.mjs';
 import './host_observation_status.test.mjs';
 import './playback_restart.test.mjs';
 import './playback_sheet_gestures.test.mjs';

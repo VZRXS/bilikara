@@ -115,7 +115,7 @@ mod tests {
     fn glyphs(han: Han, text: &str) -> Vec<(u16, f32)> {
         let assets: AssetSource = Arc::new(|_| None);
         let mut fonts = spoken(&assets, han).unwrap();
-        let text = Text::shape(&mut fonts, text, Style::new(100., 800), None);
+        let text = Text::shape(&mut fonts, text, Style::new(100., 700), None);
         let runs = text.buffer.layout_runs();
         runs.flat_map(|run| run.glyphs.iter().map(|g| (g.glyph_id, g.w)))
             .collect()

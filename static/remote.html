@@ -1252,7 +1252,7 @@
       <div id="ktv-scanner" hidden>
         <div id="ktv-scan-view"></div>
         <p id="ktv-photo-fallback" data-i18n="ktv.photoFallback" hidden></p>
-        <details id="ktv-advanced"><summary data-i18n="ktv.advanced">已有二维码链接 / DLNA 地址</summary>
+        <details class="disclosure-row" id="ktv-advanced"><summary data-i18n="ktv.advanced">已有二维码链接 / DLNA 地址</summary>
           <div class="ktv-address-row">
           <input type="url" id="ktv-room-url" aria-label="二维码链接或 DLNA 描述地址" data-i18n-aria-label="cast.qrUrl" autocomplete="off" spellcheck="false" maxlength="12000" data-i18n-placeholder="cast.paste" placeholder="二维码链接或 DLNA 设备描述地址" />
           <button type="button" id="ktv-submit-url" class="primary-button" data-i18n="cast.continue">继续</button>
@@ -1270,7 +1270,7 @@
         <div class="ktv-actions">
           <button type="button" id="ktv-copy-authorization" class="ghost-button" data-i18n="purek.authorize">复制微信授权链接</button>
           <button type="button" id="ktv-load-authorization" class="ghost-button" data-i18n="ktv.loadAuthorization" hidden>获取官方授权链接</button>
-          <a id="ktv-open-wechat" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="ktv.openWeChat" hidden>打开官方授权页</a>
+          <a id="ktv-open-wechat" class="ghost-button" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="ktv.openWeChat" hidden>在微信中打开官方授权页</a>
           <button type="button" id="ktv-share-authorization" class="ghost-button" data-i18n="ktv.shareWeChat" hidden>分享至微信（如可用）</button>
         </div>
       </div>

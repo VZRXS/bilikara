@@ -122,7 +122,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
     async function geometry(phase,context){
       const layout=await page.locator(controls).evaluateAll(nodes=>nodes.map(node=>{const r=node.getBoundingClientRect();return {id:node.id,height:r.height,hit:Math.max(r.height,parseFloat(getComputedStyle(node,'::after').height)||0),width:r.width,left:r.left,right:r.right,top:r.top,bottom:r.bottom,overflow:node.scrollWidth-node.clientWidth};}));
       // Compact tools keep their 30px pill; the shared layer supplies the touch target.
-      assert.ok(layout.every(r=>r.hit>=44&&r.width>=44&&(r.id==='diagnostic-format-select'||r.height===30)&&r.left>=0&&r.right<=context.width+1&&r.overflow<=1),JSON.stringify({phase,...context,layout}));
+      assert.ok(layout.every(r=>r.hit>=44&&r.width>=44&&(r.id==='diagnostic-format-select'||r.height===32)&&r.left>=0&&r.right<=context.width+1&&r.overflow<=1),JSON.stringify({phase,...context,layout}));
       for(let i=0;i<layout.length;i++)for(let j=i+1;j<layout.length;j++){
         const a=layout[i],b=layout[j];
         assert.ok(a.right<=b.left+.5||b.right<=a.left+.5||a.bottom<=b.top+.5||b.bottom<=a.top+.5,'diagnostic control hit boxes stay separate: '+JSON.stringify({phase,...context,a,b}));
