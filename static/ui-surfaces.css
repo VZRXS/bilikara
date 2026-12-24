@@ -815,7 +815,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   .banner-close, .binding-sheet-close, .ktv-close, .icon-close, .current-cache-retry { position: relative; }
   :root :is(.settings-tool-button, .cache-mode-toggle, .cache-retry-current-button, .cache-update-button, .cache-data-reset-button,
     .bbdown-login-badge, .presentation-identify-button, .presentation-output-switch, .internet-remote-disclosure,
-    .remote-reconnect-button, .language-switch .mode-button, .pool-config-bulk-actions > button, .catalog-advanced > summary)::after {
+    .remote-reconnect-button, .pool-config-bulk-actions > button, .catalog-advanced > summary)::after {
     content: "";
     position: absolute;
     inset: calc(50% - 22px) 0;
@@ -826,6 +826,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     position: absolute;
     inset: calc(50% - 22px);
   }
+  /* At least a 32px circle, wider with a longer label. */
+  :root .language-switch .mode-button::after { content: ""; position: absolute; inset: calc(50% - 22px) -6px; }
   /* Neighbors 6px apart meet halfway instead of overlapping. */
   :root .tag-letter-button::after { content: ""; position: absolute; inset: -3px; }
   /* These headings touch a scroll edge that would clip the target. */
@@ -835,8 +837,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   :root .song-detail-bilibili-link::after { content: ""; position: absolute; inset: -4px -8px -22px; }
   :root .rating-link.song-detail-bilibili-link::after { inset: -4px -8px -8px; }
   /* Room for 44px targets side by side. */
-  :root .language-switch .mode-button { min-width: 44px; }
-  :root .theme-switch { gap: 12px !important; }
+  :root :is(.theme-switch, .language-switch) { gap: 12px !important; }
   :root .av-sync-step-button { min-width: 44px; }
   :root :is(#cache-usage-row, #bbdown-status-row) { min-height: 44px; align-items: center; }
   /* The phone login card is itself 44px high: its row stays compact. */

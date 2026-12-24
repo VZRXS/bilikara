@@ -767,11 +767,12 @@ h1 {
 }
 
 .remote-menu-panel .language-switch .mode-button {
+  /* A circle like the theme choices; a longer or enlarged label widens it. */
   width: auto;
-  min-width: 32px;
-  height: 30px;
-  min-height: 30px;
-  padding: 6px 8px;
+  min-width: var(--theme-switch-size);
+  height: var(--theme-switch-size);
+  min-height: var(--theme-switch-size);
+  padding: 0 5px;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;

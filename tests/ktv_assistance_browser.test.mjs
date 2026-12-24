@@ -120,7 +120,11 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
         const heading=section.querySelector('.cast-heading').getBoundingClientRect(),card=section.querySelector('.settings-section-card').getBoundingClientRect();
         const controls=section.querySelector('.cast-settings-controls').getBoundingClientRect();
         const expected=parseFloat(getComputedStyle(section.querySelector('.settings-section-card')).paddingLeft);
-        return {headingGap:card.top-heading.bottom,left:controls.left-card.left,right:card.right-controls.right,expected};
+        // On touch the row is as high as its help target and holds the room
+        // around the title itself, so the gap counts from the text.
+        const title=document.createRange();title.selectNodeContents(section.querySelector('#cast-title'));
+        const above=matchMedia('(pointer:coarse)').matches?title.getBoundingClientRect().bottom:heading.bottom;
+        return {headingGap:card.top-above,left:controls.left-card.left,right:card.right-controls.right,expected};
       });
       assert.ok(insets.headingGap>=8&&Math.abs(insets.left-insets.right)<1&&Math.abs(insets.left-insets.expected)<=1,JSON.stringify(insets));
     }

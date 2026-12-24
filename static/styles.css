@@ -1527,7 +1527,14 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   align-items: center;
 }
 
-:root { --info-target: 32px; }
+:root {
+  --info-target: 32px;
+  /* A heading that carries a help button is as high as its target. What a
+     group still adds above and below that row, so that the text keeps the
+     same distance as in groups without one. */
+  --info-heading-inset: 13px;
+  --info-heading-gap: 8px;
+}
 .cache-advanced-info-button {
   width: var(--info-target);
   height: var(--info-target);
@@ -1617,7 +1624,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 @media (hover: none), (pointer: coarse) {
-  :root { --info-target: 44px; }
+  :root { --info-target: 44px; --info-heading-inset: 0px; --info-heading-gap: 0px; }
   .cache-advanced-info-button {
     opacity: 1;
   }
@@ -10730,6 +10737,8 @@ body.is-presentation-stage-only .left-column {
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .stage-extended-controls > .av-sync-panel,
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .stage-extended-controls > .volume-panel {
   grid-template-columns: minmax(0, 1fr);
+  gap: var(--info-heading-gap);
+  padding-top: var(--info-heading-inset);
 }
 
 :root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"] .av-sync-controls > button {
@@ -11451,10 +11460,12 @@ body.is-tauri-fullscreen-active .left-column {
 }
 
 .settings-control-row .language-switch .mode-button {
+  /* A circle like the theme choices; a longer or enlarged label widens it. */
   width: auto;
-  height: auto;
-  min-width: 32px;
-  padding: 6px 8px;
+  min-width: var(--theme-switch-size);
+  height: var(--theme-switch-size);
+  min-height: var(--theme-switch-size);
+  padding: 0 5px;
   aspect-ratio: auto;
   flex: 0 0 auto;
 }
@@ -12246,7 +12257,8 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
   html[data-host-layout="portrait"] .app-shell .stage-extended-controls > .av-sync-panel,
   html[data-host-layout="portrait"] .app-shell .stage-extended-controls > .volume-panel {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: var(--info-heading-gap);
+    padding-top: var(--info-heading-inset);
     overflow: visible;
   }
 
