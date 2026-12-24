@@ -476,7 +476,7 @@ Choose a component by role and reuse its shared definition. See the [action, bra
 | Settings group cards | Single-language 16px subheading | 14px corners and outline |
 | Info bubbles | 13px, weight 400; line height 1.45; maximum width 320px | 12px corners |
 | Info triggers | 32px desktop / 44px coarse-pointer box | Named button in normal layout, no negative margin or overlapping hit overlay |
-| Setting switches | 48×30px visual track; 24px thumb | Shared `ui-surfaces.css` owner; associated label owns its bounded row, with a 44px CSS minimum on coarse pointers |
+| Setting switches | 48×30px visual track; 24px thumb | Shared `ui-surfaces.css` owner; associated label owns its bounded row, with a 44px CSS minimum on coarse pointers. On iOS 17.4+ the system switch replaces it (`static/native-switch.js`, both clients): add `switch` to every such input, keep its own size and take only the “on” color from `--accent` |
 | Session-user editing tools | 44px circular icon targets; select-all uses the 30px compact tool definition | Reserve a 52px trash slot, including its 1.15 drag-over enlargement |
 
 - Action order follows the component role. Dialog footer groups place secondary/cancel actions before the primary completion action (left-to-right; preserve DOM and keyboard order). CSV and image export use equal neutral emphasis, with CSV first on both clients. Inline task forms retain their established workflow order (for example, request then queue-next); do not reverse every primary/secondary pair. Matching components share order across Host/local/public Remote.

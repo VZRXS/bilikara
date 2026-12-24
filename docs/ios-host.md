@@ -976,6 +976,16 @@ An accepted video play event also retires its earlier internal-pause marker.
 Queued media events still verify the actual paused state; a later system-control
 pause must not be consumed by a hold that has already ended.
 
+### System switches
+
+`static/native-switch.js` marks the page on iOS when `HTMLInputElement` knows the
+`switch` property (iOS 17.4 and later). `ui-surfaces.css` then shows the system
+control instead of the drawn track and sets only `accent-color`; size, motion,
+disabled look and haptics belong to iOS. The Remote does the same in an iPhone or
+iPad browser. Older systems, Android and desktop keep the drawn switch. Check on a
+device, in all three themes: the “on” color, rows with a long label at 320px, and
+one change per tap on the control and on its label.
+
 ### Phone pages without outer cards
 
 Phone title bars retain their title/subtitle geometry and add a theme-aware

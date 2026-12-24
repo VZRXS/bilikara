@@ -526,6 +526,26 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   box-shadow: var(--switch-checked-shadow, 0 0 transparent);
 }
 
+/* The system switch of iOS 17.4 and later (native-switch.js). It keeps its own
+   size, motion and disabled look; only the "on" color follows the theme. */
+:root[data-native-switch="true"] :is(.cache-preview-field, .cache-hires-field) input[type="checkbox"][switch] {
+  position: static;
+  flex: none;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  opacity: 1;
+  pointer-events: auto;
+  appearance: auto;
+  accent-color: var(--accent);
+}
+:root[data-native-switch="true"] :is(.cache-preview-field, .cache-hires-field) input[type="checkbox"][switch]:focus-visible {
+  border-radius: 999px;
+  outline: var(--action-focus-outline);
+  outline-offset: 2px;
+}
+:root[data-native-switch="true"] input[switch] + :is(.cache-preview-switch, .cache-hires-switch) { display: none; }
+
 @media (hover: none), (pointer: coarse) {
   .cache-preview-field, .cache-hires-field,
   .cache-update-preferences .cache-preview-field { min-height: 44px; }

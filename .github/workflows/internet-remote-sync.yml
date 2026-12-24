@@ -22,6 +22,7 @@ on:
       - static/qr-decoder.LICENSE
       - static/qr-decoder.README.md
       - static/internet-remote-transport.js
+      - static/native-switch.js
       - static/part-selector.js
       - static/play-stats.css
       - static/play-stats.js
@@ -102,6 +103,7 @@ jobs:
           node --check static/media-output.js
           node --check static/cast-recovery.js
           node --check static/media-list.js
+          node --check static/native-switch.js
           node --check static/part-selector.js
           node --check static/play-stats.js
           node --check static/playback-restart.js

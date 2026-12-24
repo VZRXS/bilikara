@@ -482,7 +482,7 @@
               </label>
               <label class="cache-hires-field" for="cache-hires-checkbox" title="下一个下载生效" data-i18n-title="service.nextDownloadEffect">
                 <span class="cache-panel-label" data-i18n="service.hires">优先 Hi-Res</span>
-                <input id="cache-hires-checkbox" type="checkbox" />
+                <input id="cache-hires-checkbox" type="checkbox" switch />
                 <span class="cache-hires-switch" aria-hidden="true">
                   <span class="cache-hires-switch-thumb"></span>
                 </span>
@@ -1041,7 +1041,7 @@
                     <p class="cache-panel-label" id="requester-settings-heading" data-i18n="settings.requesterGroup">点歌人</p>
                     <label class="requester-style-field cache-preview-field requester-color-field" for="requester-multicolor">
                       <span class="cache-panel-label" data-i18n="settings.requesterMulticolorLabel">多色显示</span>
-                      <input type="checkbox" id="requester-multicolor" role="switch" checked>
+                      <input type="checkbox" id="requester-multicolor" role="switch" checked switch>
                       <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                     </label>
                   </div>
@@ -1062,7 +1062,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="playback-ambience-checkbox">
-                    <input id="playback-ambience-checkbox" type="checkbox" aria-labelledby="playback-ambience-label" />
+                    <input id="playback-ambience-checkbox" type="checkbox" aria-labelledby="playback-ambience-label" switch />
                     <span class="cache-preview-switch" aria-hidden="true">
                       <span class="cache-preview-switch-thumb"></span>
                     </span>
@@ -1097,7 +1097,7 @@
                   </label>
                   <label class="cache-hires-field" for="reset-offset-checkbox" title="更换曲目时自动重置音画延迟" data-i18n-title="service.resetOffsetHint">
                     <span class="cache-panel-label" data-i18n="service.resetOffset">自动重置音画延迟</span>
-                    <input id="reset-offset-checkbox" type="checkbox" />
+                    <input id="reset-offset-checkbox" type="checkbox" switch />
                     <span class="cache-hires-switch" aria-hidden="true">
                       <span class="cache-hires-switch-thumb"></span>
                     </span>
@@ -1112,7 +1112,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="background-playback-toggle">
-                    <input type="checkbox" role="switch" id="background-playback-toggle" aria-labelledby="background-playback-label" aria-describedby="background-playback-help">
+                    <input type="checkbox" role="switch" id="background-playback-toggle" aria-labelledby="background-playback-label" aria-describedby="background-playback-help" switch>
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1133,7 +1133,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-wifi-toggle">
-                    <input type="checkbox" role="switch" id="cast-wifi-toggle" aria-describedby="cast-wifi-help">
+                    <input type="checkbox" role="switch" id="cast-wifi-toggle" aria-describedby="cast-wifi-help" switch>
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1146,7 +1146,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-download-pacing-toggle">
-                    <input type="checkbox" role="switch" id="cast-download-pacing-toggle" aria-labelledby="cast-download-pacing-label" aria-describedby="cast-download-pacing-help" checked>
+                    <input type="checkbox" role="switch" id="cast-download-pacing-toggle" aria-labelledby="cast-download-pacing-label" aria-describedby="cast-download-pacing-help" checked switch>
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1159,7 +1159,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-dim-toggle">
-                    <input type="checkbox" role="switch" id="cast-dim-toggle" aria-labelledby="cast-dim-label" aria-describedby="cast-dim-help">
+                    <input type="checkbox" role="switch" id="cast-dim-toggle" aria-labelledby="cast-dim-label" aria-describedby="cast-dim-help" switch>
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1174,7 +1174,7 @@
                     <span class="ear-monitor-host-label" id="ear-monitor-host-label" data-i18n="earMonitor.hostAllow">允许局域网耳机原唱垫音</span>
                     <span class="ear-monitor-host-control">
                       <span class="ear-monitor-host-state" id="ear-monitor-host-state" aria-live="polite" hidden></span>
-                      <input id="ear-monitor-host-toggle" type="checkbox" role="switch" aria-labelledby="ear-monitor-host-label" aria-checked="true" checked />
+                      <input id="ear-monitor-host-toggle" type="checkbox" role="switch" aria-labelledby="ear-monitor-host-label" aria-checked="true" checked switch />
                       <span class="cache-preview-switch" aria-hidden="true">
                         <span class="cache-preview-switch-thumb"></span>
                       </span>
@@ -1216,7 +1216,7 @@
                 </div>
                 <label class="cache-preview-field" id="remote-names-setting" hidden>
                   <span data-i18n="userSync.remoteAllow">允许 Remote 选择曾用名</span>
-                  <input id="remote-names-toggle" type="checkbox" role="switch" />
+                  <input id="remote-names-toggle" type="checkbox" role="switch" switch />
                   <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                 </label>
                 <p class="settings-supporting-text is-error" id="user-sync-message" role="status"></p>
@@ -1239,7 +1239,7 @@
                   <label class="cache-preview-field cache-update-upper-field" for="update-preview-checkbox"
                     title="同时检查预览版 Release" data-i18n-title="service.previewTitle">
                     <span data-i18n="service.previewRelease">预览版</span>
-                    <input id="update-preview-checkbox" type="checkbox" />
+                    <input id="update-preview-checkbox" type="checkbox" switch />
                     <span class="cache-preview-switch" aria-hidden="true">
                       <span class="cache-preview-switch-thumb"></span>
                     </span>
@@ -1249,7 +1249,7 @@
                       <label class="cache-preview-field" for="update-automatic-checkbox"
                         title="启动时自动检查更新" data-i18n-title="service.autoCheckUpdatesTitle">
                         <span data-i18n="service.autoCheckUpdates">自动检查更新</span>
-                        <input id="update-automatic-checkbox" type="checkbox" checked />
+                        <input id="update-automatic-checkbox" type="checkbox" checked switch />
                         <span class="cache-preview-switch" aria-hidden="true">
                           <span class="cache-preview-switch-thumb"></span>
                         </span>
@@ -1365,7 +1365,7 @@
                   <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
                     <label class="cache-preview-field" for="network-diagnostics-toggle">
                       <span data-i18n="network.title">网络诊断</span>
-                      <input type="checkbox" id="network-diagnostics-toggle">
+                      <input type="checkbox" id="network-diagnostics-toggle" switch>
                       <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                     </label>
                   </div>
@@ -1373,7 +1373,7 @@
                 <div class="cache-panel-row cache-panel-subrow" id="performance-diagnostics-row" hidden>
                   <label class="cache-preview-field" for="performance-freeze">
                     <span data-i18n="service.freezeStage">冻结舞台布局（对照）</span>
-                    <input type="checkbox" id="performance-freeze">
+                    <input type="checkbox" id="performance-freeze" switch>
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                   <div class="cache-panel-actions">
@@ -2420,6 +2420,7 @@
     </div>
   </div>
 
+  <script src="/native-switch.js"></script>
   <script src="/part-selector.js" defer></script>
   <script src="/qr-decoder.js" defer></script>
   <script src="/ktv-scanner.js" defer></script>
