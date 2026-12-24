@@ -303,8 +303,10 @@ action uses the shared QR reader. A LAN invitation must name a canonical private
 link-local or CGNAT IPv4 address, a port and `/remote`, `/remote/` or `/remote.html`.
 Native code compares it with all local interface addresses; if those cannot be read, a
 LAN target is refused. An Internet invitation must use `https://rtc.kevinx96.icu` with
-exact room, join and expiry fields and must not have expired. The Host's own
-invitation is refused before its room is stopped.
+exact room, join and expiry fields and must not have expired. The page checks the code
+once more at the confirmation, before it pauses the song or closes the room: an expired
+code, an address that this Host offers to Remotes and its own invitation end there. If a
+later step fails, the dialog names it.
 
 The other Host's page runs in a new `WKWebView` with nonpersistent storage and an
 empty user-content controller. It gets no Host script, message handler, Tauri

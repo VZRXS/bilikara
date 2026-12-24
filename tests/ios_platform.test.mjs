@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 import {webcrypto} from 'node:crypto';
 import vm from 'node:vm';
 
@@ -198,6 +198,21 @@ test('iOS export waits for the actual Files result, disarms its preparation dead
   const failed=page.api.saveHistory('image','history',50);page.reply(page.sent.at(-1),{data:{status:'failed',errorMessage:'Disk full'}});await assert.rejects(failed,/Disk full/);
   for(const args of [['png','history',50],['csv','../private',50],['image','history',1]])await assert.rejects(page.api.saveHistory(...args),/options/);
   const retired=page.api.saveHistory('csv','played',50);page.reply(page.sent.at(-1),{data:{status:'choosing'}});page.events.dispatchEvent(new Event('pagehide'));await assert.rejects(retired,/retired/);
+});
+
+test('a failed iOS export passes on only the export service\'s own reason', () => {
+  const native = readFileSync(new URL('../src-tauri/src/ios_export.rs', import.meta.url), 'utf8');
+  // export_failure_message itself is tested in ios_bridge_policy.rs.
+  assert.match(native, /export_failure_message\(&error\)\s*\.unwrap_or\("无法准备导出文件，请重试"\);\s*finish\(document, id, "failed", Some\(reason\)\)/);
+});
+
+test('the page listens only for iOS events that the bridge sends', () => {
+  const names = text => new Set([...text.matchAll(/bilikara:ios-[a-z-]+/g)].map(match => match[0]));
+  const sent = names(source), directory = new URL('../static/', import.meta.url);
+  assert.ok(sent.has('bilikara:ios-back'));
+  for (const file of readdirSync(directory).filter(name => name.endsWith('.js'))) {
+    for (const name of names(readFileSync(new URL(file, directory), 'utf8'))) assert.ok(sent.has(name), `${file} ${name}`);
+  }
 });
 
 test('iOS compatibility report opens Files with no client-supplied path or contents', async () => {

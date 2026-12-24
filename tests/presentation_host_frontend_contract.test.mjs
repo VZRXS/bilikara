@@ -702,7 +702,7 @@ assert.deepEqual(result["calls"], result["afterFirst"]);
 assert.equal(result["pending"], null);
 assert.ok(!hasContent(result["busy"]));
 publish = (await this.source_slice("function publishPresentationOutputState", "const presentationModes"));
-assert.ok(sourceIndex(publish, "(window.BilikaraNativePresentation || window.BilikaraAndroidPresentation).postMaster(envelope)") < sourceIndex(publish, "relayPresentationOutputState(envelope)"));
+assert.ok(sourceIndex(publish, " window.BilikaraNativePresentation.postMaster(envelope)") < sourceIndex(publish, "relayPresentationOutputState(envelope)"));
 listeners = (await this.source_slice("async function initializeLocalPresentation", "function syncPlayerFullscreenExpandedWidth"));
 assert.ok(contains("listen(\"bilikara-presentation-output-request\"", listeners));
 assert.ok(contains("state.presentationSession.generation", listeners));

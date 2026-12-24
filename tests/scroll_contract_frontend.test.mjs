@@ -78,7 +78,7 @@ test('portrait My/Queue routes end before the dock while Playback keeps its decl
   const css = load('host-layout.css').replace(/\r\n/g, '\n');
   assert.ok(css.includes(`html[data-host-layout="portrait"][data-host-page="playback"] .shell-body {
   grid-row: 3 / 5;
-  padding-bottom: var(--mobile-ime-height, var(--android-ime-height, 0px));
+  padding-bottom: var(--mobile-ime-height, 0px);
 }`));
   assert.ok(css.includes(`html[data-host-layout="portrait"][data-host-page="playback"] .app-shell[data-stage-controls-layout="inline"] #stage-control-tray {
   margin-bottom: var(--mobile-content-trailing-inset);
@@ -87,11 +87,16 @@ test('portrait My/Queue routes end before the dock while Playback keeps its decl
 }`));
   const routes = css.match(/html\[data-host-layout="portrait"\]:is\(\[data-host-page="my"\], \[data-host-page="queue"\]\) \.shell-body\s*\{([^}]+)\}/)?.[1];
   assert.match(routes || '', /grid-row: 3;/);
-  assert.match(routes || '', /padding-bottom: max\(0px, calc\(var\(--mobile-ime-height, var\(--android-ime-height, 0px\)\) - var\(--mobile-dock-height\)\)\)/);
+  assert.match(routes || '', /padding-bottom: max\(0px, calc\(var\(--mobile-ime-height, 0px\) - var\(--mobile-dock-height\)\)\)/);
   assert.match(css, /:is\(\.queue-card, \.history-card\) :is\(\.playlist, \.history-list\)\s*\{\s*padding-bottom: 0;\s*scroll-padding-bottom: 14px;/);
   trailingSpacer(css);
   const whole = css.match(/\.queue-card > \.list-stage\.is-whole-list-scrollable\s*\{([^}]+)\}/)?.[1];
   assert.match(whole || '', /scroll-padding-bottom: 14px/);
+});
+
+test('the Request pager has one edge inset for both phones', () => {
+  assert.match(load('ui-surfaces.css'), /\.request-mode-panel:is\([^{]*\{\s*padding-bottom: 4px;\s*\}/);
+  assert.doesNotMatch(load('host-layout.css'), /--request-pager-edge-inset/);
 });
 
 test('result viewport inset follows actual bounded overflow through the existing observer [B3-G3]', () => {

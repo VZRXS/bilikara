@@ -167,6 +167,31 @@ test('desktop Host plays one complete throw for a fast draw, guards repeats and 
   assert.equal(await draw.getAttribute('aria-busy'), null);
 });
 
+for (const kind of ['desktop', 'remote']) {
+  test(`${kind} does not draw again while the drawn song is being added`, {skip, timeout: 90000}, async t => {
+    const {page, draws, draw} = await open(t, kind);
+    await page.evaluate(() => { if (elements.requesterSelect) elements.requesterSelect.value = 'Alice'; });
+    await draw.click();
+    await idle(page);
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/playlist/add', async route => {
+      await held;
+      return route.fulfill({status: 503, json: {ok: false, error: 'Fixture add failed'}});
+    });
+    const retry = page.locator('#gatcha-retry-button');
+    const adding = page.waitForRequest('**/api/playlist/add');
+    await page.locator('#gatcha-confirm-button').click();
+    await adding;
+    assert.equal(await retry.isDisabled(), true);
+    await page.evaluate(() => handleGatchaDraw());
+    assert.equal(draws.count, 1, 'a direct activation is refused as well');
+    release();
+    await page.waitForFunction(() => !document.querySelector('#gatcha-retry-button').disabled);
+    assert.equal(await page.evaluate(() => state.gatchaCandidate?.title), SONG.title, 'a failed add keeps the drawn song');
+  });
+}
+
 for (const [engineName, engine, failPrefetch] of [
   ['Chromium', chromium, false], ['Chromium', chromium, true],
   ['WebKit', webkit, false], ['WebKit', webkit, true],

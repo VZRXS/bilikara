@@ -16,7 +16,7 @@
   document.body.append(cover);
   let last = Date.now(), timer = 0;
 
-  const casting = () => typeof state !== "undefined" && state.data?.media_output?.target === "network";
+  const casting = () => typeof state !== "undefined" && state.data?.media_output?.target === "purek";
   const bright = dark => { void Promise.resolve(scope.BilikaraIosPlatform?.dimScreen?.(dark)).catch(() => {}); };
   function uncover() {
     last = Date.now();

@@ -375,6 +375,19 @@ impl ExportOptions {
     }
 }
 
+/// The Host's reason for a failed history export, for its own page. Only the
+/// export service (`native_host/exports.rs`) uses these codes, each with one
+/// fixed sentence. Every other error, such as a file error that may name a
+/// path, stays in the log.
+pub(crate) fn export_failure_message(error: &str) -> Option<&str> {
+    let (code, message) = error.split_once(": ")?;
+    let public = matches!(
+        code,
+        "export_busy" | "export_failed" | "export_unavailable" | "session_not_found"
+    );
+    public.then_some(message)
+}
+
 /// Presentation facts only; no arbitrary native selectors or navigation URLs.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -705,6 +718,25 @@ mod tests {
         let mut bad = good;
         bad["action"] = serde_json::json!("sync-dock");
         assert!(Request::parse(&bad.to_string()).is_err());
+    }
+
+    #[test]
+    fn only_the_export_services_own_reasons_reach_the_page() {
+        assert_eq!(
+            export_failure_message("export_busy: 另一项导出正在进行，请稍后重试"),
+            Some("另一项导出正在进行，请稍后重试")
+        );
+        for error in [
+            "/private/var/mobile/export-1/a.csv: Permission denied (os error 13)",
+            "No such file or directory (os error 2)",
+            "invalid_request: ../host-state.json",
+            "state_unavailable: http://127.0.0.1:1/bootstrap/secret",
+            "cast_report_unavailable",
+            "export_busy",
+            "",
+        ] {
+            assert_eq!(export_failure_message(error), None, "{error}");
+        }
     }
 
     #[test]

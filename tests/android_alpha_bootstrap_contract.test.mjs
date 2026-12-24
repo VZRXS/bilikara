@@ -251,6 +251,17 @@ test("Android optional media and cast platform cannot abort Host startup", () =>
   }
 });
 
+test("Android export bridge answers only the Host page, like the platform bridge", () => {
+  const android = path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app");
+  for (const [file, bridge] of [["HostPlatform.kt", "BilikaraHostPlatform"], ["HostExports.kt", "BilikaraHostExport"]]) {
+    const source = readFileSync(path.join(android, file), "utf8");
+    // Admission is everything between the registration and the first use of the message.
+    const admission = source.split(`addWebMessageListener(webView, "${bridge}"`)[1]?.split("message.data")[0] || "";
+    assert.match(admission, /!isMainFrame \|\| sourceOrigin != expected/, file);
+    assert.match(admission, /val page = Uri\.parse\(webView\.url \?: ""\)\s*if \(page\.scheme != expected\.scheme \|\| page\.authority != expected\.authority \|\|\s*page\.path !in listOf\("\/", "\/index\.html"\)\) return@addWebMessageListener/, file);
+  }
+});
+
 test("Android cast report sharing remains a fixed Host-only bounded download", () => {
   const bridge = readFileSync(path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app/HostPlatform.kt"), "utf8");
   const guard = bridge.indexOf("!isMainFrame || sourceOrigin != expected");

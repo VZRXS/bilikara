@@ -199,7 +199,11 @@
       if (legacy) destination.searchParams.set("webviewMode", "legacy");
       window.location.replace(destination.href);
     } catch (error) {
-      showStatus(error && error.copyKey, (error && error.message) || String(error), true);
+      // A failed Host start names one of Rust's fixed codes (native_host/mobile.rs).
+      // Both phones share these codes and their "startup.ios" texts.
+      const failure = /^([a-z_]+): startup failed at \w+$|^(mobile_start_already_attempted)$/.exec(typeof error === "string" ? error : "");
+      if (failure) showStatus("startup.ios." + (failure[1] || failure[2]),"本机 Host 启动失败，请保留应用数据后排查。", true, " [" + error + "]");
+      else showStatus(error && error.copyKey, (error && error.message) || String(error), true);
       // Native communication itself failed (no Tauri IPC, or origin rejections
       // that never cleared). The error is already shown; only a confirmed VPN
       // replaces it with guidance. A real ACL error never asks.

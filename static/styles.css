@@ -11202,7 +11202,7 @@ body.is-tauri-fullscreen-active .left-column {
 }
 
 /* The located row or group heading is marked briefly. */
-.settings-workspace-body .cache-panel-row.is-find-target,
+.settings-workspace-body :is(.cache-panel-row, .settings-switch-row, .cast-pipeline-row).is-find-target,
 .settings-workspace-body .settings-section-heading.is-find-target {
   border-radius: 10px;
   background: var(--accent-soft);
@@ -11216,7 +11216,7 @@ body.is-tauri-fullscreen-active .left-column {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .settings-workspace-body .cache-panel-row,
+  .settings-workspace-body :is(.cache-panel-row, .settings-switch-row, .cast-pipeline-row),
   .settings-workspace-body .settings-section-heading {
     transition: background-color 400ms ease, box-shadow 400ms ease;
   }

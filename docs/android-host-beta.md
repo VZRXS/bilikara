@@ -295,11 +295,11 @@ Android rejects a change to an older version even if the desktop offers that cha
 Rust decodes a photo or image locally with the same bounded QR decoder as on the
 desktop. An import accepts one valid room QR, not an arbitrary URL or a choice among
 rooms. A decode prepares the official authorization link; it neither authorizes nor
-connects. Android opens that link in WeChat. If WeChat does not accept web links, the
-action copies the link and opens WeChat, so it can be pasted into a chat and opened
-there. Missing WeChat is an explicit error. On the desktop, copy the link and open it
-in a WeChat chat (for example File Transfer). Then return to bilikara and check the
-connection. Neither platform opens this link in an ordinary browser or a Host WebView.
+connects. The Host page offers to copy that link, on Android as on the other platforms.
+Open it in a WeChat chat (for example File Transfer, also in WeChat on a computer), then
+return to bilikara and check the connection. No Host opens this link in WeChat, in an
+ordinary browser or in its own WebView. The Android shell still contains a WeChat opener
+(`HostRoomAuthorization.kt`), which the page does not call.
 
 ## Device acceptance
 

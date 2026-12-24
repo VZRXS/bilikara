@@ -1061,7 +1061,7 @@
       };
       const cancel = () => { if (drag) cancelNavigation(); };
       const multiple = event => { if (event.touches.length > 1) cancel(); };
-      for (const type of ["resize","orientationchange","blur","pagehide","popstate","bilikara:ios-edge-back","bilikara:ime"]) listen(window, type, cancel);
+      for (const type of ["resize","orientationchange","blur","pagehide","popstate","bilikara:ime"]) listen(window, type, cancel);
       for (const type of ["visibilitychange","fullscreenchange","compositionstart","bilikara:subtab-route"]) listen(document, type, cancel);
       listen(document, "touchstart", multiple);
       if (id !== "touch") {

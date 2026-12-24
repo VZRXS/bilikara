@@ -15,7 +15,7 @@ import {watchStateReload} from './browser_state_reload.mjs';
 const qr=createRequire(import.meta.url)('../static/qrcode-generator.js');
 let alpha;
 before(async()=>{if(process.platform==='linux')alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
-for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancelled admission','changed queue and native-close fence','abandoned document recovery'])test(`${engine.name()} iOS Remote ${scenario}`,{
+for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancelled admission','changed queue and native-close fence','abandoned document recovery','late refusal and named steps'])test(`${engine.name()} iOS Remote ${scenario}`,{
   skip:process.platform!=='linux',timeout:120000,
 },async t=>{
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-ios-remote-'));
@@ -93,13 +93,14 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
   await page.evaluate(async()=>{await apiPost('/api/player/control',{action:'seek-absolute',item_id:state.data.current_item.id,
     playback_generation:state.data.playback_generation,target_seconds:15});});
   await page.waitForFunction(()=>state.hostPlaybackSession?.video.currentTime>=14.5);
-  const scan=async()=>{
+  const scanCode=async()=>{
     await page.locator('#android-remote-switch').click();
     const invitation=`https://rtc.kevinx96.icu/remote#room=${'r'.repeat(27)}&join=${'j'.repeat(43)}&expires=${Date.now()+120000}`;
     const code=qr(0,'M');code.addData(invitation);code.make();
     await page.locator('#remote-mode-image-input').setInputFiles({name:'host.svg',mimeType:'image/svg+xml',buffer:Buffer.from(code.createSvgTag({cellSize:4,margin:24,scalable:false}))});
-    await page.locator('#android-remote-enter').waitFor({state:'visible'});await page.locator('#android-remote-enter').click();
+    await page.locator('#android-remote-enter').waitFor({state:'visible'});
   };
+  const scan=async()=>{await scanCode();await page.locator('#android-remote-enter').click();};
   const enter=async expected=>{
     await scan();
     await page.waitForFunction(count=>remoteNativeMessages.length===count,expected);
@@ -209,6 +210,34 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
   });
   await page.waitForFunction(()=>!state.iosRemoteSuspended&&state.hostPlaybackSession?.readyCommitted&&state.hostPlaybackSession.video.paused);
   assert.equal(await page.evaluate(()=>state.hostPlaybackSession.logicalPlayIntent),false);
+  }
+  if(scenario==='late refusal and named steps'){
+  const refused=async key=>{
+    await page.locator('#android-remote-enter').click();
+    await page.waitForFunction(key=>document.getElementById('android-remote-status').dataset.i18n===key
+      &&!document.getElementById('android-remote-enter').disabled,key);
+  };
+  await scanCode();
+  // The invitation runs out while the confirmation is open: nothing may stop.
+  await page.evaluate(()=>{
+    window.roomStops=0;BilikaraInternetRemoteHost.stop=async()=>{roomStops++;throw Error('HTTP 503');};
+    window.remoteRealNow=Date.now;Date.now=()=>remoteRealNow()+180000;
+  });
+  await refused('remoteMode.expired');
+  await page.evaluate(()=>{Date.now=remoteRealNow;});
+  assert.equal(await page.evaluate(()=>roomStops),0);
+  assert.equal(await page.evaluate(()=>remoteDebug.some(entry=>['pause','begin'].includes(entry.action))),false);
+  assert.equal(await page.evaluate(()=>state.hostPlaybackSession.logicalPlayIntent),true);
+  // A valid code reaches the room; its failure is named, before any lease.
+  await refused('remoteMode.fail.room');
+  assert.equal(await page.evaluate(()=>roomStops),1);
+  // Another song while the room closes is a change, not a general failure.
+  await page.evaluate(()=>{BilikaraInternetRemoteHost.stop=async()=>{
+    await apiPost('/api/playlist/remove',{item_id:state.data.current_item.id});
+  };});
+  await refused('remoteMode.fail.changed');
+  assert.equal(await page.evaluate(()=>remoteDebug.some(entry=>entry.action==='begin')),false);
+  assert.equal(await page.evaluate(()=>remoteNativeMessages.length),0);
   }
   if(scenario==='abandoned document recovery'){
   // The complementary case has no native end receipt at all. A new admitted

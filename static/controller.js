@@ -1,7 +1,7 @@
 (function initializePresentationOutput() {
   "use strict";
 
-  const androidDisplay = window.BilikaraNativePresentation || window.BilikaraAndroidPresentation;
+  const androidDisplay = window.BilikaraNativePresentation;
   if (androidDisplay) document.documentElement.dataset.outputPlatform = androidDisplay.platform || "android";
   const invoke = androidDisplay?.invoke || window.__TAURI__?.core?.invoke || null;
   const listen = androidDisplay?.listen || window.__TAURI__?.event?.listen || null;

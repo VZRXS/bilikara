@@ -982,13 +982,13 @@ test('Android audience QR follows Host open/close over ordered envelopes without
   const {page,host}=await open(t,chromium);const context=page.context();
   await context.addInitScript(()=>{
     const session={mode:'localDualScreen',phase:'active',generation:7,hostReady:true,controllerReady:true,playbackAuthority:'host',mediaRendererOwner:'host'};
-    window.BilikaraAndroidPresentation={invoke:async()=>session,listen:async(name,handler)=>{if(name==='master-state')window.receiveMaster=handler;return()=>{};},isForeground:()=>true,reportOutput(){}};
+    window.BilikaraNativePresentation={invoke:async()=>session,listen:async(name,handler)=>{if(name==='master-state')window.receiveMaster=handler;return()=>{};},isForeground:()=>true,reportOutput(){}};
   });
   const output=await context.newPage(),errors=[];output.on('pageerror',e=>errors.push(e.message));
   await output.goto(host.base+'/controller.html?presentationGeneration=7');await output.waitForFunction(()=>typeof receiveMaster==='function');
   let latest;await page.exposeFunction('relayToOutput',async envelope=>{latest=envelope;await output.evaluate(envelope=>receiveMaster({payload:envelope}),envelope);});
   await page.evaluate(()=>{
-    window.BilikaraAndroidPresentation={invoke:async()=>({}),postMaster:envelope=>window.relayToOutput(envelope)};
+    window.BilikaraNativePresentation={invoke:async()=>({}),postMaster:envelope=>window.relayToOutput(envelope)};
     state.presentationSession={...state.presentationSession,mode:'localDualScreen',phase:'active',generation:7,hostReady:true,controllerReady:true};
     publishPresentationOutputState();
   });

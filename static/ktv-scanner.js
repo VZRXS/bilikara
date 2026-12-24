@@ -897,7 +897,10 @@
     // is a cast handoff; any other hpplay page is an ordinary web link.
     const vendor = host === 'h5.hpplay.com.cn' && !url.port && url.pathname.replace(/\/+$/, '') === '/webapps/h5/mapp'
       && /^#\/qrCode(\?|$)/.test(url.hash) ? 'lebo' : undefined;
-    return {kind:'web', value:url.href, preview:url.origin, ...(vendor ? {vendor} : {})};
+    // URL keeps these characters, but the system openers' stricter parsers
+    // refuse them. The host stays as it is: an IPv6 address needs its brackets.
+    const address = url.origin + url.href.slice(url.origin.length).replace(/[{}|^[\]]/g, character => encodeURIComponent(character));
+    return {kind:'web', value:address, preview:url.origin, ...(vendor ? {vendor} : {})};
   }
   // A recognized third-party casting web page (LeBo's H5 page) that neither
   // Pure K pairing nor a direct DLNA address can use opens in the browser

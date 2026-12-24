@@ -53,7 +53,7 @@
   async function networkPresentation(active){
     if(nativeTransition)await nativeTransition;
     const invoke=tauriInvoke("presentation");
-    if(!invoke||window.BilikaraNativePresentation||window.BilikaraAndroidPresentation)return;
+    if(!invoke||window.BilikaraNativePresentation)return;
     if((state.presentationSession?.mode==="networkRenderer")===active)return;
     nativeTransition=(async()=>{
       if(active)await closePhysical();

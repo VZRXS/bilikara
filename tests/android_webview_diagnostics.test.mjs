@@ -308,6 +308,24 @@ test('startup reports a persistent setup timeout and preserves terminal native e
   assert.match(broken.status.textContent, /checkpoint unreadable/);
 });
 
+test('a failed Host start shows the shared translated text of its Rust code beside the raw facts', async () => {
+  const {languages} = JSON.parse(readFileSync(new URL('../static/i18n.json', import.meta.url), 'utf8'));
+  const startup = readFileSync(new URL('../rust-runtime/src/native_host/startup.rs', import.meta.url), 'utf8');
+  const codes = new Set([...startup.matchAll(/=> "([a-z_]+)"/g)].map(match => match[1]));
+  assert.ok(codes.has('native_storage_full') && codes.has('host_startup_failed'));
+  for (const code of codes) {
+    const error = code === 'mobile_start_already_attempted' ? code : `${code}: startup failed at StorageOpen`;
+    const shown = [], f = fixture({invoke: async () => { throw error; }});
+    f.context.window.BilikaraStartupCopy = {show: (...args) => shown.push(args)};
+    await vm.runInContext(bootstrap, f.context);
+    assert.equal(shown.length, 1, error);
+    const [key, , failed, detail] = shown[0];
+    assert.equal(key, `startup.ios.${code}`); assert.equal(failed, true);
+    assert.equal(detail, ` [${error}]`);
+    for (const [language, texts] of Object.entries(languages)) assert.ok(texts[key], `${language} ${key}`);
+  }
+});
+
 test('legacy requires an explicit action, keeps authentication, and rejects duplicate startup', async () => {
   let complete, hostCalls = 0, diagnoses = 0;
   const f = fixture({inert: false, invoke(name) {

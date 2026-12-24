@@ -57,7 +57,8 @@ fn native_save_and_authenticated_http_share_real_csv_png_zip_and_retire_scratch(
     host.set_export_renderer(Arc::new(move |spec, path| {
         if failing.load(Ordering::Acquire) {
             std::fs::write(path, b"partial").unwrap();
-            return Err("controlled write failure".into());
+            // A real failure can name the private file; it must stay in the log.
+            return Err(format!("controlled write failure: {}", path.display()));
         }
         render_rust_export(spec, path, &font, "test")
     }))
@@ -74,15 +75,23 @@ fn native_save_and_authenticated_http_share_real_csv_png_zip_and_retire_scratch(
     assert_eq!(&rows[0][1], "中文,日本語 0");
     assert_eq!(&rows[54][1], "中文,日本語 54");
     assert_eq!(&rows[0][3], "演示歌手");
-    assert!(
-        exporter.prepare("csv", "history", 50).is_err(),
+    // The iOS shell shows the sentence behind these codes (ios_bridge_policy.rs).
+    assert_eq!(
+        exporter.prepare("csv", "history", 50).err().as_deref(),
+        Some("export_busy: 另一项导出正在进行，请稍后重试"),
         "one render/download reservation at a time"
     );
     let scratch = csv.path().to_owned();
     drop(csv);
     assert!(!scratch.exists());
     assert!(exporter.prepare("csv", "../host-state.json", 50).is_err());
-    assert!(exporter.prepare("csv", "played-missing.json", 50).is_err());
+    assert_eq!(
+        exporter
+            .prepare("csv", "played-missing.json", 50)
+            .err()
+            .as_deref(),
+        Some("session_not_found: 旧场次不存在")
+    );
     assert!(exporter.prepare("csv", "history", 1).is_err());
     let single = exporter.prepare("image", "played-old.json", 50).unwrap();
     assert!(single.filename.ends_with(".png"));
@@ -123,7 +132,11 @@ fn native_save_and_authenticated_http_share_real_csv_png_zip_and_retire_scratch(
     assert_eq!(downloaded.status(), 200);
     assert_eq!(downloaded.bytes().unwrap().as_ref(), csv_bytes);
     fail.store(true, Ordering::Release);
-    assert!(exporter.prepare("image", "history", 50).is_err());
+    assert_eq!(
+        exporter.prepare("image", "history", 50).err().as_deref(),
+        Some("export_failed: 导出失败，请减少每页歌曲数或改用 CSV 后重试"),
+        "the renderer's own error never leaves the Host"
+    );
     assert_eq!(
         std::fs::read_dir(directory.join("remote-exports"))
             .unwrap()

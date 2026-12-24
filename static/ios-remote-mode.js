@@ -201,9 +201,12 @@
     void recover(snapshot);
   }})});
   function scannerError(error) {if(dialog.open && error?.name!=="AbortError")message("ktv.error."+(error?.code||"qr_read"));}
+  function classify(raw) {
+    const access=state.data?.remote_access||{};
+    return window.BilikaraRemoteTarget?.classify(raw,[access.preferred_url,...(access.lan_urls||[])]);
+  }
   async function decode(raw) {
-    const current=++ticket, access=state.data?.remote_access||{};
-    const code=window.BilikaraRemoteTarget?.classify(raw,[access.preferred_url,...(access.lan_urls||[])]);
+    const current=++ticket, code=classify(raw);
     if(!code?.target){message("remoteMode."+(code?.kind||"invalid"));return;}
     if(window.BilikaraInternetRemoteHost?.ownsInvitation?.(code.target)){message("remoteMode.self");return;}
     if(!dialog.open || current!==ticket)return;
@@ -248,9 +251,13 @@
       active=true;presented=false;attempt=new AbortController();confirm.textContent=t("cast.working");delete confirm.dataset.i18n;
       try{
         if(window.BilikaraInternetRemoteHost?.ownsInvitation?.(destination))throw Error("self");
+        // The code can expire, and this phone's addresses can change, while the
+        // question is open. Native code checks again, but only after the pause.
+        const code=classify(destination);
+        if(!code?.target)throw Error(code?.kind);
         await pauseAndEnter(destination,{read,post:(path,body)=>apiPost(path,body,{timeoutMs:15000}),
           documentId:owner.documentId,clientId:state.clientId,signal:attempt.signal,isCurrent,
-          attemptId:[...crypto.getRandomValues(new Uint8Array(16))].map(value=>value.toString(16).padStart(2,"0")).join(""),stopRoom:()=>window.BilikaraInternetRemoteHost.stop(),
+          attemptId:[...crypto.getRandomValues(new Uint8Array(16))].map(value=>value.toString(16).padStart(2,"0")).join(""),stopRoom:()=>window.BilikaraInternetRemoteHost.stop().catch(()=>{throw Error("room");}),
           localPlaying:()=>Boolean(state.hostPlaybackSession?.logicalPlayIntent&&state.hostPlaybackSession?.readyCommitted
             || [...document.querySelectorAll('#player-frame [data-player-role]')].some(media=>!media.paused)),
           suspend:async snapshot=>{
@@ -262,7 +269,9 @@
           restore:result=>restore(result,isCurrent)});
       }catch(error){
         if(!isCurrent() || error.name==="AbortError")return;
-        const key=error.message==="cast"?"remoteMode.ios.castActive":error.message==="self"?"remoteMode.self":"remoteMode.ios.failed";
+        const name=error.message;
+        const key=name==="cast"?"remoteMode.ios.castActive":["self","expired"].includes(name)?"remoteMode."+name
+          :["state","pause","room","changed"].includes(name)?"remoteMode.fail."+name:"remoteMode.ios.failed";
         if(dialog.open)message(key);else setAppMessage(t(key),true);
       }finally{if(isCurrent()){active=false;attempt=null;presented=false;confirm.dataset.i18n="remoteMode.enter";confirm.textContent=t("remoteMode.enter");}}
     });

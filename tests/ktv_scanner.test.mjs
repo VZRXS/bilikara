@@ -374,6 +374,9 @@ test('Host routing isolates Pure K, web destinations, text and unsafe schemes', 
  const link=classify('https://example.org/app?pair=fixture');
  assert.equal(link.kind,'web');assert.equal(link.preview,'https://example.org');
  assert.equal(classify('https://wx.chunk.cn.example.org/').kind,'web');
+ // The system openers refuse these characters unencoded; an IPv6 host keeps its brackets.
+ assert.equal(classify('https://example.org/a[1]?b={x}|y^z#c[2]|d').value,'https://example.org/a%5B1%5D?b=%7Bx%7D%7Cy%5Ez#c%5B2%5D%7Cd');
+ assert.equal(classify('http://[2001:db8::1]:8080/a|b').value,'http://[2001:db8::1]:8080/a%7Cb');
  assert.equal(classify('unknowncast://pair/fixture').kind,'unsupported');
  assert.equal(classify('984623').kind,'text');
  for(const value of ['intent://host/#Intent;scheme=https;end','file:///tmp/a','content://provider/x','data:text/plain,x','javascript:alert(1)',

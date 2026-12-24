@@ -209,7 +209,7 @@
       window_preferences_ready: preferencesReady, window_preferences_error: preferenceError,
       native_window_controls: Boolean(window.BilikaraHostWindow || window.__TAURI__?.core?.invoke),
       playback_visibility: window.BilikaraAndroidPlayback?.diagnostics() || null,
-      external_display: (window.BilikaraNativePresentation || window.BilikaraAndroidPresentation)?.diagnostics(),
+      external_display: window.BilikaraNativePresentation?.diagnostics(),
       ios_viewport: window.BilikaraIOSHost?.diagnostics(),
       viewport: {width: window.innerWidth, height: window.innerHeight},
       qr_source: !source ? "missing" : source.startsWith("data:image/svg+xml;base64,") ? "inline-svg" : "invalid",
@@ -934,7 +934,7 @@
   window.addEventListener("bilikara:ime", event => {
     const pixels = Math.max(0, Number(event.detail?.bottom) || 0);
     const height = Math.min(window.innerHeight, pixels / (window.devicePixelRatio || 1));
-    root.style.setProperty("--android-ime-height", `${height}px`);
+    root.style.setProperty("--mobile-ime-height", `${height}px`);
     if (height > 0) window.requestAnimationFrame(() => {
       const focused = document.activeElement;
       if (focused?.matches("input, textarea, [contenteditable='true']")) focused.scrollIntoView({block: "nearest"});
