@@ -353,7 +353,7 @@ impl Feedback {
     ) -> Self {
         let px = |css| at.px(css);
         let inner = px(CARD - 14.);
-        let label_style = Style::new(px(13.), 400).line(px(18.));
+        let label_style = Style::new(px(14.), 400).line(px(16.));
         // The column has room for three lines beside an icon, never more.
         let lines = if value.is_empty() { 3 } else { 2 };
         let label = Text::fit(fonts, label, label_style, inner, lines);

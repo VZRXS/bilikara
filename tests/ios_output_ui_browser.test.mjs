@@ -415,7 +415,7 @@ for(const [engineName,engine]of Object.entries({chromium,webkit})) {
         assert.equal(hit.tag,'SELECT');assert.equal(hit.hidden,false);assert.equal(hit.role,null);assert.equal(hit.label,id);
         assert.equal(hit.shellHeight,34);assert.equal(hit.height,44);assert.ok(hit.centerDelta<1);
         assert.deepEqual(hit.edgeHits,[true,true],'the original native select owns both extended hit edges: '+JSON.stringify(hit));
-        assert.equal(hit.overflow,'visible');assert.equal(hit.radius,'999px');assert.deepEqual(hit.font,['13px','700']);
+        assert.equal(hit.overflow,'visible');assert.equal(hit.radius,'999px');assert.deepEqual(hit.font,['12px','700']);
         assert.ok(hit.bounds[0]>=14&&hit.bounds[1]<=width-14+1,'native target stays inside the page gutters');
         paint.push(hit.paint);
         await select.focus();

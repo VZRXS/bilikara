@@ -1304,7 +1304,7 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   await page.evaluate(()=>fixture.update({cast:{pipeline_result:{ok:false,code:'not_a_known_code'}}}));
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.failed'].replace('{reason}',text['cast.error.unknown']));
   const style=await line.evaluate(n=>({size:getComputedStyle(n).fontSize,margin:getComputedStyle(n).marginTop,lineHeight:getComputedStyle(n).lineHeight}));
-  assert.deepEqual(style,{size:'13px',margin:'0px',lineHeight:'19.5px'});
+  assert.deepEqual(style,{size:'14px',margin:'0px',lineHeight:'20px'});
   assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
     await page.locator('#cast-info .media-output-error').evaluate(node=>getComputedStyle(node).color),
     'a failed pipeline check keeps the shared danger text role');

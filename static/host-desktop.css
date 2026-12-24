@@ -88,7 +88,7 @@
   gap: 12px;
   margin: 0;
   font-size: 12px;
-  line-height: 1.2;
+  line-height: 16px;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -197,7 +197,7 @@ body.is-presentation-control-host .stage-context-next { display: none; }
 :root[data-host-layout="portrait"] .stage-invite-url {
   margin-top: 0;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 16px;
 }
 
 /* ------------------------------------------------- category covers: surface

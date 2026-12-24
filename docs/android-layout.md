@@ -88,7 +88,7 @@ so the top and bottom frame remain visible. My/Settings transitions use the
 existing Web Animations API, preserving the page's measured position and My's
 scroll offset, including rapid navigation and reduced motion.
 
-While a Bilibili QR is waiting, its original 13px Bilibili App scan guidance,
+While a Bilibili QR is waiting, its 14px Bilibili App scan guidance,
 alternative label and browser link share the right column, centered within
 the QR's height. Clicking the QR or the signed-out badge requests a new code;
 expiry also refreshes it while the account surface is open. Every path uses

@@ -216,7 +216,7 @@ for (const client of ['host', 'remote']) {
       return [style.backgroundColor, style.backgroundImage, style.fontSize, style.lineHeight,
         style.paddingTop, style.paddingBottom, style.textAlign];
     });
-    assert.deepEqual(measured, ['rgba(0, 0, 0, 0)', 'none', '13px', '19.5px', '8px', '8px', 'center']);
+    assert.deepEqual(measured, ['rgba(0, 0, 0, 0)', 'none', '14px', '20px', '8px', '8px', 'center']);
     assert.deepEqual(errors, []);
   });
 }

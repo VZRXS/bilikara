@@ -8,7 +8,7 @@
 #network-status[data-poor="true"] #network-status-button { color: var(--danger, #b44d28); }
 #network-status-summary { display: none; }
 @media (min-width: 1280px) {
-  #network-status-summary { display: block; margin-left: 6px; white-space: pre; font-size: 11px; line-height: 12px; text-align: start; }
+  #network-status-summary { display: block; margin-left: 6px; white-space: pre; font-size: 12px; line-height: 12px; text-align: start; }
 }
 #network-status-detail { text-align: start; white-space: normal; }
 #network-status-detail > span { display: block; margin-top: 6px; }

@@ -499,7 +499,7 @@ for (const engine of engines) {
       assert.ok(geometry.width >= 43.5 && geometry.height >= 43.5, JSON.stringify(geometry));
       assert.ok(Math.abs(geometry.centers) <= 2, 'the info button shares the compensation heading axis');
       assert.ok(geometry.tipWidth <= 320.5 && geometry.left >= 7.5 && geometry.right <= geometry.viewport - 7.5, JSON.stringify(geometry));
-      assert.equal(geometry.font, 13); assert.equal(geometry.radius, 12);
+      assert.equal(geometry.font, 14); assert.equal(geometry.radius, 12);
       await info.press('Escape'); await bubble.waitFor({state: 'hidden'});
       assert.equal(await info.getAttribute('aria-expanded'), 'false');
       await page.locator('#ear-monitor-lead').focus(); await info.focus();

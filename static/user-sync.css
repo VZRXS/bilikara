@@ -33,9 +33,9 @@
 #remote-names-error:empty { display:none; }
 #user-sync-member { width:100%; }
 #user-sync-category { width:100%; margin:12px 0; }
-#user-sync-status[data-sync-status="signedOut"] { color:var(--accent); font-size:13px; font-weight:700; }
+#user-sync-status[data-sync-status="signedOut"] { color:var(--accent); font-size:14px; font-weight:700; }
 #user-sync-status[data-sync-status="conflict"] {
-  color:var(--ink); font-size:16px; line-height:1.5; font-weight:600;
+  color:var(--ink); font-size:16px; line-height:24px; font-weight:600;
 }
 #user-sync-settings .user-sync-tools[hidden] { display:none; }
 #user-sync-dialog .toolbar-button { font:inherit; }
@@ -45,5 +45,5 @@
 #user-sync-settings .user-sync-tools > button[hidden] { display:none; }
 /* Routine capacity status below a "previously used names" action. */
 :is(#user-sync-pick-capacity, #user-sync-roster-capacity) {
-  margin:6px 0 0; color:var(--muted); font-size:13px; line-height:1.45;
+  margin:6px 0 0; color:var(--muted); font-size:14px; line-height:20px;
 }

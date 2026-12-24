@@ -460,7 +460,7 @@ p {
 }
 
 .selection-modal-column h3 {
-  font-size: 15px;
+  font-size: 16px; line-height: 24px;
 }
 
 .selection-option-list {
@@ -505,7 +505,8 @@ p {
 
 .pool-config-list-head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
+  line-height: 24px;
   color: var(--accent);
 }
 
@@ -579,8 +580,8 @@ p {
 
 .confirm-text {
   white-space: pre-line;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 20px;
   color: var(--ink);
   padding-right: 40px;
   min-height: 32px;
@@ -628,7 +629,7 @@ p {
   margin-top: 6px;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 16px;
 }
 
 .confirm-actions {
@@ -668,7 +669,7 @@ p {
 .queue-current-tag {
   font-size: 12px;
   letter-spacing: 0.16em;
-  line-height: 1.2;
+  line-height: 16px;
   text-transform: uppercase;
   color: var(--muted);
 }
@@ -990,7 +991,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
    help targets stay on separate rows with the original 8px visual gap. */
 .internet-remote-config-row {
   --field-gap: 7px;
-  --label-half: 7.2px; /* half the 12px × 1.2 label line */
+  --label-half: 8px; /* half the 16px label line */
   --help-bottom: calc(var(--label-half) + var(--field-gap));
   display: grid;
   grid-template-columns: minmax(0, 1fr) 116px;
@@ -998,7 +999,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   gap: var(--field-gap) 10px;
   padding-top: max(8px, calc(var(--info-target) - 2 * var(--label-half) - var(--field-gap) + 0.1px));
 }
-.internet-remote-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.2; letter-spacing: 0.16em; text-transform: uppercase; overflow-wrap: anywhere; }
+.internet-remote-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: 12px; line-height: 16px; letter-spacing: 0.16em; text-transform: uppercase; overflow-wrap: anywhere; }
 .internet-remote-field-heading { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 :root:lang(en) .internet-remote-field-heading label { letter-spacing: normal; }
 .internet-remote-field-heading .cache-advanced-info { width: var(--info-target); flex: none; height: 0; }
@@ -1129,8 +1130,8 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .remote-mini-qr-placeholder {
   padding: 8px;
   text-align: center;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--muted);
 }
 
@@ -1320,7 +1321,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   display: block;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.2;
+  line-height: 16px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
@@ -1342,7 +1343,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   margin: 8px 0 5px;
   font-size: 16px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 24px;
   color: var(--service-summary-color);
 }
 
@@ -1588,7 +1589,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   color: var(--ink);
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 16px;
   letter-spacing: normal;
   text-align: left;
   text-transform: none;
@@ -1649,7 +1650,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 }
 
 .cache-panel-version {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
   font-weight: 500;
   letter-spacing: 0.02em;
@@ -1729,7 +1730,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   margin: 8px 0 0;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 16px;
 }
 
 .bbdown-login-panel {
@@ -1782,7 +1783,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   padding: 2px 0 0;
   text-align: left;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 16px;
   color: var(--muted);
 }
 
@@ -1840,7 +1841,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   color: var(--accent-text);
   font-size: 12px;
   font-weight: 800;
-  line-height: 1.3;
+  line-height: 16px;
   white-space: nowrap;
 }
 
@@ -1874,9 +1875,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 
 .cache-mode-control > span {
   color: var(--ink);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 24px;
   white-space: nowrap;
 }
 
@@ -2015,10 +2016,10 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .cache-panel-value {
   display: block;
   margin-top: 6px;
-  font-size: 15px;
+  font-size: 16px;
   color: var(--ink);
   white-space: pre-line;
-  line-height: 1.4;
+  line-height: 24px;
 }
 
 #cache-usage-detail .cache-usage-size,
@@ -2029,12 +2030,12 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 #cache-usage-detail .cache-usage-count {
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 16px;
 }
 
 .cache-panel-hint {
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 16px;
   color: var(--muted);
 }
 
@@ -2115,7 +2116,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .cache-limit-scale {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 
@@ -2388,7 +2389,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   max-width: 0;
   overflow: hidden;
   opacity: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   line-height: 1;
   white-space: nowrap;
@@ -3615,7 +3616,7 @@ select:disabled {
 .help-text {
   min-height: 18px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   grid-column: 1 / -1;
 }
 
@@ -3657,9 +3658,9 @@ select:disabled {
   min-height: 0;
   padding: 8px 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 20px;
   text-align: center;
 }
 
@@ -3754,7 +3755,7 @@ select:disabled {
   border-radius: 999px;
   background: var(--accent);
   color: #fff;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   margin-right: 6px;
   margin-left: -10px;
@@ -3869,8 +3870,8 @@ select:disabled {
 .remote-qr-placeholder {
   padding: 18px;
   text-align: center;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 20px;
   color: var(--muted);
 }
 
@@ -3882,7 +3883,7 @@ select:disabled {
 
 .remote-copy-label {
   font-size: 12px;
-  line-height: 1.2;
+  line-height: 16px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--muted);
@@ -3890,14 +3891,14 @@ select:disabled {
 
 .remote-url-link {
   color: var(--accent-text);
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 20px;
   word-break: break-all;
 }
 
 .remote-url-hint {
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 20px;
   color: var(--muted);
 }
 
@@ -3956,7 +3957,7 @@ select:disabled {
 
 .queue-count {
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--muted);
 }
@@ -4285,11 +4286,12 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   letter-spacing: 0;
   text-transform: none;
   min-height: 12px;
-  margin-top: 3px;
-  font-size: 11px;
+  /* The line is 16px high around the glyphs of 12px. */
+  margin: 1px 0 -2px;
+  font-size: 12px;
   font-weight: 700;
   /* 加粗 */
-  line-height: 1.1;
+  line-height: 16px;
   color: var(--muted) !important;
   width: var(--queue-badge-column-width);
   text-align: center;
@@ -4316,7 +4318,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 16px;
   white-space: pre-line;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
@@ -4479,8 +4481,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   width: 100%;
   min-height: 12px;
   margin-top: 3px;
-  font-size: 11px;
-  line-height: 1.1;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--muted) !important;
   text-align: center;
   white-space: nowrap;
@@ -4490,8 +4492,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   width: 100%;
   min-height: 12px;
   margin-top: 3px;
-  font-size: 11px;
-  line-height: 1.1;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--muted);
   text-align: center;
   white-space: nowrap;
@@ -4540,7 +4542,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   width: 100%;
   font-size: 18px;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 24px;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -4564,7 +4566,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   width: 100%;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 16px;
   text-align: left;
   white-space: normal;
   overflow: hidden;
@@ -4587,7 +4589,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   padding: 8px 12px;
   height: 36px;
   border-radius: 14px;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -4631,7 +4633,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   color: var(--ink);
   font-size: 14px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 20px;
   white-space: normal;
   overflow: hidden;
   display: -webkit-box;
@@ -4751,7 +4753,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .gatcha-desc {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted);
 }
 
@@ -4763,7 +4765,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .gatcha-message {
   min-height: 18px;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 16px;
   color: var(--muted);
 }
 
@@ -4794,7 +4796,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 #gatcha-candidate-title {
-  font-size: 15px;
+  font-size: 16px;
+  line-height: 20px;
   color: var(--accent-text);
   margin: 0;
   overflow-wrap: anywhere;
@@ -4916,7 +4919,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   min-width: 0;
   font-size: 14px;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4926,7 +4929,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .follow-browser-count {
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 16px;
 }
 
 .follow-browser-head {
@@ -4956,7 +4959,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .follow-browser-title-block h3 {
   min-width: 0;
   font-size: 16px;
-  line-height: 1.25;
+  line-height: 24px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -5107,7 +5110,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   min-height: 32px;
   padding: 0 16px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -5172,7 +5175,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted);
 }
 
@@ -5181,9 +5184,9 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .history-title {
   flex: 1;
   min-width: 0;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 20px;
 }
 
 .search-inputs,
@@ -5213,8 +5216,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .search-message {
   min-height: 18px;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .search-message.is-error {
@@ -5281,8 +5284,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .search-result-title {
-  font-size: 13px;
-  line-height: 1.35;
+  font-size: 14px;
+  line-height: 20px;
   color: var(--ink);
   word-break: break-word;
   display: -webkit-box;
@@ -5319,7 +5322,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.5);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .input-group {
@@ -5330,7 +5333,8 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .input-group label {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 16px;
   font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
@@ -5341,7 +5345,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   border-radius: 10px;
   border: 1px solid var(--line);
   padding: 0 12px;
-  font-size: 13px;
+  font-size: 16px;
 }
 
 @media (max-width: 760px) {
@@ -5860,7 +5864,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   min-width: 0;
   color: var(--muted);
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -5904,12 +5908,12 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .presentation-display-detail {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .presentation-display-state {
   color: var(--green);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -5922,7 +5926,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   margin: 0;
   padding: 18px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   text-align: center;
 }
 
@@ -6091,7 +6095,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   overflow: hidden;
   background: rgba(243, 232, 215, 0.72);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 #host-workspace-request .search-result-cover img {
@@ -6136,7 +6140,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   justify-self: stretch;
   min-height: 42px;
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 20px;
   -webkit-line-clamp: 2;
   line-clamp: 2;
   text-align: left;
@@ -6306,7 +6310,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   grid-template-columns: minmax(92px, auto) minmax(0, 1fr);
   gap: 10px;
   align-items: start;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .developer-tag-reset-field-name {
@@ -6323,8 +6327,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 .developer-tag-reset-note {
   margin-top: 10px;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .developer-only {
@@ -6407,7 +6411,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   min-width: 0;
   min-height: 22px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .tag-browser-nav {
@@ -6424,7 +6428,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   padding: 7px 11px;
   background: rgba(255, 255, 255, 0.68);
   color: var(--ink);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -6474,7 +6478,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 .tag-browser-tag-count {
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 16px;
 }
 
 .pending-review-browser {
@@ -6502,7 +6506,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   margin: 0;
   color: var(--text);
   font-size: 24px;
-  line-height: 1.2;
+  line-height: 32px;
 }
 
 .pending-review-results {
@@ -6552,7 +6556,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 .blacklist-result-audit {
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 16px;
 }
 
 .blacklist-pagination {
@@ -6789,13 +6793,13 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 #host-workspace-request .follow-up-name,
 .request-workspace .follow-up-name {
   font-size: 14px;
-  line-height: 1.25;
+  line-height: 20px;
 }
 
 #host-workspace-request .follow-up-count,
 .request-workspace .follow-up-count {
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 16px;
 }
 
 #host-workspace-request .follow-up-items-view,
@@ -6846,7 +6850,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   overflow: hidden;
   background: rgba(243, 232, 215, 0.72);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 :is(.request-workspace, .search-card-surface) .search-result-cover img {
@@ -6891,7 +6895,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   justify-self: stretch;
   min-height: 42px;
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 20px;
   -webkit-line-clamp: 2;
   line-clamp: 2;
   text-align: left;
@@ -7946,7 +7950,7 @@ body {
 .host-brand .project-link {
   margin-top: 2px;
   font-size: 12px;
-  line-height: 1.1;
+  line-height: 16px;
 }
 
 .top-controls {
@@ -8141,7 +8145,7 @@ body {
   cursor: pointer;
   font-size: 12px;
   font-weight: 700;
-  line-height: 1.12;
+  line-height: 16px;
   text-align: center;
   overflow-wrap: anywhere;
   transition:
@@ -9775,8 +9779,8 @@ body[data-tauri-platform="linux"] .app-shell {
   border-radius: 10px;
   background: var(--btn-secondary-bg);
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 20px;
   text-align: center;
   white-space: normal;
   overflow: visible;
@@ -10116,6 +10120,7 @@ body.is-presentation-stage-only .left-column {
 .app-shell {
   --host-peer-eyebrow-size: 12px;
   --host-peer-title-size: 24px;
+  --host-peer-title-line-height: 32px;
   --host-peer-action-height: 44px;
   --host-peer-action-font-size: 16px;
   --host-peer-head-padding-inline: 16px;
@@ -10179,7 +10184,7 @@ body.is-presentation-stage-only .left-column {
   min-width: 0;
   margin: 0;
   font-size: var(--host-peer-title-size);
-  line-height: 1.15;
+  line-height: var(--host-peer-title-line-height);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -10371,7 +10376,7 @@ body.is-presentation-stage-only .left-column {
 }
 
 .queue-count {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -10496,7 +10501,7 @@ body.is-presentation-stage-only .left-column {
 .request-sources-view .follow-up-name,
 #host-workspace-request .follow-up-name,
 #host-workspace-request .tag-browser-tag-name {
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .request-sources-view .follow-up-count,
@@ -11008,7 +11013,7 @@ body.is-tauri-fullscreen-active .left-column {
 .request-subview-copy h3 {
   margin: 0;
   font-size: var(--host-peer-title-size);
-  line-height: 1.15;
+  line-height: var(--host-peer-title-line-height);
 }
 
 .request-quick-view .requester-empty-button {
@@ -11028,9 +11033,9 @@ body.is-tauri-fullscreen-active .left-column {
   border: 0;
   background: transparent;
   color: var(--accent);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
-  line-height: 1.5;
+  line-height: 20px;
   text-align: left;
 }
 
@@ -11191,8 +11196,8 @@ body.is-tauri-fullscreen-active .left-column {
   margin: 0;
   padding: 8px;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 20px;
   text-align: center;
 }
 
@@ -11287,7 +11292,7 @@ body.is-tauri-fullscreen-active .left-column {
   color: var(--muted);
   font-size: 14px;
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 .settings-supporting-text.is-error { color: var(--danger-btn-color, var(--red)); }
@@ -11400,7 +11405,7 @@ body.is-tauri-fullscreen-active .left-column {
 .settings-control-row .mode-button {
   min-height: 30px;
   padding: 6px 12px;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1;
 }
 
@@ -11814,7 +11819,7 @@ body.is-presentation-control-host .presentation-host-next-song-overlay .player-d
 
 body.is-presentation-control-host .presentation-host-next-song-overlay .player-delay-heading {
   font-size: var(--host-peer-title-size);
-  line-height: 1.15;
+  line-height: var(--host-peer-title-line-height);
   color: var(--accent);
 }
 
@@ -12107,7 +12112,7 @@ body.is-presentation-control-host .presentation-host-controls {
   gap: 4px;
   min-width: 0;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   pointer-events: none;
@@ -12150,9 +12155,9 @@ body.is-presentation-control-host .presentation-host-controls {
 .presentation-host-target-summary {
   margin-top: 3px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 16px;
   overflow-wrap: anywhere;
 }
 
@@ -12183,7 +12188,7 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) .native-alpha-
   padding: 12px 0 0;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 16px;
 }
 html[data-native-host="true"]:not([data-host-platform="desktop"]) .native-alpha-notice > [data-i18n="mobile.betaLabel"] {
   min-width: 0;
@@ -12342,7 +12347,7 @@ html[data-host-platform="desktop"] #application-restart-row { display: none !imp
   box-shadow: var(--rating-card-shadow);
   color: var(--ink);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 20px;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -12380,8 +12385,8 @@ html .volume-adjust-popover::backdrop {
   position: absolute;
   right: 16px;
   bottom: 16px;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 14px;
+  line-height: 20px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -12424,7 +12429,7 @@ html .volume-adjust-popover::backdrop {
 .request-sources-view .source-browse-scroll.is-detail-view > :is(.follow-browser, .favlist-browser) { grid-template-rows: minmax(0, 1fr); }
 .cache-update-actions { gap: 8px; }
 
-.confirm-manual-update { margin: 12px 0 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.confirm-manual-update { margin: 12px 0 0; font-size: 14px; line-height: 20px; color: var(--muted); }
 .confirm-manual-update a { color: var(--accent-text); text-decoration: underline; }
 
 /* Reserve lift room for the first/last card and a gap only for a real scrollbar. */
@@ -12550,9 +12555,9 @@ html .volume-adjust-popover::backdrop {
 .bbdown-login-qr-code .bbdown-login-qr-image { width: 100%; }
 .bbdown-login-qr-details { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; box-sizing: border-box; min-width: 0; }
 .bbdown-login-options { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; width: 100%; }
-.bbdown-login-qr-details .bbdown-login-message { padding: 0; font-size: 13px; line-height: 1.4; text-align: left; }
-.bbdown-login-alternative { color: var(--muted); font-size: 12px; line-height: 1.4; }
-.bbdown-login-link { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; color: var(--accent-text); font-size: 13px; line-height: 1.4; text-align: left; }
+.bbdown-login-qr-details .bbdown-login-message { padding: 0; font-size: 14px; line-height: 20px; text-align: left; }
+.bbdown-login-alternative { color: var(--muted); font-size: 12px; line-height: 16px; }
+.bbdown-login-link { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; color: var(--accent-text); font-size: 14px; line-height: 20px; text-align: left; }
 .bbdown-login-link svg { flex-shrink: 0; }
 @media (max-width: 340px) {
   .bbdown-login-qr { gap: 8px; }

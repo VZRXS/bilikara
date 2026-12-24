@@ -130,6 +130,7 @@ html[data-host-layout="portrait"] .app-shell {
   gap: 0;
   overflow: hidden;
   --host-peer-title-size: 22px;
+  --host-peer-title-line-height: 28px;
   --host-peer-panel-padding: 14px;
   --host-peer-request-head-padding: 14px;
 }
@@ -160,7 +161,7 @@ html[data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar :is(.
 html[data-host-layout="portrait"] .android-page-heading .section-tag { display: block; min-width: 0; margin: 0; font-size: 12px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 html[data-host-layout="portrait"] .host-brand { align-self: center; }
 /* host-layout.js scales the single-line wordmark only when it cannot fit beside the actions. */
-html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: calc(27px * var(--host-brand-fit, 1)); line-height: 1.2; white-space: nowrap; }
+html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: calc(28px * var(--host-brand-fit, 1)); line-height: 1.2; white-space: nowrap; }
 html[data-host-layout="portrait"] .android-page-heading .section-tag { grid-row: 2; }
 html[data-host-layout="portrait"] .android-page-heading h2 { grid-row: 1; }
 html[data-host-layout="portrait"] .critical-banner-region { grid-row: 2; padding: 0 12px; }
@@ -248,7 +249,7 @@ html[data-host-layout="portrait"] .left-column > .player-panel:not(:fullscreen):
 /* Keep title wrapping and marquee states owned by the shared stage measure. */
 html[data-host-layout="portrait"] #current-title {
   font-size: 18px;
-  line-height: 1.4;
+  line-height: 24px;
 }
 
 /* The mobile normal-stage action is one ordinary square icon target. */
@@ -356,7 +357,7 @@ html[data-host-layout="portrait"] .audio-variant-bar.is-expanded {
 }
 html[data-host-layout="portrait"] :is(.queue-current-title, .song-title, .history-title) {
   font-size: 16px;
-  line-height: 1.4;
+  line-height: 24px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -425,7 +426,7 @@ html[data-host-layout="portrait"] #binding-modal .selection-modal-card {
   border-radius: 18px;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
-html[data-host-layout="portrait"] #binding-modal .selection-modal-head .section-tag { font-size: 10px; }
+html[data-host-layout="portrait"] #binding-modal .selection-modal-head .section-tag { font-size: 12px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-grid {
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: max-content;
@@ -453,8 +454,8 @@ html[data-host-layout="portrait"] #binding-modal .selection-option {
   border-radius: 12px;
 }
 html[data-host-layout="portrait"] #binding-modal .selection-option input { width: 18px; height: 18px; margin: 0; }
-html[data-host-layout="portrait"] #binding-modal .selection-option-title { font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
-html[data-host-layout="portrait"] #binding-modal .selection-option-meta { font-size: 11px; margin-top: 2px; }
+html[data-host-layout="portrait"] #binding-modal .selection-option-title { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+html[data-host-layout="portrait"] #binding-modal .selection-option-meta { font-size: 12px; margin-top: 2px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-actions { padding-top: 12px; margin-top: 12px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-actions button { min-height: 44px; min-width: 44px; }
 html[data-host-layout="portrait"] #gatcha-favlist-modal .selection-modal-actions .next-button {
@@ -490,7 +491,7 @@ html[data-host-layout="portrait"] .android-page-heading .host-peer-heading {
 }
 html[data-host-layout="portrait"] .android-page-heading h2 {
   grid-row: 1;
-  margin: 0; min-width: 0; font-size: 27px; line-height: 1.2;
+  margin: 0; min-width: 0; font-size: 28px; line-height: 34px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 html[data-host-layout="portrait"] .android-page-heading .queue-card-heading h2 {
@@ -673,8 +674,8 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candid
 html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candidate-card .search-result-cover { height: auto; min-height: 0; aspect-ratio: 16 / 9; }
 html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candidate-card .search-result-cover img { position: absolute; inset: 0; }
 html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candidate-card .search-result-meta { padding: 0 8px; gap: 4px; }
-html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candidate-card .search-result-title { font-size: 14px; line-height: 1.35; }
-html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candidate-card .search-result-url { font-size: 11px; }
+html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candidate-card .search-result-title { font-size: 14px; line-height: 20px; }
+html[data-native-host="true"]:not([data-host-platform="desktop"]) #gatcha-candidate-card .search-result-url { font-size: 12px; }
 html[data-native-host="true"]:not([data-host-platform="desktop"])[data-native-export-ready="true"] #history-export-button { display: inline-flex !important; }
 .android-my-page h3 { margin: 0 0 12px; font-size: 16px; font-weight: 700; }
 .android-my-card { padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--settings-group-bg); margin-bottom: 18px; }
@@ -809,7 +810,8 @@ html[data-host-layout="portrait"] .category-browser-tab-name {
   position: static;
   padding: 0;
   color: var(--ink);
-  font-size: 13px;
+  font-size: 12px;
+  line-height: 16px;
   font-weight: 600;
   text-shadow: none;
   -webkit-text-stroke: 0;
@@ -837,7 +839,7 @@ html[data-host-layout="portrait"] #host-workspace-request .search-result-cover {
   min-height: 0;
   height: auto;
   aspect-ratio: 16 / 9;
-  font-size: 11px;
+  font-size: 12px;
 }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-cover img {
   /* Intrinsic portrait/square artwork must not expand the aspect-ratio box. */
@@ -850,17 +852,17 @@ html[data-host-layout="portrait"] #host-workspace-request .search-result-meta {
 }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-title {
   font-size: 14px;
-  line-height: 1.35;
+  line-height: 20px;
   min-height: 2.7em;
   max-height: 2.7em;
 }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-url {
   gap: 4px;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 16px;
 }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-owner { flex: 1; }
-html[data-host-layout="portrait"] .tag-browser-message { font-size: 11px; padding: 4px 8px; }
+html[data-host-layout="portrait"] .tag-browser-message { font-size: 12px; padding: 4px 8px; }
 html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-dock-height), var(--mobile-ime-height, var(--android-ime-height, 0px))) + 12px); }
 
 /* A phone in landscape has desktop width but not desktop height. Keep the
@@ -888,7 +890,7 @@ html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-doc
     border-radius: 14px;
   }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(.player-delay-play-icon, .player-delay-list-index) { width: 26px; height: 26px; font-size: 14px; }
-  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-song-title { font-size: 16px; line-height: 1.3; }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-song-title { font-size: 16px; line-height: 24px; }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-list-row .player-delay-song-title { font-size: 14px; }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(.player-delay-requester, .player-delay-duration) { font-size: 12px; }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-section-title { flex-shrink: 0; padding: 0; font-size: 15px; }

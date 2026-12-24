@@ -14,6 +14,58 @@
   --queue-ready-border-color: rgba(43, 123, 96, 0.4);
   --queue-ready-shadow: 0 0 0 3px rgba(43, 123, 96, 0.07);
 }
+/* Text styles (AGENTS.md §5.3). Size and line height belong together, always
+   in whole pixels:  12/16 captions  14/20 help, status and secondary text
+   14/22 long passages  16/24 body and section headings  18/24 dialog titles
+   20/28 current song  22/28 Remote headings  24/32 and 28/34 page titles.
+   Song titles that may take two lines are 14/16 on cards and 16/20 in lists.
+   Text of one line in a control of fixed height is centered by the control.
+   The rules below complete text whose own rule names a size only. */
+:root :is(.section-tag, .gatcha-label, .cast-pipeline-label, .catalog-advanced summary, .internet-remote-duration-unit, #app-remote-hint > span,
+  .stage-invite-url, #background-playback-label, #cast-dim-label, #cast-download-pacing-label, #cast-wifi-label) { line-height: 16px; }
+:root :is(.gatcha-desc, .backup-text, .result-pager-total, .queue-count, .history-export-field label, .automatic-volume-status) { line-height: 20px; }
+:root :is(#android-account-title, #android-download-settings-title, #favlist-browse-title, #sources-follow-title, #user-sync-member-label, #user-sync-limit,
+  #android-remote-confirmation, #gatcha-favlist-sheet-text, .stage-invite-copy > p, .user-sync-dialog > label > span, .empty-state > p,
+  .remote-identity-description, .remote-identity-summary) { line-height: 24px; }
+:root[data-ui-client="remote"] :is(.gatcha-label, .gatcha-desc, #gatcha-login-notice) { line-height: 24px; }
+:root .stage-invite-copy > h3 { font-size: 18px; line-height: 24px; }
+:root .stage-context-label { font-size: 12px; line-height: 16px; }
+/* A way that is rarely needed opens in place, below a line: secondary text, so
+   that it never competes with the list or the actions above it. */
+.disclosure-row { min-width: 0; border-top: 1px solid var(--line); }
+/* Closed, it ends its panel: the room below its text is the panel's inset. */
+.disclosure-row:not([open]) { margin-bottom: -12px; }
+.disclosure-row > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: 44px;
+  border-radius: 14px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  list-style: none;
+  cursor: pointer;
+}
+.disclosure-row > summary::-webkit-details-marker { display: none; }
+.disclosure-row > summary::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 4px 3px 0;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  transition: transform 120ms ease;
+}
+.disclosure-row[open] > summary::after { margin-bottom: -3px; transform: rotate(225deg); }
+.disclosure-row > summary:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
+@media (prefers-reduced-motion: reduce) { .disclosure-row > summary::after { transition: none; } }
+
 /* Buttons have two shapes, by where they stand. An action of its own is a
    square: 44px, 14px corners, 16px regular text. A small action beside the
    content of a row is a pill, and this is the only place that sizes one. The
@@ -453,7 +505,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 16px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -632,7 +684,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    titles readable; wrap the action group as a unit when translation needs it. */
 :root .pool-config-list-head {
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px 8px;
 }
 :root .pool-config-list-head > h3 {
   /* The title and its selected count stay on one line; the bulk tools wrap
@@ -797,7 +849,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-option .selection-option-title {
   font-size: 14px;
   font-weight: 400;
-  line-height: 1.35;
+  line-height: 20px;
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card .selection-modal-actions {
   display: grid;
@@ -1207,7 +1259,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   box-shadow: none;
   cursor: pointer;
 }
-:root .gatcha-scope-tag-count { color: var(--muted); font-size: 13px; }
+:root .gatcha-scope-tag-count { color: var(--muted); font-size: 14px; }
 :root .gatcha-scope-tag[aria-pressed="true"] {
   color: var(--accent-text);
   border-color: var(--accent);
@@ -1265,7 +1317,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background-color: var(--input-bg);
   color: var(--ink);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   line-height: normal;
   box-shadow: none;
@@ -1328,7 +1380,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;
-  line-height: 1.2;
+  line-height: 16px;
   letter-spacing: normal;
   text-transform: none;
 }
@@ -1337,8 +1389,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    platform-specific radio/checkbox painting (notably iOS Safari). */
 .part-audio-hint {
   margin-top: 4px;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
@@ -1725,8 +1777,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 .presentation-feedback-icon { display: flex; flex: 0 0 32px; }
 .presentation-feedback svg { width: 32px; height: 32px; }
 .presentation-feedback-label {
-  font-size: 13px;
-  line-height: 18px;
+  font-size: 14px;
+  line-height: 16px;
   font-weight: 400;
   text-align: center;
   overflow-wrap: anywhere;
@@ -1845,9 +1897,9 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   backdrop-filter: blur(var(--modal-surface-blur));
   -webkit-backdrop-filter: blur(var(--modal-surface-blur));
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
-  line-height: 1.45;
+  line-height: 20px;
   letter-spacing: normal;
   text-align: left;
   text-transform: none;
@@ -2169,9 +2221,9 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
-  line-height: 1.5;
+  line-height: 20px;
   text-align: center;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -2262,10 +2314,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .ktv-scan-capture {position:absolute;inset:0;display:grid;place-items:center;width:100%;height:100%;padding:10px;border:0;border-radius:inherit;background:transparent;color:#fff;}
 .ktv-scan-view video:not([hidden]) ~ .ktv-scan-capture {display:none;}
 .ktv-scan-capture svg {width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
-:root .ktv-scan-gallery {position:absolute;right:12px;bottom:12px;display:flex;align-items:center;justify-content:center;gap:0;width:44px;min-width:44px;max-width:44px;min-height:44px;height:44px;padding:0;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:16px;font-weight:400;line-height:1.2;box-shadow:none;}
+:root .ktv-scan-gallery {position:absolute;right:12px;bottom:12px;display:flex;align-items:center;justify-content:center;gap:0;width:44px;min-width:44px;max-width:44px;min-height:44px;height:44px;padding:0;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:16px;font-weight:400;line-height:24px;box-shadow:none;}
 .ktv-scan-gallery svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;}
 /* Shown only for a blocked camera: an ordinary control beside the gallery action. */
-:root .ktv-scan-settings {position:absolute;left:12px;bottom:12px;box-sizing:border-box;width:auto;min-width:0;max-width:calc(100% - 76px);min-height:44px;height:auto;padding:6px 14px;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:16px;font-weight:400;line-height:1.2;white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:none;}
+:root .ktv-scan-settings {position:absolute;left:12px;bottom:12px;box-sizing:border-box;width:auto;min-width:0;max-width:calc(100% - 76px);min-height:44px;height:auto;padding:6px 14px;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:16px;font-weight:400;line-height:24px;white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:none;}
 .ktv-scan-view button:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 .ktv-scan-view .ktv-scan-capture:focus-visible {outline-offset: var(--field-focus-outline-offset);}
 .ktv-scan-view button:disabled {opacity:.5;}
@@ -2403,7 +2455,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;
-  line-height: 1.4;
+  line-height: 16px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
@@ -2475,7 +2527,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   --row-menu-gap: 8px;
   --row-menu-padding: 6px;
   --row-menu-action-size: 36px;
-  --row-menu-font-size: 13px;
+  --row-menu-font-size: 14px;
   --row-menu-anchor-gap: 8px;
   --row-menu-inset: 12px;
 }
@@ -2630,8 +2682,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   border: var(--toast-border);
   box-shadow: var(--toast-shadow);
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 14px;
+  line-height: 20px;
   text-align: center;
   backdrop-filter: blur(14px);
 }
@@ -2792,13 +2844,13 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 .export-preview-count {
   font-size: 14px;
   font-weight: 700;
-  line-height: 1.45;
+  line-height: 20px;
   color: var(--ink);
 }
 .export-preview-entry {
   overflow: hidden;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
@@ -2812,6 +2864,6 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 }
 
 /* Cast recovery explanation (shared Host/Remote dialog, cast-recovery.js). */
-.cast-recovery-status { margin: 0; color: var(--ink); font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
-.cast-recovery-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.cast-recovery-status { margin: 0; color: var(--ink); font-size: 16px; line-height: 24px; overflow-wrap: anywhere; }
+.cast-recovery-note { margin: 12px 0 0; color: var(--muted); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 #cast-recovery-dialog .cast-recovery-body .cast-recovery-note { margin: 0; }

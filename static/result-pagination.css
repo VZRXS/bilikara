@@ -102,7 +102,7 @@
   /* Lists have no trailing padding: 12px grid gap - 8px leaves 4px. */
   margin-top: -8px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
 .result-pager[hidden] { display: none; }
@@ -124,7 +124,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 1.4;
+  line-height: 16px;
 }
 /* Equal side columns center the controls independently of item totals.
    Exact counts remain in the accessible labels when their visual text clips. */

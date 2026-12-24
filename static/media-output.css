@@ -7,8 +7,8 @@
   border-radius: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 20px;
   text-align: start;
 }
 .media-output-card[hidden], .media-output-card [hidden], [data-media-output-latency][hidden] {display:none !important;}
@@ -33,7 +33,7 @@
   border-radius:14px;
   font:inherit;
   font-weight:400;
-  line-height:1.25;
+  line-height:24px;
   font-family:inherit;
   font-size:16px;
   background:var(--btn-secondary-bg);
@@ -57,11 +57,11 @@
 .media-output-handoff-actions > button {max-width:100%;white-space:normal;line-height:1.2;}
 /* Caption and help, then a field as wide as its longest choice at the end. */
 .media-output-mode {display:flex;align-items:center;min-width:0;}
-.media-output-mode > label {min-width:0;color:var(--muted);font-size:12px;font-weight:700;line-height:1.4;}
+.media-output-mode > label {min-width:0;color:var(--muted);font-size:12px;font-weight:700;line-height:16px;}
 .media-output-mode > :is(.cache-advanced-info,.info-trigger-wrap) {flex:none;}
 .media-output-mode > .runtime-settings-select-shell {flex:none;width:auto;max-width:100%;margin-inline-start:auto;}
 .media-output-mode select {width:auto;max-width:100%;}
-[data-media-output-latency] {font-size:13px;line-height:1.45;}
+[data-media-output-latency] {font-size:14px;line-height:20px;}
 @media (hover:hover) and (pointer:fine) {
   [data-ui-client="host"] .media-output-card button:not(.media-output-help):not(.settings-tool-button):not(:disabled):hover {border-color:var(--accent);transform:translateY(-1px);}
   [data-ui-client="host"] .media-output-card button:not(.media-output-help):not(.settings-tool-button):not(:disabled):active {transform:none;}
@@ -69,7 +69,7 @@
 @media (prefers-reduced-motion:reduce) {.media-output-card button,.media-output-card select {transition:none;transform:none !important;}}
 
 /* The player page only says what needs attention; the switch is in the menu. */
-.stage-output-notice {grid-column:1 / -1;grid-row:3;margin:0;color:var(--accent-text);font-size:13px;line-height:1.45;overflow-wrap:anywhere;}
+.stage-output-notice {grid-column:1 / -1;grid-row:3;margin:0;color:var(--accent-text);font-size:14px;line-height:20px;overflow-wrap:anywhere;}
 .stage-output-notice[hidden] {display:none;}
 
 /* Keep the mounted Web split pair and DSP graph for a reversible mode change. */

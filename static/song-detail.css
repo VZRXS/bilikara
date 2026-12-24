@@ -178,9 +178,9 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 5;
   line-clamp: 5;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
-  line-height: 1.45;
+  line-height: 24px;
   overflow-wrap: anywhere;
 }
 
@@ -249,17 +249,17 @@
 
 .song-detail-bvid {
   color: var(--muted, #766d66);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
-  line-height: 1.4;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
 .song-detail-bilibili-link {
   align-self: flex-start;
   color: var(--accent-text);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 14px;
+  line-height: 20px;
   overflow-wrap: anywhere;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -292,7 +292,7 @@
 .song-detail-metric span {
   color: var(--muted, #766d66);
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 16px;
 }
 
 .song-detail-metric strong {
@@ -300,7 +300,7 @@
   font-size: 16px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 1.35;
+  line-height: 24px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -389,11 +389,12 @@
     padding-right: 0;
     -webkit-line-clamp: 4;
     line-clamp: 4;
-    font-size: 15px;
+    font-size: 18px;
+  line-height: 24px;
   }
 
   .song-detail-owner {
-    font-size: 13px;
+    font-size: 14px;
   }
 
   .song-detail-owner-avatar {
@@ -408,7 +409,8 @@
   }
 
   .song-detail-metric strong {
-    font-size: 15px;
+    font-size: 16px;
+  line-height: 24px;
   }
 
   .song-detail-actions {
@@ -504,7 +506,8 @@
 
 .rating-title {
   padding-right: 24px;
-  font-size: 22px;
+  font-size: 18px;
+  line-height: 24px;
 }
 
 .rating-score {

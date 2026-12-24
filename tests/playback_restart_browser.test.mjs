@@ -618,7 +618,7 @@ test('rendered Host restart component keeps disabled hover quiet and shares acce
     await page.evaluate(()=>{fixtureContext.enabled=true;fixtureRestart.refresh();});
     await action.hover();await bubble.waitFor({state:'visible'});
     assert.equal(await bubble.textContent(),labels['player.restart']+'\n'+labels['player.restartDescription']);
-    assert.deepEqual(await bubble.evaluate(node=>{const s=getComputedStyle(node);return [s.fontSize,s.fontWeight,s.borderRadius];}),['13px','400','12px']);
+    assert.deepEqual(await bubble.evaluate(node=>{const s=getComputedStyle(node);return [s.fontSize,s.fontWeight,s.borderRadius];}),['14px','400','12px']);
     await page.mouse.move(1,1);await bubble.waitFor({state:'hidden'});
   }
   await page.keyboard.press('Tab');await action.focus();await bubble.waitFor({state:'visible'});

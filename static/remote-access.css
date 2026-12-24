@@ -130,7 +130,7 @@
   font-family: var(--font-sans);
   font-size: 14px;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 20px;
   letter-spacing: normal;
 }
 
@@ -160,7 +160,7 @@
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
-  line-height: 1.35;
+  line-height: 16px;
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -249,7 +249,7 @@
   padding: 12px;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 16px;
   text-align: center;
 }
 
@@ -270,7 +270,7 @@
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 16px;
   letter-spacing: normal;
   overflow-wrap: anywhere;
 }
@@ -291,8 +291,8 @@
   clip: auto;
   white-space: normal;
   color: var(--danger-btn-color, var(--red));
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 20px;
 }
 
 .remote-access-password {
@@ -321,7 +321,7 @@
 .remote-access-card:not(.is-management-layout) :is(.remote-access-password, .remote-access-link, .remote-popover-url-link) {
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 16px;
 }
 
 /* Dual-entry previews and Remote share cards keep only the address/password.
@@ -368,7 +368,7 @@
   margin: 10px 0 0;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.35;
+  line-height: 16px;
   text-align: center;
 }
 

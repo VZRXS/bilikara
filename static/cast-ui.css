@@ -80,14 +80,16 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   display: grid; grid-template-columns: minmax(0,1fr); grid-auto-rows: max-content; align-content: start; gap: 12px;
   /* Reserve the scrollbar gap in the panel inset, keeping the 20px content axis. */
   box-sizing: border-box; width: calc(100% + 4px); padding-inline-end: 4px;
+  /* Reaches into the inset below, where a closed last row ends. */
+  margin-bottom: -12px; padding-bottom: 12px;
 }
 #cast-input-step, #cast-authorization-step { display: grid; gap: 14px; }
-#cast-modal p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+#cast-modal p { margin: 0; color: var(--muted); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 .cast-room-line { display: flex; flex-wrap:wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .cast-room-line strong { min-width: 0; overflow-wrap: anywhere; font-size: 16px; }
 .cast-room-title {display:flex;flex:1 1 140px;flex-wrap:wrap;align-items:baseline;gap:4px 8px;min-width:0;}
 .cast-room-line > .cast-action {max-width:100%;margin-inline-start:auto;}
-#cast-output-status {color:var(--muted);font-size:13px;line-height:1.45;}
+#cast-output-status {color:var(--muted);font-size:14px;line-height:20px;}
 #cast-modal .cast-modal-actions { padding: 0; margin: 0; border: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 #cast-error:not([hidden]) { color: var(--danger-text, var(--accent)); margin-top: 0; }
 /* The assisted rescan of an unchanged room QR (session.error_code). */
@@ -103,27 +105,20 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 #ktv-host-session:empty {display:none;}
 #ktv-host-empty {display:grid;gap:12px;}
 #ktv-host-empty[hidden] {display:none;}
-#ktv-host-room-status {color:var(--muted);font-size:13px;line-height:1.45;}
+#ktv-host-room-status {color:var(--muted);font-size:14px;line-height:20px;}
 #cast-modal.is-actions-empty .cast-card {grid-template-rows:auto auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;}
 #ktv-host-qr-result:not([hidden]) {display:grid;gap:12px;}
 #ktv-host-authorization {display:grid;gap:8px;}
 #ktv-host-authorization-url {box-sizing:border-box;width:100%;min-width:0;height:44px;border:1px solid var(--muted);border-radius:14px;padding-inline:12px;background:var(--input-bg);color:var(--ink);}
-.cast-dlna-entry {min-width:0;}
-.cast-dlna-entry > summary {border-radius:14px;box-sizing:border-box;min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;color:var(--ink);font-size:16px;list-style:none;}
-.cast-dlna-entry > summary::-webkit-details-marker {display:none;}
-.cast-dlna-entry > summary::after {content:"";flex:none;width:7px;height:7px;margin-right:4px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);transition:transform 120ms ease;}
-.cast-dlna-entry[open] > summary::after {transform:rotate(225deg);}
-@media (prefers-reduced-motion:reduce) {.cast-dlna-entry > summary::after {transition:none;}}
 .cast-dlna-entry > form {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;min-width:0;margin-block:8px;}
 .cast-dlna-entry input {width:100%;min-width:0;}
-.cast-dlna-entry > summary:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 
 /* R1 T6 receiver controls, inside next's shared Scan/Manage surface. */
 .cast-receivers {display:grid;gap:12px;min-width:0;}
 /* The state of the list on the left, its one action on the right. */
 .cast-receivers > .cast-room-line {min-height:32px;flex-wrap:nowrap;}
-.cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:13px;line-height:18px;font-weight:400;color:var(--muted);text-align:start;}
+.cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:14px;line-height:20px;font-weight:400;color:var(--muted);text-align:start;}
 .cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
 /* The actions of the list are pills of one size, in line at its right edge. */
 #cast-modal :is(#cast-discover, [data-cast-connect], [data-cast-gated-scan]) {flex:none;margin:0;margin-inline-start:auto;}
@@ -164,7 +159,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-device [hidden] {display:none;}
 /* Breaks between findings, not within one. */
 .cast-found {word-break:keep-all;overflow-wrap:anywhere;}
-#cast-safer-text {margin:0;flex:1 1 160px;font-size:13px;line-height:1.45;}
+#cast-safer-text {margin:0;flex:1 1 160px;font-size:14px;line-height:20px;}
 .cast-device + .cast-device {border-top:1px solid var(--line);}
 .cast-views, .cast-modes, .cast-pictures, .cast-rates, .cast-frames {display:flex;min-width:0;}
 :root :is(.cast-views,.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button {min-width:0;flex:1 1 0;padding-inline:4px;}
@@ -178,7 +173,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 }
 /* An unavailable choice (busy, or a delivery fixed by the picture) looks it. */
 :root :is(.cast-modes,.cast-pictures,.cast-rates,.cast-frames) > button:disabled {opacity:0.48;cursor:not-allowed;}
-.cast-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:13px;line-height:1.45;}
+.cast-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;line-height:20px;}
 .cast-confirm-address input {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-device .cast-action {white-space:normal;line-height:18px;padding-inline:12px;}
 
@@ -214,7 +209,7 @@ dialog.cast-self-test:not([open]) {display:none;}
 }
 
 /* Decision 2: R1 receiver-free link check under the native pipeline test (Host only). */
-.media-output-pipeline-check{margin:0;color:var(--muted);font-size:13px;line-height:1.5}
+.media-output-pipeline-check{margin:0;color:var(--muted);font-size:14px;line-height:20px}
 .media-output-pipeline-check.is-error { color: var(--danger-btn-color, var(--red)); }
 .media-output-pipeline-check[hidden]{display:none}
 /* The result belongs to the visible pipeline test action; hide it with the button. */
