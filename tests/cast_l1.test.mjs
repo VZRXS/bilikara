@@ -170,6 +170,24 @@ function checkCompositedSplices(bytes){
   assert.equal(uncovered,0,'video sent ahead of its corresponding AAC');
 }
 
+// A receiver decodes in this order. Where a screen gives way to a song with
+// reordered pictures, the song's first one is due before it is shown.
+function checkDecodingTimes(bytes,name){
+  const stamp=(b,at)=>((b[at]>>1)&7)*2**30+b[at+1]*2**22+(b[at+2]>>1)*2**15+b[at+3]*128+(b[at+4]>>1);
+  let last,reordered=0,pictures=0;
+  for(let i=0;i+188<=bytes.length;i+=188){
+    const p=bytes.subarray(i,i+188);
+    if(!(p[1]&64)||!(p[3]&16))continue;
+    const pes=p.subarray(p[3]&32?5+p[4]:4);
+    if(pes.length<19||pes.readUIntBE(0,3)!==1||(pes[3]&0xf0)!==0xe0||!(pes[7]&128))continue;
+    const pts=stamp(pes,9),dts=pes[7]&64?stamp(pes,14):pts;
+    assert.ok(dts<=pts,`${name}: picture ${pictures} is decoded after it is shown`);
+    assert.ok(last===undefined||dts>last,`${name}: picture ${pictures} is decoded ${(last-dts)/90} ms before the last one`);
+    last=dts;pictures++;if(dts<pts)reordered++;
+  }
+  assert.ok(pictures>100&&reordered>50,`${name}: ${reordered} of ${pictures} pictures are reordered`);
+}
+
 // Songs in their own pictures between composited screens. The encoder of those
 // is a stand-in: Linux packages no H.264 one. Everything else is the product.
 test('songs pass through a composited stream unchanged',{timeout:180000,skip:process.platform!=='linux'&&'the stand-in for a platform encoder exists only for Linux'},async t=>{
@@ -208,6 +226,7 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
   const report=JSON.parse(readFileSync(path.join(env.BILIKARA_TEST_CAST_HOME,'passing.json'),'utf8'));
   for(const [name,least] of [['transitions',150],['composited',60]]){
     const file=path.join(env.BILIKARA_TEST_CAST_HOME,`${name}.ts`),stream=await observeFile(file),pictures=await slices(file);
+    checkDecodingTimes(readFileSync(file),name);
     const passed=pictures.filter(slice=>own.has(slice)).length,facts=report[name];
     t.diagnostic(`${name}: ${JSON.stringify({passed,pictures:pictures.length,facts:[facts.passed_segments,facts.passed_pictures,facts.composed_parts,facts.composed_pictures],audio_gaps:stream.audio_gaps})}`);
     assert.deepEqual([stream.lost_sync,stream.continuity_errors,stream.audio_gaps.length,stream.pictures_ahead_of_audio],[0,0,0,0],name);
