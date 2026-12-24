@@ -10,7 +10,7 @@ owner. Client sheets add only the variants listed here.
 
 | Piece | Owner | Variants and limits |
 | --- | --- | --- |
-| Text styles, `--font-sans`, `--font-display` | `static/ui-surfaces.css` | One system stack for Host, Remote and audience; clients never declare the font tokens. |
+| Text styles, `--font-sans`, `--font-display` | `static/ui-surfaces.css` | One system stack for Host, Remote and audience; clients never declare the font tokens. Rules name a text style (`--text-help`, `--text-help-line`) instead of its numbers. |
 | Theme palettes | `static/accent-palette.css`, client token sheets, `static/ui-surfaces.css` | One foreground/background pair per theme for primary actions and solid language selection. The Light pair has a [recorded contrast limit](../v0.9-ui-design-audit.md#action-roles-and-appearance). |
 | Pill actions | `static/ui-surfaces.css` | One rule sizes every pill. Client sheets add color and place only; long names beside the phone QR code may take a second line. `tests/button_shapes_browser.test.mjs` checks both clients. |
 | Compact touch targets | `static/ui-surfaces.css` | One coarse-pointer layer extends compact controls to 44px. The control needs a positioned box; never add a second extension or enlarge the shape. |

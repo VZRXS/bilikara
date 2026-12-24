@@ -102,7 +102,7 @@
   /* Lists have no trailing padding: 12px grid gap - 8px leaves 4px. */
   margin-top: -8px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-help);
   font-variant-numeric: tabular-nums;
 }
 .result-pager[hidden] { display: none; }
@@ -124,12 +124,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 16px;
+  line-height: var(--text-caption-line);
 }
 /* Equal side columns center the controls independently of item totals.
    Exact counts remain in the accessible labels when their visual text clips. */
-.result-pager-count { grid-column: 1; justify-self: start; font-size: 12px; }
-.result-pager-items-total { grid-column: 3; justify-self: end; text-align: right; font-size: 12px; }
+.result-pager-count { grid-column: 1; justify-self: start; font-size: var(--text-caption); }
+.result-pager-items-total { grid-column: 3; justify-self: end; text-align: right; font-size: var(--text-caption); }
 .result-pager-controls {
   grid-column: 2;
   display: flex;
@@ -234,7 +234,7 @@
   background: var(--input-bg);
   color: var(--ink);
   font-family: inherit;
-  font-size: 16px;
+  font-size: var(--text-body);
   text-align: center;
 }
 .result-pager-total, .result-pager [data-page-go] {

@@ -87,8 +87,8 @@
   align-items: baseline;
   gap: 12px;
   margin: 0;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -196,8 +196,8 @@ body.is-presentation-control-host .stage-context-next { display: none; }
 :root[data-host-layout="portrait"] .stage-invite-copy > :is(h3, p) { display: none; }
 :root[data-host-layout="portrait"] .stage-invite-url {
   margin-top: 0;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
 }
 
 /* ------------------------------------------------- category covers: surface

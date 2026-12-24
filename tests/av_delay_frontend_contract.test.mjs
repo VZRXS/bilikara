@@ -86,8 +86,8 @@ for (const markup of ['remote-contextual-info-region', 'class="info-trigger-wrap
 }
 const infoBubbleRules = splitOnce(this.remote_css.slice(sourceIndex(this.remote_css, '\n.remote-tooltip-bubble {')), '}')[0];
 assert.ok(contains('max-width: min(320px, calc(100vw - 48px));', infoBubbleRules));
-assert.ok(contains('font-size: 14px;', infoBubbleRules));
-assert.ok(contains('line-height: 20px;', infoBubbleRules));
+assert.ok(contains('font-size: var(--text-help);', infoBubbleRules));
+assert.ok(contains('line-height: var(--text-help-line);', infoBubbleRules));
 assert.ok(contains('border-radius: 12px;', infoBubbleRules));
 assert.deepEqual(countOccurrences(playback_sheet, "id=\"playback-metadata-popover\""), 1);
 metadata_popover = playback_sheet.slice(sourceIndex(playback_sheet, "id=\"playback-metadata-popover\""), undefined);

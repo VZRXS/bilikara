@@ -461,20 +461,20 @@ Immediate in-memory actions such as expanding a panel or switching tabs need no 
 
 Choose a component by role and reuse its shared definition. See the [action, brand and settings rules](docs/v0.9-ui-design-audit.md#action-roles-and-appearance) for the choice of emphasis and surface. This table defines role geometry.
 
-Text has one table of styles. Size and line height belong together, always whole pixels, in weight 400 or 700:
+Text has one table of styles. Size and line height belong together, always whole pixels, in weight 400 or 700. `static/ui-surfaces.css` defines each style once as `--text-<name>` and `--text-<name>-line`; rules use these names, never the numbers:
 
-| Use | Size / line height |
-| :--- | :--- |
-| Captions, tags, pills, compact selects | 12 / 16 |
-| Help, status, secondary text | 14 / 20 |
-| Long passages (announcements, privacy) | 14 / 22 |
-| Body, form text, section headings | 16 / 24 |
-| Dialog titles | 18 / 24 |
-| Current song; Remote section headings | 20 / 28; 22 / 28 |
-| Page titles | desktop 24 / 32, phone 28 / 34 |
-| Song titles that may take two lines | cards 14 / 16, lists 16 / 20 |
+| Use | Name | Size / line height |
+| :--- | :--- | :--- |
+| Captions, tags, pills, compact selects | `caption` | 12 / 16 |
+| Help, status, secondary text | `help` | 14 / 20 |
+| Long passages (announcements, privacy) | `passage` | 14 / 22 |
+| Body, form text, section headings | `body` | 16 / 24 |
+| Dialog titles | `title` | 18 / 24 |
+| Current song; Remote section headings | `song`; `section` | 20 / 28; 22 / 28 |
+| Page titles, desktop; phone | `page`; `page-phone` | 24 / 32; 28 / 34 |
+| Song titles that may take two lines, on cards; in lists | `card-title`; `list-title` | 14 / 16; 16 / 20 |
 
-Do not add 11, 13, 15 or 17px or a fractional line height. One-line text in a control of fixed height is centered by the control. Icons, brand marks, overlays on covers, statistics posters and the scaled transition screens keep their own sizes. Only the posters may use heavier weights for their large figures. `static/ui-surfaces.css` starts with this table; `tests/text_styles_browser.test.mjs` reads every text of both clients.
+Do not add 11, 13, 15 or 17px or a fractional line height. One-line text in a control of fixed height names only the size (`caption`, `help` or `body`) and is centered by the control. Icons, brand marks, overlays on covers, statistics posters and the scaled transition screens keep their own sizes. Only the posters may use heavier weights for their large figures. `tests/text_style_tokens.test.mjs` rejects a number of the table in a sheet; `tests/text_styles_browser.test.mjs` reads every text of both clients.
 
 Text buttons have two shapes, and the place decides which one:
 

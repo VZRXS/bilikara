@@ -33,16 +33,16 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 }
 .cast-pipeline-row:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-height: 44px; }
 .cast-pipeline-row > [hidden] { display: none; }
-.cast-pipeline-label { flex: 1 1 0; min-width: 88px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.cast-pipeline-label { flex: 1 1 0; min-width: 88px; color: var(--muted); font-size: var(--text-caption); font-weight: 700; }
 .cast-pipeline-row > .media-output-pipeline-check { flex: 1 0 100%; }
 .cast-dim-cover { width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; background: #000; color: #8a8a8a; }
 .cast-dim-cover[open] { display: grid; place-items: center; }
 .cast-dim-cover::backdrop { background: #000; }
-.cast-dim-cover p { margin: 0; font-size: 14px; }
+.cast-dim-cover p { margin: 0; font-size: var(--text-help); }
 #cast-empty-hint, #cast-detection-status, #cast-switch-status, #cast-switch-warning { text-align: center; }
 .cast-scan-tool {position:relative;display:inline-flex;align-items:center;min-width:0;max-width:100%;}
 #cast-open {position:relative;}
-:root .cast-action { min-width: 0; height: 44px; min-height: 44px; padding: 0 16px; border-radius: var(--host-control-radius, 14px); font-size: 16px; line-height: 1; font-weight: 400; }
+:root .cast-action { min-width: 0; height: 44px; min-height: 44px; padding: 0 16px; border-radius: var(--host-control-radius, 14px); font-size: var(--text-body); line-height: 1; font-weight: 400; }
 :root .cast-primary:not(:disabled) { background: var(--primary-action-bg); color: var(--primary-action-color); }
 :root .cast-action:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 :root .cast-primary:focus-visible { outline: var(--filled-action-focus-outline); }
@@ -84,12 +84,12 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   margin-bottom: -12px; padding-bottom: 12px;
 }
 #cast-input-step, #cast-authorization-step { display: grid; gap: 14px; }
-#cast-modal p { margin: 0; color: var(--muted); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+#cast-modal p { margin: 0; color: var(--muted); font-size: var(--text-help); line-height: var(--text-help-line); overflow-wrap: anywhere; }
 .cast-room-line { display: flex; flex-wrap:wrap; justify-content: space-between; align-items: center; gap: 12px; }
-.cast-room-line strong { min-width: 0; overflow-wrap: anywhere; font-size: 16px; }
+.cast-room-line strong { min-width: 0; overflow-wrap: anywhere; font-size: var(--text-body); }
 .cast-room-title {display:flex;flex:1 1 140px;flex-wrap:wrap;align-items:baseline;gap:4px 8px;min-width:0;}
 .cast-room-line > .cast-action {max-width:100%;margin-inline-start:auto;}
-#cast-output-status {color:var(--muted);font-size:14px;line-height:20px;}
+#cast-output-status {color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
 #cast-modal .cast-modal-actions { padding: 0; margin: 0; border: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 #cast-error:not([hidden]) { color: var(--danger-text, var(--accent)); margin-top: 0; }
 /* The assisted rescan of an unchanged room QR (session.error_code). */
@@ -105,7 +105,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 #ktv-host-session:empty {display:none;}
 #ktv-host-empty {display:grid;gap:12px;}
 #ktv-host-empty[hidden] {display:none;}
-#ktv-host-room-status {color:var(--muted);font-size:14px;line-height:20px;}
+#ktv-host-room-status {color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
 #cast-modal.is-actions-empty .cast-card {grid-template-rows:auto auto minmax(0,1fr);}
 #ktv-host-local-scan {display:grid;gap:12px;}
 #ktv-host-qr-result:not([hidden]) {display:grid;gap:12px;}
@@ -118,13 +118,13 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-receivers {display:grid;gap:12px;min-width:0;}
 /* The state of the list on the left, its one action on the right. */
 .cast-receivers > .cast-room-line {min-height:32px;flex-wrap:nowrap;}
-.cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:14px;line-height:20px;font-weight:400;color:var(--muted);text-align:start;}
+.cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:var(--text-help);line-height:var(--text-help-line);font-weight:400;color:var(--muted);text-align:start;}
 .cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
 /* The actions of the list are pills of one size, in line at its right edge. */
 #cast-modal :is(#cast-discover, [data-cast-connect], [data-cast-gated-scan]) {flex:none;margin:0;margin-inline-start:auto;}
 #cast-devices {display:grid;min-width:0;}
 #cast-devices:empty {display:none;}
-.cast-receivers h3, #ktv-host-heading, .cast-device h4 {margin:0;min-width:0;font-size:16px;overflow-wrap:anywhere;}
+.cast-receivers h3, #ktv-host-heading, .cast-device h4 {margin:0;min-width:0;font-size:var(--text-body);overflow-wrap:anywhere;}
 /* One line per device: 12px above and below it, the options 12px under it. */
 .cast-device {display:grid;min-width:0;padding-block:12px;}
 .cast-device:first-child {padding-top:0;}
@@ -132,13 +132,13 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-device-head {position:relative;display:flex;align-items:center;gap:12px;min-width:0;min-height:44px;}
 .cast-device-head > .presentation-device-icon {flex:none;}
 .cast-device-copy {flex:1 1 0;min-width:0;}
-.cast-device h4 {line-height:24px;}
+.cast-device h4 {line-height:var(--text-body-line);}
 /* The name opens the options; its target covers the icon and both text lines. */
 :root .cast-device-toggle {display:inline;min-width:0;height:auto;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere;cursor:pointer;}
 .cast-device-toggle::after {content:"";position:absolute;inset:-2px auto -2px 0;width:calc(100% - var(--cast-connect-width, 96px));border-radius:12px;}
 :root .cast-device-toggle:focus-visible {outline:none;}
 .cast-device-toggle:focus-visible::after {outline:var(--action-focus-outline, 1px solid var(--accent));outline-offset:-1px;}
-#cast-modal .cast-device-summary {display:flex;flex-wrap:wrap;column-gap:8px;font-size:12px;line-height:18px;}
+#cast-modal .cast-device-summary {display:flex;flex-wrap:wrap;column-gap:8px;font-size:var(--text-caption);line-height:var(--text-caption-line);}
 .cast-device-more {white-space:nowrap;color:var(--accent-text);font-weight:700;}
 .cast-device-more svg {width:12px;height:12px;vertical-align:-1px;margin-inline-start:1px;transition:transform 160ms ease;}
 .cast-device.is-open .cast-device-more svg {transform:rotate(180deg);}
@@ -175,12 +175,12 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 @media (hover: hover) and (pointer: fine) {
   :root:is([data-theme="dark"],[data-theme="blue"]) #cast-modal .cast-device-options .panel-header-pill:not(:disabled):not(:active):hover {background-color:var(--cast-options-pill-hover);}
 }
-#cast-modal .cast-field-title {color:var(--ink);font-size:12px;font-weight:700;line-height:16px;}
-#cast-modal .cast-device-options .cast-mode-label {font-size:12px;line-height:16px;}
+#cast-modal .cast-field-title {color:var(--ink);font-size:var(--text-caption);font-weight:700;line-height:var(--text-caption-line);}
+#cast-modal .cast-device-options .cast-mode-label {font-size:var(--text-caption);line-height:var(--text-caption-line);}
 .cast-device [hidden] {display:none;}
 /* Breaks between findings, not within one. */
 :is(.cast-found, [data-test-found]) {white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;}
-#cast-safer-text {margin:0;flex:1 1 160px;font-size:14px;line-height:20px;}
+#cast-safer-text {margin:0;flex:1 1 160px;font-size:var(--text-help);line-height:var(--text-help-line);}
 .cast-device + .cast-device {border-top:1px solid var(--line);}
 .cast-views {display:flex;min-width:0;}
 :root .cast-views > button {min-width:0;flex:1 1 0;padding-inline:4px;}
@@ -189,7 +189,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   color:var(--remote-segmented-control-active-color);
   box-shadow:var(--remote-segmented-control-active-shadow);
 }
-.cast-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;line-height:20px;}
+.cast-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:var(--text-help);line-height:var(--text-help-line);}
 .cast-confirm-address input {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-device .cast-action {white-space:normal;line-height:18px;padding-inline:12px;}
 
@@ -213,7 +213,7 @@ dialog.cast-self-test:not([open]) {display:none;}
 .cast-self-test input[type="radio"] {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-self-test footer, .cast-self-test .cast-actions {display:flex;flex-wrap:wrap;gap:8px;}
 .cast-self-test footer button {flex:1 1 110px;}
-.cast-self-test pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-height:180px;overflow:auto;}
+.cast-self-test pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--text-caption);max-height:180px;overflow:auto;}
 .cast-test-announcement {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
 :root .cast-self-test :is(.toolbar-button,.next-button) {
   height:44px;min-height:44px;min-width:0;padding:0 12px;border-radius:14px;font-size:16px;font-weight:400;line-height:18px;white-space:normal;
@@ -225,7 +225,7 @@ dialog.cast-self-test:not([open]) {display:none;}
 }
 
 /* Decision 2: R1 receiver-free link check under the native pipeline test (Host only). */
-.media-output-pipeline-check{margin:0;color:var(--muted);font-size:14px;line-height:20px}
+.media-output-pipeline-check{margin:0;color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line)}
 .media-output-pipeline-check.is-error { color: var(--danger-btn-color, var(--red)); }
 .media-output-pipeline-check[hidden]{display:none}
 /* The result belongs to the visible pipeline test action; hide it with the button. */

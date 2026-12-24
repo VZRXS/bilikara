@@ -233,7 +233,7 @@ assert.ok(!contains("class=\"internet-remote-mode-row\"", this.host_html));
 styles = readFileSync(path.join(path.join(ROOT, "static"), "styles.css"), "utf8");
 assert.ok(contains("min-height: var(--host-control-height, 44px)", styles));
 assert.ok(contains("border-radius: var(--host-control-radius, 14px)", styles));
-assert.ok(contains("font-size: 12px", this.remote_access_css));
+assert.ok(contains("font-size: var(--text-caption)", this.remote_access_css));
 assert.ok(contains(".internet-remote-disclosure-meta.is-active { color: var(--green)", styles));
 assert.ok(contains("padding-right: 40px; text-align: right", styles));
 },

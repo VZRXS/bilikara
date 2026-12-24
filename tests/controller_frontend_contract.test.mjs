@@ -124,7 +124,7 @@ assert.ok(contains("href=\"/remote-access.css\"", this.html));
 assert.ok(contains("width: min(390px, calc(100vw - 32px))", this.shared_css));
 assert.ok(contains(".remote-access-card", this.shared_css));
 assert.ok(contains("grid-template-columns: repeat(2, minmax(0, 1fr))", this.shared_css));
-assert.ok(contains("font-size: 12px", this.shared_css));
+assert.ok(contains("font-size: var(--text-caption)", this.shared_css));
 assert.ok(!contains("remote-access-public-state-icon", this.html));
 assert.ok(contains("class=\"remote-access-public-connection-indicator\"", this.html));
 assert.ok(contains("candidate?.connected_count", this.source));

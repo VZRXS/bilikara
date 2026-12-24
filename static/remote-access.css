@@ -128,9 +128,9 @@
   margin: 0;
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--text-help);
   font-weight: 700;
-  line-height: 20px;
+  line-height: var(--text-help-line);
   letter-spacing: normal;
 }
 
@@ -158,9 +158,9 @@
   margin-left: auto;
   overflow: hidden;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 700;
-  line-height: 16px;
+  line-height: var(--text-caption-line);
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -201,7 +201,7 @@
   align-items: center;
   gap: 3px;
   color: var(--green, #2f8f62);
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   line-height: 1;
@@ -248,8 +248,8 @@
 .remote-access-qr-placeholder {
   padding: 12px;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
   text-align: center;
 }
 
@@ -268,9 +268,9 @@
 .remote-access-link {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 400;
-  line-height: 16px;
+  line-height: var(--text-caption-line);
   letter-spacing: normal;
   overflow-wrap: anywhere;
 }
@@ -291,8 +291,8 @@
   clip: auto;
   white-space: normal;
   color: var(--danger-btn-color, var(--red));
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--text-help);
+  line-height: var(--text-help-line);
 }
 
 .remote-access-password {
@@ -315,13 +315,13 @@
   display: block;
 }
 
-.remote-access-password { font-size: 14px; }
+.remote-access-password { font-size: var(--text-help); }
 .remote-access-password > span { font-weight: 400; }
 
 .remote-access-card:not(.is-management-layout) :is(.remote-access-password, .remote-access-link, .remote-popover-url-link) {
-  font-size: 12px;
+  font-size: var(--text-caption);
   font-weight: 400;
-  line-height: 16px;
+  line-height: var(--text-caption-line);
 }
 
 /* Dual-entry previews and Remote share cards keep only the address/password.
@@ -367,8 +367,8 @@
   grid-column: 1 / -1;
   margin: 10px 0 0;
   color: var(--muted);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
   text-align: center;
 }
 

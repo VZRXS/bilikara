@@ -54,6 +54,7 @@ import './player_health_contract.test.mjs';
 import './player_control_consumption.test.mjs';
 import './host_observation_clock.test.mjs';
 import './scroll_contract_frontend.test.mjs';
+import './text_style_tokens.test.mjs';
 import './request_topslot_contract.test.mjs';
 import './host_observation_status.test.mjs';
 import './playback_restart.test.mjs';

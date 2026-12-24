@@ -8,7 +8,7 @@
   --remote-segmented-control-active-bg: rgba(255, 255, 255, 0.95);
   --remote-segmented-control-active-color: var(--accent-text);
   --remote-segmented-control-active-shadow: none;
-  --remote-segmented-control-font-size: 16px;
+  --remote-segmented-control-font-size: var(--text-body);
 }
 :root[data-theme="dark"] {
   --remote-segmented-control-bg: rgba(246, 241, 235, 0.06);
