@@ -262,6 +262,8 @@ test('desktop and Android share private sync settings, singer selection and mana
         await prompt.waitFor({state:'visible'});
         if (key === 'yes') await checkSuppressionRow(page, prompt);
         assert.doesNotMatch(await prompt.innerText(), /新名字|小梅|本场成员/);
+        // Its entry scales the buttons a little.
+        await prompt.evaluate(n => Promise.allSettled(n.getAnimations({subtree:true}).map(a => a.finished)));
         const bounds = await prompt.boundingBox(), no = await prompt.locator('#remote-names-no').boundingBox();
         const yes = await prompt.locator('#remote-names-yes').boundingBox();
         assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width);

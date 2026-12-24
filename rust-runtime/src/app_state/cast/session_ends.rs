@@ -946,7 +946,12 @@ mod tests {
         store.load_waiter().wait();
         assert!(started.elapsed() >= LOAD_WAIT);
         release.send(()).unwrap();
-        store.load_waiter().wait();
+        // Each wait is bounded; a slow disk may need more than one.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while store.snapshot()["loading"] == true {
+            assert!(std::time::Instant::now() < deadline, "never loaded");
+            store.load_waiter().wait();
+        }
         assert_eq!(store.snapshot()["entries"].as_array().unwrap().len(), 1);
         drop(store);
         BEFORE_LOAD
