@@ -1,9 +1,9 @@
 # Retained Python Host and compatibility code
 
-The current desktop, Android and iOS products use the Rust Host and shared
-Rust AppState. `bilikara/` in this directory contains the old Python Host,
-transport/FFI adapters and frozen compatibility references. It is not a native
-product payload or a second business-state authority.
+The desktop, Android and iOS products use the Rust Host and its shared AppState.
+`bilikara/` in this directory contains the old Python Host, its transport/FFI
+adapters and frozen compatibility references. It is neither a native product payload
+nor a second business-state authority, and it gets no new business rules.
 
 From the repository root, use the explicit standard-library runner:
 
@@ -14,22 +14,15 @@ python deprecated/run_source.py -m unittest discover -s tests -v
 python deprecated/run_source.py scripts/dev_smoke_test.py --help
 ```
 
-The logical import name remains `bilikara`. The runner adds this directory and
-the real repository to module discovery only for its process and child
-processes. It preserves the caller's working directory and the existing
-resource, default data and FFI-library roots. No root package shim or global
-`PYTHONPATH` setup is required. `start_bilikara.sh` and the debug-log wrappers
-remain compatibility conveniences and forward through the runner.
+The import name is `bilikara`. The runner adds this directory and the repository root
+to module discovery only for its own process and children, so no root package shim or
+global `PYTHONPATH` is needed. It keeps the caller's working directory; resources,
+default data and FFI libraries still belong to the repository root.
+`start_bilikara.sh` and the debug-log wrappers in `scripts/` forward to it.
 
-Build both current release FFI libraries before the required compatibility
-tests. CI retains `BILIKARA_REQUIRE_RUST_LIB=1` and
-`BILIKARA_RUST_STRICT_EQUIVALENCE=1`; moving the files does not relax these
-gates or permit new Python business semantics. Standalone build, IPA,
-publication and third-party tools stay in their maintained locations according
-to responsibility, even when they use Python.
+Build both release FFI libraries first (`npm run build:rust`). CI runs the tests with
+`BILIKARA_REQUIRE_RUST_LIB=1` and `BILIKARA_RUST_STRICT_EQUIVALENCE=1`.
 
-See [Source compatibility](../docs/source-compatibility.md) for retained
-capabilities and failure semantics, [native development](../docs/native-desktop.md)
-for the Rust product, and [AGENTS.md](../AGENTS.md) for ownership and validation
-rules. Update those guides with future entry, directory or architecture changes;
-keep historical release/research references distinguishable from current usage.
+See [Source compatibility](../docs/source-compatibility.md) for retained capabilities
+and failure semantics, [native development](../docs/native-desktop.md) for the Rust
+product, and [AGENTS.md](../AGENTS.md) for ownership and validation rules.

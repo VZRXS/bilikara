@@ -1,37 +1,78 @@
 # libav MP4 copy-remux 契约
 
-Rust 入口是 `LibavMetadataProbe::copy_remux_mp4(&CopyRemuxRequest, &AtomicBool)`，
-实现位于 `rust-runtime/src/experimental_libav/remux.rs`。`media-libav/remux.c`
-作为 `probe.c` 的私有实现单元复用 discovery、fd 限制、packet accounting 和释放规则。
-开发工具和运行时规范化共用封装实现。
+把一条 H.264 或 AAC 轨原样重新封装成普通的 faststart MP4，不解码、不编码、不混音，也不调整音画对齐。
+C 实现在 `media-libav/remux.c`（`probe.c` 的私有实现单元），Rust 封装在 `rust-runtime/src/experimental_libav/remux.rs`。
 
-固定 profile：`mp4_single_h264_or_aac_faststart_v1`。输入必须是受信任、稳定、
-本地 regular file、自包含 MP4-family，有 `ftyp`、`moov`、`mdat`，且**总共恰好一个**
-符合 expected kind 的 H.264 video 或 AAC audio stream。多轨不会通过挑选/丢弃变成单轨。
-fragmented AAC 输入输出为普通 MP4；本 profile 不输出 fragments。
-FLAC-in-MP4、raw FLAC、其他 codec/container、加密和动态 decoder configuration
-不属于本 profile。没有转码、encoder、DSP、混音、分离音视频合并或应用 A/V 对齐。
+应用用同一实现规范化缓存（`media_routing.rs`，Android、Linux、macOS 和 Windows）。iOS 的规范化使用 Pure Rust 写入器。
+是否回退到 Pure Rust 由 `media_routing.rs` 决定，本操作自身不重试、不回退。
+
+## 输入范围
+
+profile 为 `mp4_single_h264_or_aac_faststart_v1`，入口是
+`LibavMetadataProbe::copy_remux_mp4(&CopyRemuxRequest, &AtomicBool)`。
+
+- 输入是受信任、不再变化的本地普通文件，属于自包含的 MP4 族，有 `ftyp`、`moov` 和 `mdat`。
+- 总共恰好一条流，且类型符合 `expected_kind`：H.264 视频或 AAC 音频。多轨不会靠挑选或丢弃变成单轨。
+- fragmented 输入输出为普通 MP4。本 profile 不输出 fragment。
+- FLAC 使用[单独的 profile](FLAC_NORMALIZATION.md)。其他编码和容器、加密内容、中途变化的解码配置都不支持。
 
 ## Bilibili 整段文件提取
 
-独立的 `CopyProfile::Durl` 通过 `bm_probe_durl_v1`、`bm_copy_durl_v1` 复用已协商的
-metadata 和 remux 结构。只在此模式接受 FLV 或 MP4，按目标类型取唯一 AAC 音频
-或 H.264 视频。保留原时间戳、完整解码参数、包计数和负载字节，并复核输出时间边界。
-沿用本地只读 fd、拒绝子资源、取消、私有暂存和无覆盖发布规则。普通规范化仍要求
-单轨输入。提取后由原缓存路径再次规范化，整组发布，失败不跳过任何已选音轨。
-Android 和 iOS 共享移动端解复用器清单。旧组件缺少接口时返回 `durl_unavailable`。
+没有独立音频的分 P 只有音视频合在一起的整段文件。`CopyProfile::Durl` 通过 `bm_probe_durl_v1` 和
+`bm_copy_durl_v1` 从单个 FLV 或 MP4 中取出唯一的 AAC 音频或 H.264 视频，复用已协商的 metadata 和 remux 结构。
 
-用本机构建的 companion 运行离线混合分 P 测试。测试环境需有能生成 H.264 和 AAC
-的 ffmpeg，仅用于生成输入样片。
+只有这个 profile 可以忽略另一条流。时间戳、完整解码参数、包计数和负载字节保持不变，并复核输出时间边界。
+只读 fd、拒绝子资源、取消、私有暂存和不覆盖发布的规则相同。提取后仍走原缓存路径的单轨规范化，整组发布，失败时不跳过任何已选音轨。
+所有平台都可用；companion 没有这两个接口时返回 `durl_unavailable`。
+
+用本机构建的 companion 运行离线混合分 P 测试。环境里的 `ffmpeg` 须能编码 H.264 和 AAC，只用来生成输入样片：
 
 ```sh
 BILIKARA_TEST_LIBAV_COMPANION=/absolute/path/libbilikara_media_libav.so \
   cargo test --manifest-path rust-runtime/Cargo.toml --locked --lib durl_two_page_cache -- --ignored
 ```
 
-## 运行
+## ABI、所有权和失败
 
-从仓库根目录使用固定 FFmpeg **9.0.1** 的同构建测试 prefix：
+`bm_remux_info_v1`、`bm_copy_remux_mp4_v1` 和 `bm_remux_release_v1` 独立协商 request、result 和内嵌的 packet scan 尺寸，
+不影响 metadata 和 scan。companion 缺少该能力时操作返回 `Unavailable`。AV 对象、枚举和解码配置字节留在 C，
+Rust 验证结果后由分配它的 companion 释放。
+
+写入和发布：
+
+1. Rust 以只读 fd 打开输入。目标路径已存在时拒绝，包括悬空的符号链接，以及指向源文件的硬链接或符号链接。
+2. 在目标所在的文件系统创建随机命名、独占的 staging 目录（POSIX 权限 `0700`）和空文件。C 只收到这个私有路径，不知道公开目标。
+3. 输入的所有子资源 `io_open` 都被拒绝。输出只允许为 faststart 重新只读打开这个 staging 文件。
+4. C 依次写文件头、数据包、trailer 和 faststart，检查 AVIO 错误后关闭，再用只读 fd 重新打开，逐字节核对 extradata，
+   并核对编码、尺寸、采样率和声道布局。
+5. Rust 检查最多 4096 个顶层 box，确认 `moov` 在前且没有 fragment，再复核单轨、编码、可读到 EOF、包数、负载总字节数和 PTS/DTS 的起止边界。
+6. 最后一次取消检查后，以不覆盖的原子操作发布（`file_publication.rs`）：Android 用 `renameat2(RENAME_NOREPLACE)`，iOS 用 Darwin 的独占重命名，其他平台用硬链接。
+
+边界按各自的 time base 精确比较，每个边界最多允许 200 ms 偏差（含边界），未知时间不通过。这项容差不证明内容完整，也不代替包数、负载、配置和 EOF 检查。整个过程没有完整解码。
+缺少 `mdat` 的源文件是 `InvalidMedia`，即使 metadata 和 scan 都能成功。
+
+发布前的任何错误或取消只清理自己的 staging，不删除其他进程写出的目标。发布成功后，迟到的取消不改变结果，
+staging 清理失败只返回警告 `owned_scratch_cleanup_incomplete`。不保证崩溃或断电后的持久性。
+
+错误区分 `Unavailable`、`InvalidRequest`、`SourceMissing`、`DestinationExists`、`UnsupportedFormat`、`UnsupportedCodec`、
+`UnsupportedContainerLayout`、`MediaContractViolation`、`InvalidMedia`、`Io`、`Cancelled` 和后端失败。消息只含固定原因和数字阶段，不含路径。
+
+## 时间戳与内容
+
+保留输入的媒体时间线，允许封装器改变 time base。完整复制 `AVCodecParameters`，包括全部 AAC ASC、H.264 avcC 和 coded side data，
+只重置由输出封装器选择的 codec tag。输入的标签、track ID 和容器时长不照搬。校验基准在读包前另存一份，因为解复用器读包时可能改写 `codecpar`。
+
+- 每个包连同封装器支持的 side data 原样写入。`AV_PKT_DATA_NEW_EXTRADATA` 与初始配置不同、加密信息或参数变化时拒绝。
+- 写文件头之后才按实际的 `AVStream.time_base` 换算时间戳。负数保留。PTS/DTS 缺失、时长未知或非正、DTS 不递增、PTS 小于 DTS
+  或超出可表示范围时返回 `UnsupportedContainerLayout`。不补零、不用 `genpts`、不逐个归零。
+- 输出固定 `avoid_negative_ts=disabled`、`use_editlist=1`、`movflags=+faststart`，关闭自动 BSF。
+- 视频另加 `negative_cts_offsets`：重排帧加上正的起始时间时，否则 edit list 会把时间戳移到零。它只改变 MP4 时间表的写法。测试逐项断言这种输入的时间戳完全不变，不靠 200 ms 容差。
+- 读取直接接着探测阶段缓冲的包，不 seek、不重开，也不把整个文件放进内存。
+- 取消在读包、写包前后和发布前检查；libav 写 trailer 的每一步不一定都能立即中断。
+
+## 与命令行对照
+
+对照工具只用于开发。前置条件见 [README](README.md#build-and-reproduce)，参数和报告规则见 [COMPARISON](COMPARISON.md)：
 
 ```bash
 REMUX_PREFIX="/absolute/test-prefix"
@@ -44,101 +85,22 @@ rust-runtime/target/debug/examples/libav_metadata compare \
   --copy-remux audio > "$REMUX_OUT/comparison.json" 2>/dev/null
 ```
 
-默认每次实验创建私有目录，分别生成 `companion.mp4` / `reference.mp4`，返回后清理。
-要保留一次有界输出，显式加 `--keep-outputs /absolute/NEW-directory`；该目录必须不存在，
-且 `--repeat` 必须为 1。普通比较仍支持 1–10 次。库入口的 destination 始终是调用方
-要求保留的独立实验文件；默认清理属于 developer harness 的实验范围。
+默认在临时私有目录生成 `companion.mp4` 和 `reference.mp4`，结束后清理。要保留输出，加 `--keep-outputs /absolute/NEW-directory`：
+目录必须不存在，且 `--repeat` 为 1。报告含完整的有效参数，路径用固定占位符，不保存源路径、标签、媒体字节或 stderr。
 
-使用完整 build/configuration/library-version 协商与 child-only
-`LD_LIBRARY_PATH=PREFIX/lib`，先验证两种 CLI identity 才执行 reference。
-报告仅保留版本、allowlisted build flags、公用 fixture label、操作/检查摘要、差异、
-耗时与文件大小。有效 CLI 参数完整记录，路径位置用固定占位符；不保存源路径、
-任意 tags、media bytes 或 native/CLI stderr。metadata probe、metadata comparison 和 packet comparison 分别显式调用。
+同构建 ffmpeg 使用 `-copyts -map 0:0 -c copy -copytb 1 -map_metadata -1 -map_metadata:s -1 -map_chapters -1 -fflags -autobsf
+-avoid_negative_ts disabled -movflags +faststart -use_editlist 1 -f mp4 -n`，视频的 movflags 为 `+faststart+negative_cts_offsets`。
+它不等同于 DownKyi 的全部参数。
 
-## ABI、所有权和失败
+除 metadata 和 packet scan 外，还直接比较有序负载、完整 extradata、每包 PTS/DTS/duration 和 skip-samples。每个文件最多 4 MiB、256 包、
+24 MiB 的临时 ffprobe JSON，内容只在内存。时间只允许换算到目标 tick 的精确取整（半数远离零）。未知不当作零，也不算已证实相等。
+不要求文件字节、metadata 顺序或 padding 相同。带诊断信息的命令行执行不算干净的参考。
 
-metadata/scan 的结构尺寸保持兼容。 `bm_remux_info_v1` / `bm_copy_remux_mp4_v1` /
-`bm_remux_release_v1`，独立协商 request、result 和嵌入的 packet scan 尺寸。
-旧 companion 缺少 capability 时本操作 `Unavailable`，不会调用 CLI 代替它。
-AV 对象、enum 和 decoder bytes 留在 C；Rust 验证结果并由分配它的 companion 释放。
+fragmented AAC 转成普通 MP4 后，末包可能多出 `discard_padding`：AAC-LC 每帧 1024 个样本，末包时长较短时差值写成尾部丢弃。
+比较器只认可与同一完整 AAC-LC 配置和已知精确时长匹配的这一末包写法，不推广到 HE-AAC，也不容忍其他偏差。
+两边共用 libav，一致不构成独立解码或浏览器播放的证据。
 
-Rust 先以 read-only fd 打开输入；初次 destination 检查使用 `symlink_metadata`，
-也拒绝 dangling symlink、source 的 hard-link/symlink alias。随后在 destination
-文件系统创建随机命名的独占 `0700` staging 目录及空文件。C 只收到这个私有路径，
-永远拿不到公开 destination。输入的所有 subordinate `io_open` 仍被拒绝。
-fast-start 的输出 context 仅允许对**这个 staging 路径**的 read reopen，禁止其他路径
-和 write reopen。没有全局 callback、协议或 probe 权限放宽。
-
-C 按顺序检查 header → 每包写入 → interleave flush → trailer/fast-start →
-AVIO flush/error → close，再用原有 fd-only discovery 重开并逐字节核对完整 extradata、
-codec、尺寸、sample rate、channel layout。9.0.1 的 fast-start helper 未传播的
-read AVIO error 也在该 read handle 的 close callback 中保留。
-Rust 在发布前复用 normalization 的 `read_box_header` 做最多 4096 个顶层 box 的检查，
-确认普通 leading-moov 输出，并用 metadata/scan 复核单轨、codec、可读 EOF、包数、payload
-总字节数及 PTS/DTS 起止边界：按各自实际 time base 比较，每个边界允许最多
-200ms 偏差（含边界），未知时间仍拒绝。该容差不是完整性证明；包数、payload
-总字节数、完整解码配置及 clean EOF 的检查仍保留，没有 full decode。
-源文件缺 `mdat` 仍是 `InvalidMedia`，即使旧 probe/scan 能成功。
-
-最后一次 cancellation 检查后，以 `fs::hard_link(staging, destination)` 做同文件系统
-原子 no-replace 发布，使用共享 publisher 相同的原语，避免耦合其 normalization-specific test hook。
-发生任何此前的错误/取消，都只清理 owned scratch，不删除竞争方 destination。
-链接成功即 committed；此后的晚取消不改写成功结果，scratch 清理失败返回固定
-`owned_scratch_cleanup_incomplete` warning。不增加 crash/power-loss durability 保证。
-
-保持 `Unavailable`、`InvalidRequest`、`SourceMissing`、`UnsupportedFormat`、
-`UnsupportedCodec`、`UnsupportedContainerLayout`、`MediaContractViolation`、
-`InvalidMedia`、`Io`、`Cancelled`、backend failure 的区别。错误消息只含固定原因和
-数字阶段；corrupt flag、empty EOF、read 阶段与 write/trailer/close 阶段有明确区别。
-可用结果包含input/output scan、output metadata、profile、finalized/published、
-layout/configuration checks 和输出大小；不携带内部路径。
-
-## 时间戳与内容
-
-保留输入媒体时间线，允许 muxer 的 time-base/container 表示变化。复制完整
-`AVCodecParameters`（包括全部 AAC ASC / H.264 avcC 和 coded side data），只重置
-输出 muxer 应选择的 codec tag；不照搬输入 tags、track IDs、container duration/start。
-校验基准另存为初始配置的完整副本，避免 demuxer 在读包时更新 `codecpar` 改写基准。
-每包原样交给 muxer，包括它支持的相关 side data；不是从两个 AAC bytes 重建配置。
-`AV_PKT_DATA_NEW_EXTRADATA` 改变配置、encryption 或 parameter change 明确拒绝。
-
-在 `avformat_write_header` 后，才按**实际** `AVStream.time_base` 使用
-`av_packet_rescale_ts`。保留负数；PTS/DTS 缺失、duration 未知/非正、非递增 DTS、
-PTS < DTS 或超出本 profile 支持的 mux timing 范围，返回 `UnsupportedContainerLayout`。
-不将未知值补零，不使用 `genpts`，不独立归零每个 timestamp。输出固定
-`avoid_negative_ts=disabled`、`use_editlist=1`、`movflags=+faststart`，关闭自动 BSF。
-AVC 视频另启用 `negative_cts_offsets`，避免重排帧与正起始时间组合导致
-封装后的 PTS/DTS 被 edit list 移到零。重读后的时间戳边界允许上述 200ms 容差；
-正起始重排帧的回归须逐项断言时间戳完全不变，不靠容差掩盖偏移。
-AAC、FLAC 的封装选项不变。该选项只改变 MP4 的时间表表示，不重编码。
-读取直接延续 find-stream-info 的缓冲前缀，无 seek/flush/reopen，也不保留整份输入。
-`av_interleaved_write_frame` 在 9.0.1 中即使失败也消费/清空 packet；所有退出路径释放
-末包和 contexts。取消在读包、写包前后及发布前观察；不声称 native trailer 每段都能立即中断。
-
-同构建 CLI 使用 `-copyts -map 0:0 -c copy -copytb 1 -map_metadata -1
--map_metadata:s -1 -map_chapters -1 -fflags -autobsf -avoid_negative_ts disabled
--movflags +faststart -use_editlist 1 -f mp4 -n`，并保留既有 discovery/fd 限制。
-它不等同于 DownKyi 全部参数的实现。
-
-比较除 metadata 和 packet scan 外，还在小样本内直接比较有序 demuxed payload、
-完整 extradata、每包 PTS/DTS/duration 及 skip-samples。每文件上限 4 MiB、256 包、
-24 MiB 的临时 ffprobe JSON，足以容纳已有约 3.47 MB / 60 包的 H.264 fixture；
-packet bytes/JSON 只存在内存，不能序列化为报告。长 packet-scan fixture 不进入此内容比较。
-时间仅允许到实际目标 tick 的精确 nearest/ties-away rescale；不使用百分比/大时间容差。
-未知不能当作零或已证实相等。文件字节、metadata 顺序和容器 padding 不要求一致。
-
-比较须保留 AAC 的负起始时间和完整扩展配置，正起始时间不得自动归零。
-合成编码包的 streamcopy 比较不能代替完整 decoder 样本；CLI diagnostics
-必须保留，不能把带诊断的执行报告为 clean reference execution。
-
-fragmented AAC 的末包 duration 为 136/44100 秒，转普通 MP4 后多出
-`discard_padding=888`。本地 `mov.c` 的末包处理与 `demux.c` 的 skip-data 注入将
-AAC-LC 的 1024-sample frame 表达为 `1024 - 136 = 888` 个尾部丢弃 samples。
-比较器只认可与同一完整 AAC-LC ASC、已知精确 duration 匹配的这一末包表示；不推广到
-HE-AAC、不调整时间、不容忍 padding 偏差。报告单独列出该 representation。
-共有 libav 血统不构成独立 decoder/browser-playback 证据。
-
-## 有限回归
+## 回归测试
 
 ```bash
 npm run test:media -- \
@@ -153,19 +115,13 @@ npm run test:media -- \
   --fragmented-fixture /absolute/fixtures/fragmented.m4a
 ```
 
-保留 metadata/scan assertions，以及真实 H.264/AAC/扩展 ASC/fragmented/正起始
-比较、错误 kind/多轨/损坏/missing-mdat/不支持格式与 codec、旧 capability、默认清理、
-显式保留与 privacy。复用已有工具链与 fixtures。
-`--test` 额外构建私有 fault companion（不是生产 companion）；只在测试加载。
-它在第三个真实写包后触发 flag，或真实 trailer 完成后返回 EIO，另有三次真实读取后
-EIO/corrupt/unknown-DTS 注入，驱动真正 Rust staging/publisher/error cleanup。
-另以同时修改输入 `codecpar` 和 `NEW_EXTRADATA` 的检查点验证动态配置在写包阶段被拒绝。
-测试也真实创建初次检查之后出现的 destination、existing source aliases、dangling
-symlink，验证源/竞争文件字节、零残留 scratch 和 descriptor 数稳定；发布后的晚取消
-与清理失败保留成功。负控检测漏包、配置截短、payload、PTS 和 padding 改变。
+`--copy-remux` 包含 packet scan 的检查，因此只能在 Linux 上运行。两个旧 companion 分别只有 metadata 和只到 scan，用来确认缺少能力时的行为。
+`--test` 额外构建的 fault companion 只供测试加载：它在第三个包写入后触发取消，在 trailer 完成后返回 EIO，或在第三次读包后注入 EIO、损坏标记、
+未知 DTS 和变化的解码配置，由此检查真实的 staging、发布和清理。测试还覆盖初次检查后才出现的目标、源文件别名、悬空符号链接、迟到的取消和清理失败，
+并用漏包、截短的配置、改动的负载、PTS 和 padding 作负控。
 
-参考资料：[上游 remuxing 示例](https://ffmpeg.org/doxygen/trunk/remuxing_8c-example.html)、
+## 参考
+
+ABI 和所有权以固定的 **9.0.1** 头文件（`avformat.h`、`avio.h`、`codec_par.h`、`packet.h`）和同版本的 `codec_par.c`、`packet.c`、`mux.c`、`movenc.c`、
+`mux_utils.c`、`mov.c`、`demux.c` 为准。背景资料：[remuxing 示例](https://ffmpeg.org/doxygen/trunk/remuxing_8c-example.html)、
 [MP4 muxer 文档](https://ffmpeg.org/ffmpeg-formats.html#mov_002c-mp4_002c-ismv)。
-ABI/ownership 依据实际安装的 **9.0.1** `avformat.h`、`avio.h`、`codec_par.h`、
-`packet.h`，以及同版本 `codec_par.c`、`packet.c`、`mux.c`、`movenc.c`、`mux_utils.c`、
-`mov.c`、`demux.c`。没有照搬示例中未检查 trailer/close 的错误处理。

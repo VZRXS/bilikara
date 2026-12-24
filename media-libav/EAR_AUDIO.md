@@ -1,57 +1,64 @@
-# LAN ear-monitor audio companion
+# Audio conversion for Guide vocal (耳机原唱垫音)
 
-The [LAN ear-monitor service contract](../docs/ear-monitor.md) defines authorization, versioned HTTP routes, fallback, storage policy and diagnostics. [Cast media output](../docs/cast-media-output.md) defines the cast owner to which ear conversion yields. This document owns the audio ABI and native encoding validation.
+This document owns the audio ABI and its native checks. The
+[service contract](../docs/ear-monitor.md) defines permission, HTTP routes, which tracks are
+converted, parameter versions, storage and the fallback to the original file. Code, exports
+and routes use the names `ear` and `ear_monitor`.
 
-`bm_ear_info_v1` and `bm_ear_audio_v1` form an independently negotiated schema 1.
-They do not extend or change cast schema 2. The ordinary metadata ABI and all
-cast declarations/exports remain unchanged. An older companion without these
-symbols remains usable for its existing operations; Rust reports this optional
-capability as `ProbeError::Unavailable`.
+## ABI
 
-The synchronous operation accepts one read-only regular-file descriptor, a
-cancellation callback, an absolute private staging path and a positive byte
-limit (at most `INT64_MAX`). Rust opens the source read-only; Windows duplicates
-its HANDLE with `GENERIC_READ` into the companion's shared `/MD` CRT. Input
-format detection is restricted to native FLAC or a single-audio-stream MOV/MP4.
-The shared cast decoder accepts FLAC, AAC, E-AC-3, AC-3, MP3 and Opus, subject to
-the installed decoder and layout limits. This mechanism does not decide which
-tracks should be transcoded: the ear-monitor service owns that policy, including
-the separate Dolby decision.
+`bm_ear_info_v1` and `bm_ear_audio_v1` form an independently negotiated schema 1 and do not
+change the metadata or cast ABI. Without these symbols a companion stays usable for its other
+operations, and Rust reports `ProbeError::Unavailable`. The Rust wrapper supports Windows,
+Linux, macOS and Android; on iOS it is always unavailable.
 
-Output is always native AAC-LC, 48 kHz, stereo, 192 kbps, inside faststart MP4
-(`.m4a` on publication). There is no audio-copy path, video input, mixing,
-Signalsmith processing, pitch change or network access. It reuses cast's strict
-decode/resample/encode path and bounded seekable file writer. Input opens deny
-external references; output opens permit only the exact private staging file,
-including the muxer's faststart readback. Corrupt/encrypted packets, invalid
-sample layouts, discontinuities and more than six hours of actually decoded
-samples fail. Container duration is advisory, never a license to synthesize or
-truncate decoded audio. Cancellation is checked during input, decoding, encoding,
-writing and finalization.
+The synchronous call takes one read-only regular-file descriptor, a cancellation callback, an
+absolute private staging path and a positive byte limit (at most `INT64_MAX`). On Windows the
+companion duplicates the read-only HANDLE into its own `/MD` CRT.
 
-AAC negative priming timestamps are preserved. `use_editlist=1` maps the first
-audible source sample to presentation time zero; no origin shift is applied.
-The movie timescale is also 48 kHz, avoiding millisecond rounding in the edit
-list. Packet durations clip the final encoder padding. `frames` reports audible
-48 kHz frames, excluding priming and padding. A successful result requires
-nonzero packets/bytes/frames, `complete=1`, 48 kHz stereo, a six-hour frame bound
-and byte count equal to the closed staging file and within the requested limit.
+**Input** is native FLAC or a MOV/MP4 file with exactly one audio stream. The shared cast
+decoder accepts FLAC, AAC, E-AC-3, AC-3, MP3 and Opus, as far as the installed decoders and
+layout limits allow. Which tracks are converted, including the exception for Dolby, is the
+service's decision.
 
-The caller owns an existing empty regular staging file in an exclusive private
-directory. The companion never publishes or deletes it. Errors may leave partial
-bytes; the caller must discard them. The service separately owns quota,
-cancellation scheduling, source leases, sync, final validation and publication
-into `.ear`. Run `LibavMetadataProbe::ear_audio` (or `ear_audio_with_poll`) on a
-worker thread outside AppState locks. Poll panics cannot unwind across C; they
-cancel the call. The wrapper does not retry or implement an original-file
-fallback; the service chooses its documented fallback after receiving an error.
+**Output** is always AAC-LC, 48 kHz, stereo, 192 kbps in a faststart MP4, published as `.m4a`.
+There is no copy path, video, mixing, pitch change or network access. Input opens refuse
+external references; output opens allow only the staging file, including the faststart pass.
+Corrupt or encrypted packets, invalid sample layouts, discontinuities and more than six hours
+of decoded samples fail. The container duration is advisory: audio is never invented or cut to
+match it. Cancellation is checked during input, decoding, encoding, writing and finalization.
 
-See the [LAN ear-monitor service contract](../docs/ear-monitor.md) for parameter-version caching, the bounded failure ledger and original-file fallback.
+**Timing.** Negative AAC priming timestamps are preserved, and `use_editlist=1` maps the first
+audible source sample to time zero without shifting the origin. The movie timescale is also
+48 kHz, which avoids millisecond rounding in the edit list. Packet durations cut the last
+encoder padding. `frames` counts audible 48 kHz frames without priming and padding.
 
-## Reproducible validation
+A successful result has nonzero packets, bytes and frames, `complete=1`, 48 kHz stereo, at most
+six hours of frames, and a byte count equal to the closed staging file and within the limit.
 
-Build the companion from the current source with the existing pinned prefix;
-do not rebuild the upstream C libraries or change their cache identity:
+**Ownership.** The caller creates an empty regular staging file in an exclusive private
+directory. The companion never publishes or deletes it, and after an error the caller discards
+the partial bytes. The service owns quota, scheduling, source leases, sync, validation and
+publication into `.ear`. Call `LibavMetadataProbe::ear_audio` or `ear_audio_with_poll` on a
+worker thread outside the AppState lock. The wrapper neither retries nor falls back.
+
+## Cancellation
+
+This holds for every operation in `experimental_libav`, not only this one: a caller's stop flag
+is read-only input. An operation keeps its own cancelled state, which a poll result, a poll panic, a rejected
+callback or an invalid frame may set. That state is sticky for this operation and never reaches
+the caller's flag or another operation. A panic cannot unwind through C; it becomes a
+cancellation. Setting the owner's flag still cancels all operations that borrow it. The C ABI
+receives only a callback and an opaque context, never a writable flag.
+
+A conversion that is stopped, for example because the song left the window, therefore leaves the
+Host serving. The tests of ear audio, probing, scanning, remux, cast mux, live TS, L1 and the
+self-test check that the borrowed flag stays false.
+
+## Checks
+
+Build the companion from current source with the prepared prefix. The upstream C libraries and
+their cache key do not change:
 
 ```sh
 cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
@@ -61,59 +68,21 @@ cargo test --manifest-path rust-runtime/Cargo.toml --locked --lib ear_audio
 npm run test:ear-companion
 ```
 
-Initialize native MSVC on Windows and use native absolute DLL paths and the
-matching private libav dependencies. Use PowerShell environment assignments in
-place of `export`. The synthetic FLAC generator needs only Node 24: it writes
-verbatim FLAC subframes with CRCs, including stereo 24-bit/96 kHz, stereo
-16-bit/44.1 kHz, 5.1 and separated pulse markers. Tests independently decode the
-source with Claxon and resample the band-limited markers, then correlate against
-the actual AAC decode after edit-list/priming handling. Require absolute offset
-at most 48 samples (1 ms) and correlation above 0.97. These native checks do not
-qualify browser edit-list behavior; Chromium/WebKit and physical devices have
-separate acceptance gates.
+On Windows use the native MSVC environment, absolute native DLL paths, the matching private
+libav DLLs and PowerShell assignments instead of `export`.
 
-`test:ear-companion` creates and cleans its own fixtures, exports their absolute
-directory as `BILIKARA_TEST_EAR_FIXTURES`, and uses Cargo's native-host test
-artifact. It runs `real_companion_formats_and_edit_list_alignment`,
-`real_companion_rejects_corruption_no_audio_quota_and_cancellation`,
-`real_companion_transcode_read_and_evict`,
-`real_companion_cancel_keeps_host_http_alive`,
-`real_companion_routing_cancellation_does_not_mutate_shared_stop` and
-`real_companion_remux_poll_cancellation_keeps_shared_stop` by exact full
-name with `--ignored`.
-Each must report one executed passing test. Missing/invalid companion inputs
-fail; there is no optional skip. Desktop/Linux CI runs this gate immediately
-after the required libav prerequisite checks. For individual manual Rust runs,
-generate fixtures with `node media-libav/fixture_audio.mjs ABSOLUTE_DIRECTORY`
-and set `BILIKARA_TEST_EAR_FIXTURES` to that directory yourself.
+`test:ear-companion` writes synthetic FLAC files with Node alone (verbatim subframes with CRCs:
+24-bit/96 kHz stereo, 16-bit/44.1 kHz stereo, 5.1, a tail that is not a whole millisecond, and
+damaged files), exports their directory as `BILIKARA_TEST_EAR_FIXTURES` and runs its ignored
+native tests by exact name. Each must report one passed test; a missing or invalid companion
+fails, and nothing is skipped. Linux CI runs it in the companion suite. For single manual runs
+create the files with `node media-libav/fixture_audio.mjs ABSOLUTE_DIRECTORY` and set the variable
+yourself.
 
-The suite also checks a non-millisecond tail (96,037 output frames), cancellation
-after actual writes, byte quotas, corruption, no-audio inputs and existing-file
-protection. The C test shim checks negotiated layouts and the exact six-hour
-decoded-sample boundary at supported rates, without encoding six hours of audio.
+The alignment test decodes the source independently with Claxon, resamples its band-limited
+markers and correlates them with the decoded AAC after edit-list handling. The offset must be at
+most 48 samples (1 ms) and the correlation above 0.97. The C shim checks the negotiated layouts
+and the exact six-hour limit without encoding six hours of audio.
 
-### Cancellation ownership audit
-
-The shared Rust `Callback` treats its borrowed atomic flag as read-only input.
-Poll cancellation, poll panics and test-injected C cancellation latch only its
-private atomic flag. Cancellation remains sticky for that operation, while a
-new operation sharing the owner's flag is unaffected. Owner shutdown still
-cancels all operations borrowing that flag.
-
-| Call sites | Flag ownership and regression coverage |
-| --- | --- |
-| Ear scheduler `transcode::render_task` / `ear_audio` | A fresh task flag; Host shutdown is read-only in the combined poll. Real cancellation after encoder writes leaves `/api/health` and `/api/state` serving, permits a subsequent conversion, and releases staging bytes. H1 checks cancellation and poll panic leave the borrowed flag false. |
-| Metadata probe, packet scan, copy remux and `media_routing::{inspect_libav, normalize_libav}` | Shared `Callback` never writes caller state. Probe/scan injection and both real routing entry points assert isolation. Real remux cancellation after C output/validation prevents publication and preserves the caller flag. Remux checks the same callback before/after C execution and before publication; its layout reader only reads the owner's flag. |
-| Cast mux preflight and copy/audio-transcode visitors | Preflight uses the read-only shared callback. Visitors keep stop/failure locally; callback rejection/panic cannot change the caller flag. Unit and real audio-transcode cases check this. Native cast workers supply a per-generation `mux_stop`, with a separate prefetch flag. |
-| Live TS copy and L1 live audio | TS visitors keep rejection/failure locally. L1 combines caller stop with its own failure flag; controls/visitor cancellation and panic never write caller stop. Unit and real L1 cases cover both owner cancellation and internal cancellation. Cast L1 uses the stream-owned cancellation flag. |
-| PCM decode/loudness | Uses the read-only shared callback plus a local invalid-frame flag. Malformed-frame rejection asserts the owner flag stays false. |
-| Cast self-test preparation/remux and pipeline | Preparation/remux create private task flags; their watcher writes only those flags. Pipeline and self-test watchers read Host stop and cancel their own token. The real self-test cancellation scenario asserts Host stop remains false. |
-
-The companion ABI receives only a callback plus opaque context, not a writable
-Host shutdown flag. No C ABI or cast schema change is needed for this fix.
-
-Also run the existing cast mux/session companion suites (including the Linux
-cast-session inventory), `npm run test:desktop-build` and
-`npm run test:libav-wrapper`. Each platform must rebuild its companion;
-Windows evidence does not qualify Linux, macOS or Android. No FFmpeg/ffprobe
-program is introduced as a product or fixture-generation dependency.
+These checks do not cover how browsers apply edit lists. Chromium, WebKit and physical devices
+have their own tests, and every platform must build its own companion.

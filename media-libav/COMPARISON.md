@@ -1,14 +1,15 @@
 # Metadata comparison contract
 
-The metadata driver uses `LibavMetadataProbe::load` / `probe_metadata`.
-Only the explicit `compare` subcommand starts a reference process. Comparison
-owns no AppState mutation or application routing. The two-argument probe entry
-and metadata ABI v1 remain supported.
+`rust-runtime/examples/libav_metadata.rs` is a developer driver. With two paths it runs only the
+metadata probe. Its `compare` subcommand also starts same-build FFmpeg programs as test
+references. Neither changes AppState, application routing or cached media. The options for
+[packet scans](PACKET_SCAN.md), [copy-remux](COPY_REMUX.md) and
+[FLAC](FLAC_NORMALIZATION.md) follow the same rules.
 
-## Run one authorized local sample
+## Run one local sample
 
-From the repository root, supply trusted absolute paths to a matching native
-companion, same-build test prefix and synthetic fixtures:
+Prepare a companion, a same-build test prefix and fixtures as described in the
+[README](README.md#build-and-reproduce), then use absolute paths:
 
 ```bash
 cargo run --manifest-path rust-runtime/Cargo.toml --locked --example libav_metadata -- \
@@ -18,102 +19,79 @@ cargo run --manifest-path rust-runtime/Cargo.toml --locked --example libav_metad
   --pure-rust audio --repeat 3 > /tmp/bilikara-metadata.jsonl 2>/dev/null
 ```
 
-Paths must be absolute and explicitly trusted. The prefix selects exactly
-`bin/ffprobe` and child-only `LD_LIBRARY_PATH=prefix/lib`; PATH is never searched
-for the reference. The fixture must be a caller-authorized, self-contained,
-stable regular local file. Opened input descriptors are read-only/nonblocking
-and checked for regular-file type. No cache scan or Bilibili access occurs.
+- The prefix selects exactly its own `ffprobe` with a child-only `LD_LIBRARY_PATH=prefix/lib` on
+  Linux. PATH is never searched. Files must be authorized, self-contained, unchanging regular
+  local files; they are opened read-only.
+- The label is a public identifier of 1 to 64 ASCII letters, digits, `_` or `-`. Never put a media
+  title or secret in it.
+- `--repeat` accepts 1 to 10. Each iteration prints one bounded JSON line. The tool saves nothing.
+- `--pure-rust audio|video` adds the read-only `probe_media` operation with its single-track
+  contract; without it `pure_rust` and `secondary` are null.
+- `--timeout-ms` (1 to 60000, default 5000) limits each reference process, including its identity
+  call. SIGINT, SIGTERM and `--cancelled` set the flag that the probe also checks. A reference that
+  is cancelled, times out, prints too much or cannot be read is killed and reaped. The native probe
+  itself is only cooperatively cancellable.
 
-The label must be a non-sensitive public identifier of 1–64 ASCII letters,
-digits, `_` or `-`; never put a media title or secret in it. Each iteration emits
-one bounded, allowlisted JSON line. The tool itself does not persist reports.
-`--repeat` accepts 1–10, default 1. `--pure-rust audio|video` explicitly requests
-the existing read-only `probe_media` operation and its expected single-track
-contract; omitting it leaves `pure_rust`/`secondary` null. It never normalizes
-media. The existing normalization rejection is exercised only by the dedicated
-live acceptance test.
+Exit 0 means no unexpected mismatch or execution error; advisory and expected differences may
+remain. Exit 1 keeps unavailable, cancelled, failed and mismatched results in the JSON, including
+inputs that both sides reject: matching errors are not successful parity. Exit 2 is a usage error.
 
-`--timeout-ms` (1–60000, default 5000) bounds each reference process, including
-its identity call. SIGINT/SIGTERM and `--cancelled` set the same atomic flag used
-by the probe. Reference cancellation, timeout, oversized output and read errors kill
-and reap the direct child. This is a synchronous local driver, not a scheduler
-or subprocess sandbox. The native probe remains cooperatively cancellable (no new hard native
-timeout); the existing Pure Rust scan checks the flag before entry only.
+## Reference and fields
 
-Exit 0 means there is no unexpected comparable mismatch or execution error;
-expected depth/contract and advisory differences may still be present. Exit 1
-retains unavailable, cancelled, failed and mismatched results in JSON. Matching
-malformed-input rejections also exit 1: they are expected negative evidence, not
-successful parity. Exit 2 is a usage error. No result triggers a fallback.
+Before touching a libav struct, the probe negotiates the actual build and runtime versions and
+configurations. The driver reads ffprobe's program and library versions and compares its whole
+configuration with the companion and all three loaded libraries in memory. No reference reads media
+unless this same-build check succeeds. Reports keep library versions and a fixed allowlist of
+configuration flags; the prefix and other option values are omitted.
 
-## Reference and field contract
-
-The metadata probe negotiates actual build/runtime versions and configurations before
-libav struct access. The driver obtains structured ffprobe program/library
-versions and compares its **entire configuration in memory** with the companion build and
-all three runtime configurations. No reference media probe runs unless this
-same-build check succeeds. Reports retain numeric library versions and a fixed
-allowlist of configuration flags; prefix/other option values are omitted.
-
-The metadata reference uses `-v error -of json -show_entries` with only:
+The reference uses `-v error -of json -show_entries` with only:
 
 - `format`: `format_name,duration,start_time,bit_rate`.
 - `stream`: `index,codec_type,codec_name,width,height,sample_rate,channels,`
   `duration,start_time,time_base,bits_per_raw_sample,bit_rate`.
 - `error`: numeric `code` only.
 
-Both use format probe 65536 bytes, probe 1048576 bytes, analyzeduration 1000000
-media microseconds, 256 probe packets, 32 streams, and disabled PTS duration
-estimation. The CLI option is `-formatprobesize` (the installed 9.0.1 spelling).
-Both read a seekable `fd:` without a filename hint. The companion explicitly pre-probes
-before open; ffprobe probes within open. The companion rejects every subordinate `io_open`;
-CLI uses only the fd protocol and `enable_drefs=0,use_absolute_path=0` in a
-network-disabled build. Only self-contained local inputs are in scope.
-Neither enumerates packets/frames. `find_stream_info` can read packets and do
-limited decoding: this is stream-metadata discovery, not header-only I/O or
-complete validation. Same-build agreement tests the shim/conversion/options and
-field semantics; it is not independent decoder proof.
+Both sides use a format probe of 65536 bytes, a probe of 1048576 bytes, 1000000 media microseconds
+of analysis, 256 probe packets, 32 streams and no PTS duration estimate, and read a seekable `fd:`
+without a filename hint. The companion rejects every subordinate `io_open`; the program has only the
+fd protocol and disabled MOV references. Neither enumerates packets or frames, but
+`find_stream_info` may read packets and decode a little. This is metadata discovery, not a complete
+validation. Same-build agreement tests the shim, its conversions and options; it is not independent
+decoder proof.
 
-Comparison semantics live in Rust's experimental `comparison` module:
+The comparison rules are in `rust-runtime/src/experimental_libav/comparison.rs`:
 
 | Fields | Rule |
 | --- | --- |
-| Container family | Only the probe MOV alias list, `mov`, `mp4`, `m4a` map to `mov_mp4`; raw `flac` stays separate. |
-| Inventory | Exact count and actual unique index/type; missing/extra indices remain separate findings. Different types at one index are not paired for other fields. |
-| Codec/dimensions/rate/channels/raw bits | Exact known values; no fuzzy codec matching. |
-| Container duration/start | Separate fields in integer microseconds; exact (0 us tolerance), matching six-decimal CLI output units. |
-| Stream duration/start | Separate fields; at most 1 us from tick-to-nearest-us versus CLI decimal rounding. No time-base tick or blanket percentage tolerance. |
-| Time bases | Reduce positive rationals by GCD. Negative starts are retained. |
-| Unknown fields | Absent/`N/A` stays null; known versus unknown is advisory; two unknowns are `not_comparable`, not equality evidence. Meaningful zero time stays zero. |
-| Bitrate | Known estimates compared exactly, differing estimates are advisory, never integrity failures. |
+| Container family | The MOV alias list, `mov`, `mp4` and `m4a` map to `mov_mp4`; raw `flac` stays separate. |
+| Inventory | Exact count and actual unique index and type. Missing or extra indices are separate findings. Streams of different type at one index are not compared further. |
+| Codec, dimensions, rate, channels, raw bits | Exact known values. |
+| Container duration and start | Exact integer microseconds. |
+| Stream duration and start | At most 1 us from rounding. No percentage or time-base tolerance. |
+| Time bases | Reduced positive rationals. Negative starts are kept. |
+| Unknown fields | Null. Known against unknown is advisory; two unknowns are `not_comparable`, not equal. A real zero stays zero. |
+| Bitrate | Different estimates are advisory, never an integrity failure. |
 
-`matching_comparable_metadata` concerns only comparable known fields. A report
-can also contain `semantic_mismatch`, `depth_or_contract_difference`, `advisory`,
-`backend_or_reference_error`, `potential_safety_mismatch` and `not_comparable`.
-Each finding retains both field values and a reason. Stream failures are not
-removed to make an inventory match. Generic exits/JSON failures/unknown numeric
-reference errors remain errors; only pinned numeric INVALIDDATA/EOF classify
-as invalid media. Stderr is discarded, never parsed for Unsupported.
+`matching_comparable_metadata` covers only comparable known fields. A report can also contain
+`semantic_mismatch`, `depth_or_contract_difference`, `advisory`, `backend_or_reference_error`,
+`potential_safety_mismatch` and `not_comparable`. Each finding keeps both values and a reason. Only
+the pinned numeric INVALIDDATA and EOF codes count as invalid media; other reference failures stay
+errors. Stderr is discarded and never parsed.
 
-The Pure Rust API exposes kind, codec and maximum sample decode end, but no
-stream index, dimensions/rate/channels/start/time base. Association is justified
-only by a successful exactly-one-requested-track contract. Its sample-end time
-is preserved separately from AVStream presentation duration: edit-list effects
-cannot be resolved from that API, even when the numbers happen to match.
-Do not widen comparison tolerances to hide a timeline-contract difference.
+Pure Rust exposes kind, codec and the end of the last sample, but no index, dimensions, rate,
+channels, start or time base. It is paired only when exactly one requested track exists. Its sample
+end is not the same quantity as the stream's presentation duration, because edit lists cannot be
+resolved from that API. Do not widen a tolerance to hide such a difference.
 
-Enumeration success, requested stream contract satisfaction and complete media
-validation are separate facts. The report explicitly says complete validation
-is not established. Multi-stream enumeration can succeed while Pure Rust
-rejects its single-track request. Raw FLAC is outside that operation's MP4
-input contract. A missing-mdat input may pass both read-only probes;
-existing `normalize_media` still returns `InvalidMedia`, disallows fallback,
-and publishes nothing. The dedicated `normalization-contract.json` records
-that stricter result separately from read-only comparison.
+Enumeration, the requested stream contract and complete validation are separate facts, and every
+report says that complete validation is not established. Several streams can be enumerated while Pure
+Rust rejects the single-track request, and raw FLAC is outside its MP4 contract. An input without
+`mdat` may pass both read-only probes while `normalize_media` returns `InvalidMedia` and publishes
+nothing.
 
-## Explicit live acceptance
+## Tests
 
-Build the driver once, then run the suite (no missing-artifact skips):
+Build the driver once, then run the suite. Missing inputs fail; nothing is skipped:
 
 ```bash
 cargo build --manifest-path rust-runtime/Cargo.toml --locked --example libav_metadata
@@ -125,42 +103,22 @@ npm run test:media -- \
   --out /tmp/bilikara-metadata
 ```
 
-Supply a long synthetic FLAC-in-MP4 fixture separately. The corpus includes:
-H.264 MP4, AAC M4A, two-stream H.264/AAC MP4, raw FLAC, FLAC MP4, unknown-duration
-FLAC, missing mdat, truncated header and malformed header. Three sequential
-runs per sample distinguish first-in-process from repeated runs; this is not a
-cold-cache benchmark. JSON measures companion setup, identity subprocess,
-native probe call, reference startup+probe+cleanup, optional Pure Rust sample scan, and
-normalization/comparison separately. Per-call/run times exclude report
-serialization/output; cumulative process time includes earlier report output.
-Pure Rust sample scanning is different work; no speedup target or memory/leak
-claim follows from these timings.
+`--out` must be outside the repository. The long fixture is a synthetic 96 kHz FLAC-in-MP4 file of
+five minutes that the generator does not make. The generated corpus has H.264 MP4, AAC M4A, both in
+one MP4, raw FLAC, FLAC in MP4, FLAC of unknown duration, a missing `mdat`, and truncated and
+malformed headers. The suite runs each sample three times, checks that normalization rejects the
+missing `mdat`, that missing artifacts and an active child are handled, and that no raw tag, private
+path, signed URL, credential, room string or error text reaches a report. Timings separate companion
+setup, native call, reference process and Pure Rust scan; they do different work, so no speed claim
+follows.
 
-The Node suite orchestrates the current Cargo-selected executable and asserts Rust decisions. It
-also invokes the AppState/default isolation test and the explicit
-Rust normalization-rejection test, verifies missing artifacts and active-child
-cancellation/reaping, and creates one synthetic tagged copy outside the repo
-for privacy testing. Raw tags, private input/config paths, signed URL strings,
-auth/cookie/room strings and error text are excluded from reports. No raw
-ffprobe JSON or unfiltered stderr is persisted. The two-argument probe invocation with a
-poison PATH ffprobe verifies that it still does not request a comparison.
-
-Focused tests (no companion needed for the ordinary tests):
+Without a companion:
 
 ```bash
 cargo test --manifest-path rust-runtime/Cargo.toml --locked --lib experimental_libav::comparison
 cargo test --manifest-path rust-runtime/Cargo.toml --locked --example libav_metadata
 ```
 
-Comparator tests deliberately alter codec, stream count/index/type, times and
-known/unknown values; cover rational/alias normalization, negative/zero times,
-malformed numeric data, advisory bitrate, identity mismatch and privacy; and
-separate retained stricter rejection from a hypothetical successful single-track
-contract bypass. The example test checks deadline/cancellation/output bounds
-and reaping. The one new artifact-dependent Rust test is ignored in ordinary
-Cargo runs and is explicitly executed by the live suite.
-
-Windows/macOS companion loading/packaging, authenticated Hi-Res samples,
-full decode, WebView/device playback, automatic production observation and
-v0.8's observation period remain outside this developer slice. The 9.0.1 local
-experiment does not migrate release bundles on other platforms.
+These change codec, streams, times and known or unknown values, and cover malformed numbers, privacy,
+deadlines, cancellation, output bounds and reaping. Packaging, playback and complete decoding have
+their own checks.

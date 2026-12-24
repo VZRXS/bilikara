@@ -1,161 +1,108 @@
 # Android adaptive Host layout
 
 Android uses the same `static/index.html`, `app.js`, workspace components and
-media elements as desktop. There is one APK, no alternate tablet document,
-second player, navigation reload or separate application state.
+media elements as the desktop. There is one APK and no separate tablet page,
+second player or separate application state. [Shared Host UI](shared-host-ui.md)
+describes the common structure and the [design audit](v0.9-ui-design-audit.md)
+the visual rules; this page covers what is specific to Android.
 
-Android uses the shared iPad/Desktop two-column admission rule: the WebView
-must have enough CSS width for the stage, workspace and gap, and enough CSS
-height after reserving the desktop chrome. The minimums scale with the root
-font size. Phone-size windows, including short landscape and narrow split
-windows, use the five-page Android phone dock. The native keyboard overlays the
-layout viewport. Desktop and iPad keep their existing compact fallbacks.
+## Choosing the layout
 
-Host settings have no manual layout or screen-direction selector. The Host
-requests portrait if the window cannot fit the shared two-column layout even
-after rotating to landscape. A tablet whose landscape dimensions fit can still
-follow system rotation from its narrower portrait layout. Fullscreen playback
-temporarily requests landscape and restores the current windowed direction on
-exit, including Android Back. The runtime policy never writes the earlier manual
-preferences. The Host Activity opts out of Android API 36 large-screen orientation
-overrides; some multi-window modes or OEM policies can still ignore the request.
+A window gets the desktop arrangement only if it is at least 700 CSS px wide and the
+shared two-column rule fits: enough CSS width for stage, workspace and gap, and enough CSS height after the
+desktop toolbar and rail. The minimums scale with the root font size
+(`hostTwoColumnsFit` in `static/app.js`). Every other window, including short
+landscape and narrow split windows, uses the phone layout with its five-page
+dock: Playback, Queue, Request, Session Users and My. Desktop and iPad keep their
+compact fallback instead.
 
-Existing private window-preference storage and its bounded, origin/main-frame/
-Host-path-scoped bridge remain compatible. They own no playlist/session/player
-state. The native storage tests retain failed-save/rollback and confirmed-pair
-checks; normal responsive layout and rotation do not write those preferences.
+There is no layout or screen-direction setting. The Host requests portrait if the
+window could not fit two columns even in landscape (`set-layout-direction` in
+`HostWindowControls.kt`); a tablet that can fit them follows system rotation.
+Fullscreen playback temporarily requests landscape and restores the current
+direction on exit, including Android Back. The Host Activity opts out of the
+API 36 large-screen orientation overrides; some multi-window modes or vendor
+systems can still ignore the request.
 
-The phone-only dock and settings embedding switch off at desktop widths. Existing
-request tabs, login/cache controls and audience-display selector return to their
-desktop positions, preserving the same nodes/listeners. Desktop responsive rules
-retain the compact drawer on desktop and iPad. Native capability
-restrictions are unchanged.
+`HostWindowPreferences` still reads and writes the layout and direction values of
+earlier versions through the origin-, main-frame- and path-scoped window bridge.
+The layout ignores them, and normal resizing and rotation never write them.
 
-Resizing and rotation do not reset playback, queue, session, login, search drafts
-or audience output. The last active shared workspace is mapped back to its phone
-page. Independent audience output keeps its own shared fullscreen renderer;
-Host resizing does not rotate or rebuild the audience WebView.
+Changing the layout moves the existing controls and keeps their nodes, listeners,
+drafts and selections. Resizing and rotation do not reset playback, queue,
+session, login or audience output, and do not rebuild the audience WebView. The
+last active workspace maps back to its phone page.
 
-Phone Host reuses Remote's shared request components where the workflow fits.
-For example, Sources keeps the UID field, add and manual-refresh controls on
-one row at phone widths, using the same definition rather than a phone-only
-copy. Native Host pagination remains panel chrome: Sources places its pager
-below the internally scrolling list and fits complete rows to the available
-width/height. Resizing keeps the previously visible item in range and retains
-selections. Remote keeps its document scrolling and fixed source-page limit.
-Android search, discovery and source-detail results also reuse Remote's shared
-result pager: swipe horizontally or use its page number and previous/next
-buttons. Their footer stays outside the internally scrolling result list.
-Swiping a source card changes pages; long-press selection and source editing
-retain their own gestures without triggering pagination.
+The soft keyboard overlays the window (`adjustNothing`) and the dock stays where
+it is; only content and transient messages avoid the keyboard. System bars make
+the WebView smaller than the display, so record both when measuring.
 
-The phone layout targets a minimum 360 CSS px window width and also checks
-320 px without horizontal overflow. Source frames fit complete rows at usable
-heights from 640 to 1000 CSS px, keeping their 44 px action row and bottom
-pagination. System bars reduce the actual WebView height; record that height separately
-from the emulator's physical display size. The soft keyboard overlays the fixed
-phone dock rather than moving it upward. Input content and transient messages
-avoid the keyboard independently.
-Hover-only colors, lifts and previews require an actual hover-capable fine
-pointer. Touch-only windows retain tap/pressed, keyboard-focus, busy and
-disabled feedback; synthetic mouse events after a tap do not activate hover
-help or pause countdowns. The login QR is itself a keyboard-accessible refresh
-action; it retains visible focus and pressed/busy feedback without a separate button.
-Long-press selection retains the page capacity and media nodes. See
-[source management](source-management.md) for its floating tools and gestures.
+## Phone pages
 
-My presents desktop runtime controls and Bilibili login first, the original
-casting and LAN ear-monitor tools next, and one Settings entry last. These
-remain separate rounded groups; layout moves the original controls instead of
-creating mobile copies. The compact login status aligns with its heading. Queue, history,
-request, session-user and My pages place their shared bilingual heading outside
-the content card. Queue/history actions align with the top-right of the entire
-heading pair. Settings has the same pair after a square chevron Back. Session-user prerequisites and editing guidance appear below the
-form only while the roster is empty. Request search, discovery and source cards
-keep equal 14px top/side insets; contextual segmented fills stay inside their track.
-The audience-display menu reuses the
-desktop menu surface and spacing; its trigger uses the shared 60px status-button
-width beside the 44px phone-access button.
-Android audience output has no corner buttons: opening the main Host's phone
-access menu shows its QR panel in the audience's top-right corner, and closing
-the main menu closes that panel. The existing ordered presentation messages own
-this visibility; stale generations or sequences cannot reopen a dismissed panel.
-Desktop audience controls keep their existing behavior.
+My shows the runtime controls and Bilibili login first and one Settings entry
+last. Casting and the external screen are in the **Cast devices** (投屏设备) menu of
+the top bar, as in every layout.
 
-The phone dock retains five full-width touch slots, with each selected accent
-surface capped at 68px. My scrolls inside a frame with equal 14px edge insets,
-so the top and bottom frame remain visible. My/Settings transitions use the
-existing Web Animations API, preserving the page's measured position and My's
-scroll offset, including rapid navigation and reduced motion.
+Sources place their pager below the internally scrolling list and fit complete
+rows to the available width and height. Resizing keeps the visible item in range
+and retains selections. Search, discovery and source details use Remote's result
+pager: swipe horizontally or use the page number and arrows. Swiping a source card
+changes pages; long-press selection and source editing keep their own gestures.
+See [source management](source-management.md). The layout targets 360 CSS px and
+must not overflow at 320 px.
 
-While a Bilibili QR is waiting, its 14px Bilibili App scan guidance,
-alternative label and browser link share the right column, centered within
-the QR's height. Clicking the QR or the signed-out badge requests a new code;
-expiry also refreshes it while the account surface is open. Every path uses
-the same login generation and removes the previous browser link while pending.
-Retain equal 14px card content insets. Login and phone-access QR images have no
-internal border and share the same fixed 3px white UI frame, without stacking
-another quiet zone or reserving a refresh-button row. The link opens the same QR webpage in
-the system browser. It does not replace the Host document. The link
-is authenticated Host state, disappears when that login is replaced or ends,
-and accepts only the login service's two HTTPS Bilibili origins. Availability
-of the webpage and account confirmation in a particular browser are separate
-from successfully opening that browser; scanning the QR remains available.
+While a Bilibili login QR is waiting, tapping the QR or the signed-out badge
+requests a new code; expiry also refreshes it while the account section is open.
+Each request replaces the previous login generation and removes its link. The link
+opens the same page in the system browser and accepts only the login service's two
+HTTPS Bilibili origins (`HostLoginLink.kt`). It disappears when that login ends. An
+open browser page does not mean that the account was confirmed; scanning stays
+available.
 
-Identify display uses the shared numbered identifier page in small native
-windows near each display's upper-left corner. It does not intercept input or
-dim the Host. Identifiers close automatically after about three seconds; the
-Identify button stays busy until their windows and WebViews have been closed.
+## External screen
+
+Audience output runs in its own Presentation window with the shared fullscreen
+renderer. It has no corner buttons: opening the Host's phone access menu shows its
+QR panel in the audience's top-right corner, and closing the menu closes it. The
+ordered presentation messages own this visibility, so a stale generation or
+sequence cannot reopen a dismissed panel.
+
+**Identify** shows the shared numbered page in a small window on each display. It
+takes no input, does not dim the Host and closes about three seconds after it
+appears. The button stays busy until those windows are gone.
 
 ## Player touch controls
 
-In both phone and desktop layouts on Android, a single tap on the video reveals
-the native controls without toggling playback. Double-tap the video to play/pause;
-use the explicit fullscreen button to enter or leave fullscreen. Native play
-buttons and the seekbar keep their normal single-tap/drag actions. Scrubbing a
-playing song retains its resume intent; scrubbing a paused song leaves it paused.
-Desktop browser and desktop Tauri click/fullscreen shortcuts are unchanged.
+With the WebView playback engine, a single tap on the video reveals the native
+controls without toggling playback. A double tap plays or pauses; the fullscreen
+button enters and leaves fullscreen. Native play buttons and the seekbar keep
+their normal actions. Scrubbing a playing song resumes it afterwards; scrubbing a
+paused song leaves it paused. Leaving the App pauses the song, and coming back
+resumes it if it was playing. The Android native engine has no WebView controls;
+the Host's own transport row is shown instead.
 
 ## Acceptance
 
-1. Enable system auto-rotation and turn a phone while using ordinary Host pages.
-   The window should stay portrait. Resize a tablet or split window across the
-   shared two-column boundary in both directions. Open a text keyboard: layout must not oscillate.
-2. During playback, enter a search draft, resize the window several times and rotate.
+1. Enable system auto-rotation and turn a phone on ordinary Host pages: the window
+   stays portrait. Resize a tablet or split window across the two-column boundary
+   in both directions. Open a text keyboard: the layout must not oscillate.
+2. During playback, enter a search draft, resize several times and rotate.
    Playback must continue with the same media nodes and input contents.
-3. Restart the app without uninstalling. Layout must remain responsive despite
-   the new Host port and any older saved manual preferences. Neither desktop nor
-   phone settings should contain a manual direction selector.
-4. From portrait, enter player fullscreen, then exit via its control and Android
-   Back. Verify system orientation returns and later system rotation still works.
-5. Where an independent display is available, leave audience playback running and
-   switch Host layouts. Do not confuse an emulator display with a real HDMI/mirror
-   route; hardware routing and audiovisual latency require separate validation.
-6. Single-tap the video to reveal controls, drag its seekbar, then double-tap to
-   pause/resume. Repeat while paused and in fullscreen. A seek must not turn a
-   temporary native scrub pause into a permanent user pause, or resume a song
-   that was already paused. The native play button must still respond to one tap.
-7. At 360 and 320 CSS px widths, check Sources at 640, 800 and 1000 CSS px
-   heights in Chinese, English and Japanese. Long-press a card, scroll to covered
-   items, change pages and exit selection. Check the native screen capture as
-   well as the DOM after layout settles; one transient matching frame is not
-   evidence that the rendered page retained its capacity. Keep the same Host
-   document during resize checks rather than navigating it through DevTools.
+3. From portrait, enter player fullscreen and leave it by its control and by
+   Android Back. System rotation must work again afterwards.
+4. Tap the video to reveal the controls, drag its seekbar, then double-tap to
+   pause and resume. Repeat while paused and in fullscreen.
+5. At 360 and 320 CSS px, check Sources at 640, 800 and 1000 CSS px height in
+   Chinese, English and Japanese: long-press a card, scroll, change pages, exit
+   selection. Compare the native screen capture with the DOM after the layout settles.
+6. With an independent display, leave audience playback running and switch Host
+   layouts. An emulator display is not an HDMI or mirroring route.
 
-`tests/android_layout.cjs` and `tests/android_portrait_navigation.cjs` cover policy,
-bridge failures/lifecycle, workspace restoration, system rotation and ignored
-legacy overrides. Live browser/device checks complement these; they do not establish
-behavior on every vendor's ROM, split-window manager or physical display hardware.
-`tests/live_android_layout.cjs` exercises the shared Rust Host with offline media
-at phone/tablet/window sizes. `tests/live_android_layout_device.cjs` targets only
-the disposable `emulator-5562`, checks real system rotation/restart with restored emulator settings,
-and uses HTTP-only synthetic media for fullscreen playback (no database writes).
-`tests/android_player_gestures.cjs`, `tests/android_playback_visibility.cjs` and
-`tests/live_android_player_gestures.cjs` cover gesture ordering, cancellation,
-native-control dragging while playing/paused, and phone/wide/fullscreen views.
-`HostWindowPreferencesTest.kt` runs native Kotlin against a SharedPreferences
-interface double that changes memory before a failed disk result and serializes
-the whole map on later writes. It checks both field orders, returned snapshot
-maps, Activity-helper recreation, recovery failure and write exceptions. It is
-separate from JS rejection mocks and from the instrumented fullscreen test;
-the latter still needs an Android environment.
+`tests/android_layout.cjs`, `android_portrait_navigation.cjs`,
+`android_player_gestures.cjs` and `android_playback_visibility.cjs` run in
+`npm run test:frontend`; `android_phone_ui_browser.test.mjs` uses the real Host in
+a browser. The `tests/live_android_*` scripts are run by hand: most need the native
+Host fixture, a video, an audio file and Chrome as arguments. Those that control a
+device (`live_android_layout_device.cjs`, `live_android_presentation.cjs`,
+`live_android_remote_exports.cjs`) use only a disposable emulator with a fixed
+serial. None of them qualifies a vendor system or a physical display.

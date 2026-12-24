@@ -1,210 +1,191 @@
-# Cast HTTP transport (T4)
+# Cast HTTP transport
 
-`CastEndpoint` owns an independent random-port listener and a random 128-bit
-capability. `bind(renderer_ipv4, device_context, server_identity)` uses T2's
-`discovery::route_source`; it never binds the existing Host HTTP router or
-`0.0.0.0`. The caller supplies the OS version through `ServerIdentity`.
+`CastEndpoint` is the only server a receiver reads media from. It has its own
+random-port listener and a random 128-bit capability, and never uses the Host's
+HTTP router or `0.0.0.0`. `bind(renderer_ipv4, device_context, server_identity)`
+listens on the address that `discovery::route_source` finds for the renderer.
 
-After T3 has finalized a `CastFile`, call
-`publish_file(generation, file, ts_mime)`. The endpoint takes the file lease.
-For live delivery, create `(stream, producer)` with `LiveStream::external`,
-call `publish_live(generation, stream.clone(), ts_mime)`, then consume the
-producer with `producer.generate(probe, inputs, max_generation_bytes)` on a
-worker thread. T3 delivers events at full speed. The callback paces each data
-event against the ring's media clock, which starts on Start.
-Do not cancel production when an individual reader disconnects.
+The [cast session](../../../../docs/cast-media-output.md) decides what is
+published, in which delivery mode, and when to retry. This module does not
+persist preferences, change the mode or modify AppState. Media comes from
+`experimental_libav::cast_mux` ([contract](../../../../media-libav/CAST_MUX.md)).
 
-### Growing files (file-mode L1 renders)
+## Publishing
 
-`publish_growing_file(generation, file, growth, ts_mime)` publishes a TS whose
-final length (`file.summary.bytes`, a whole number of packets) is declared
-before rendering finishes; T3's `CastSession::growing_ts` creates and charges
-it. HEAD, Content-Length and Range use the declared length. A read waits at
-the rendered edge reported by `Growth::advance` and continues as bytes arrive;
-`Growth::complete` follows the null-packet padding to the declared length and
+| Call | Use |
+| --- | --- |
+| `publish_file(generation, file, ts_mime)` | A finished `CastFile` (TS or MP4). The endpoint keeps the file lease. |
+| `publish_growing_file(generation, file, growth, ts_mime)` | A TS that is still being rendered behind its declared length. |
+| `publish_live(generation, stream, ts_mime)` | A live TS. Live MP4 is not supported. |
+
+Each call returns `PublishedMedia` with the capability URI, content type, mode
+and, for files, the length. Generation numbers must strictly increase within an
+endpoint. A new publication cancels the old readers and makes the old URI return
+404. `clear_generation` removes the current resource but keeps the listener and
+token. `shutdown().await` cancels and joins the listener and all connections;
+dropping the endpoint starts the same cancellation without joining. HTTP readers
+keep the file lease until their file handles are closed.
+
+### Growing files
+
+`CastSession::growing_ts` creates the file and charges its declared length
+(`file.summary.bytes`, a whole number of packets) to the quota. HEAD,
+Content-Length and Range use that length, so the file is otherwise served like a
+finished one. A read waits at the rendered edge reported by `Growth::advance`.
+`Growth::complete` follows the null-packet padding to the declared length, and
 `Growth::fail` ends readers early (`producer_failed`). Fifteen seconds without
-render progress ends a waiting read (`write_stall`). Replacing, clearing or
-shutting down the generation sets `Growth::abandoned`, which the renderer polls
-to stop. The file is otherwise served exactly like a finalized file.
+render progress end a waiting read (`write_stall`). Replacing, clearing or
+shutting down the generation sets `Growth::abandoned`, which the renderer polls.
 
-### External producers (next L1 integration boundary)
+### Live producers
 
 `LiveStream::external(options)` returns `(Arc<LiveStream>, LiveProducer)`.
-Publish the stream with `publish_live`, move the non-cloneable producer handle
-to its worker, call `producer.start(CastStart)` immediately before output, then
-forward `(bytes, time_us, key)` callbacks to `producer.push`. The L1 worker uses
-`push_paced` to wait for its due time on the same media clock. Both use the same
-ring, keyframe selection, complete-PES pinning and per-reader continuity rewrite
-as T3.
+Publish the stream, then move the producer to its worker thread. Use a fresh pair
+for every generation; a cancelled stream cannot be reused.
 
-For nonblocking pushes the producer owns pacing. Use `producer.pacing()`'s
-burst lead. The ring checks external `push` against elapsed media time since
-Start plus that burst, before any
-buffer mutation or GOP eviction. Exceeding it returns terminal
-`LiveError::ProducerAhead`, preserves existing buffered data for diagnostics,
-and wakes readers with failure; it never silently moves the TV's join point.
-A new generation is required after any push error. Each chunk is TS aligned,
-at most 24,064 bytes; `time_us` is a
-nonnegative monotonic DTS watermark relative to the declared timestamp origin.
-A key chunk must begin a decodable GOP with PSI/IDR. Flush each complete muxed
-packet before advancing the watermark; equal-watermark chunks may continue a
-PES. These are producer contracts, not inferred from arbitrary bytes. Supply
-the actual source/timestamp basis in `CastStart`; P8 must map L1's clock before
-using the interface, rather than inventing a T3 basis.
+- `producer.generate(probe, inputs, max_generation_bytes)` runs the copy muxer at
+  full speed and paces each data event against the ring's media clock.
+- Any other producer calls `producer.start(CastStart)` immediately before output,
+  then forwards `(bytes, time_us, key)` to `producer.push`, and ends with
+  `finish(success)`. L1 uses `push_paced`, which waits for the due time on the same
+  clock.
 
-Pass `stream.cancellation()` to the native producer when its callback needs
-`&mut producer`; the shared stream outlives the call without borrowing the
-writer. `producer.cancellation()` is also available for standalone polling.
-Generation replacement, clear or endpoint shutdown sets the flag. Never clear that flag. Stop on any `push`
-error, and consume the handle with `finish(success)` on EOF/failure. Dropping
-an unfinished handle (including unwinding) records producer failure and wakes
-readers. Existing ring errors and cancellation take precedence over completion.
-Allocate a fresh pair for each generation. The handle cannot be cloned, writes
-require `&mut LiveProducer`, and `generate` / `finish` consume it. The public
-`Arc<LiveStream>` exposes no push, finish or generate methods. Compile-fail
-examples enforce these ownership boundaries; the writer remains `Send` so it
-can move to a worker. Module-only ring test adapters can bypass realtime pacing.
+Rules for producers:
 
-Both publication methods return `PublishedMedia`, including the capability URI,
-content type, mode and optional length for T2's transport metadata. Generation
-numbers must strictly increase within an endpoint. A new publication cancels
-old readers and makes the old URI return 404. Each generation uses a distinct
-live stream; a cancelled stream is not reusable. `clear_generation` removes
-the current resource while retaining the listener/token. `shutdown().await`
-cancels and joins the listener and all accepted connections. Drop initiates the
-same cancellation when an explicit join is unavailable. T3 retains ownership of
-staging/recovery; HTTP readers keep its file lease until file handles close.
+- The media clock starts with Start. Supply the actual source and timestamp basis
+  in `CastStart`; never invent one from wall time.
+- `push` does not block. The producer paces itself with the burst lead of
+  `producer.pacing()`. A push beyond elapsed media time plus that burst fails with
+  `LiveError::ProducerAhead` before anything is stored or evicted, so the
+  receiver's join point never moves silently. After any push error the generation
+  is over.
+- A chunk is TS aligned and at most 24,064 bytes. `time_us` is a nonnegative,
+  monotonic DTS watermark relative to the declared timestamp origin.
+- A key chunk begins a decodable GOP with PSI and an IDR picture. Flush each
+  complete muxed packet before advancing the watermark; chunks with an equal
+  watermark may continue the same PES.
+- A reader that disconnects does not stop production. Replacement, clear and
+  shutdown set the cancellation flag, available as `stream.cancellation()` when a
+  callback already borrows the producer. Never clear it.
+- Dropping an unfinished producer, also while unwinding, records a producer failure
+  and wakes readers. Earlier ring errors and cancellation take precedence.
 
-T5/T6 choose the delivery mode, initially File. `DeliveryMode` is re-exported
-from T1 and HTTP content features use T1's policy. This module does not persist
-a device preference, silently retry with a different mode,
-modify AppState, or implement the mode control itself. Live MP4 is unsupported;
-MP4 is a finalized file with the same HTTP range behavior as file TS.
+The producer cannot be cloned and writes need `&mut LiveProducer`; the shared
+stream has no push, finish or generate method. Compile-fail examples in `live.rs`
+enforce this.
 
 ## HTTP behavior
 
-GET/HEAD `/cast/{32 hex token}/{generation}.ts` (or `.mp4` for a file) are the
-only resource routes. Origin-form and absolute-form targets are accepted;
-both forms extract the raw path without query parameters or normalization of
-dot segments/escapes. Query parameters cannot substitute a token or generation.
-CRLF and bare LF line endings are accepted. The entire header terminator must arrive within 5 seconds
-and 8192 bytes before any HTTP reply, including errors. Incomplete/oversized
-requests close without replying. Private, shared (RFC 6598), link-local and loopback sources are
-accepted regardless of the renderer description address. A differing source
-produces a `http.peer_mismatch` diagnostic. Public sources receive 403 after
-the header is complete. Invalid capabilities/generations receive 404.
+GET and HEAD on `/cast/{32 hex token}/{generation}.ts` (or `.mp4` for a file) are
+the only resource routes. Origin-form and absolute-form targets are accepted.
+The raw path is compared without its query and without normalizing escapes or dot
+segments. CRLF and bare LF line endings are accepted.
 
-File GET supports a single byte range, open-ended ranges and suffixes; responses
-include 206 or 416 and Content-Range. Malformed, reversed, unsupported, multiple
-or unrepresentable ranges are ignored with a full 200 response. Only valid but
-unsatisfiable ranges produce 416. Units are case-insensitive. HEAD computes the same headers without a body.
-File delivery has no pacing. CI reflects T3's audio conversion result.
+The complete header must arrive within 5 seconds and 8192 bytes. Until then
+nothing is answered; an incomplete or oversized request is closed without a reply.
+Private, shared (RFC 6598), link-local and loopback sources are accepted whatever
+the renderer's description address is; a different source is recorded as
+`http.peer_mismatch`. Public sources receive 403, malformed requests 400, an unknown
+capability or generation 404, and other methods 405.
 
-Live GET ignores every Range header, uses 200, no Content-Length/chunking,
-`Accept-Ranges: none` and `Connection: close`. A reader joins at the nearest
-keyframe at or before the media clock's playback point, using the earliest retained
-keyframe if necessary. The clock starts with T3's Start event; the generated
-head is normally five seconds ahead of that point and is never used as playback.
-The default five-second burst is configurable and shared with T3 pacing. The
-backward keyframe seek is included in the initial burst, then each reader has
-independent 1x pacing and continuity counters. `max_client_lag` defaults to three
-seconds behind playback, with allowance for the initial keyframe seek; it does
-not depend on bitrate. If that delay is exceeded, or the cursor was evicted,
-the reader finishes its pinned complete PES unit, emits adaptation-only
-discontinuity markers for previously seen PIDs and resumes at a playback
-keyframe. Zero-length video PES close on T3's next flushed packet watermark or
-EOF; chunk boundaries alone cannot trigger a jump. PCR/PTS/DTS are
-preserved; markers signal the clock jump. Long GOPs are accepted within the
-memory bound. The per-reader algorithm follows Kirakara-Show; see [NOTICE.md](NOTICE.md).
+**Files.** One byte range is supported, including open-ended and suffix ranges,
+with 206 and Content-Range. A valid range outside the file returns 416. Malformed,
+reversed, unsupported or multiple ranges are ignored and get a full 200. HEAD sends
+the same headers without a body. Files are not paced. `DLNA.ORG_CI` reports whether
+the audio was converted.
 
-Both bodies wait asynchronously on socket backpressure. Every successful write
-resets the progress deadline; only 15 continuous seconds with no write progress
-produces `write_stall`. There is no short SO_SNDTIMEO. Tokio explicitly manages
-accepted nonblocking sockets with readiness waits on Windows and other targets.
+**Live.** Every Range header is ignored: 200 without Content-Length or chunking,
+with `Accept-Ranges: none` and `Connection: close`. A reader joins at the newest
+keyframe at or before the media clock's playback point, or at the oldest retained
+one. The generated head is normally five seconds ahead of that point and is never
+used as the join point. The burst (five seconds by default, shared with producer
+pacing) covers the backward keyframe seek; after it each reader is paced at 1x with
+its own continuity counters.
 
-A confirmed pure live Pause freezes producer deadlines, retention, reader
-pacing and lag checks together. On Play the ring shifts the clock origin by
-the held duration and wakes producers and readers. A blocked live write
-gets a fresh stall window after resume. A receiver with learned idle timeouts
-can get one TS null packet per second while paused, between complete units.
-These packets never count as media progress. Generation cancellation still
-wakes frozen producers and readers. File and composited output do not freeze.
+A reader may fall `max_client_lag` (three seconds by default) behind playback, plus
+its initial keyframe seek; this does not depend on bitrate. When it falls further
+behind, or its position was evicted, it finishes the current PES unit, gets
+adaptation-only discontinuity markers for the PIDs seen so far and resumes at a
+playback keyframe. A video PES of length zero ends at the next packet watermark or
+at EOF, so a chunk boundary alone never triggers a jump. PCR, PTS and DTS stay
+unchanged. Long GOPs are accepted within the memory limit. The per-reader algorithm
+follows Kirakara-Show; see [NOTICE.md](NOTICE.md).
 
-## Bounds and diagnostics
+**Stalls and pause.** Writes wait on socket readiness on every platform. Each
+successful write resets the deadline; 15 seconds without progress end the read with
+`write_stall`. When the session confirms a pure live Pause, producer deadlines,
+retention, reader pacing and lag checks freeze together, and Play shifts the clock
+origin by the held time. A blocked write gets a fresh stall window after resume. For
+a receiver that is known to close idle connections, one TS null packet per second is
+sent between complete units while paused; it never counts as media progress.
+Cancellation still wakes frozen producers and readers. File and composited output do
+not freeze.
 
-The process allows four endpoint listeners. Each endpoint accepts at most 16
-connection tasks (including incomplete headers), and four simultaneous GETs.
-The fifth GET cancels the oldest GET and waits for its socket to close before
-starting the new one; no 409 is returned. HEAD uses no GET slot. Incomplete
-headers have separate limits of 12 per endpoint and four per source. New
-connections evict the oldest incomplete header when necessary, after waiting
-for its socket to close. An atomic phase transition prevents evicting a request
-that concurrently completed its header. No HTTP reply precedes a complete header.
+## Limits
 
-The default live ring has a 64 MiB byte cap and retains at least ten seconds of
-whole GOPs; configurable caps are at most 128 MiB. Chunk lookup is indexed;
-keyframe selection searches the bounded keyframe index. The ring never waits on an HTTP reader. If the
-required history/current GOP cannot fit, production explicitly fails with
-`LiveError::BufferLimit`, rather than retaining less history or growing memory.
-Session cancellation clears buffered data even if the producer still holds its
-`Arc`. A reader pins at most one complete PES unit (at most one ring byte cap)
-and copies one T3 chunk at a time, plus bounded chunk references and fixed PID
-tables. With four GETs, retained payload outside/inside a ring is bounded by
-five ring byte caps. T3's file/session quotas additionally bound disk use.
+| Limit | Value |
+| --- | --- |
+| Endpoints per process | 4 |
+| Connection tasks per endpoint, including incomplete headers | 16 |
+| Incomplete headers | 12 per endpoint, 4 per source |
+| Simultaneous GETs per endpoint | 4 |
+| Live ring | at least 10 seconds of whole GOPs, 64 MiB by default, at most 128 MiB |
 
-`subscribe()` returns bounded broadcast `HttpStageResult` events, carrying
-`DeviceContext`, generation, connection ID, monotonic elapsed time, status,
-result, written body bytes and disconnect reason. `http.first_byte` fires once
-per generation, immediately after the first successful body write; headers and
-HEAD do not count. T5 can apply this fact to AppState. Other stages cover GET,
-HEAD, mismatched peer, rejection, live jump, terminal byte count and disconnect.
-Live GET is recorded when its join point becomes available, before body bytes.
-GET/LiveJump carry `media_time_us` (T3 watermark relative to
-`live_start.timestamp_origin_us`) and the full `live_start: CastStart` basis.
-Source timestamp is origin + watermark; elapsed from source presentation start
-is origin + watermark - source_start_us (which can include the decode lead for
-B frames). T5 can rebase receiver-relative progress on these per-connection facts.
-No capability, URI, raw address or OS error text is retained.
+A fifth GET cancels the oldest one and starts after that socket has closed; there is
+no 409. HEAD uses no GET slot. A new connection evicts the oldest incomplete header
+when necessary, but never a request whose header completed at the same moment.
 
-`diagnostics()` exposes a 256-stage bounded snapshot with `dropped_stages`,
-aggregate byte/rejection/mismatch counters and current-generation
-`first_get_written`. A lagged event consumer can recover that fact from the
-snapshot. T7a owns persistence/export/redaction, outside T4.
+The ring never waits for a reader. If the required history and the current GOP do
+not fit, production fails with `LiveError::BufferLimit` instead of keeping less.
+Cancellation clears buffered data even while the producer still holds the stream. A
+reader pins at most one complete PES unit, so four GETs and the ring hold at most
+five ring capacities. The cast session's file quota bounds disk use.
 
-## Targeted verification
+## Events and facts
 
-From this checkout, using the native compiler environment:
+`subscribe()` returns a bounded broadcast of `HttpStageResult`: device context,
+generation, connection ID, endpoint uptime, status, result, written body bytes and
+disconnect reason. Stages cover the listener, GET, HEAD, peer mismatch, rejection,
+live jump, terminal byte count and disconnect. `http.first_byte` fires once per
+generation after the first successful body write; headers and HEAD do not count. A
+live GET is recorded when its join point is known, before any body byte.
+
+Live GET and jump events carry `media_time_us` and the full `CastStart`. The source
+timestamp is `timestamp_origin_us + media_time_us`; the time since presentation
+start is that value minus `source_start_us` and can include the decode lead of B
+frames.
+
+`diagnostics()` returns a snapshot of the last 256 stages with `dropped_stages`,
+byte, rejection and mismatch counters, and `first_get_written` and
+`delivery_complete` for the current generation. A subscriber that lagged can recover
+from it. For the session's decisions the endpoint also reports whether the receiver
+probes the end of a file before playing (`reads_file_tail`), how it reads a live URI
+(`live_consumption`), and, after `retire()`, whether a request for the withdrawn URI
+still arrives within 30 seconds. No capability, URI, raw address or OS error text is
+kept. Export and redaction belong to [diagnostics](../diagnostics/README.md).
+
+## Tests
+
+From the repository root, with the native compiler environment:
 
 ```text
-cargo fmt --manifest-path rust-runtime/Cargo.toml --check
-cargo clippy --manifest-path rust-runtime/Cargo.toml --locked --all-targets -- -D warnings
-cargo clippy --manifest-path rust-runtime/Cargo.toml --locked --all-targets --features native-host -- -D warnings
 cargo test --manifest-path rust-runtime/Cargo.toml --locked --features native-host --lib dlna::cast_http::
 ```
 
-The loopback tests exercise real socket backpressure, 3/10-second read pauses,
-the real 15-second stall timeout, a single large write whose progress renews
-the deadline beyond 15 seconds, Windows accepted sockets, HTTP range/header
-boundaries, concurrent readers, midstream joins/jumps, bounds and cancellation.
+The loopback tests use real sockets for backpressure, stalls, ranges, header limits,
+concurrent readers, joins, jumps, bounds and cancellation.
 
-Build a fresh schema-2 test companion in a private output directory with
-`xtask libav-companion --prefix <read-only native prefix> --out <owned output> --test`.
-On Windows, copy the selected prefix's `avcodec-63.dll`, `avformat-63.dll`,
-`avutil-61.dll` and `swresample-7.dll` beside the freshly built companion: the
-trusted loader requires a self-contained vendor directory, not PATH resolution.
-Set `BILIKARA_TEST_CAST_COMPANION` to that test DLL/library, then run:
+The companion tests need the schema-2 **test** companion, which has the fixture
+export. Build it into a private directory with
+`xtask libav-companion --prefix <native prefix> --out <owned output> --test`. On
+Windows copy `avcodec-63.dll`, `avformat-63.dll`, `avutil-61.dll` and
+`swresample-7.dll` from the prefix beside it: the loader does not search PATH. Set
+`BILIKARA_TEST_CAST_COMPANION` to the library, then run:
 
 ```text
 cargo test --manifest-path rust-runtime/Cargo.toml --locked --features native-host --lib dlna::cast_http::tests::companion:: -- --ignored --test-threads=1
 ```
 
-This reuses the companion's fixture export to make three real GOPs, serves
-T3-generated file TS, MP4 and live TS to loopback clients, and joins a second GET
-while generation is running. It checks PSI/IDR/PCR/counters and verifies
-lease/port cleanup. These tests do not qualify physical DLNA receivers or a
-different operating system.
-
-The additional default-burst companion regression repeats encoded H.264 samples
-to 30 seconds with 2-second GOPs and filler NALs (~7 Mbps source, ~15 Mbps TS).
-A GET at 1.5 seconds must start at the 0-second GOP, burst all buffered lead in
-one second, receive every subsequent byte, and never jump during normal reading.
+They serve real TS, MP4 and live TS to loopback clients and check joins, clocks,
+continuity and lease cleanup. They do not qualify a physical receiver or another
+operating system.
