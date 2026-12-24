@@ -315,7 +315,7 @@
   display: block;
 }
 
-.remote-access-password { font-size: var(--text-help); }
+.remote-access-password { font-size: var(--text-help); line-height: var(--text-help-line); }
 .remote-access-password > span { font-weight: 400; }
 
 .remote-access-card:not(.is-management-layout) :is(.remote-access-password, .remote-access-link, .remote-popover-url-link) {
@@ -357,7 +357,6 @@
   -webkit-touch-callout: default;
   max-width: 100%;
   color: var(--accent-text);
-  line-height: 1.35;
   text-decoration-line: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;

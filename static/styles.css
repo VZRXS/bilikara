@@ -486,7 +486,10 @@ p {
 }
 
 .selection-option-title {
+  font-size: var(--text-help);
   font-weight: 700;
+  line-height: var(--text-help-line);
+  overflow-wrap: anywhere;
 }
 
 .selection-option-meta {
@@ -726,6 +729,7 @@ p {
   margin-top: 6px;
   color: var(--red);
   font-size: var(--text-help);
+  line-height: var(--text-help-line);
 }
 
 #native-session-dismiss:not(.is-close-glyph) .close-icon,
@@ -1069,7 +1073,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   :root:lang(zh) #app-remote-hint { grid-column: 2; }
 }
 .internet-remote-share-actions .toolbar-button { font-family: var(--font-sans); }
-.internet-remote-local-link { display: block; min-width: 0; max-width: 100%; color: var(--accent-text); font-size: var(--remote-access-meta-font-size, 12px); line-height: 1.35; overflow-wrap: anywhere; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.internet-remote-local-link { display: block; min-width: 0; max-width: 100%; color: var(--accent-text); font-size: var(--remote-access-meta-font-size, 12px); line-height: var(--text-caption-line); overflow-wrap: anywhere; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .internet-remote-link-target { display: none; }
 .internet-remote-public-qr-wrap { width: 160px; height: 160px; }
 .internet-remote-public-qr-wrap .remote-qr-image { width: 100%; height: 100%; background: white; object-fit: contain; }
@@ -2013,15 +2017,6 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 
 .cache-data-reset-button {
   flex: 0 0 auto;
-  color: var(--danger-btn-color, var(--red));
-  background: var(--danger-btn-bg, rgba(177, 69, 69, 0.08));
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .cache-data-reset-button:hover {
-    background: var(--danger-btn-hover-bg, rgba(177, 69, 69, 0.14));
-    color: var(--danger-btn-color, var(--red));
-  }
 }
 
 .cache-panel-value {
@@ -2455,7 +2450,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   padding: 0 12px;
   overflow: hidden;
   border: var(--settings-panel-border);
-  border-radius: 12px;
+  border-radius: var(--host-control-radius);
   color: var(--ink);
   background: var(--settings-panel-bg);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
@@ -2696,38 +2691,14 @@ body.is-tauri-fullscreen-active {
   align-items: center;
   justify-content: center;
   padding: 24px;
+  /* A blurred backdrop is not cut by the round frame around it. */
+  border-radius: inherit;
   background: rgba(0, 0, 0, 0.48);
   backdrop-filter: blur(3px);
 }
 
 .split-playback-start-overlay.hidden {
   display: none;
-}
-
-.split-playback-start-button {
-  min-width: min(280px, 80%);
-  padding: 14px 24px;
-  border: 1px solid rgba(255, 255, 255, 0.34);
-  border-radius: 999px;
-  color: #fff;
-  background: rgba(28, 24, 22, 0.88);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.3);
-  font: inherit;
-  font-size: clamp(16px, 2vw, 24px);
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.split-playback-start-button:disabled {
-  cursor: wait;
-  opacity: 0.72;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .split-playback-start-button:not(:disabled):hover {
-    transform: translateY(-1px);
-    background: rgba(45, 38, 34, 0.94);
-  }
 }
 
 .player-delay-overlay {
@@ -5606,7 +5577,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 .presentation-panel-heading .presentation-panel-label-row > .cache-advanced-info { display: inline-flex; align-items: center; height: 24px; }
 .presentation-panel-heading .cache-panel-hint { margin: 4px 0 0; }
 .presentation-panel-heading .presentation-output-icon { margin-top: 4px; }
-.presentation-panel-heading > .presentation-output-switch { margin-top: 8px; }
+.presentation-panel-heading > .presentation-output-switch { margin-top: 7px; }
 /* A part of the menu that shows brings its own line; one that is away leaves none. */
 .presentation-target-section { position: relative; }
 .presentation-target-section::before {
@@ -5654,21 +5625,11 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   }
 }
 
+/* Track and thumb are the shared switch of ui-surfaces.css. */
 .presentation-output-switch {
   position: relative;
-  width: 48px;
-  height: 28px;
-  flex: 0 0 48px;
-  padding: 3px;
   border: 0;
-  border-radius: 999px;
-  background: rgba(109, 98, 88, 0.24);
   cursor: pointer;
-  transition: background 180ms ease, opacity 180ms ease;
-}
-
-.presentation-output-switch[aria-checked="true"] {
-  background: var(--accent);
 }
 
 .presentation-output-switch:disabled {
@@ -5678,20 +5639,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 
 .presentation-output-switch:disabled[aria-busy="true"] {
   cursor: wait;
-}
-
-.presentation-output-switch-thumb {
-  display: block;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: white;
-  box-shadow: 0 4px 12px rgba(88, 56, 30, 0.22);
-  transition: transform 180ms ease;
-}
-
-.presentation-output-switch[aria-checked="true"] .presentation-output-switch-thumb {
-  transform: translateX(20px);
 }
 
 .presentation-target-section {
@@ -6204,6 +6151,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 .developer-mode :is(.request-workspace, .search-card-surface) .search-result-cover .developer-reset-tag-button {
   right: 8px;
+  background: var(--danger-btn-strong-bg, rgba(177, 69, 69, 0.9));
 }
 
 .developer-mode :is(.request-workspace, .search-card-surface) .search-result-cover .developer-delete-entry-button {
@@ -6553,7 +6501,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 .blacklist-search-form input {
   min-width: 0;
-  height: 44px;
 }
 
 .blacklist-result-actions {
@@ -8652,7 +8599,7 @@ body {
 .maintenance-job-card p {
   margin: 0;
   color: var(--muted);
-  line-height: 1.65;
+  line-height: var(--text-body-line);
   overflow-wrap: anywhere;
 }
 
@@ -9104,8 +9051,34 @@ body[data-tauri-platform="windows"] .window-drag-region {
   outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
 }
+/* A top trigger without a chip around it is that surface itself. */
+.topbar .top-control-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: var(--host-control-height);
+  height: var(--host-control-height);
+  min-height: var(--host-control-height);
+  padding: 0;
+  border: var(--top-control-border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: none;
+  opacity: 1;
+  transform: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .topbar .top-control-button:not(:disabled):hover { border-color: var(--sync-button-hover-border); }
+}
+.topbar .top-control-button[aria-expanded="true"] { border-color: var(--sync-focus-border); }
+.topbar .top-control-button:not(:disabled):active {
+  background: var(--host-control-pressed-bg);
+  border-color: var(--sync-focus-border);
+}
 @media (prefers-reduced-motion: reduce) {
-  .topbar :is(.mode-control, .status-chip) { transition: none; }
+  .topbar :is(.mode-control, .status-chip, .top-control-button) { transition: none; }
 }
 
 .topbar .remote-mini-trigger,
@@ -10106,6 +10079,7 @@ body[data-tauri-platform="linux"] .app-shell {
   .audio-variant-button {
     min-height: 44px;
   }
+  .audio-variant-toggle { width: 44px; height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -11700,7 +11674,7 @@ body.is-presentation-stage-only #player-fullscreen-button {
   min-height: var(--host-control-height);
   align-items: center;
   justify-content: center;
-  border-radius: 11px;
+  border-radius: var(--host-control-radius);
   border: var(--settings-panel-border);
   background: var(--settings-panel-bg);
   color: var(--ink);
@@ -12591,7 +12565,7 @@ html .volume-adjust-popover::backdrop {
 @media (max-width: 340px) {
   .bbdown-login-qr { gap: 8px; }
   .bbdown-login-options { gap: 0; }
-  .bbdown-login-qr-details .bbdown-login-link { font-size: var(--text-caption); }
+  .bbdown-login-qr-details .bbdown-login-link { font-size: var(--text-caption); line-height: var(--text-caption-line); }
 }
 .bbdown-login-link[hidden] { display: none; }
 .bbdown-login-link[aria-busy="true"] { opacity: .55; cursor: wait; }

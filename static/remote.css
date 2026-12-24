@@ -375,7 +375,7 @@ h1 {
   gap: 8px;
   padding: 0 10px;
   border: var(--remote-menu-trigger-border);
-  border-radius: 12px;
+  border-radius: var(--remote-peer-action-radius);
   background: var(--remote-menu-trigger-bg);
   color: var(--remote-menu-trigger-color);
   box-shadow: none;
@@ -604,9 +604,9 @@ h1 {
 
 .remote-menu-section-title {
   color: var(--ink);
-  font-size: 16px;
+  font-size: var(--text-body);
   font-weight: 700;
-  line-height: 22px;
+  line-height: var(--text-body-line);
 }
 .remote-reconnect-button {
   min-width: 0;
@@ -2281,7 +2281,7 @@ textarea {
 .request-panel textarea {
   height: 72px;
   min-height: 72px;
-  line-height: 1.45;
+  line-height: var(--text-body-line);
 }
 
 input {
@@ -2562,13 +2562,10 @@ select:disabled {
 }
 .history-export-row[hidden] { display: none; }
 
-/* Native modal semantics; visual tokens match the existing Remote sheets. */
-.remote-past-names {
-  width:100%; min-width:0; max-width:100%; height:44px; box-sizing:border-box;
-  font:inherit; color:var(--ink); border:1px solid var(--line); border-radius:14px;
-  padding:0 12px; background:var(--panel);
-}
+/* Its look is the ordinary select's. */
+.remote-past-names { min-width: 0; max-width: 100%; }
 
+/* Native modal semantics; visual tokens match the existing Remote sheets. */
 .history-export-dialog {
   width: min(560px, calc(100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));
   max-height: calc(calc(var(--legacy-vh, 1vh) * 100) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height: calc(calc(var(--legacy-vh, 1dvh) * 100) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
@@ -3762,6 +3759,8 @@ body.remote-identity-modal-open {
   color: var(--muted);
   line-height: var(--text-body-line);
 }
+
+[data-room-error] { color: var(--danger-text, var(--accent)); font-size: var(--text-help); line-height: var(--text-help-line); }
 
 .remote-identity-form {
   display: grid;
@@ -5892,7 +5891,6 @@ button:active { transform: none !important; }
 .remote-request-tabs-viewport { position: relative; }
 .remote-lock-button, .remote-mute-button { display: inline-flex; align-items: center; justify-content: center; }
 .remote-lock-button svg, .remote-mute-button svg { flex: 0 0 auto; }
-.playback-dock-title { line-height: 1.4; }
 .playback-dock-marquee-text { padding-block: 0.12em; }
 @media (prefers-reduced-motion: reduce) {
   .binding-sheet-panel, .binding-sheet-backdrop { transition: none; }

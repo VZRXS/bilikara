@@ -101,11 +101,11 @@ body.is-cursor-hidden * {
   width: var(--presentation-action-collapsed-width);
   min-width: var(--presentation-action-collapsed-width);
   max-width: none;
-  min-height: 42px;
+  min-height: var(--host-control-height, 44px);
   padding: 0 12px;
   overflow: hidden;
   border: var(--settings-panel-border);
-  border-radius: 12px;
+  border-radius: var(--host-control-radius, 14px);
   color: var(--ink);
   background: var(--settings-panel-bg);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
@@ -156,7 +156,7 @@ body.is-cursor-hidden * {
   max-width: 0;
   overflow: hidden;
   opacity: 0;
-  font-size: 13px;
+  font-size: var(--text-help);
   line-height: 1;
   white-space: nowrap;
   transform: translateX(-4px);
@@ -268,11 +268,7 @@ body.is-cursor-hidden * {
     right: 10px;
   }
 
-  .presentation-output-exit {
-    min-height: 38px;
-    padding: 0 10px;
-  }
-
+  .presentation-output-exit { padding: 0 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

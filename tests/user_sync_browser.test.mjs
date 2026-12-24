@@ -191,6 +191,17 @@ test('desktop and Android share private sync settings, singer selection and mana
       await dialog.locator('input').fill('新名字');
       await dialog.getByText('确认',{exact:true}).click();
       await dialog.getByText('新名字',{exact:true}).waitFor();
+      // Deleting a cloud record cannot be undone: the button and its question say so.
+      const record=dialog.locator('.user-sync-row').filter({hasText:'新名字'});
+      assert.match(await record.getByText('删除',{exact:true}).getAttribute('class'),/action-destructive/);
+      assert.doesNotMatch(await record.getByText('改名',{exact:true}).getAttribute('class'),/action-destructive/);
+      await record.getByText('删除',{exact:true}).click();
+      assert.match(await dialog.getByText('确认',{exact:true}).getAttribute('class'),/action-destructive/);
+      await dialog.getByText('取消',{exact:true}).click();
+      await page.locator('#user-sync-clear').click();
+      assert.match(await dialog.getByText('确认',{exact:true}).getAttribute('class'),/action-destructive/);
+      await dialog.getByText('取消',{exact:true}).click();
+      await record.waitFor();
       const area=await dialog.boundingBox();
       assert.ok(area.x>=0 && area.y>=0 && area.x+area.width<=page.viewportSize().width);
       if(evidence && phone)await page.screenshot({path:path.join(evidence,'android-user-sync.png')});

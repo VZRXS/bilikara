@@ -53,10 +53,11 @@
 }
 /* The rules below complete text whose own rule names a size only. */
 :root :is(.section-tag, .gatcha-label, .cast-pipeline-label, .catalog-advanced summary, .internet-remote-duration-unit, #app-remote-hint > span,
+  .selection-option-meta, .binding-option-meta, .presentation-display-detail, .presentation-display-state,
   .stage-invite-url, #background-playback-label, #cast-dim-label, #cast-download-pacing-label, #cast-wifi-label) { line-height: var(--text-caption-line); }
-:root :is(.gatcha-desc, .backup-text, .result-pager-total, .queue-count, .history-export-field label) { line-height: var(--text-help-line); }
+:root :is(.gatcha-desc, .backup-text, .presentation-display-name, .result-pager-total, .queue-count, .history-export-field label) { line-height: var(--text-help-line); }
 :root :is(#android-account-title, #android-download-settings-title, #favlist-browse-title, #sources-follow-title, #user-sync-member-label, #user-sync-limit,
-  #android-remote-confirmation, #gatcha-favlist-sheet-text, .stage-invite-copy > p, .user-sync-dialog > label > span, .empty-state > p,
+  #android-remote-confirmation, #android-remote-status, #gatcha-favlist-sheet-text, .stage-invite-copy > p, .user-sync-dialog > label > span, .empty-state > p,
   .remote-identity-description, .remote-identity-summary) { line-height: var(--text-body-line); }
 :root[data-ui-client="remote"] :is(.gatcha-label, .gatcha-desc, #gatcha-login-notice) { line-height: var(--text-body-line); }
 :root .stage-invite-copy > h3 { font-size: var(--text-title); line-height: var(--text-title-line); }
@@ -559,7 +560,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 
 .cache-preview-switch,
-.cache-hires-switch {
+.cache-hires-switch,
+.presentation-output-switch {
   --cache-switch-width: 48px;
   --cache-switch-height: 30px;
   --cache-switch-thumb: 24px;
@@ -581,7 +583,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 
 .cache-preview-switch-thumb,
-.cache-hires-switch-thumb {
+.cache-hires-switch-thumb,
+.presentation-output-switch-thumb {
   width: var(--cache-switch-thumb);
   height: var(--cache-switch-thumb);
   border-radius: 999px;
@@ -592,13 +595,15 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 
 .cache-preview-field input:checked+.cache-preview-switch,
-.cache-hires-field input:checked+.cache-hires-switch {
+.cache-hires-field input:checked+.cache-hires-switch,
+.presentation-output-switch[aria-checked="true"] {
   background: var(--switch-checked-bg, var(--accent));
   box-shadow: var(--switch-checked-shadow, none);
 }
 
 .cache-preview-field input:checked+.cache-preview-switch .cache-preview-switch-thumb,
-.cache-hires-field input:checked+.cache-hires-switch .cache-hires-switch-thumb {
+.cache-hires-field input:checked+.cache-hires-switch .cache-hires-switch-thumb,
+.presentation-output-switch[aria-checked="true"] .presentation-output-switch-thumb {
   transform: translateX(var(--cache-switch-travel));
 }
 
@@ -2308,7 +2313,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
     #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
     .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
-    .critical-banner-region .banner-action):hover:not(:disabled) {
+    .critical-banner-region .banner-action:not(.action-destructive)):hover:not(:disabled) {
     transform: translateY(-1px);
     background: var(--host-control-hover-bg);
     border-color: var(--sync-button-hover-border);
@@ -2320,7 +2325,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root:not([data-ui-client="remote"]) :is(.tag-letter-button, .gatcha-scope-tag, .tag-browser-back, .android-settings-back,
   #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
   .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
-  .critical-banner-region .banner-action):active:not(:disabled) {
+  .critical-banner-region .banner-action:not(.action-destructive)):active:not(:disabled) {
   transform: none;
   background: var(--host-control-pressed-bg);
   border-color: var(--sync-focus-border);

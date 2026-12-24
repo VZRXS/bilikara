@@ -83,6 +83,9 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
     await page.locator('#network-status.is-pinned').waitFor();
     assert.match(await page.locator('#network-status-advice').innerText(), /Host 的热点/);
     assert.match(await page.locator('#network-status-readings').innerText(), /310 ms/);
+    const line = page.locator('#network-status-summary');
+    assert.match(await line.textContent(), /^↑1\.3 ↓[\d.]+ MiB\/s$/, 'one line with everything sent and received');
+    assert.ok(await line.evaluate(node => node.getBoundingClientRect().height <= 20 && node.scrollWidth <= node.clientWidth));
     const geometry = async () => {
       const result = await button.evaluate(node => {
         const box = node.getBoundingClientRect();
@@ -96,6 +99,21 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
       });
       assert.ok(result.width>=44 && result.height>=44 && result.inside, JSON.stringify(result));
       assert.deepEqual(result.overlaps, []);
+      // Shown only now and then, so the style checks of the page never meet it:
+      // the same surface as the menu beside it, and text from the common table.
+      const look = await page.evaluate(() => {
+        const surface = node => { const {height, borderRadius, borderTopWidth, backgroundColor} = getComputedStyle(node); return {height, borderRadius, borderTopWidth, backgroundColor}; };
+        const text = selector => { const {fontSize, fontWeight, color} = getComputedStyle(document.querySelector(selector)); return {fontSize, fontWeight, color}; };
+        return {button:surface(document.getElementById('network-status-button')), menu:surface(document.querySelector('.topbar .remote-mini-control')),
+          text:text('#network-status-summary'), label:text('.topbar .remote-mini-trigger .control-label')};
+      });
+      assert.deepEqual(look.button, look.menu);
+      // A poor network is red, in the color of every other warning.
+      if (poor) look.label.color = await page.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'var(--danger-btn-color)';
+        const {color} = getComputedStyle(probe); probe.remove(); return color;
+      });
+      assert.deepEqual(look.text, look.label);
     };
     const screenshot = async name => {
       const output = process.env.BILIKARA_TEST_NETWORK_SCREENSHOTS;
@@ -103,6 +121,14 @@ test('Host network preference, authorized byte counters, warning and toolbar geo
       if (output) await page.screenshot({path:path.join(output,name+'.png'),mask:[page.locator('#remote-mini-qr-image')]});
     };
     await geometry(); await screenshot('network-desktop');
+    // It looks like its neighbours, and its line stands inside it.
+    const look = await button.evaluate(node => {
+      const own = getComputedStyle(node), chip = getComputedStyle(document.getElementById('presentation-settings'));
+      const summary = document.getElementById('network-status-summary'), box = node.getBoundingClientRect(), text = summary.getBoundingClientRect();
+      return {same: ['borderTopLeftRadius', 'backgroundColor', 'opacity', 'transform'].filter(name => own[name] !== chip[name]),
+        rates: (summary.textContent.match(/[↑↓]/g) || []).length, inside: text.top >= box.top && text.bottom <= box.bottom && text.right <= box.right};
+    });
+    assert.deepEqual(look, {same: [], rates: 2, inside: true});
     await button.click();
     assert.equal(await button.getAttribute('aria-expanded'), 'false');
     await page.setViewportSize({width:700,height:650});

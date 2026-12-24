@@ -1955,6 +1955,7 @@ test('public Remote explains a live session change and forgets the room on expli
     await page.evaluate(lang => setLanguage(lang), lang);
     assert.equal(await form.locator('[data-room-error]').innerText(), reason);
   }
+  assert.equal(await form.locator('[data-room-error]').evaluate(n => getComputedStyle(n).fontSize + '/' + getComputedStyle(n).lineHeight), '14px/20px');
   await join();
   await page.evaluate(key => localStorage.setItem(key + '.other', localStorage.getItem(key)), key);
   await page.locator('#remote-menu-toggle').click();

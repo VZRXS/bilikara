@@ -828,7 +828,9 @@
     text(byId("ktv-host-session-error"),sameQr?t("cast.receiverError.qr_unchanged"):"");
     for(const [id,visible]of[["ktv-host-approve",s?.status==="approval_pending"],["ktv-host-reject",s?.status==="approval_pending"],["ktv-host-cancel",active()&&s?.status!=="approval_pending"]]){byId(id).hidden=!visible;byId(id).disabled=pending;}
     byId("ktv-host-cancel").parentElement.hidden=!active();
-    byId("ktv-host-approve").textContent=t(s?.kind==="resume"?"ktv.approveResume":connected||state.data?.media_output?.target==="purek"?"ktv.approveReplace":"ktv.approve");
+    // Allowing a scan while a receiver is connected ends that connection.
+    const replaces=s?.kind!=="resume"&&(connected||state.data?.media_output?.target==="purek"),approve=byId("ktv-host-approve");
+    approve.textContent=t(s?.kind==="resume"?"ktv.approveResume":replaces?"ktv.approveReplace":"ktv.approve");approve.classList.toggle("cast-primary",!replaces);approve.classList.toggle("action-destructive",replaces);
     byId("ktv-host-empty").hidden=mobile||assistance.devices.some(device=>device.scan_eligible===true)||active();
     const list=byId("ktv-host-devices"),existing=new Map([...list.children].map(n=>[n.dataset.connectionId,n]));list.hidden=mobile;
     for(const device of mobile?[]:assistance.devices){

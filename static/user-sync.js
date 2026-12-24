@@ -75,10 +75,10 @@
     byId("remote-names-close").click();
   });
 
-  function button(key, parent, action) {
+  function button(key, parent, action, destructive) {
     const el = document.createElement("button");
     el.type = "button";
-    el.className = "toolbar-button";
+    el.className = destructive ? "toolbar-button action-destructive" : "toolbar-button";
     el.dataset.i18n = "userSync." + key;
     el.textContent = tr(key);
     el.addEventListener("click", () => action(el));
@@ -169,15 +169,17 @@
     let input;
     if (name !== undefined) {
       input = document.createElement("input");
+      input.className = "host-text-input";
       input.value = name;
+      row.classList.add("is-renaming");
       label.appendChild(input);
       input.focus();
     }
+    button("cancel", row, render);
     button("confirm", row, el => guard(el, async () => {
       await submit(input && input.value);
       render();
-    }));
-    button("cancel", row, render);
+    }), question === "confirmDelete" || question === "confirmClear");
   }
   async function choose(singer, member) {
     const before = state.data.session_users_version;
@@ -228,7 +230,7 @@
           });
         } else {
           button("rename", row, () => edit(row, "rename", name => command("rename", {singer_id:item.singer_id, name}), item.display_name));
-          button("remove", row, () => edit(row, "confirmDelete", () => command("delete", {singer_id:item.singer_id})));
+          button("remove", row, () => edit(row, "confirmDelete", () => command("delete", {singer_id:item.singer_id})), true);
         }
       } else if (kind === "songs") {
         const singer = info.view.singers.find(s => s.singer_id === item.singer_id);

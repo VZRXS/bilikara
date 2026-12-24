@@ -215,7 +215,7 @@
                   </div>
                 </div>
                 <div class="internet-remote-actions">
-                  <button type="button" class="toolbar-button hidden" id="internet-remote-stop"
+                  <button type="button" class="toolbar-button action-destructive hidden" id="internet-remote-stop"
                     data-i18n="internetRemote.stop">关闭房间</button>
                   <button type="button" class="next-button action-primary" id="internet-remote-restart" disabled
                     data-i18n="internetRemote.create">创建房间</button>
@@ -253,7 +253,7 @@
             </div>
           </div>
         </div>
-        <button type="button" id="android-remote-switch" class="toolbar-button" hidden aria-haspopup="dialog"
+        <button type="button" id="android-remote-switch" class="toolbar-button top-control-button" hidden aria-haspopup="dialog"
           aria-controls="android-remote-dialog" data-i18n-aria-label="remoteMode.enter" aria-label="切换到 Remote">
           <svg class="global-action-icon" viewBox="0 0 24 24" aria-hidden="true">
             <symbol id="android-remote-mode-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -431,7 +431,7 @@
               </div>
               <div class="cache-panel-side">
                 <p class="cache-panel-hint cache-auto-clear-hint" data-i18n="service.autoClearHint">关闭服务后会自动清空</p>
-                <button type="button" class="toolbar-button cache-data-reset-button cache-clear-button" id="cache-clear-button" data-i18n="service.clearCache">清理缓存</button>
+                <button type="button" class="toolbar-button cache-data-reset-button cache-clear-button action-destructive" id="cache-clear-button" data-i18n="service.clearCache">清理缓存</button>
                 <p id="bbdown-status-row">
                   <span>Bilibili</span>
                   <button type="button" class="bbdown-login-badge is-unknown" id="bbdown-login-button">
@@ -542,7 +542,7 @@
           </div>
         </div>
         <div id="network-status" class="cache-contextual-info-region cache-advanced-info" hidden>
-          <button type="button" id="network-status-button" class="toolbar-button cache-advanced-info-button"
+          <button type="button" id="network-status-button" class="toolbar-button top-control-button cache-advanced-info-button"
             aria-expanded="false" aria-describedby="network-status-detail" aria-label="网络诊断" data-i18n-aria-label="network.title">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13h5l3-8 4 14 3-8 2 2h3"/></svg>
@@ -591,7 +591,7 @@
           <p class="backup-text" id="backup-text" data-i18n="backup.detected">检测到上次未完成的点歌列表</p>
         </div>
         <div class="backup-actions">
-          <button type="button" id="backup-action-button" class="banner-action"
+          <button type="button" id="backup-action-button" class="banner-action action-destructive"
             data-i18n="backup.clear">清空备份</button>
           <button type="button" id="dismiss-backup-button" class="banner-close" aria-label="关闭"
             data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
@@ -2270,7 +2270,7 @@
         <button type="button" id="developer-tag-reset-cancel" data-i18n="common.cancel" class="toolbar-button">取消</button>
         <button type="button" id="developer-tag-reset-delete-mid" data-i18n="developer.deleteByMid" class="toolbar-button danger-button action-destructive hidden">按 MID
           删除</button>
-        <button type="button" id="developer-tag-reset-confirm" data-i18n="developer.confirmReset" class="next-button">确认重置</button>
+        <button type="button" id="developer-tag-reset-confirm" data-i18n="developer.confirmReset" class="toolbar-button action-destructive">确认重置</button>
       </div>
     </div>
   </div>
@@ -2352,7 +2352,7 @@
           </div>
           <div class="cast-assistance-actions" id="cast-wait-actions" hidden>
             <button type="button" class="toolbar-button cast-action" id="cast-wait-reconnect" data-i18n="cast.retryNow"></button>
-            <button type="button" class="toolbar-button cast-action" id="cast-wait-disconnect" data-i18n="cast.disconnect"></button>
+            <button type="button" class="toolbar-button cast-action action-destructive" id="cast-wait-disconnect" data-i18n="cast.disconnect"></button>
           </div>
           <p id="cast-switch-status" role="status" hidden></p>
           <p id="cast-switch-warning" hidden></p>
@@ -2396,7 +2396,7 @@
         <div id="ktv-host-authorization" hidden>
           <p data-i18n="ktv.hostWechatHelp"></p>
           <button type="button" class="toolbar-button cast-action" id="ktv-host-load-authorization" data-i18n="ktv.loadAuthorization" hidden>获取官方授权链接</button>
-          <input id="ktv-host-authorization-url" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" hidden>
+          <input id="ktv-host-authorization-url" class="host-text-input" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" hidden>
           <button type="button" class="toolbar-button cast-action" id="ktv-host-copy-authorization" data-i18n="purek.authorize" hidden>复制微信授权链接</button>
         </div>
         <details class="disclosure-row cast-dlna-entry" id="cast-dlna-entry">
@@ -2506,9 +2506,9 @@
     <div class="selection-modal-head"><h2 id="user-sync-title" data-i18n="userSync.manage">管理账号记录</h2>
       <button type="button" class="banner-close" id="user-sync-close" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button></div>
     <label id="user-sync-member-label" hidden><span data-i18n="userSync.linkMember">关联本场成员</span>
-      <select id="user-sync-member"></select>
+      <select id="user-sync-member" class="host-text-input"></select>
     </label>
-    <select id="user-sync-category" aria-label="记录类别" data-i18n-aria-label="userSync.manage">
+    <select id="user-sync-category" class="host-text-input" aria-label="记录类别" data-i18n-aria-label="userSync.manage">
       <option value="singers" data-i18n="userSync.singers">点歌者</option>
       <option value="songs" data-i18n="userSync.songs">演唱记录</option>
       <option value="favlists" data-i18n="userSync.favlists">收藏夹</option>

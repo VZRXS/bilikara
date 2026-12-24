@@ -455,7 +455,6 @@ html[data-host-layout="portrait"] #binding-modal .selection-option {
   border-radius: 12px;
 }
 html[data-host-layout="portrait"] #binding-modal .selection-option input { width: 18px; height: 18px; margin: 0; }
-html[data-host-layout="portrait"] #binding-modal .selection-option-title { font-size: var(--text-help); line-height: var(--text-help-line); overflow-wrap: anywhere; }
 html[data-host-layout="portrait"] #binding-modal .selection-option-meta { font-size: var(--text-caption); margin-top: 2px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-actions { padding-top: 12px; margin-top: 12px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-actions button { min-height: 44px; min-width: 44px; }
@@ -937,16 +936,6 @@ html[data-host-layout="portrait"][data-host-page="playback"] .app-shell[data-sta
 }
 html[data-host-layout="portrait"] .player-panel > :is(.audio-variant-anchor, .presentation-host-controls) { flex: none; }
 html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
-#android-remote-switch:not([hidden]) {
-  border: var(--top-control-border);
-  border-radius: 11px;
-  background: var(--panel);
-  display: inline-grid; place-items: center; width: 44px; min-width: 44px; height: 44px; padding: 0;
-}
-@media (hover: hover) and (pointer: fine) {
-  #android-remote-switch:not([hidden]):hover { background: var(--btn-secondary-bg); }
-}
-#android-remote-switch:not([hidden]):active { background: var(--btn-secondary-bg); }
 #android-remote-switch svg { display: block; width: 24px; height: 24px; }
 #android-remote-switch[hidden], #android-remote-dialog [hidden], #cast-recovery-dialog [hidden] { display: none; }
 #android-remote-dialog, #cast-recovery-dialog {
@@ -1008,7 +997,8 @@ html[data-host-layout="portrait"] .bbdown-login-badge.is-logged:focus-visible .b
 @media (hover: hover) and (pointer: fine) {
   html[data-host-layout="portrait"] .bbdown-login-badge.is-logged:hover .bbdown-login-label { opacity: 1; }
 }
-html[data-host-layout="portrait"] .bbdown-login-badge[data-logout-armed="true"] { color: var(--red); background: var(--danger-btn-bg); }
+/* The second tap logs out, on phones and tablets alike. */
+.bbdown-login-badge[data-logout-armed="true"] { color: var(--danger-btn-color, var(--red)); background: var(--danger-btn-bg); }
 html[data-host-layout="portrait"] .settings-workspace-head { display: flex; align-items: center; gap: 12px; }
 /* The phone Settings page keeps its own back-and-title header. */
 html[data-host-layout="portrait"] .settings-find { display: none; }
@@ -1040,7 +1030,7 @@ html[data-host-layout="portrait"][lang="ja"] [data-android-page="users"] > .andr
 }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) #android-fullscreen-remote-button {
   border: var(--settings-panel-border);
-  border-radius: 12px;
+  border-radius: var(--host-control-radius);
   color: var(--ink);
   background: var(--settings-panel-bg);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);

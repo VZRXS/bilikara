@@ -70,7 +70,7 @@ body {
   color: var(--muted);
   font-size: 12px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 16px;
   text-align: left;
   overflow-wrap: anywhere;
 }
