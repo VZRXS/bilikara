@@ -1,11 +1,10 @@
 # 给 Worker 开发代理的 TURN 接入任务
 
-需要修改独立的 `kevinx96/bilikara-internet-remote-worker`，不是在 Host 设置里添加一个 STUN/TURN 开关。
-当前应用已经接收信令服务下发的 `ice.config`，并由 ICE 自动选择直连或中继。
-Worker 目前负责房间和信令，缺少的是向 TURN 服务签发、下发有期限凭据的实现。
-以下 prompt 可以直接交给在该 Worker 仓库工作的开发代理。
+信令 Worker 在独立的私有仓库 `bilikara-internet-remote-worker`，它负责房间和信令，还没有 TURN 支持。
+应用已经接收信令服务下发的 `ice.config`，由 ICE 自动选择直连或中继，因此不需要在 Host 设置里增加 STUN/TURN 开关。
+缺少的是 Worker 向 TURN 服务签发并下发有期限凭据的实现。以下 prompt 可以直接交给在该仓库工作的开发代理。
 
-这份文档不是部署记录。修改 Worker 代码后，还需要管理员建立 TURN 服务、配置服务端 secret，并实际部署。
+修改 Worker 代码后，还需要管理员建立 TURN 服务、配置服务端 secret 并实际部署。
 只改 Worker 而没有可用的 TURN 服务和凭据，仍不能穿过 AP 隔离。
 
 ## 可直接复制的 prompt
@@ -33,6 +32,7 @@ Worker 目前负责房间和信令，缺少的是向 TURN 服务签发、下发�
   例如 stun:stun.cloudflare.com:3478、turn:turn.cloudflare.com:3478?transport=udp、
   turn:turn.cloudflare.com:3478?transport=tcp、turns:turn.cloudflare.com:443?transport=tcp。
   过滤浏览器不支持的端口，不添加公共免鉴权 TURN。
+  Android App 内的公网 Remote 只接受 443、3478、5349 端口的 TCP/TLS 中继，至少保留其中一个。
 
 二、在现有已鉴别 WebSocket 上下发，兼容应用当前协议
 
@@ -59,14 +59,18 @@ Worker 目前负责房间和信令，缺少的是向 TURN 服务签发、下发�
 - 不带 from。payload 不得新增 ttl、iceServers、credentialType 等键。
   expires_at 是配置的保守缓存截止时刻：接收时剩余 30–600 秒，建议 300 秒，
   并且不晚于房间截止和底层凭据的保守截止时刻。
-  payload 至多 16 KiB，至多 4 个 server、合计 8 个 URL；urls 必须为非空数组。
+  客户端在截止前 5 秒起视为过期，过期后建立新 peer 会失败，不会退回 STUN。
+  payload 至多 16 KiB，至多 4 个 server、合计 8 个 URL，每个 URL 至多 512 字符；urls 必须为非空数组。
+  只接受 stun:、turn:、turns:，不接受 stuns:；stun: 不带 transport 参数，turns: 不能是 transport=udp。
   STUN 条目不带 username/credential；TURN 的两个字段各 1–256 字符，不含空白或控制字符。
+  任何一项不符合，客户端会拒绝整份配置并终止该次协商。
 - 只有通过现有 role、room、bearer hash、Origin、peer 和容量检查的 socket 才能得到配置。
   Remote 的 bootstrap 使用现有 join bearer；不要把房间密码交给 Worker，也不要把 Host bearer 交给 Remote。
   密码是在 DataChannel 建立后验证的，因此 bearer 持有人在密码验证前可能消耗中继资源，必须限流。
-- Host 必须先收到有效配置，才能收到会触发 createPeer 的 peer.join；Remote 必须先收到配置，才能收到 offer。
+- 客户端每次新建信令 WebSocket 都会清除旧配置，所以重连后的 socket 必须重新收到配置。
+- Host 必须先收到有效配置，才能收到会触发 createPeer 的 peer.join（字段 peer_id）；Remote 必须先收到配置，才能收到 offer。
   特别覆盖 Remote 刚升级 socket 时 Host 立即发 offer、已有 Host 配置缓存过期后新 Remote 加入的竞态。
-  在连接具备配置前，不要提前广播 presence 或向它转发 offer；必要的等待按 peer 有界管理。
+  在连接具备配置前，不要提前发送 peer.join、host.join 或向它转发 offer；必要的等待按 peer 有界管理。
 - 不能把 peer 发来的 ice.config 当作服务配置。保持 parseSignal 白名单，服务端保留该 type 的唯一发送权。
 - TURN 已启用但签发/验证失败时，向相关 socket 明确发送 {"type":"ice.config","payload":null}，
   阻止该次协商并有界关闭/失败；不能靠省略消息让新客户端悄悄使用默认 STUN。
@@ -84,7 +88,7 @@ Worker 目前负责房间和信令，缺少的是向 TURN 服务签发、下发�
   DO hibernation/wakeup 后仍维持预算；不要把明文长期 API token 或短期凭据存进 socket attachment/日志。
 - 必须区分“配置缓存 300 秒”和“实际 TURN allocation 可以维持多久”。
   Cloudflare 可能在底层凭据过期后断开 allocation；只发 300 秒凭据会让长 KTV 会话几分钟后断开。
-  当前房间最长 24 小时，小于 Cloudflare 的 48 小时凭据上限。计算 provider TTL 时覆盖房间剩余寿命，
+  房间最长 24 小时，小于 Cloudflare 的 48 小时凭据上限。计算 provider TTL 时覆盖房间剩余寿命，
   扣除有界网络/时钟余量，且不越过房间期限；对剩余不足客户端最小有效窗口的房间拒绝新签发。
   另以最多 300 秒的保守 expires_at 下发配置。有效底层凭据可在同一作用域内复用，
   不需要为了更新配置缓存时间重复调用 provider。管理员若限制更短 TTL，必须明确长会话的续期/重连设计，

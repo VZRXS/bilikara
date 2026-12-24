@@ -1,240 +1,201 @@
-# T7a session diagnostic contract (schema 1)
+# Cast session trace
 
-`SessionTrace` is an independent per-session service. It does not own playback,
-run self-tests, change AppState, log inputs, or start background tasks. T5/T8
-retain it and await their admitted workers before calling `finish(cancelled)`.
-T8 supplies environment, samples, S0–S7 completion/skip status and user answers.
-Unknown facts remain JSON `null`; missing measurements are never success.
+`SessionTrace` collects the facts of one cast session or one compatibility test. It
+does not own playback, change AppState, log its inputs or start background tasks. The
+[cast session](../../../../docs/cast-media-output.md#诊断) and its self-test feed it and
+join their workers before calling `finish(cancelled)`. Unknown facts are JSON `null`; a
+missing measurement is never a success.
 
-## next integration boundary
+## Report
 
-The collector and its T2/T4/T9 adapters are ported from bilikara `b49e1ae`.
-They coexist with next's `native_host/purek/trace.rs` until the owning Host
-session is switched. `Report::artifact` is an explicit Rust assembly entry;
-the current Host diagnostic endpoint does not automatically include this trace.
-The `cast_platform` network facts are closed DTOs only at this boundary;
-platform collection and selection of the active report remain caller work.
+`report().json()` returns
+`{ "diagnostics": { "cast": ..., "cast_self_test": ... } }`. `cast` has
+`schema_version` 1 and `cast_self_test` has `schema_version` 2. `report().text()` is
+the readable summary. `report().artifact(&DiagnosticRequest)` adds
+`diagnostics.cast.json` and `diagnostics.cast.txt` to the diagnostic ZIP. The
+attachment can only be an immutable `Report`, never JSON from a page.
 
 ## Collection
 
-1. Construct `SessionTrace::new(platform, target_kind, app_version, os_version)`.
-   Entropy failure is explicit. Platform/target are enums. Version inputs accept
-   only one to three numeric components and optional known release channels
-   (`preview`, `alpha`, `beta`, `rc` plus a number); no IP/build/user/path text.
-2. `begin_connection()` returns the connection attempt ID. In discovery's live
-   callback forward each `DiscoveryUpdate` to `discovery(id, &update)`.
-   `StagesDropped(n)` is cumulative per scan; repeated counts are not summed.
-   Live `Stage` records still arrive after T2's returned stage buffer fills.
-   `discovery_facts` supplies scan duration and before/after target presence.
-   T8 must establish target identity using its admitted device/UDN evidence,
-   then call `discovery_target_facts` alongside `discovery_facts` on the same
-   connection. Pass T9's target context and only the T2 contexts explicitly
-   matched before/after authorization. The report retains three session-HMAC
+1. `SessionTrace::new(platform, target_kind, app_version, os_version)` fails when the
+   system gives no entropy. A version may hold one to three numeric components and
+   optionally `preview`, `alpha`, `beta` or `rc` with a number; anything else is
+   dropped.
+2. `begin_connection()` returns the ID of a connection attempt. Forward each
+   `DiscoveryUpdate` to `discovery(id, &update)`. `StagesDropped(n)` is cumulative per
+   scan. `discovery_facts` takes the scan duration and whether the target was present
+   before and after authorization.
+3. `discovery_target_facts` takes the target's context and only those discovered
+   contexts that the caller has matched by device identity. The trace stores three
    cross-references (`target_device_key`, `matched_before_device_key`,
-   `matched_after_device_key`); unmatched/unknown contexts stay null. This API
-   records caller evidence, never infers a match from unrelated salted keys or
-   merges device projections. T8 acceptance must check before/after presence
-   booleans and these cross-references agree, including absent/unknown matches.
-3. Forward T9 `PureKOperation.stages` via `record_purek_operation`, or each
-   `PhaseResult` via `purek`. Parse, resolution, route, pre-auth description,
-   registration, confirmation, announcement, health and revoke remain distinct.
-   Pre/post service summaries retain known service kinds/version, and re-key
-   unknown service digests. QR fields retain presence/count/class facts only.
-4. Call `renderer(&renderer)` on discovered or QR-directed descriptions. This
-   retains route/address-class/subnet facts and bounded metadata projections.
-5. `begin_output(context, config)` returns a separate output ID. Forward T2
-   control results using `record_operation(connection, Some(output), &op)`.
-   Call `capabilities` with the query state and returned sink list; only MIME
-   categories are retained. Report transport/position results through both the
-   ordinary operation adapter (status/duration) and `transport` (typed values).
-6. Capture `trace.elapsed()` immediately before endpoint bind. Feed its initial
-   listener record once, then subscribe **before publication**. Await
-   `receive_http(output, endpoint_origin, receiver, cancel)` in the owning worker,
-   or forward events via `http_at(output, session_completion_offset, &event)`.
-   The approximate pre-bind origin is for session ordering, not a first-byte
-   latency benchmark. `HttpStageResult.elapsed` is endpoint uptime, not request
-   duration; it is exported as `facts.endpoint_elapsed_ms`, with duration `null`.
-   On cancellation the receiver continues collecting for up to 500ms, ending
-   earlier on sender close, so late terminal BytesWritten/Disconnect survive.
-   T5/T8 must concurrently shut down the endpoint, await the receiver, and only
-   then complete the cell/finish the report. The deadline is shared, so traffic
-   cannot extend the grace indefinitely; shutdown exceeding 500ms may still
-   lose late events. Closing the sender after endpoint shutdown is preferred.
-   The receiver counts broadcast lag throughout shutdown.
-   Do not replay an endpoint snapshot already ingested through the subscription.
-7. Use `first_ts_packet`, `failure`, `sample`, `environment`, `self_test_step`,
-   `observations` and `complete_output` for facts owned by the media/T8 worker.
-   Complete a cell before starting the next. Five unique cells are retained
-   independently of the current/previous ordinary output pair. Completed-cell
-   timing is frozen; later cells cannot turn an earlier result into a timeout.
-8. `report().json()` returns `{ "diagnostics": { "cast": ..., "cast_self_test": ... } }`.
-   Both sections have `schema_version: 1`. `report().text()` returns the safe
-   readable summary. `report().artifact(&DiagnosticRequest)` uses the existing
-   artifact assembler and adds `diagnostics.cast.json` and `diagnostics.cast.txt`
-   to the ZIP. The cast attachment can only be supplied as an immutable `Report`,
-   never arbitrary frontend JSON. T5 will connect the active session later.
+   `matched_after_device_key`) and never infers a match itself. An unknown match stays
+   null.
+4. Pure K phases arrive through `record_purek_operation` or `purek`. Parsing,
+   resolution, route, description, registration, confirmation, announcement, health and
+   revocation stay separate. Services keep their known kind and version; unknown ones
+   get a digest. QR fields keep presence, length and address class only.
+5. `renderer(&renderer)` stores route, address class, subnet relation and bounded
+   metadata of a device.
+6. `begin_output(context, config)` returns an output ID. Send control results through
+   `record_operation(connection, Some(output), &op)`, the typed transport state through
+   `transport`, and the GetProtocolInfo result through `capabilities`, which keeps MIME
+   categories only.
+7. Subscribe to the endpoint before publishing. Feed its first listener record once,
+   then every event through `http_at(output, completion_offset, &event)` and broadcast
+   lag through `lagged(n)`. Never replay a snapshot that already arrived through the
+   subscription. Shut the endpoint down and drain the receiver before completing the
+   output, so that late byte counts and disconnects are kept. Endpoint uptime is
+   exported as `facts.endpoint_elapsed_ms`; it is not a request duration.
+8. `first_ts_packet`, `failure`, `sample`, `environment`, `self_test_step`,
+   `observations`, `receiver_end` and `complete_output` record what the media worker and
+   the self-test know. Complete a test cell before starting the next: its timing is
+   frozen, so a later cell cannot turn an earlier result into a timeout.
 
-Batch operations and live callbacks are **alternative** ingestion paths. Never
-ingest the same T2 operation twice. T2 lacks absolute timestamps: the batch
-adapter reconstructs sequential completions from durations, while live callers
-may use `record_stage_at` for measured completion offsets. `purek` records receipt
-offsets and preserves each operation duration. Events sort by completion offset,
-then a locked sequence number. Distinct `device_key`s stay distinct: callers must
-not assume a location-derived key equals a USN-derived key for one device.
+Use either the live callback or the batch adapter for an operation, never both. Control
+stages have no absolute time: `record_operation` reconstructs sequential completions
+from durations, while live callers may use `record_stage_at`. Events are sorted by
+completion offset, then by sequence number.
 
-## Bounds and loss
+## Limits and losses
 
-The event buffer retains the first 512 events by default (configurable 0–4096),
-counting omissions in `dropped_stages`, like T2's returned stage retention.
-It also retains 128 device projections, six connection summaries, two output
-summaries, five matrix cells, 24 actions/output, 16 disconnects/output, 32
-transport states/output, 32 interface classes and eight unique S0–S7 results.
-The last 32 output summaries retain entry and exit causes, preparation facts,
-16 trailing polls, 32 numbered end decisions and 16 EOF gap states per output.
-A reconnect archives the last two summaries alongside the session evidence.
-Problem markers contain only elapsed milliseconds, output ID and playback
-generation. The session retains the last 32 markers.
-Known MIME classes are a fixed enum set. Counters saturate. Output aggregate
-counts and final classification continue updating even when stage retention
-fills. Source-buffer omissions and broadcast lag are distinct fields
-`source_dropped_stages` and `delivery_lagged_stages`; they do not claim that live
-events were lost when T2 merely omitted them from its return value.
-`dropped_device_observations` counts omitted observations;
-`dropped_devices` counts distinct omitted device HMACs, deduplicated with a
-4096-key bound. If that tracking set overflows, the exact count is unknown and
-`dropped_devices` becomes null; `dropped_devices_lower_bound` remains 4097.
-Repeated observations never inflate the distinct count. Stored device
-projections still have their separate 128-device limit.
+| Kept | Limit |
+| --- | --- |
+| Events | the first 512, configurable up to 4096 |
+| Devices | 128 |
+| Connections | the last 6 |
+| Full outputs | the current and the previous one |
+| Output summaries | the last 32, each with 16 trailing polls, 32 end decisions and 16 states after EOF |
+| Test cells | 6, independent of the ordinary outputs |
+| Per output | 24 actions, 16 disconnects, 32 transport states |
+| Previous sessions | 3, each with its last 20 stages and last two output summaries |
+| Problem markers | the last 32: elapsed time, output ID and playback generation only |
+| Interface kinds, test steps | 32, and one result each for S0 to S7 |
+
+Counters saturate. Aggregates and the classification of an output go on after event
+retention is full.
+
+- `dropped_stages`: events beyond the retention limit.
+- `source_dropped_stages`: stages that discovery or control left out of its return
+  value. Live events may still have arrived.
+- `delivery_lagged_stages`: endpoint events lost to broadcast lag.
+- `dropped_device_observations` counts omitted observations and `dropped_devices` the
+  distinct devices, deduplicated up to 4096 keys. Above that the exact number is unknown:
+  `dropped_devices` becomes null and `dropped_devices_lower_bound` stays 4097.
 
 ## Privacy
 
-Receiver device keys (including URL-derived keys without USN) and UDN digests
-use domain-separated HMAC-SHA256 with one 32-byte OS-random key held in memory
-for the Host process. The first 16 bytes identify an entry across traces and
-exports until restart. Pure K uses the description location and canonical UDN
-as inputs independently of its per-pairing operational keys. Unknown services
-and free-form metadata use a separate random key per trace. Neither key is
-persisted or exported. The HMAC primitive has an RFC 4231 test vector.
+Device keys (including URL-derived keys of devices without USN) and UDN digests are
+HMAC-SHA256 values under one random 32-byte key that lives in memory for the Host
+process. The first 16 bytes identify a device across traces and exports until restart.
+Pure K uses the description location and the canonical UDN as input, independent of the
+keys of a pairing. Unknown services and free text use a separate random key per trace.
+Domains keep the namespaces apart. No key is stored or exported.
 
-Before identification or hashing, manufacturer/modelName/modelDescription and
-SERVER discard Unicode Cc controls and Cf format characters (including
-RLO/LRO, ZWJ/ZWSP and BOM) and truncate to 256 Unicode characters; friendlyName
-uses the stricter 64-character limit. T1/UI text is untouched. The existing
-metadata fields still contain only `{digest, characters, truncated,
-controls_removed}`. Device `identification` adds the approved readable S1
-projection, in JSON and the text/ZIP summary:
+Before identification or hashing, manufacturer, model name, model description and
+SERVER lose Unicode control and format characters and are cut to 256 characters, the
+friendly name to 64. The texts shown in the app are not changed. Metadata fields contain
+only `{digest, characters, truncated, controls_removed}`. The readable part of a device
+is `identification`:
 
-| Field | Export and purpose |
+| Field | Content |
 | --- | --- |
-| `identification.brands` | Fixed normalized whitelist names, or `["unknown"]`. Only manufacturer, modelName and SERVER provide product evidence. Room names and free-form modelDescription do not influence brands or receiver classification. |
-| `identification.brand_matches` | Fixed `{field, rule}` enum pairs for those three product sources only. Shows which source matched which approved rule, without echoing its text. |
-| `identification.model` | Conservative ASCII model projection, at most 48 characters. Keeps known public product words/brands and short uppercase product codes containing both letters and digits (at most four leading letters), plus the explicit public `MiTV-` prefix followed by such a code. Repeated aliases of one brand are emitted once. Whitespace becomes spaces and is compressed; other words, bare numbers, invalid characters and suspicious atoms become `*`. Empty input is `unknown`. |
-| `identification.server_products` | Known canonical product/stack names and optional main version only; e.g. `{name:"Platinum",major:1}`. Linux always has `major:null`. Unknown products/extra text are omitted; no match gives `{name:"unknown",major:null}`. |
-| `identification.rules` | Boolean/enum evidence: `is_purek_room`, `is_lebo_receiver`, `has_avtransport`, `has_rendering_control`, `declares_ts` and `server_stack`. Brand-based flags use only manufacturer/modelName/SERVER; service/capability facts use structured observations. Unknown facts stay null; a truncated service list cannot prove absence. |
-| `friendly_name` | Session HMAC, length and truncation/control flags only. Never exports original or sanitized room/store/user text, and never participates in brand/stack matches or classification. |
-| `manufacturer`, `model_name`, `model_description`, `server` | Retain bounded HMAC metadata for correlation, not raw text. Readable facts are exclusively in `identification`. |
+| `brands` | Names from a fixed whitelist, or `["unknown"]`. |
+| `brand_matches` | `{field, rule}` pairs: which of manufacturer, model name or SERVER matched which rule, without its text. |
+| `model` | A cautious ASCII projection of at most 48 characters; see below. |
+| `server_products` | Known product or stack names with the main version, e.g. `{name:"Platinum",major:1}`. Linux never has a version. Unknown products are omitted. |
+| `rules` | `is_purek_room`, `is_lebo_receiver`, `has_avtransport`, `has_rendering_control`, `declares_ts`, `server_stack`. |
 
-The single extensible whitelist is the `RULES` table in `identification.rs`:
-normalized name, public display name, aliases and brand/stack/system kind.
-`chunk`/`ChunK` (including the whole word in `chunk.cn`) normalize to `purek`.
-Matching ignores case and requires whole words for Latin spellings; explicit
-Chinese spellings may adjoin Chinese prose, while a Latin suffix (e.g. K in
-纯K) still has a word boundary. No generic substring guessing is used.
-SERVER version parsing permits at most three digits immediately following a
-known product and `/`; minor/build versions, hostnames and arbitrary suffixes
-are discarded. Linux kernel versions are never retained.
+- Only manufacturer, model name and SERVER are product evidence. The friendly name can
+  hold a room, shop or user name: neither it nor the free model description influences
+  brands or rules, and only their metadata digests are exported.
+- Service and capability facts come from structured observations. Unknown facts stay
+  null, a truncated service list proves no absence, and a failed or missing
+  GetProtocolInfo query does not make `declares_ts` false.
+- The whitelist is the `RULES` table in `identification.rs`. Matching ignores case and
+  needs whole words for Latin spellings; Chinese spellings may adjoin Chinese text. A
+  SERVER version has at most three digits directly after a known product and `/`.
+- Brand rules are diagnostic evidence, not admission policy. `vendor_class` is kept
+  beside them.
 
-Model atoms with six consecutive digits, eight consecutive hex digits, a
-UUID/MAC/IP shape, sensitive labels, oversized words or recognizable encoded
-payloads are replaced by `*`. Sensitive labels also suppress the next value.
-IPv4-shaped sequences use any of `-._` as separators, including mixed separators
-and sequences glued to product prefixes (`KD-192-168-1-5`, `IP192-168-31-86`).
-This check runs before the `MiTV-` exception, which never bypasses privacy masks.
-Path/URL/email, percent-encoding and key/value syntax suppress the entire model
-field so isolated path or room-value components cannot survive. Unknown ordinary
-words are masked rather than treating arbitrary usernames as public model names.
-Only ASCII letters/digits, `-._` and spaces (plus the `*` redaction marker) remain.
-The original device name and metadata are never logged. Brand/stack labels are
-fixed vocabulary, not evidence that a raw model or description was safe to echo.
+`model` keeps public product words, one name per brand, short uppercase product codes
+with letters and digits (at most four leading letters) and `MiTV-` followed by such a
+code. Every other word, including a bare number, becomes `*`; empty input is `unknown`.
+Masking comes first and applies to `MiTV-` too: six digits in a row, eight hexadecimal
+digits, address, UUID or MAC shapes (also with `-`, `.` or `_` and glued to a prefix),
+sensitive labels and the word after them, words over 24 characters and decodable
+payloads. Path, URL, e-mail, percent-encoding or key/value syntax masks the whole field.
 
-Short codes such as `A12345` and `K8812` remain readable because they are also
-ordinary public model identifiers needed to distinguish receiver behavior. The
-conservative syntax cannot distinguish such a model from a room/asset code with
-the same spelling. This exception applies only to modelName, never friendlyName;
-six-digit runs, eight-digit hex runs, address/UUID/MAC shapes, sensitive labels
-and encoded payloads still mask the atom. This is a diagnostic product-code
-projection, not a general sanitizer for arbitrary private text.
+Short codes such as `A12345` stay readable, because they are ordinary model names. The
+syntax cannot tell such a code from a room or asset number with the same spelling. This
+exception applies to the model name only. It is not a general sanitizer for private text.
 
-Service-presence facts come from the renderer/T9 service summary or explicit
-capability observations. `declares_ts` describes an actual reported sink list;
-failed/not-yet-queried capabilities do not become false. Brand rules remain
-diagnostic evidence, not admission policy. Existing `vendor_class` is preserved
-independently, so whitelist evidence can reveal gaps in T1's classification.
+## Classification of an output
 
-## Result interpretation and upstream gaps
+The first matching row wins. A confirmed `receiver_end` comes before all of them
+(`natural_end`, `receiver_stalled`, `receiver_lost` or `transport_stopped`).
 
-Priority follows the plan/next trace: preparation → control → pipeline →
-before-play/starting → not-requested → zero-delivery → stopped →
-delivered-unverified. No GET produces `cast_not_requested` only 10 seconds after
-a successful Play; GET without body delivery produces `cast_no_delivery` only
-after 10 seconds. Rejections are `cast_request_rejected`. Stop failure is kept
-with status/Fault/disposition, but never becomes an output control failure.
-Ignored/retrying failures do not override successful fallback actions. Terminal
-T4 write-stall/peer-close/read/write failure maps to `cast_interrupted`; normal
-EOF, cancellation and publication replacement do not prove receiver failure.
-`write_error` is **not** relabeled `reset`, because T4 exposes no reset subtype.
+| `stage` | When | `code` |
+| --- | --- | --- |
+| `skipped` | A test cell was not run | none |
+| `media_preparation` | Codec, preparation or companion failure before media existed | `cast_media_unsupported_codec`, `cast_media_prepare_failed`, `cast_backend_unavailable` |
+| `control` | The last applied SetAVTransportURI or Play failed | the control code |
+| `media_pipeline` | The pipeline failed later | `cast_media_pipeline_failed` |
+| `starting`, `before_play` | Play has not succeeded yet, or never did | none |
+| `not_requested` | No request; the code appears 10 seconds after Play | `cast_not_requested` |
+| `request_rejected_or_interrupted` | A request, but no media byte | `cast_request_rejected`, or `cast_no_delivery` 10 seconds after the first GET |
+| `transport_stopped` | Write stall, peer close, read or write failure | `cast_interrupted` |
+| `delivered_unverified` | Media was written | none |
 
-`media_time_us` is retained unchanged as a **DTS watermark**, with its full
-`live_start` basis; it is not PTS and may lead presentation by about 66.7 ms.
-No synthetic correction is added. T4 emits first-byte once per generation and
-byte counts at connection completion. Before completion, `bytes_written` is a
-lower bound using the first successful write; terminal counts replace that
-bound without double-counting the first write. `bytes_observed_ms` is receipt of the
-terminal byte-count event, **not** the last successful write. Range request
-counts, peer /24 relationship, actual last-write time and maximum simultaneous
-GETs/preemptions are `null` until T8 supplies measurements via `RequestObservations`.
-T4's `peer_mismatch` supports only a mismatch count. `header_preempted` counts
-header-slot eviction only. T4 currently cannot
-distinguish GET preemption from other replacement using its exposed facts.
-These gaps do not justify changing reviewed T4 code in T7a.
+- A failed Stop is kept with its status and Fault but never becomes a control failure.
+  Ignored and retried failures do not override a later success. EOF, cancellation and
+  replacement prove no receiver failure.
+- An action's `result` is `ok`, `fault:<number>` or `fault:unknown`, `http:<class>xx`,
+  `timeout`, `unreachable`, `cancelled` or `failed`. A SOAP Fault takes precedence over
+  the HTTP status. An action without a record was not attempted.
+- `last_media_time_us` is a DTS watermark, not a PTS, and may lead the presentation by
+  the decode delay of B frames. It is stored unchanged with its `live_start` basis.
+- Until a connection ends, `bytes_written` is a lower bound from its first write.
+  `bytes_observed_ms` is the arrival of the final count, not the last socket write.
+- Request observations that the caller does not supply stay null. The requested ranges,
+  concurrent GETs, jumps and a 10-second byte timeline of each endpoint are in
+  `session_evidence.http`, up to 512 records each.
+- A sink counts as MPEG-TS for `video/mp2t`, `video/vnd.dlna.mpeg-tts`,
+  `video/x-mpegts`, `video/mpeg_ts`, `video/mpegts` and `video/mpeg-ts`, in any case.
+  `video/mpeg` and `video/x-mpeg` also denote program streams, so they count only with a
+  `DLNA.ORG_PN` that begins `MPEG_TS_`, `AVC_TS_`, `HEVC_TS_` or `VC1_TS_`. These
+  categories are hints for the reader, not playback admission.
 
-The §7.6 conclusion uses user answers for learned modes/variants; delivery alone
-never proves a visible picture. Unanswered/uncertain picture questions cannot
-produce “received but did not decode.” Results and mode are report suggestions,
-not persistent device preferences. No physical receiver is qualified by the
-loopback tests. No T8 runner, UI or AppState state is implemented here.
+## Result of the compatibility test
 
-S4 treats `video/mp2t` (any casing), `video/vnd.dlna.mpeg-tts`,
-`video/x-mpegts`, `video/mpeg_ts`, `video/mpegts` and `video/mpeg-ts` as TS.
-T1 also accepts `video/mpeg` for TS trial playback, but the same MIME denotes
-program streams. Here `video/mpeg`/`video/x-mpeg` are TS only with an explicit
-`DLNA.ORG_PN` beginning `MPEG_TS_`, `AVC_TS_`, `HEVC_TS_` or `VC1_TS_`;
-otherwise they stay MPEG. These categories are diagnostic hints, not playback
-admission rules. No profile/extension text is exported.
+`cast_self_test.receiver` says for composited pictures, a size change, live, file and
+MP4 whether the receiver plays them. Only media that arrived, or the receiver's own
+refusal, counts against it; everything else stays null. The rules that turn this into
+abilities are in `rust/src/cast_capability.rs`. The report itself changes no preference.
 
-S6 action records include compact `result`: `ok`, `fault:<number>` (or
-`fault:unknown`), `http:<class>xx`, `timeout`, `unreachable`, `cancelled`, or
-`failed`. SOAP Fault takes precedence over HTTP status, including a Fault
-without errorCode; either kind can match decision row 9. Missing actions have
-no record (not attempted), and human questions retain their explicit
-`unanswered`/`uncertain` values. Text summaries use the same action result.
+`conclusion` names the first cell that worked, with picture and sound confirmed by the
+user, in the order live A, file A, MP4 A, live B, file B. A is a cached song, B the
+bundled sample. Without one, `decision_row` gives the first reason that applies:
 
-### Interpretation of decision rows 3 and 4
+| Row | Meaning |
+| --- | --- |
+| 1, 2, 5 | File, live or MP4 works with the song |
+| 3, 4 | File or live works only with sample B |
+| 6 | Media arrived, but the picture was black or unsupported |
+| 7 | The receiver never requested the media |
+| 8 | Requests were rejected, got no media or were interrupted |
+| 9 | Stop, SetAVTransportURI or Play returned a SOAP Fault |
+| 10 | Pure K rejected the authorization |
+| 11 | The device appeared only after authorization |
+| 12 | No device was found |
 
-The plan says row 3 covers “F×B or L×B” and stops at the first matching row,
-which makes its row 4 (“only L×B”) unreachable. We interpret row 3 as **F×B
-works**, whether or not L×B also works, and row 4 as **only L×B works**; any
-working A cell still wins rows 1/2. This preserves the useful distinction
-between video recoding alone and recoding plus mandatory live delivery. The
-code already used this interpretation; this review documents it without
-changing the plan itself. This interpretation has been confirmed by the orchestrator.
+Unanswered or uncertain questions never count as "received but not shown".
 
-## Verification
+## Tests
 
-`cargo test --manifest-path rust-runtime/Cargo.toml --locked --offline --features native-host --lib dlna::diagnostics::`
-runs the real loopback discovery → registration/confirmation → Stop/Set/Play →
-endpoint GET/body → revoke flow, ZIP/schema, privacy, HMAC correlation,
-Unicode/control handling, stage priority, bounded/concurrent retention tests.
-The three additive test-only module entries in T2/T4/T9 allow new fixtures to
-use their private loopback policy without widening any production interface or
-changing upstream logic/tests. No companion build or physical receiver is needed.
+```text
+cargo test --manifest-path rust-runtime/Cargo.toml --locked --features native-host --lib dlna::diagnostics::
+```
+
+These run a loopback flow from discovery through registration, control, delivery and
+revocation, and check the ZIP, schemas, privacy, limits and stage priority. They need no
+companion and qualify no physical receiver.

@@ -143,10 +143,5 @@ pipeline clock/base-time observations distinguish missing sink drain from
 obsolete bus messages. The selector already forwards
 upstream Seek events to all inputs; sending duplicate seeks to inactive pads is
 not a justified remedy. Normal continuous playback and its long-run timing do
-not qualify this control/recovery gate. Round B remains blocked until this and
-uninterrupted EOS-to-Next output have reliable independent evidence.
-
-[Final validation](../../docs/round-a-validation.md) records actual repeated
-resource/timing results, SDK-specific auxiliary Seek failure, the intermittent
-EOS blocker and unqualified delayed native-event attribution. Latest functional
-passes do not close those gates or qualify physical platforms.
+not qualify this control/recovery gate, uninterrupted EOS-to-Next output or any
+physical platform.

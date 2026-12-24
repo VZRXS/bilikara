@@ -1,49 +1,39 @@
-# Native libav packages
+# libav in desktop packages
 
-Windows, macOS and Linux x64/ARM64 bundles use FFmpeg 9.0.1 and the companion
-built from the same signed source on a native runner. The normal media route
-negotiates libav at the operation boundary. Desktop builds disable FFmpeg
-programs (`--disable-programs`) and ship only the companion/library closure.
-FFmpeg/ffprobe execution remains disabled in the frozen experiment; BBDown,
-yt-dlp and aria2c are allowed. Legacy CLI source helpers remain for compatibility
-tests but do not supply a packaged media fallback.
+Desktop packages ship FFmpeg 9.0.1 as shared libraries together with the media companion, both built
+on a native runner of the same platform and architecture. They contain no FFmpeg or ffprobe program
+and no BBDown. The application negotiates libav when an operation needs it, and the Host does not link
+to it at process startup; packaging refuses a Host that does.
 
-Set an absolute `BILIKARA_LIBAV_PREFIX`, then run `build-posix.sh` or, in the
-native MSVC environment, `build-windows.sh` and `prepare-windows.ps1`.
-`npm run build` / `xtask build-backend` require that complete prefix, including source, license,
-build records, native drivers and the verified private dependency closure.
-Windows requires the shared MSVC CRT; MSYS2 supplies build tools only.
+Android and iOS build their own variants; see [REBUILD](REBUILD.md#android).
 
-CI tests use `ubuntu-latest`, `windows-latest` and `macos-latest`. Distributed
-bundles cover Windows and macOS x64/ARM64 only; Linux remains available for
-source builds. Branch artifacts and their ZIP archives end with the sanitized
-branch name (for example, `bilikara-windows-x64-work-v0.8.0.zip`). Tagged archives
-retain the `bilikara-v0.8.0-windows-x64.zip` format.
-Application ZIPs are uploaded directly with `archive: false`, without an outer
-artifact ZIP. The platform test jobs own native-media behavioral validation;
-bundle jobs build, stage, structurally verify, sign, archive and run a frozen
-backend smoke check before upload.
-They do not publish separate diagnostics artifacts.
+## Preparing the prefix
 
-Every bundle includes source and license records. Build-only native test drivers,
-the fault-injection companion, smoke launchers and smoke result files are never
-staged into the application bundle. POSIX dependencies use
-`$ORIGIN` or `@loader_path`; macOS signing runs after final native-file staging.
-The mandatory Rust libraries do not link to libav at process startup.
+Set `BILIKARA_LIBAV_PREFIX` to an absolute private directory. Then run `media-libav/build-posix.sh`, or in
+the native MSVC environment `media-libav/build-windows.sh` followed by `media-libav/prepare-windows.ps1`.
+The [rebuild guide](REBUILD.md) explains the steps and the cache.
 
-CI extracts each archive into a new path containing spaces and Unicode and
-performs structural, architecture and signing checks. Native-media tests cover
-default routing and retained legacy helper behavior, same-build comparisons, native
-cache routing, cancellation and publication collisions before bundle
-publication. The source-tree diagnostic drivers and fault companion remain
-test-only and are never loaded by normal application calls.
+`npm run build` and `xtask build-backend` need this complete prefix. They check:
 
-Automated synthetic checks do not establish manual device playback or real
-Hi-Res acceptance. Those checks retain their separately recorded status.
+- `bin/ffmpeg-runtime.json` (schema 1, version 9.0.1, a libav-only build) and its target,
+- every library it lists, including the companion,
+- the signed source archive, the LGPL license and `build-info.json`.
 
-The companion includes `ear_audio.c` and the independent ear-monitor ABI
-(documented in `EAR_AUDIO.md`), alongside the shared `cast_audio.c`/`cast_mux.c`
-implementation. Source/rebuild kits include these files and `probe.h`/`probe.c`
-ABI wiring. Existing AAC encoding, MP4 muxing and swresample suffice on desktop
-and Android; no libav configure flags or upstream C cache keys change. Rebuild
-the companion from current sources after restoring the C-only cache.
+An incomplete or foreign prefix fails; there is no fallback to system libraries.
+
+## Package content
+
+- Only the companion and its private dependency closure are staged. The test companion, the
+  verification drivers and their results stay in the prefix, and the package check rejects them.
+- Libraries find each other through `$ORIGIN` on Linux and `@loader_path` on macOS. macOS signs after the
+  last native file is in place.
+- Windows needs the shared MSVC runtime. The collector copies the required DLLs from the selected
+  redistributable directory and keeps the MSVC license records with the libav licenses. MSYS2 supplies
+  build tools only.
+- `license/` contains the FFmpeg and Signalsmith licenses and `THIRD_PARTY_SOURCES/`: the signed FFmpeg
+  source, the companion sources, the recipes and the locked `xtask` sources. A user can rebuild and replace
+  the libraries and the companion with them.
+
+Package layout, verification and signing are described in
+[native desktop](../docs/native-desktop.md#package-layout), and the jobs that build and check packages in
+[CI and Bundle](../docs/ci.md). Synthetic checks in CI do not establish playback on a device.

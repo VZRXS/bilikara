@@ -3,19 +3,17 @@
 `xtask android-libav` builds FFmpeg 9.0.1 and the C/C++ media companion for Android
 API 24, using NDK **27.0.12077973**. Supported APK ABIs are `arm64-v8a` and
 `x86_64`. This is a host-native construction tool, independent of the application
-Runtime and desktop preparation. The recipe is adapted from bilikara-next's
-MIT implementation; its FFmpeg whitelist and upstream C cache identity remain
-aligned with that implementation.
+Runtime and desktop preparation.
 
 Install the repository's pinned Rust toolchain, Node version from `.nvmrc`, the
 NDK, and `bash`, `make`, `gcc`, `tar`, `curl`, `gpg` and `gpgv`. On Windows use
 MSYS2 for the POSIX tools and initialize the native MSVC environment before
 building xtask. Put MSYS2 `usr/bin` on PATH after the MSVC tool directories.
 Run Cargo from the checkout root. Pass absolute, non-overlapping NDK, output,
-cache and optional source paths. Use the NDK's normal native path spelling;
-the compiler discovers its own sysroot from its executable path. The tool keeps
-canonical paths for validation and uses relative compiler inputs and outputs
-under its owned build directory, without stripping Windows verbatim prefixes.
+cache and optional source paths. On Windows give the NDK as an ordinary drive or
+UNC path: the compiler finds its sysroot from the path it was started with, so an
+extended `\\?\` path is rejected. The tool keeps canonical paths for validation and
+uses relative compiler inputs and outputs under its owned build directory.
 FFmpeg's embedded configure string uses the fixed logical prefix
 `/bilikara-android-libav`; installation uses a separate temporary `DESTDIR`.
 The temporary directory therefore does not become part of the library's
@@ -59,12 +57,13 @@ exports. `--verify-only` repeats these inspections and verifies the complete
 output inventory. A failed build preserves the previous validated output;
 unrelated or modified output directories are refused rather than overwritten.
 
-Signalsmith is required by next's L1 pipeline and is enabled by default. The
-`--with-signalsmith` flag is retained for explicit callers; it does not change
-the upstream C cache key. The NDK's `libc++_shared.so` is copied from the selected
+The L1 pipeline needs Signalsmith, so it is always built; `--with-signalsmith`
+is accepted and changes nothing. The NDK's `libc++_shared.so` is copied from the selected
 ABI sysroot and inspected for 16 KB LOAD alignment, SONAME and closed dependencies. It is exempt only from the FFmpeg-prefix requirement,
-never the build-path scan. The required companion exports include both R1 cast
-and next L0/L1/DSP entry points.
+never the build-path scan. The required companion exports cover inspection, copy,
+local PCM, cast (`media-libav/cast-exports.txt`) and L2 entry points. A
+[Skia test build](ci.md#skia-test-builds) adds `libEGL.so` and `libGLESv2.so` to the application
+library's dependencies, together with Skia's licenses; no other build may have them.
 
 ### Pinned NDK C++ runtime RELRO exception
 
@@ -111,8 +110,8 @@ source, licenses and build records plus `cache-manifest.json`. Cache hits check
 inventory, hashes, source identity and configuration and skip FFmpeg compilation.
 The fixed-prefix and binary-path checks also run on cache hits. Older caches
 with a machine-specific prefix are rejected with their path and instructions
-to select a fresh `--cache` directory. The cache key format is unchanged; an
-old cache is never silently reused or overwritten to bypass these checks.
+to select a fresh `--cache` directory; they are never silently reused or
+overwritten.
 The companion, licenses and source kit are rebuilt after a hit. Never cache
 `jniLibs` or an application binary as part of this C cache.
 
@@ -132,7 +131,7 @@ same download location**. CI uploads it as the unarchived artifact
 `bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip`, and the release
 collection (`scripts/ci_release.mjs`, `ANDROID_SOURCE_KIT`) publishes it with
 that exact filename beside the APK and lists it in `SHA256SUMS`. Releases up to
-v0.8.0 omitted this asset; their kits must be supplied on request from the
+v0.8.0 lack this asset; their kits must be supplied on request from the
 retained build artifacts. The APK's license notice identifies the exact ZIP,
 upstream source, version, hash, signer and configure string. The ZIP includes
 the original signed archive, licenses, configuration records, companion source,
@@ -173,19 +172,20 @@ through JNI and selects `libbilikara_media_libav.so` in that directory.
 `useLegacyPackaging=true` makes this an installed regular file. No JavaScript,
 HTTP request, application-data directory or PATH lookup selects executable code.
 The startup negotiation checks the same ABI/build contract used on desktop.
-Casting and the receiver-free pipeline test require both the R1 cast mux and
-next's L1 exports.
+Casting and the receiver-free pipeline test require both the cast mux and
+the L1 exports.
 
-Android cache normalization, media inspection, automatic volume and casting
-share this companion configuration. Missing libraries, loader errors, ABI or
+Android cache normalization, media inspection, automatic volume, the Android native
+playback engine and casting share this companion configuration. Missing libraries, loader errors, ABI or
 layout/build negotiation failures and JNI path failures do not block Host
 startup; they only make casting and libav media capabilities unavailable.
-Normalization/inspection retain their existing Rust compatibility route and
-record the fallback reason. Automatic volume has no separate Rust decoder: when
+Normalization and inspection then use their Rust compatibility route and
+record the fallback reason. Automatic volume has no Rust decoder on Android: when
 the companion PCM capability is unavailable, the scanner remains unavailable,
 with an `automatic-volume-unavailable` event. `android-media-capability`
 records startup capabilities and a bounded reason code (for example
-`companion_missing` or `companion_negotiation_failed`) without loader paths.
+`companion_missing`, `companion_negotiation_failed` or
+`native_library_dir_unavailable`) without loader paths.
 Self-test S0 independently checks the shared cast probe; unavailable casting
 returns `cast_backend_unavailable`.
 
@@ -196,51 +196,29 @@ unavailability once per file identity, including its startup report. A changed
 file permits another load and another failure report. Media errors are not
 cached, and successful handles keep their normal lifetime.
 
-### Media start offsets after switching to libav
+### Media start offsets
 
-Existing cache keys, filenames, reuse checks and immutable media serving do not
-change. Switching to libav does not by itself re-download or re-normalize cache.
-Existing caches are deliberately retained without re-normalization. New libav
-outputs preserve source presentation offsets and AAC priming edits that the
-former Rust normalization omitted. Android local audio/video alignment can
-therefore shift by approximately **45–67 ms for B-frame content**, or about
-**146 ms for the fragmented sample**. These are fixture-specific differences,
-not a universal correction. Old and newly cached songs can differ by tens of
-milliseconds; testers who previously calibrated audio/video delay may need to
-adjust it when comparing these songs. The comparison tests pin the source,
-Rust and libav presentation starts for B-frame, fragmented and AAC-priming
-samples so that a change to this behavior is deliberate.
+libav normalization keeps the source's presentation offsets and AAC priming edits.
+The Rust compatibility route does not: in the test files the picture starts 67 ms
+late with B-frames and 146 ms late in a fragmented file, and AAC keeps 1024 priming
+samples (21 ms at 48 kHz). Cached songs stay valid whichever route made them, so two
+songs can differ by some tens of milliseconds, and somebody who calibrated the
+audio/video delay may have to adjust it. `media_routing_android_tests.rs` pins these
+starts, so that a change is deliberate.
 
-### Platform resources for network output
-
-Network output uses next's non-exported `HostMediaPlayback` foreground service
-(type `mediaPlayback`), for both receiver casting and the standalone L1
-pipeline. It exists so playback continues while the Host is backgrounded and
-the user can stop output from its notification. A multicast lock is held only
-by a discovery lease while SSDP discovery runs, not for the whole playback.
-During playback the service holds a partial wake lock and a Wi-Fi lock; pausing
-releases both, and resuming reacquires them. API 34+ uses
-`WIFI_MODE_FULL_LOW_LATENCY` (the platform maps `HIGH_PERF` to it there);
-**API 29–33 now use `WIFI_MODE_FULL_HIGH_PERF`**, which remains effective in
-the background, where next previously used LOW_LATENCY (screen-on and
-foreground only) from API 29. This also applies to next's standalone local L1
-output. Notification stops, task removal or Activity destruction (not
-configuration recreation), service failure and thermal CRITICAL use stop
-reasons 1–4; leases make stale notifications and callbacks
-ignore newer output. See `docs/android-host-beta.md` for the service
-lifecycle, thermal sampling and device acceptance.
+The foreground service, locks and stop reasons of a running cast are described in
+[Android Host](android-host-beta.md#投屏期间的-android-资源).
 
 ## Verification
 
 ```text
-cargo test --manifest-path xtask/Cargo.toml --locked
+cargo test --manifest-path xtask/Cargo.toml --locked --target host-tuple
 npm run test:android-libav
-npm run test:desktop-build
-npm run tauri -- android build --debug --apk --target aarch64
+npm run android:build:debug
 ```
 
-`npm run test:android-libav` retains the required real NDK cold/hot build and
-source-kit rebuild gate: set `BILIKARA_TEST_ANDROID_NDK` to the pinned NDK and
+`npm run test:android-libav` includes a real NDK cold and warm build and a
+source-kit rebuild: set `BILIKARA_TEST_ANDROID_NDK` to the pinned NDK and
 `BILIKARA_TEST_ANDROID_LIBAV_CACHE` to an absolute private cache; set
 `BILIKARA_LIBAV_SOURCE_DIR` for offline inputs. Without real build prerequisites,
 run only `node --test tests/android_libav_contract.test.mjs tests/android_media_check.test.mjs`
@@ -248,7 +226,7 @@ and report the missing real build explicitly.
 
 `npm run test:android-apk` requires `BILIKARA_TEST_ANDROID_APK`,
 `BILIKARA_TEST_ANDROID_NDK` and `BILIKARA_TEST_ANDROID_SOURCE_KIT` (the separate
-matching ZIP). It checks final binary facts, source contents, corrupt inputs and
+matching ZIP). It checks final binary facts, source contents and corrupt inputs, and
 that verification never changes APK bytes.
 
 Set `BILIKARA_TEST_ANDROID_LIBAV_DIR` to the absolute real-built
@@ -293,8 +271,8 @@ NDK compiler and a process-local `LIBCLANG_PATH` for bindgen:
 cargo clippy --manifest-path src-tauri/Cargo.toml --lib --target aarch64-linux-android --locked -- -D warnings
 ```
 
-The Kotlin JVM tests (`:app:testArmDebugUnitTest`) cover sample copying and
-cast resource leases; `HostMediaPlaybackTest` is an instrumentation test that
-needs a device. Actual bionic loading, JNI directory lookup on a device,
-foreground-service behavior and S0/casting still require the packaged Android
-acceptance run.
+Run the Kotlin JVM tests in `src-tauri/gen/android` with `./gradlew
+:app:testArm64DebugUnitTest -PabiList=arm64-v8a -x :app:rustBuildArm64Debug`.
+`HostMediaPlaybackTest` is an instrumentation test that needs a device. Loading the
+libraries on Android, the JNI directory lookup, foreground-service behavior and
+casting still need the packaged App on a device.

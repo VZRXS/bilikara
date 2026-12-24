@@ -2,7 +2,7 @@
 
 `bilikara` 是一个支持 Bilibili 与 YouTube 视频的卡拉 OK 点歌平台。主要由 OpenAI Codex 协助设计与实现，并经过人工整理、验证与迭代。
 
-[下载桌面版](https://github.com/VZRXS/bilikara/releases) · [开始使用](#开始使用) · [快速说明与常见问题](docs/quick-start.md) · [开发文档](#开发)
+[下载](https://github.com/VZRXS/bilikara/releases) · [开始使用](#开始使用) · [快速说明与常见问题](docs/quick-start.md) · [投屏到电视](docs/casting.md) · [开发文档](#开发)
 
 <table>
   <tr>
@@ -17,30 +17,35 @@
   </tr>
 </table>
 
-> [!NOTE]
-> 自 v0.8.0 系列起提供 Android Host APK。当前源码也已包含独立的 iOS Host 和 Actions 的 IPA 构建入口；未签名 IPA 需自行完成签名与安装。构建通过不等于真机、投屏或后台播放验收，版本与能力边界见 [Android Host](docs/android-host-beta.md) 和 [iOS Host](docs/ios-host.md)。
-> Android 版要求 WebView 111 及以上，Android 14 及以上系统通常满足要求；兼容模式最低适配 WebView 83（Android 11 初始版本）。实际兼容性取决于设备的 WebView。
+| 平台 | 安装包 | 说明 |
+| --- | --- | --- |
+| Windows | x64、ARM64 | 解压后打开 `bilikara-desktop.exe` |
+| macOS | Apple 芯片、Intel | 首次打开需要在系统设置中允许 |
+| Android | ARM64 APK | 需要 WebView 111 及以上；兼容模式最低 83 |
+| iPhone / iPad | 未签名 IPA | 需要 iOS 15.4 及以上，[自行签名后安装](docs/ios-install.md) |
+
+点歌用的手机不需要安装，扫码打开网页即可。
 
 > [!IMPORTANT]
-> **从 v0.8.0-preview.2 及更早版本升级时，请下载对应系统与架构的完整包，并保留旧数据。** 简要步骤见 [升级说明](docs/upgrading.md)。
+> **Windows 和 macOS 的 v0.8 不能在软件内升级到 v0.9，请下载完整包，并保留旧数据。** 步骤见[升级说明](docs/upgrading.md)。
 
 ## 开始使用
 
-1. 桌面端从 [Releases](https://github.com/VZRXS/bilikara/releases) 下载并解压对应平台的完整包，Windows 打开 `bilikara-desktop.exe`，macOS 打开 `bilikara-desktop.app`；Android 端安装与设备架构匹配的测试版 APK。
-2. 在「本场用户」添加参与者，选择点歌人，再粘贴 Bilibili / YouTube 视频链接或 BV / av 号；也可搜索和浏览曲库。缓存完成后开始播放。
-3. 点歌手机与 Host 连接同一网络，打开 Host 的「手机点歌」并扫码。Host 可以运行在电脑或移动设备上；Remote 是点歌与控制页面，投屏房间是接收设备。异地使用时，先创建公网房间，再通过公网入口和房间密码连接。
+1. 从 [Releases](https://github.com/VZRXS/bilikara/releases) 下载对应平台的安装包并打开。播放歌曲、管理队列的这台设备称为 **Host**。
+2. 在「本场用户」添加参与者，选择点歌人，再粘贴 Bilibili / YouTube 视频链接或 BV / av 号；也可以搜索和浏览曲库。缓存完成后开始播放。
+3. 点歌手机与 Host 连接同一网络，在 Host 上打开「手机点歌」并扫码。扫码后的点歌页面称为 **Remote**。不在同一网络时，先创建公网房间，再用公网二维码和房间密码连接。
 
 > [!NOTE]
 > **macOS 首次打开被系统拦截时**，先尝试打开 App，再前往「系统设置 → 隐私与安全性 → 安全性」，找到 bilikara 并点击「仍要打开」，按系统提示确认。完成一次授权后即可正常启动。
 
-手机连接、来源拉取、轮转排序和旧场次导出等具体用法见 [快速说明与常见问题](docs/quick-start.md)。
-公网网页能打开仍不保证设备间可连接；连接阶段、网络限制和管理员可选 TURN 见 [公网 Remote 网络说明](docs/internet-remote-network.md)。
+连接不上、排序规则、来源拉取等问题见[快速说明与常见问题](docs/quick-start.md)，公网房间的网络要求见[公网 Remote 网络说明](docs/internet-remote-network.md)。
 
 ## 找歌与点歌
 
 - **快速点歌**：支持 Bilibili 链接、BV / av 号、b23.tv 分享文案及常见 YouTube 单视频链接；可点歌或顶到下一首。
-- **搜索与发现**：搜索共享曲库或本地曲库，按类别、作品名、歌手浏览；点击封面查看歌曲详情。
-- **来源与试试运气**：按 UID 拉取 UP 主稿件、收藏夹等元数据，供来源、本地搜索与试试运气共用；共享曲库、类别和歌手浏览使用在线共享数据库。拉取任务排队处理，失败可重试；Host 可在拉取期间多选、调整来源顺序和移除本地来源，详见[来源管理](docs/source-management.md)。
+- **搜索与发现**：搜索共享曲库或本地曲库，按类别、名称、歌手浏览；点击封面查看歌曲详情。
+- **来源**：按 UID 拉取 UP 主稿件和收藏夹，拉取后可以搜索和点歌，也可以[排序和移除](docs/source-management.md)。
+- **试试运气**：从自己的卡池，或共享曲库的分类、标签里随机抽一首。
 - **分 P 与音轨**：选择视频画面和音频轨道，播放时随时切换原唱、伴奏等音轨。
 
 <table>
@@ -62,9 +67,11 @@
 
 ## 手机控制
 
-扫码并选择本场身份后，手机可以点歌、调整队列和控制播放。轻点编号可查看拖动提示，按住编号或手柄上下拖动，松手后提交；也可使用歌曲右侧菜单移除或顶歌。队列被其他设备改动时会提示重新拖动。
+扫码并选择本场身份后，手机可以点歌、调整队列和控制播放。按住歌曲编号上下拖动可以调整顺序，也可以用歌曲右侧的菜单移除或顶歌。
 
-点击或上划底部播放栏展开控制抽屉，可暂停、重唱、切歌、前后跳转 15 秒、切换音轨，或调整音量、音画延迟和升降调。竖屏长按切歌向左展开重唱，松手后点选，或拖到重唱后松手执行；横屏直接显示重唱。进度条第一次点按显示拖拽球，再次点按或拖动才定位。从抽屉右上角「评价」进入视频打分，为已播放的歌曲选择 1～5 星。抽屉手势与控件优先级见[快速说明](docs/quick-start.md#如何使用播放抽屉与进度条)。
+点击或上划底部播放栏，展开播放抽屉：暂停、重唱、切歌、前后跳转 15 秒、切换音轨，调整音量、音画延迟和升降调。抽屉右上角的「评价」可以为已播放的歌曲打 1～5 星。手势和按钮的用法见[快速说明](docs/quick-start.md#如何使用播放抽屉与进度条)。
+
+同一局域网里的手机还可以打开「耳机原唱垫音」：戴耳机听原唱，外放仍是伴奏。
 
 <table>
   <tr>
@@ -83,9 +90,21 @@
   </tr>
 </table>
 
-## 历史与歌单导出
+## 用手机当 Host
 
-历史记录保留点过的歌曲，方便重新点歌。Host 和已登记身份的本地 Remote 可在 **「历史记录 → 导出」** 选择本场已播放记录、按日期归档的指定场次，或累计点歌历史，保存为 CSV 或歌单图片；多页图片打包为 ZIP。结束一场并重新打开后仍可选择旧场次。指定场次只包含该场的记录，不混入更早场次。公网 Remote 不支持歌单导出。
+不带电脑也能唱。Android 和 iPhone / iPad 上的 bilikara 本身就是 Host：点歌、播放、投屏都在手机上完成，其他人照常扫码点歌。平板横屏时使用和电脑一样的双栏界面。
+
+播放页右上角可以把这台手机临时切换成 Remote，扫码加入别人的 Host，之后再切换回来。iPhone 在本机播放时锁屏，歌曲会继续播放，点歌的手机也不会断开。
+
+## 投屏到电视
+
+电视和 Host 在同一网络时，可以在「投屏设备」里把歌直接投过去，不用接线，也不用镜像屏幕。支持带 DLNA 的电视、投影仪和电视盒子，也支持 KTV 房间和家用卡拉 OK 设备的扫码投屏。
+
+「电视画面」可以只显示歌曲视频，也可以在切歌时显示下一首和倒计时，或者全程显示点歌提示。不同电视支持的画面不一样，第一次使用建议先做一次兼容性测试。步骤和常见问题见 **[投屏到电视](docs/casting.md)**。
+
+## 历史、统计与歌单导出
+
+历史记录保留点过的歌曲，方便重新点歌；「统计」会把一段时间里的 K 歌记录整理成一组卡片。在「历史记录 → 导出」可以选择本场、以前的某一场或全部历史，保存为 CSV 或歌单图片。局域网 Remote 也可以导出，公网 Remote 不支持。
 
 <p align="center">
   <img src="images/playlist_export.png" alt="仅导出所选场次的示例歌单" width="600">
@@ -93,18 +112,18 @@
 
 ## 全屏与双屏播放
 
-单屏可直接全屏播放；连接电视或投影仪后，在右上角「双屏显示」中选择观众屏，电脑保留点歌与播放控制。可点击「识别屏幕」查看各屏编号。观众屏和全屏画面均可显示手机点歌二维码，其他人随时扫码加入；收到新点歌时，左上角会显示歌曲提示。
+单屏可以直接全屏播放。用线连接电视或投影仪后，在右上角「投屏设备」的「外接屏幕」中选择观众屏，电脑保留点歌与播放控制；有多个屏幕时，可以点击「识别屏幕」查看编号。观众屏和全屏画面都可以显示手机点歌二维码，收到新点歌时会显示提示。
 
-**双屏模式需在系统显示设置中选择「扩展」，不能使用「复制」或镜像模式。** Windows 可按 `Win + P` 选择「扩展」。
+**需要在系统显示设置中选择「扩展」，不能使用「复制」或镜像模式。** Windows 可以按 `Win + P` 选择「扩展」。
 
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="images/dual_screen_control.png" alt="双屏显示：电脑保留点歌队列与播放控制台" width="100%"><br>
+      <img src="images/dual_screen_control.png" alt="双屏：电脑保留点歌队列与播放控制台" width="100%"><br>
       <sub>控制台：点歌与播放控制</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="images/fullscreen.png" alt="双屏显示：观众屏完整视频与右上角手机点歌二维码" width="100%"><br>
+      <img src="images/fullscreen.png" alt="双屏：观众屏完整视频与右上角手机点歌二维码" width="100%"><br>
       <sub>观众屏：播放与扫码入口</sub>
     </td>
   </tr>
@@ -112,11 +131,7 @@
 
 ## 设置与维护
 
-桌面「运行设置」保留 Bilibili 登录、缓存占用与数量、切歌延迟、清晰度、优先 Hi-Res 和新点歌曲默认音轨；手机 Host 在「我的」使用同一组快调。播放引擎、下载器和自动重置音画延迟位于「设置 → 播放与下载」，快调中的「播放与下载设置」可直接进入该分组。
-
-桌面右侧栏的「工具设备」独立管理投屏设备和局域网耳返；手机底部仍保留五个入口，这两个工具放在「我的 → 设置」最上方。设置中的「高级与系统维护」卡片保留应用更新、播放恢复、诊断和数据管理子组。「设置 → 外观」还可选择点歌人的多色／主题色与标签／文字显示，默认使用多色标签。
-
-开启自动检查后，每次启动检查一次，已有更新操作时等待结束后补查。桌面和 Android 在应用私有设置中保留自动检查与预览版选择；iOS 当前仍使用网页来源存储，并只提供版本检查和前往 GitHub Release，不负责 IPA 下载、签名或安装。详见[升级与更新说明](docs/upgrading.md)。
+电脑的「运行设置」和手机的「我的」里可以登录 Bilibili，调整清晰度、优先 Hi-Res、缓存数量和切歌延迟。语言、主题、播放引擎、下载器、投屏与耳机、更新和诊断在「设置」里，电脑和横屏平板可以点标题旁的搜索图标，按名称查找。
 
 <table>
   <tr>
@@ -131,10 +146,11 @@
   </tr>
 </table>
 
-- 歌曲会提前缓存，失败后可重试；退出后清理播放缓存，歌单和播放器设置会保留。
-- 默认使用内置 Rust Native，也可选择 DownKyi / aria2c。BBDown 自 v0.9 起已弃用，不再随应用提供；旧版保存的 BBDown 下载源会显示为不可用，需要手动改选。Bilibili 登录二维码过期后自动刷新，凭据保存在本机，请勿分享登录凭据或完整数据目录。
-- Hi-Res 与清晰度都在新建下载任务时生效，不会中断正在下载的任务或自动重下已缓存歌曲。[自动音量](docs/automatic-volume.md)默认关闭，须由 Host 明确设定基准。
-- 遇到播放或启动问题，可在设置中导出诊断包。Windows 数据位于应用旁的 `runtime/data/`；macOS 位于 `~/Library/Application Support/bilikara/data/`。
+- 歌曲会提前缓存，失败后可以重试；退出后清理播放缓存，歌单和设置会保留。
+- 清晰度和 Hi-Res 只用于之后开始的下载，不会重新下载已缓存的歌曲。
+- 默认下载器是内置的 Rust Native，也可以选择 DownKyi / aria2c。BBDown 从 v0.9 起不再提供。
+- 各首歌音量差别较大时，可以打开[自动音量](docs/automatic-volume.md)。
+- 登录凭据保存在本机，请勿分享登录凭据或完整的数据文件夹。遇到问题时，可以在设置中导出诊断包。
 
 ## 开发
 
@@ -144,8 +160,10 @@
 - [Android Host](docs/android-host-beta.md) · [iOS Host](docs/ios-host.md)
 - [媒体依赖与打包](media-libav/PACKAGING.md) · [CI、Bundle 与平台验证](docs/ci.md)
 - [共享 UI 规范](docs/v0.9-ui-design-audit.md) · [组件所有权](docs/ui/component-ownership.md)
-- [版本路线图](docs/version-roadmap.md) · [共享曲库](docs/shared-catalog.md)
-- [deprecated 旧 Python Host 与兼容测试](docs/source-compatibility.md)
+- [播放引擎](docs/media-backend.md) · [投屏](docs/cast-media-output.md) · [耳机原唱垫音](docs/ear-monitor.md)
+- [共享曲库](docs/shared-catalog.md) · [账号同步](docs/user-sync.md) · [更新公告](docs/announcements.md)
+- [公网 Remote 协议](docs/internet-remote-v1-protocol.md) · [部署](docs/internet-remote-deployment.md)
+- [旧 Python Host 与兼容测试](docs/source-compatibility.md)
 
 ## 致谢
 

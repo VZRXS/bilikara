@@ -1,14 +1,45 @@
 # Selected-stream packet scan contract
 
-`LibavMetadataProbe::scan_packets(path, ScanSelection { stream_index,
-expected_kind }, &AtomicBool)` is an explicit companion operation. `expected_kind` is explicitly Audio or Video; the exact index must
-exist and match. One selected stream per call, including in a muxed MOV/MP4.
-This is independent of the production single-track normalization contract.
-No default routing, AppState, Python endpoint, retries, publication or playback
-changes. The normal Runtime still has no FFmpeg build/load dependency.
+`LibavMetadataProbe::scan_packets(path, ScanSelection { stream_index, expected_kind },
+&AtomicBool)` reads one stream of a file to its end without decoding. `expected_kind` is Audio
+or Video; the exact index must exist and match, also in a muxed MOV/MP4. The application uses
+the scan to inspect media and to check both sides of a copy
+([copy-remux](COPY_REMUX.md), [FLAC](FLAC_NORMALIZATION.md)). A scan alone never satisfies the
+stricter single-track contract of cache normalization.
 
-From the repository root, supply a matching native test prefix and local
-synthetic fixtures. Use a private directory for generated outputs:
+## Operation
+
+The scan has its own exports `bm_scan_info_v1`, `bm_scan_packets_v1` and
+`bm_scan_release_v1` with an independent schema and size check. Without them the scan is
+`Unavailable`, while metadata stays usable; no command-line tool replaces it. Libav objects stay
+in C. Rust copies and validates the result, and the companion that allocated it frees it.
+
+Each call opens a fresh context with the metadata discovery settings and the same MOV/FLAC
+limits ([README](README.md#operation-and-ownership-contract)). It continues after
+`find_stream_info` without seeking or flushing, so the buffered prefix arrives exactly once, and
+then reads to the terminal result. Storage is one bounded aggregate, never packet payloads or a
+packet list; FFmpeg may buffer more internally.
+
+`PacketScan` reports the inspection depth, requested and observed identity, demuxed and selected
+packet counts, the sum of `AVPacket.size`, corrupt marks on selected and other streams, and
+optional minimum and maximum PTS/DTS in stream ticks. These are packets, not frames or samples,
+and the bounds are packet timestamps, not a decode end or duration. Unknown stays null and
+negative values are kept. Reordering, key and discard flags are not corruption. Additions are
+checked; an overflow is an incomplete backend failure.
+
+`terminal=Eof` records only the end that the demuxer saw. `clean_eof()` also requires selected
+packets, no error and no corrupt mark on any stream; a corrupt mark persists even when reading
+goes on to EOF. An empty selected stream is `InvalidMedia`, a wrong or missing selection
+`InvalidRequest`. Other read errors, AVIO errors, cancellation and backend failures stay
+incomplete, with an explicit error and the partial evidence. Cancellation is checked before and
+after every read, including buffered ones. There is no native deadline.
+
+## Comparison
+
+`--scan-stream` and `--scan-kind` must be given together and cannot be combined with
+`--pure-rust`. Labels, paths, repeats, timeouts and exit codes follow
+[COMPARISON](COMPARISON.md); the prerequisites are in the [README](README.md#build-and-reproduce).
+Native diagnostics are not intercepted, so redirect stderr when saving the report:
 
 ```bash
 SCAN_PREFIX=/absolute/test-prefix
@@ -22,73 +53,27 @@ cargo run --manifest-path rust-runtime/Cargo.toml --locked --example libav_metad
   --repeat 3 > "$SCAN_OUT/scan.jsonl" 2>/dev/null
 ```
 
-Omitting both scan options runs metadata comparison; the two-path invocation
-runs the metadata probe. Scan options must occur together, cannot combine with
-`--pure-rust`, and never select the first stream implicitly. The comparison public-label,
-absolute trusted paths, self-contained read-only regular file, repeat (1–10),
-reference timeout (1–60000 ms), signal and `--cancelled` contracts still apply.
-Raw native diagnostics are not intercepted; redirect stderr when saving the
-allowlisted stdout report, as above. No URLs, playlists, devices or subordinate
-opens are added to the MOV/FLAC envelope.
-
-The metadata ABI v1 structs and exports remain compatible. The same companion has additive
-`bm_scan_info_v1`, `bm_scan_packets_v1`, `bm_scan_release_v1` exports with an
-independent schema/size check. An old/missing scan capability is `Unavailable`;
-metadata remains usable and no CLI substitutes for the native call. AV objects
-stay in C; results are copied/validated in Rust and freed by the allocating
-companion while its library and callback are live.
-
-Each call opens a fresh context with the metadata discovery settings. It continues from
-`find_stream_info` without flushing/seeking: the buffered prefix is returned by
-`av_read_frame` exactly once. It then reads to the terminal result, unreferences
-each packet and frees the last packet/context/AVIO on all exits. Project storage
-is a bounded aggregate, not packet payloads or a packet list. FFmpeg's internal
-buffering can use additional memory.
-
-`PacketScan` reports depth, requested/observed identity, demuxed packet count,
-selected packet count, sum of `AVPacket.size` payload bytes, selected and
-incidental corrupt-packet counts, and optional min/max PTS/DTS in stream time
-base ticks. These are packet counts, not frames/samples; bounds are observed
-packet timestamps, not decode end or duration. Unknown remains null, negatives
-are retained, and presentation reordering/key/discard flags are not corruption.
-All count/byte additions are checked; overflow is an incomplete backend failure.
-
-`terminal=Eof` records only the demuxer's observed end. `clean_eof()` additionally
-requires selected packets, no error and no selected/incidental corrupt marks.
-Corrupt marks persist even when enumeration continues to EOF. Empty selected
-media is InvalidMedia; wrong/no-match selection is InvalidRequest. Non-EOF read
-errors, AVIO errors, cancellation and backend failures remain incomplete with
-explicit error and any partial evidence. Cancellation uses the probe atomic callback
-before/after every read as well as native interrupts, including buffered reads;
-there is no new native deadline or hard interruptibility promise. Reference
-limits kill/reap the child and cannot count as completed parity.
-
-The same comparison runner executes two explicit same-prefix references, both verified
-against the companion's full 9.0.1 configuration and build/runtime versions:
+It runs two references from the same prefix, both checked against the companion's complete 9.0.1
+configuration and versions:
 
 - Inventory: `ffprobe -count_packets -select_streams INDEX -show_entries
   stream=index,codec_type,codec_name,time_base,nb_read_packets:error=code -of json`.
-- Operational: the existing `deprecated/bilikara/cache.py::_validate_demux_file` shape,
-  `ffmpeg -nostdin -v error -xerror -i INPUT -map 0:INDEX -c copy -f null -`.
+- Operational: `ffmpeg -nostdin -v error -xerror -i INPUT -map 0:INDEX -c copy -f null -`, the
+  same kind of check as `_validate_demux_file` in the retained Source Host.
 
-Both use the same discovery settings and a seekable `fd:` without filename
-hint. The ffmpeg command leaves MOV-only `enable_drefs`/`use_absolute_path` at
-their verified 9.0.1 defaults (zero); explicitly passing them rejects raw FLAC
-as unused options. The fd-only protocol restriction stays explicit. The
-companion enumerates incidental streams; ffprobe reports only the selected one.
-The ffmpeg streamcopy path also imposes output/timestamp policy and is not the
-same operation as demux iteration. Neither operation is full decoding and the
-references share libav, so agreement is not independent decoder evidence.
+Both use the same discovery settings and a seekable `fd:` without a filename hint. The ffmpeg
+command leaves the MOV-only options `enable_drefs` and `use_absolute_path` at their 9.0.1 default
+of zero, because raw FLAC would reject them as unused. Streamcopy also applies output and
+timestamp policy, so it is not the same operation as demuxing. Neither reference decodes the file,
+and all of them share libav: agreement is not independent decoder evidence.
 
-Counts and identities compare exactly. Bytes/timestamp bounds are marked not
-directly compared by inventory; a bounded AAC spot-check and direct
-accumulator tests cover them. Reference stderr is bounded, counted and discarded,
-never parsed. Exit zero with diagnostics, two failures, or incomplete/unknown
-counts cannot establish clean parity. Reports retain mismatch/execution evidence
-and exit 1; only clean comparable runs exit 0. A concrete output-policy difference
-needs a fixture explanation, not a null muxer in the companion or a tolerance.
+Counts and identities compare exactly. Bytes and timestamp bounds are marked as not directly
+compared; a bounded AAC spot check and accumulator tests cover them. Reference stderr is counted
+and discarded, never parsed. Exit zero with diagnostics, two failures, or incomplete or unknown
+counts do not establish parity. Only clean comparable runs exit 0. Explain a difference in output
+policy with a fixture, not with a tolerance or a null muxer in the companion.
 
-Run packet checks together with metadata privacy and normalization-rejection checks:
+## Tests
 
 ```bash
 npm run test:media -- \
@@ -100,23 +85,15 @@ npm run test:media -- \
   --shim-test "$SCAN_OUT/companion/test_shim"
 ```
 
-Artifact-dependent live tests require all declared inputs. Check truncated and
-missing-mdat fixtures separately: apparent EOF, successful metadata or a zero
-reference exit with read diagnostics cannot certify file completeness,
-structure or decodability. The existing normalization envelope remains stricter
-than packet enumeration.
+`--packet-scan` needs Linux, because it records the maximum resident size through `wait4`; no
+speed or memory target follows from that number. `--old-companion` is a build with metadata but
+without the scan. Keep the truncated and missing-mdat files: an apparent EOF, successful metadata
+or a zero reference exit with diagnostics cannot certify that a file is complete or decodable.
+The C test shim injects errors and corrupt flags after real reads. Generated media and reports
+stay outside the repository.
 
-Private C test injection after real reads covers non-EOF errors/corrupt flags;
-Rust's existing callback seam covers cancellation and repeated ownership. These
-are lifecycle evidence, not universal damaged-media rejection proofs. The suite
-records Linux `wait4` maximum RSS of a paired driver process and native/reference
-wall times; no speedup or constant-memory target follows. All generated media,
-companions and reports go outside the repository.
-
-Use the pinned 9.0.1 `avformat.h`, `packet.h` and same-source `demux.c`,
-`mov.c`, `fftools/ffprobe.c` as the API authority. Online context:
+The API authority is the pinned 9.0.1 `avformat.h` and `packet.h` with `demux.c`, `mov.c` and
+`fftools/ffprobe.c` of the same source. Background:
 [demuxing](https://ffmpeg.org/doxygen/trunk/group__lavf__decoding.html),
 [AVPacket](https://ffmpeg.org/doxygen/trunk/structAVPacket.html),
 [ffprobe](https://ffmpeg.org/ffprobe.html), [ffmpeg](https://ffmpeg.org/ffmpeg.html).
-Online documentation is not the ABI pin. No full-decode, transform, additional
-format support or production promotion is included.

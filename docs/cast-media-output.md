@@ -1,418 +1,176 @@
 # 投屏媒体输出
 
-局域网 Remote 耳返只在本地 Web 播放时可用，投屏接管时停止播放，耳返转码给投屏让位。其接口、原文件回退与独立存储合同见[局域网耳返](ear-monitor.md)；编解码与 ABI 见 [EAR_AUDIO](../media-libav/EAR_AUDIO.md)。耳返不改变本页的投屏权威或接收端资格。
+原生 Host 把歌曲投到局域网里的电视、盒子或 KTV 房台（DLNA 和纯 K）。本文是投屏的开发合同：状态、接口、交付方式、音画处理、测试、诊断和安全边界。
 
-原生 Host 的 DLNA／纯 K 投屏以移植自 bilikara R1/R2 的 Rust 投屏会话为唯一权威：发现与控制、文件／直播两种交付、纯 K 登记、诊断和门店自检都在其中；next 的 L1 音频处理通过它的直播模式向接收端供流，独立管线测试保留。Android 和已嵌入对应 framework 的 iOS 构建使用同一 libav/companion 边界。iOS 的实际发现权限、框架装载与设备验收见 [iOS Host](ios-host.md)。授权、协议探测、实际发送与实机资格是不同的条件；协议声明及模拟房台不能使 `supports_*` 变为真。软件检查、模拟接收端和 APK 构建不代替 G0–G4 房台与设备验收。
+使用步骤见[投屏到电视](casting.md)。相关文档：[Android Host](android-host-beta.md)、[Android libav](android-libav.md)、[iOS Host](ios-host.md)、
+[桌面 Host 与存储](native-desktop.md)、[耳机原唱垫音](ear-monitor.md)、[媒体执行](media-backend.md)、[CI](ci.md)。
 
-## 查看 Host 网络诊断
+协议声明、模拟接收端、软件检查和安装包构建都不能证明某台电视能播放。授权、协议探测、实际发送和实机结果是不同的事。
 
-在 Host「设置 → 高级与诊断」打开「网络诊断」。右上角显示实时速率，点击可查看时延和最近的请求超时情况。窄窗口和手机使用相同的图标入口。开关默认关闭，保存在本机的 `native-preferences.json`。关闭会清空测量窗口。测量数据仅保存在内存中。
+## 术语
 
-- 所有箭头均以 Host 为准。Remote 汇总已授权设备的 HTTP 请求和响应正文、SSE、局域网耳返音频及公网 Remote 的 DataChannel 消息帧。投放统计媒体服务套接字读写，以及 UPnP 描述和 SOAP 请求的正文。下载统计 Rust Native 缓存读取的响应字节（包括范围读取、重试）和 aria2c 报告的精确字节增量。各类别处于不同协议层，不宜相加后与网卡流量对照。
-- 接收端 RTT 包含接收端响应和 Host 处理时间。播放中的 DLNA 状态查询约每 2 秒一次，Pure K 还复用既有的设备描述健康检查。普通 DLNA 已连接但空闲时，可以在设备管理中点「重新检查」，查看这次能力查询的 RTT。切歌抢占的查询不进入窗口，SOAP 错误回复仍说明完成了一次往返。最近最多 10 次有效结果用于计算 RTT 中位数和请求超时率。超过 45 秒无样本或切换连接后显示不可用。超时率不能换算成 IP 数据包丢包率，也无法单凭它判定掉线原因。
-- 开启耳返的局域网 Remote 可在下一次既有校时请求中附带上一次 RTT。Host 显示最近一次读数，90 秒后过期。普通 SSE 心跳无回执。外部下载器无法提供字节数时显示不可用。
-- 至少 3 次样本后，RTT 中位数达到 250 ms，或至少 2 次超时且比例达到 20%，会出现可关闭的建议气泡。250 ms 已能明显感觉到点播控制延迟，超时门槛用于过滤偶发的一次慢响应。可以更换网络，或让纯 K 和手机 Remote 连到 Host 开的热点，Host 另连 Wi-Fi 下载。
+| 本文用语 | 界面名称 | 取值 | 含义 |
+| --- | --- | --- | --- |
+| 文件 | 传输方式：整首 | `mode: file` | 有长度、可寻址的 MPEG-TS |
+| 直播 | 传输方式：实时 | `mode: live` | 边生成边发送、无长度的 MPEG-TS |
+| 纯媒体 | 电视画面：仅视频 | `picture: pure` | 歌曲的 H.264 画面原样发送 |
+| 合成过场 | 电视画面：视频和合成过场 | `picture: transitions` | 歌曲原样发送，切歌、暂停和等待时用合成画面 |
+| 合成 | 电视画面：完整合成 | `picture: composited` | 整场都是合成的连续流，歌曲上可叠加提示 |
 
-## 本机扫码与 Remote 房间协助
+传输方式和电视画面都另有“自动”（`auto`），也是默认值。
 
-桌面 Host 在扫码视图里请已连接的 Remote 扫码，并提供现有连接管理/媒体输出。Android、iOS
-Host 使用本机实时相机或图片导入，复用 `ktv-scanner.js`；图片、文件名和像素留在本机。
-纯 K 专用域名交给 Host-only `/api/purek/prepare`，由 Rust `Room::from_input` 验证。
-扫码只暂存候选；KTV 外层码仍须完成微信官方授权并明确检查连接，家用码则由检查连接为 Host 自己的 IP 登记。已连接设备时，通用扫码仍可用，房台码
-必须等当前连接或协助结束后才可处理。普通 DLNA 可继续通过手动设备地址明确连接。
-已认证、已登记身份的 Remote 仍使用一次性纯 K 协助许可，并且不能调用 Host-only 接口或在 Host
-设备上打开其他应用。
+管线分三级，见 `media_output.pipeline_level`：
 
-家用海豚星空接收端使用裸 `http(s)://conn.dolphinstar.cn/Remote` 码，Rust 将其标记为
-`room_kind: home`，KTV 外层码为 `ktv`，普通 DLNA 为 null。家用码仅允许 `url`、`token`、
-可选 `name`/`appid`，拒绝重复键、夹带 `place_code`/`bill_id`/`projection_url` 或未知字段。
-目标必须为 HTTP、标准点分私网 IPv4 和显式非零端口，不允许路径、查询、片段、凭据或主机名。
-token 接受合成测试覆盖的 8-4 十六进制 UUID 前缀、完整 UUID 或 8–64 位十六进制变体；
-appid 如存在须为 32 位十六进制。KTV 外层码的既有 token、地址和字段规则不变。
-没有设备名时使用品牌名 Dolphinstar。Remote 暂存、Host 领取与连接沿用同一个绑定许可，
-家用码不等待不存在的门店 `place_code`。重启后旧 token 若被设备拒绝，错误在登记授权阶段
-报告并尝试撤销；用户须重新扫码，不通过 `GetAuthorization` 自动取新 token。
+- **L0**：画面和声音只重新封装（`media-libav/cast_mux.c`，会话侧为 `experimental_libav/cast_mux`）。
+- **L1**：画面原样发送，声音经过变调、延迟、换轨和音量处理后重新编码。
+- **L2**：由 Host 合成的连续流，声音同 L1。
 
-jsQR 文本为空或含替换字符时，从 `binaryData` 先严格 UTF-8、再严格 GBK 解码；
-Rust 也为家用码的百分号编码 `name` 提供相同顺序的解码，其他凭据字段不做 GBK 宽松解释。
-官方链接返回前将名称规范化为 UTF-8，避免协助领取后再次解析卡住。
-[Encoding Standard](https://encoding.spec.whatwg.org/) 定义 GBK 的 TextDecoder 标签；
-[浏览器兼容数据](https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/TextDecoder.json)
-记录 Chromium 38、Safari 10.1 起支持 TextDecoder，因此目标 Android System WebView（含 83）、
-WKWebView 和 WebView2 按标准具备该入口。缺少 TextDecoder 或 GBK 表的环境仍能扫描 ASCII/UTF-8，
-遇到 GBK 明确提示更新 WebView 或粘贴二维码链接，不返回损坏的凭据。上述是兼容资料与软件测试，
-不是本次实际 WebView/接收端验收；真实扫码、登记、确认 UDN 和出画另由设备验证。
-
-普通 HTTP(S) 码只预览目标站点，点击打开才交给系统处理。Android 让系统通过 `ACTION_VIEW` 选择
-浏览器或已验证的 App Link，iOS 使用系统 URL 打开接口。纯 K 专用域名和含用户凭据的链接不可经过
-此入口。未知自定义协议只提示复制或使用对应接收端的 App 扫描。二维码的解码结果不会写入日志、
-浏览器存储或 Remote 状态；跳转前释放相机，返回后不自动重启扫码。
-
-实时相机需要安全上下文和系统许可；iOS 声明扫码用途，未申请麦克风。
-Android 主清单声明 `android.permission.CAMERA`；相机硬件声明为非必需，无摄像头设备仍可安装。
-Android Host 打开相机前先经 Host 桥接 `camera-permission` 由 Activity 检查并申请运行时权限
-（`CameraPermission`），再调用 `getUserMedia`：未授权时总是发起系统请求，由系统决定弹窗或
-直接拒绝，App 不另存拒绝记录；结果按系统实际状态重新判断，并把已授权但被相机 app-op 关闭的情况
-当作关闭，被系统中断（空结果）的请求按“可再问”处理。拒绝但可再问时提示允许或改用图片；“不再询问”、
-被关闭时提示去系统设置，扫码画面同时显示“打开设置”（`open-app-settings`，打开本 App 的系统应用
-信息页，按异步动作保持 busy）；无相机时提示改用图片；上一次申请仍未结束时提示稍后再试，不再经
-WebView 重复申请。权限框关闭后等页面重新可见再开相机（上限 15 秒）。桥接不可用时退回 WebView
-自身的权限请求。两个动作只对 Host 主文档开放。没有实时相机（无 `getUserMedia`）而改用系统拍照时，
-同样先申请：拒绝按上面的提示处理，不打开拍照；申请弹过窗后这次点按已失效，提示再点一次。
-App 内置公网 Remote 的纯 K 协助扫码走同一流程，权限经 Remote 自己的模式桥接（不是 Host 桥接）
-由 Remote Activity 申请，见 `docs/android-host-beta.md`。
-debug 清单继承主清单，无需重复声明。与 iOS 一样，仅在用户扫码时使用相机，
-不申请录音或存储权限；拒绝相机时保留权限提示和图片导入，图片在本机解码，
-不上传图片或文件名。
-各端图库／拍照输入保留 `accept="image/*"` 和原有 `Image → canvas` 解码路径，
-Android 系统选择器也允许 GIF；有效 GIF 已在模拟器验证可原样导入，不做 GIF
-专用拒绝或提示。不可读文件仍走现有图片／唯一二维码错误处理。
-Android Host 等待权限结果（含上述桥接申请）时，权限 Activity 引起的短暂隐藏
-不取消请求：恢复可见后允许即可预览，拒绝则保留原权限提示。若结果回来时
-仍在后台，新轨道立即停止且不挂载预览；已运行相机的后台事件及 `pagehide`
-仍立即取消并释放资源。沿用原请求期限，不另用延时猜测权限框是否结束。
-iOS、桌面和 Remote 的隐藏停止策略不变。
-移动 Host 的外层“扫描二维码”直接打开共用扫码画面，图库导入入口位于
-画面内，以 44px 圆角方形图库图标显示，不再重复展示扫描/拍照按钮。
-解码覆盖整幅输入画面，不按中央取景框裁剪；预览显示完整视频。识别仍受
-清晰度、二维码大小及既有图片上限影响。相机只在明确扫描操作后启动，不在
-页面加载或收到 Remote 邀请时开启；取消、后台或页面退休会停止采集和丢弃
-迟到的回调。授权链接只用于当前页面的明确复制操作，不存入浏览器存储。
-真实 UIKit/WebView 相机许可和外部微信返回仍须对应设备验证。
-
-各平台都从顶栏「投屏设备」菜单进入。菜单上半是「无线投屏」，下半是「外接屏幕」，两段版式相同：图标、标题与帮助、一行状态、右侧开关。没有连接设备时，无线投屏的开关无事可做，它的位置只放一个「连接设备」；连接后开关出现，下面一行是「管理设备」（桌面另有「断开连接」）和延迟调节方式，放不下时后者自成一行。状态行只说一件事：输出正在做什么，否则说连接情况。「连接设备」打开弹窗里上次用过的视图，默认是设备列表并直接开始查找，没有可用 Remote 也能使用。少改的选项在「设置 → 投屏与耳机」：同名网络切换、下载让路、投屏调暗、检测本机和局域网耳机原唱垫音。播放页没有 DLNA 开关，只在等待、恢复、让出或出错时显示一行说明。菜单按钮的图标就是状态：空心为关闭，虚线为连接中，填色为使用中；波纹是投屏，播放符号是外接屏幕，感叹号是出错。
-
-Host 的设备分组不保留常驻扫码说明，操作差异收纳在 i 帮助中。移动 Host 的扫码视图直接是共享扫码画面，
-不展示 Remote 选择、邀请或公网配对提示，也不为打开弹窗读取 Remote 列表。
-授权和房台网络条件收纳在现有 i 说明中；识别到纯 K 房间后才显示微信授权
-步骤；移动端连接后入口改为“管理设备”，桌面保留快捷断开和单独的管理动作。
-R8 §14.3 将设备入口与播放输出开关分开，AGENTS §5.3 的职责边界不变。
-未连接设备时，`#cast-open` 是唯一入口；扫码视图里桌面请求 Remote 协助，Android／iOS 使用本机扫码；后续官方授权和普通 DLNA
-地址流程仍由原有弹窗负责。入口不因缺少 companion 而禁用，保留原操作的
-进行中守卫。连接后该节点恢复原有移动端管理／桌面断开角色，不额外显示
-一个未连接设备入口。组件用 `data-media-output-add-device` 标识未连接角色。
-未连接设备且当前本地播放时，DLNA 开关关闭并禁用，显示“未连接设备”，
-无论 companion 是否存在；开关从不打开 Scan/Manage，也不自动尝试独立管线。
-已连接设备仍通过现有请求由 Rust 检查资格、能力和格式，缺少真实 companion
-时返回明确不可用，保持 Web 播放；不伪造设备或房台授权。
-独立管线通过输出组单独的“检测本机”动作启动：仅在未连接设备、当前本地
-播放、companion 和本地解码器均可用时显示。按钮沿用异步操作守卫，明确发送
-`{target:"native",experimental:true}`，复用真实 Rust L1 管线及本机／Audience
-接收，不需要纯 K 授权或接收端。启动前 DLNA 开关仍关闭、禁用并显示
-“未连接设备”。本机试播使用同一独立操作位的「结束本机试播」返回本地；DLNA 开关保持关闭。
-缺少 companion 或解码器时隐藏测试动作，并在现有帮助中说明不可用原因；
-普通本地 Web 播放保持可用。连接设备后不再提供开始独立测试的动作。
-`tests/media_output.test.mjs` 覆盖入口可操作、开关不打开扫描、复用现有处理、
-连接后入口角色切换，以及独立管线返回本地；跨平台渲染和真实扫码由浏览器验收。
-IOS-R2-04b：操作失败保留现有 toast 归属和组内具体错误；无关快照、进度、
-延迟更新与语言切换不清除它。重试成功、相关输出状态变化或关闭／离开该组
-后清理临时“操作未完成”；数据使组隐藏也会失效当前操作的提示归属。
-离开期间返回的失败仍交给 toast，但不在重入后复活
-旧提示。后端仍报告的实际输出错误继续显示，不随组的关闭而被抹除。
-`tests/media_output.test.mjs` 覆盖生命周期，`tests/media_output_browser.test.mjs`
-补充真实导航与渲染状态验证。
-已选中的普通 DLNA 端点经实际 AVTransport 和兼容 TS 声明确认后，每次连接默认
-启用一次；能力未知、声明不兼容及 AirPlay 屏幕不触发默认开启。用户随后手动关闭
-不会被刷新／重新探测覆盖。这里描述所选协议端点，不声称物理电视没有其他协议。移动端连接后的“管理设备”打开已有管理
-弹窗，断开操作仍在弹窗内；桌面保留原断开快捷入口。设备管理只在「投屏设备」菜单和
-Scan/Manage 弹窗中（见“Manage 弹窗与设备行”）。
-扫码弹窗使用共用 20px 内容边距与 12px 标题／内容间距。IOS-09-04：取景框
-上方有标题栏，下方有设备连接和协助操作，不是贴近外框角的相邻内框，
-因此不与弹窗外框同心，不能只从水平 inset 推导圆角。Host 和本地／公网
-Remote 均保持共享扫码组件已批准的 14px 取景框圆角。
-弹窗继续按排除 safe area、键盘和 dock 后的可用区域居中，正文独立滚动，
-不压缩取景区或 44px 操作目标。`tests/ktv_assistance_browser.test.mjs` 对实际
-边距、圆角和可用区域进行断言，涵盖短屏、横屏、平板与权限失败状态；
-原有照片导入／授权用例继续保留。浏览器标记不替代 iOS 实机验收。
-“手动连接其他 DLNA 设备”有明确展开箭头，技术地址输入仅在展开后出现。
-
-桌面 Host 保留 Remote 扫码引导和协助流程。设备选择平等列出已认证、已登记
-身份且当前在线的本地局域网及 Internet Remote，不要求创建公网房间。没有
-合格连接时可打开现有手机连接菜单。用户名可以重复，路由使用服务端随机
-连接 ID；设备行只显示登记用户名和本地/公网连接方式，不保存离线邀请，
-不采集浏览器或机型信息。
-
-Remote 顶部菜单在“外观”后提供“投屏设备”。媒体输出状态和延迟调节方式也在这一组，不占用播放抽屉；
-抽屉只在让出房台、重新生成文件、重连或出错时显示一行说明。Host 可指定连接发送邀请；
-只有目标 Remote 收到接受/拒绝弹窗，收到邀请不会开启相机。Remote 也可
-主动请求，此时 Host 自动打开设备弹窗，由 Host 允许或拒绝本次协助。Host
-发出的邀请已经代表本次许可，手机接受即可扫描。连接设备后关闭 Remote
-扫码入口，后端也拒绝新扫描许可；桌面 Host 的主按钮变为“断开连接”，明确断开
-后两端通过状态更新恢复入口，不提供静默替换。
-Remote 不重复显示“已批准”等状态或常驻相机说明，底部按“取消本次协助｜
-扫描二维码”排列，图库入口整合在同一扫码画面内，高级区保留链接/普通 DLNA
-地址输入。安全上下文可直接预览相机；HTTP 的扫描操作打开系统图片/拍摄
-选择器，不再单列“拍照识别”按钮。没有 BarcodeDetector 时使用随包 jsQR；最多 12 MiB、
-24 MP 的图片在本机缩至 1024px 解码，整张照片、像素和文件名不经过协议。
-不把 capture 属性当作跨浏览器的相机保证。
-
-一次性许可由 Rust AppState 的 transient native session 持有：256-bit 随机
-请求 ID、准确的认证连接、Host epoch、稳定用户 ID、场次代次、房间代次和
-单调截止时间共同验证。最多一个活动协助，邀请接受/Host 批准限时 60 秒，
-接受后扫描与授权另限时 5 分钟。关闭邀请等同拒绝，取消、超时、断线、
-身份删除/场次变化和 Host 重启撤销旧许可。检查中的网络结果回锁后重新
-验证；取消后完成撤销登记才释放 I/O 租约，不能让旧回调登记新房间。
-连接检查先确认已接收并返回 connecting，再在锁外执行房台 I/O，由私有
-状态通知最终结果；控制通道不会等待 SOAP，取消因此不会排在检查后面。
-
-暂存候选也有独立的服务端记录，绑定原始请求、准确连接、Host epoch、
-稳定用户/场次代次、房间代次和原始截止时间。检查必须拥有当前候选；
-新扫描许可不继承非空的 purek.room。取消、过期和新扫描替换会清理所拥有
-的未连接候选；代次不匹配时只撤销旧记录，不清除其他房间或已连接接收器。
-取消检查不会提前释放正在登记/回滚的 I/O 租约。
-
-**换页面后的 Host 批准恢复。** Internet Remote 正常卸载且 `leaving` 已送达时，通道关闭即撤销原许可。
-若卸载帧丢失，Rust 先为原文档保留 180 秒暂离宽限。宽限内只有原文档可以继续该请求。
-两条路径在撤销原许可后都由 Rust 检查暂存候选。仍在原期限内、绑定有效且没有检查或接收器 I/O 的候选
-转为 Host 持有的限时恢复记录。新文档选择“请求恢复上次授权”，Host 单独执行 `approve_resume`
-后才会绑定新的请求和连接、推进房间代次；批准沿用原期限。Host 取消、候选过期、身份或场次失效、
-房间被替换及 Host 重启都会使该候选失效。局域网文档被替换后须重新申请、经 Host 批准并扫描。
-
-**同一页面的暂离宽限。** 手机把 Remote 页面切到其他 App（如微信授权）时
-页面隐藏、事件流常被冻结或断开，这不是离开。LAN 事件流带上本页面的
-`client_id`（每个文档一份，不持久化）；同一设备 cookie 且同一 `client_id`
-的页面在 `AWAY_GRACE`（180 秒）内重新打开事件流时重绑原连接 ID，会话、
-候选和期限都不变，宽限也不延长会话或候选自身的期限。只有承载活动协助
-会话的连接会在最后一条流结束后保留为 away；其余照旧立即关闭。已断开传输的会话一旦
-终止（Host 取消、拒绝或完成），暂离记录在下一次刷新、准入或到期检查时释放。
-准入新连接前先清理已到期记录。两种传输共用一个到期检查。暂离期间，
-Host 的 LAN 和公网协助会话均投影 `remote_presence: "away"`
-并显示“Remote 暂时离开”，该连接不出现在邀请列表，`invite` 也拒绝它。
-宽限到期由 Rust 判为 `disconnected`，`end_reason` 为 `remote_away_timeout`，
-Host 显示原因。
-
-Remote 保留对话框并显示正在重连、禁用操作，只有当前私有流的帧才结束重连态。
-LAN 状态读取的网络错误、503 或无效回复无论与私有流以何种顺序到达都不退役
-连接；只有 Rust 对同页查询给出的明确终态才退役：`ktv_away_expired`（宽限
-到期）、`ktv_host_cancelled`（away 期间 Host 取消或拒绝）、`ktv_offline`
-（其他）。Rust 为最近结束的 away 连接保留有界的原因记录，只向同一设备
-cookie 加页面 key 的请求说明原因；当前流送来新连接 ID 时，Remote 以旧 ID
-做一次同页查询，按返回的实际原因提示，不再自行推断“离开过久”。
-
-可重绑连接的同页证明是设备 cookie 加页面 key：`/api/ktv/remote` 用
-`X-Bilikara-Client` 头，`/api/ktv/away` 在请求体带 `client_id`；只知道连接 ID
-或共用同一设备 cookie 的其他标签页都不能操作它。页面 key 使用密码学随机数；
-没有 Web Crypto 的环境不发送页面 key，保持不可重绑、随流立即撤销。
-页面维护只增不减的可见性序号，奇数表示前台、偶数表示后台：暂离报告带 `seq`，
-协助请求带 `presence_seq`，事件流带 `ktv_seq`。Rust 只接受严格大于已应用值的
-序号并按奇偶设定可见性，因此后台重连与同序号 beacon、前台重连与迟到报告的
-任意送达顺序都收敛到最新状态；缺少序号（0）不改变可见性。页面在 `window`
-捕获阶段先推进序号，前台重连与首次读取已携带新序号；BFCache 返回先推进序号
-再重连。页面隐藏或 persisted `pagehide` 时以 `POST /api/ktv/away` 报告暂离，
-只改变显示、不撤销任何东西；非 persisted `pagehide`（文档确实卸载）带
-`leaving`，这是终态，先于序号校验生效，其流结束即按原规则立即撤销。不带
-`client_id` 的流不可重绑，按设备 cookie 校验并立即撤销。
-
-**公网 DataChannel。** Host 通过公共能力 `ktv_page_presence` 声明支持同页重绑。
-已登记的控制端仅经已认证的加密控制通道发送 `ktv.presence`。每份文档生成独立的
-256 位随机 `page_key`，只保存在页面内存。初次登记的 `connection_id` 为空，重绑时携带原 ID。
-同一页面跨 peer epoch 使用单调递增的 `seq`（奇数前台、偶数后台）；Rust 忽略迟到的可见性变更。
-重绑还要求相同 peer ID、页面凭据、稳定用户和场次代际。旧客户端或旧 Host 沿用原断线及单独批准恢复流程。
-
-公网活动协助收到隐藏报告或失去通道时开始 180 秒计时，重复后台报告和后台重连均不续期。
-通道仍在时，如果 Host 先完成检查、取消、拒绝，或原会话先到期，页面保留连接和真实终态；
-若宽限先到期，则撤销原许可。Host 专属的 `remote_presence` 和 `end_reason` 不进入 Remote 私有帧或公共投影。
-返回原文档时，Rust 只向能证明原 peer 和页面凭据的请求说明连接因宽限到期或 Host 取消而结束。
-单纯断线期间保留已打开的协助弹窗及内存中的官方链接，停止相机、禁用协助操作，重绑后可直接继续。
-进入 BFCache 则关闭弹窗并清理链接，返回后由用户按需重新取链。
-
-授权生命周期的受控对照如下；微信和真实房台均须另做设备验收，浏览器后台事件夹具不等于系统后台策略。
-
-| 对照 | 软件回归观察 | 物理验收 |
-| --- | --- | --- |
-| 扫码后保持 Remote 连接 | 当前 request/connection 不变；Host 显式取链、检查成功/失败及重试 | 微信/真实房台未验 |
-| 暂时后台或 BFCache 后返回 | 同一页面在 180 秒暂离宽限内重绑原连接并保留原请求；不自动复开相机、不自动登记 | Safari/微信 WebView 卸载和网络策略未验 |
-| 电脑版微信授权，手机 Remote 保持连接 | Host 主动读取链接，Desktop 检查使用原候选绑定；没有自动续期 | 电脑版微信官方授权未验 |
-| 宽限到期或换文档 | 旧许可撤销。LAN 重新申请扫描；Internet 的安全候选在原期限内可经 Host 单独批准后绑定新请求 | 两类实际网络断线待验 |
-
-| 接口/操作 | 权限与内容 |
+| 状态 | `pipeline_level` |
 | --- | --- |
-| GET/POST /api/ktv/host | Host 独占；在线连接、invite/approve/approve_resume/decline/cancel；authorization_link/check 必须携带当前 request_id 与 host_epoch，并重验当前候选；替换已连接房间须显式 replace_connected，先执行现有安全 disconnect |
-| POST /api/ktv/remote | 本地局域网窄协助封套；按认证 cookie 再校验准确 SSE 连接和登记身份，支持下列普通协助操作；只有同一页面在暂离宽限内可重绑 |
-| POST /api/ktv/away | 本地局域网页面隐藏/`pagehide` 的暂离报告（sendBeacon）；须同一设备 cookie 与页面 key（`client_id`），按 `seq` 丢弃迟到报告；不撤销许可，`leaving` 表示文档卸载 |
-| GET /api/ktv/internet-events | Host 独占的每 peer 私有事件；Host 仅转发至对应已认证 DataChannel，不进入公共 state 或信令 |
-| ktv.presence | 公网控制端登记、报告可见性、同页重绑，发送 `page_key`、`connection_id`、`seq` 和可选的卸载标志 `leaving` |
-| ktv.status.get / ktv.scan.request | 读取本连接的许可状态，或请求 Host 批准；无房间凭据 |
-| ktv.scan.accept / decline / cancel | 绑定请求 ID、Host epoch 与连接；不能选用户名或代替其他连接操作 |
-| ktv.scan.submit | 仅已批准的本地局域网或 Internet Remote 连接提交解码文本，Host 严格复用 Room::from_input |
-| ktv.authorization.check | 仅有效许可可请求 Host 真实登记、重读接收器身份、查询 GetProtocolInfo；不能调用任意管理/输出接口 |
-| ktv.authorization.resume.request | 安全公网连接单独申请恢复限时候选，必须经 Host approve_resume，不按用户名继承 |
-| ktv.authorization.link.get | 当前候选所有者在其已认证连接中显式获取官方链接；结果不进入事件或公共状态，LAN HTTP 响应仍是明文 |
+| 拥有播放的合成连续流，含暂停定格和卡片 | `"L2"` |
+| 已启动并拥有播放的直播 L1 或其暂停状态；可由 L1 重新生成的文件输出 | `"L1"` |
+| 片源或 companion 不能走 L1 的直播或文件输出 | `"L0"` |
+| 本地播放、仅连接、输出已关闭、失败后回到本地、断开后 | `null` |
 
-LAN 的每个页面获得独立服务端连接 ID（同一页面在暂离宽限内重开的流沿用它），私有 ktv 事件不进入共享缓存帧；
-原有设备计数仍合并多标签页。公网 endpoint ID 改为每个页面独立，重连的
-peer epoch 也参与撤销；Viewer 不进入扫描设备列表，也无协助写权限。
-公共 LAN/Internet state 的 ktv_room 只含固定状态与连接类型，不含接收器
-地址、UDN、名称、房间令牌、官方授权 URL 或一次性许可 ID。
-
-**协助权限、传输保密性和相机能力互相独立。** 本地局域网 HTTP 的已认证、
-已登记身份连接可请求或接受邀请；经 Host 批准后，可提交 Pure K 二维码或
-普通 DLNA 描述地址、获取本次授权链接、检查及取消。公网 Remote 是可选
-替代方式。LAN 始终报告 `confidential=false`；客户端安全上下文或
-`X-Forwarded-Proto` 不会改变此事实，也不会赋予协助权限。产品接受二维码中
-设备授权信息经已认证 LAN HTTP 明文传输的保密性限制；这不等于保密通道。
-说明收纳在扫码弹窗 i 帮助中，不重复阻断用户操作。
-
-普通非回环 HTTP 页面通常不能打开实时相机，但不妨碍申请许可、接受邀请、
-打开弹窗、拍照/导入图片、本机解码、粘贴房间链接、提交和检查授权。实时
-相机仅在浏览器提供安全上下文与 getUserMedia 时可用，并仍须系统许可。
-统一扫描入口在实时相机不可用时使用带 `capture="environment"` 的图片输入；系统可能提供拍照或
-选图，不保证直接启动相机。不通过新协议或安全配置绕过浏览器限制。
-不在 URL 片段、历史、localStorage、信令或诊断中转存扫描内容以便跨页搬运。
-Internet 提交继续复用已认证的加密 DataChannel。Host 仍须在能实际访问房台
-的网络，两类 Remote 均不提供房台网络隧道。
-
-Pure K 暂存成功后，只有有效提交、当前候选所有者或可信 Host 主动获取链接的私有响应携带严格限定为
-wx.chunk.cn/projection/login 的官方授权 URL。微信 WebView 可明确打开该
-官方页；其他浏览器提供复制、手动在微信打开的指引和浏览器支持的分享
-选单，不承诺能直接启动微信，也不创建 bilikara OAuth/callback。Desktop Host 的授权区与
-移动端本机扫码区独立；用户先点击“获取官方授权链接”，再点击“复制微信授权链接”，可在电脑版
-微信中完成官方授权。两步操作保留浏览器剪贴板所需的直接用户手势；打开弹窗、恢复页面及 SSE 更新
-都不会自动取链。链接只保留在当前弹窗内存，关闭、取消、断线失效、候选变更或开始连接检查时清空；
-迟到的取链响应不得回填已失效的候选。取链不更新期限、不执行房台 I/O，也不向公共状态、SSE、
-诊断、历史或持久化文件写入链接。已连接房台、过期/撤销候选和待批准的公网恢复均不可取链。
-Remote 协助时应保持原 Remote 页面连接；Desktop 的“检查连接”复用当前请求绑定的异步协助管线，
-保留注册失败重试、取消及回滚租约。返回后由
-用户点击“我已完成授权 — 检查连接”。普通 DLNA 没有微信步骤。若微信
-暂时切后台只停止相机；连接及期限仍有效时，返回后读取许可，用户可以明确
-继续。页面进入 BFCache 不提前断开仍有效的连接，也不强制重载；恢复时
-重新核对现有连接，失效则由原传输重连。同一公网文档在宽限内凭页面凭据继续原请求。
-若文档已替换或超过宽限，Internet Remote 可对仍有效的安全暂存候选选择“请求恢复上次授权”，等待 Host 单独批准，
-再明确检查；需要重开官方页时显式获取链接。无法恢复时直接重新扫码。
-所有路径都不自动启动相机、重发二维码或检查授权，也不存储恢复 bearer。
-生命周期分支参考 [pagehide](https://developer.mozilla.org/en-US/docs/Web/API/Window/pagehide_event)
-及 [pageshow](https://developer.mozilla.org/en-US/docs/Web/API/Window/pageshow_event)；
-persisted 标记不替代连接、候选所有权和过期校验，手机行为仍需实测。
-
-模拟器只证明协议及本地浏览器闭环。iPhone/Android 浏览器的相机、后台
-恢复、微信页面/分享选单、真实照片与房台授权、网络可达性和媒体输出仍需
-设备验收，均不得用软件通过标为已验证。`/api/purek/prepare`、`/api/purek/decode`
-和 Rust QR 解析器保留为扫码合同；连接、断开和探测改用 `/api/cast/*`（见“接口”）。
+只有实际启动成功才标记 L1。准备新管线时的过渡快照可能暂报 `L0`，不能据此开放 L1 控件。
 
 ## 投屏会话与状态投影
 
-接收端投屏只有一个状态权威：Rust `AppState` 原生会话中的投屏会话
-（`rust-runtime/src/native_host/cast_session/`，状态位于 `native_session.cast`）。
-它负责发现、连接、纯 K 登记与健康维护、起播和播放控制、HTTP 发布、诊断以及门店自检。
-next 原有的快照字段保留名称、取值词汇和隐私边界，但只是从这份状态计算出的只读投影；
-不得为它们另存第二份状态，也不得由前端、Python 或平台层自行推算。
+接收端投屏只有一个状态权威：Rust `AppState` 原生会话中的投屏会话（`rust-runtime/src/native_host/cast_session/`，状态位于 `native_session.cast`）。
+它负责发现、连接、纯 K 登记与健康维护、起播和播放控制、HTTP 发布、诊断和兼容性测试。
+下表的快照字段都是从这份状态计算出的只读投影。不得另存第二份，也不得由前端、Python 或平台层自行推算。
 
 | 快照字段 | 来源与语义 |
 | --- | --- |
-| `media_output` | 目标（`local`／`purek`／`native`）、状态、待播放意图、发送端估计进度、`pipeline_level`、`volume_control`、offset 模式、错误与失败阶段。本地 L1 独立管线占用播放时改由该管线投影。公网 Remote 收到同一份脱敏投影 |
-| `player_control_command` | 投屏接管播放时由会话发布到既有 FIFO 的命令；本地播放器不认领、不发布观测、不 ACK |
-| `purek` | Host 专用：房间连接与下表的 `output` schema 1，附带父级 native session 的 `revision`、`state_epoch` |
-| `ktv_assistance`、`ktv_room` | Remote 协助挂在同一房间状态上，协议与公开字段不变 |
-| `cast` | Host 专用：`phase`、`busy`、设备行与偏好、`pipeline_running`／`pipeline_result`、`self_test`；有活动会话或已保存偏好时才出现 |
-| `cast.devices[key].effective_mode` | 当前使用的选中设备返回会话实际交付方式（同顶层 `cast.effective_mode`）。其他设备和断开后保留选中的设备按当前偏好、本机能力预估下次连接的 `live` 或 `file`。 |
-| `cast.devices[key].delivery_locked` | 合成占用直播交付时为 `"composited"`，否则为 JSON `null`。与 `effective_mode` 一起始终随设备行返回。 |
+| `media_output` | 目标（`local`／`purek`／`native`）、状态、待播放意图、发送端估计进度、`pipeline_level`、`volume_control`、延迟调节方式、错误与失败阶段。检测本机占用播放时由该管线投影。公网 Remote 收到同一份脱敏投影 |
+| `player_control_command` | 投屏接管播放时由会话发布到共用 FIFO 的命令；本地播放器不认领、不发布观测、不 ACK |
+| `purek` | Host 专用：连接状态与下表的 `output`，附带父级会话的 `revision`、`state_epoch` |
+| `ktv_assistance`、`ktv_room` | Remote 协助，见“扫码与 Remote 协助” |
+| `cast` | Host 专用：`phase`、`busy`、设备行与选项、本机能力 `machine`、`pipeline_running`／`pipeline_result`、`self_test`、`handoff_binding`；有活动会话或已保存偏好时才出现 |
 | `diagnostics.purek` | 由投屏会话生成的兼容摘要；完整轨迹在 `diagnostics.cast` 与 `diagnostics.cast_self_test` |
 
-选中设备已连接、持有播放权、正在重连或等待网络时，设备行反映本次会话。
-合成被拒后，`picture` 仍是 `composited`，交付选择解锁，实际方式按纯媒体回落。
-完全断开后，上次拒绝和自动回落不再参与设备行推断。下次连接会重试合成。
-首次手动扫描、修改设备偏好或连接时，投屏工作线程在 AppState 锁外探测本机交付能力。
-启动恢复偏好、自动发现和读取设备行都不会触发这次加载。结果发布前，离线行按本机有能力推断。
-探测完成后刷新快照。成功协商的能力标志缓存到本次 Host 结束，即使该库不支持直播。
-加载或协商失败时，设备行按无能力显示。下次显式连接前重试一次，直到成功。
-读取快照、再次扫描、调整偏好或自动重连不会重试失败的探测。
-本机缺少直播复用、L1 或可用合成方案时，离线或未选中行不锁定，按纯媒体偏好推断。
-纯媒体自动交付在本机没有直播能力或已学到文件时预估为文件，手动选择原样保留。
-推断不预先验证接收端是否接受或硬件编码器能否启动。两项均不写入偏好文件。
+`purek.output`（`schema_version` 为 1）：
 
-`purek.output` schema version 1：
-
-| 字段 | 当前语义 |
+| 字段 | 语义 |
 | --- | --- |
-| `schema_version` | `1` |
 | `target_room_id` | 每次连接生成的随机标识；不是房间名称、设备 UDN 或凭据 |
 | `generation` | 房间操作代次；重试、断开和失联使旧结果失效 |
 | `status` | `stopped`、`authorized`、`waiting`、`probing`、`unverified`、`unsupported`、`starting`、`streaming`、`pausing`、`paused`、`stopping` 或 `error` |
-| `capabilities.has_*`、`sink_formats` | 已校验描述中的服务存在性和 GetProtocolInfo 声明的 MIME／profile，不输出原始 vendor 参数 |
-| `capabilities.protocol_info_state / protocol_info_error` | `not_checked`、`reported`、`empty` 或 `unavailable`；查询失败保留固定错误码，不改写为空声明 |
-| `capabilities.supports_*`、`qualified` | 始终为 `false`；协议声明、模拟接收端或试播成功都不能把它们改为真 |
-| `pipeline_level` | 见“投屏中的 L1”；不是旧 L0 直通管线的标记 |
+| `capabilities.has_*`、`sink_formats` | 已校验描述中的服务，以及 GetProtocolInfo 声明的 MIME／profile；不输出原始厂商参数 |
+| `capabilities.protocol_info_state`、`protocol_info_error` | `not_checked`、`reported`、`empty` 或 `unavailable`；查询失败保留固定错误码，不改写为空声明 |
+| `capabilities.supports_play`、`supports_pause`、`supports_seek` | 始终为 `false`，协议声明或模拟接收端不能把它们改为真 |
+| `capabilities` 的其余 `supports_*` | 直播、中途改参数、延迟、换轨和变调。只在直播 L1 正在运行时为 `true` |
+| `pipeline_level` | 见“术语” |
 | `offset_mode` | `splice`（默认）或 `gradual`，仅 L1 生效 |
 | `last_error` | 可本地化的固定错误码，无远端错误正文 |
-| `measured_adjust_latency_ms` | `null`，无 G3 实机测量 |
+| `measured_adjust_latency_ms` | `null`，没有实机测量 |
 
-错误词汇：会话内部保留 R1 的 `cast_*` 原始码（`cast.error_code`、诊断），投影映射回 next 的
-`purek_*` 词汇和 `route`／`description`／`authorization`／`revalidation`／`health_check` 阶段。
-只影响输出的失败（例如 companion 不可用、准备或发布失败）不写入 `purek.error_code`，
-而是在 `purek.output`／`media_output` 报告 `status=error` 和 `purek_output_backend_unavailable`
-或 `purek_output_pipeline`，失败阶段为 `media_preparation` 或 `media_pipeline`。
-缺少 AVTransport 投影为 `unsupported / purek_output_no_av_transport`；
-GetProtocolInfo 为空、失败或未列出兼容 MPEG-TS 时为 `unverified`，仍允许用户显式试播。
-自检占用播放（交接前）时投影为 `status=probing`、`busy=true`、`target` 与
-`requested_target` 为 `purek`、`desired_playing=false`，不出现 `stopping`。
+`media_output.qualified` 始终为 `false`。`position_source=sender_estimate` 表示发送端估计，不是接收端实际出声位置。
+
+错误词汇：会话内部用 `cast_*` 原始码（`cast.error_code`、诊断），投影映射为 `purek_*` 码和 `route`／`description`／`authorization`／`revalidation`／`health_check` 阶段。
+只影响输出的失败（companion 不可用、准备或发布失败）不写入 `purek.error_code`，而是在 `purek.output` 和 `media_output` 报告 `status=error` 与
+`purek_output_backend_unavailable` 或 `purek_output_pipeline`，失败阶段为 `media_preparation` 或 `media_pipeline`。
+缺少 AVTransport 投影为 `unsupported / purek_output_no_av_transport`。GetProtocolInfo 为空、失败或未列出兼容 MPEG-TS 时为 `unverified`，仍会试播。
+兼容性测试占用播放时投影为 `status=probing`、`busy=true`、`desired_playing=false`，`target` 与 `requested_target` 为 `purek`。
+
+网络 I/O 在 AppState 锁外执行，开始和结束在锁内提交。旧 generation 的回调不能修改新会话，也不能释放新操作的 busy。
 
 ## 接口
 
-Host 管理接收端只使用 `/api/cast/*`；除下表注明的播放控制外均为 Host 专用。`/api/purek/prepare`、`/api/purek/decode`（扫码合同）
-和全部 `/api/ktv/*`（Remote 协助）保留不变。其他 `/api/purek/*`
-（`connect`、`disconnect`、`probe`、`output/*`、`state`、`preferences` 等）已退役：
-Host 收到 `410 purek_retired`，Remote 仍为 403。静态 Host、本地 Remote 和公网 Remote
-都不调用退役接口。
-
-连接接收端时，如果本机原生输出正在启动或停止，Host 会等待启停结束后再按需请求切回本地播放；交接等待超过 3 秒就返回 `cast_native_output_active`。
-
-门店 KTV 二维码的连接检查先读取房台描述，再向描述中公布的 ConnectionManager 发送登记请求，并重新读取描述以确认 UDN。若描述返回明确的 HTTP 204 授权门槛，请先完成微信官方授权，再手动重试。此时 Host 尚未发送登记请求。家庭版二维码使用独立的配对流程。门店登记检查期间，当前 Web 播放继续由 Host 控制，确认房台后才交接。
-
-门店登记、确认和撤销绑定 Host 到房台的路由源地址。SOAP 的 `DeviceIP` 使用相同地址，`Token` 来自房间二维码，`Enable` 选择登记或撤销。只有本会话实际发过 SSDP 存活公告时，结束才发送离线公告。
-
-Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行的发现。旧发现的结果不会覆盖新房间。Remote 准备的房间须通过原协助许可执行检查。
-
-纯媒体投屏可通过尾部停止或尾部冻结确认自然结束。仅发送完文件、生产者 EOF、发送端估计位置或失联都不能单独触发 Next。传输状态监测进入退避后按 2、4、8 秒重试。
+除注明的以外都是 Host 专用。
 
 | 路径 | 请求与行为 |
 | --- | --- |
-| `POST /api/cast/mark-problem` | 仅 Host，接受空对象 `{}`。在当前投屏诊断中标记最近一段输出和时间，返回 `accepted` 和 `output`。尚无输出时返回 409。 |
-| `POST /api/cast/discover` | 逐网卡发现；可选 `description_url`（局域网 IPv4 描述地址）。已连接或会话占用播放时 409 |
-| `POST /api/cast/connect` | `device_key`（发现得到的设备行），或使用 `/api/purek/prepare` 已准备的房间（纯 K 二维码或普通 DLNA 描述地址）。接受后异步执行，返回操作 ID；结果经快照发布。扫描进行中也可以连接已发现的设备行：连接替换发现操作，扫描停止（`discovery_outcome: cancelled`），已发现的行保留 |
-| `POST /api/cast/disconnect` | 撤销纯 K 登记并等待 release 后才结束会话；可选布尔 `retain_room`，见“门店自检”。仅传 `discovery_operation_id` 时，只取消匹配的发现，保留已准备的房间 |
-| `POST /api/cast/output` | `{"enabled":bool}`，只切换输出、保留连接和登记 |
+| `POST /api/cast/discover` | 逐网卡发现。可选 `description_url`：只接受 HTTP，地址可为私有、共享（100.64.0.0/10）或链路本地 IPv4。已连接或会话占用播放时 409 |
+| `POST /api/cast/connect` | `device_key`（发现得到的设备行）、`url`／`description_url`、`purek_qr`，或使用 `/api/purek/prepare` 已准备的房间；可选 `address_confirmed`。接受后异步执行，返回操作 ID，结果经快照发布。扫描进行中也可以连接已发现的设备行：连接替换发现操作（`discovery_outcome: cancelled`），已发现的行保留 |
+| `POST /api/cast/disconnect` | 撤销纯 K 登记并等待完成后才结束会话。可选布尔 `retain_room`，见“兼容性测试”。仅传 `discovery_operation_id` 时只取消匹配的发现，保留已准备的房间；发现已被替换时返回 `superseded` |
+| `POST /api/cast/output` | `{"enabled":bool}`，只切换输出，保留连接和登记 |
+| `POST /api/cast/yield`、`/resume` | 让给房台与接回，见“让给房台” |
 | `POST /api/cast/probe` | `{}`，对已连接设备重新查询 GetProtocolInfo；不接受客户端提供的地址 |
-| `POST /api/cast/preferences` | `{"auto_discovery":bool}` |
-| `POST /api/cast/command` | 投屏中的播放控制（带 `item_id`、`playback_generation`，下一首另带 `expected_queue_version`），与本地播放命令一样允许已登记的 Remote；`cast.set_device_mode`／`cast.set_device_learning`／`cast.set_device_picture` 仅 Host |
-| `POST /api/cast/overlay` | 仅 Host：合成画面的覆盖层视图模型和卡片文字，见“合成投屏（L2，连续流）” |
-| `GET /api/cast/capabilities` | `pipeline_available` 兼容旧客户端，等同 `l0_available`。`l1_available` 同时要求投屏合流与 L1 DSP ABI 验证通过。不可用时 `backend_reason` 给出固定原因，不包含路径或 loader 错误。 |
+| `POST /api/cast/retry-now` | `{}`，等待网络时立即重试；不在等待时返回 409 `cast_not_waiting` |
+| `POST /api/cast/preferences` | `{"auto_discovery":bool}`，见“设备偏好与测试结果”。页面没有对应开关 |
+| `POST /api/cast/classify-qr` | `{origin}`，识别其他 App 的投屏码，返回对应提示 |
+| `POST /api/cast/command` | 投屏中的播放控制，带 `item_id`、`playback_generation`，下一首另带 `expected_queue_version`。已登记的 Remote 也可使用。设备选项命令仅 Host，见下 |
+| `POST /api/cast/overlay` | 合成画面的覆盖层内容，见“覆盖层接口” |
+| `POST /api/cast/mark-problem` | `{}`，在诊断中标记最近一段输出和时间，返回 `accepted`、`output` 和更省力的方式 `safer`。尚无输出时 409 |
+| `GET /api/cast/capabilities` | `l0_available`、`l1_available`（同时要求合流与 L1 的 ABI 通过）；`pipeline_available` 等同 `l0_available`，供旧客户端使用。不可用时 `backend_reason` 给出固定原因，不含路径或加载错误 |
 | `GET /api/cast/report` | 当前投屏会话的脱敏报告 |
-| `/api/cast/self-test/{start,answer,cancel,handoff,report,download}` | 门店自检 |
-| `POST /api/player/output` | 保留：`{"target":"purek","experimental":true}` 映射为投屏输出开关；`native` 启动独立管线测试；`local` 返回本地 |
+| `/api/cast/self-test/{start,answer,cancel,handoff,report,download}` | 兼容性测试 |
+| `POST /api/player/output` | `{"target":"purek","experimental":true}` 打开投屏输出，`native` 启动检测本机，`local` 返回本地。`{"offset_mode":"splice"}` 或 `gradual` 也允许本地 Remote |
+| `POST /api/player/cast-recovery` | 恢复期的出路，见“监测、失联与恢复” |
+| `POST /api/player/cast-download-pacing` | 见“投屏期间的缓存带宽” |
+| `POST /api/purek/prepare`、`/decode`，`/api/ktv/*` | 扫码与 Remote 协助 |
 
-网络 I/O 在 AppState 锁外执行，开始和结束在锁内提交；旧 generation 的回调不能修改新会话或
-释放新操作的 busy。连接或纯 K 准备进行中时，独立 L1 的并发启动返回 busy。
+其他 `/api/purek/*` 路由（`connect`、`disconnect`、`probe`、`output/*`、`state`、`preferences` 等）对 Host 返回 `410 purek_retired`，对 Remote 返回 403。
 
-## Manage 弹窗与设备行
+设备选项命令：`cast.set_device_mode`、`cast.set_device_learning`、`cast.set_device_picture`、`cast.set_device_bit_rate`、`cast.set_device_frame_rate` 和 `cast.use_anyway`。
+前三个带 `revision`，不符时返回 `cast_revision_conflict`。`anyway: true` 把选择和“仍要使用”一次写入。
 
-共享输出组（开关、连接、管理）只在顶栏「投屏设备」菜单里，检测本机在「设置 → 投屏与耳机」。
-从菜单打开弹窗时菜单先收起，关闭弹窗后回到菜单，刚连上的设备和开关直接可见。`#cast-modal`（Scan/Manage）有两个视图，
-用分段控件切换：“设备列表”和“扫描二维码”（含纯 K 授权和协助流程），带展开箭头的手动地址输入两边都有。
-“连接设备”打开上次用过的视图，“管理设备”打开设备列表；开始连接时自动转到列表。相机只在扫码视图里运行。
-每台设备占一行：名称、实际使用的传输方式与电视画面、“连接”。点名称展开这台设备的选项（一次一台，已连接的默认展开）：
-一张底色卡片，四个下拉框两行两列：电视画面、传输方式、画面码率、画面帧率（后两项只在完整合成时出现），前两项各有说明按钮；
-最后一行是兼容性：“全部可用”，或者电视不支持、本机性能不足的选项名称，以及测试按钮。四项都有“自动”，也是默认值；没有稳定标识的设备注明选项仅本次有效。
+`/api/state`、SSE 与公网 Remote 的 `media_output` 不含设备地址、名称、URI 或令牌。公网 Remote 用经过协议权限校验的 `output.set_offset_mode`
+切换延迟调节方式，不提供远程登记、探测或目标选择。
 
-界面名称与取值：传输方式的自动／实时／整首是 `mode` 的 `auto`／`live`／`file`，电视画面的自动／仅视频／视频和合成过场／完整合成是
-`auto`／`pure`／`transitions`／`composited`。本文其余部分仍用“直播”“文件”“纯媒体”“合成”称呼实现。
+连接时如果本机原生输出正在启动或停止，Host 会等它结束，再按需切回本地播放。等待超过 3 秒返回 `cast_native_output_active`。
+连接或纯 K 准备进行中时，检测本机返回 busy。
 
-列表上方一行显示查找进度，可以取消。设备行按稳定 key 渲染；偏好修订冲突只重试一次，
-重试前确认设备仍存在且操作仍可执行。异步操作立即 `disabled` 并设置 `aria-busy`，等待权威终态；
-发现不会因超时而在前端自行解锁。关闭弹窗或设备、连接变化时清除瞬时错误。
+## 界面
 
-暂停输出（开关关闭或本地管线错误）保留连接、平台 lease 和纯 K 登记，并通过既有 FIFO 恢复本地
-播放位置和意图；只有显式断开才撤销登记。连接或授权本身不切换输出。切到 DLNA 前必须关闭物理
-双屏输出；Tauri 的 `presentation` 以带 generation 的网络 renderer 互斥防止物理双屏与网络输出
-并发，旧代次不能释放新占用。
+### 投屏设备菜单
 
-已完成连接的纯 K 房间可在主动断开后再次检查连接。断开等待原登记撤销，房间信息只保留在内存；
-从设备行重新连接时，仅同一设备 key 且描述地址与准备好的房间一致才复用该房间。新的连接仍执行
-完整登记和设备校验。扫码区未开启相机时整块可点击，图片选择仍是独立操作。
+各平台都从顶栏「投屏设备」进入。上半是「无线投屏」，下半是「外接屏幕」。两段版式相同：图标、标题与帮助、一行状态、右侧开关。
 
-快照包含 `cast.self_test` 时，设备行显示兼容性测试入口（见“门店自检”）。测试结果也显示在设备行：
-测试中放不了的选项和本机性能不足的选项在列表里写明原因，仍可点选：点选后不生效，下面一行说明原因并给出“仍要使用”
-（命令带 `anyway: true`，选择和忽略限制一次写入）。同一行也显示正在投屏时放弃了什么（`composite_reason`、`composite_slower`），能重试的给出“重试”。
-合成画面固定用实时传输：选中时和点按变灰的传输方式时用 toast 说明，不常驻显示。
+- 没有连接设备时，无线投屏的位置只放「连接设备」（`#cast-open`，标记 `data-media-output-add-device`），开关不可用。它不因缺少 companion 而禁用。
+- 连接后出现开关，下面一行是「管理设备」（桌面另有「断开连接」）和延迟调节方式，放不下时后者自成一行。
+- 状态行只说一件事：输出正在做什么，否则说连接情况。
+- 菜单按钮的图标就是状态：空心为关闭，虚线为连接中，填色为使用中，感叹号为出错。波纹是投屏，播放符号是外接屏幕。
+- 播放页没有投屏开关，只在等待、恢复、让出或出错时显示一行说明。
+- 少改的选项在「设置 → 投屏与耳机」：同名 Wi-Fi、下载让路、投屏调暗、检测本机和耳机原唱垫音。
+
+每次连接成功后输出自动打开，不要求接收端声明了兼容格式。用户关闭后，刷新和重新检查不会再打开它。
+家用码和设备行的连接从一开始就接管播放。手动地址和 KTV 登记先通过接收端准入，期间本机继续播放。
+
+开关只切换输出。关闭（或本地管线出错）时保留连接、平台 lease 和纯 K 登记，并经共用 FIFO 恢复本地的播放位置和意图。只有显式断开才撤销登记。
+外接屏幕和投屏互斥：开始投屏前须先关闭外接屏幕。Tauri 的 `presentation` 用带 generation 的网络 renderer 占用防止两者并发，旧代次不能释放新占用。
+
+投屏时播放器区域显示后续歌曲，沿用同一套播放、进度、重唱和下一首控件。网络操作进入 Rust 命令 FIFO，本地媒体节点保留但不认领命令。
+
+缺少真实 companion 时返回明确的不可用原因并保持 Web 播放，不伪造设备或授权。
+操作失败由 toast 和组内错误显示。无关快照、进度和语言切换不清除它，重试成功、相关输出状态变化、关闭或离开该组时清理。离开期间返回的失败只进 toast。
+后端仍在报告的输出错误继续显示，不随菜单关闭而消失。
+
+Remote 顶部菜单在手机访问和「外观」之间有「投屏设备」，放投屏状态和延迟调节方式。播放抽屉只在这些情况显示一行说明：
+音量正在重连、已让出或检测到其他媒体、出错或不支持、正在重新生成文件。
+
+### 设备弹窗与设备行
+
+`#cast-modal` 有两个视图：“设备列表”和“扫描二维码”（含纯 K 授权和协助），两边都有可展开的手动地址输入。
+「连接设备」打开上次用过的视图，默认是设备列表并直接开始查找。「管理设备」打开设备列表。开始连接时自动转到列表。相机只在扫码视图里运行。
+从菜单打开弹窗时菜单先收起，关闭弹窗后回到菜单。
+
+每台设备占一行：名称、实际使用的传输方式与电视画面、“连接”。点名称展开这台设备的选项，一次一台，已连接的默认展开。
+选项是四个下拉框：电视画面、传输方式、画面码率、画面帧率，后两项只在“完整合成”时出现。最后一行是兼容性：“全部可用”，或电视不支持、本机性能不足的选项名称，以及测试按钮。
+没有固定标识的设备注明选项仅本次有效。
+
+- 测试中放不了、本机性能不足的选项仍可点选。点选后不生效，下面一行说明原因并给出“仍要使用”。同一行也显示正在投屏时放弃了什么（`composite_reason`、`composite_slower`），能重试的给出“重试”。
+- 合成画面固定用实时传输。选中时和点按变灰的传输方式时用 toast 说明，不常驻显示。
+- 列表上方一行显示查找进度，可以取消。设备行按稳定 key 渲染。偏好修订冲突只重试一次，重试前确认设备仍存在且操作仍可执行。
+- 异步操作立即 `disabled` 并设置 `aria-busy`，等待权威终态。发现不会因超时而在前端自行解锁。关闭弹窗或设备、连接变化时清除瞬时错误。
+- 断开后可以从设备行重新连接已准备的纯 K 房间，仅当设备 key 相同且描述地址与该房间一致时才复用。房间信息只在内存里，新连接仍执行完整登记和设备校验。
+
+设备行字段：
+
+| 字段 | 语义 |
+| --- | --- |
+| `effective_mode` | 正在使用的设备返回会话的实际交付方式；其他设备和断开后选中的设备按偏好和本机能力预估 |
+| `delivery_locked` | 合成画面占用直播交付时为画面名 `"composited"` 或 `"transitions"`，否则为 `null` |
+| `picture`、`picture_automatic` | 实际画面，以及它是否由“自动”得出 |
+
+选中设备已连接、持有播放权、正在重连或等待网络时，设备行反映本次会话。合成被拒后 `picture` 不变，传输方式解锁，按纯媒体交付。完全断开后，上次的拒绝和回落不再影响预估，下次连接重新尝试。
+
+本机交付能力由投屏线程在 AppState 锁外探测，时机是首次手动扫描、修改设备选项或连接。启动恢复偏好、自动发现和读取设备行不触发加载。
+探测完成前按本机有能力预估。成功协商的结果缓存到 Host 结束；加载或协商失败时按无能力显示，只有下次显式连接会重试。
+本机缺少直播、L1 或合成方案时，离线设备行不锁定，按纯媒体预估。预估不验证接收端是否接受，也不写入偏好文件。
+
+### “自动”与本机能力
 
 “自动”的电视画面由 `rust/src/cast_capability.rs` 的 `recommended` 决定，不改动保存的选择：
 
@@ -423,827 +181,568 @@ Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行�
 | 没有测试、没有结论或没有显示 | 任意 | 仅视频 |
 | 任意 | 太慢或未知 | 仅视频 |
 
-自动的帧率总是 30：接收端测试不包含 60 帧。自动的码率按帧率取 8 或 12 Mbps。同一码率下 60 帧每幅画面分到的数据只有一半，
-相邻画面又很相似，约需 1.5 倍码率才能保持相同画质。
+自动的传输方式优先直播。本次连接里直播失败、测试学到“文件”或本机没有直播管线时使用文件。
+自动的帧率总是 30，因为接收端测试不包含 60 帧。自动的码率按帧率取 8 或 12 Mbps：同一码率下 60 帧每幅画面分到的数据只有一半，但相邻画面很相似，约需 1.5 倍码率才能保持画质。
 
-本机能力：电脑用实测速度（检测本机或接收端测试时合成的数字画面），记录在 `cast-profiles.json` 的 `machine`，保留 180 天；
-达到 1、1.5、4 倍播放速度分别为勉强、够用、充足，60 帧要求至少 2 倍。手机不测速，只读系统信息（`Compositor::hardware`，启动后问一次）：
-Android 取首选 H.264 编码器是否为硬件、1080p 30／60 帧的 `PerformancePoint` 保证，没有这项信息时 30 帧看 `areSizeAndRateSupported`，60 帧视为未知；
-iOS 按机型判断，A12 及以后允许 60 帧。芯片名称只用于显示和报告，不参与判断。接收端测试在这台手机上合成得太慢时，以测试为准。
-快照的 `cast.machine` 给出 `speed`、`chip`、`speed_milli` 和 `refused`（`composited`、`transitions`、`60`）。
+本机能力在快照的 `cast.machine`（`speed`、`chip`、`speed_milli`、`refused`；`refused` 可含 `composited`、`transitions`、`60`）：
 
-“出问题了”在诊断里标记当前投屏和时间，并返回更省力的方式 `safer`：合成画面改为纯媒体，直播改为文件，
-文件则没有。页面只在这段输出期间提供这个按钮，点了才切换。
+- **电脑**用实测速度（检测本机或兼容性测试时合成的数字画面），记录在 `cast-profiles.json` 的 `machine`，保留 180 天。达到 1、1.5、4 倍播放速度分别为勉强、够用、充足，60 帧要求至少 2 倍。
+- **手机**不测速，只在启动后读一次系统信息（`Compositor::hardware`）。Android 看首选 H.264 编码器是否为硬件，以及 1080p 30／60 帧的 `PerformancePoint`；没有这项信息时 30 帧看 `areSizeAndRateSupported`，60 帧视为未知。iOS 按机型判断，A12 及以后允许 60 帧。芯片名称只用于显示和报告。兼容性测试在这台手机上合成得太慢时，以测试为准。
 
-## 投屏偏好
+设备列表最后一行“电视卡顿、黑屏或没有声音？”在诊断里标记当前投屏和时间，并给出更省力的方式 `safer`：高于 30 帧的合成画面先改 30 帧，合成画面改纯媒体，直播改文件，文件没有。只在这段输出期间提供这个按钮，点了才切换。
 
-每台设备的传输方式（`auto`／`file`／`live`）、自检学到的方式与变体、厂商类别和最近使用时间，
-以及“自动发现”开关，单独保存在原生数据目录的 `cast-devices.json`（与 `host-state.json` 同目录，
-Windows 桌面为 `runtime/data/cast-devices.json`）。规则：
+## 设备偏好与测试结果
 
-- 不进入主 checkpoint（`host-state.json`）；文件上限 256 KiB，按稳定设备 key（UDN 摘要）索引，
-  有最近使用淘汰和修订校验。不保存设备地址、描述、房间凭据或授权链接。
-- 原生启动（F2 `native_startup_pending`）完成、进入 Ready 之前不写盘；启动失败丢弃未提交的更改。
-- 首次替换前保留 `cast-devices.v1.backup.json`；损坏的原文件不覆盖、不阻止 Host 启动，按无偏好处理。
-- 桌面导入工具不转换、不校验、不合并它：复制原生数据目录时它作为普通文件原样随行，旧版记录转换不会生成它。
-- 桌面、iOS 和安卓的 `auto` 默认直播，自检学到“文件”或直播管线不可用时使用文件。接收端拒绝直播、Play 发出后 10 秒内没有请求流，或者把直播地址当作文件分段读取（Play 生效后 6 秒内，有 20 个请求各自同时满足：带有界 Range、收到了媒体数据、1 秒内由接收端断开；并且没有持续读取超过 2 秒的连接，例如小电视的 IJK 播放器），Host 会从原位置用文件重试当前歌曲。达到 20 个时如果还有连接在读，再给它 2.5 秒，读满 2 秒即判为正常直播。开放式 Range、收到数据前就断开的请求都不计入，Pure K 和普通 DLNA 渲染器按开放式读取，不会被误判。手动选“直播”时不回落，而是报 `cast_live_unsupported`，关闭投屏输出、回到本地播放，设备连接、Pure K 房间和“直播”偏好都保留，改成文件后重新打开输出即可，无须重连。自动重连重新准入之后才出现这种情况时也一样：恢复就此结束，本机在恢复点暂停，刚重新建立的连接和房间保留。每段直播输出的诊断记录 `live_consumption`（请求数、有界 Range 数、快速断开数、同时满足三项的请求数 `churned`、是否持续读取和判定结果）。本次连接之后的歌曲也使用文件，重新连接后按设备偏好选择。回落原因只保存在会话中。
-- 诊断的 `recent_outputs` 保留最近 32 段的交付方式、选择原因和可获得的视频参数。纯媒体的帧率与码率按视频轨平均值记录，合成画面记录所选编码计划。iOS 被系统挂起时，直播数据生产也会中断。
-- 每段输出的 `transition.states` 保留从 Stop 到接收端首次有效 GET 的最近 64 次传输状态观察。时间以 Stop 为零点，`dropped_states` 记录覆盖数，`first_get_since_stop_ms` 为空表示尚未观察到 GET。Play 成功后单独读取一次 GetMediaInfo，`uri_check` 只包含 URI 是否相等、主机是否相同及路径类型。比较使用接收端返回的原始 URI 字符串；`different` 也可能只是转义或大小写等 URL 规范化差异。回读失败不影响播放或 1.5 秒 Stop 确认。
-- 电视画面 `picture`：`auto`（默认）、`pure`（纯媒体）、`transitions`（见“歌曲原样通过合成流”）或 `composited`
-  （见“合成投屏（L2，连续流）”）。后两种总是直播交付，传输方式的选择仍保存，切回纯媒体后生效。
-  文件里只写 `composited`，旧版本仍能读取；`transitions` 和手动选择的 `pure` 记在 `cast-profiles.json`，因为旧版遇到不认识的取值会放弃整个文件。
-  两处都没有记录就是自动。快照的 `devices[key].picture` 是实际画面，`picture_automatic` 说明它是否由自动得出。
+原生数据目录里有三个投屏文件，与 `host-state.json` 同级（Windows 桌面为 `runtime/data/`）。它们不进入主 checkpoint。
+损坏的文件不阻止启动。桌面导入工具不转换、不校验它们，复制原生数据目录时原样随行。
+下载让路的开关另存于 `cast-download-pacing.json`。“自动发现”默认关闭，保存在 `native-preferences.json` 的 `purek_auto_discovery`。
 
-每台设备的测试结果、合成码率和本机实测速度另存于同目录的 `cast-profiles.json`（旧版遇到 `cast-devices.json` 里的
-未知字段会放弃整个文件，所以分开）：
+**`cast-devices.json`**：每台设备的传输方式、测试学到的方式与变体、`live_pause`、厂商类别和最近使用时间。
 
-- 内容只有稳定设备 key、五项能力（合成画面、中途换尺寸、直播、文件、MP4；没有结论的不写）、测试时间、
-  接收端自述（厂商、型号、说明和 Server 头）的摘要、手动选择的码率、帧率、“视频和合成过场”或“仅视频”，以及“仍要使用”。不保存名称或地址。没有 UDN 的设备只在本次运行内有效。
-- 结果保留 180 天。接收端自述变化（换了固件或设备）时作废。“仍要使用”在下次测试或自述变化时取消。
-- `refused` 由 Rust 给出，页面据此标注选项。合成画面被测出放不了时，连接直接使用纯媒体，
-  原因 `composite_reason` 为 `receiver_tested`，不改动用户保存的画面选择。
-- `cast.set_device_bit_rate` 接受 4000、6000、8000、12000、16000、20000 kbit/s 或 `"auto"`，`cast.set_device_frame_rate` 接受 30、60 或 `"auto"`，
-  `cast.use_anyway` 忽略测试结果和本机能力。正在投合成画面时立即重建这段输出。
-  没有 H.264 编码器而使用 720p MPEG-2 时，8 Mbps 对应 7.5 Mbps，最低 5 Mbps，其余相同。
-- `cast.set_device_frame_rate` 接受 30（默认）或 60，是歌曲每秒画面数的上限，同样立即重建输出。只有合成画面预计为 H.264 的机器才提供（`frame_rates`）。
-  1080p60 需要 H.264 级别 4.2，部分电视不支持。选了 60 而合成失败、或电视没有播放时，本次连接先改用 30 帧（`composite_slower`），
-  仍不行才改用纯媒体；保存的选择不变，重新连接或点“重试”时再次使用。“出问题了”先提供 30 帧。
-- 最多 128 台，最久未用的先淘汰。写盘失败返回 `persistence_error`，内存不变。文件损坏或版本未知时按没有结果处理。
+- 按稳定设备 key（UDN 摘要）索引，有修订校验。上限 256 KiB、256 台：先淘汰没有手动选择也没有学到内容的，再按最久未用。不保存地址、描述、房间凭据或授权链接。
+- 首次替换前保留 `cast-devices.v1.backup.json`。启动进入 Ready 之前不写盘，启动失败丢弃未提交的更改。损坏、超限或版本未知的原文件不覆盖，按没有偏好处理。
+- 旧版本严格校验设备字段，遇到不认识的内容会放弃整个文件，本次运行按默认偏好处理所有设备，且不覆盖原文件。所以电视画面在这里只写 `composited`，`transitions` 和手动选择的 `pure` 记在 `cast-profiles.json`。两处都没有记录就是自动。存在 `live_pause` 时旧版同样读不了，升级回来后恢复。
 
-投屏会话的结束摘要另存于同目录的 `cast-session-ends.json`，只用于诊断，进程重启后仍能导出（运行时诊断 `diagnostics.cast_session_ends`）：
+**`cast-profiles.json`**：每台设备的测试结果和合成选项，以及本机实测速度。
 
-- 写入时机：会话因错误结束且没有自动恢复（`ended`）、自动重连耗尽进入等待网络（`waiting_network`）、等待网络到期断开（`wait_expired`）。用户主动断开不写。
-- 内容：事件、墙钟时间、结束原因、阶段、结束机制、去掉构建后缀的版本号，以及最后一次归档会话的最多 12 条阶段摘要。阶段摘要只保留 `stage`、`at_ms`、`attempt`、`elapsed_ms`、`transport_error`、`http_status`、`upnp_code`、`disposition`。记录是类型化的：名称必须与投屏 trace 的分类词表完全一致（`dlna::diagnostics::history::vocabulary`，由 trace 自身使用的枚举生成），数字按字段类型解析，版本号只保存 `主.次.修订` 或 `主.次.修订-dev`：预发布标签和构建后缀可以是任意文本，写入时一律去掉，读回时不接受其他形式。三个阶段的过滤规则不同：
-  - 由 trace 构造记录时：词表之外的原因记为 `unknown`；词表之外的阶段丢弃该阶段；词表之外的 `transport_error`、`disposition` 只省略该字段，同一阶段的其他合法字段和数值保留；
-  - 写入前先移除不合格的可选 `context`，保留结束原因和阶段等证据。其余字段不合格（例如版本号不是允许的形式）时仍整条不写。
-  - 读回文件时：任何一条记录不合格，整个文件按受保护处理，不读入、不覆盖。
+- 内容：稳定设备 key、五项能力（合成画面、中途换尺寸、直播、文件、MP4；没有结论的不写）、测试时间、接收端自述（厂商、型号、说明和 Server 头）的摘要、手动选择的码率、帧率、画面，以及“仍要使用”。不保存名称或地址。没有 UDN 的设备只在本次运行内有效。
+- 结果保留 180 天。接收端自述变化（换了固件或设备）时作废。“仍要使用”在下次测试或自述变化时取消。最多 128 台，最久未用的先淘汰。文件损坏或版本未知时按没有结果处理，下次保存会替换它。
+- `refused` 由 Rust 给出，页面据此标注选项。合成画面被测出放不了时，连接直接使用纯媒体，`composite_reason` 为 `receiver_tested`，不改动用户的选择。
+- 码率接受 4000、6000、8000、12000、16000、20000 kbit/s 或 `"auto"`。用 720p MPEG-2 时 8 Mbps 对应 7.5 Mbps，最低 5 Mbps，其余相同。
+- 帧率接受 30、60 或 `"auto"`，是歌曲每秒画面数的上限。合成画面预计为 H.264 的机器提供两档，其他机器只有 30（`frame_rates`），界面固定显示。1080p60 需要 H.264 级别 4.2，部分电视不支持。选了 60 而合成失败、或电视没有播放时，本次连接先改用 30 帧（`composite_slower`），仍不行才改用纯媒体。保存的选择不变，重新连接或点“重试”时再次使用。
+- 正在投合成画面时，改码率、帧率或“仍要使用”立即重建这段输出。写盘失败返回 `persistence_error`，内存不变。
 
-  不保存设备地址、URL、曲名、正文或凭据。
-- 第 2 版文件兼读第 1 版。新记录的 `context.connection_path` 区分首次请求、手动复查、协助、播放中、自动退避重连、等待网络后重连和未知来源。`reconnect_count` 仅计真正排入的自动连接，255 封顶。恢复链首次失联时冻结 `first_loss.reason` 和已知的 `end_mechanism`。例如重连被 HTTP 204 拒绝，外层仍保留本次拒绝，首因仍可见失速。恢复成功不新增结束记录。
-- `context.output` 保存本节目最后确认的交付模式、L0/L1/L2 及暂停状态。`transport` 和 `volume` 分别保存最近 30 秒内接受的播放操作和生效的音量意图，`before_ms` 为距故障采样的毫秒数，音量路径区分 Host 增益与接收端指令。接收端指令入队不代表设备写入成功。不会保存目标位置、音量值、标识或绝对操作时间。读取和导出均复核枚举和数值范围。
-- 最多 5 条、文件上限 64 KiB，最旧的先淘汰；不进入主 checkpoint。Ready 之前只记在内存，Ready 后写盘；损坏、超限、未知版本或含未分类内容的原文件不覆盖、不阻止启动，导出显示 `available: false`。桌面导入工具不转换、不校验它。
-- 文件读写只在单独的写入线程中进行（数据目录归属确定后启动），不在 AppState 锁内，也不在投屏交还路径上：AppState 只在锁内追加记录和版本号，写入线程写入最新版本，失败时重试（每个版本单独计次），进程收尾时先写完再退出。Shutdown 在释放 AppState 锁之后，先让写入线程写完并结束，再释放数据目录锁，所以旧进程的写入不会覆盖下一个拥有者的文件。导出时在 AppState 锁外等待首次读盘（最多 500 ms），锁内只取不阻塞的快照，仍在读盘时标记 `loading`。
-- 导出：类型化的摘要在脱敏之后插入 `runtime-state.json` 的 `diagnostics.cast_session_ends`（Markdown 和 ZIP 用同一份），而不是给这个键开脱敏例外；其他来源的同名字段仍按通用规则隐藏。
+**`cast-session-ends.json`**：会话结束摘要，只用于诊断，重启后仍能导出（`diagnostics.cast_session_ends`）。
 
-## 投屏期间的缓存带宽
+- 写入时机：会话因错误结束且没有自动恢复（`ended`）、自动重连用尽进入等待网络（`waiting_network`）、等待网络到期（`wait_expired`）。用户主动断开和恢复成功不写。
+- 内容：事件、墙钟时间、结束原因、阶段、结束机制、版本号，最多 12 条阶段摘要（`stage`、`at_ms`、`attempt`、`elapsed_ms`、`transport_error`、`http_status`、`upnp_code`、`disposition`），以及 `context`。最多 5 条、64 KiB，最旧的先淘汰。
+- 名称必须在投屏轨迹的分类词表里（`dlna::diagnostics::history::vocabulary`），数字按类型解析，版本号只保存 `主.次.修订` 或 `主.次.修订-dev`，因为预发布标签和构建后缀可以是任意文本。不保存设备地址、URL、曲名、正文或凭据。
+- 构造记录时：词表外的原因记为 `unknown`，词表外的阶段丢弃，词表外的 `transport_error`、`disposition` 只省略该字段。写入前移除不合格的 `context`；其余字段不合格时整条不写。读回时任何一条不合格，整个文件按受保护处理，不读入、不覆盖，导出显示 `available: false`。
+- `context.connection_path` 区分首次请求、手动复查、协助、播放中、自动重连、等待网络后重连和未知。`reconnect_count` 只计真正排入的自动连接，255 封顶。`first_loss` 冻结恢复链首次失联的原因和结束机制，后续重连被拒时仍能看到首因。
+- `context.output` 是最后确认的交付模式、L0/L1/L2 和暂停状态。`transport` 和 `volume` 是最近 30 秒内接受的播放操作和音量意图，`before_ms` 为距故障的毫秒数。接收端音量指令入队不代表设备写入成功。不保存目标位置、音量值、标识或绝对时间。
+- 文件格式为第 2 版，兼读第 1 版。Ready 之前只记在内存。读写只在单独的写入线程中进行，不在 AppState 锁内，也不在投屏交还路径上。进程退出时先写完并结束线程，再释放数据目录锁，旧进程不会覆盖下一个拥有者的文件。导出最多等首次读盘 500 ms，仍在读盘时标记 `loading`。
+- 类型化摘要在脱敏之后插入 `runtime-state.json`，不给这个键开脱敏例外；其他来源的同名字段仍按通用规则隐藏。
 
-只在对外 DLNA 投屏（纯 K 和家用电视的 L0、L1、L2）期间，原生媒体缓存的所有
-音视频轨和分片共用下载预算。双屏、观众屏、Remote 和耳返本身不触发限速。
-Host 通过 `POST /api/player/cast-download-pacing` 提交布尔值 `enabled` 和
-`expected_version`。版本过期返回 409。Remote 只能读取快照里的
-`player_settings.cast_download_pacing_enabled` 和 `cast_download_pacing_version`。
-开关属于整台 Host，独立保存在检查点旁的 `cast-download-pacing.json`，不随设备或
-播放队列切换。Ready 前不写盘。首次从旧测试版升级且独立文件缺失时，从
-`host-state.json` 迁移开关和版本。Ready 提交时先写独立文件，成功后才清除检查点
-里的旧字段，写入失败则保留旧字段供后续重试。两份同时存在时以独立文件为准。
-没有偏好或文件损坏时默认开启、版本 0。保留损坏文件，写入失败不发布更改。
-关闭后原生下载和新请求立即放行，
-重新开启后恢复当前预算。诊断包的播放器设置和投屏限速样本都记录开关状态。
-仅连接房间、回环预览、本机双屏、让出给房台时不启用。每 200 ms 根据正文写阻塞和
-已完整写出的媒体时间调整。文件预读期间按消费看门狗的同一判据检查接收端
-RelTime。同代有效采样必须显示位置前进，且连续写出的媒体区间必须覆盖该位置。
-领先至少 20 秒或该区间已覆盖到文件末尾时，读者间隙视为正常预读。接收端也可能
-每隔几秒才读取一批数据。确认位置连续推进至少 6 秒、仍有读者且领先至少 3 秒时，
-不足 5 秒的写阻塞和恢复写入时的短期低速也按正常预读处理。位置停滞、回退、
-换代或 Seek 会重置连续推进时间。用连续写出字节占文件长度的
-比例乘以实际文件时长估算，L1 扣除起始关键帧时间。只计正文成功写出，排除 HEAD、
-尾部探测和不连续区间，Seek 作废旧区间。VBR 和系统发送缓冲会影响精度。
-仅凭 3 秒规则确认的短时预读可以给下一首加急，但普通预算和加急预算都停止爬升，
-也不累计恢复时间。普通预算最多保留 48 Mbps，加急沿用保守上限，取原普通预算
-（最多 48 Mbps）与两倍媒体码率（最多 64 Mbps）中较大者。只有确认领先至少
-20 秒或连续覆盖到文件末尾后，才重新累计健康时间并按链路爬升。
-诊断用 `sent_lead_ms` 记录估计值，保留真实读者数和阻塞时长。最新采样满 6 秒后失效。
-没有读者且不能确认深预读或已覆盖文件尾部，或同一会话恢复、等待网络时，即使
-最后一次写出已超过 2 秒，也继续按 4 Mbps 保护，直到恢复供流、确认预读或结束输出。
-等渲染或读盘不计作网络阻塞。L2 仍在送定格画面时继续保护。
-起步 16 Mbps。直播领先量每秒下降超过 300 ms 时停止爬升。领先不足 1.5 秒且每秒下降至少 150 ms、
-低于 1 秒持续 2 秒、实际落后或跳跃时减半，两次减半至少间隔 600 ms，最低 0.5 Mbps。
-领先量至少 1.5 秒且无落后时，普通下载不因单次写阻塞退避。减半后连续健康 2 秒
-才恢复到至少 8 Mbps，之后每秒乘 1.5，默认封顶 48 Mbps。文件另按写阻塞判断。
-空闲时直播领先量短暂下降不累积减半，下一次下载从 16 Mbps 起步。
-实际落后、严重阻塞和重连保护仍优先。
+## 扫码与 Remote 协助
 
-Android 和 Windows 在投屏出口读取当前 Wi-Fi 频段和发送链路速率。网络监测线程
-每秒采样，网络事件也触发刷新。切换出口、采样失败或样本满 3 秒就按默认上限处理。
-5 GHz 或 6 GHz 且发送链路速率至少 400 Mbps 时，普通和加急上限同为发送速率的
-四分之一，最高 384 Mbps。加急先按默认链路的加急规则起步，健康时再逐步爬升，
-投屏健康退避和暂停仍优先。Windows 在打开 WLAN 句柄前先匹配无线网卡。
-Windows 11 24H2 起只查询[实时连接质量](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/ne-wlanapi-wlan_intf_opcode)，
-不在限速采样中使用会[显示定位图标](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes)的
-当前连接或 BSS 列表接口。早于 24H2、系统版本未知、接口不可用或多链路时回落到默认上限。
-2.4 GHz、低速、未知和有线出口使用默认上限。诊断样本的 `band`、`tx_link_mbps`
-保留链路实测值，`ceiling_bps` 和 `urgent_ceiling_bps` 记录当前策略上限。仅凭
-3 秒规则放行时，两项上限分别为 48 和 64 Mbps。当前分配的预算另见
-`budget_bps` 和 `urgent_budget_bps`，可低于对应上限。
+### 能识别的二维码
 
-除上述文件预读外，正文写阻塞达到 5 秒或有效落后超过 2 秒时，暂停原生下载读取和新请求，
-暂停期间仍响应取消，本地等待不计入网络空闲时间。已发出的请求和在途数据可能继续到达。
-停投或控制线程退出后解除限制，包含暂停在内的预算超过 2 秒未刷新也自动失效。
-原生缓存每轨 30 分钟总期限扣除本机限速等待，多分片重叠等待只扣一次。
-网络连续 25 秒未收到字节仍触发空闲超时；等待请求槽时，正在下载的轨道
-有字节进展就可以继续等，否则也在 25 秒后超时。
-普通预算不超过 16 Mbps 时只允许一个原生请求。更高预算每 8 Mbps 允许一个请求，
-向上取整，最高 48 个。加急按加急预算计算，其他任务占满时仍给队首保留两个名额。
-预算收紧时已发出的请求继续共用字节预算，新增请求等待名额。单轨分片上限不变。
-桌面外部进程只限制新启动的并发，不能热调已运行进程的网速。
+- **KTV 房台**（`room_kind: ktv`）：纯 K 的门店投屏码。地址允许私有、共享（100.64.0.0/10）和链路本地 IPv4，主机名须经 `address_confirmed` 确认，公网 IPv4 一律拒绝。解析容忍大小写、端口、路径、片段和编码变体，描述路径只追加一次。需要先完成微信官方授权，再检查连接。
+- **家用海豚星空**（`room_kind: home`）：裸 `conn.dolphinstar.cn/Remote` 码，可以没有协议头。只允许 `url`、`token`、可选 `name`／`appid`，拒绝重复键、夹带门店字段或未知字段。`token` 为 8 位加 4 位十六进制，`appid` 为 32 位十六进制，名称最多 100 字，缺省为 Dolphinstar。目标必须是 HTTP、RFC 1918 IPv4 和显式非零端口，不含路径、查询、片段或凭据。缺少 `url` 时用局域网里唯一发现的海豚星空接收端补齐。没有微信步骤。
+- **其他 App 的投屏码**：乐播、柚子和当贝的码经 `POST /api/cast/classify-qr` 识别，提示用对应 App 或系统相机打开，电视连接后再从设备列表查找。
+- **普通 HTTP(S) 链接**：只预览目标站点，点击后才交给系统打开。纯 K 专用域名和含用户凭据的链接不经过这个入口。未知自定义协议只提示复制或用对应 App 扫描。
 
-当前歌正在播放时，按真实等待队首每两秒的下载字节增量和已知总大小估算剩余时间。
-只用健康、未退避、普通预算至少 16 Mbps 且实测速率低于该预算 90% 的窗口。
-预计耗时加 20 秒达到剩余播放时间，或只剩 30 秒时，仅给该实例必要的原生下载
-共用加急预算。除上述高速 Wi-Fi 外，取进入加急前的普通预算与两倍推流码率
-（最高 64 Mbps）中较大者。直播按写出字节与媒体跨度估算，文件按长度和时长估算，
-缺数据时至少 16 Mbps。其他原生下载共用 0.5 Mbps。遇直播有效落后或 Danger、
-文件 FileStall 时撤销加急，恢复进入前的普通预算，至少连续 2 秒无压力才重新允许。
-普通流控不触发撤销。领先量告急时加急也减半，最低 8 Mbps 且不突破码率上限。
-加速后的瞬时速率不会撤销加急。进度明显回退、暂停、换队首或旧尝试
-失效时撤销加急。不会扩大缓存窗口、自动重试失败项、替换抢占规则或改变演唱顺序。
-诊断包 `diagnostics.cast.json` 的 `diagnostics.cast.session_evidence.download_pacing`
-保留最多 120 个样本，速率是本机写入和下载读取的估算值，无法直接测量电视缓冲。
-其中 `phase=paused` 表示主动暂停，`recovering` 表示读者间隙或恢复保护。
-`downloads_quiet` 表示无在跟踪的下载，或已暂停且无运行中的外部下载进程。
-`head_waiting` 表示合格队首尚未开始传输，`head_running` 表示下载器正在处理该任务，
-`head_remaining_ms` 是采样时当前歌的剩余时间。确认文件位置前进时，计算该值扣除
-最近一次有效位置采样至今的时间，最低为零。此估计仅用于加急判断和诊断，不推进
-播放时钟，也不改写 `sent_lead_ms`。文件轮询间隔超过 2 秒时，
-只有同代且仍新鲜的接收端进度证明可以维持队首资格。
+普通 DLNA 没有二维码、微信授权或 `SetDeviceAuthorization`，也可以输入完整的设备描述地址，例如 `http://192.168.1.10:8200/description.xml`。
+手动输入或扫描得到的描述地址只接受 RFC 1918 IPv4 的 HTTP(S) 地址，不含查询、片段或凭据，最多 4096 字节。
+
+门店码的检查顺序：读取房台描述，向描述中的 ConnectionManager 发送登记请求，再读一次描述确认 UDN。描述返回 HTTP 204 表示授权门槛，此时尚未发送登记请求，应先完成微信授权再手动重试。
+登记被拒后，同一张码在 30 秒内不再提交（`purek_qr_unchanged`）。家用码的旧 token 被设备拒绝时，错误在登记阶段报告并撤销，须重新扫码，不会自动取新 token。
+登记、确认和撤销绑定 Host 到房台的路由源地址，SOAP 的 `DeviceIP` 使用同一地址。只有本会话实际发过 SSDP 存活公告时，结束才发送离线公告。
+
+Host 或获准的 Remote 准备房间时，可以结束排队中或正在运行的发现，旧发现的结果不会覆盖新房间。
+
+### 解码、相机和权限
+
+- 图片、文件名和像素留在本机。解码结果不写入日志、浏览器存储或 Remote 状态。支持 BarcodeDetector 时先用它，结果由随包 jsQR 核对；其他环境（包括 Android 内嵌 WebView）只用 jsQR。
+- jsQR 文本为空或含替换字符时，从原始字节先严格 UTF-8、再严格 GBK 解码。Rust 对家用码的 `name` 使用相同顺序，其他字段不做 GBK 宽松解释。没有 GBK 支持的环境提示更新 WebView 或粘贴链接，不返回损坏的凭据。页面限制二维码文本 12000 字符，Rust 限制 32768 字节。
+- 图片最多 25 MiB、5000 万像素，在 Worker 里缩小解码，整次导入限时 8 秒。超过 2400 万像素的图片需要引擎能边解码边缩小，否则拒绝。
+- 实时相机只解码预览里可见的部分。相机只在用户明确扫码后启动。页面进入后台、被遮住或滚出画面时轨道停止，同一扫码画面恢复可用后自动重新取流。关闭弹窗、识别成功、事件流断开、页面退休或打开外部链接后不再自动启动，迟到的回调被丢弃。
+- 实时相机需要安全上下文、`getUserMedia` 和系统许可。局域网 HTTP 的 Remote 页面通常不能打开实时相机，改用带 `capture="environment"` 的图片输入，由系统决定是拍照还是选图。拒绝相机时仍可导入图片。
+- iOS 声明扫码用途，不申请麦克风。Android 声明 `CAMERA`，相机硬件为非必需。
+
+Android 的权限流程：
+
+- 打开相机前先经桥接 `camera-permission` 由 Activity 检查并申请，再调用 `getUserMedia`。App 不保存拒绝记录，每次按系统实际状态判断。已授权但被系统开关关闭按关闭处理，申请被系统中断按可再问处理。
+- 可再问时提示允许或改用图片；不能再问时提供“打开设置”（`open-app-settings`）；没有相机时提示改用图片；上一次申请未结束时提示稍后再试。
+- 等待权限结果期间页面短暂隐藏不取消请求，恢复可见后再开相机，最多等 15 秒。结果回来时仍在后台则立即停止新轨道。
+- 没有 `getUserMedia` 而改用系统拍照时同样先申请。桥接不可用时退回 WebView 自身的权限请求。
+- 两个动作只对 Host 主文档开放。App 内置公网 Remote 的扫码经 Remote 自己的模式桥接走同一流程，见 [Android Host](android-host-beta.md)。
+
+### Remote 协助
+
+桌面 Host 在扫码视图里请已连接的 Remote 扫码。Android 和 iOS Host 用本机相机，也能处理协助请求。Remote 可以主动请求，也可以由 Host 指定连接发出邀请。
+Host 发出的邀请已代表许可，手机接受即可扫描；主动请求须由 Host 允许。收到邀请不会开启相机。连接设备后关闭 Remote 扫码入口，后端也拒绝新许可。
+
+设备选择列出已认证、已登记身份且在线的局域网和公网 Remote，不要求创建公网房间。路由使用服务端随机连接 ID，设备行只显示用户名和连接方式，不保存离线邀请，不采集浏览器或机型。
+
+**一次性许可**由 Rust AppState 持有，由 256 位随机请求 ID、准确的认证连接、Host epoch、稳定用户 ID、场次代次、房间代次和单调截止时间共同验证。
+
+- 最多一个活动协助。邀请接受或 Host 批准限时 60 秒，之后扫描与授权限时 5 分钟。
+- 关闭邀请等同拒绝。取消、超时、断线、身份删除、场次变化和 Host 重启都撤销许可。
+- 连接检查先返回 connecting，再在锁外执行房台 I/O，由私有状态通知结果，所以取消不会排在检查后面。网络结果回锁后重新验证。取消后完成撤销登记才释放 I/O 租约，旧回调不能登记新房间。
+- 扫码只暂存候选，候选绑定同一组身份和截止时间。检查必须拥有当前候选。取消、过期和新扫描会清理自己拥有的未连接候选，不影响其他房间或已连接的接收端。
+
+**同一页面暂离。** 手机把 Remote 切到其他 App（如微信授权）时，页面隐藏、事件流常断开，这不算离开。
+
+- 只有承载活动协助的连接保留为暂离，宽限 180 秒，不延长会话或候选自身的期限。期间 Host 看到 `remote_presence: "away"`，该连接不出现在邀请列表。宽限到期为 `disconnected`，`end_reason` 为 `remote_away_timeout`。
+- 局域网：同一设备 cookie 且同一 `client_id`（每个文档一份随机数，不持久化）重新打开事件流时重绑原连接 ID。只知道连接 ID 或共用 cookie 的其他标签页不能操作它。没有 Web Crypto 的环境不发送页面 key，断流即撤销。
+- 公网：Host 声明 `ktv_page_presence` 时，控制端经加密 DataChannel 发送 `ktv.presence`，带 256 位随机 `page_key`，重绑时另带原 `connection_id`。重绑还要求相同的 peer、页面凭据、用户和场次代次。旧客户端或旧 Host 按断线处理。
+- 页面维护只增不减的可见性序号，奇数为前台、偶数为后台，在暂离报告（`seq`）、协助请求（`presence_seq`）和事件流（`ktv_seq`）里带上。Rust 只接受更大的序号，所以任意送达顺序都收敛到最新状态。重复的后台报告不续期。
+- 暂离报告（`POST /api/ktv/away`）只改变显示。文档确实卸载时带 `leaving`，这是终态，立即撤销许可。
+- Remote 保留对话框并显示正在重连。只有 Rust 对同页查询给出的终态才结束它：`ktv_away_expired`、`ktv_host_cancelled` 或 `ktv_offline`。
+
+**换了页面。** 局域网文档被替换后须重新申请并扫描。公网 Remote 的候选仍在原期限内、绑定有效且没有正在进行的检查时，转为 Host 持有的恢复记录。新文档选择“请求恢复上次授权”，Host 执行 `approve_resume` 后才绑定新的请求和连接，并沿用原期限。同名用户不会自动继承。
+
+| 接口／操作 | 权限与内容 |
+| --- | --- |
+| `GET`／`POST /api/ktv/host` | Host 专用：在线连接、`invite`、`approve`、`approve_resume`、`decline`、`cancel`、`authorization_link`、`check`。后两项必须携带当前 `request_id` 与 `host_epoch`。替换已连接房间须显式 `replace_connected`，先完成安全断开 |
+| `POST /api/ktv/remote` | 局域网协助请求。按 cookie 校验准确的 SSE 连接和登记身份，页面 key 在 `X-Bilikara-Client` 头 |
+| `POST /api/ktv/away` | 局域网暂离报告，校验 cookie 与 `client_id` |
+| `GET /api/ktv/internet-events` | Host 专用的每 peer 私有事件，只转发到对应的 DataChannel，不进入公共 state 或信令 |
+| `ktv.presence` | 公网控制端登记、报告可见性、同页重绑 |
+| `ktv.status.get`、`ktv.scan.request` | 读取本连接的许可状态，或请求批准 |
+| `ktv.scan.accept`、`decline`、`cancel` | 绑定请求 ID、Host epoch 与连接 |
+| `ktv.scan.submit` | 仅已批准的连接提交解码文本，由 `Room::from_input` 校验 |
+| `ktv.authorization.check` | 请求 Host 登记、重读接收端身份并查询 GetProtocolInfo；不能调用其他管理或输出接口 |
+| `ktv.authorization.resume.request` | 公网连接申请恢复，须经 Host 批准 |
+| `ktv.authorization.link.get` | 当前候选所有者获取官方链接，结果不进入事件或公共状态 |
+
+公共 state 的 `ktv_room` 只含固定状态与连接类型，不含接收端地址、UDN、名称、房间令牌、授权链接或许可 ID。公网 Viewer 不进入协助列表，也没有协助权限。
+
+**保密性。** 局域网 HTTP 始终报告 `confidential=false`，客户端安全上下文或 `X-Forwarded-Proto` 不改变它，也不赋予权限。产品接受二维码中的设备授权信息经已认证的局域网 HTTP 明文传输，说明放在扫码弹窗的帮助里。公网 Remote 使用加密 DataChannel。两种 Remote 都不提供通往房台的网络隧道，Host 必须自己能访问房台。
+
+**微信授权。** Pure K 暂存成功后，有效提交者、当前候选所有者或 Host 可主动获取链接，严格限定为 `wx.chunk.cn/projection/login`。
+
+- 微信 WebView 可直接打开。其他浏览器提供复制和分享，不承诺能启动微信，也不创建 bilikara 的 OAuth 或回调。
+- 桌面 Host 先点击“获取官方授权链接”，再点击“复制微信授权链接”，可在电脑版微信中完成授权。两步是为了保留剪贴板需要的用户手势。打开弹窗、恢复页面和 SSE 更新都不自动取链。
+- 链接只在弹窗内存里，关闭、取消、断线失效、候选变更或开始检查时清空。迟到的响应不回填。取链不更新期限、不执行房台 I/O。
+- 授权后由用户点击“我已完成授权 — 检查连接”。协助期间应保持原 Remote 页面连接。没有自动检查、自动重发二维码或自动登记。
+
+iPhone／Android 浏览器的相机、后台恢复、微信页面、真实房台授权和出画都需要设备验收，软件测试不能代替。
+
+## 发现与同名 Wi-Fi
+
+发现在每个网卡上发 M-SEARCH 并听 NOTIFY，主动查找 40 秒，不按厂商过滤。结束后 Host 区分找到设备、没有回应、仅有待授权设备、扫描失败和用户取消。
+
+- 发现为空时，支持扫描的平台可返回同名 AP 的数量及频段。用户开启“自动切换同名 Wi-Fi”且平台支持切换时，按信号强度最多尝试四个候选 AP。找到设备或待授权行即结束，取消或用完候选后尝试回到原 AP。总预算三分钟，包含回原时间。快照只发布进度、结果及错误类别，完成结果显示 60 秒。
+- 同名 AP 按物理设备估算：忽略 BSSID 首字节的本地管理位和最后一个字节，其余相同的归为一组。跳过当前组，其他组只试信号最强的频段。厂商的地址分配各异，可能合并两台设备，也可能拆开同一台。
+- Windows 用当前网卡已保存的配置文件连接指定 AP，完成后核对实际 BSSID。部分驱动会忽略目标或自行漫游回去。Windows 11 24H2 的定位权限受限时报告 `needs_permission`。Android 不能指定接入点。
+- 诊断只含会话内加盐的 BSSID 哈希、频段、信号强度分档和同名 AP 数量。
 
 ## 交付模式与拉流
 
-- **模式 F（文件）**：T3 合流（`media-libav/cast_mux.c`）生成定长 MPEG-TS（自检的追加格为 faststart MP4）。
-  HEAD 返回长度；单段、开放和后缀 Range 返回 206 与 `Content-Range`，不可满足的有效范围 416，其他 Range
-  忽略并返回 200 全量。暂停、恢复和跳转使用 SOAP Pause／Play／Seek，保持同一 URI。
-  变调、音画延迟和音轨写进文件（见“文件模式中的 L1”）：设置为中性时仍是 T3 的原样拷贝，
-  否则由 L1 全速渲染；设置改变后重新生成并发布新 URI。
-- **模式 L（直播）**：无 Content-Length、忽略所有 Range、`Accept-Ranges: none`。每个读者从播放点之前最近的
-  关键帧加入，按读者重写 continuity counter。纯媒体 L0/L1 直播优先用 SOAP Pause 和 Play 保留 URI，
-  接收端遥控器暂停和继续也同步冻结和恢复媒体时钟。暂停期间生产者、环形缓冲和 HTTP 读者都停在原位，
-  不累计写超时和消费看门狗时间，解除缓存下载限速。暂停中更改音调、延迟或音轨，继续时重建。
-  Host 发起暂停时，Pause 被拒、4 秒内未确认 PAUSED、读者断开或暂停达到 120 秒会 Stop 并释放流，
-  用户继续后从暂停点重建。**遥控器暂停**时，接收端有可靠进度就以本次观测的 RelTime 换算暂停点。
-  需要回落时只释放流，保留遥控器继续的机会。无论由 Host 还是遥控器暂停，保留原流期间接收端退出
-  （STOPPED 或 NO_MEDIA_PRESENT）也进入延后状态。此时释放流、保留暂停点，不发 Stop，不学习保活，
-  不累计意外停止次数，不自动重连或重新打开接收端窗口。退出前的时钟不作为退出后继续的证据。
-  延后期间，Host 按继续即重建。接收端报 PLAYING 时，TrackURI 匹配本次输出或其已确认别名才立即重建。
-  明确的外来地址仍按原有规则处理。无法确认地址时，需观测到有效正值 RelTime 前进才接受 PLAYING。
-  若轮询错过 PLAYING，但延后期间已观察到有效进度，随后读到流结束也可重建播放。
-  继续后 6 秒内需恢复 PLAYING 和媒体写出，有可靠 RelTime 的还需看到进度。始终 PAUSED 或没有推进时
-  回落重建；先收到 PLAYING 又收到 PAUSED 则重新冻结，继续期收到 STOPPED 则重建，不记为能力失败。
-  稳定设备在 `cast-devices.json` 的 `live_pause` 记录学习结果。默认不保活，确认暂停后静默至少 8 秒
-  才断开读者，且下一次轮询仍为 PAUSED，记 `try_keepalive`，下次暂停每秒发送一个不带 PCR 的 TS 空包。
-  成功后记 `keepalive` 或 `in_place`。只有同一设备连续两次明确拒绝 Pause，且两次都是 UPnP 701
-  或两次都是 UPnP 401（Invalid Action），才记 `rebuild`。首次拒绝只在内存中保留。网络错误、超时、
-  读者断开、120 秒上限和设置变更均不会永久禁用原地暂停。手动设置交付方式或通过地址、扫码重新添加设备
-  会清除暂停学习；自动发现和重连保留学习结果。诊断中的 `live_pause` 仅记录方式、回落原因、
-  暂停毫秒数、继续到恢复推进的毫秒数和设备学习结果。确认原地暂停后，若尚未继续就失联、让出或结束输出，
-  `duration_ms` 计至输出结束。已继续或回落时保留当时的暂停时长。
-  **降级注意**：旧版严格校验设备字段。存在 `live_pause` 时，旧版会把整个 `cast-devices.json` 视为
-  不可读，本次运行按默认偏好处理所有设备，保护原文件不覆盖。升级回来后可以重新读取。
-  跳转（`/api/cast/command` 与
-  `/api/player/control`）不向接收端发 SOAP Seek：播放中在目标位置重建生产者和 URI，从目标之前最近的关键帧开始，
-  位置按新流的实际起点计；暂停中只记录目标，恢复时从该位置重建。
-- **视频编码**：两种模式都只转发 H.264。HEVC／AV1 缓存在开播预检或合流时返回
-  `cast_media_unsupported_codec`（不是笼统的 `cast_prepare_failed`），提示对该歌曲“重新下载缓存”。
-  连接接收端期间（`cast.connected`），DownKyi 的新下载也只选 AVC（原生下载器本来只下 AVC）；
-  手动重新缓存（`/api/cache/retry` 带 `force:true`）因此得到 AVC 版本。连接状态的变化按解码兼容性变化处理，
-  替换仍在进行的下载；已完成的缓存不会被自动替换。
-- 起播与换歌都先发 Stop。除取消外，Stop 出错也继续，每 100 ms 查询一次 GetTransportInfo，最多等 1.5 秒。
-  STOPPED 或 NO_MEDIA_PRESENT 确认已停；PAUSED_PLAYBACK 仍可能恢复播放，继续查询。中间轮询记入诊断，
-  超时记 `stop_unconfirmed`。随后发 SetAVTransportURI 和 Play。DIDL-Lite 元数据被拒时用空元数据重试一次。
-  GetProtocolInfo 失败、为空或未列出 MPEG-TS 时仍使用 `http-get:*:video/MP2T:*`。
-- 从发出 SetAVTransportURI 起接受当前 URI 的首个 GET，截止时间为**最后一次实际发出的 Play 加 3 秒**。
-  接收端可以在 Play 前预取，也可以等 Play 成功后再拉流。Play 自身重试时重新计时，以容纳慢 SOAP。
-  仅在手选纯媒体直播播放中拖进度并重建输出时，首轮 3 秒后再留 500 ms。到期时，若本轮首个有效 GET 在宽限内到达、同一读者已在期限内写出正文且仍在读取这一代，省去第二次 Stop 和重发。HEAD、已关闭的短读、其他读者的写入均不能代替。仍需完成直播消费检查。暂停中拖动、自动直播（单轮 10 秒）、文件和合成输出不使用这段宽限。
-  未收到 GET 或宽限内核验未通过时，对同一 URI 重发一次完整序列；仍未收到则报 `cast_receiver_stalled`。两轮请求使用同一
-  URI 和输出代次，第二轮等待期间迟到的 GET 仍表示这份媒体已送达。送达前的 STOPPED 不参与曲终或停止计数。
-  自动重连并开播时，对支持传输状态查询的设备还要确认已恢复播放或暂停。仅拉取媒体、始终返回 STOPPED 的设备会耗尽同一重试预算。
-  文件换音轨共用 3 秒窗口，须收到首批正文才提交新轨。候选文件未送达时重发同一 URI 一次，
-  两轮都未送达才回滚原轨。候选文件从第一次 Stop 发出至收取正文最多等待 7 秒，重发及两轮
-  SOAP 耗时共用这一上限。第二轮仍发 Stop，停稳确认最晚在第 5 秒结束，尽量给重发的 SetURI、Play
-  和首批正文留下 2 秒。若 Stop 或后续 SOAP 响应本身很慢，实际读取窗口会更短，硬截止保持在第 7 秒。
-  计时前先准备文件、查询设备能力；送达后恢复位置的 Seek、恢复暂停的 Pause，以及失败后的原轨回滚
-  都另行计时。回滚原轨也确认送达，并允许一次重发。Host 与 Remote 在操作期间显示「音轨切换中」并禁用重复
-  选择，回滚成功后显示恢复原轨的原因。这样既能容忍漏拉一次，也能给用户一个可预期的回滚时机。
-- 拉流来源：私有、共享（100.64.0.0/10）、链路本地和回环来源一律接受；与描述地址不同只记
-  `http.peer_mismatch` 诊断；**只有公网来源**在读完请求头后返回 403。**不返回 409**：每个端点（即每个能力
-  令牌）同时最多 4 个 GET，第五个关闭最旧的连接。请求头须在 5 秒、8 KiB 内完整到达，否则不回应直接关闭。
-- 背压：两种模式都等待 socket 背压；每次写入进展重置期限，**连续 15 秒没有写入进展**才断开该连接，
-  不设短写超时。取消输出立即结束发送。
+HTTP 端点的完整合同见 [`cast_http/README.md`](../rust-runtime/src/dlna/cast_http/README.md)。
+
+### 文件
+
+合流生成定长 MPEG-TS（兼容性测试的一项为 faststart MP4）。HEAD 返回长度。单段、开放和后缀 Range 返回 206 与 `Content-Range`，不可满足的有效范围 416，其他 Range 忽略并返回 200 全量。
+暂停、恢复和跳转使用 SOAP Pause／Play／Seek，保持同一 URI。变调、延迟和音轨写进文件，见“文件模式中的 L1”。
+
+### 直播
+
+无 Content-Length，忽略所有 Range，`Accept-Ranges: none`。每个读者从播放点之前最近的关键帧加入，按读者重写 continuity counter。
+
+**暂停。** 纯媒体直播优先用 SOAP Pause 和 Play 保留 URI，接收端遥控器的暂停和继续也同步冻结和恢复媒体时钟。暂停期间生产者、缓冲和读者都停在原位，不累计写超时，缓存下载不限速。暂停中改过变调、延迟或音轨，继续时重建。
+
+- Host 发起暂停时，Pause 被拒、4 秒内未确认 PAUSED、读者断开或暂停达到 120 秒，会 Stop 并释放流，继续后从暂停点重建。
+- 遥控器暂停时，接收端进度可靠就以本次 RelTime 换算暂停点。需要回落时只释放流，保留用遥控器继续的机会。
+- 保留原流期间接收端退出（STOPPED 或 NO_MEDIA_PRESENT）时，释放流、保留暂停点，不发 Stop，不自动重连，不算异常停止，也不记入设备能力。之后 Host 按继续即重建。接收端报 PLAYING 时，TrackURI 匹配本次输出或其已确认别名才立即重建；无法确认地址时，需要有效 RelTime 前进。外来地址按让给房台处理。
+- 继续后 6 秒内需恢复 PLAYING 和媒体写出，有可靠 RelTime 的还需看到进度，否则重建。先 PLAYING 又 PAUSED 则重新冻结。
+- 每台有稳定标识的设备在 `live_pause` 记录学到的方式。暂停后静默至少 8 秒才断开读者且下一次仍为 PAUSED，记 `try_keepalive`，下次暂停每秒发送一个不带 PCR 的 TS 空包。成功后记 `keepalive` 或 `in_place`。连续两次明确拒绝 Pause，且都是 UPnP 701 或都是 401，才记 `rebuild`。网络错误、超时、读者断开、120 秒上限和设置变更不会永久禁用原地暂停。手动设置传输方式，或通过地址、扫码重新添加设备会清除它；自动发现和重连保留。
+
+**跳转。** 直播不发 SOAP Seek。播放中在目标位置重建生产者和 URI，从目标之前最近的关键帧开始，位置按新流的实际起点计。暂停中只记录目标，恢复时从该位置重建。
+
+**自动改用文件。** “自动”下，以下情况从原位置用文件重试当前歌曲，本次连接之后的歌曲也用文件，重新连接后重新选择：
+
+- 接收端拒绝直播，或 Play 后 10 秒内没有请求流。
+- 接收端把直播地址当作文件分段读取：Play 生效后 6 秒内，有 20 个请求各自带有界 Range、收到数据、1 秒内由接收端断开，并且没有读者持续读取超过 2 秒。达到 20 个时仍有连接在读，再给 2.5 秒。开放式 Range 和收到数据前就断开的请求不计入。
+
+手动选“实时”时不回落，而是报 `cast_live_unsupported`，关闭输出并回到本地播放。连接、房间和选择都保留，改成“整首”后重新打开输出即可。自动重连后才出现时也一样，恢复就此结束，本机在恢复点暂停。
+
+### 起播与送达
+
+- 起播与换歌都先发 Stop。除取消外，Stop 出错也继续，每 100 ms 查询一次状态，最多等 1.5 秒。STOPPED 或 NO_MEDIA_PRESENT 才算停稳，超时记 `stop_unconfirmed`。随后发 SetAVTransportURI 和 Play。DIDL-Lite 元数据被拒时用空元数据重试一次。
+- GetProtocolInfo 只作参考。失败、为空或未列出 MPEG-TS 时仍使用 `http-get:*:video/MP2T:*`。
+- 从发出 SetAVTransportURI 起接受当前 URI 的首个 GET，截止时间为最后一次实际发出的 Play 加 3 秒。没有收到时对同一 URI 重发一次完整序列，仍没有则报 `cast_receiver_stalled`。送达前的 STOPPED 不参与曲终或停止计数。
+- 只在手选直播、播放中拖进度并重建时，首轮 3 秒后再留 500 ms，本轮读者已在读取这一代就不重发。HEAD、已关闭的短读和其他读者的写入不能代替。
 - 新 generation 发布后旧 URI 返回 404。
-- GetTransportInfo 遇到 Fault、HTTP 404 或非标准回复可停止该项监测。GetPositionInfo 接受裸秒数（如 `0`）；
-  单次时间格式异常后继续读取。明确拒绝该动作（UPnP 401）或连续三次其他协议错误时，本次输出停读位置，
-  仍监测传输状态。持续 8 秒通信静默，再经过 4 秒恢复窗口仍无回复，才确认失联。
-  监测线程自己等待状态（例如慢磁盘上的提交）的时间不计入这两段：那时没有在询问，途中的询问也会超时，不能说明接收端失联。
-- 纯媒体自然曲终要求当前输出代次已写入媒体、接收端确曾 PLAYING、播放未暂停、未主动停止且 Seek 已稳定。
-  新增的尾部窗口要求实测位置达到可信时长的 95% 且距末尾最多 6 秒。时长相差超过 5 秒时优先采用 Host 时长，
-  位置已明显越过 Host 末尾时沿用接收端较长时轴。较短的异常接收端时长不能提前触发切歌。
-  - 窗口内收到 STOPPED 或 NO_MEDIA_PRESENT 即按自然结束处理，允许交付尚未完成，不累计异常停止。
-    停止时位置清零或缺失可采用 6 秒内最后一次实测的 PLAYING 尾部位置。新的非零读数优先。
-  - 若仍报告 PLAYING，至少 4 次连续有效轮询的正位置相同、跨度至少 6 秒且已完整交付才算冻结结束。
-    位置变化、读数缺失、暂停、Seek、换代或相邻读数间隔超过 6 秒会重置计数。
-  - 窗口外的停止沿用原判定。常规容差 3 秒，97% 与轮询宽容最多提前 6 秒。推算只用连续播放中有可信进展、
-    且距停止观察不超过 6 秒的测量。仍被拒绝的异常停止累计 3 次后进入 4 秒恢复窗口。
-  每代最多推进一次。自然结束、手动 Next 或移除当前曲后，空队列和未缓存歌曲都保留连接和纯 K 登记。
-  Host 和 Remote 的 `media_output.status=waiting` 通过 `waiting_reason` 区分等待点歌（`song`）、
-  等待缓存（`cache`）和缓存失败（`cache_failed`，同时报告 `last_error=cast_cache_failed`）。缓存就绪后只起播
-  当前歌曲和代次。失败时可继续点下一首，断开或重新连接会取消旧等待。重置或替换整个 Host 会话仍结束原投屏。
-  合成画面继续通过原 URI 发送等待卡，Host 和 Remote 同时显示对应的等待原因。
-- 当前输出代次首次写出正文（`first_get_written`）之前由原起播流程处理。之后首次符合条件的 PLAYING
-  采样起另留 2 秒宽限，再开始观察。暂停、主动 Stop、Seek 缓冲、让出、外来曲目、换代、合成卡片和定格会清除计时。
-  纯媒体文件和直播在同一代次、同一 URI 连续两次取得有效正 RelTime 且后者更大后，才检查电视是否连续
-  10 秒报告同一有效正位置。零值、缺失和无效位置会打断计时。起播时先报 0 再报恒定正值也不启用冻结判据。
-  文件进度采样不受此门槛影响。
-  文件可长时间靠预读播放，单凭停读不触发。电视反复报告有效正位置时，文件播放点保留实测值。
-  未送完的直播还独立检查是否连续 10 秒没有读者且没有正文写出。连续合成的 URI 时钟不代表歌曲位置，
-  仅在送出歌曲时检查这条 HTTP 判据。HEAD、文件尾探测不算正文。任一适用判据满足时，轮询报告
-  `cast_receiver_stalled`，按 Host 当前权威播放位置进入原重连流程。此次恢复中，可定位的复制文件在 Play
-  后按原流程发送并核验 Seek。接收端忽略 Seek 时按关键帧重建，增长中的转制文件继续从自身关键帧起播。
-- 文件播放位置已达 15 秒后，重复从第 0 字节请求至少 64 KiB 时，在传输轮询中记 `file_reopen=from_zero`。
-  只有确认仍是同一 URI（含已验证别名）且 6 秒内读到有效的片头位置（大于 0、不超过 5 秒），才排入一次
-  回到先前实测位置的 Seek，记 `seek_queued`。每次发布最多一次，已知 Seek 不可靠的设备跳过。
-  电视端主动从头播放若也满足这些条件，Host 同样会将它 Seek 回原位。
-- 仅 Host 的 `cast.resume_pending` 表示本机仍需领取 `cast.resume`。同一歌曲和实例因 Host 文档重载
-  执行 `restart-program` 时，未确认的位置与暂停意图跟随新代次，旧控制队列清空。期间若已接受新的播放、
-  暂停、跳转或切歌命令，即使该命令已经确认，也不再转交旧意图。重置播放器、切歌或其他输出接管同样使它失效。
-  明确切到下一首后，`cast.resume` 仍可保留上一首的历史位置和旧代次，`resume_pending` 为 false，新曲不会领取。
-  控制 ACK 与本机上报可乱序到达。最后一条命令确认时，若最新有效上报已体现交还位置和意图，
-  或已体现后续绝对跳转的目标位置（容差 1 秒），立即结束待确认状态。旧代次或跳转前的位置不能替代这次上报。
-- 意外失联、两次起播均无 GET、播放中断流或持续意外停止时，按保存位置交还本机，并显示自动重连进度。
-  失联前在播放就由本机继续播放，已暂停就保持暂停。播放中重连成功时，开播前取交还命令确认后、
-  同一歌曲代次的最新本机播放进度。早于失联点的回报不用于续播。曲目元数据有时比实际媒体短，
-  因此按本机进度接回时，最晚从元数据时长减 1 秒处开播，给媒体准备留出可读内容。时长不超过 1 秒时从头播，
-  时长未知时保留本机进度。没有有效回报或失联前已暂停时仍用保存位置。
-  本机切歌会使旧重连作废。
-  自交还起最多 30 秒、三次尝试，各次退避 1、2、4 秒。只续接原设备、房间和歌曲代次，恢复原播放或暂停意图。
-  纯媒体（直播、文件）和合成投屏时，即使电视仍响应 SOAP，Host 网络中断导致本机 HTTP 监听器关闭也按失联
-  （`cast_receiver_unreachable`）处理。诊断用 `host_endpoint_closed` 区分本机监听器关闭和接收端静默。
-  纯媒体直播已确认原地暂停，或合成投屏正在发送暂停定格时，监听器关闭后保留暂停最多 8 秒。
-  局域网恢复可提前结束等待，断开、切歌、
-  跳转或继续可打断等待。纯 K 让出立即转入让出流程。等待期间请求能力探测时，纯媒体直播由原会话处理，
-  合成投屏直接进入重连，复用新连接的能力探测。重绑后的新输出采用变更后的交付方式，保留暂停。
-  期间不发 Stop，不把读者断开记入设备的暂停能力。
-  播放中失联直接进入恢复流程。已关闭的监听器不能复用，重连重新选路、绑定端口并生成媒体地址。
-  同一设备自动重连时，加载设备描述的选路阶段没有可用本地源地址（`route_not_local`）也进入上述有界重试，
-  用尽后等待网络变化。诊断包 `runtime-state.json` 的 `cast.waiting_network.route_status` 记录最近一次
-  重试失败时的选路情况。上述选路错误发生时，本机未检测到局域网记为 `no_host_lan`，有局域网但目标地址
-  没有合规路由记为 `no_route_to_receiver`，其他错误为 `null`。这项证据不能单独证明接收端换了网段。
-  每次仍校验地址、设备身份及授权。首次手动连接的路由策略错误直接返回，绑定失败报
-  本机端点错误（`cast_endpoint`）。关闭 DLNA
-  输出期间不主动重连，重开时若原监听器已关闭，同样走恢复流程。端点正常的媒体准备或生产者故障仍关闭输出。
-  合成投屏在暂停中重新连接时，通过新地址发送同曲同位置的静音定格。接收端收到 SetAVTransportURI 和 Play，
-  歌曲位置保持不变，按继续后才推进。旧监听器关闭引起的合成流结束不作为编码失败或接收端拒绝合成处理。
-  纯媒体投屏在断线前已暂停，或手动连接时本机已暂停，均只建立会话并接管播放权，保持暂停，不发 Stop、SetAVTransportURI 或 Play。
-  暂停时手动将电视画面从合成切到纯媒体，若仍是同一首歌、同一播放代次，Host 只用 Stop 结束原合成流，
-  保留播放权和暂停位置。按继续后才发送新的 SetAVTransportURI 和 Play，避免接收端起播时的 PLAYING 被当作遥控器继续。
-  反向切回合成时，同一代歌曲仍由投屏持有就沿用投屏的暂停状态和位置，忽略接管前的本机播放意图。
-  已暂停的歌曲用新地址发送静音定格，接收端的 Play 只启动定格流，按继续后歌曲才推进。
-  除重连和纯 K 主动接回外，只有投屏尚未持有当前节目时，合成器才从本机快照取得起始状态。
-  暂停中跳转只更新保存位置，按继续后才从该位置开播，不再追加 Pause。等待期间不轮询媒体传输状态，
-  接收端再次离线可能要到继续时才会发现。切歌、合成被拒后的回落和纯 K 让出接回沿用各自的流程。
-  主动断开、新建连接或换歌会取消旧重连。恢复期间（重连或等待网络）请求的播放控制和下一首不会取消重连，
-  而是返回 `409 cast_recovering`（见下）。本机播放意图回报与交还意图相同或相反都不会单独取消重连。
-  在恢复对话框明确选“在本机继续”会取消重连。判断暂停拖动时，先等同代次的暂停回报到达交还点 ±1 秒内；
-  此后序号更新且偏离交还点超过 1 秒的暂停回报会取消重连，并保留用户的新位置。这样，交还前采样、
-  在命令确认后才送达的旧位置不会误取消重连。瞬态错误耗尽三次重试后进入 `waiting_network`，保留房间、设备、恢复位置和暂停状态的输出租约，最多等待 600 秒。本地仍可播放。
-  网络代次变化唤醒重试。连续变化合并，普通重试间隔至少 10 秒，有局域网时每 30 秒兜底一次。手动刷新和等待态的 `POST /api/cast/retry-now {}` 可立即重试。普通 DLNA 按稳定 UDN 寻找变更后的 LOCATION，Pure K 沿用原凭证和地址授权校验。
-  等待网络期间，缓存下载由活跃转为结束或显式暂停且外部下载已退出时，立即唤醒一次重试。保守限速不算暂停，持续空闲不重复触发，不延长原等待期限。
-  等待网络时，用户可主动断开、手动搜索、连接原设备或其他设备，也可重新连接已准备的房间。这些操作受理后立即取消旧等待。
-  打开扫码器不影响等待，通过校验的新房间才会替换原房间。自动发现不会打断等待，重连退避期间仍禁止手动搜索。
-  超时释放租约，返回 `cast_network_wait_expired`，之后使用 `/api/cast/connect` 重新连接。
-- 恢复期的出路：快照的 `media_output.recovery` 给出 `{id, phase, remaining_ms, retry_available}`（Host 和 Remote 都有），
-  剩余时间只由 Rust 计算。恢复期间的播放控制和下一首（包括输出已重新取得、尚未 Active 的阶段）返回
-  `409 cast_recovering`，带 `recovery` 和调用方可见的当前快照 `data`；前端先按版本守卫接收快照，
-  只为仍在进行、且 id 一致的那次恢复打开说明框，所以迟到的拒绝不会重新弹出。
-  `POST /api/player/cast-recovery {action, recovery_id}`：`local` 断开并在锁内按原位置和播放意图交还本机一次，
-  之后被取消的重连和断开收尾都不再交还；`retry` 只在等待网络时唤醒 worker。id 与当前恢复不符时返回
-  `cast_not_recovering`。每个 Host 进程的恢复 id 从随机起点开始（小于 2^52），而不是固定从 1 开始，所以重启后旧页面的动作不会再必然命中新一轮恢复；跨进程碰撞仍有可能，但概率极低（每两个进程约 2^-51；系统随机源不可用时退回用时钟取值）。
-  公网 Remote 收到的拒绝只转发经校验的 `recovery`（不转发 Host 快照），按自己的公网快照显示只读说明。
 
-发现结束后，Host 可以区分找到设备、没有回应、仅有待授权设备、扫描失败和用户取消。发现为空时，支持扫描的平台可返回同名 AP 的数量及频段。支持切换的平台在用户已开启设置时才会尝试候选 AP，按信号强度最多尝试四个。找到设备或待授权行即可结束；取消或用完候选后，Host 尝试回到原 AP。切换的三分钟预算包含回原时间。Host 快照仅发布进度、结果及错误类别，完成结果显示 60 秒。
+**视频编码。** 纯媒体只转发 H.264。HEVC／AV1 返回 `cast_media_unsupported_codec`，提示重新下载缓存。连接接收端期间新下载只选 AVC；手动重新缓存（`/api/cache/retry` 带 `force:true`）因此得到 AVC 版本。已完成的缓存不会被自动替换。
 
-同名 AP 的数量按物理设备估算。Host 忽略 BSSID 首字节的本地管理位和最后一个字节，将其余字节相同的扫描结果归为一组。切换时跳过当前组，每个其他组只尝试信号最强的频段。厂商的地址分配方式各异，估算可能合并两台设备，也可能把同一台设备拆开。
+**L0 文件换轨。** 旧文件仍可播放时，用指定的已缓存音轨准备新文件。发布新 URI、接收端读到新一代的正文，并恢复位置和暂停状态后，才提交所选音轨。选择分 P 音轨会保留当前视频与队列项。
 
-Windows Host 使用当前网卡已保存的 Wi-Fi 配置文件请求连接指定 AP。收到系统连接完成通知后，Host 会核对实际 BSSID。部分驱动会忽略目标，或在成功后自行漫游回原 AP。Windows 11 24H2 的定位权限受限时，Host 会报告 `needs_permission`。用户可在系统的“隐私和安全性 → 位置”中检查桌面应用的权限。诊断导出仅包含会话内加盐的 BSSID 哈希、频段、信号强度分档和同名 AP 数量。
+- 候选文件未送达时重发一次，两轮都未送达才重新发布原文件。从第一次 Stop 到收取正文最多 7 秒，重发和 SOAP 耗时共用这一上限，停稳确认最晚在第 5 秒结束。准备文件、送达后的 Seek 和 Pause、以及回滚另行计时。
+- 接收端不支持 Seek 时，新文件从自身起点播放，并保留播放或暂停状态。恢复原文件也失败时走失联恢复。
+- 期间 Host 与 Remote 显示“音轨切换中…”并禁用重复选择，回滚后说明原因。
 
-`rust-runtime/src/dlna/cast_http/README.md` 记录 T4 的完整 HTTP 合同、缓冲上限和外部生产者接口。
+### 曲终、停滞与重新打开
 
-## 共享输出控制
+**自然结束**要求当前一代已写入媒体、接收端确曾 PLAYING、未暂停、未主动停止且 Seek 已稳定。尾部窗口要求实测位置达到可信时长的 95% 且距末尾最多 6 秒。时长相差超过 5 秒时优先采用 Host 时长，位置已明显越过 Host 末尾时沿用接收端较长的时长。
 
-在设备连接后，用户通过输出组的 DLNA 开关明确开启输出；关闭返回本地播放。投屏复用双屏控制台：
-播放器区域显示后续歌曲报幕，沿用同一套播放／暂停、前后 15 秒、进度条、重唱和下一首控件；网络操作进入
-Rust 命令 FIFO，本地媒体节点保留但不认领命令。`app.js` 继续使用 next 的 `media_output`、
-`player_control_command`、ACK 和播放状态接管逻辑，没有另一层投屏播放控制。已选中的标准 DLNA 端点经实际
-AVTransport 和兼容 TS 声明确认后，每次连接默认开启一次；能力未知、声明不兼容和 AirPlay 屏幕不触发默认
-开启，用户随后的手动关闭保持关闭。标题后的 i 按钮收纳使用条件、发送端估计进度的含义和错误详情。
+- 窗口内收到 STOPPED 或 NO_MEDIA_PRESENT 即为自然结束，交付可以尚未完成。停止时位置清零或缺失，可采用 6 秒内最后一次 PLAYING 的尾部位置。
+- 仍报告 PLAYING 时，已完整交付、至少 4 次连续轮询位置相同且跨度至少 6 秒才算冻结结束。
+- 窗口外的停止：常规容差 3 秒，97% 与轮询宽容最多提前 6 秒。仍被拒绝的停止累计 3 次后进入 4 秒恢复窗口。
+- 仅发送完文件、生产者 EOF、发送端估计位置或失联都不能单独触发下一首。每代最多推进一次。
 
-`/api/state`、SSE 与公网 Remote 的 `media_output` 不包含设备地址、名称、URI 或令牌；
-`position_source=sender_estimate` 不表示接收端实际出声位置。本地 Remote 可 POST
-`{"offset_mode":"splice"}` 或 `gradual` 到 `/api/player/output`；公网 Remote 使用经过 typed 协议权限校验的
-`output.set_offset_mode`，不提供远程登记、探测或目标选择。
+自然结束、手动下一首或移除当前曲后，空队列和未缓存歌曲都保留连接和登记。`media_output.status=waiting` 用 `waiting_reason` 区分等待点歌（`song`）、等待缓存（`cache`）和缓存失败（`cache_failed`，同时 `last_error=cast_cache_failed`）。缓存就绪后只起播当前歌曲和代次。
+
+**停滞。** 首次写出正文后，从首次 PLAYING 起留 2 秒宽限，再检查：
+
+- 同一代、同一 URI 连续两次取得有效且增大的正 RelTime 后，电视连续 10 秒报告同一正位置。零值、缺失和无效位置会打断计时。
+- 未送完的直播连续 10 秒没有读者且没有正文写出。文件可长时间靠预读播放，单凭停读不触发。合成流的 URI 时钟不代表歌曲位置，只在送出歌曲时用这一条。
+
+任一满足时报告 `cast_receiver_stalled` 并进入失联恢复。暂停、主动停止、Seek、让出、换代、卡片和定格会清除计时。
+
+**从头重新打开。** 文件已播到 15 秒后，接收端重复从第 0 字节请求至少 64 KiB 时记 `file_reopen=from_zero`。确认仍是同一 URI 且 6 秒内读到片头位置（0 到 5 秒之间），才排入一次回到先前位置的 Seek。每次发布最多一次，已知 Seek 不可靠的设备跳过。用户在电视端主动从头播放若也满足这些条件，同样会被送回原位。
+
+### 监测、失联与恢复
+
+GetTransportInfo 返回不可识别的结果时暂停查询，按 2、4、8 秒退避重试。GetPositionInfo 接受裸秒数，单次格式异常后继续读取；明确拒绝（UPnP 401）或连续三次其他协议错误时，本次输出停读位置，仍监测传输状态。
+通信静默 8 秒，再经过 4 秒恢复窗口仍无回复，才确认失联。监测线程等待状态锁的时间不计入，因为那时没有在询问。
+
+**本机监听器关闭**（Host 网络中断）即使电视仍响应 SOAP 也按失联处理，错误为 `cast_receiver_unreachable`，诊断用 `host_endpoint_closed` 区分。已关闭的监听器不能复用，重连重新选路、绑定端口并生成地址。
+直播已确认原地暂停，或合成投屏正在发送定格时，先保留暂停最多 8 秒，局域网恢复或用户操作提前结束等待。关闭输出期间不主动重连。端点正常的媒体准备或生产者故障只关闭输出。
+
+**自动重连。** 意外失联、两次起播均无 GET、停滞或持续意外停止时，按保存位置交还本机，并显示重连进度。
+
+- 失联前在播放就由本机继续播放，已暂停就保持暂停。从交还起最多 30 秒、三次尝试，退避 1、2、4 秒。只续接原设备、房间和歌曲代次，每次仍校验地址、设备身份及授权。本机切歌、主动断开或新建连接会取消它。
+- 播放中重连成功时，从同一代次最新的本机进度接着播，最晚从元数据时长减 1 秒处开播。没有有效回报或失联前已暂停时用保存位置。
+- 断线前已暂停，或手动连接时本机已暂停：纯媒体只建立会话并接管播放权，按继续后才起播，期间不轮询状态，接收端再次离线可能到继续时才发现。合成投屏向新地址发送同曲同位置的静音定格。
+- 对支持传输状态查询的设备还要确认已恢复播放或暂停。只拉取媒体、始终返回 STOPPED 的设备会用尽重试。
+- 重连期间本机没有可用的源地址（`route_not_local`）也进入重试。`cast.waiting_network.route_status` 区分没有局域网（`no_host_lan`）和没有到接收端的路由（`no_route_to_receiver`），它不能单独证明接收端换了网段。首次手动连接的路由错误直接返回，绑定失败报 `cast_endpoint`。
+
+**等待网络。** 瞬态错误用尽三次重试后进入 `waiting_network`，保留房间、设备、位置和输出租约，最多 600 秒，本地仍可播放。
+
+- 网络代次变化唤醒重试，普通重试间隔至少 10 秒，有局域网时每 30 秒兜底一次。手动刷新网络和 `POST /api/cast/retry-now` 立即重试。缓存下载由活跃转为结束，或在限速暂停且外部下载已退出时，也唤醒一次。普通 DLNA 按稳定 UDN 寻找变更后的地址，纯 K 沿用原凭证和地址校验。
+- 用户可主动断开、手动搜索、连接其他设备或重新连接已准备的房间，受理后立即取消等待。打开扫码器和自动发现不影响等待。
+- 超时释放租约，报 `cast_network_wait_expired`。
+
+**恢复期的操作。** 快照的 `media_output.recovery` 为 `{id, phase, remaining_ms, retry_available}`，剩余时间只由 Rust 计算。
+
+- 恢复期间的播放控制和下一首返回 `409 cast_recovering`，带 `recovery` 和调用方可见的快照 `data`。前端先按版本守卫接收快照，只为 id 一致且仍在进行的恢复打开说明框。公网 Remote 只收到经校验的 `recovery`，显示只读说明。
+- `POST /api/player/cast-recovery {action, recovery_id}`：`local` 断开并把原位置和意图交还本机一次；`retry` 只在等待网络时有效。id 不符时返回 `cast_not_recovering`。每个 Host 进程的 id 从随机起点开始，重启后旧页面的动作基本不会命中新一轮恢复。
+- 判断恢复期间的暂停拖动时，先等同代次的暂停回报到达交还点 ±1 秒内，之后偏离超过 1 秒的更新回报才取消重连并保留新位置。这样，交还前采样的旧位置不会误取消。
+
+**交还本机。** 仅 Host 的 `cast.resume_pending` 表示本机仍需领取 `cast.resume`。Host 文档重载时，未确认的位置与意图跟随新代次，旧控制队列清空。期间若接受了新的播放、暂停、跳转或切歌，或重置播放器、切歌、其他输出接管，则失效。
+控制 ACK 与本机上报可乱序到达。最后一条命令确认时，若最新上报已体现交还位置和意图（或之后的跳转目标，容差 1 秒），立即结束待确认状态。
+
+暂停时把电视画面从合成切到纯媒体，仍是同一首歌同一代次时，Host 只用 Stop 结束合成流，按继续后才发新地址，避免起播时的 PLAYING 被当作遥控器继续。反向切回合成时沿用投屏的暂停状态和位置，发送静音定格。
+
+### HTTP 边界
+
+- 私有、共享（100.64.0.0/10）、链路本地和回环来源一律接受，与描述地址不同只记 `http.peer_mismatch`。只有公网来源在读完请求头后返回 403。
+- 不返回 409：每个端点同时最多 4 个 GET，第五个关闭最旧的。请求头须在 5 秒、8 KiB 内完整到达，否则不回应直接关闭。
+- 两种模式都等待 socket 背压，连续 15 秒没有写入进展才断开。取消输出立即结束发送。
+
+## 让给房台
+
+只用于已连接并打开输出的 KTV 房台（`room_kind: ktv`）。房台换成自己的节目时，bilikara 让出播放但保留连接和登记。
+
+- `media_output.room_handoff` 为 `{state, can_yield, can_resume, error_code}`，`state` 是 `active`、`yielding`、`yielded`、`foreign` 或 `resuming`。界面操作是“让给房台”“继续 bilikara”，授权失效时另有“重新扫码”。
+- `POST /api/cast/yield`、`/resume` 的请求体正好是快照的 `cast.handoff_binding`（`connection_id`、`operation_id`、`room_generation`、`playback_generation`、`output_generation`、`revision`）。不符返回 `cast_handoff_stale`，正在处理返回 `cast_handoff_busy`。
+- 轮询发现 TrackURI 是外来地址时，300 ms 后复查，确认后进入 `foreign`：暂停 bilikara，不发 Stop。
+- 让出期间，除断开和标记问题外，投屏操作返回 `409 cast_yielded`。
+- 接回前先检查保留的登记和设备身份。失败码为 `purek_authorization`、`purek_identity_changed`、`purek_network`、`cast_no_media` 或 `cast_resume_failed`，播放保持暂停。
+
+## 投屏期间的缓存带宽
+
+电视的推流和新歌下载共用一条网络，因此对外投屏（L0、L1、L2）期间，原生媒体缓存的所有音视频轨和分片共用一份下载预算。
+策略在 `rust/src/download_pacing.rs`，不改变缓存窗口、抢占规则或演唱顺序，也不自动重试失败项。
+仅连接房间、检测本机、外接屏幕、观众屏、Remote、耳机原唱垫音和让出给房台时不启用。
+
+**开关**是「投屏时下载让路」，属于整台 Host，默认开启。Host 用 `POST /api/player/cast-download-pacing {enabled, expected_version}` 修改，版本过期返回 409。
+Remote 只能读取 `player_settings.cast_download_pacing_enabled` 和 `cast_download_pacing_version`。
+
+- 保存在 `cast-download-pacing.json`，Ready 前不写盘。独立文件缺失时从 `host-state.json` 的旧字段迁移：先写独立文件，成功后才清除旧字段。两份同时存在时以独立文件为准。
+- 没有偏好或文件损坏时为开启、版本 0，保留损坏文件。写入失败不发布更改。
+- 关闭后原生下载和新请求立即放行，重新开启后恢复当前预算。
+
+**普通预算**每 200 ms 根据正文写阻塞和已写出的媒体时间调整，起步 16 Mbps，默认封顶 48 Mbps。
+
+- 直播看领先量：不足 1.5 秒且每秒下降至少 150 ms、低于 1 秒持续 2 秒、实际落后或跳跃时减半，最低 0.5 Mbps。每秒下降超过 300 ms 时停止爬升。领先至少 1.5 秒且无落后时，不因单次写阻塞退避。
+- 文件看写阻塞：阻塞达到 500 ms 减半，最低 4 Mbps。
+- 两次减半至少间隔 600 ms。连续健康 2 秒后恢复到至少 8 Mbps，之后每秒乘 1.5。空闲时的短暂下降不累积减半。
+- 正文写阻塞达到 5 秒或有效落后超过 2 秒时，暂停原生下载读取和新请求，仍响应取消。已发出的请求和在途数据可能继续到达。
+- 没有读者且不能确认预读，或同一会话恢复、等待网络时，按 4 Mbps 保护，直到恢复供流、确认预读或结束输出。等渲染或读盘不计作网络阻塞。L2 发送定格画面时继续保护。
+- 停投或控制线程退出后解除限制。预算（含暂停）超过 2 秒未刷新自动失效。
+
+**文件预读。** 接收端读满缓冲后会停读，这不是网络变差。估算方法是连续写出的字节占文件长度的比例乘以实际时长，再减去接收端 RelTime；只计正文，排除 HEAD、尾部探测和不连续区间，Seek 作废旧区间。VBR 和系统发送缓冲会影响精度。
+
+- 领先至少 20 秒或已写到文件末尾：读者间隙视为正常，正常爬升。
+- 位置连续推进至少 6 秒、仍有读者且领先至少 3 秒：不足 5 秒的写阻塞也算正常，但两项预算都停止爬升，上限分别为 48 和 64 Mbps。位置停滞、回退、换代或 Seek 会重新计时。
+
+**高速 Wi-Fi。** Android 和 Windows 在投屏出口每秒读取 Wi-Fi 频段和发送链路速率，网络事件也触发刷新。5 GHz 或 6 GHz 且至少 400 Mbps 时，两项上限同为发送速率的四分之一，最高 384 Mbps。
+切换出口、采样失败、样本满 3 秒、2.4 GHz、低速、未知和有线出口使用默认上限。Windows 11 24H2 起只查询[实时连接质量](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/ne-wlanapi-wlan_intf_opcode)，
+因为其他接口会[显示定位图标](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes)。更早的系统、接口不可用或多链路时使用默认上限。
+
+**请求名额。** 普通预算不超过 16 Mbps 时只允许一个原生请求，更高时每 8 Mbps 一个，向上取整，最高 48 个。加急按加急预算计算，任务占满时仍给队首保留两个名额。预算收紧时已发出的请求继续共用预算。
+桌面外部进程只限制新启动的并发，不能调整已运行进程的网速。每轨 30 分钟总期限扣除本机限速等待。连续 25 秒未收到字节仍触发空闲超时；等待名额时，同一轨道有字节进展就可以继续等。
+
+**下一首加急。** 当前歌正在播放时，每两秒按真实队首的下载增量和已知总大小估算剩余时间，只采用健康、未退避、普通预算至少 16 Mbps 且实测速率低于该预算 90% 的窗口。
+
+- 预计耗时加 20 秒达到剩余播放时间，或只剩 30 秒时，只给这一首必要的下载加急预算，其他原生下载共用 0.5 Mbps。
+- 加急预算取原普通预算（最多 48 Mbps）与两倍推流码率（最多 64 Mbps）中较大者，码率未知时至少 16 Mbps。高速 Wi-Fi 下健康时再逐步爬升。领先量告急时减半，最低 8 Mbps。
+- 直播有效落后、文件写阻塞、下载进度明显回退、暂停、换队首或旧尝试失效时撤销，至少连续 2 秒无压力才重新允许。加速后的瞬时速率不会撤销加急。
+
+诊断在 `session_evidence.download_pacing` 保留最多 120 个样本，含开关状态。
+
+| 字段 | 含义 |
+| --- | --- |
+| `phase` | `paused` 为主动暂停，`recovering` 为读者间隙或恢复保护 |
+| `budget_bps`、`urgent_budget_bps` | 当前分配的预算，可低于对应的 `ceiling_bps`、`urgent_ceiling_bps` |
+| `band`、`tx_link_mbps` | 链路实测值 |
+| `sent_lead_ms` | 估算的文件预读，采样满 6 秒后失效 |
+| `downloads_quiet` | 无在跟踪的下载，或已暂停且无运行中的外部进程 |
+| `head_waiting`、`head_running`、`head_remaining_ms` | 队首尚未开始、正在下载，以及当前歌的剩余时间 |
+
+速率是本机写入和下载读取的估算值，不能直接测量电视缓冲。这些估计不推进播放时钟。
 
 ## L1 音频处理
 
-L1 在同一个 MPEG-TS muxer 中保留 H.264 视频包，音频解码后统一为 48 kHz、f32、stereo，再经过原生 Signalsmith Stretch、增益和 AAC-LC 编码。一个会话只建立一个 192 kbps AAC 编码器，PTS/DTS 由连续输出样本计数产生；参数调整不重建编码器或 URI。编码延迟参与共同时间轴起点计算，结尾仅补齐最后一个 AAC 帧。
+L1 在同一个 MPEG-TS 里保留 H.264 视频包。音频解码为 48 kHz、f32、立体声，经过原生 Signalsmith Stretch、增益和 AAC-LC（192 kbps）编码。
+一次输出只建立一个编码器，时间戳由连续样本计数产生，调整参数不重建编码器或 URI。编码延迟计入共同时间轴起点，结尾只补齐最后一个 AAC 帧。
+原生 DSP 库与前端使用相同版本，源码、MIT 许可及校验值在 `media-libav/signalsmith/`，编入 companion。
 
-每次开始固定并持有当前缓存组的最多两个音源读取租约，接受 AAC、FLAC、E-AC-3、AC-3、MP3、Opus 的本地 MOV/MP4 或 raw FLAC。输入限 8–192 kHz、1–8 声道且布局有效；实际解码、采样率转换、配置改变或损坏检查失败即停止。未缓存的新音轨不会通过客户端路径临时打开。音轨标签与业务选择仍来自 AppState。
+输入为缓存里的 AAC、FLAC、E-AC-3、AC-3、MP3、Opus（MOV/MP4 或 raw FLAC），8–192 kHz、1–8 声道。解码、采样率转换、配置改变或损坏检查失败即停止，不插入静音掩盖缺口。
 
-- 拼接：在下个 1024 样本边界切换源位置，两个已预热 DSP 声部做 40ms 等功率交叉淡化。
-- 渐进：从当前有效 offset 向目标移动，至少三秒，极端调整延长到源消耗速率处于 0.75–1.25；Signalsmith 保持音高。新的调节从当前映射继续。
-- 原唱/伴奏切换：预热目标声部，80ms 等功率淡化。淡化期间的快速请求合并到最新 AppState 值，结束后继续处理。
-- 变调复用现有 ±6 半音范围，以每秒最多 24 半音接近目标；实时音量复用现有 0–500% 与静音策略，逐样本斜坡并限制输出峰值。直播 L1／L2 使用 Host 增益，接收端音量保持不变。
+- **音画延迟**：正值表示声音滞后，可听源位置为 `videoSource − offset`，与本地播放相同。解码游标另加 DSP 的输入和输出延迟并预热，因此变调不会带来额外偏移。
+  - 拼接（`splice`）：在下个 1024 样本边界切换源位置，两个已预热的声部做 40 ms 等功率淡化。
+  - 渐进（`gradual`）：向目标移动至少三秒，极端调整延长到源消耗速率处于 0.75–1.25，音高不变。
+- **换轨**：预热目标声部，80 ms 等功率淡化。淡化期间的快速请求合并到最新值。
+- **变调**：±6 半音，以每秒最多 24 半音接近目标。
+- **音量**：0–500% 与静音，逐样本斜坡并限制峰值。
 
-正 offset 表示音频滞后：可听源位置为 `videoSource − offset`，正向调节重复历史、负向调节前移。规格中“正差值跳过”与这个定义相反，故这里沿用现有播放器语义。DSP 的输入位置在可听位置上加 `inputLatency + outputLatency`，并用 outputSeek 预热，匹配 Host 的 `videoTime − offset + pitchDelay`；规格中的减延迟表达式不能直接用于解码输入游标。原生脉冲测试验证稳态补偿，实际房台缓冲另由 G3 测量。
-
-每轨 PCM 历史使用固定 16 秒环形缓冲，覆盖最大正负 5 秒间的切换和解码预读；转换暂存、PCM 读取和每个 DSP 块另有限额。该历史不同于 T4 的 HTTP 环形缓冲，不随歌曲长度增长。资源在同步调用结束后由分配模块释放；取消、回调 panic、解码失败和网络停止均释放缓存读取租约、DSP 声部、编码器、解码器、resampler 与 descriptor。参数只从 Rust AppState 获取；这些缓冲不拥有第二套用户设置。
-
-原生 Stretch 固定到与前端相同的 1.3.2 提交，Linear 固定为 0.6.6；源码、MIT 许可及逐文件 Git blob/SHA-256 位于 `media-libav/signalsmith/`。使用 C++17 编入 companion，无 Web Audio / AudioWorklet 移植，无新增 FFT 动态依赖。旧媒体 ABI 保留，L1 另按结构大小和 schema 协商。
+每轨 PCM 历史使用固定 16 秒环形缓冲，覆盖正负 5 秒之间的切换和解码预读，不随歌曲长度增长。参数只从 Rust AppState 读取。取消、回调 panic、解码失败和网络停止都释放读取租约和全部编解码资源。
 
 ### 投屏中的 L1
 
-直播模式下，companion 具备 L1 时，L1 通过 T4 的唯一外部生产者
-（`LiveStream::external` 与不可复制的 `LiveProducer`）向接收端供流；T4 继续负责 HTTP、环形缓冲、
-关键帧加入和每个读者的 continuity 重写（`rust-runtime/src/native_host/cast_session/l1.rs`）。
-开播前一次只读包预检（`cast_preflight`）验证并记录片源，结果直接交给 L1。
-L1 逐包复用 H.264 视频。关键帧间隔会影响直播加入和跳转起点，但不决定 L1 资格；内存仍受 T4
-64 MiB 上限和整 GOP 保留约束。超过实际字节预算时，会话报告失败并按现有路径恢复本地播放。
-companion 缺少 L1 时使用 T3。
+直播时，L1 通过 HTTP 端点的唯一外部生产者（`LiveStream::external`、`LiveProducer`）供流（`cast_session/l1.rs`）。companion 缺少 L1 时使用 L0。
+开播前的只读预检（`cast_preflight`）验证片源，结果直接交给 L1。关键帧间隔影响加入和跳转起点，不决定资格。环形缓冲上限 64 MiB，至少保留 10 秒的整 GOP；超过上限时报告失败并恢复本地播放。
 
-- **音轨**：companion 的 L1 ABI 一次渲染至多两条音轨。会话送入当前音轨，以及按歌曲顺序的第一条
-  其他已缓存音轨；未缓存的音轨被略过，不再使 L1 失败（当前音轨本身必须已缓存）。切到这两条之外的
-  已缓存音轨时，会话在当前位置重建生产者和 URI，而不是从头播放。
+- **生效时间**：变调、延迟、音轨和音量的改动约 1.9 秒后才送到接收端，因为发送端保持 `min(突发量, 2 s) − 100 ms` 的提前量。接收端自身的缓冲另外叠加。
+- **音轨**：一次打开当前音轨和按歌曲顺序的第一条其他已缓存音轨。切到这两条之外的已缓存音轨时，在当前位置重建生产者和 URI，不从头播放。未缓存的音轨被略过。换轨推进播放代次，不改变输出代次，暂停时换轨保持暂停。
+- **控制**：每个 DSP 回调读取变调、有效延迟、音轨、音量、静音和延迟调节方式。状态锁忙时沿用上一次的值，写盘完成后再更新。
+- **L0 播放**：变调和延迟控件禁用，信息气泡说明 `media_output.pipeline_reason`。`media_output.audio_track_switch` 说明能否换轨。L0 直播不能换轨，可改用“整首”或返回本地播放。
+- `pipeline_reason`：`l1_unavailable`（companion 缺少 L1）、`file_mode`（文件尚在准备）、`h264_encoder_unavailable`（L2 改用 MPEG-2）、`waiting_network`。
 
-- **节流预留：投屏中调整变调、音画延迟、音轨或音量，接收端约 1.9 秒后才听到变化。**
-  生产者节流从 `producer.start()` 成功时起算，提前量为 `min(突发量, 2 s) − 100 ms`，默认 1.9 秒；
-  超过“已播放时长 + 突发量”的写入是 T4 的终止性错误 `ProducerAhead`，负时间戳在等待前即被拒绝。
-  这是交付缓冲的固有延迟，不是界面延迟；接收端自身的缓冲另外叠加，需要 G3 实测。
-- 每个 DSP 控制回调都从同一 Rust AppState 读取变调、有效延迟、音轨、音量、静音和 splice／gradual，
-  调整不重新发布 URI；换轨推进播放代次但保留输出代次，暂停时换轨保持暂停。切歌由会话回收旧生产者，
-  复用接收端连接和纯 K 登记。
-- **L0 播放**：变调和延迟控件禁用，继续通过信息气泡显示 `media_output.pipeline_reason`。Host 和 Remote
-  音轨按钮采用 `media_output.audio_track_switch`，区分暂时忙、文件重新合流和当前直播不支持换轨。
-  L0 直播可切到文件交付或返回本地播放后换轨。
-- **投屏音量**：Host 与 LAN／公网 Remote 使用 `media_output.volume_control`。直播 L1 和 L2 为
-  `host_gain`；L0 和文件 L1 可通过设备声明的 RenderingControl 服务使用 `receiver`，范围为
-  0–100%。`media_output.receiver_volume` 提供连接标识、已确认音量 `level` 和最新请求值
-  `requested_level`，独立于本地播放设置。Host 和 Remote 用最新请求值显示和步进。
-  手动连接时读取 GetVolume。同一连接中的切歌和重新交付保留待发音量。自动重连时保留最后确认值供界面显示，
-  优先重发最新待发音量；若断线前的写入结果不明且没有更新的待发值，重连后先读回。
-  静音通过将接收端音量设为 0 实现；解除静音、关闭输出或结束连接时，向可联络的接收端恢复此前音量。
-  GetVolume 不可用时，界面先显示「—」并允许直接设定；设定后显示请求值并标记未确认，步进以该值为准。
-  服务缺失或 SetVolume 失败时禁用音量控件。写入失败由 `media_output.volume_error` 通知界面，投屏继续。
-- **L0 文件换轨**：Rust 在旧文件仍可播放时，用指定的已缓存音轨准备 T3 文件。发布新 URI、接收端开始读取新
-  代次的数据，并恢复歌曲位置和暂停状态后，才提交所选音轨。接收端拒绝新 URI 或未读取时重新发布原文件。
-  选择分 P 音轨会保留当前视频与队列项。接收端明确不支持 Seek 动作、定位方式或目标时，新文件从自身起点播放，
-  并保留原先的播放或暂停状态。切换可能因接收端缓冲短暂中断。恢复原文件也失败时使用会话既有的恢复路径。
-- `l1_unavailable` 表示 companion 缺少 L1，`file_mode` 表示文件输出尚在准备。旧版快照中
-  的 `long_gop` 表示当时的片源间隔规则。
+**音量**由 `media_output.volume_control` 说明控制方式：
+
+- 直播 L1 和 L2 为 `host_gain`，接收端音量不变。
+- L0 和文件 L1 为 `receiver`，通过设备声明的 RenderingControl 调节，范围 0–100%。
+- `media_output.receiver_volume` 含连接标识、已确认音量 `level` 和最新请求值 `requested_level`，独立于本地设置。界面用最新请求值显示和步进。
+- 手动连接时读取一次音量。切歌和重新交付保留待发音量。自动重连时优先重发最新待发值；断线前的写入结果不明且没有更新的待发值时，先读回。
+- 静音是把接收端音量设为 0。解除静音、关闭输出或结束连接时恢复此前音量。
+- 读不到音量时先显示“—”并允许直接设定，设定后标记未确认。服务缺失或写入失败时禁用控件并报告 `media_output.volume_error`，投屏继续。
 
 ### 文件模式中的 L1
 
-文件交付没有实时 DSP 回调，因此把变调、有效音画延迟和所选音轨写进文件。音量和静音仍由接收端决定，
-与之前一致，不触发重新生成。
+文件没有实时 DSP，所以把变调、有效延迟和所选音轨写进文件。音量和静音仍由接收端决定，不触发重新生成。
 
-- **中性设置**（变调 0、延迟 0）：T3 原样拷贝所选音轨，与门店自检验证的文件格式相同；下一首的预取也按
-  中性设置生成，开播时设置不一致就按需渲染。
-- **非中性设置（边生成边供流）**：开播前用同一次只读预检判断能否走 L1，再由 L1 以全速、固定控制快照，
-  从当前位置之前最近的关键帧开始只渲染所选音轨。文件在渲染中就发布：先渲染约 3 秒，用其中两秒的字节增量
-  实测恒定码率，按剩余时长加 2 秒余量声明长度（`CastSession::growing_ts` 计入会话配额），以该长度通过
-  `CastEndpoint::publish_growing_file` 发布；HEAD、Content-Length 和 Range 都按声明长度，读到尚未渲染的
-  位置时等待（无进展 15 秒即结束该读取），渲染失败则读取提前结束。渲染完成后用 TS 空包补齐到声明长度；
-  万一实际超出声明，在声明长度处截断并正常收尾。新代次发布、清除或会话结束时渲染停止。
-  文件从关键帧起点开始，接收端位置加上该起点换算为歌曲位置（与直播相同），开播后不再 SOAP Seek；
-  向起点之后跳转用相对时间的 SOAP Seek，跳到起点之前则在目标位置重建。音频总是转码为 AAC，TS 为恒定码率，
-  因此通常比原样拷贝大。若接收端起播前要读文件末尾（例如用末尾时间戳估算时长），仍需等整段渲染完成。
-- **重新生成**：播放中 Host 的设置与文件内容不同，并且保持 1 秒不再变化时，会话在当前位置重建（新 URI：
-  Stop → SetAVTransportURI → Play → Seek）；连续调整只渲染一次。暂停中不重建，按播放时直接重建，
-  不会先用旧设置恢复播放。设置回到中性时重新发布 T3 拷贝。
-  - **接着播放的位置**：重建期间接收端仍在播放旧文件，新输出的目标位置是“开始重建时的位置 + 准备耗时”
-    （只对播放中的设置重建生效，暂停、用户跳转和换歌不加）。补偿随这次重建的参数传递并绑定播放代：准备期间
-    换歌，新歌从 0 开始，不带上一首的补偿。每次尝试有自己的停止信号，换歌时正在进行的渲染立即取消，发布 URI
-    前再核对一次当前播放代。
-    - 可寻址的文件（T3 拷贝、整段渲染）在接收端报告 PLAYING 之后才发 SOAP Seek，再用 RelTime 双向核验：不早于
-      目标减 3 秒，也不晚于目标加上 Seek 之后已播放的时间再加 3 秒（仍报告旧文件较后位置的接收端不算到位）；
-      没到位就补发一次。目标离文件开头不足 3 秒时无法分辨，记为 unconfirmed。
-    - 6 秒内没有进入 PLAYING（不发 Seek）、Seek 请求本身失败、或两次都没到位，都判定这台接收端不能用 Seek
-      定位（例如 IJK 在 TRANSITIONING 时回 200 但不执行）：本次连接内记住，并重建一次——在重试时重新计算
-      补偿后的目标，从它之前最近的关键帧发布新文件（T3 也按位置开始），这个文件不再发 Seek。之后的设置重建
-      直接按补偿后的目标选关键帧，误差在一个 GOP 以内。这个记忆在新的显式连接时清除；同一设备的自动重连保留。
-      从某个位置开始的文件（重建、重连恢复，T3 和 L1 都一样）最晚从实际媒体结束前 1 秒开始：补偿后的目标到达或超过
-      片尾（或列表时长比文件长）时，接收端拿到最后一个关键帧组，按正常的曲终流程结束，不会整首从 0 秒重播；超过 3 秒（RelTime 容差）的目标的
-      重建如果仍得到从 0 开始的文件，在通知接收端之前按准备失败处理。3 秒以内的目标从第一个关键帧（0 秒）开始是允许的，在 RelTime 精度内无法区分。
-    - 边生成边供流的 L1 文件从渲染起点（当前位置之前的关键帧）播放，不发 Seek，也不加补偿。
-    - RelTime 不可用时保留 Seek，按原来的时钟逻辑修正。每段文件输出的诊断记录 `file_restart`：方式 `strategy`
-      （seek / rebuild / growing_origin / keyframe_cut / keyframe_start）、目标与文件起点秒数、补偿毫秒、是否整段渲染、Seek 次数和结果
-      （not_needed / verified / unconfirmed / ignored / not_playing / request_failed）。
-  - **读文件末尾的接收端**：接收端在起播前的探测阶段读取文件末尾（Range 从文件后半段开始并到达结尾，例如小电视
-    读时长）会被本次连接记住。探测阶段指这一代文件的前 4 个 GET、发布后 15 秒内、已写出的数据不到 4 MiB
-    且不到文件的四分之一；正常播放之后跳到后段不算。之后的 L1 重新生成先整段渲染、按准确长度声明再发布
-    （不再边生成边供流），末尾可以立即读到；渲染期间旧文件继续播放，完成后按上面的规则定位。
-    这类接收端（IJK）在刚起播的文件里收到落在 GOP 中间的 Seek 时，会用文件开头的参考帧去拼目标处的帧，
-    画面撕裂 200–400 ms。所以它的设置重建不发 Seek，新文件直接从关键帧开始播放：
-    - `keyframe_cut`：L1 整段渲染时记下每个关键帧组的源时间和字节位置；渲染完成后按“开始重建时的位置 + 已过时间
-      + 1 秒起播 + 复制耗时估计”选最近的关键帧，把它之后的内容连同文件开头的 PAT/PMT（该组自带时不加）复制成新文件发布。
-      复制失败时退回原来的整段文件加 Seek。
-    - `keyframe_start`：设置回到中性时，T3 拷贝直接从“预测目标”之前的关键帧开始；预测加上本连接上一次 T3 的
-      准备耗时（没有时按 1 秒）和 1 秒起播时间。拷贝意外从 0 开始而目标超过 3 秒时退回 Seek。
-    代价是续播位置落在关键帧上。偏差上限 3 秒（与 RelTime 容差相同）：所选关键帧离目标超过 3 秒时（长 GOP、歌曲最后一组），
-    `keyframe_cut` 不切片，整段文件照旧 Seek 并核验；`keyframe_start` 落后超过 3 秒时在文件内 Seek，若预测过头（例如上次拷贝慢、这次拷贝和起播都快）、文件起点
-    比当前位置超前 3 秒以上（发布前按不含起播预估的当前位置判断，起播后再按实际位置判断一次），就按普通方式（从 0 加 Seek 核验）重新准备一次。`keyframe_cut` 的偏差来自关键帧间距（不超过
-    半个 GOP，且不超过 3 秒）加起播与复制耗时的估计误差；`keyframe_start` 的偏差是关键帧间距加 T3 准备时间的预测误差。
-    关键帧的源时间用视频时间戳起点换算，开头的音频不会让后续关键帧偏移。切片复制使用本次尝试的停止信号，换歌、断开或
-    恢复期取消时会在两块之间停下并删除临时文件。
-    其他接收端仍用 Seek。直播交付和 L2 不受影响。
-  - **界面**：`media_output.file_regenerating` 表示设置已变、正在等新文件；`media_output.file_settings`
-    （`av_offset_ms`、`key_shift`）是接收端当前文件实际写入的值。Host 在投屏状态行显示“正在重新生成”，
-    新文件开始播放后用 toast 确认已生效；文件交付时，延迟和变调的信息气泡说明调整会重新生成文件。确认只看
-    `media_output.file_applied`（`sequence`、`item_id`、`av_offset_ms`、`key_shift`）：Rust 只在设置重建成功
-    提交时写入，并只对同一连接和当前曲目投影；序号在本次 Host 进程内单调递增。Host 页面首次收到快照时只记下
-    已有的序号，之后每个新序号确认一次。防抖期内撤销的修改、暂停、换歌、断开和重复快照都不会产生确认；暂停中
-    修改、按播放后重建的会确认。Remote 不显示这条确认。
-- **中断时长**：接收端重新起播（通常 1–3 秒）加上渲染出前几秒所需的时间；整段渲染（一首 4 分钟 720p 歌曲
-  在一个服务器 CPU 核上约 5.5 秒，手机更慢）在后台继续，只有读文件末尾的接收端才需要等它完成。
-  需要实时生效时使用直播模式。
-- companion 不具备 L1 时，文件模式保留 T3 拷贝与音轨换轨，变调和延迟不可用。长 GOP 可正常进入增长文件模式，继续使用配额和生成长度限制。
+- **中性设置**（变调 0、延迟 0）：原样复制所选音轨。下一首的预取也按中性设置生成，开播时设置不一致就按需渲染。
+- **非中性设置**：L1 从当前位置之前最近的关键帧开始全速渲染，边生成边发布。先渲染约 3 秒，实测恒定码率，按剩余时长加 2 秒余量声明长度（`CastSession::growing_ts`、`CastEndpoint::publish_growing_file`）。读到尚未渲染的位置时等待，无进展 15 秒即结束该读取。完成后用 TS 空包补齐，超出声明长度时截断。
+- **重新生成**：播放中设置与文件不同，并且 1 秒不再变化时，在当前位置重建（新 URI）。连续调整只渲染一次。暂停中不重建，继续时直接按新设置重建。设置回到中性时重新发布原样复制的文件。
+- companion 不具备 L1 时保留原样复制与换轨，变调和延迟不可用。
 
-`pipeline_level`（`media_output` 与 `purek.output` 一致）：
+**接着播放的位置。** 重建期间接收端仍在播放旧文件，所以目标位置是“开始重建时的位置 + 准备耗时”。补偿只用于播放中的设置重建，并绑定播放代次。换歌会取消渲染，发布前再核对一次。
 
-| 状态 | 值 |
-| --- | --- |
-| 拥有播放的合成连续流（L2），含暂停定格和卡片 | `"L2"` |
-| 已启动并拥有播放的直播 L1，或其暂停状态；可由 L1 重新生成的文件输出 | `"L1"` |
-| 片源或 companion 不能走 L1 的直播或文件输出 | `"L0"` |
-| 本地播放、仅连接、输出已暂停、失败后回到本地、断开后 | `null` |
+- 可寻址的文件在接收端报告 PLAYING 后发 SOAP Seek，再用 RelTime 核验，容差 3 秒，没到位补发一次。
+- 6 秒内没有 PLAYING、Seek 失败或两次都没到位，说明这台接收端不能用 Seek 定位（例如 IJK 播放器在 TRANSITIONING 时回 200 但不执行）。本次连接内记住，之后从目标之前的关键帧发布新文件，不再发 Seek。显式重新连接时清除，自动重连保留。
+- 从某个位置开始的文件最晚从媒体结束前 1 秒开始，避免整首从 0 秒重播。
+- 边生成边供流的文件从渲染起点播放，不发 Seek，也不加补偿。向起点之后跳转用相对时间的 Seek，跳到起点之前则重建。
 
-只有实际启动成功才标记 L1；准备新管线时的过渡快照可能暂报 `L0`，不能据此开放 L1 控件。
+**起播前读文件末尾的接收端**（例如用末尾时间戳估算时长）会被本次连接记住。判断范围是这一代文件的前 4 个 GET、发布后 15 秒内、已写出不到 4 MiB 且不到文件的四分之一。
+之后先整段渲染、按准确长度发布，末尾可以立即读到。这类接收端在刚起播的文件里收到落在 GOP 中间的 Seek 会画面撕裂，所以重建不发 Seek，新文件直接从关键帧开始：
+
+- `keyframe_cut`：L1 整段渲染后，从“当前位置 + 1 秒起播 + 复制耗时估计”最近的关键帧切出新文件。失败时退回整段文件加 Seek。
+- `keyframe_start`：设置回到中性时，原样复制直接从预测目标之前的关键帧开始，预测用上一次的准备耗时（没有时按 1 秒）加 1 秒起播。
+
+续播位置因此落在关键帧上，偏差上限 3 秒。所选关键帧离目标更远时改用 Seek 并核验，或按普通方式重新准备一次。
+
+**界面。** `media_output.file_regenerating` 表示正在等新文件，`file_settings`（`av_offset_ms`、`key_shift`）是当前文件写入的值。生效后只看 `file_applied`（`sequence`、`item_id`、`av_offset_ms`、`key_shift`）显示一次 toast：Rust 只在设置重建成功时写入，序号在本进程内单调递增。Remote 不显示这条确认。
+每段文件输出的诊断 `file_restart` 记录方式（`seek`、`rebuild`、`growing_origin`、`keyframe_cut`、`keyframe_start`）、目标与起点、补偿、Seek 次数和结果（`not_needed`、`verified`、`unconfirmed`、`ignored`、`not_playing`、`request_failed`）。
+
+接收端重新起播会短暂中断。需要实时生效时使用直播。
 
 ## 合成投屏（L2，连续流）
 
-### 与全屏及 Audience 的视觉一致
+电视画面为“完整合成”或“视频和合成过场”时，接收端整场只收到一个直播地址，之后没有别的控制命令。歌曲、暂停画面和切歌画面都由 Host 生成，拼成一条连续的 MPEG-TS，相当于镜像播放器此刻的画面。
+Host 的操作在“生成领先量 2.5 秒加电视缓冲”之后出现在电视上。
 
-Audience 页面和播放器全屏是 L2 画面的视觉参考。Host 的 `publishCastOverlay` 通过 `/api/cast/overlay` 提交已本地化的点歌标题、
-至多两项操作反馈（含操作类别）、过期时间、卡片文案、界面语言、主题和减少动态效果设置。L1 音频处理保留视频包，不包含这些图层。
-`cast_session/overlay/` 用 CPU 绘制预乘 RGBA：`theme.rs` 是三种主题的颜色，`stage.rs` 是布局，`motion.rs` 是入退场，`paint.rs` 是形状、阴影和文字，`han.rs` 是汉字字形。
+### 连续流里的画面
 
-**尺寸基准**：布局等于 Audience 页面在 1280×720 CSS 视口中的结果，再按输出高度缩放。720p 输出与页面 1:1；1080p 输出等于
-设备像素比 1.5 的 1920×1080 页面，比像素比 1 的页面大 1.5 倍。这样同一场投屏在 H.264 1080p 和 MPEG-2 720p 之间看起来一样大，
-操作反馈的标签和数值在 1080p 下不小于 18px 和 28px，隔着房间也能看清。
+- **歌曲**：按比例缩放进固定的会话画面，加黑边，叠加新点歌提示（左上）和操作反馈卡片（右侧）。
+- **暂停**：定格在暂停处，只显示 2 秒的暂停操作卡，声音静音。继续后从定格处接着放。
+- **换歌**：先切到下一首的第一帧，“即将播放”画面用 0.5 秒淡入，倒计时按 Host 的换歌间隔进行，到 0 后停留 0.5 秒，然后歌曲开始，画面在歌曲上方用 0.5 秒淡出。两首歌之间共为间隔加 1 秒。淡入期间剩余时间也包含这 0.5 秒，所以 5 秒的间隔先显示 6s。间隔为 0 时直接切歌。
+  - 当前歌曲变成另一首都会倒计时，包括手动切歌和空队列后的第一首。投屏开始时已在播放的歌曲、延后当前歌曲后接上的歌曲除外。
+  - 下一首还没缓存好时先显示它的缓存画面，就绪后才倒计时。
+  - 自然结束时，画面之后才推进 Host 的队列，因为 Host 领先电视数秒。下一首在生成首个可播放关键帧后才记为开始。
+  - 倒计时到 0 后最多用 1 秒领先量等待换歌写盘。磁盘更慢时停在 0，写盘完成后立即开始。
+- **等待**：没有当前歌曲时显示“暂无歌曲”，当前歌曲还在缓存时显示缓存明细和进度，就绪后自动开始。
+- **播放失败**：歌曲文件无法读取或解码时画面变黑，底部显示 3 秒“副屏视频加载失败。”，然后切到下一首。HEVC／AV1 返回 `cast_media_unsupported_codec`，投屏不中断。
+  视频管线自身失败不代表歌曲有问题：先从中断位置重试同一首，再次失败才跳过。连续播放满 30 秒算已恢复。连续三个片段失败则停止合成，改用纯媒体。只有歌曲或定格真正生成内容才清零计数，所以设备完全不能解码时最多跳过两首。
 
-| 项目 | 与页面一致的部分 | 保留的差异 |
-| --- | --- | --- |
-| 点歌提示 | 位置、最大宽度 50%、内边距、14px 圆角、字号字重、主题底色、描边、投影、上沿高光、长标题省略、500ms 淡入淡出和 6px 位移，18px 背景模糊和 1.12 倍饱和度 | Android 正式包没有背景模糊 |
-| 操作反馈 | 112px 卡片、18px 圆角、32px 图标、标签最多两行、数值强调色、右边距 16px、间距 8px、120ms 淡入淡出和 3px 位移。单张在中线上方，第二张在下方；同类操作原位更新，换成另一种操作时图标和文字用 120ms 淡入，旧卡退出后下方卡片上移；12px 背景模糊 | Android 正式包没有背景模糊；浮在下一首画面上时不模糊卡片后面的内容，与页面每通道最多差 6 级（满量程 255） |
-| 下一首与队列 | 渐变背景、标题、倒计时圆环和数字、下一首卡片、缓存状态徽标、后续列表、在列表下沿被裁掉的行、总数、两行标题截断。整屏 500ms 淡入淡出，内容上移 20px；它盖住点歌提示，不盖住操作反馈 | 不显示封面；淡出与播放器全屏相同，Audience 在 0 秒停 0.5 秒后直接消失 |
-| 无歌曲、缓存、缓存失败 | 径向渐变背景、字号、行距、进度条、文案。缓存明细是页面自己的多行文本，随 `status` 提交；还没收到时先显示缓存状态和百分比 | 未知总量时页面的进度条是空轨道，L2 相同 |
-| 歌曲无法播放 | 黑色画面和底部的一行提示，与 Audience 加载视频失败时相同 | 3 秒后跳到下一首，页面停在原处 |
-| 暂停 | 画面停住，只有 2 秒的暂停操作卡，没有常驻标记 | 无 |
+暂停、跳转、下一首、变调、延迟、音量和换轨都只改变生成内容，不向电视发送 Pause、Seek 或新地址。电视遥控器上的暂停会让 Host 也暂停，随后让电视继续读取定格画面。
+换轨仍是同一首歌，在已打开的两条音轨之间切换不切断片段。换歌后，新歌在电视上出现之前位置为 0，此时关闭输出或改用纯媒体都从新歌开头继续。
 
-不能等效实现的效果及原因：
+### 状态、写盘与线程
 
-- **Android 的背景模糊**：正式包的两个 GLES 2 级别不绘制 `BmPanel`，面板只有半透明底色。以 14px 黑白棋盘格为背景的最坏情况，
-  与页面的最大色差为操作反馈 13、点歌提示 36（浅色）和 24（深色、蓝色），满量程 255。测试包的 Skia 级别会模糊，见“Android 覆盖层的三个级别”。
-- **字体**：页面使用各系统的界面字体，L2 固定使用随包的思源黑体，缺字时才用系统字体。它是 250–900 连续可变的字体，400、650、700、800
-  都是真实字重，不做合成加粗；页面换成同一字体时笔画墨量相差不超过 5%。系统中文字体没有 800 字重时，页面实际用较细的一档，L2 会略粗。
-- **字距**：文字引擎按可换行处分段排版，假名之间没有字距调整，西文字距取字体最细一档的值。720p 下很长的日文标题末尾最多偏 3px，西文约 1px。
+生成线程从不等待 AppState 锁，因为一次提交在写盘完成前都持有它，而接收端只播放已送出的内容（`cast_session/show/host.rs`）。
 
-汉字字形跟随界面语言：中文和英文界面用中文字形，日文界面用日文字形（字体默认是日文字形，8900 个汉字和标点有不同的中文字形）。
-英文单词里的引号和破折号在英文界面保持西文形式。两行标题允许在小假名和长音符前换行，与 Chromium 相同；WebKit 只在日文界面这样做。
+- 生成线程依据最近一次读到的状态副本工作，平时约 250 ms 读一次，锁被占用时沿用旧副本。操作在读到包含该改动的副本后生效。
+- 开始、结束和自动换歌的提交由每场投屏的一个线程按顺序执行，队列最多三项，拿到锁后重新核对投屏代次和 `program_epoch`。等待写盘期间用户按了下一首，队列只前进一次。提交失败时停止合成并报告存储错误。
+- 能否继续发送只看不加锁的 `Authority` 标志。取消、替换、断开、重置和退出后立即停止，已生成但未送出的内容作废。
+- 副本带着当前歌曲文件的读者租约。歌曲或缓存已变化时旧副本不能再打开文件。投屏结束时未提交的项作废，等正在写盘的一次提交完成后回收线程和租约。
 
-桌面 Host 全屏与 Audience 的位置、尺寸和颜色相同。颜色只来自共享令牌（`accent-palette.css`、`ui-surfaces.css` 和 `styles.css`），
-桌面样式不另设强调色和浮层底色。
+### 拼接与编码
 
-背景模糊需要合成时的视频画面，所以由合成器绘制：覆盖层随每次变化交出面板的位置、圆角、模糊半径、饱和度和不透明度（`BmPanel`），
-面板跟着提示移动和淡入淡出。系统内存路径在 `media-libav/composite_blur.h` 中实现，标准差不小于 8 时先缩小一半再模糊；
-它与双精度高斯最多相差 1 级，由 `test_shim.c` 核对，面板以外的样本不变。面板不会重叠，也不会伸出画面，否则该面板不模糊。
+- 每个片段（歌曲、定格、卡片）是一次 L2 生成。`cast_session/splice.rs` 把片段的 PCR/PTS/DTS 整体平移到会话时钟，下一片段首个 AAC 帧紧接上一片段已送出的音频末端，不送出倒退的 PCR。每个片段以带参数集的关键帧开头，切换只在包之间生效。
+- 先发覆盖视频呈现时刻的音频，再发该画面。取消定格或卡片时继续送出静音，直到覆盖最后一帧的显示区间。
+- 会话画面的尺寸在整场内固定（“视频和合成过场”除外，见“歌曲原样通过合成流”）。发布后的片段沿用同一编码器，并核对 H.264 档次和级别：档次不同或级别更高时拒绝输出。
+- 码率设置只是视频目标，另有 AAC 和 TS 封装开销。交给直播缓冲区前去掉空包，实际带宽随内容变化。
 
-动画按输出时间采样，每输出一帧前进一帧的时长（歌曲取片源帧率，高于 30 时减半），不看墙上时钟，因此突发生成不会缩短动画，
-相同输入得到相同字节。Android 每取走一帧前进一步，绘制线程赶不上时跳过中间步，不拉长动画。
-倒计时圆环与页面相同：每 100ms 重新瞄准一次，用 260ms 缓动靠过去，因此稳定落后约 0.18 秒，淡入期间从空到满。
-Host 设置了减少动态效果时提示和整屏直接切换，圆环每 100ms 跳一次。`BILIKARA_CAST_MOTION=off` 关闭动画，只用于对照。
+编码器：
 
-颜色和尺寸由 `tests/fixtures/cast_stage.json` 约束，其中 `tokens` 记录每个颜色的来源令牌：`tests/cast_stage_browser.test.mjs` 从真实页面读取并单独计算令牌，
-Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面后用 `CAST_STAGE_UPDATE=1` 重写该文件，再同步 `theme.rs` 和 `stage.rs`。
+| 平台 | 合成路径 |
+| --- | --- |
+| Android | MediaCodec 解码到纹理，GLES 画视频和覆盖层，MediaCodec 编码，画面不经过 CPU。定格和卡片走同一条管线 |
+| Windows | companion 解码与合成，`h264_mf`（先硬件，再系统软件编码器） |
+| macOS、iOS | companion 解码与合成，VideoToolbox H.264 |
+| Linux | companion，软件 MPEG-2 |
 
-重新出对照图时，用忽略的单测 `stage_pictures_for_the_page_comparison` 写出渲染端图像，输入格式见该用例的说明。它是手工工具而非检查项，只在 `--features native-host,stage-pictures` 时编译；页面侧用同一份
-`publishCastOverlay` 输出和同一节目时间截图。模拟环境的对照不能代替真实电视上的观感、色彩和时序。
+H.264 为 1920×1080，默认 8 Mbps。没有可用的 H.264 编码器且接收端未明确排除 MPEG-2 时，改用 1280×720 的软件 MPEG-2，7.5 Mbps，`pipeline_reason` 为 `h264_encoder_unavailable`。
+源视频最大 4096×2304，`BmL2Request.source` 选择 `PLAY`、`HOLD` 或 `BLANK`。
 
-### 连续流生命周期
+- 帧率上限默认 30，可选 60。歌曲按源帧率，高于上限时减半；定格和卡片始终为 30。上限为 60 时片段级别最高可到 4.2。
+- `BILIKARA_CAST_MF_NV12=on` 时 Windows 先以 NV12 打开硬件编码器。FFmpeg 只接受输入格式完全一致的编码器，默认的 I420 会让只列出 NV12 的硬件编码器协商失败，由系统软件编码器接替。默认关闭，因为没有真机结果，而且 FFmpeg 会无期限等待硬件编码器的事件，驱动不再响应时取消和 5 秒期限都不能中断。
 
-电视画面选“合成”时，接收端整场只收到**一个**直播地址（一次 `SetAVTransportURI` + `Play`），之后不再收到
-任何控制命令。歌曲、暂停画面和换歌卡片都由发送端生成，拼成一条连续的 MPEG-TS：这是模拟镜像，电视看到的
-就是“播放器”此刻的画面，Host 的操作在“生成领先量（2.5 秒）加电视缓冲”之后出现在电视上。
+### 与 Audience 页面一致
 
-- **画面内容**：
-  - 歌曲：视频按比例缩放进固定的会话画面（加黑边），叠加 Audience 窗口的提示：新点歌提示（左上）和操作反馈
-    卡片（右侧）。内容、主题、布局和入退场与 Audience 窗口一致，差异见上一节。
-  - 暂停：定格在暂停处的那一帧，只显示 2 秒的暂停操作卡，声音静音；继续播放从定格处接着放，不跳也不重复。
-  - 换歌：顺序和时间与 Audience 窗口相同。先切到下一首的第一帧，“即将播放”画面（下一首、倒计时、之后的歌曲和总数）用 0.5 秒淡入；
-    倒计时按 Host 的换歌间隔设置进行，到 0 后停留 0.5 秒；然后歌曲开始，画面在歌曲上方用 0.5 秒淡出。因此从上一首结束到下一首开始
-    共为间隔加 1 秒。淡入期间页面把这 0.5 秒也算进剩余时间，所以 5 秒的间隔先显示 6s，L2 相同。间隔为 0 时直接切歌。
-    下一首还没缓存好时先显示它的缓存画面，就绪后才开始倒计时；没有下一首时直接显示“暂无歌曲”。
-    当前歌曲变成另一首都会倒计时，包括手动切歌和空队列后的第一首；投屏开始时已在播放的歌曲、延后当前歌曲后接上的歌曲除外，与页面相同。
-    自然结束时在画面之后才推进 Host 的队列，因为发送端领先电视数秒，提前推进会让 Host 先于电视切歌。
-    重新生成片段不移动原截止时刻，圆环和数字从当时的位置继续。画面里歌曲的缓存状态随下载更新，歌曲和顺序不变。
-    companion 每输出一帧取一次覆盖层，因此淡入淡出和圆环逐帧准确。Android 的绘制线程领先于取帧，圆环和数字作为按 PTS 选择的小矩形
-    预先发送，每 0.1 秒一张（间隔超过 9 秒时放宽，最多约 100 张）；Android 的整屏切换不淡入淡出（Skia 级别会），背后是黑色而不是下一首的第一帧。
-    发送端在进入卡片时持久化上一首的结束时间。下一首在已接纳的投屏流生成首个可播放关键帧后才记为开始，
-    电视侧的额外缓冲时间另计。
-    倒计时到 0 后最多用 1 秒领先量等待换歌写盘。磁盘更慢时画面与页面一样停在 0，写盘完成后立即开始。
-    换歌间隔为 0 时没有倒计时画面，写盘超过 1 秒则停在下一首的首帧。
-  - 等待：没有当前歌曲时显示 Audience 的“暂无歌曲”，当前歌曲还在缓存时显示它的缓存明细和进度；歌曲就绪后自动开始。
-  - 播放失败：歌曲文件无法读取或解码时画面变黑，底部显示 3 秒 Audience 的“副屏视频加载失败”，然后切到下一首。HEVC／AV1 缓存与纯媒体一样返回
-    `cast_media_unsupported_codec`，Host 和 Remote 显示同一句提示，合成投屏不中断，下一首开始播放后清除。视频管线自身失败
-    （编解码器、图形上下文、超时）不代表歌曲有问题：先从中断位置重试同一首，再次失败才跳过。中间连续播放满 30 秒算已恢复，之后的故障重新计数。
-    连续三个片段失败则停止合成。失败卡片正常显示完不清零计数，只有歌曲或定格画面真正生成内容才清零，
-    因此设备完全不能解码时最多跳过两首，不会把整个队列播完。
-    管线失败时改用纯媒体继续投屏，歌曲都无法播放时停止输出并回到本地播放。
-  - 卡片文字由 Host 页面按界面语言随覆盖层一起下发（`labels`），未下发时用中文默认值。
-- **Host 操作**：暂停、继续、跳转、下一首、变调、延迟、音量和换音轨都只改变生成内容，不向电视发送 Pause、
-  Seek 或新的地址。电视遥控器上的暂停会让 Host 也暂停（随后发送端让电视继续读取定格画面）。
-  换音轨会产生新的播放代次，但仍是同一首歌：在已打开的两条音轨之间切换不切断片段，切到其他音轨时从当前位置
-  重新打开，歌曲不会从头播放。发送端用 `program_epoch` 区分这两种代次。
-  换歌后，新歌在电视上出现之前位置为 0，此时关闭输出、断开或改用纯媒体都从新歌开头继续。
-- **状态与写盘**（`cast_session/show/host.rs`）：AppState 仍是唯一权威，提交仍要等写盘完成才释放状态锁，生成线程从不等待这把锁。
-  纯媒体直播（`cast_session/l1.rs`）同样不等待：锁忙时沿用上一次的音量、升降调和延迟，写盘完成后再更新。
-  - 生成线程依据最近一次读到的状态副本工作。平时约 250 ms 读一次；锁被占用时沿用旧副本，由提交线程排一次读取，重复请求不排队。
-    暂停、跳转、下一首和设置在读到包含该改动的副本后生效。
-  - 开始、结束和自动换歌三种提交由每场投屏的一个线程按顺序执行，队列里最多三项。每项带着决定时的投屏代次和
-    `program_epoch`，拿到锁后重新核对。等待写盘期间用户按了下一首或选了别的歌，队列只前进一次。
-    提交失败时停止合成并报告存储错误。
-  - 是否允许继续发送不看副本，而看不加锁的 `Authority` 标志，每次状态操作后更新。取消、替换、断开、重置和退出后生成线程立即结束，
-    已生成但未送出的内容也一并作废。关闭输出或让出房间时先停止发送，等控制线程结束这场投屏或确认只是短暂误判。
-  - 副本带着当前歌曲文件的读者租约，文件在用完前不会被清理。歌曲或缓存已经变化时，旧副本不能再打开文件，先显示歌名等待新副本。
-  - 投屏结束时未提交的项全部作废，最多等待正在写盘的一次提交，然后回收线程和租约，再进行 Host 退出流程。
-- **拼接**：每个片段（歌曲、定格、卡片）是一次 L2 生成，复用 L1 的音频处理和控制；片段的 PCR/PTS/DTS
-  整体平移到会话时钟上（`cast_session/splice.rs`），下一片段首个 AAC 帧紧接上一片段已送出的音频末端。
-  不比已送出的更新的 PCR 会被去掉，接收端不会看到时钟倒退。
-  每个片段以带 PAT/PMT 和 SPS/PPS（MPEG-2 为序列头）的关键帧开头。连续计数器由每个 HTTP 读者重写。
-  L2 每帧 AAC 独立成 PES，每包排空复用器。先发覆盖视频呈现时刻的音频，再发该画面。
-  取消定格或卡片时，继续送出整帧静音，直到覆盖最后一帧的显示区间（按实际帧间距估计，最多多等约 100 ms 媒体时间）。
-  切换只在包之间生效，按直播缓冲区已接收的 AAC 末端续接，新片段的音频有短暂淡入。断开整个直播仍立即取消。
-- **诊断**：组件、阶段耗时和失败记录见下方“合成管线诊断”。`diagnostics.cast.output` 和 `recent_outputs` 中的 `composite_timing` 只含数字。
-  `lead_ms` 是已生成音频末端相对会话时钟的领先量（不含电视缓冲），`min_lead_ms` 是约每 500 ms 采样的最小值。
-  最小值跳过起步的 2.5 秒和首帧音频前的采样，尚无有效采样时为 `null`。
-  `segments_finished` 统计已送出音频的结束片段，`last_audio_gap_us` 和 `total_audio_gap_us` 记录最近片段及累计的
-  AAC 时间戳缺口和末帧呈现时刻未被音频覆盖的时长。未发送的编码器预读和电视端实际播放状态不在统计范围内。
-  `silent_cuts` 是取消定格和卡片的次数，`last_silence_fill_us` 和 `total_silence_fill_us` 分别为最近一次及累计
-  在切换请求触发包之后多送的静音时长。此时音频已经覆盖末帧则记 0。
-- **传输码率**：编码计划标注的是视频目标码率。另有 AAC（目标 192 kbps）、TS 封装和节目表开销。
-  L2 保留复用器内部的恒定码率时钟和帧间 PCR，在交给直播缓冲区前仅去掉 PID `0x1fff` 的空包。
-  HTTP 按媒体时间交付，实际带宽随内容变化，定格和倒计时也适用。L0、L1 的复用策略不变。
-- **编码**：会话画面在整场内固定，接收端解码器不会遇到尺寸变化。
-  - **平台编码器**（外部单元）：Android 用 MediaCodec 解码到 SurfaceTexture，OpenGL ES 画视频和覆盖层到
-    H.264 编码器的输入 Surface，MediaCodec 硬件编码；画面不经过 CPU。定格和卡片也走同一条 GPU 管线
-    （`HostCastCompositor` 的 `SOURCE_HOLD`／`SOURCE_BLANK`）。1920×1080，默认 8 Mbps（见“投屏偏好”）。
-  - **companion 转码**（`media-libav/composite.c`）：Windows 的 FFmpeg 构建开启 Media Foundation，用系统
-    H.264 编码器 `h264_mf`（先硬件 MFT，再软件 MFT），1920×1080，默认 8 Mbps；其他桌面没有随包的 H.264
-    编码器，用软件 MPEG-2，1280×720，7.5 Mbps。companion 自带双线性缩放和全范围到有限范围的转换
-    （构建不含 swscale），源最大 4096×2304。`BmL2Request.source` 选择 `PLAY`／`HOLD`／`BLANK`；
-    `HOLD`、`BLANK` 可以没有音轨，由 Rust 渲染静音。
-    FFmpeg 只接受输入格式与所给画面完全一致的 MFT。默认只给 I420，因此只列出 NV12 的硬件 MFT 会协商失败，
-    随后由系统软件编码器接替。环境变量 `BILIKARA_CAST_MF_NV12=on` 时先以 NV12 打开硬件 MFT，再按原顺序尝试；
-    发布地址前的短编码若因此失败，本次输出关闭该路径并重试原顺序。默认关闭，尚无真机结果。
-    已知风险：硬件 MFT 是异步的，FFmpeg 的 `mfenc.c` 在 `IMFMediaEventGenerator_GetEvent` 中无期限等待，驱动不再发出事件时，
-    取消和 5 秒卡死期限都无法中断。该开关会让一些机器首次真正用上硬件 MFT，因此真机验证（含播放中停止和切歌）之前保持关闭。
-  - **companion 的 GPU 路径**（`media-libav/composite_gpu.h`）：见下方“GPU 合成”。macOS 和 iOS 用 `composite_metal.m`，Windows 用 `composite_d3d11.c`，后者尚未在任何真实显卡上运行。其他平台没有后端，打开开关只会记录 `unavailable`。
-  - 帧率上限默认 30 fps，可选 60（见“投屏偏好”）：歌曲按源帧率，高于上限时减半；定格和卡片始终为 30 fps。
-    上限为 60 时，后面片段的级别最高可到 4.2，即使首个片段较低。
-    输出时刻从某一源帧开始计，和源帧时刻各自取整到微秒，取帧时留四分之一源帧的余量。没有余量时，
-    从歌曲中间开始（继续、跳转）会每三帧重复一帧、漏掉一帧。
-- **覆盖层接口**：Host 页面在合成投屏期间 `POST /api/cast/overlay`，只在内容变化时发送；Remote 调用为 403。
-  字段：`status`（当前未就绪歌曲的 `item`、多行 `detail` 和 `progress`）、`toast`（`key`、`label`、`title`、`expires_at`）、最多两项 `feedback`（`key`、`kind`、`label`、`value`、
-  `expires_at`）、可选的 `labels`（`next`、`later`、`later_empty`、`remaining`、`total`、`countdown`、`untitled`、`empty`、
-  `broken`、`pending`、`caching`、`cache_failed`，`later_empty` 和 `remaining` 不超过 80 字，其余不超过 40 字；`{n}`、`{count}` 为占位符）、
-  `theme`（`light`、`dark`、`blue`）和 `motion`（布尔值）。`kind` 与页面的操作类别相同，决定图标和归类。未带的 `labels`、`theme`、`motion`
-  保持上次的值。时间为纪元毫秒，最多比当前晚 60 秒；未知字段或取值、含控制字符或超长时 400。
-  Rust 使用 Host 资源中的思源黑体，在会话画面尺寸上绘制预乘 RGBA，只在可见内容变化（含提示到期和入退场）时重画。
-  倒计时在 companion 上逐帧重画圆环所在的小矩形，在 Android 上按时间选用预先发送的矩形。
-- **自动兼容与回退**：以下情况自动改用纯媒体（按设备的交付模式），原因写入 `composite_reason`，Host 的 i 提示
-  和设备行显示说明；点“重试”或重新连接会再次尝试合成：
-  - `composite_unavailable`：本机没有可用的视频编码器；`l1_unavailable`：缺少 L1 音频处理；
-  - `receiver_rejected`：电视拒绝了直播地址（`SetAVTransportURI`／`Play` 失败）；
-  - `receiver_live_unsupported`：20 秒内电视既未进入播放也未读取数据，或在播放前连续报告停止；
-  - `composite_encoder_failed`、`composite_resources`、`composite_timeout`、`composite_gpu`：组件初始化或参数不符、
-    编解码器被占用、限时内没有输出、图形上下文丢失。发布前后都适用，全部候选用尽后才出现；
-  - `composite_overload`：生成进度落后会话时钟 2 秒以上，且 10 秒内没有追近。短暂落后后能追上的不算。
-  companion 注册了 H.264 时，先以投屏尺寸短编码，检查关键帧和视频包。如果失败且接收端未明确排除 MPEG-2，
-  选用 720p MPEG-2，`pipeline_reason` 记录 `h264_encoder_unavailable`，继续使用 L2。没有合适的编码器时
-  按 `composite_unavailable` 改用纯媒体。投屏地址在实际首段缓冲出关键帧后发布。发布后的片段优先沿用同一编码器，
-  并核对关键帧里的 H.264 档次和级别：档次不同或级别更高则拒绝输出，不在同一地址静默切换参数。
-  已播放后电视连续三次报告停止时，发送端重新下发一次同一地址；仍失败则按接收端不可达处理。
-- **切换**：纯媒体与合成可在连接中随时切换（设备行的“电视画面”），保持同一个接收端连接和纯 K 注册：
-  切到合成时结束当前单曲输出、发布连续流；切回纯媒体时结束连续流、从当前位置重新发布单曲输出。关闭输出
-  或断开时与纯媒体相同，回到本地播放（含双屏的 Audience 窗口）并恢复位置。
-  切回纯媒体时重新读取设备保存的交付方式。电视通过 SOAP 拒绝直播启动时暂停输出，保留连接和纯 K 登记，
-  提示用户可选文件模式并重新开启投屏输出。
-- **状态**：`media_output` 的 `picture`、`composite_encoder`（`android_mediacodec`、`media_foundation_hardware`、
-  `media_foundation_software`、`videotoolbox`、`mpeg2_software`；首段报告实际编码器前为计划值
-  `companion_h264`／`companion_mpeg2`）、
-  `composite_reason` 和 `receiver_capabilities`（见下）；`pipeline_level` 为 `"L2"`。歌曲时长取自片源。
-- **播放位置**：Host 显示电视此刻应当播放到的位置，离开合成投屏时也从这里继续。会话时钟从送出第一段数据起计，
-  内容提前 2.5 秒送出，但标的是它应当播放的时刻，所以领先量不计入电视的延迟，只减去接收端落后会话时钟的时间：
-  - 电视的 RelTime 可信时，落后时间为“会话时钟 −（读者加入时的位置 + RelTime）”。可信的条件是：正在播放同一地址，
-    RelTime 大于 0，至少 4 秒内与会话时钟同步推进、偏差不超过 1.5 秒（电视常只报整秒），且算出的落后时间不超过 10 秒。
-    取最近 8 次中最小的一次，抵消取整误差。读者重新加入或跳转后重新计算。
-  - 不可信时假定电视缓冲 1 秒。**这个假定还没有用真实电视核对过。**
+Audience 页面和播放器全屏是 L2 画面的参考。`cast_session/overlay/` 用 CPU 绘制预乘 RGBA：`theme.rs` 是三种主题的颜色，`stage.rs` 是布局，`motion.rs` 是入退场，`paint.rs` 是形状、阴影和文字，`han.rs` 是汉字字形。
+布局等于 Audience 页面在 1280×720 视口中的结果，再按输出高度缩放，所以 1080p 和 720p 看起来一样大。
+
+与页面不同的地方：
+
+- 不显示封面。
+- Android 正式包没有背景模糊：GLES 2 级别不绘制 `BmPanel`，面板只有半透明底色。
+- 字体固定使用随包的思源黑体，缺字时才用系统字体。西文字距和很长的日文标题末尾会有少量偏差。
+- Android 的整屏切换不淡入淡出，背后是黑色而不是下一首的第一帧；Skia 级别除外。
+- 歌曲无法播放时 3 秒后跳到下一首，页面则停在原处。
+
+汉字字形跟随界面语言：中文和英文界面用中文字形，日文界面用日文字形。动画按输出时间采样，不看墙上时钟，相同输入得到相同字节。Host 设置了减少动态效果时直接切换。`BILIKARA_CAST_MOTION=off` 关闭动画，只用于对照。
+
+背景模糊由合成器绘制：覆盖层交出面板的位置、圆角、模糊半径、饱和度和不透明度（`BmPanel`），系统内存路径在 `media-libav/composite_blur.h`。重叠或伸出画面的面板不模糊。
+
+颜色和尺寸由 `tests/fixtures/cast_stage.json` 约束：`tests/cast_stage_browser.test.mjs` 从真实页面读取，Rust 单测 `the_stage_matches_the_audience_page` 核对渲染端。改动页面后用 `CAST_STAGE_UPDATE=1` 重写该文件，再同步 `theme.rs` 和 `stage.rs`。
+
+重新出对照图时，用忽略的单测 `stage_pictures_for_the_page_comparison` 写出渲染端图像，输入格式见该用例的说明，页面侧用同一份 `publishCastOverlay` 输出和同一节目时间截图。它是手工工具，只在 `--features native-host,stage-pictures` 时编译。模拟环境的对照不能代替真实电视上的观感。
+
+### 覆盖层接口
+
+Host 页面在合成投屏期间 `POST /api/cast/overlay`，只在内容变化时发送。时间为纪元毫秒，最多比当前晚 60 秒。未知字段或取值、控制字符、超长时返回 400。未带的 `labels`、`theme`、`language`、`motion` 保持上次的值。
+
+| 字段 | 内容 |
+| --- | --- |
+| `status` | 当前未就绪歌曲的 `item`、`detail`（可多行，1200 字）和 `progress`（0–100） |
+| `toast` | `key`（200 字）、`label`（40 字）、`title`（300 字）、`expires_at` |
+| `feedback` | 最多两项：`key`、`kind`、`label`、`value`（40 字）、`expires_at`。`kind` 与页面的操作类别相同 |
+| `labels` | `next`、`later`、`later_empty`、`remaining`、`total`、`countdown`、`untitled`、`empty`、`broken`、`pending`、`caching`、`cache_failed`。`later_empty` 和 `remaining` 80 字，其余 40 字，`{n}`、`{count}` 为占位符。未下发时用中文默认值 |
+| `theme`、`language`、`motion` | `light`／`dark`／`blue`，`zh`／`en`／`ja`，布尔值 |
+
+倒计时在 companion 上逐帧重画圆环所在的小矩形，在 Android 上按时间选用预先发送的矩形。
+
+### 回退与切换
+
+以下情况自动改用纯媒体，原因写入 `composite_reason`，帮助和设备行显示说明，点“重试”或重新连接会再次尝试：
+
+- `composite_unavailable`：本机没有可用的视频编码器；`l1_unavailable`：缺少 L1 音频处理。
+- `receiver_rejected`：电视拒绝了直播地址；`receiver_live_unsupported`：20 秒内电视既未播放也未读取数据，或在播放前连续报告停止；`receiver_tested`：上次测试没有显示合成画面。
+- `composite_encoder_failed`、`composite_resources`、`composite_timeout`、`composite_gpu`：组件初始化或参数不符、编解码器被占用、限时内没有输出、图形上下文丢失。候选用尽后才出现。
+- `composite_overload`：生成进度落后会话时钟 2 秒以上，且 10 秒内没有追近。
+
+帧率上限为 60 时先改用 30 帧。已播放后电视连续三次报告停止时重新下发一次同一地址，仍失败则按接收端不可达处理。
+
+纯媒体与合成可在连接中随时切换，保持同一个连接和纯 K 登记，从当前位置继续。电视拒绝直播启动时暂停输出并保留连接，提示改用“整首”。
+
+**状态**：`media_output` 的 `picture`、`composite_encoder`（`android_mediacodec`、`media_foundation_hardware`、`media_foundation_software`、`videotoolbox`、`mpeg2_software`；首段报告实际编码器前为计划值 `companion_h264`／`companion_mpeg2`）、`composite_reason` 和 `receiver_capabilities`。
+
+**播放位置**：Host 显示电视此刻应当播放到的位置，离开合成投屏时也从这里继续。电视的 RelTime 可信时用它计算落后时间：正在播放同一地址，至少 4 秒内与会话时钟同步推进、偏差不超过 1.5 秒，且落后不超过 10 秒，取最近 8 次中最小的一次。不可信时假定电视缓冲 1 秒，这个假定没有用真实电视核对过。
 
 ### 歌曲原样通过合成流
 
-合成投屏的连续流里，歌曲可以不解码：H.264 画面按访问单元原样复制，只有声音照常经过 L1 处理。
-会话时钟、暂停、跳转、切歌、提交和诊断都与合成投屏相同，也只用一个地址。规则在 `cast_session/show/passing.rs`，
-复制来自 companion 的 `bm_copy_*`，合成的部分来自 `bm_l2_video_*` 或平台合成器。
+连续流里的歌曲可以不解码：H.264 画面按访问单元原样复制，只有声音经过 L1。时钟、暂停、跳转、切歌和诊断与合成相同。规则在 `cast_session/show/passing.rs`，复制来自 companion 的 `bm_copy_*`。
 
 | 电视画面 | 哪些歌原样通过 | 何时合成 |
 | --- | --- | --- |
-| 仅切歌合成 | 所有能直播的 H.264 歌曲。测试发现电视换尺寸后没有画面时，只有与合成画面同尺寸的歌 | 切歌、暂停和等待画面；从两个关键帧之间开始时，合成到下一个关键帧 |
-| 合成 | 只在测试确认电视能跟上中途变化后启用，并且歌曲与合成画面同尺寸、8 位有限范围、没有旋转、档次为 Baseline／Main／High、级别不高于 4.1（帧率上限选 60 时为 4.2） | 除上述情况外，还有点歌提示、操作反馈或整屏画面还在屏幕上时 |
+| 视频和合成过场 | 所有能直播的 H.264 歌曲。测试发现电视换尺寸后没有画面时，只有与合成画面同尺寸的歌 | 切歌、暂停和等待；从两个关键帧之间开始时，合成到下一个关键帧 |
+| 完整合成 | 只在测试确认电视能跟上中途变化后启用，并且歌曲与合成画面同尺寸、8 位有限范围、没有旋转、档次为 Baseline／Main／High、级别不高于 4.1（上限 60 帧时为 4.2） | 除上述情况外，还有提示或整屏画面在屏幕上时 |
 
-- **仅切歌合成**的卡片采用下一首歌的尺寸（普通宽屏歌曲），其他形状用平台的标准尺寸，所以每两首歌之间最多变一次尺寸。
-  歌曲中间没有提示。没有 H.264 编码器时返回 `composite_unavailable`，改用纯媒体。
-- **复制到合成**：在当前最新画面之前没有缺图的位置切换。先打开合成器并取到第一帧，失败就继续原样播放，20 秒内不再尝试，本条提示不显示。
-- **合成到复制**：只在歌曲的关键帧切回，所以提示消失后最多多合成一个关键帧间隔。提示在切回前 1 秒内仍需要时，
-  companion 延长到下一个关键帧；平台合成器的终点固定，到点后重新打开。合成中途失败时，停在最后一帧，到下一个关键帧恢复。
-- **离开歌曲**（暂停、跳转、下一首）时，先送完最新画面之前缺的几帧，再进入下一片段。
-- **解码时间**：合成的画面也减去歌曲自己的重排时间，因此切换前后 DTS 连续递增，PTS 不变。片段之间由 `splice.rs` 保证：
-  切歌画面不重排，后面歌曲的第一张要提前解码，早于上一张时改为紧跟在它之后，不晚于自己的显示时间。
-- 复制的歌曲不受 4 秒关键帧间隔限制，每个关键帧带 SPS／PPS。HEVC 和 AV1 与纯媒体一样不能播放。
-- 诊断 `composite_pipeline` 的 `passed_segments`、`passed_pictures` 是原样发送的歌曲片段和画面，`composed_parts`、`composed_pictures`
-  是其中改为合成的部分，播放中约每秒更新一次。`not_passed` 按原因统计整段合成的歌曲片段：`codec`、`size`、`format`，以及 `broke`（原样复制中途出错，这首歌从出错处改为整首合成，不跳过）。
+- “视频和合成过场”的卡片采用下一首歌的尺寸，其他形状用平台标准尺寸，所以每两首歌之间最多变一次尺寸。歌曲中间没有提示。没有 H.264 编码器时返回 `composite_unavailable`。
+- **复制到合成**：在当前最新画面之前没有缺图的位置切换。先打开合成器并取到第一帧，失败就继续原样播放，20 秒内不再尝试。
+- **合成到复制**：只在歌曲的关键帧切回。提示在切回前 1 秒内仍需要时，companion 延长到下一个关键帧，平台合成器到点后重新打开。
+- **离开歌曲**时，先送完最新画面之前缺的几帧。合成的画面也减去歌曲自己的重排时间，所以切换前后 DTS 连续递增，PTS 不变。
+- 复制的歌曲不受 4 秒关键帧间隔限制，每个关键帧带 SPS／PPS。HEVC 和 AV1 不能播放。
+- 诊断 `composite_pipeline` 的 `passed_segments`、`passed_pictures` 是原样发送的部分，`composed_parts`、`composed_pictures` 是其中改为合成的部分。`not_passed` 按原因统计整段合成的歌曲：`codec`、`size`、`format` 和 `broke`（原样复制中途出错，从出错处改为合成）。
 
-Linux 没有随包的 H.264 编码器，两种画面都不会原样通过。端到端测试 `songs pass through a composited stream unchanged` 用测试专用的编码器代替它，
-核对每个原样画面与片源逐字节相同、整条流没有断点。真实电视能否跟上参数和尺寸变化只能用“兼容性测试”确认。
+Linux 没有随包的 H.264 编码器，两种画面都不会原样通过。测试 `songs pass through a composited stream unchanged` 用测试专用的编码器核对每个原样画面与片源逐字节相同。真实电视能否跟上参数和尺寸变化只能用兼容性测试确认。
 
 ### 接收端能力
 
-连接后 `media_output.receiver_capabilities` 汇总电视在 `GetProtocolInfo` 中声明的格式和门店自检的结论：
+连接后 `media_output.receiver_capabilities` 汇总 GetProtocolInfo 声明和兼容性测试结论，值为 `yes`、`no` 或 `unknown`。电视未返回协议列表或含通配符时为 `unknown`，不算缺少。
 
 | 键 | 含义 |
 | --- | --- |
 | `declared.ts` | 声明了 MPEG-TS（`video/mp2t`、`video/vnd.dlna.mpeg-tts`、无档次的 `video/mpeg`，或 `MPEG_TS*`／`AVC_TS*` 档次）；`MPEG_PS*` 不算 |
 | `declared.h264`、`declared.mpeg2` | TS 中的 H.264（`AVC_TS*` 或无档次）、MPEG-2（`MPEG_TS*` 或无档次） |
 | `declared.mp4` | 声明了 `video/mp4` |
-| `declared.live` | 自检学到直播可用（`yes`）、只能文件（`no`）或未自检（`unknown`） |
-| `composited_codec` | 已启动时为当前编码，否则为平台预估。有平台编码器或 Windows 预估为 `h264`，否则为 `mpeg2`。 |
-| `missing.pure`、`missing.composited` | 当前声明为 `no` 的必需项（纯媒体需要 `ts`；合成需要 `ts`、`composited_codec` 和 `live`） |
-
-值为 `yes`、`no` 或 `unknown`；电视未返回协议列表或含通配符时为 `unknown`，不算缺少。Host 的投屏 i 提示
-显示“电视能力”一行和当前画面缺少的项，设备行在合成画面缺项或被回退时显示说明。
-
-| 平台 | 合成路径 | 验证 |
-| --- | --- | --- |
-| Android | MediaCodec 解码 → GLES → MediaCodec 编码（含定格和卡片） | 模拟器设备测试；硬件编码器、发热和耗电需真机 |
-| Windows | `h264_mf`（硬件 MFT 优先） | 需要 Windows 机器或 CI；本机只能确认构建配置 |
-| Linux | 软件 MPEG-2 720p | 本机端到端测试（模拟接收端） |
-| macOS、iOS | 共享 libav VideoToolbox H.264 1080p；兼容 MPEG-2 720p 回退 | GitHub 的虚拟 Mac；真实设备和接收端尚未验证 |
+| `declared.live` | 测试学到直播可用、只能文件或未测试 |
+| `composited_codec` | 已启动时为当前编码，否则为平台预估（`h264` 或 `mpeg2`） |
+| `missing.pure`、`missing.composited` | 声明为 `no` 的必需项（纯媒体需要 `ts`；合成需要 `ts`、`composited_codec` 和 `live`） |
 
 ### GPU 合成（companion，默认关闭）
 
-解码器、合成器和编码器输入分开选择，哪一部分不可用就只换哪一部分，先换兼容性更好的 GPU 组合，最后才由 CPU 合成。
-时间轴、覆盖层转换、参数集检查和期限在 `composite.c`，每个平台只提供一个后端文件，接口为 `media-libav/composite_gpu.h`。
-Android 不使用这条路径，见“Android 组件选择”。
-
-**图形接口的选择**：Android 用 GLES，不提供 Vulkan；Linux 保持软件路径。MediaCodec 和 GLES 之间已经直接共用纹理，解码到编码没有整帧复制，
-Vulkan 能省下的只是绘制调用，换来的是各厂商驱动对外部图像的差异。只有在 Adreno 和 Mali 真机上对照出更低的延迟、耗电或更好的兼容性后，才值得增加。
-Linux 没有投屏用的硬件编码路径，软件路径同时是其他平台的对照基准。
+companion 平台（Windows、macOS、iOS）可以让 GPU 解码、合成并直接交给编码器。解码器、合成器和编码器输入分开选择，哪一部分不可用就只换哪一部分，最后才由 CPU 合成。
+公共部分在 `composite.c`，每个平台一个后端文件，接口为 `media-libav/composite_gpu.h`：macOS 和 iOS 用 `composite_metal.m`，Windows 用 `composite_d3d11.c`。
+Android 已经用 GLES 直接共用纹理，不使用这条路径。Linux 保持软件路径，它也是其他平台的对照基准。
 
 | 级别 | 解码 | 合成 | 编码器输入 | 每帧的整帧传输 |
 | --- | --- | --- | --- | --- |
 | 1 `gpu_full` | 硬件 | GPU | 纹理 | 无 |
-| 2 `gpu_readback` | 硬件 | GPU | 输出尺寸读回内存（NV12），硬件编码器 | 读回一次 |
+| 2 `gpu_readback` | 硬件 | GPU | 读回内存（NV12），硬件编码器 | 读回一次 |
 | 3 `gpu_upload` | 软件 | 上传后 GPU | 纹理 | 上传一次（先交织色度） |
 | 4 `gpu_compose` | 软件 | 上传后 GPU | 读回内存，硬件编码器 | 上传和读回各一次 |
 | 5 `cpu_hw_encode` | 软件 | CPU | 内存，硬件编码器优先，没有时用系统软件编码器 | 见“帧契约与复制计数” |
 | 6 `cpu_sw_encode` | 软件 | CPU | 内存，只用软件编码器 | 同上 |
 
-- **选择**：`rust/src/composite_ladder.rs` 是纯函数，由当前级别、失败原因和已走过的步骤得出下一级；companion 只执行请求的级别并说明哪一部分失败。
+`rust/src/composite_ladder.rs` 是纯函数，由当前级别、失败原因和已走过的步骤得出下一级。companion 只执行请求的级别并说明哪一部分失败。
 
-  | 原因 | 处理 |
-  | --- | --- |
-  | `unavailable`：没有可用的图形设备 | 5 |
-  | `decoder`：硬件解码器或设备不接受片源 | 1 → 3；2 → 4 或 5 |
-  | `encoder_texture`：编码器从未接受纹理 | 1 → 2；3 → 4 或 5 |
-  | `device_lost`、`resources`、`device_timeout`（单帧 500 毫秒内没有完成） | 每次输出在原级别重建设备一次，再次发生转 5 |
-  | `encoder_failed`、`encoder_stalled`：编码器出过错或 5 秒不收画面 | 1 → 2，3 → 4 或 5，2、4、5 → 6 |
-  | `encoder_refused`：没有能打开的硬件编码器 | 2、4 → 5 |
-  | `parameters`：与已发布的档次不符 | 1 至 4 → 5 |
-  | `encoder_memory_input`、`no_hardware_encoder` | 5；6 |
+| 原因 | 处理 |
+| --- | --- |
+| `unavailable`：没有可用的图形设备 | 5 |
+| `decoder`：硬件解码器或设备不接受片源 | 1 → 3；2 → 5 |
+| `encoder_texture`：编码器从未接受纹理 | 1 → 2；3 → 5 |
+| `device_lost`、`resources`、`device_timeout`（单帧 500 ms 内没有完成） | 每次输出在原级别重建设备一次，再次发生转 5 |
+| `encoder_failed`、`encoder_stalled`：编码器出过错或 5 秒不收画面 | 1 → 2，3 → 5，2、4、5 → 6 |
+| `encoder_refused`：没有能打开的硬件编码器 | 2、4 → 5 |
+| `parameters`：与已发布的档次不符 | 1 至 4 → 5 |
+| `encoder_memory_input`、`no_hardware_encoder` | 5；6 |
 
-  第 4 级只有在本机测得不慢于第 5 级时才值得使用。目前没有这项测量，所以直接转第 5 级，只有用 `BILIKARA_CAST_GPU_LEVEL` 指定级别时才会进入。
-  因设备、解码器或纹理原因离开第 1 至 4 级之前，机器上有第二块硬件显卡时先在它上面试一次同一级别（`to_second_adapter`），一次输出只试一次，最多两块。
-  第二块也不行时，按第一块的失败原因继续往下；成功时本进程以后的输出也从它开始。
-  已发布的流不换编码器：原定转 6 的情形改为 5，第 5 级再失败时按失败歌曲的规则处理。
-- **只降不升**：一次输出内不回到更高的级别。之后的输出不高于本进程最近一次成功的级别，直到 Host 重启。
-- **尝试次数**：每级要真正编出第一帧才算成功。数据送出之前的降级不会被接收端看到，由同一请求从原位置重来；一次开始最多 7 次尝试，
-  满 4 秒后不再尝试 GPU 组合。数据送出之后，同一首歌从当前位置以新级别继续，并计入 `failures`。已经换掉失败部分的这次重来不占用这首歌的重试次数，因此显卡连续丢失只会降级，不会跳过歌曲。片源错误只由软件解码认定，不触发降级。
-- **开关**：`BILIKARA_CAST_GPU=on` 开启，`off` 关闭。未设置或为其他值时取编译期默认值：构建时设置
-  `BILIKARA_CAST_GPU_DEFAULT=on` 才为开启，只供测试包使用，见 [CI 说明](ci.md)。明确的 `off` 始终优先。Rust 每次输出读取一次并放进请求，companion 不读环境变量。
-  关闭时不使用级别，输出与以前逐字节相同。开启时同时允许硬件编码器接收 NV12，因为同一连续流的定格和卡片仍在系统内存合成，必须能进入同一编码器。
-  `BILIKARA_CAST_GPU_LEVEL=<级别名>` 只在开启时有效，让测试从指定级别开始；仍不高于本进程最近成功的级别。
-- **范围**：只有播放中的 H.264 输出，片源为 8 位 4:2:0。定格和卡片每次变化只合成一次，保留在系统内存。
-- **Windows**（`media-libav/composite_d3d11.c`）：解码、合成和编码共用一个 D3D11 设备，功能级别 10.0 以上即可。FFmpeg 不能指定硬件编码器属于哪块显卡，
-  编码器在另一块显卡上时会拒收纹理，换第二块显卡正是为此。NV12 能否读取和绘制以实际建立纹理和视图为准，不看驱动报告的能力。
-  Microsoft 软件适配器（`1414:008c` 或带软件标志）不算 GPU，记为 `hardware_adapter`。着色器在打开设备时由系统的 `d3dcompiler_47.dll` 编译。
-  缩放、色阶和覆盖层混合用整数计算，与 `composite.c` 逐样本相同；只有背景模糊用浮点计算。解码纹理不能直接采样，每帧在 GPU 内复制一次。
-  已知风险：读回和上传由 libav 完成，其中的 `Map` 没有期限，只受 Windows 自身的显卡超时检测约束。
-- **纹理回收**：系统编码器可能在释放帧引用后仍在读取纹理，因此 companion 为每帧保留一个引用，直到该帧的编码包返回。
-  同时最多 8 张输出纹理，用满时按编码器忙处理，等待受同一个 5 秒期限约束。读回内存的级别不需要保留。
+- 第 4 级只有在本机测得不慢于第 5 级时才值得使用。没有这项测量，所以跳过它，只能用 `BILIKARA_CAST_GPU_LEVEL` 指定。
+- 离开第 1 至 4 级之前，机器上有第二块硬件显卡时先在它上面试一次同一级别，一次输出只试一次。成功时本进程以后的输出也从它开始。
+- 已发布的流不换编码器：原定转 6 的情形改为 5。第 5 级再失败时按失败歌曲处理。
+- 一次输出内只降不升。之后的输出不高于本进程最近一次成功的级别，直到 Host 重启。
+- 每级真正编出第一帧才算成功。一次开始最多 7 次尝试，满 4 秒后不再尝试 GPU 组合。数据送出之后的降级从当前位置继续，不占用这首歌的重试次数。片源错误只由软件解码认定。
+- 只处理播放中的 H.264 输出，片源为 8 位 4:2:0。定格和卡片在系统内存合成，所以开启时硬件编码器同时允许接收 NV12。
 
-**Metal 后端**（macOS、iOS，`media-libav/composite_metal.m`）：VideoToolbox 解码到像素缓冲区，每个平面用一个计算核完成缩放、
-电平换算和覆盖层叠加，结果交给 VideoToolbox 编码。两端的像素缓冲区都直接映射为 Metal 纹理，`picture_gpu` 为 0。
-计算核重复 `composite.c` 的整数运算，与系统内存路径逐样本相同；改动其中一边时必须同时改动另一边。计算核随源码由系统在首次使用时编译，
-每个进程一次，不附带 metallib。输出缓冲区由后端自己的缓冲池分配，因为 libav 的缓冲池不要求与 Metal 兼容。
-面板背后的模糊（`BmPanel`）也由后端绘制：只读取面板框内的样本，按边缘镜像，以三倍标准差为半径做两次一维高斯，再乘饱和度，
-按圆角覆盖率和不透明度混合，之后才叠加覆盖层。饱和度只放大色度，亮度不变，在 BT.709 流上与 CSS 一致，BT.601 流的亮度略有偏差。
-模糊使用浮点运算，因此与系统内存路径在面板内最多相差 1 级；面板以外仍逐样本相同。
-VideoToolbox 不提供硬件 H.264 编码的 Mac 改用 MPEG-2，这时不使用 GPU。
-硬件解码不可用时，画面可以上传到后端提供的缓冲池；编码器不接收纹理时，输出可以读回系统内存。Metal 报错后不再沿用原设备，下次打开时重新创建。
-macOS 的 companion 测试程序在有 Metal 设备的机器上逐样本比较两条路径，包括上传和读回的四种组合，没有设备时输出 `NOT EXECUTED`，
-设置 `BILIKARA_TEST_REQUIRE_METAL` 后视为失败。`a_real_gpu_shows_the_same_song_as_system_memory` 先用测试 companion 的不压缩编码器，要求真实 GPU 与系统内存路径合成同样的画面：面板以外逐样本相同，面板内最多相差 1 级。
-有的系统在交出硬件解码的画面前会自行转换：GitHub 的虚拟 Mac 会把色度重采样，偏移四分之一个采样，亮度不变。因此系统内存路径这时合成的是同一个解码器交出的画面，两种解码器之间的差异另行输出；
-再用真实编码器，分别与合成后的原始画面比较两条路径，并指出误差最大的块在哪一张、哪个平面、什么位置。
-`BILIKARA_TEST_EXPECT_LEVEL` 指定必须实际运行的级别，由报告中的复制次数和编码器判断。虚拟机上的结果只说明行为和画面正确，不说明速度，也不能代替真实 Mac 或 iPhone。
+开关：`BILIKARA_CAST_GPU=on` 开启，`off` 关闭且始终优先。未设置时取编译期默认值，构建时设置 `BILIKARA_CAST_GPU_DEFAULT=on` 才为开启，只供测试包使用，见 [CI](ci.md)。Rust 每次输出读取一次并放进请求，companion 不读环境变量。正式包不得默认开启。
 
-Linux 的测试 companion 用替身后端和不压缩的替身编码器检查每一种降级、六个级别逐字节一致和资源释放，不能证明任何真实驱动的行为。
-Windows 构建 companion 时另外在 Microsoft 软件适配器上运行真实着色器，与 `composite.c` 的结果逐样本比较。它没有视频接口，因此不涉及硬件解码、编码和 libav 的传输。
+**D3D11**：解码、合成和编码共用一个设备，功能级别 10.0 以上。编码器在另一块显卡上时会拒收纹理，换第二块显卡正是为此。NV12 能否读写以实际建立纹理为准。Microsoft 软件适配器不算 GPU，记为 `hardware_adapter`。缩放、色阶和覆盖层混合用整数计算，与 `composite.c` 逐样本相同；背景模糊用浮点。解码纹理每帧在 GPU 内复制一次。读回和上传由 libav 完成，其中的 `Map` 没有期限，只受 Windows 自身的显卡超时检测约束。没有在真实显卡上运行过。
+
+**Metal**：解码和编码的像素缓冲区直接映射为纹理，`picture_gpu` 为 0。计算核重复 `composite.c` 的整数运算，改动其中一边时必须同时改动另一边。模糊用浮点，面板内最多相差 1 级。计算核由系统在首次使用时编译。没有硬件 H.264 编码的 Mac 改用 MPEG-2，这时不使用 GPU。
+
+**纹理回收**：编码器可能在释放帧引用后仍在读取纹理，所以每帧保留一个引用，直到编码包返回。同时最多 8 张输出纹理，用满时按编码器忙处理。
+
+**测试**：Linux 的测试 companion 用替身后端和不压缩的替身编码器检查每种降级和资源释放。macOS 在有 Metal 设备时逐样本比较两条路径，没有设备时输出 `NOT EXECUTED`，设置 `BILIKARA_TEST_REQUIRE_METAL` 后视为失败。`BILIKARA_TEST_EXPECT_LEVEL` 指定必须实际运行的级别。Windows 在 Microsoft 软件适配器上运行真实着色器，不涉及硬件解码和编码。虚拟机和替身的结果不说明真实驱动、速度或真机。
 
 ### Android 组件选择
 
-Kotlin 只列举和执行，选择与重试规则在 `rust/src/codec_selection.rs`，执行与看门狗在
-`rust-runtime/src/cast_compositor/select.rs`，桌面测试用替身覆盖全部失败路径。
+Kotlin 只列举和执行。选择与重试规则在 `rust/src/codec_selection.rs`，执行与看门狗在 `rust-runtime/src/cast_compositor/select.rs`。
 
-- 用实际输入轨的尺寸、帧率、档次和级别查询 `MediaCodecList`，按名称创建组件。硬件优先，未知其次，软件最后，
-  同类保持系统顺序。声明不支持该格式的组件排在最后而不是排除，部分设备会少报能力。
+- 用实际输入轨的尺寸、帧率、档次和级别查询 `MediaCodecList`，按名称创建组件。硬件优先，未知其次，软件最后，同类保持系统顺序。声明不支持该格式的组件排在最后而不是排除，因为部分设备会少报能力。
 - 去除别名、必须安全播放或隧道播放的解码器，以及不支持 Surface 输入的编码器。每侧最多 4 个候选，每个片段最多启动 6 次。
-- Android 10 起读取硬件、软件和厂商标志。更早的系统显示未知；名称只用来识别 Google 软件组件，不用来证明硬件。
-- 每次启动都要拿到带 SPS/PPS 的真实关键帧才算成功：单次 4 秒，全部尝试共 8 秒。运行中 5 秒没有输出按卡死处理。
-- 资源不足或上下文丢失先完全释放，再用同一组件重试一次；仍然失败时先换解码器，软件解码可以让出一个硬件实例。
-  其他失败换掉出错的一侧。出过错的组件在本次输出中排到同类之后。
-- 取消立即返回并释放资源，不再尝试下一个候选。
-- 关闭最多等 3 秒。编解码服务崩溃或挂起时，合成线程会停在 `eglSwapBuffers`；1 秒后从外部释放本会话的全部编解码器，
-  让下一次启动拿得到实例。服务已崩溃时系统不会回收输入 Surface 的缓冲队列，该线程和画面缓冲留到进程结束，日志记
-  `cast_compositor_release_incomplete`。
-
-### 合成管线诊断
-
-`composite_pipeline` 与 `composite_timing` 位置相同，启动失败的输出也会保留。内容有界，不逐帧记录，也不为采样等待或读回 GPU。
-
-| 字段 | 含义 |
-| --- | --- |
-| `decoder`、`encoder` | 实际组件名、`acceleration`（`hardware`、`software`、`unknown`）和 `evidence`（判断依据）。平台名称和配置成功不算硬件证据。 |
-| `level`、`level_steps` | 当前歌曲运行的级别，以及本次输出的每一步（起点、终点、原因），见“GPU 合成”。没有可用设备时 `lacks` 写明缺少的条件：`backend`、`device`、`hardware_adapter`、`nv12` 或 `shaders`。只有 companion 路径。 |
-| `gpu_adapter` | 显卡的 PCI 厂商和设备编号；`level_steps` 的每一步另记失败的那一块。 |
-| `overlay_level`、`overlay_steps` | Android 正在用哪个级别画覆盖层，以及每次降级的时刻、前后级别、原因和缺少的功能（最多 8 条）。见“Android 覆盖层的三个级别”。其他平台为 `null` 和空。 |
-| `gpu_api`、`input`、`output` | 图形接口，片源和输出的可见尺寸、帧率、像素格式、色彩矩阵与范围、尚未应用的旋转角度。`stored` 只在底层资源比可见画面大时出现。无法得知为 `null`。 |
-| `frame_storage`、`frame_readable`、`frame_reusable` | 解码画面存放在哪里，下一阶段何时可读，内存何时可以再写。见下节。 |
-| `frame_faults` | 阶段之间违反帧契约的次数，正常为空：`stale`（旧片段的画面晚到，整份报告丢弃）、`time_reversed`、`geometry`、`not_upright`（送编码器的画面没有转正）。只计数，不中断播放。 |
-| `newest_decoded_us`、`newest_sent_us` | 当前片段最新解码画面和最新送编码画面的片源时间。 |
-| `milestones` | 相对规划时刻的毫秒数：配置、首个解码帧、首个合成帧、首个关键帧、地址发布、请求停止、释放完成。电视首次拉流见同一输出的 `first_get_ms`，用户确认见 `user_answers`，三者互不替代。 |
-| `timings` | 各阶段的样本数、P50、P95、P99 和最大值（微秒），每个片段的前 30 帧计入 `startup`，其余为 `steady`。未测量的阶段为 `null`。分位数取四分之一倍频程的上沿，最多偏高 25%。 |
-| `counters` | 输出帧、计划降帧、意外丢帧、重复帧、定格帧、编码队列峰值、覆盖层像素、混合像素。 |
-| `counters.copies` | 本应用和随包 libav 从解码画面到编码包之间的显式复制，每类给出次数和字节。见下节。 |
-| `system_copies` | 只有随包软件碰过画面时为 `none`，用到系统编解码器时为 `unknown`：系统和驱动内部是否复制无法得知，不能据此称为零拷贝。 |
-| `attempts`、`failures` | 各次启动的组件、结果和释放耗时，以及片段失败的类别、出错一侧和处理方式（`retry`、`skip`、`stop`）。各保留 12 条。 |
-
-### 帧契约与复制计数
-
-一帧画面在解码、合成、编码之间的约定在 `rust-runtime/src/experimental_libav/live_audio/frame.rs`（`cast_compositor` 再导出），companion 的对应结构是 `probe.h` 的 `BmFrame`。
-它包含片段代次、时间、时长、存储位置、像素格式、矩阵、范围、资源尺寸、可见区域和旋转。未知就是未知，不填默认值。
-
-| 存储 | 拥有者 | 何时可读 | 何时可再写 |
-| --- | --- | --- | --- |
-| `cpu_planes`（companion） | `AVFrame` 的缓冲引用 | 产生它的调用返回 | 最后一个引用释放；等不到就先整帧复制 |
-| `surface_texture`（Android） | Surface 的缓冲队列 | `updateTexImage` 之后 | 下一次 `updateTexImage` |
-| `cv_pixel_buffer`（Apple） | `AVFrame` 的缓冲引用 | 解码回调返回；合成结果等命令缓冲完成 | 该帧编码包返回之后 |
-| `d3d11_texture`（Windows） | `AVFrame` 的缓冲引用（纹理和数组下标） | 同一设备上下文按提交顺序；合成结果等 GPU 完成 | 该帧编码包返回之后 |
-
-已知限制：companion 路径不应用片源的旋转标记，这类视频会横着播放并记为 `not_upright`；Android 会转正。
-覆盖层按输出流实际标记的矩阵转换成 YUV，接收端用同一矩阵还原；片源没有标记时，高度 600 以上按 BT.709，否则按 BT.601。
-
-新增硬件路径时增加存储种类和取值，不改结构。暂不包含同步句柄（各种存储交付给编码器时都已完成）和画面 Alpha（解码画面不透明，覆盖层固定为预乘）。
-
-| `copies` | companion | Android |
-| --- | --- | --- |
-| `picture` | 往解码器仍在引用的画面上混合前复制整帧：输出与片源同尺寸且有覆盖层时每帧一次，定格和卡片每次覆盖层变化一次。编码器收 NV12 时，每次合成另有一次色度交织，只计色度平面的字节 | 0 |
-| `picture_upload`、`picture_readback`、`picture_gpu` | `null`，没有 GPU 资源 | 0 |
-| `encoder_input` | VideoToolbox 每帧一次；Media Foundation 每帧至少一次，编码器忙而重送时 libav 会再复制且不报告；MPEG-2 为 `null`，由编码器内部布局决定 | `null`，由系统决定 |
-| `overlay` | Rust 图层到 companion 缓冲，只计实际写入的矩形 | 变化的矩形拼接、JNI 数组、直接缓冲各一次（整行矩形不需要拼接），首个编码帧之前另保留一份整幅；倒计时的圆环每个片段传一次 |
-| `overlay_upload` | `null` | 每个上传的矩形，倒计时的每张圆环也算一个 |
-| `encoded` | 只在关键帧缺少参数集、需要拼接时 | 取出、打包和 JNI 传递 |
-
-companion 的 GPU 级别上，`picture_gpu` 由后端计数，`overlay_upload` 计变化矩形。软件解码的画面每张上传一次，重复显示时不再上传，
-`picture` 只计上传前交织的色度；`picture_readback` 每个输出帧一次。没有发生的传输为 0。`encoder_input` 在编码器直接读取纹理时为 `null`，读回后与上表相同。
-
-Android 的 Skia 级别由 Skia 自己上传文字和背景，不计入 `overlay` 和 `overlay_upload`；同一片段中降级之后，`overlay_upload` 照常计数。
-
-缩放、颜色转换和混合是计算，不算复制，见 `timings` 和像素计数。编码包交给封装器之后的复制和几十字节的参数集缓存不在统计范围内。
-
-覆盖层按点歌提示、每张操作卡、整屏卡片及其背景分层缓存像素，见 `cast_session/overlay/layers.rs`。入退场只缩放缓存像素的透明度并整像素平移，不重新排版文字。
-内容不变的层不重画，移动和消失只修复新旧位置；companion 只转换变化的矩形，只混合可见的矩形，矩形按 2×2 色度对齐且互不重叠。
-定格和卡片每次覆盖层变化只合成一次。`BILIKARA_CAST_LAYERS=off` 恢复整幅转换和联合包围盒混合，两种方式输出字节相同。
-
-Android 使用同一组矩形。覆盖层纹理只分配一次并在 GPU 上清空，之后用 `glTexSubImage2D` 只上传变化的矩形，只画可见的矩形。
-GLES 2 不能跳过行尾，矩形的行在 Rust 里拼接一次（`wire::Patch`）。每段流的第一次更新包含全部可见区域。
-每次更新都以前一次为基础，所以最多只有一次在等待绘制：Rust 先用 `recallOverlay` 收回尚未画出的更新，再把两次的矩形合并后重发。
-编码器从画好的整帧计算色度，每帧都从视频重新绘制，矩形按 2×2 对齐、纹理逐像素取样，因此移动或淡出后不会留下接缝和旧边缘。
-`BILIKARA_CAST_LAYERS=off` 在 Android 恢复整幅上传，此时提示直接出现和消失，否则动画的每一步都要传整幅。
+- Android 10 起读取硬件、软件和厂商标志，更早的系统为未知。名称只用来识别 Google 软件组件，不用来证明硬件。
+- 拿到带参数集的真实关键帧才算启动成功：单次 4 秒，全部尝试共 8 秒。运行中 5 秒没有输出按卡死处理。
+- 资源不足或上下文丢失先完全释放，再用同一组件重试一次，仍失败时先换解码器。其他失败换掉出错的一侧。出过错的组件在本次输出中排到同类之后。取消立即返回。
+- 关闭最多等 3 秒。1 秒后从外部释放本会话的全部编解码器。系统编解码服务已崩溃时线程和画面缓冲留到进程结束，日志记 `cast_compositor_release_incomplete`。
 
 ### Android 覆盖层的三个级别
 
@@ -1253,32 +752,80 @@ GLES 2 不能跳过行尾，矩形的行在 Rust 里拼接一次（`wire::Patch`
 | `gles2_regional` | CPU 画覆盖层，只上传变化的矩形 | 正式包的默认级别 |
 | `gles2_whole` | 每次变化上传整幅，提示没有动画 | 系统拒绝局部上传之后 |
 
-`rust/src/overlay_ladder.rs` 决定失败后的下一级，Kotlin 只执行并报告失败。一次输出内只降不升；进程内后来的输出从降到的级别开始，直到 Host 重启。
-原因有 `system_version`、`initialization`（`lacks` 写明缺少的功能，例如 `external_texture`）、`draw`、`gpu_context_lost` 和 `upload`。
-Skia 第一次丢失图形上下文时重建一次，第二次降级。`gles2_whole` 也失败时换下一组编解码器，再不行退回纯媒体。
+`rust/src/overlay_ladder.rs` 决定失败后的下一级。一次输出内只降不升，进程内后来的输出从降到的级别开始。失败的那一帧由下一级重画，画面不闪。`gles2_whole` 也失败时换下一组编解码器，再不行退回纯媒体。
+原因有 `system_version`、`initialization`（`lacks` 写明缺少的功能）、`draw`、`gpu_context_lost` 和 `upload`。Skia 第一次丢失上下文时重建一次，第二次降级。
 
-- **同一份画面描述**：`Canvas` 可以只记录绘制调用，`overlay/scene.rs` 按图层保存这些列表、位移、透明度和背景模糊。“下一首”整屏单独保存，
-  由绘制线程按每帧自己的时间淡入淡出和倒计时。排版、主题和动画与 CPU 画法共用。每份描述都是完整的，绘制线程漏掉几份也不丢内容。
-- **与 CPU 画法的关系**：文字、图标、圆环和整屏背景直接使用 CPU 画法的像素，内容不变时只上传一次；圆角、描边、渐变、投影、位移和透明度由 Skia 绘制。
-  不能用 Skia 自己的字形：它不把笔画对齐到像素行，还按文字亮度改变覆盖率，单通道最多差 204。
-  软件 Mesa 上的测试要求：单个文字、图标、背景、圆角或描边因混合取整最多差 1 级，渐变 2 级，投影 4 级（2%）；整幅画面逐层取整后最多差 3 级，徽标边缘个别像素 4 级。
-  例外是取整后宽高差 1 像素的圆：CPU 画法按过大的圆角绘制，Skia 按 CSS 缩小圆角，边缘会差几级。
-- **降级不闪**：Skia 画坏一帧时，绘制线程立即用 CPU 把同一份描述画出来，重画并上传同一帧。局部上传被拒绝时，画面先保留原来的覆盖层，
-  收到整幅后再换。
-- **背景模糊**：遵守 `probe.h` 中 `BmPanel` 的规则，只读浮层方框内的视频像素，在浮层之前画到视频上；饱和度保持 BT.709 亮度不变。
-  高斯分两遍，横向一遍在画视频之前完成，纵向一遍直接混合到画面，中间只取整一次。与双精度结果最多差 1 级，方框以外不变。
-- **不影响其他画面**：没有提示和卡片时 Skia 不绘制。每次用完都恢复 GL 状态，否则下一帧普通绘制全黑（Skia 会在顶点属性上留下除数）。
-  顶点属性 0 和 1 会被关闭，普通绘制每次都先打开自己用到的两个。每帧不读回也不等待 GPU，只有放弃 Skia 时可能等待一次。
-  上下文建立后，字体已载入时用示例提示预先建立着色器。
+- 各级别共用一份画面描述：`overlay/scene.rs` 记录 `overlay/paint.rs` 的 `Canvas` 调用，每份描述都是完整的，漏掉几份也不丢内容。
+- 文字、图标、圆环和整屏背景在 Skia 级别也使用 CPU 画法的像素，不能用 Skia 自己的字形：它不把笔画对齐到像素行，还按文字亮度改变覆盖率。圆角、描边、渐变、投影、位移和透明度由 Skia 绘制。
+- 背景模糊遵守 `probe.h` 中 `BmPanel` 的规则，只读浮层方框内的视频像素。
+- 没有提示和卡片时 Skia 不绘制。每次用完都恢复 GL 状态，否则下一帧普通绘制全黑。
 
-`BILIKARA_CAST_SKIA=off` 在测试包里关闭 Skia；没有该特性的包设为 `on` 也无效。`BILIKARA_CAST_GPU_LEVEL=<级别>` 指定起始级别，只用于测试。
-测试包的构建见 [ci.md](ci.md#skia-test-builds)。
+`BILIKARA_CAST_SKIA=off` 在测试包里关闭 Skia，没有该特性的包设为 `on` 也无效。`BILIKARA_CAST_GPU_LEVEL=<级别>` 指定起始级别，只用于测试。构建见 [Skia test builds](ci.md#skia-test-builds)。
 
-`submit` 在 Android 是把画面交给编码器 Surface 时 CPU 被阻塞的时间，不是 GPU 完成时间；在 companion 是把画面转成编码器所需布局（NV12）的时间，不需要转换时为 `null`。
-`output.pixel_format` 是编码器实际收到的格式。编码耗时从提交画面算到取回数据，包含编码器自身延迟。
-环境变量 `BILIKARA_CAST_PIPELINE_TIMING=off` 停止计时，只用于对照，输出字节不变。
+### 合成管线诊断
 
-采集基线（Linux、Windows、macOS 的 companion 路径）：
+`composite_timing` 和 `composite_pipeline` 在 `diagnostics.cast.output` 与 `recent_outputs`，启动失败的输出也保留。内容有界，不逐帧记录，也不为采样等待或读回 GPU。
+
+`composite_timing`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `lead_ms`、`min_lead_ms` | 已生成音频末端相对会话时钟的领先量，以及约每 500 ms 采样的最小值。不含电视缓冲，跳过起步的 2.5 秒，没有样本时为 `null` |
+| `segments_finished` | 已送出音频的结束片段 |
+| `last_audio_gap_us`、`total_audio_gap_us` | 最近片段和累计的 AAC 缺口，以及末帧未被音频覆盖的时长 |
+| `silent_cuts`、`last_silence_fill_us`、`total_silence_fill_us` | 取消定格和卡片的次数，以及之后多送的静音 |
+
+`composite_pipeline`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `decoder`、`encoder` | 实际组件名、`acceleration`（`hardware`、`software`、`unknown`）和 `evidence`。平台名称和配置成功不算硬件证据 |
+| `level`、`level_steps`、`gpu_adapter` | companion 的级别、每一步的起点、终点和原因，以及显卡的 PCI 编号。没有设备时 `lacks` 写明缺少 `backend`、`device`、`hardware_adapter`、`nv12` 或 `shaders` |
+| `overlay_level`、`overlay_steps` | Android 覆盖层级别和降级记录（最多 8 条），其他平台为 `null` 和空 |
+| `gpu_api`、`input`、`output` | 图形接口，片源和输出的可见尺寸、帧率、像素格式、矩阵与范围、尚未应用的旋转。`stored` 只在底层资源比可见画面大时出现 |
+| `frame_storage`、`frame_readable`、`frame_reusable` | 见下节 |
+| `frame_faults` | 违反帧契约的次数，正常为空：`stale`、`time_reversed`、`geometry`、`not_upright`。只计数，不中断播放 |
+| `newest_decoded_us`、`newest_sent_us` | 最新解码画面和最新送编码画面的片源时间 |
+| `milestones` | 相对规划时刻的毫秒数：配置、首个解码帧、首个合成帧、首个关键帧、地址发布、请求停止、释放完成。电视首次拉流见 `first_get_ms`，用户确认见 `user_answers`，三者互不替代 |
+| `timings` | 各阶段的样本数、P50、P95、P99 和最大值（微秒）。前 30 帧计入 `startup`，其余为 `steady`。分位数最多偏高 25% |
+| `encoded_fps_milli`、`audio_minus_video_*` | 实际编码帧率，以及音画时间差的范围 |
+| `counters`、`counters.copies` | 输出帧、降帧、丢帧、重复帧、定格帧、编码队列峰值和像素数；复制见下节 |
+| `system_copies` | 只有随包软件碰过画面时为 `none`，用到系统编解码器时为 `unknown`，不能据此称为零拷贝 |
+| `attempts`、`failures` | 各次启动的组件、结果和释放耗时，以及片段失败的类别、出错一侧和处理方式（`retry`、`skip`、`stop`）。各保留 12 条 |
+
+未测量的值为 `null`。`submit` 在 Android 是把画面交给编码器时 CPU 被阻塞的时间，在 companion 是转成 NV12 的时间。编码耗时包含编码器自身延迟。`BILIKARA_CAST_PIPELINE_TIMING=off` 停止计时，只用于对照。
+
+### 帧契约与复制计数
+
+画面在解码、合成、编码之间的约定在 `rust-runtime/src/experimental_libav/live_audio/frame.rs`，companion 的对应结构是 `probe.h` 的 `BmFrame`。它包含片段代次、时间、存储位置、像素格式、矩阵、范围、尺寸、可见区域和旋转。未知就是未知，不填默认值。
+
+| 存储 | 拥有者 | 何时可读 | 何时可再写 |
+| --- | --- | --- | --- |
+| `cpu_planes`（companion） | `AVFrame` 的缓冲引用 | 产生它的调用返回 | 最后一个引用释放；等不到就先整帧复制 |
+| `surface_texture`（Android） | Surface 的缓冲队列 | `updateTexImage` 之后 | 下一次 `updateTexImage` |
+| `cv_pixel_buffer`（Apple） | `AVFrame` 的缓冲引用 | 解码回调返回；合成结果等命令缓冲完成 | 该帧编码包返回之后 |
+| `d3d11_texture`（Windows） | `AVFrame` 的缓冲引用（纹理和数组下标） | 同一设备上下文按提交顺序；合成结果等 GPU 完成 | 该帧编码包返回之后 |
+
+新增硬件路径时增加存储种类和取值，不改结构。已知限制：companion 路径不应用片源的旋转标记，这类视频会横着播放并记为 `not_upright`，Android 会转正。片源没有标记矩阵时，高度 600 以上按 BT.709，否则按 BT.601。
+
+`counters.copies` 只计本应用和随包 libav 的显式复制，每类给出次数和字节。缩放、颜色转换和混合是计算，不算复制。
+
+| `copies` | companion | Android |
+| --- | --- | --- |
+| `picture` | 往解码器仍在引用的画面上混合前复制整帧；定格和卡片每次覆盖层变化一次。编码器收 NV12 时每次合成另有一次色度交织，只计色度字节 | 0 |
+| `picture_upload`、`picture_readback`、`picture_gpu` | CPU 级别为 `null`。GPU 级别上，软件解码的画面每张上传一次，每个输出帧读回一次，GPU 内复制由后端计数，没有发生的为 0 | 0 |
+| `encoder_input` | VideoToolbox 每帧一次；Media Foundation 每帧至少一次；MPEG-2 和编码器直接读取纹理时为 `null` | `null`，由系统决定 |
+| `overlay` | Rust 图层到 companion 缓冲，只计实际写入的矩形 | 变化的矩形拼接、JNI 数组、直接缓冲各一次，首个编码帧之前另保留一份整幅 |
+| `overlay_upload` | CPU 级别为 `null`，GPU 级别计变化矩形 | 每个上传的矩形。Skia 级别不计入 |
+| `encoded` | 只在关键帧缺少参数集、需要拼接时 | 取出、打包和 JNI 传递 |
+
+覆盖层按提示、操作卡、整屏卡片及背景分层缓存像素（`cast_session/overlay/layers.rs`）。内容不变的层不重画，只转换和混合变化的矩形，矩形按 2×2 色度对齐且互不重叠。
+Android 用同一组矩形，纹理只分配一次。每次更新都以前一次为基础，所以最多只有一次在等待绘制：先用 `recallOverlay` 收回尚未画出的更新，再合并重发。
+`BILIKARA_CAST_LAYERS=off` 恢复整幅转换和整幅上传，用于对照。
+
+### 采集基线
+
+Linux、Windows、macOS 的 companion 路径：
 
 ```sh
 BILIKARA_TEST_CAST_COMPANION=<测试 companion> \
@@ -1289,314 +836,177 @@ cargo test --release --manifest-path rust-runtime/Cargo.toml --features native-h
   native_host::cast_session::show::tests::pipeline_facts_describe_a_real_transcode_without_changing_it
 ```
 
-每行 `BASELINE` 是一份 JSON，依次为无提示、单提示、三提示、数值持续变化和提示入退场。对照时固定机器、片源、尺寸和构建方式。
-Android 从正常投屏的诊断报告取同一组字段。
+每行 `BASELINE` 是一份 JSON，依次为无提示、单提示、三提示、数值持续变化和提示入退场。对照时固定机器、片源、尺寸和构建方式。Android 从正常投屏的诊断报告取同一组字段。
 
-### 长时间与高频操作（手动运行）
+### 长时间与高频操作
 
-需求 T02–T04 的次数由手动脚本完成，不进 CI。先按“采集基线”准备 companion，再运行：
+由手动脚本完成，不进 CI。需要 `BILIKARA_TEST_LIBAV_COMPANION`：
 
 ```sh
 node tests/run_cast_l2_endurance.mjs --scenario continuous --minutes 30 --output <目录>
 node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 20 --output <目录>
 node tests/run_cast_l2_endurance.mjs --scenario switching --rounds 10 --output <目录>
-node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 8 --slow-disk 200-1600 --output <目录>
-node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 6 --picture transitions --output <目录>
-node tests/run_cast_l2_endurance.mjs --scenario operations --rounds 6 --picture passing --frames 60 --output <目录>
 ```
 
-`--picture transitions`（仅切歌合成）、`--picture passing`（测试过的电视上的“合成”）和 `--frames 60` 需要 `ffmpeg` 命令代替平台的 H.264 编码器。
+可加 `--slow-disk 200-1600`（每次写盘同步耗时的毫秒数）、`--picture transitions`（视频和合成过场）、`--picture passing`（测试过的电视上的完整合成）和 `--frames 60`。后三项需要 `ffmpeg` 命令代替平台的 H.264 编码器。
 
-真实 Host 通过 HTTP 接受 Host 页面、Remote 和模拟电视三方操作。片源的每帧画面写有歌曲号和帧号，声音写有歌曲、
-源时间、变调和音轨，因此脚本从解码后的实际码流判断断流、音画偏差、定格静音、重复播放和切换位置，不依赖 Host 自报的位置。
-`report.json` 是结论，`samples.jsonl` 每 5 秒记录进程内存、线程、文件描述符、磁盘和领先量，`--analyze <目录>` 可重新分析。
-`--slow-disk` 让每次写盘同步都耗时指定的毫秒数（一次状态提交包含多次同步），用来确认慢磁盘不会耗尽领先量。
+真实 Host 通过 HTTP 接受 Host 页面、Remote 和模拟电视的操作。片源画面写有歌曲号和帧号，声音写有歌曲、源时间、变调和音轨，所以脚本从解码后的码流判断断流、音画偏差、重复播放和切换位置，不依赖 Host 自报的位置。
+`report.json` 是结论，`samples.jsonl` 每 5 秒记录内存、线程、文件描述符、磁盘和领先量，`--analyze <目录>` 可重新分析。
 
-模拟接收端测试和本机 MPEG-2 结果不能当作电视兼容性证据：电视是否接受 MPEG-2 TS、长时间连续流和片段边界
-的时间戳跳变、硬件编码器的码率控制，都需要真机验证。
+模拟接收端和本机 MPEG-2 的结果不是电视兼容性证据。电视是否接受 MPEG-2 TS、长时间连续流和片段边界的时间戳跳变，以及硬件编码器的码率控制，都需要真机验证。
 
-## Android
+## 兼容性测试
 
-Android APK 使用 NDK 构建同一 libav/companion（R1 投屏合流、next 的 L0/L1 与原生 Signalsmith）。
-启动只从系统提供的 `nativeLibraryDir` 加载，独立协商 ABI 与构建事实；投屏和独立管线需要投屏合流与 L1
-同时可用。companion 缺失、加载失败、协商失败或 JNI 取路径失败**只让投屏与 libav 媒体能力不可用**
-（`cast_backend_unavailable`），Host 照常启动；缓存规范化和媒体检查保留 Rust 兼容路径并记录原因。
-桌面同样如此：已连接时本地管线失败只暂停输出、保留连接和登记，并恢复本地播放。
-构建、16 KB 对齐、`libc++_shared.so` 的 RELRO 例外、源码包分发、样片开关、失败负缓存和音画起点变化
-见 [android-libav.md](android-libav.md)；前台服务、Wi-Fi／多播锁和热状态见
-[android-host-beta.md](android-host-beta.md)。AAC 软件编码与 DSP 的 CPU、发热、耗电以及后台行为需真机
-对照，不能由桌面或交叉编译结果推断；能力标记继续保持实验状态。
+设备行上的「兼容性测试」（代码和报告里叫 self-test）依次播放几段画面，问用户看到了什么，把结论写入设备选项，并生成脱敏报告。快照有 `cast.self_test` 时才提供。
+`POST /api/cast/self-test/start` 只接受 `{generation, device_key}`，代次不符返回 `cast_self_test_stale`。`device_key` 为空时由服务端自动发现，正好发现一台才采用。
+测试与检测本机、连接、纯 K 准备和待处理的投屏互斥。
 
-## 网络与隐私边界
-
-- 所有网络 XML（设备描述、SSDP、授权 SOAP／Fault、能力查询与媒体控制回复）只经过一个入口
-  `rust/src/dlna_policy.rs` 的 `bounded_xml`：按类型限制字节数（描述 1 MiB、SOAP 64 KiB、SSDP 16 KiB），
-  线性预扫描限制嵌套 64 层（根为第 1 层，自闭合元素也占一层），XML 节点上限 8192；识别注释、CDATA、
-  处理指令和属性引号，引号内的 `<` 也视为无效，拒绝 DTD 和无法安全识别的标签。超限返回结构化错误，
-  不截断后继续解析，也不回显原始 XML。
-- 普通 DLNA 描述地址和纯 K 二维码地址只接受局域网 IPv4（私有、共享 100.64.0.0/10 等），公网 IPv4 一律拒绝。
-  纯 K 二维码解析容忍大小写、端口、路径和编码变体，以及片段；描述路径只追加一次。不跟随 HTTP 重定向，
-  URL 不得含凭据。
-- 纯 K 登记前后只比较 UDN；授权后服务列表变化是预期情况，以授权后的描述为准。登记报文带 XML 声明。
-  健康检查容忍暂时失败，连续五次失败或 UDN 改变才释放；近期有实际交付时延长容忍。SSDP 代公告尽力而为，
-  失败不撤销登记。取消、断开、generation 替换和取消自检都等待撤销（`Enable=0`）完成，不依赖 Drop。
-- 设备地址、控制地址、UDN、二维码内容、Token、授权链接、流 URL 和原始协议响应不进入公共状态、日志、
-  诊断导出、验证记录或截图。设备型号、固件和经过脱敏的网络拓扑可记录；不要附带门店名称、房间编号或
-  无关局域网地址。
-
-### 诊断
-
-Host-only `/api/cast/report` 的 `lifecycle.platform` 提供 Android Activity、服务状态、请求和已应用模式、停止原因与锁状态。
-`delivery` 提供当前管线等级、原因、媒体交付代次和 `first_get_written`。该标记表示发送端已向该代次
-的 GET 写出媒体字节，不能代替接收端画面或声音确认。仅建立连接时标记仍为 false；历史取流事件见有界的诊断跟踪。
-
-
-投屏会话使用 `rust-runtime/src/dlna/diagnostics/` 的分阶段轨迹（最近六次连接，当前与上一次输出），
-由“复制诊断报告”、诊断 ZIP 的 `diagnostics.cast`／`diagnostics.cast_self_test` 和 `/api/cast/report` 输出；
-`diagnostics.purek` 只是兼容摘要。失败阶段区分媒体准备、控制命令、电视未拉流、拉流被拒绝或中断、
-已写入但未确认播放、播放随后停止。“已写入”只表示数据进入本机套接字。
-诊断 ZIP 只在 `diagnostics.cast.json` 里写一次类型化投屏报告（不经过通用脱敏，它本身只含类型化字段）；
-`runtime-state.json` 的 `diagnostics.purek`、`diagnostics.cast`（以及相同时的 `diagnostics.cast_self_test`）改为
-`{"exported_as":"diagnostics.cast.json#/diagnostics/cast"}` 这样的引用，`#` 后是 RFC 6901 JSON Pointer。
-其他未类型化的数据仍按通用敏感键规则整段隐藏，包括名为 `previous_sessions`、`session_evidence` 的键。
-
-Host 可在投屏管理面板点“出问题了”。`session_evidence.problem_marks` 保留最近 32 个会话相对时间、输出 ID 和播放代次。
-`recent_outputs` 的每段包含进入和结束原因（`entered_by`、`ended_by`，在播时后者为空）、预取命中与准备耗时、
-最后 16 次轮询（`last_polls`）以及最近 32 次曲终判定（`end_attempts`，按段编号，含原始与采用的位置和时长、
-状态、交付情况、冻结样本数、结果和拒绝原因）。`eof_gap` 从自然结束开始记录接收端状态及相对毫秒数，
-最多保留 16 条。先每 250 毫秒采样 4 次，再每 2 秒采样 12 次，发 Stop 时结束采样。
-`stop_ms` 和 `set_uri_ms` 分别表示到下一段发 Stop 和 SetURI 的时间，尚未发出时为空。
-空档采样只供诊断，不参与监测、重试或推进队列。Stop 后的状态见下一段的 `transition`。
-
-导出时所有设备 key、UDN 摘要和未知服务摘要用每次会话新盐的 HMAC-SHA256 重新散列；
-`friendlyName` 只给摘要、长度和截断标记；品牌按白名单归类，型号经过净化。轨迹不包含接收端或本机地址、
-流 URL 与能力令牌、房间标识、二维码内容、授权链接、Cookie、凭据、HTTP 正文或 SOAP 负载。
-完整规则见 `rust-runtime/src/dlna/diagnostics/README.md`。
-
-## 门店自检
-
-门店里只有一次机会收集数据，因此兼容性测试在产品内一次跑完、生成脱敏报告。入口在 Manage 弹窗的设备行
-（快照有 `cast.self_test` 时显示）；`POST /api/cast/self-test/start` 只接受 `{generation, device_key}`，
-代次不符返回 `cast_self_test_stale`，`device_key` 为空表示由服务端自动发现。没有第二个纯 K 输入：
-凭据只来自 `/api/purek/prepare` 已准备的房间，并且只挂到位置等于该房间描述地址的设备行上；
-不匹配时照常按普通 DLNA 测试，同时在快照 `self_test.purek_room_unmatched`、报告
-`environment.purek_room_unmatched` 和弹窗中明确提示。自检与本地 L1 管线、connect、纯 K prepare 和
-待处理的投屏互斥。
+没有第二个纯 K 输入：凭据只来自 `/api/purek/prepare` 已准备的房间，并且只用于描述地址相同的设备。不匹配时按普通 DLNA 测试，并在快照 `self_test.purek_room_unmatched`、报告和弹窗中提示。
 
 | 阶段 | 内容 |
 | --- | --- |
-| S0 环境 | 平台、网卡与出口地址类别、是否同一 /24、Windows 网络类型、VPN/TUN、Android 网络事实、companion 能力、样片 B 校验；只记录，永远继续 |
-| S1 授权前发现 | 逐网卡 M-SEARCH 和 NOTIFY，15 秒，已从设备行选定设备时 4 秒；记录设备数量、厂商类别和目标是否在列 |
+| S0 环境 | 平台、网卡与出口地址类别、是否同一 /24、Windows 网络类型、VPN/TUN、Android 网络事实、companion 能力、样片 B 校验；只记录 |
+| S1 授权前发现 | 15 秒；已选定设备且没有纯 K 凭据时 4 秒。记录设备数量、厂商类别和目标是否在列 |
 | S2 纯 K 解析和路由 | 二维码字段是否存在（不记值）、地址类别、出口路由 |
-| S3 纯 K 登记 | 授权前后描述、`SetDeviceAuthorization` 的 HTTP 状态和 Fault 码、UDN 是否相同、服务是否变化，再做 5 秒发现；登记失败照样继续 S4、S5，标为未登记试播 |
-| S4 能力 | GetProtocolInfo 状态与 sink 类别、GetTransportInfo 基线、服务是否存在；失败只记录 |
-| S5 媒体预检 | 本机合成的数字画面及合成速度，样片 A（由缓存歌曲合流）与随包样片 B 的编码参数和校验 |
-| S6 播放 | 依次播放下表各项，每项 20 秒：Stop、Set、Play，记录拉流和传输状态，再问用户（60 秒内未回答记为未回答，不伪造） |
-| S7 收尾 | Stop；按用户选择交接或撤销纯 K 登记；写回学到的交付方式和变体；生成报告。取消时也执行 |
+| S3 纯 K 登记 | 授权前后的描述、登记的 HTTP 状态和 Fault 码、UDN 是否相同、服务是否变化，再发现 5 秒。KTV 房台登记失败时继续，标为未登记试播；家用码登记失败时测试结束 |
+| S4 能力 | GetProtocolInfo、GetTransportInfo 和服务是否存在；失败只记录 |
+| S5 媒体预检 | 合成的数字画面及合成速度，样片 A（由缓存歌曲合流）与随包样片 B 的编码参数和校验 |
+| S6 播放 | 依次播放下表各项，每项 20 秒，15 秒后提问，60 秒内未回答记为未回答 |
+| S7 收尾 | 停止；按用户选择继续投屏或撤销登记；写回结论；生成报告。取消时也执行 |
 
-S6 的顺序（`cells`）。歌曲一旦有画面也有声音，后面的都记为 `not_needed`，所以通常只问两次：
+S6 的顺序。歌曲一旦有画面也有声音，后面的都记为 `not_needed`，所以通常只问两次：
 
 | 项 | 内容 | 用途 |
 | --- | --- | --- |
-| `composited` | 直播，本机编码器现场合成的两段画面：1080p 上的大号“1”，换成 720p 的“2”，用正式投屏的方法接成一个流 | 电视能不能放 L2，中途换尺寸后是否还有画面 |
+| `composited` | 直播，现场合成的两段画面：1080p 上的大号“1”，换成 720p 的“2” | 电视能不能放 L2，中途换尺寸后是否还有画面 |
 | `live_a` | 直播，缓存歌曲 | 普通投屏的默认方式 |
 | `file_a`、`file_mp4_a` | 文件 TS、faststart MP4，同一首歌 | 直播不行时的退路 |
 | `live_b`、`file_b` | 样片 B | 这首歌怎样都放不了时，区分是歌还是电视 |
 
-- 数字画面取自一首已缓存歌曲的中段。没有合适的歌曲时是黑底、没有声音，此时不问声音。它走完整的 L2 编码路径，
-  因此同时测出本机速度 `environment.machine.speed_milli`（媒体时长与耗时之比，千分数）：低于 1 倍为 `too_slow`，
-  低于 1.5 倍为 `tight`，达到 4 倍为 `ample`。第二段做不出来时只问“1”，换尺寸没有结论。
-- 能力结论在报告的 `cast_self_test.receiver`，规则在 `rust/src/cast_capability.rs` 和 `dlna/diagnostics/output.rs`。
-  只有媒体确实送到接收端、用户说没有画面或声音，或者接收端自己拒绝（SOAP 错误、`CurrentTransportStatus` 为
-  `ERROR_OCCURRED`）才算“放不了”。没有拉流可能是防火墙，不下结论。
-- 自动交付方式优先直播：文件也能放不是改用文件的理由，直播失败才学到文件。
+- 数字画面取自一首已缓存歌曲的中段，每段 6 秒。没有合适的歌曲时是黑底、没有声音，此时不问声音。它走完整的 L2 编码路径，因此同时测出本机速度 `environment.machine.speed_milli`（媒体时长与耗时之比，千分数）。黑底画面测出的速度只在太慢时才采用。第二段做不出来时只问“1”，换尺寸没有结论。
+- 只有媒体确实送到接收端、用户说没有画面或声音，或者接收端自己拒绝（SOAP 错误、`CurrentTransportStatus` 为 `ERROR_OCCURRED`），才算“放不了”。没有拉流可能是防火墙，不下结论。规则在 `rust/src/cast_capability.rs` 和 `dlna/diagnostics/output.rs`，结论在报告的 `cast_self_test.receiver`。
+- 自动交付方式优先直播，文件也能放不是改用文件的理由。
+- 报告在交接前冻结（`finished_at`），经 `/api/cast/self-test/report` 读取、`/download` 下载。Android 可通过系统分享发送，iOS 可保存到「文件」或分享。
+- 继续投屏时 `cast.room` 改为实际接管的设备；准备好的房间正是该设备时保留其凭据。
 
-- 报告在交接前冻结（`finished_at`），之后的普通播放和取消不改变已完成的报告。
-  报告经 `/api/cast/self-test/report` 读取、`/download` 下载；Android 可通过系统分享发送，iOS 可保存 JSON 到「文件」或通过 UIKit 分享。内容按“诊断”的规则脱敏；原生面板、取消、iPad 弹出位置与清理仍需设备验证。
-- **`retain_room`**：界面的顺序是 prepare → `/api/cast/disconnect` → start。`disconnect` 的可选布尔
-  `retain_room:true` 让普通会话照常被替换、登记照常撤销并等待 release，只保留已授权的纯 K 房间凭据供
-  自检重新登记；尚未完成连接交接的 Remote 协助候选（含限时恢复候选）在断开推进房间代次前按原归属清理，
-  不因保留参数脱离许可而残留。已交接的连接和后续 Host 代次的房间不受旧候选清理影响。
-  已连接的纯 K 房间也可在主动断开时请求保留，供再次检查连接。普通 DLNA 描述地址不保留，非布尔值作为无效请求拒绝。
-- 交接（继续投屏）时 `cast.room` 改为实际接管的设备；准备好的房间正是该设备时保留其凭据。
-- 样片 B 使用 Kirakara Show 投屏参数的合成测试片（`resources/cast-samples/SOURCE.md`），桌面随包资源目录分发
-  （不进前端 dist），Android 作为 APK 资产，iOS 作为只读 `.app` 资源并经现有校验和/范围读取逻辑提供。iOS 样片不得写入可清理的歌曲缓存；IPA 资源检查与接收端实测是不同门禁。对比样片 A 可判断失败来自原片编码还是交付方式。
+**`retain_room`。** 界面的顺序是准备、`/api/cast/disconnect`、开始。`retain_room:true` 让普通会话照常被替换、登记照常撤销并等待完成，只保留已授权的纯 K 凭据供重新登记。已连接的纯 K 房间主动断开时也可以保留，供再次连接。
+尚未完成交接的 Remote 协助候选（含恢复候选）在断开推进房间代次前按原归属清理，不因保留参数残留。普通 DLNA 描述地址不保留，非布尔值按无效请求拒绝。
 
-## 无接收设备的独立管线测试（检测本机）
+**样片 B** 是合成测试片（[来源说明](../resources/cast-samples/SOURCE.md)）。桌面随包资源目录分发，不进前端 dist；Android 作为 APK 资产；iOS 作为只读 app 资源，不写入可清理的歌曲缓存。读取时检查大小和校验和。
 
-`POST /api/player/output` 的 `target: "native", experimental: true` 是 Host-only
-的明确操作；它复用 Rust AppState、L1 libav 音频处理、控制 generation、曲目／
-设置签名和输出平台生命周期。无需建立 Pure K 候选，不发送 SOAP。音量、音调、
-音轨、定位、暂停和切歌继续由同一权威控制器处理；回到 `local` 恢复保留的 Web
-媒体节点。接收端输出 `purek` 由投屏会话负责，见上文。
+## 检测本机
 
-`target: "native"` 同时运行一次无接收端的 R1 链路检查（R1 的链路检查并入 next 的管线测试，`cast_session/pipeline.rs`）：把当前缓存歌曲
-经 T3 合流成文件 TS，由 T4 发布到回环端点，读取首个 TS 包（同步字节 0x47），并校验随包样片 B。结果在
-`cast.pipeline_result`，由设置输出组提供与当前曲目、接收端相关的运行状态（检查中／
-缺少缓存歌曲／未通过：原因）。检查通过使用短暂通知。链路通过后再合成一次上面的数字画面，
-结果 `pipeline_result.machine`（没有可用的合成编码时为 `null`）留在同一位置，说明本机能否使用合成画面。手机不合成这段画面，
-`machine` 是芯片名称和系统给出的编码能力。
-它与本机试播同时进行，测得的速度偏保守。它代替 R2 的“家里预检”，不需要接收端或房间授权；接收端兼容性由设备行上的门店自检负责。
-companion 不具备投屏合流时报告 `cast_backend_unavailable`，没有缓存歌曲时报告 `cast_no_media`，
-平台未集成样片时报告 `cast_sample_not_integrated`。
+「设置 → 投屏与耳机」的“检测本机”不需要电视或房台授权。它走真实的 Rust L1 管线，在本机或观众屏试播当前歌曲，用同一位置的“结束本机试播”返回。
+只在未连接设备、本地播放、companion 和本地解码器都可用时提供。试播期间「无线投屏」开关保持关闭。
 
-Host-only `/api/player/output-preview` 返回当前 generation、period 和私有 HLS 展示地址，
-反馈必须绑定当前 generation；URI 不进入公共 SSE、Remote 状态或持久化。
-`/media/native-output/` 同时要求 Host 身份，未启用该管线时拒绝读取。每个 Host
-生命周期保留一个有界预览会话，暂停／定位／切歌以 discontinuity 换段，保留同一个
-本地 MediaSource；退出模式时停止读取和停用端点。预览环形窗口至多 6 段、16 MiB，
-并发响应至多 8 个，旧运行不能向新运行写入；不复制整首歌到内存。Host 退出会
-取消等待响应。随包固定版本 hls.js 只负责浏览器展示，不替代 Rust 编码/DSP。
-仅 producer EOF 不能推进队列；播放列表写入 ENDLIST 后，当前 generation 的实际 ended 观察才可推进。
-双屏时 Host 画面静音，Audience 负责播放带处理音频的同一管线。
+页面发送 `POST /api/player/output {"target":"native","experimental":true}`。音量、音调、音轨、定位、暂停和切歌由同一权威控制器处理，返回本地时恢复保留的 Web 媒体节点。双屏时 Host 静音，由 Audience 播放处理后的声音。
 
-iOS 的[标准 ARM64 设备构建](../media-libav/REBUILD.md#ios-cast-companion-artifact-check)
-通过 xtask 嵌入 L0/L1 投屏组件。iOS 与 Android 共用固定 FFmpeg 源码、编解码配置以及
-libav/Signalsmith 实现。iOS 只提供 app 内 framework 的可信路径，Rust Cast Session 与桌面
-和 Android 共用 ABI 准入、能力报告、接收端会话和传输。组件只供接收端投屏使用。
-独立本机 HLS 在 iOS 仍返回不可用，普通 Web 播放由 WebKit 执行。
-试播入口收到本机管线不可用时，提示可继续普通播放或连接兼容的 DLNA 接收端。
-iOS companion 使用相同的 Rust L2 连续流、卡片、L1 音频和时间轴管线，
-额外编入 FFmpeg 的 VideoToolbox H.264 编码（优先 1080p）及软件 MPEG-2
-（回退 720p）；不另建 iOS 投屏实现。H.264 编码启动失败时，只在接收端允许
-MPEG-2 TS 的条件下回退；否则沿用现有纯媒体回退。该 Apple 硬编与软件路径
-均未完成真实 iPhone/接收端的编译、功耗、热量、同步和长时间验收。
-标准签名未申请组播权限，真机若无法 SSDP 发现，可在局域网权限允许时手动输入描述 URL。
-软件转码、浏览器或接收器夹具不能替代真实 DLNA／AirPlay 资格验收。
+同时运行一次无接收端的链路检查（`cast_session/pipeline.rs`）：把缓存歌曲合流成文件 TS，发布到回环端点，读取首个 TS 包，并校验样片 B。通过后电脑再合成一次数字画面测速；它与试播同时进行，所以速度偏保守。手机不合成，`machine` 是芯片名称和系统给出的编码能力。
+结果在 `cast.pipeline_result`，失败码为 `cast_backend_unavailable`（没有投屏合流）、`cast_no_media`（没有缓存歌曲）或 `cast_sample_not_integrated`。
 
-浏览器展示按能力和播放器实现准入：Safari/WKWebView 优先使用系统 HLS；
-不提供原生 HLS 的 WebKit 移植不启用本机预览；报告明确不可用并保留原 Web 播放。
-Android/Windows 等具备 AVC/AAC MSE 的播放器使用随包固定 hls.js；不按 WebView
-版本或 Huawei 等 UA 名称排除。接收端 DLNA 发送不依赖浏览器预览能力。
+本机预览的边界：
 
-MSE 展示保留同一媒体源，通过实际缓冲片段的 discontinuity/period 进入新运行，
-不会把后端换流当成已经完成了浏览器定位；系统 HLS 使用仅含当前运行的私有播放列表。
-MSE 窗口可能先于切换通知读到新周期的 ENDLIST。收到通知时保留该已对齐的列表，
-用已缓冲的新周期片段进入播放；若 ENDLIST 属于旧周期，刷新时保留原序号和时间轴参考。
-快速重试时保持非重叠的 PROGRAM-DATE-TIME；旧 generation 的播放列表/结束反馈失效。
-失败的解码器资源可经明确重试重新加载；不延长防抖或用发送完成推断播完。
-同一运行已经记录管线或解码错误时，预览取消／失联收尾保留该原始错误，
-不会再用 `purek_output_preview_lost` 覆盖。只有此前没有失败时才记录预览失联；
-明确重试创建新运行后，才清除旧错误。
+- `/api/player/output-preview` 返回当前 generation、period 和私有 HLS 地址，反馈必须绑定当前 generation。`/media/native-output/` 同样要求 Host 身份。URI 不进入公共 SSE、Remote 状态或持久化。
+- 每个 Host 生命周期保留一个有界预览会话：最多 6 段、16 MiB，并发响应最多 8 个。暂停、定位和切歌以 discontinuity 换段。旧运行不能向新运行写入，其播放列表和结束反馈失效。Host 退出会取消等待中的响应。
+- 仅 producer EOF 不能推进队列。播放列表写入 ENDLIST 后，当前 generation 实际播完才推进。
+- Safari／WKWebView 使用系统 HLS；其他浏览器有 AVC/AAC MSE 时使用随包 hls.js，不按 WebView 版本或 UA 排除；没有原生 HLS 的 WebKit 移植不可用，保留 Web 播放。向接收端投屏不依赖浏览器的预览能力。
+- 管线或解码错误先发生时，之后的预览失联不会覆盖它。明确重试创建新运行后才清除。
 
-连续输入回归使用连续 PCM 时间轴重新编码的 AAC 夹具；循环流复制产生的
-priming 时间缺口不能冒充连续输入。另用实际解码的缺口输入验证 `InvalidMedia`，
-不放宽连续性检查或自动插入静音。
+## 诊断
+
+`GET /api/cast/report`、“复制诊断报告”和诊断 ZIP 都使用同一份分阶段轨迹（`rust-runtime/src/dlna/diagnostics/`）。完整字段、上限和脱敏规则见 [`diagnostics/README.md`](../rust-runtime/src/dlna/diagnostics/README.md)。
+
+- 失败阶段区分媒体准备、控制命令、电视未拉流、拉流被拒绝或中断、已写入但未确认播放、播放随后停止。“已写入”只表示数据进入本机套接字。`delivery.first_get_written` 同样只表示已向该代次的 GET 写出媒体字节。
+- `recent_outputs` 保留最近 32 段输出：交付方式和选择原因、视频参数、进入和结束原因（`entered_by`、`ended_by`）、最后 16 次轮询、32 次曲终判定、`file_restart`、`live_consumption` 和 `live_pause`。纯媒体的帧率与码率按视频轨平均值记录，合成画面记录所选编码计划。
+- `transition` 保留从 Stop 到首次有效 GET 的最近 64 次传输状态。Play 成功后单独读取一次 GetMediaInfo，`uri_check` 只记录 URI 是否相等、主机是否相同及路径类型；`different` 也可能只是转义差异。
+- `eof_gap` 从自然结束开始记录接收端状态，最多 16 条，不参与监测、重试或推进队列。
+- “电视卡顿、黑屏或没有声音？”写入 `session_evidence.problem_marks`，保留最近 32 个会话相对时间、输出 ID 和播放代次。
+- `lifecycle.platform` 提供 Android Activity、服务状态、请求和已应用模式、停止原因与锁状态。
+
+诊断 ZIP 只在 `diagnostics.cast.json` 里写一次类型化投屏报告。`runtime-state.json` 的 `diagnostics.purek`、`diagnostics.cast`（以及相同时的 `diagnostics.cast_self_test`）是 `{"exported_as":"diagnostics.cast.json#/diagnostics/cast"}` 这样的引用。其他未类型化的数据按通用敏感键规则整段隐藏。
+
+轨迹不包含接收端或本机地址、流 URL 与能力令牌、房间标识、二维码内容、授权链接、Cookie、凭据、HTTP 正文或 SOAP 负载。设备 key、UDN 摘要和未知服务用随机密钥的 HMAC 重新散列，设备名称只给摘要和长度，品牌按白名单归类。
+
+### Host 网络诊断
+
+在 Host「设置 → 高级与系统维护」打开「网络诊断」后，右上角显示实时速率，点击可查看时延和超时情况。手机只在播放页显示。
+开关默认关闭，保存在 `native-preferences.json`。测量只在内存里，关闭即清空。
+
+- 箭头以 Host 为准。Remote 汇总已授权设备的 HTTP 正文、SSE、耳机原唱垫音和公网 DataChannel。投放统计媒体套接字读写，以及 UPnP 描述和 SOAP 正文。下载统计原生缓存读取和 aria2c 报告的字节。各类处于不同协议层，不宜相加后与网卡流量对照。
+- 接收端 RTT 包含接收端响应和 Host 处理时间，取最近最多 10 次查询的中位数。播放中约每 2 秒查询一次，已连接但空闲时可点“重新检查”。SOAP 错误回复也算完成了一次往返。超过 45 秒无样本或切换连接后显示不可用。超时率不是丢包率，不能单凭它判定掉线原因。
+- 至少 3 次样本后，RTT 中位数达到 250 ms，或至少 2 次超时且比例达到 20%，出现可关闭的建议。
+- 开启耳机原唱垫音的局域网 Remote 随校时请求附带上一次 RTT，90 秒后过期。
+
+## 网络与隐私边界
+
+- 所有网络 XML（设备描述、SSDP、授权 SOAP／Fault、能力查询与媒体控制回复）只经过 `rust/src/dlna_policy.rs` 的 `bounded_xml`：描述 1 MiB、SOAP 64 KiB、SSDP 16 KiB，嵌套 64 层，节点 8192。拒绝 DTD、无法安全识别的标签和引号内的 `<`。超限返回结构化错误，不截断后继续解析，也不回显原始 XML。
+- 描述地址和二维码地址只接受局域网 IPv4，公网 IPv4 一律拒绝，具体范围见“扫码与 Remote 协助”和“接口”。不跟随 HTTP 重定向，URL 不得含凭据。
+- 纯 K 登记前后只比较 UDN。授权后服务列表变化是预期情况，以授权后的描述为准。健康检查容忍暂时失败，连续五次失败或 UDN 改变才释放，近期有实际交付时延长容忍。SSDP 代公告尽力而为，失败不撤销登记。取消、断开、generation 替换和取消测试都等待撤销（`Enable=0`）完成，不依赖 Drop。
+- 设备地址、控制地址、UDN、二维码内容、Token、授权链接、流 URL 和原始协议响应不进入公共状态、日志、诊断导出、验证记录或截图。型号、固件和脱敏的网络拓扑可记录，不要附带门店名称、房间编号或无关局域网地址。
+
+## 平台说明
+
+- **companion**：Android、iOS 和桌面使用同一套 libav／Signalsmith 源码、ABI 准入和能力报告。缺失、加载失败或协商失败只让投屏与 libav 媒体能力不可用（`cast_backend_unavailable`），Host 照常启动。
+- **Android**：只从系统提供的 `nativeLibraryDir` 加载。构建、16 KB 对齐、源码包和样片开关见 [Android libav](android-libav.md)，前台服务、Wi-Fi／多播锁和热状态见 [Android Host](android-host-beta.md)。
+- **iOS**：标准 ARM64 设备构建嵌入投屏 framework，Host 只从 app 内的可信路径加载，见[构建检查](../media-libav/REBUILD.md#ios-cast-companion-artifact-check)。检测本机使用同一 framework。标准签名没有组播权限，SSDP 可能发现不到设备，此时可手动输入描述地址或扫描纯 K 二维码，仍需局域网权限。系统挂起 App 时直播数据的生产也会中断。发现权限、锁屏和设备验收见 [iOS Host](ios-host.md)。
+- 软件编码与 DSP 的 CPU、发热、耗电和后台行为需要真机对照，不能由桌面或交叉编译结果推断。
 
 ## 验证
 
-在仓库根目录执行。带 companion 的命令先用当前平台已准备的 libav prefix 构建测试 companion：
+在仓库根目录执行。先用当前平台已准备的 libav prefix 构建产品和测试 companion：
 
 ```sh
-cargo test --manifest-path rust/Cargo.toml --locked dlna_policy
+cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- \
+  libav-companion --prefix /absolute/prefix --out /absolute/owned-companion --test
+export BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so
+export BILIKARA_TEST_CAST_COMPANION=/absolute/owned-companion/libbilikara_media_libav_test.so
+```
+
+macOS 和 Windows 使用当前平台的 dylib／DLL 绝对路径，Windows 另把 prefix 的 FFmpeg DLL 复制到 companion 旁。
+
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib dlna::
 cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib native_host::cast_session -- --test-threads=1
-cargo clippy --manifest-path rust-runtime/Cargo.toml --features native-host --all-targets --locked -- -D warnings
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-room
+cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib native_host::cast_session -- --ignored --test-threads=1
+npm run test:cast-room
 npm run test:media-output
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-ui
-cargo run --manifest-path xtask/Cargo.toml --locked --target host-tuple -- libav-companion --prefix /absolute/prefix --out /absolute/owned-companion --test
-BILIKARA_TEST_CAST_COMPANION=/absolute/owned-companion/libbilikara_media_libav_test.so cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib native_host::cast_session -- --ignored --test-threads=1
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-output
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-l1
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/owned-companion/libbilikara_media_libav.so npm run test:cast-controller
+npm run test:cast-ui
+npm run test:cast-scan
+npm run test:cast-output
+npm run test:cast-l1
+npm run test:cast-controller
 ```
 
-以上路径示例用于 Linux；macOS/Windows 使用当前平台的 dylib/DLL 绝对路径（Windows 另把 prefix 的 FFmpeg DLL
-复制到 companion 旁）。缺少实际 companion 必须失败，不得跳过。`test:cast-output` 在未设置
-`BILIKARA_TEST_CAST_COMPANION` 时使用产品库同目录的测试库；两者都不存在时明确失败。cast_session 的 ignored
-测试依赖测试 companion 的进程级故障注入计数，须串行运行。Linux CI 的 desktop-checks 构建测试 companion 并导出
-这两个变量。部分 DLNA 用例使用 `127.0.0.1` 以外的回环别名；macOS 本机须先按 [macOS 测试](macos_testing.md) 添加别名，
-否则这些用例写明原因后跳过（`BILIKARA_REQUIRE_LOOPBACK_ALIAS=1` 时失败）。
+- 需要 companion 的测试缺少它时必须失败，不得跳过。ignored 用例依赖进程级故障注入计数，须串行运行；CI 用 `scripts/ci_cast_session.sh` 对照完整清单 `.github/actions/desktop-checks/cast-session-companion-tests.txt`。
+- 部分 DLNA 用例使用 `127.0.0.1` 以外的回环别名，macOS 须先按 [macOS 测试](macos_testing.md) 添加，否则写明原因后跳过（`BILIKARA_REQUIRE_LOOPBACK_ALIAS=1` 时失败）。
+- 界面测试只在 Linux 上启动真实 Host，其他系统上的跳过不算通过。
 
-Node 测试启动实际 Rust Host、独立 AppState 和真实 companion；Node 模拟接收端提供设备描述、ConnectionManager
-和 AVTransport，并实际拉取、解析输出 TS（DTS/PCR、PAT/PMT、连续计数、ADTS 帧和音画时长）。
-next 的浏览器测试只在 Linux 运行，Windows 上的跳过不算通过。
+| 命令 | 覆盖内容 |
+| --- | --- |
+| `test:cast-room` | 二维码解析与扫码画面、Remote 协助的身份、邀请、授权和隐私、让给房台 |
+| `test:media-output` | 投影字段、开关和错误的生命周期、公网 Remote 传输 |
+| `test:cast-ui` | 设备行、选项、偏好冲突、三语几何、兼容性测试弹窗、恢复说明框、下载让路开关、L2 与 Audience 页面对照 |
+| `test:cast-scan` | 查找设备：描述返回 204 的接收端列为待扫码授权，不发送登记请求 |
+| `test:cast-output` | HTTP 合同（来源、并发、停读、Range、关键帧加入）和失联监测 |
+| `test:cast-controller` | 纯 K 与普通 DLNA 的起播、暂停、跳转、下一首、自然结束、断开恢复，以及多种能力声明的实际试播 |
+| `test:cast-l1` | 检测本机、直播 L1、L2 连续流（整场一次 SetURI、定格、卡片、换歌、切回纯媒体）和歌曲原样通过 |
+| `test:dlna` | `test:cast-controller` 中普通 DLNA 的部分 |
 
-### 普通 DLNA 模拟验证
+Node 测试启动实际 Rust Host 和真实 companion。模拟接收端提供设备描述、ConnectionManager 和 AVTransport，并实际拉取、解析输出 TS（DTS/PCR、PAT/PMT、连续计数、ADTS 帧和音画时长）。普通 DLNA 分支收到 `SetDeviceAuthorization` 即失败。
+绝对路径 `BILIKARA_TEST_DLNA_EVIDENCE` 可保存脱敏的动作计数、TS 字节数和检查项。这是控制与拉流模拟，不是 UPnP 认证，不会把 `qualified` 改为真。
 
-普通 DLNA 与纯 K 共用准备流程：在 Manage 弹窗或 Remote 协助的高级入口输入完整设备描述 URL，例如
-`http://192.168.1.10:8200/description.xml`，经 `/api/purek/prepare` 准备后由 `/api/cast/connect` 连接；
-也可以直接选发现得到的设备行。普通 DLNA 没有二维码、微信授权或 `SetDeviceAuthorization`。
-手动连接时，本机继续播放，直到设备描述和接收端准入检查通过。若描述返回表示授权门禁的空 HTTP 204，
-界面会提示检查设备地址或在电视提供二维码时走现有扫码授权流程。
+让给房台的界面测试分两份：`cast_handoff_ui_browser` 用真实 Host 和独立的 KTV 接收端夹具；`cast_handoff_ui_frontend_browser` 只覆盖 Rust 无法按需复现的前端时序，使用 Rust 的绑定和回包形状。
 
-```bash
-BILIKARA_TEST_LIBAV_COMPANION=/absolute/prefix/bin/libbilikara_media_libav.so npm run test:dlna
-```
-
-`npm run test:cast-controller` 同时验证纯 K 与普通 DLNA 两种路径；普通 DLNA 分支收到
-`SetDeviceAuthorization` 即失败。检查包含 SOAP namespace、`InstanceID=0`、`Speed=1`、
-Stop → SetAVTransportURI → Play、DIDL 被拒后的空元数据重试、文件模式 Pause／Play／Seek 保持 URI、
-下一首、接收端 EOF、本地恢复，以及 14 种能力声明的实际试播。可设置绝对路径
-`BILIKARA_TEST_DLNA_EVIDENCE` 保存脱敏的动作计数、TS 字节数和检查项 JSON；报告不包含媒体 URI、
-设备地址或授权信息。这是控制与拉流模拟，不是 UPnP 认证，也不替代物理设备的 G2/G3 验收；模拟通过
-不会把 `qualified` 或任何实机能力标记改为 true。
+检查平台 CI 产物时，`records/config_components.h` 中 `CONFIG_MPEGTS_MUXER`、`CONFIG_AAC_ENCODER`、`CONFIG_H264_MP4TOANNEXB_BSF` 均须为 `1`。产品中不得执行 FFmpeg/ffprobe 程序。
 
 ### 实机验收
 
-正式启用能力或进入下一产品化阶段前必须保存经过脱敏的实机记录，运行结果保存在忽略的 `.tmp/` 或仓库外。
-门店自检报告是首选证据（见“门店自检”）。G0 检查服务存在性与 `sink_formats`；G1 比较文件与直播、样片 A 与 B；
-G2 用单 URI 连续播放至少三十分钟并记录首帧、缓冲、暂停和重连；G2b 测切歌和跳转；G3 在真实房台执行两种
-offset 模式的 +150 → 0 → −150ms、音轨和变调操作，核对画面、音响、P50/P95 调节延迟（含上述约 1.9 秒的
-交付预留）；G4 决定正式支持范围。没有实测值时保留 `null` 和 `false`。
+运行结果保存在忽略的 `.tmp/` 或仓库外，经过脱敏。兼容性测试报告是首选证据。没有实测值时保留 `null` 和 `false`。需要覆盖：
 
-libav 必须检查对应平台 CI 产物中的 `records/config_components.h`，确认 `CONFIG_MPEGTS_MUXER`、
-`CONFIG_AAC_ENCODER`、`CONFIG_H264_MP4TOANNEXB_BSF` 均为 `1`。产品中不得执行 FFmpeg/ffprobe 程序。
+- 服务存在性与 `sink_formats`；文件与直播、样片 A 与 B 的差别。
+- 单个地址连续播放至少三十分钟，记录首帧、缓冲、暂停和重连；切歌和跳转。
+- 在真实房台用两种延迟调节方式执行 +150 → 0 → −150 ms、音轨和变调操作，核对画面、声音和调节延迟（含约 1.9 秒的交付预留）。
+- 合成画面的编码器、码率控制、发热、耗电和长时间连续流。
 
-`GetProtocolInfo` 的 Source/Sink 含义与 CSV protocolInfo 格式依据
-[UPnP ConnectionManager:3](https://www.upnp.org/specs/av/UPnP-av-ConnectionManager-v3-Service-20101231.pdf)。
-
-## 移植来源与替换清单
-
-本子系统由 bilikara R1（桌面，T1–T9）和 R2（Android，A1–A7）移植，源树 `b49e1ae`。原则：协议、合流、
-HTTP 端点、会话、自检和诊断以 R1 为准；界面合同、Remote 协助、扫码、L1 变调和 Android 平台层以 next 为准。
-
-| 模块 | 去向 |
-| --- | --- |
-| `rust/src/dlna_policy.rs`（R1 T1） | 新增；合入 next B8 的 XML 边界（节点 8192、引号内 `<` 无效），成为唯一网络 XML 入口 |
-| `rust-runtime/src/dlna/{discovery,control}.rs`（T2） | 替换 next `purek.rs` 的单 socket 发现和 `purek/renderer.rs`；逐网卡发现、不按厂商过滤、开播前 Stop 错误一律忽略、GetProtocolInfo 不拦截 |
-| `media-libav/cast_mux.c`、`cast_audio.c`（T3） | 新增；与 next 的 `live_ts.c`、`live_audio.c`、`stretch.cpp` 同在一个 companion，同名辅助函数改为 `cast_*`。普通投屏走 cast_mux，L1 保留 next 的管线 |
-| `rust-runtime/src/dlna/cast_http/`（T4） | 替换 `purek/stream.rs`（403/409、写超时）；新增给 L1 用的外部生产者接口 |
-| `native_host/cast_session/`、`app_state/cast*`（T5） | 替换 `purek/controller.rs` 和 `purek/output.rs` 的 L0 发送；`media_output`、`player_control_command`、`purek`、`ktv_assistance` 改为投影 |
-| `dlna/diagnostics/`（T7a） | 替换 `purek/trace.rs`；`diagnostics.purek` 改为兼容摘要 |
-| `cast_session/self_test/`、`resources/cast-samples/`（T8、A4） | 新增 |
-| `rust-runtime/src/dlna/purek/`（T9） | 替换 `purek/protocol.rs`、`purek/health.rs` 和房间登记；`/api/purek/prepare`、`/decode` 与 `purek/assistance.rs` 改接它 |
-| `purek/capabilities.rs` | 删除；sink 声明只作诊断参考 |
-| `purek/output.rs`（L1 部分）、`purek/preview.rs` | 保留，独立 L1 移入 `native_output/{output,preview}.rs`；投屏中的 L1 经 `cast_session/l1.rs` 接 T4 |
-| `static/cast-ui.js/.css`（next 的 `purek-room`）、`index.html` | 保留并扩展：R1 设备行、发现、交付方式、手动地址、自检入口、链路检查行。R1 的 `cast.js` 拆入其中 |
-| `static/cast-self-test.js` | 新增（T8），从设备行进入 |
-| `static/media-output.js/.css`、`native-output.js`、`ktv-scanner.js`、`ktv-remote.js` | 原样保留（公网 Remote 同步 `media-output`） |
-| `src-tauri/src/presentation.rs` | 加入网络 renderer 互斥（T6） |
-| `xtask/src/android_libav.rs`（A1） | 以 R2 为底（固定 prefix、无路径泄漏、RELRO 检查），开启 Signalsmith，允许 `libc++_shared.so`；源码包改为 APK 旁单独分发 |
-| `native_host/android_media.rs`、`experimental_libav/load_cache.rs`（A2） | 合并；companion 失败不再阻止启动，失败负缓存 |
-| `HostMediaPlayback.kt`、`HostCastPlatform.kt`、`cast_platform`（A3） | 逐段合并到 next 文件；组播锁改为发现租约，lease 防旧通知 |
-| `HostLoginLink.kt` | 保留 next，合入 R2 的授权链接放宽；`HostRoomAuthorization.kt` 用 next 版 |
-| `scripts/android_media_check.mjs`（A7） | 新增；六库检查、外部源码包、样片哈希 |
-| R2 的 `cast-android.js`、“我的”卡片、`HostCapture.kt`、`android_capture.rs`、`qr_capture.rs` | 不移植；扫码用 next 的 `ktv-scanner`，入口用 next 的输出组 |
-
-## 测试映射
-
-改写只把断言换成 R1 的行为，不放宽、不删除；被替换实现的旧 Rust 测试由 R1 对应层的测试覆盖。
-
-| next 门禁 | 移植后断言 |
-| --- | --- |
-| `test:cast-room`（`purek_room`、`ktv_scanner`、`ktv_assistance`、`ktv_assistance_browser`；另含让给房台的 `cast_handoff_ui_browser`、`cast_handoff_ui_frontend_browser`，见表后说明） | `purek_room` 改调 `/api/cast/*` 并断言 R1 的放宽规则（大小写、端口、片段、100.64/10）、公网 IPv4 拒绝和只比 UDN，错误为对应的 `cast_purek_*` 分类；`ktv_assistance` 只把 state/probe/disconnect 的传输改为 `/api/state` 与 `/api/cast/*`，身份、邀请、授权、隐私断言不变；`ktv_scanner` 原样 |
-| `test:cast-output`（`cast_output`、`cast_monitor`） | 不因来源与描述地址不同而拒绝（公网来源仍 403）、不 409（第五个 GET 关闭最旧的）、停读 3／10 秒可继续、15 秒无进展才断开；文件模式 HEAD 长度、Range 206/416；直播忽略 Range、从关键帧加入；监测改为 R1 规则（UPnP 错误不断开，真实断线 8 秒静默 + 4 秒恢复）；完整运行 T4 的真实 companion 用例 |
-| `test:cast-controller`（`cast_controller`、`cast_compatibility`） | R1 的起播、文件模式 Pause／Play／Seek 保持 URI、下一首、自然结束、断开恢复；14 种能力声明逐项实际试播，查询结果不阻止试播，`qualified`／`supports_*` 仍为 false；SetURI 被拒时清理会话并恢复本地 |
-| `test:cast-l1`（`cast_l1`、`native_output_browser`） | 独立 L1 原样保留；另经 T4 直播供流（`cast_l1_receiver.mjs`），断言调整不换 URI、换轨推进播放代次、频率和增益实际变化、迟加入读者从关键帧开始 |
-| `test:cast-l1` 的合成用例（`cast_l2_receiver.mjs`） | 连续流：切到合成后整场只有一次 `SetAVTransportURI`、暂停/跳转不发给电视、画面依次为视频→定格→视频→3 秒卡片→下一首、帧时间单调且无空洞、定格和卡片静音、变调生效、下一首恢复原调、覆盖层出现在视频上、缩放加黑边、切回纯媒体；Remote 不能发覆盖层 |
-| `test:media-output`、`ios_output_ui_browser` | 原样通过；投影层保证字段合同 |
-| `test:cast-ui`（`cast_browser`、`cast_full_host_browser`、`cast_self_test_browser`，也在 `test:host-experience` 中） | 新增：Manage 设备行、偏好冲突、发现 busy、几何与三语、自检弹窗、`retain_room` 顺序、链路检查行、DSP 禁用原因 |
-| `test:android-libav`（`android_libav`、`android_cast_samples`）、`android_media_check` | 新增或扩展：真实 NDK 构建、六库 ELF、外部源码包、样片哈希与 Gradle 开关 |
-| Rust `dlna::`、`native_host::cast_session`（含 ignored） | 新增；`purek/tests.rs` 中 B8 的 XML 测试移到 `dlna_policy_xml_tests`，QR 解码保留原名，Node 启动夹具移到 `native_host/node_receiver_tests.rs` |
-| R2 `cast_android_browser` | 不再适用（Android 卡片未移植），由 next 移动端输出组测试覆盖 |
-
-让给房台 / 继续 bilikara 的界面测试分两份。`cast_handoff_ui_browser` 用实际 Rust Host、实际 L1 companion
-和独立的 KTV 接收端夹具（监听真实私网地址），由 Rust 产生 `room_handoff`、`handoff_binding` 和
-`/api/cast/yield|resume` 的结果。测试只操纵接收端：在 GetPositionInfo 的 TrackURI 里报告别的媒体来触发 foreign
-（Rust 依据 TrackURI 判断，GetMediaInfo 的 CurrentURI 保持不变）；断开连接、不应答任何请求，使接回检查失败为
-`purek_network`（不覆盖等待到超时的分支）；暂扣应答以观察真实的 resuming。接收端只监听所选私网地址、只接受本机请求，
-也只拉取本次 Host 的媒体地址。缺少 companion 时失败，不跳过。`cast_handoff_ui_frontend_browser` 只覆盖 Rust 无法按需复现的前端时序与映射
-（回包先于或晚于快照、15 秒无进展、stale/busy/403、各接回错误码文案、Remote 写入与让出竞争），这些用例拦截交接字段，
-但使用 Rust 的六字段绑定和回包形状。两份都在 `test:cast-room`，因此进入 CI 的 shared 组。
+GetProtocolInfo 的格式依据 [UPnP ConnectionManager:3](https://www.upnp.org/specs/av/UPnP-av-ConnectionManager-v3-Service-20101231.pdf)。

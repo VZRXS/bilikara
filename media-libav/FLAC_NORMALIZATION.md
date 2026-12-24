@@ -1,71 +1,40 @@
 # FLAC-in-MP4 → native FLAC 契约
 
-`CopyProfile::Flac` 复用同一 C packet loop 和 Rust staging/publisher。
-Rust 入口为
-`LibavMetadataProbe::copy_profile(&CopyRemuxRequest, CopyProfile::Flac, &AtomicBool)`。
-原 `copy_remux_mp4` 仍选 `CopyProfile::Mp4`，默认启动、Pure Rust 和生产 CLI 路由不变。
+`CopyProfile::Flac`（profile `mp4_single_flac_to_native_flac_v1`）把 MP4 里的 FLAC 样本原样写成 native `.flac`，不编码、不重采样、不增删样本。
+入口为 `LibavMetadataProbe::copy_profile(&CopyRemuxRequest, CopyProfile::Flac, &AtomicBool)`。
+C 数据包循环、暂存、发布、取消和错误分类与 [copy-remux](COPY_REMUX.md) 相同，本文只写 FLAC 的差异。
 
-支持可信、稳定、本地、只读、自包含 MP4-family 文件中**恰好一个 FLAC audio stream**。
-格式由 demuxer/codec 确定，扩展名不授予权限；video、额外 audio、artwork 等任一额外
-stream 都违反契约。源 `moov`/`mdat` envelope 使用 normalization 的结构检查：metadata probe 成功
-不能覆盖 missing-mdat 失败。输入仍是 fd-only，禁止 subordinate open 和网络。
+缓存规范化的目标扩展名为 `.flac` 时，`media_routing.rs` 在 Android、Linux、macOS 和 Windows 上选用本 profile；iOS 使用 Pure Rust 写入器。
 
-输出是独立实验目标中的 native `.flac`，含 `fLaC`、正常 metadata header 和完整
-34-byte STREAMINFO。没有编码、重采样、remix、gain、插入/删除样本或 AAC 转换。
-源、production artifact/cache-ready/media URL、AppState 和 cache-attempt 不参与此操作。
+`bm_flac_info_v1` 和 `bm_copy_flac_v1` 单独协商，沿用 remux 的 request、result 和释放接口。缺少它们的 companion 对 FLAC 请求返回 `Unavailable`，MP4、probe 和 scan 不受影响。
 
-**时间语义**：按原顺序保留完整编码样本，保留 sample rate/channels/precision。
-本 profile 支持从零开始、连续、无裁剪的样本序列。用 9.0.1 demuxer 提供的
-`start_time`、initial/trailing padding、seek preroll、packet PTS/DTS/duration、skip/discard
-side data、stream duration 和已知 STREAMINFO sample count 检查可见偏移、
-间隙、裁剪、重复和配置改变；不兼容时返回 `unsupported_container_layout`。
-DASH 封装可能产生时间戳量化。FLAC 帧头解析器提供真实 block sample count；
-逐帧边界与时长允许最多 **200 ms** 的容器时间差（包含边界）。
-这是兼容阈值，不代表典型舍入误差。
-已知 STREAMINFO 总采样数与实际帧累计总数也采用同一 200 ms 容差；范围内的
-非零错误总数在输出头部修正为实际帧累计值，未知零值原样保留。`nb_frames` 仅作
-容器提示，不再因它与遍历包数不符单独拒绝；包遍历、payload 和实际帧时长检查仍保留。
-demux PTS/DTS 仍须从零严格连续，不把实际偏移、裁剪或间隙当成舍入差。
-不会累积容差、重采样或按容器时长删减样本；超过 200 ms 的差异仍拒绝。
-这一策略容忍源端元数据不准确，不是完整下载或完整音频的证明；若源端缺失本身
-仍形成连续可读流、差异又在阈值内，不能单凭此窗口识别。
-这不是任意 MP4 edit list 的证明/解析器；无法表达为该样本序列的 presentation timeline
-不在支持范围，raw FLAC 不保留容器 edit lists、gaps、trims 或 presentation offsets。
-不会通过改变音频样本修复时间。fixture 演示的是这个连续、未裁剪的常见 profile。
+## 输入和输出
 
-**实现依据和 metadata 政策**：以固定 9.0.1 `avformat.h`、
-`codec_par.h`、`packet.h` 及 `flacenc.c`、`flacenc_header.c`、`flacdec.c`、`mov.c`。
-`mov_read_dfla` 导出完整 STREAMINFO；`avcodec_parameters_copy` 深拷贝配置；
-FLAC muxer 用 `write_header=1` 写正常头，音频 packet 原样写入。输出重开后逐字节检查
-预期 extradata 和解码配置，包含 bit depth；仅允许上面明确修正的总采样数字段
-变化，其余 STREAMINFO 字节（包括已有 MD5）保持不变。新增协商 exports 为 `bm_flac_info_v1`、
-`bm_copy_flac_v1`，使用共享 remux request/result layout/release；旧 companion 的 FLAC 请求
-显式 `unavailable`，其原有 MP4/probe/scan 仍可用。
+输入是可信、不再变化的本地自包含 MP4 族文件，总共恰好一条 FLAC 音频流。格式由解复用器和编码确定，与扩展名无关。
+视频、第二条音频或封面等任何额外的流都违反契约。`moov` 和 `mdat` 必须存在，metadata 探测成功不能代替这项检查。
 
-STREAMINFO 的 rate/channels/bits 和 mandatory block bounds 只做窄检查，已知 total samples
-与实际样本时间相差不得超过 200 ms。min/max frame size、total samples、MD5 的合法零值表示 unknown，
-原样保留，不补造、不以 unknown 判坏；已有 MD5 也不替代实际 PCM 校验。
-不复制输入 tags/chapters/artwork，允许 muxer 自己的 vendor comment、默认 padding，以及
-必要的 channel-mask metadata。CLI 使用 `-map 0:0 -c copy -map_metadata -1
--map_metadata:s -1 -map_chapters -1 -fflags -autobsf -avoid_negative_ts disabled
--write_header 1 -f flac -n`。CLI 的自动 encoder comment 可比 companion 多几个字节；
-Pure Rust 的既有输出只含 STREAMINFO 和 frames。comments/padding/order/container bitrate
-和文件大小不同不构成音频差异，不要求 file-byte identity。
+输出含 `fLaC`、正常的 metadata 头和完整的 34 字节 STREAMINFO。封装器可以写自己的 vendor comment、默认 padding 和必要的声道掩码；
+不复制输入的标签、章节和封面。重新打开后逐字节核对 extradata、采样率、声道和位深，只有下面说明的总采样数字段可以改变。
 
-参考：[FFmpeg FLAC muxer 文档](https://ffmpeg.org/ffmpeg-formats.html#flac-2)、
-[RFC 9639 STREAMINFO](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.2)、
-[RFC 9639 frame 语义](https://www.rfc-editor.org/rfc/rfc9639.html#section-9)。
-这些说明用于核对语义；执行/ABI 依据固定的本地 **9.0.1**，没有复制 trunk 实现。
+## 时间语义
 
-**检查深度与 ownership**：继续实际 `av_read_frame`/write loop，区别 EOF、非 EOF demux
-错误、corrupt packet、取消、write/trailer/flush/close 错误；不声称 streamcopy 能发现每个
-codec-level 损坏。C 只收到 Rust 在独占私有目录中创建的空 staging file。finalize/close、
-窄输出检查后，Rust 仍以同一 `hard_link` no-replace publisher 提交；错误只清理 owned
-scratch。已存在目标、初检后竞态目标、源的 hardlink/symlink 均不能被覆盖。
-发布成功后的晚取消/清理失败继续返回成功及窄 cleanup warning，不删除 published file，
-没有新 crash-durability 声明。
+只支持从零开始、连续、没有裁剪的样本序列，按原顺序保留全部编码样本。检查 `start_time`、首尾 padding、seek preroll、包的 PTS/DTS/duration、
+skip/discard side data、流时长和已知的总采样数。发现偏移、间隙、裁剪、重复或配置改变时返回 `UnsupportedContainerLayout`，不修改样本来修复时间。
 
-从仓库根目录运行（使用同构建测试 FFmpeg prefix）：
+- 真实的样本数来自 FLAC 帧头解析器。DASH 封装的时间戳可能被取整，所以每个边界和每帧时长最多允许 **200 ms** 的容器时间差（含边界）。这是兼容阈值，不是典型的舍入误差，也不逐帧累积。
+- 解复用得到的 PTS/DTS 仍须从零开始严格连续。
+- STREAMINFO 已知的总采样数与实际累计数也用 200 ms 容差。范围内的不一致在输出头部改为实际值，零表示未知并原样保留。`nb_frames` 只是提示，不符时不拒绝。
+- 不按容器时长删减样本，超过 200 ms 一律拒绝。
+
+这项容差容忍来源端不准确的元数据，不证明音频完整：来源缺失的部分如果仍形成连续可读的流，且差异在阈值内，就无法识别。
+它也不是任意 edit list 的解析器。raw FLAC 不保留容器的 edit list、间隙、裁剪和呈现偏移，不能表达为上述样本序列的时间线不支持。
+
+STREAMINFO 只检查采样率、声道、位深和 block 大小的合法性。最小和最大帧长、总采样数和 MD5 的零值表示未知，原样保留。已有的 MD5 不代替 PCM 校验。
+复制过程不能发现所有编码层损坏。
+
+## 与命令行和 Pure Rust 对照
+
+前置条件见 [README](README.md#build-and-reproduce)，参数和报告规则见 [COMPARISON](COMPARISON.md)：
 
 ```bash
 FLAC_PREFIX="/absolute/test-prefix"
@@ -78,28 +47,20 @@ rust-runtime/target/debug/examples/libav_metadata compare \
   --flac audio
 ```
 
-默认 experiment outputs 自动清理。需要保留时显式添加 `--keep-outputs /absolute/NEW-directory`，
-其中 `companion.flac`、`reference.flac`、`pure-rust.flac` 是独立 owned 文件；目录不得已存在。
-比较器先完成 companion 契约，再做独立 CLI/Pure Rust 对照；失败不授权 fallback。
-Pure Rust 无法处理的输入记录 `not_comparable`，不扩展其实现。
+输出默认自动清理。`--keep-outputs /absolute/NEW-directory` 保留 `companion.flac`、`reference.flac` 和 `pure-rust.flac`，目录不得已存在。
+先完成 companion 契约，再做命令行和 Pure Rust 对照。Pure Rust 无法处理的输入记为 `not_comparable`。
 
-比较使用 metadata 和 packet-scan summaries。FLAC 编码内容逐字节按顺序比较，忽略 packet
-分组和 MP4 容器 PTS；packet-count equality 不是跨 demuxer 音频等价规则。
-PCM oracle 仅在 `examples/libav_metadata/flac.rs` 的 TEST/DIAGNOSTIC driver 中，采用同构建
-`-map 0:0 -c:a pcm_s32le -f s32le pipe:1`，无 `-ar`/`-ac`/filters。它必须完整到 EOF，
-source/output 直接字节比较，并检查精确 interchannel sample count。16/24-bit PCM 在
-FFmpeg 的 s32 中 MSB-aligned；Claxon 返回实际 signed precision 的整数，先扩展到 i64
-再乘 `2^(32-bits)` 后逐样本比较，保留 channel order 和每一位精度。
-Claxon 沿用现有 dev dependency，按 frame 迭代；其已有 unsupported 能力（包括当前不支持的
-32-bit frame code）标为 independent `not_comparable`，不宣称验证，也不变成音频转换规则。
-三路 FFmpeg 仍共享 libav，独立证据来自 Claxon。
+命令行使用 `-map 0:0 -c copy -map_metadata -1 -map_metadata:s -1 -map_chapters -1 -fflags -autobsf -avoid_negative_ts disabled -write_header 1 -f flac -n`。
+它的自动 encoder comment 可能多几个字节；comment、padding、顺序、容器码率和文件大小不同都不算音频差异。
 
-本比较命令沿用 4 MiB compressed media / 256 packet / 24 MiB content JSON 上限，PCM
-捕获另限 16 MiB，超限失败而非只比前缀。只保留 source 与当前输出两份有界 PCM buffer；
-Claxon 使用 frame buffer。报告只含 allowlisted summaries，不存 PCM、encoded payload、
-tags、私有输入路径、stderr 或凭证，也没有 file/diff/PCM hash ledger。
+- 编码内容按顺序逐字节比较，忽略包的分组和 MP4 时间戳。包数相等不是跨解复用器的等价规则。
+- PCM 只在开发工具里解码：同构建 ffmpeg 用 `-map 0:0 -c:a pcm_s32le -f s32le pipe:1`，不加 `-ar`、`-ac` 或滤镜，必须完整到 EOF。源和输出直接逐字节比较，并核对精确的每声道样本数。
+- Claxon 提供独立证据：它返回原精度的整数，先扩展到 i64，乘 `2^(32-bits)` 后逐样本比较。它不支持的输入（包括 32-bit）记为 `not_comparable`。其余三路都共用 libav。
+- 上限为 4 MiB 压缩媒体、256 包、24 MiB 内容 JSON 和 16 MiB PCM，超限即失败，不会只比较前缀。报告不含 PCM、编码负载、标签、私有路径、stderr 或凭证。
 
-有限 live suite（包含 metadata/scan、MP4/extended HE-AAC 和共享 lifecycle 检查）：
+## 回归测试
+
+包含 metadata、scan 和 MP4 的检查，只能在 Linux 上运行：
 
 ```bash
 npm run test:media -- \
@@ -115,10 +76,14 @@ npm run test:media -- \
   --flac-old-companion /absolute/previous-remux-companion.so
 ```
 
-验证要求：保留 16/24-bit stereo、未知 STREAMINFO 总数和已知 WAV PCM 的完整
-PCM/Claxon 对照；单 bit 改动、丢失 sample 和声道交换负控必须失败。覆盖错误
-codec/kind、多轨、raw 输入、missing-mdat、错误 STREAMINFO 和 edit-list 裁剪。
-时间与总采样数检查必须覆盖正负 200 ms 边界、超出一个采样点和中途超界；
-放行时仍需保持完整 PCM、实际采样总数及源文件不变，未知总数保持未知。
-通过实际 publisher 检查取消、读写及 trailer 错误、竞争目标、配置变化、
-晚取消和 cleanup warning，并验证无 owned scratch 或描述符泄漏。
+测试须保留：16/24-bit 立体声、未知总数和已知 WAV 的完整 PCM 与 Claxon 对照；单个 bit 改动、丢失样本和声道交换必须失败；
+错误的编码和类型、多轨、raw 输入、缺少 mdat、错误的 STREAMINFO 和 edit list 裁剪；
+时间和总采样数在正负 200 ms 边界、超出一个采样点和中途超界的结果，放行时 PCM、样本总数和源文件不变，未知总数保持未知；
+以及真实发布过程中的取消、读写和 trailer 错误、竞争目标、配置变化、迟到的取消、清理警告，和没有残留的暂存或描述符。
+
+## 参考
+
+实现和 ABI 以固定的 **9.0.1** `avformat.h`、`codec_par.h`、`packet.h` 及 `flacenc.c`、`flacenc_header.c`、`flacdec.c`、`mov.c` 为准：
+`mov_read_dfla` 导出完整 STREAMINFO，`avcodec_parameters_copy` 深拷贝配置，封装器用 `write_header=1` 写正常的头。背景资料：
+[FLAC muxer 文档](https://ffmpeg.org/ffmpeg-formats.html#flac-2)、[RFC 9639 STREAMINFO](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.2)、
+[RFC 9639 frame 语义](https://www.rfc-editor.org/rfc/rfc9639.html#section-9)。
