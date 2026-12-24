@@ -497,6 +497,11 @@ pub(super) fn capture(
             diagnostics.events["network"]["listener_reopened"] =
                 json!(context.network.listener.reopened());
             diagnostics.events["network"]["lifecycle"] = context.network.lifecycle.report();
+            #[cfg(any(target_os = "ios", test))]
+            {
+                diagnostics.events["network"]["background_playback"] =
+                    context.network.background.report();
+            }
             diagnostics.events["network"]["discovery_outcome"] =
                 json!(app.native().cast.discovery_outcome);
             // What tests found out: this receiver, and this machine's speed.

@@ -535,10 +535,39 @@ test('casting from an iPhone can dim the screen: two idle minutes, one tap back,
   await page.clock.fastForward(125000);assert.equal(await cover.isVisible(),false,'only while casting');
 });
 
+test('a locked iPhone plays on unless the option is off, and each page tells the Host',{skip:unavailable,timeout:90000},async t=>{
+  const {page,reloadWithState}=await open(t,'ios');
+  const load=async answers=>{
+    await page.addInitScript(answers=>{
+      window.told=[];
+      // Without WebKit's bridge the page has no platform of its own.
+      window.BilikaraIosPlatform={backgroundPlayback:async on=>{told.push(on);return answers?{active:on}:null;}};
+    },answers);
+    await reloadWithState();await page.waitForFunction(()=>window.told?.length===1&&state.hasValidStateResponse);
+  };
+  const row=page.locator('#background-playback-settings'),toggle=page.locator('#background-playback-toggle'),label=page.locator('label[for="background-playback-toggle"]');
+  await load(true);
+  assert.deepEqual(await page.evaluate(()=>told),[true],'on without a choice');
+  await go(page,'my');await page.locator('#android-open-settings').click();await label.scrollIntoViewIfNeeded();
+  for(const [language,width] of [['zh',360],['en',320],['ja',320]]){
+    await page.setViewportSize({width,height:740});await page.evaluate(language=>setLanguage(language),language);
+    assert.deepEqual(await row.evaluate(n=>{const r=n.getBoundingClientRect();return [r.width>0&&r.left>=0&&r.right<=innerWidth+.5,n.scrollWidth<=n.clientWidth+1];}),[true,true],language);
+    await label.scrollIntoViewIfNeeded();await screenshot(page,`ios-background-playback-${language}`);
+  }
+  await label.tap();
+  assert.equal(await toggle.getAttribute('aria-checked'),'false');
+  assert.deepEqual(await page.evaluate(()=>[told,localStorage.getItem('bilikara.playback.background')]),[[true,false],'off']);
+  await load(true);
+  assert.deepEqual(await page.evaluate(()=>told),[false],'the choice is repeated to a new Host');
+  await load(false);
+  assert.equal(await row.getAttribute('hidden'),'','an app without this ability offers nothing');
+});
+
 test('other phones and desktops never show the iPhone dimming option',{skip:unavailable,timeout:60000},async t=>{
   const {page}=await open(t,'android');
   assert.equal(await page.locator('#cast-dim-settings').isHidden(),true);
   assert.equal(await page.locator('.cast-dim-cover').count(),0);
+  assert.equal(await page.locator('#background-playback-settings').getAttribute('hidden'),'');
 });
 
 for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])test(`${platform} ${channel||'default'} build label and mobile selects retain platform, theme and focus semantics`,

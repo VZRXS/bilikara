@@ -500,6 +500,8 @@ fn purek_pairing_fallback_uses_only_a_selected_or_unambiguous_discovered_receive
     assert_eq!(state.discovered_pairing_location(Some("stale")), None);
 }
 
+#[path = "tests/background.rs"]
+mod background;
 #[path = "tests/endpoint.rs"]
 mod endpoint;
 #[path = "tests/live_pause.rs"]

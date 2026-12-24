@@ -190,6 +190,12 @@ impl Lifecycle {
             return;
         };
         context.network.lifecycle.enter(phase, seconds, now());
+        #[cfg(any(target_os = "ios", test))]
+        match phase {
+            Phase::Background => context.network.background.away(&context),
+            Phase::Foreground => context.network.background.back(),
+            _ => {}
+        }
         if phase == Phase::Foreground {
             context.network.listener.check();
             context.network.wake(network::RefreshReason::Resume);

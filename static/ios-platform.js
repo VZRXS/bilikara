@@ -206,6 +206,7 @@
       return true;
     },
     dimScreen: dark => call("dim-screen", {active: dark === true}),
+    backgroundPlayback: on => call("background-playback", {active: on === true}),
     syncDock: data => call("sync-dock", {dock: data}),
     // Native media control is available only in this admitted Host document.
     nativeMedia: async (method, body) => {

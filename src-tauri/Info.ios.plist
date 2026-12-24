@@ -59,5 +59,7 @@
   <string>让同一 Wi-Fi 下的设备连接 bilikara，进行点歌和播放控制。</string>
   <key>NSCameraUsageDescription</key>
   <string>仅在你选择扫码时使用相机读取投屏设备二维码；图片不会上传。</string>
+  <key>UIBackgroundModes</key>
+  <array><string>audio</string></array>
 </dict>
 </plist>

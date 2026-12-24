@@ -318,6 +318,17 @@ define_class!(
                     );
                     return;
                 }
+                if request.action == "background-playback" {
+                    let active = request.active.unwrap(); // validated wire shape
+                    let known = BACKGROUND_SWITCH.get().map(|switch| switch(active));
+                    reply_data(
+                        &view,
+                        &request.document_id,
+                        request.id,
+                        known.map(|()| serde_json::json!({"active":active})),
+                    );
+                    return;
+                }
                 if request.action == "wait-remote-mode-close" {
                     crate::ios_remote::wait_closed(
                         &view,
@@ -512,7 +523,27 @@ pub(crate) fn keep_awake(on: bool) {
 }
 
 thread_local! {
+    static HOST_VIEW: RefCell<Weak<HostWebView>> = RefCell::new(Weak::default());
+}
+/// Stops the page's own video and audio, whatever the page tries, or allows
+/// them again. WebKit wants these calls in pairs.
+pub(crate) fn hold_media(on: bool) {
+    if let Some(view) = HOST_VIEW.with_borrow(Weak::load) {
+        let done: Option<&block2::DynBlock<dyn Fn()>> = None;
+        let _: () =
+            unsafe { msg_send![&*view, setAllMediaPlaybackSuspended: on, completionHandler: done] };
+    }
+}
+
+thread_local! {
     static DIMMED: RefCell<Option<(Retained<UIScreen>, f64)>> = const { RefCell::new(None) };
+}
+
+type Switch = Box<dyn Fn(bool) + Send + Sync>;
+static BACKGROUND_SWITCH: std::sync::OnceLock<Switch> = std::sync::OnceLock::new();
+/// Where the page's choice about playing in the background goes.
+pub(crate) fn set_background_switch(switch: impl Fn(bool) + Send + Sync + 'static) {
+    let _ = BACKGROUND_SWITCH.set(Box::new(switch));
 }
 
 /// Darkens the screen of this view, or gives its brightness back. iOS keeps a
@@ -549,6 +580,7 @@ pub(crate) fn install(
     mtm: MainThreadMarker,
 ) {
     constrain_owned_view(view);
+    HOST_VIEW.set(Weak::new(view));
     if let Some(controller) = view.window().and_then(|window| window.rootViewController()) {
         let traits: Retained<AnyObject> = unsafe { msg_send![view, traitCollection] };
         let idiom: isize = unsafe { msg_send![&*traits, userInterfaceIdiom] };

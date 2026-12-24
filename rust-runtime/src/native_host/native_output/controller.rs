@@ -28,6 +28,32 @@ pub(crate) struct Controller {
     pub(super) release_platform: bool,
     thermal_status: Option<i32>,
     thermal_headroom: Option<f32>,
+    /// The phone is locked: its own speaker plays, nothing is produced for a
+    /// page. `active` once a start was decided; the clock runs with the sound.
+    background: Option<BackgroundOutput>,
+}
+#[derive(Clone, Default)]
+struct BackgroundOutput {
+    active: bool,
+}
+/// What the speaker of a locked phone plays now.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) struct BackgroundSong {
+    pub program: String,
+    /// Of the selected track.
+    pub route: String,
+    pub seconds: f64,
+    /// Whether the clock runs.
+    pub running: bool,
+    pub key: f32,
+    pub gain: f32,
+}
+#[cfg(any(target_os = "ios", test))]
+pub(crate) enum BackgroundSound {
+    /// With the length of the song.
+    Started(f64),
+    Lost,
+    Ended,
 }
 impl Controller {
     #[cfg(target_os = "android")]
@@ -114,6 +140,12 @@ impl Controller {
             "error"
         } else if !self.selected {
             "stopping"
+        } else if self.background.is_some() {
+            match (self.playing, self.clock.is_some()) {
+                (true, true) => "streaming",
+                (true, false) => "waiting",
+                _ => "paused",
+            }
         } else if room.busy || self.pending {
             if self.playing { "starting" } else { "pausing" }
         } else if !self.playing {
@@ -149,10 +181,11 @@ impl Controller {
             "failed"
         } else if !self.playing || !self.selected {
             "paused"
-        } else if room.output.running.is_some()
-            && room.output.snapshot()["status"] == "streaming"
-            && !room.busy
-            && !self.pending
+        } else if self.background.is_some() && self.clock.is_some()
+            || room.output.running.is_some()
+                && room.output.snapshot()["status"] == "streaming"
+                && !room.busy
+                && !self.pending
         {
             "playing"
         } else {
@@ -250,6 +283,122 @@ fn request_native(app: &mut AppState) -> Result<(), ApiError> {
     c.bump();
     app.native_clear_output_controls();
     Ok(())
+}
+
+/// The page is about to be suspended with its song playing: the Host goes on
+/// from there. False when there is nothing to go on with.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn enter_background(app: &mut AppState) -> bool {
+    let session = app.native();
+    if session.cast.connected
+        || session.cast.owns_playback
+        || session.cast.room_busy
+        || session.local_output.busy
+        || session.local_output.controller.owns_playback
+        || app.native_remote_mode_guard().is_err()
+    {
+        return false;
+    }
+    let Ok(input) = app.native_cast_input() else {
+        return false;
+    };
+    let Some(item) = input.current_item else {
+        return false;
+    };
+    let Ok(snapshot) = app.native_snapshot(true) else {
+        return false;
+    };
+    let status = &snapshot["player_status"];
+    let known =
+        status["item_id"] == item.id && status["playback_generation"] == input.playback_generation;
+    // Between two songs the page has reported nothing about the next one yet.
+    let intended = match &app.native().cast.local_play_intent {
+        Some((generation, id, playing)) if *generation == input.playback_generation => {
+            *id == item.id && *playing
+        }
+        Some((_, _, playing)) => !known && *playing,
+        None => known && status["is_paused"] == false,
+    };
+    if !intended {
+        return false;
+    }
+    let since = status["anchor"]["host_mono_ms"]
+        .as_f64()
+        .filter(|_| known && status["is_paused"] == false)
+        .map_or(0.0, |at| {
+            (crate::native_host::host_mono_ms() - at).clamp(0.0, 10_000.0) / 1000.0
+        });
+    let seconds = |name: &str| status[name].as_f64().filter(|_| known).unwrap_or(0.0);
+    let (position, duration) = (seconds("current_time") + since, seconds("duration"));
+    let program = output::signature(app, true).ok();
+    let c = &mut app.native().local_output.controller;
+    *c = Controller {
+        selected: true,
+        owns_playback: true,
+        playing: true,
+        position,
+        duration,
+        program,
+        background: Some(BackgroundOutput::default()),
+        version: c.version,
+        ..Controller::default()
+    };
+    c.bump();
+    app.native_clear_output_controls();
+    app.native().revision += 1;
+    true
+}
+
+/// The page is back and takes over at the present place.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn leave_background(app: &mut AppState) {
+    if app.native().local_output.controller.background.is_some() {
+        request_local(app);
+        app.native().revision += 1;
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
+    let c = app.native().local_output.controller.clone();
+    if !c.selected || !c.playing || c.completed || !c.background.as_ref()?.active {
+        return None;
+    }
+    let facts = app.native_output_audio_facts().ok()?;
+    let item = app.native_cast_input().ok()?.current_item?;
+    let track = item
+        .audio_variants
+        .iter()
+        .find(|v| v.get("id").and_then(Value::as_str) == Some(&facts.track))?;
+    Some(BackgroundSong {
+        program: c.started.clone()?,
+        route: track.get("audio_url")?.as_str()?.to_owned(),
+        seconds: c.position_at(Instant::now()),
+        running: c.clock.is_some(),
+        key: facts.settings.key_shift as f32,
+        gain: bilikara_rust::output_audio::gain(
+            facts.settings.volume_percent,
+            facts.settings.is_muted,
+        ),
+    })
+}
+
+/// The clock runs only while the speaker does.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn background_sound(app: &mut AppState, program: &str, sound: BackgroundSound) {
+    let c = &mut app.native().local_output.controller;
+    if c.background.is_none() || c.started.as_deref() != Some(program) {
+        return;
+    }
+    match sound {
+        BackgroundSound::Started(duration) => {
+            c.duration = duration;
+            c.streaming();
+        }
+        BackgroundSound::Lost => c.freeze(Instant::now()),
+        BackgroundSound::Ended => c.finish(program),
+    }
+    app.native().revision += 1;
 }
 
 fn request_local(app: &mut AppState) {
@@ -424,7 +573,10 @@ fn plan(app: &mut AppState, instant: Instant, paint: bool) -> Result<Option<Plan
         blocked: c.error.is_some(),
         has_item: facts.is_some(),
         cache_ready: facts.as_ref().is_some_and(|f| f.cache_ready),
-        active: app.native().local_output.output.running.is_some(),
+        active: match &c.background {
+            Some(background) => background.active,
+            None => app.native().local_output.output.running.is_some(),
+        },
         same_program: c.started == program,
         playing: c.playing,
         restart: c.restart,
@@ -492,7 +644,20 @@ pub(crate) fn maintain(context: Arc<HostContext>) {
             last = instant;
         }
         if let Ok(Some(plan)) = with_app(|app| plan(app, instant, paint)) {
+            let own_speaker = with_app(|app| {
+                let c = &mut app.native().local_output.controller;
+                if let Some(background) = &mut c.background {
+                    match plan.action {
+                        Action::Start => background.active = true,
+                        Action::Stop | Action::Pause => background.active = false,
+                        _ => {}
+                    }
+                }
+                Ok(c.background.is_some())
+            })
+            .unwrap_or(false);
             let result = match plan.action {
+                Action::Start | Action::Stop | Action::Pause if own_speaker => Ok(()),
                 Action::Start => {
                     output::start_managed(&context, plan.position, plan.version).map(|_| ())
                 }
@@ -553,7 +718,9 @@ pub(crate) fn maintain(context: Arc<HostContext>) {
                     c.started = plan.program;
                     c.anchor = c.position;
                     c.clock = None;
-                    c.duration = duration;
+                    if c.background.is_none() {
+                        c.duration = duration;
+                    }
                     if delivered {
                         c.streaming();
                     }

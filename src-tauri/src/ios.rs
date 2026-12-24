@@ -212,6 +212,15 @@ pub(crate) fn run() {
                 };
             if let Some(host) = &host {
                 crate::ios_lifecycle::install(host.lifecycle());
+                let handle = app.handle().clone();
+                host.set_background_speaker(
+                    crate::ios_background::speaker(),
+                    Box::new(move |on| {
+                        let _ =
+                            handle.run_on_main_thread(move || crate::ios_platform::hold_media(on));
+                    }),
+                );
+                crate::ios_platform::set_background_switch(host.background_switch());
             }
             crate::ios_platform::keep_awake(host.is_some());
             app.manage(IosBootstrap { host, error });

@@ -7,7 +7,7 @@ use std::{
     sync::mpsc,
 };
 
-struct Readers(Vec<String>);
+pub(super) struct Readers(Vec<String>);
 impl Drop for Readers {
     fn drop(&mut self) {
         let _ = with_app(|app| {
@@ -74,6 +74,12 @@ fn codec_name(name: Option<&str>) -> &'static str {
         None => "unknown",
         Some(_) => "other",
     }
+}
+#[cfg(any(target_os = "ios", test))]
+/// One cached file of the present queue, kept on disk while it is read.
+pub(super) fn pinned(context: &HostContext, route: &str) -> Result<(PathBuf, Readers), ApiError> {
+    let reader = Readers(vec![with_app(|app| app.native_pin_media(route))?]);
+    Ok((path(&context.cache_root, route)?, reader))
 }
 fn prepare(
     context: &HostContext,

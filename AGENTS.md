@@ -385,9 +385,12 @@ insertion and conservation, not assert a global rebuild after every operation.
   standard iOS app does not request that restricted entitlement. Manual DLNA
   URLs and authorized Pure K QR still require LAN access. Android's same-SSID
   detection/switching and foreground-service/lock leases must not be advertised
-  as iOS capabilities. The current iOS path has no PiP/background keep-alive
-  implementation: a locked or left Host is suspended after the short extra time
-  iOS grants. `ios_lifecycle.rs` asks for that time, and on the way back the Host
+  as iOS capabilities. iOS suspends a locked or left Host after a
+  short extra time unless it plays sound. Local playback therefore goes on in the
+  Host itself (`native_output/background.rs`, the `audio` background mode, an
+  option that is on by default) and returns to the page through the output
+  controller; paused, without a song or while casting nothing keeps the app.
+  There is no PiP. `ios_lifecycle.rs` asks for that time, and on the way back the Host
   opens its own port again if iOS took it (`native_host/listener.rs`, same port
   only, on every platform). `native_host/lifecycle.rs` records phases and seconds
   for diagnostics, in `host-lifecycle.json` until a clean end. The open Host never

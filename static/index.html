@@ -1152,6 +1152,17 @@
                     </span>
                   </label>
                 </div>
+                <div id="background-playback-settings" class="cache-contextual-info-region" hidden>
+                  <label class="cache-preview-field" for="background-playback-toggle">
+                    <span id="background-playback-label" data-i18n="playback.background.label">锁屏后继续播放</span>
+                    <input type="checkbox" role="switch" id="background-playback-toggle" aria-labelledby="background-playback-label" aria-describedby="background-playback-help">
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                  <span class="cache-advanced-info">
+                    <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="background-playback-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                    <span class="cache-advanced-tooltip" id="background-playback-help" role="tooltip" data-i18n="playback.background.help">本机播放时锁屏或切到其他 App，歌曲声音继续，会自动切歌，Remote 也不会断开；回到 bilikara 后画面恢复。暂停较久、没有歌曲或投屏时，锁屏约半分钟后仍会断开。</span>
+                  </span>
+                </div>
               </div>
             </section>
 
@@ -2496,6 +2507,7 @@
   <script src="/host-subtab-swipe.js" defer></script>
   <script src="/ios-host.js" defer></script>
   <script src="/ios-cast-dim.js" defer></script>
+  <script src="/ios-background-playback.js" defer></script>
   <script src="/android-host.js" defer></script>
 </body>
 

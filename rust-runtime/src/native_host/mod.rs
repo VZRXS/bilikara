@@ -30,6 +30,8 @@ mod automatic_volume;
 mod cache;
 pub(crate) mod cast_session;
 pub use cast_session::platform_stopped as cast_platform_stopped;
+#[cfg(any(target_os = "ios", test))]
+pub use native_output::background;
 mod catalog;
 mod catalog_append;
 mod client;
@@ -263,6 +265,25 @@ impl NativeHost {
     pub fn lifecycle(&self) -> lifecycle::Lifecycle {
         lifecycle::Lifecycle(Arc::downgrade(&self.context))
     }
+    /// The phone's speaker, which plays on while the app is not on screen.
+    #[cfg(any(target_os = "ios", test))]
+    pub fn set_background_speaker(
+        &self,
+        open: background::OpenSpeaker,
+        page: background::HoldPage,
+    ) -> bool {
+        self.context.network.background.install(open, page)
+    }
+    /// The user's choice; on until the page says otherwise.
+    #[cfg(any(target_os = "ios", test))]
+    pub fn background_switch(&self) -> impl Fn(bool) + Send + Sync + 'static {
+        let context = Arc::downgrade(&self.context);
+        move |on| {
+            if let Some(context) = context.upgrade() {
+                context.network.background.enable(on);
+            }
+        }
+    }
     pub fn json_client(&self) -> NativeJsonClient {
         self.json_client.clone()
     }
@@ -350,6 +371,8 @@ impl HostContext {
 }
 impl Drop for NativeHost {
     fn drop(&mut self) {
+        #[cfg(any(target_os = "ios", test))]
+        self.context.network.background.close();
         self.context.stop.store(true, Ordering::Release);
         if let Some(sender) = self.catalog_shutdown.take() {
             let _ = sender.send(());

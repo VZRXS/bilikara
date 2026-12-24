@@ -2,6 +2,8 @@
 //! P8 reuses the L1 producer for T4; this module never connects a receiver.
 use super::*;
 use std::time::Instant;
+#[cfg(any(target_os = "ios", test))]
+pub mod background;
 pub(crate) mod controller;
 mod output;
 pub(crate) mod preview;

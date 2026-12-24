@@ -80,6 +80,8 @@ impl State {
 pub(super) struct Control {
     pub(super) listener: Arc<listener::Health>,
     pub(super) lifecycle: lifecycle::Log,
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) background: native_output::background::Background,
     salt: String,
     refresh: Mutex<()>,
     settings: Mutex<()>,
