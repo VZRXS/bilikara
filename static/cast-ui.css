@@ -113,6 +113,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 #ktv-host-authorization-url {box-sizing:border-box;width:100%;min-width:0;height:44px;border:1px solid var(--muted);border-radius:14px;padding-inline:12px;background:var(--input-bg);color:var(--ink);}
 .cast-dlna-entry > form {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;min-width:0;margin-block:8px;}
 .cast-dlna-entry input {width:100%;min-width:0;}
+#cast-trouble > :not(summary) {margin:4px 0 0;}
+#cast-trouble p {color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
+#cast-trouble .cast-action {width:100%;margin-top:12px;}
 
 /* R1 T6 receiver controls, inside next's shared Scan/Manage surface. */
 .cast-receivers {display:grid;gap:12px;min-width:0;}
@@ -169,6 +172,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-compatibility, .cast-notice {display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0;}
 .cast-compatibility {border-top:1px solid var(--line);padding-top:12px;}
 .cast-compatibility > div, .cast-notice > p {flex:1 1 0;min-width:0;}
+.cast-compatibility > div {display:grid;gap:4px;}
 .cast-compatibility > button, .cast-notice > button {flex:none;}
 /* On the tinted card a pill needs more than the card's own step in the dark. */
 :root:is([data-theme="dark"],[data-theme="blue"]) #cast-modal .cast-device-options .panel-header-pill:not(:disabled):not(:active) {background-color:var(--cast-options-pill);}
@@ -207,8 +211,10 @@ dialog.cast-self-test:not([open]) {display:none;}
 .cast-self-test .selection-modal-head {padding:0;margin:0;border:0;}
 .cast-self-test .banner-close svg {width:18px;height:18px;display:block;margin:auto;}
 .cast-self-test label[data-test-device-label] {display:grid;gap:8px;}
-.cast-self-test fieldset {padding:0;border:0;margin:0 0 12px;min-width:0;}
-.cast-self-test legend {font-weight:700;margin-bottom:6px;}
+.cast-self-test fieldset {padding:0;border:0;margin:0;min-width:0;}
+.cast-self-test [data-test-questions] > * + * {margin-top:12px;}
+.cast-self-test legend {padding:0;font-weight:700;margin-bottom:4px;}
+.cast-self-test [data-test-countdown] {margin:0;color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
 .cast-self-test fieldset label {display:flex;align-items:center;min-height:44px;gap:8px;}
 .cast-self-test input[type="radio"] {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-self-test footer, .cast-self-test .cast-actions {display:flex;flex-wrap:wrap;gap:8px;}

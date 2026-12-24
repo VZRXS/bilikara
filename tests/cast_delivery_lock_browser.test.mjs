@@ -240,6 +240,11 @@ test('an automatic picture shows what it became; bit rate and picture rate belon
   // The choice stays when this connection could not keep it.
   await page.evaluate(() => fixture.update({cast: {selected: 'one', connected: true}, media_output: {...fixture.state.data.media_output, composite_slower: true}}));
   assert.equal((await state(page)).notice, '60 fps 无法播放，本次使用 30 fps。');
+  // An encoder that makes one rate still fills its place, and says why.
+  await page.evaluate(() => fixture.update({cast: {frame_rates: [30]}}));
+  assert.deepEqual([await names('frames'), await choice('frames').inputValue(), await choice('frames').isDisabled()], [['30 fps'], '30', true]);
+  await row.locator('[data-cast-field="frames"] .runtime-settings-select-shell').click();
+  assert.equal(await page.evaluate(() => fixture.messages.at(-1)), '本机只能以 30 fps 合成画面。');
 });
 
 test('a reported problem offers what asks less of the receiver, for this output only', async t => {
@@ -252,12 +257,17 @@ test('a reported problem offers what asks less of the receiver, for this output 
   };
   await page.evaluate(({active, locked}) => fixture.update({cast: {...active, devices: {one: locked}}}), {active, locked});
   assert.equal(await page.locator('#cast-safer').isVisible(), false);
+  await page.locator('#cast-trouble > summary').click();
   await report({frame_rate: 30});
+  assert.equal(await page.locator('#cast-mark-problem').isVisible(), false, 'the suggestion takes the place of the question');
+  await page.waitForFunction(() => document.activeElement.id === 'cast-safer-apply');
   assert.equal(await page.locator('#cast-safer-apply').innerText(), '改用“30 fps”');
   await page.locator('#cast-safer-apply').click();
   assert.equal((await commands(page)).at(-1).frame_rate, 30);
   await page.evaluate(() => fixture.resolve(structuredClone(fixture.state.data)));
   await page.waitForFunction(() => document.querySelector('#cast-safer').hidden);
+  // The focus goes back to the button that made the suggestion.
+  await page.waitForFunction(() => document.activeElement.id === 'cast-mark-problem');
   await report({picture: 'pure'});
   assert.equal(await page.locator('#cast-safer-apply').innerText(), '改用“仅视频”');
   await page.locator('#cast-safer-apply').click();

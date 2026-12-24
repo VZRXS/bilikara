@@ -14,6 +14,7 @@ test('cast and compatibility translations retain Unicode and intentional questio
       if (Object.hasOwn(codecLabels,key)) assert.equal(value,codecLabels[key],key);
       else if (language !== 'en') assert.match(value, /[\u3040-\u9fff]/, key);
       if (key.startsWith('cast.test.cell.')) assert.match(value, /×/, key);
+      if (key.startsWith('cast.test.stage.')) assert.doesNotMatch(value, /^S\d/, key);
       // Busy/close reuse cast.working and common.close; no unused cast.test copies.
       assert.ok(!['cast.test.busy', 'cast.test.close'].includes(key), key);
     }
@@ -138,6 +139,13 @@ test('numbered pictures ask what was seen and answer for picture and size', asyn
   };
   await ask({ cell: 'composited', question_id: 1, numbers: 2, silent: false });
   assert.deepEqual(await shown(), ['numbers', 'audio']);
+  // While a question waits, what was said before the start is gone, the step
+  // is named in words, and both actions stand in one row.
+  assert.equal(await page.locator('[data-test-intro]').isVisible(), false);
+  assert.equal(await page.locator('[data-test-retention]').isVisible(), false);
+  assert.equal(await page.locator('[data-test-status]').innerText(), `${dictionary.zh['cast.test.stage.s6']} · ${dictionary.zh['cast.test.cell.composited']}`);
+  const [cancel, submit] = await Promise.all(['cancel', 'submit'].map(name => page.locator(`[data-test-${name}]`).boundingBox()));
+  assert.ok(Math.abs(cancel.y - submit.y) < 1 && Math.abs(cancel.width - submit.width) < 1 && cancel.x < submit.x, JSON.stringify([cancel, submit]));
   await page.locator('[data-answer="numbers"] [value="one"]').check();
   assert.equal(await page.locator('[data-test-submit]').isDisabled(), true, 'sound is not answered yet');
   await page.locator('[data-answer="audio"] [value="yes"]').check();

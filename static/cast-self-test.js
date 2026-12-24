@@ -43,20 +43,19 @@
     dialog.setAttribute("aria-labelledby", "cast-test-title");
     // Static markup only; device text and diagnostic text use textContent.
     dialog.innerHTML = `<header class="selection-modal-head"><h2 id="cast-test-title" data-test-text="title"></h2><button type="button" class="banner-close" data-test-close data-i18n-aria-label="common.close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></header>
-      <p data-test-text="intro"></p><label data-test-device-label><span data-test-text="target"></span><select class="confirm-source" data-test-device></select></label>
+      <p data-test-intro data-test-text="intro"></p><label data-test-device-label><span data-test-text="target"></span><select class="confirm-source" data-test-device></select></label>
       <p data-test-retention hidden></p><p data-test-registration hidden></p><p data-test-room hidden></p><p data-test-status role="status" aria-live="polite" tabindex="-1"></p>
-      <form data-test-questions hidden>
+      <form id="cast-test-questions" data-test-questions hidden>
         <p data-test-countdown hidden><span data-test-countdown-text aria-hidden="true"></span><span data-test-countdown-live role="status" aria-live="polite" class="cast-test-announcement"></span></p>
         <fieldset data-answer="numbers"><legend data-test-text="numbers"></legend></fieldset>
         <fieldset data-answer="video"><legend data-test-text="video"></legend></fieldset>
         <fieldset data-answer="audio"><legend data-test-text="audio"></legend></fieldset>
         <fieldset data-answer="synchronized"><legend data-test-text="sync"></legend></fieldset>
-        <button type="submit" class="next-button" data-test-submit data-test-text="submit"></button>
       </form>
       <p data-test-result></p><p data-test-found hidden></p><p data-test-machine hidden></p><p data-test-platform hidden></p><pre data-test-summary data-copyable hidden></pre>
       <div data-test-handoff hidden><p data-test-text="handoffHint"></p><div class="cast-actions"><button type="button" class="toolbar-button" data-test-finish data-test-text="finish"></button><button type="button" class="next-button" data-test-continue data-test-text="continue"></button></div></div>
       <p data-test-export-status role="status" aria-live="polite"></p>
-      <footer><button type="button" class="toolbar-button" data-test-cancel data-test-text="cancel"></button><button type="button" class="toolbar-button" data-test-copy data-test-text="copy"></button><button type="button" class="toolbar-button" data-test-share data-test-text="share" hidden></button><button type="button" class="next-button" data-test-start data-test-text="start"></button><button type="button" class="next-button" data-test-save data-test-text="save"></button></footer>`;
+      <footer><button type="button" class="toolbar-button" data-test-cancel data-test-text="cancel"></button><button type="submit" form="cast-test-questions" class="next-button" data-test-submit data-test-text="submit" hidden></button><button type="button" class="toolbar-button" data-test-copy data-test-text="copy"></button><button type="button" class="toolbar-button" data-test-share data-test-text="share" hidden></button><button type="button" class="next-button" data-test-start data-test-text="start"></button><button type="button" class="next-button" data-test-save data-test-text="save"></button></footer>`;
     document.body.append(dialog);
     const el = selector => dialog.querySelector(selector);
     const buttons = new Set();
@@ -214,7 +213,9 @@
       select.disabled = running || buttons.size > 0;
       el("[data-test-device-label]").hidden = running;
       el("[data-test-retention]").textContent = labelText(test.preferences_persisted ? "retained" : "thisRun");
-      el("[data-test-retention]").hidden = !snapshot().selected;
+      // What matters before the start gives its place to the question.
+      el("[data-test-intro]").hidden = running;
+      el("[data-test-retention]").hidden = running || !snapshot().selected;
       el("[data-test-registration]").hidden = !test.registration_attempted;
       el("[data-test-registration]").textContent = labelText(test.registered ? "registered" : "unregistered");
       // The prepared Pure K room was not the selected device; never imply it was tested.
@@ -240,6 +241,7 @@
       el('[data-answer="numbers"] [value="both"]').parentElement.hidden = !(test.numbers > 1);
       el('[data-answer="synchronized"]').hidden = !test.ask_sync || !["normal", "stuttering"].includes(draft.video);
       const answered = counts ? draft.numbers && (draft.audio || test.silent) : draft.video && draft.audio;
+      el("[data-test-submit]").hidden = !running || !test.question;
       el("[data-test-submit]").disabled = !answered || !test.question;
       el("[data-test-cancel]").hidden = !running || test.handoff_available;
       el("footer").hidden = running && test.handoff_available;

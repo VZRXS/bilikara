@@ -81,6 +81,9 @@
       nodes.connection?.after(nodes.status);
       document.getElementById("cast-pipeline-row")?.append(nodes.pipeline);
     }
+    // The menu holds the switch and the settings; the dialog keeps what a room
+    // or a failed output needs.
+    if(options.host&&root.dataset.mediaOutput==="room")for(const node of [title,nodes.targets,nodes.mode,nodes.pipeline])node.remove();
     // Its own row directly below the header (title, switch and tools).
     root.insertBefore(nodes.handoff,header.nextElementSibling??null);
     options.bindHelp?.(header);

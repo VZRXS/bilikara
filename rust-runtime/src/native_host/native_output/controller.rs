@@ -218,7 +218,7 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
                 return Err(failure(
                     409,
                     "output_not_selected",
-                    "请先在 Host 选择电视输出",
+                    "请先在 Host 打开无线投屏",
                 ));
             }
             room.output.mode = mode;
@@ -239,7 +239,7 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
                 .any(|k| !matches!(k.as_str(), "target" | "experimental"))
                 || (target != "local" && body["experimental"] != true)
             {
-                return Err(failure(400, "output_experimental", "电视输出需要明确确认"));
+                return Err(failure(400, "output_experimental", "投屏需要明确确认"));
             }
             if app.native().local_output.busy {
                 return Err(busy());
@@ -248,7 +248,7 @@ pub(crate) fn command(identity: &Identity, body: &Value) -> Result<Value, ApiErr
                 return Err(failure(
                     501,
                     "output_backend_unavailable",
-                    "此构建没有原生媒体输出",
+                    "此构建没有投屏所需的媒体组件",
                 ));
             }
             if target == "native" {

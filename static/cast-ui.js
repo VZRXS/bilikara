@@ -23,6 +23,10 @@
       "cast_network_wait_expired"].includes(cast().error_code);
   const switching = () => ["scanning","connecting","searching","restoring"].includes(state.data?.network?.switch?.phase);
   const castWorking=()=>Boolean(cast().busy||["connecting","discovering"].includes(cast().phase)||cast().phase==="recovering"&&!canReconnectFresh());
+  // Whether the list ends with Cancel. The wait for a network has its own
+  // Disconnect, and an assisted check ends with its session.
+  const listCancels=()=>!waitingForNetwork()&&assistance.session?.status!=="connecting"&&
+    (switching()||!canReconnectFresh()&&["discovering","connecting","recovering"].includes(cast().phase));
   // Single cast error code -> catalog key mapping shared by status text, toasts and diagnostics.
   const castErrorKey=code=>{
     if(code==="cast_native_output_active")return "cast.receiverError.native_output_active";
@@ -136,7 +140,7 @@
   function paintSafer(){
     if(safer&&safer.context!==saferContext())safer=null;
     const apply=byId("cast-safer-apply"),name=safer?.choice.frame_rate?t("cast.frames.each",{count:safer.choice.frame_rate}):t(safer?.choice.picture?"cast.picture.pure":"cast.mode.file");
-    byId("cast-safer").hidden=!safer;
+    byId("cast-safer").hidden=!safer;byId("cast-mark-problem").hidden=Boolean(safer);
     text(byId("cast-safer-text"),safer?t("cast.safer.text",{name}):"");
     text(apply,safer?t(actions.has(apply)?"cast.working":"cast.safer.apply",{name}):"");
     apply.disabled=pending||actions.has(apply)||Boolean(cast().busy);
@@ -463,12 +467,14 @@
       value.discovery_outcome==="failed"?"cast.searchRetry":"cast.discover";
     text(discover,t(discover.dataset.i18n));
     const mark=byId("cast-mark-problem");
-    mark.hidden=!(value.generation>0&&(value.connected||value.phase==="recovering"||waitingForNetwork()))||Boolean(value.self_test?.running);
+    const trouble=byId("cast-trouble");
+    trouble.hidden=view!=="devices"||!(value.generation>0&&(value.connected||value.phase==="recovering"||waitingForNetwork()))||Boolean(value.self_test?.running);
+    if(trouble.hidden)trouble.open=false;
     mark.disabled=pending||actions.has(mark);
     text(mark,t(actions.has(mark)?"cast.working":"cast.markProblem"));
     paintSafer();
     const cancel=byId("cast-cancel-operation");
-    cancel.hidden=!switching()&&(canReconnectFresh()||!["discovering","connecting","recovering"].includes(value.phase));
+    cancel.hidden=!listCancels();
     cancel.disabled=actions.has(cancel)||(value.phase==="recovering"&&!value.auto_reconnect);
     text(cancel,t(actions.has(cancel)?"cast.working":"common.cancel"));
     const hint=["cellular_default","wifi_unvalidated","vpn_active","multicast_unavailable","battery_restricted"].includes(value.network_hint)?t(`cast.network.${value.network_hint}`):"";
@@ -477,7 +483,7 @@
     const casting=state.data?.media_output?.target==="purek"&&value.output_enabled!==false;
     const output=state.data?.media_output;
     const waitKey=["song","cache","cache_failed"].includes(output?.waiting_reason)?`cast.waiting.${output.waiting_reason}`:"mediaOutput.status.waiting";
-    const phaseKey=output?.status==="waiting"?waitKey:value.phase==="active"&&!casting?"cast.connected":`cast.phase.${value.phase}`;
+    const phaseKey=output?.status==="waiting"?waitKey:value.phase!=="active"?`cast.phase.${value.phase}`:!casting?"cast.connected":output.status==="paused"?"mediaOutput.status.paused":"cast.phase.active";
     const statusText=value.auto_reconnect?t("cast.autoReconnect",value.auto_reconnect):value.error_code?castError(value.error_code):value.phase&&value.phase!=="idle"?t(phaseKey):"";
     if (!waitingForNetwork() || !Number.isFinite(value.waiting_network?.remaining_ms))
       text(status,waitingForNetwork()?t("cast.phase.waiting_network"):[statusText,hint].filter(Boolean).join(" · "));
@@ -523,8 +529,12 @@
       const toggle=row.querySelector(".cast-device-toggle");
       text(toggle,device.label);
       const selected=value.connected&&value.selected===device.device_key,connect=row.querySelector("[data-cast-connect]");
-      connect.disabled=Boolean(rowBlocked||selected);
-      text(connect,t(actions.has(connect)?"cast.working":selected?"cast.connected":"cast.connectShort"));
+      // The connected device ends its connection where the others begin theirs.
+      connect.disabled=Boolean(selected?pending||snapshot?.busy===true||actions.has(connect):rowBlocked);
+      // Retry now stands above the list for the device whose network is gone.
+      connect.hidden=waitingForNetwork()&&value.selected===device.device_key;
+      text(connect,t(actions.has(connect)?"cast.working":selected?"cast.disconnect":"cast.connectShort"));
+      connect.classList.toggle("action-destructive",Boolean(selected));
       // Rust projects whether the picture fixes the delivery (a composited
       // picture is always live; a refused composite is not locked). While
       // fixed, the choice shows the delivery in use; the stored choice applies
@@ -559,12 +569,13 @@
       const automatic=profile?.automatic||{bit_rate:true,frame_rate:true},bitRate=profile?.bit_rate||value.bit_rates?.[0],frameRate=profile?.frame_rate||frames[0];
       row.querySelector('[data-cast-field="rate"]').hidden=!composited||!rates.length;
       row.querySelector('[data-cast-field="frames"]').hidden=!composited||!frames.length;
+      const onlyRate=frames.length===1;
       if(rates.length)paintChoice(row,"rate",[auto(automatic.bit_rate?mbps(bitRate):""),...rates.map(rate=>({value:rate,name:mbps(rate)}))],automatic.bit_rate?"auto":bitRate,preferencesBlocked);
-      if(frames.length)paintChoice(row,"frames",[auto(automatic.frame_rate?fps(frameRate):""),...frames.map(rate=>option(String(rate),fps(rate)))],automatic.frame_rate?"auto":frameRate,preferencesBlocked);
+      if(frames.length)paintChoice(row,"frames",[...onlyRate?[]:[auto(automatic.frame_rate?fps(frameRate):"")],...frames.map(rate=>option(String(rate),fps(rate)))],onlyRate?frames[0]:automatic.frame_rate?"auto":frameRate,preferencesBlocked||onlyRate);
       paintNotice(row,{selected,picture,preference,barred,automatic});
       const tested=window.BilikaraCastSelfTest?.findings(t,profile?.tested)||"",test=row.querySelector("[data-cast-compatibility-test]");
       // What this machine is too slow for, as far as it is on offer.
-      const slow=["transitions","composited","60"].filter(name=>value.machine?.refused?.includes(name)&&(name!=="60"||composited&&frames.length)).map(name=>name==="60"?fps(60):t(`cast.picture.${name}`));
+      const slow=["transitions","composited","60"].filter(name=>value.machine?.refused?.includes(name)&&(name!=="60"||composited&&frames.includes(60))).map(name=>name==="60"?fps(60):t(`cast.picture.${name}`));
       const tooSlow=slow.length?t("cast.compatibility.machine",{list:window.BilikaraCastSelfTest?.list(slow)||slow.join()}):"";
       text(row.querySelector(".cast-field-title"),t("cast.compatibility"));
       text(row.querySelector(".cast-found"),[tooSlow&&tested===t("cast.compatibility.all")?"":tested||t("cast.compatibility.untested"),tooSlow].filter(Boolean).join("\n"));
@@ -732,11 +743,11 @@
     const place = settings.querySelector(idle ? ".cast-heading" : ".cast-menu-tools"), tool = entry.parentElement;
     if (tool.parentElement !== place) {
       const focused = document.activeElement === entry;
-      if (idle) place.append(tool); else place.prepend(tool);
+      if (idle) place.append(tool); else byId("cast-output-manage").after(tool);
       if (focused) entry.focus({preventScroll: true});
     }
     byId("cast-open").setAttribute("aria-haspopup", quickDisconnect ? "false" : "dialog");
-    byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
+    byId("cast-open").classList.toggle("action-destructive",entryKey==="cast.disconnect");byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
     const scanning=view==="scan";
     const dialogKey=waiting||connected||snapshot?.room_name?"cast.manage":"cast.title";
     byId("cast-device-list").hidden=scanning;
@@ -761,13 +772,20 @@
         ?"mediaOutput.backendUnavailable":`cast.output.${label}`);
     byId("cast-output-hint").hidden=!connected;byId("cast-media-controls").hidden=!connected;
     const probe=byId("cast-probe");probe.hidden=!connected;probe.disabled=pending||snapshot?.busy===true||output?.pipeline_level!=null;
-    probe.parentElement.hidden=listed && (probe.hidden || probe.disabled);
+    // Its own run and other actions only disable it; the row stays in its place.
+    const probeable=connected&&output?.pipeline_level==null&&(snapshot.busy!==true||probe.hasAttribute("aria-busy"));
+    probe.parentElement.hidden=listed && !probeable;
+    // Its row in the list says everything about a listed device; the rest is
+    // for a room that wants its screen back and for an output that failed.
+    if(probe.parentElement.hidden&&!state.data?.media_output?.room_handoff&&!output?.last_error)byId("cast-authorization-step").hidden=true;
     probe.textContent=t(probe.hasAttribute("aria-busy")?"cast.working":"cast.output.probe");
     const waitBlocked=waiting&&(switching()||castWorking()||selfTest?.busy()||cast().self_test?.running);
-    const submit=byId("cast-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery);
+    const submit=byId("cast-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery)||listed||waiting&&!scanning;
     submit.disabled=pending||waitBlocked||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
-    submit.textContent=t(pending?"cast.working":canReconnectFresh()?"cast.reconnect":connected?"cast.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("cast-primary",!connected);
-    byId("cast-cancel").hidden=submit.hidden;
+    submit.textContent=t(pending?"cast.working":canReconnectFresh()?"cast.reconnect":connected?"cast.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("cast-primary",!connected);submit.classList.toggle("action-destructive",connected&&!canReconnectFresh());
+    // Beside Disconnect a Cancel would only repeat the close button, and beside
+    // the one that ends an operation it would be a second Cancel.
+    byId("cast-cancel").hidden=submit.hidden||(connected&&!canReconnectFresh())||active()||!scanning&&listCancels();
     byId("cast-cancel").parentElement.hidden=submit.hidden;
     modal.classList.toggle("is-actions-empty",submit.hidden);
     // A local receiver prepare must finish before dismissal. Discovery and
@@ -1052,14 +1070,14 @@
     const value=await request("/api/cast/mark-problem");
     setAppMessage(t("cast.problemMarked"));
     offerSafer(value?.safer);
-  }));
+  }).then(()=>{if(safer&&[document.body,byId("cast-mark-problem")].includes(document.activeElement))byId("cast-safer-apply").focus({preventScroll:true});}));
   byId("cast-safer-apply").addEventListener("click",event=>void action(event.currentTarget,async()=>{
     const {device_key,choice}=safer;
     if(choice.picture)await setDeviceMode(device_key,choice.picture,"cast.set_device_picture","picture");
     else if(choice.frame_rate)await setDeviceMode(device_key,choice.frame_rate,"cast.set_device_frame_rate","frame_rate");
     else await setDeviceMode(device_key,choice.mode);
     offerSafer(null);
-  }));
+  }).then(()=>{if(!safer&&[document.body,byId("cast-safer-apply")].includes(document.activeElement))byId("cast-mark-problem").focus({preventScroll:true});}));
   function cancelCastOperation() {
     const scan=discovering()||switching()&&cast().phase==="idle";
     return action(byId("cast-cancel-operation"), () => castAction("disconnect",
@@ -1086,12 +1104,15 @@
   byId("cast-devices").addEventListener("click",event=>{
     const fixed=event.target.closest('[data-cast-field="mode"] > .runtime-settings-select-shell')?.closest("[data-cast-device]")?.dataset.castDevice;
     if(fixed&&deliveryLocked(fixed)){lockedMessage(fixed);return;}
+    const oneRate=event.target.closest('[data-cast-field="frames"] > .runtime-settings-select-shell');
+    if(oneRate&&cast().frame_rates?.length===1){setAppMessage(t("cast.frames.only",{count:cast().frame_rates[0]}));return;}
     const button=event.target.closest("button"),row=button?.closest("[data-cast-device]");
     if(!row||button.disabled||button.hasAttribute("data-cast-help"))return;
     if(button.matches(".cast-device-toggle")){openDevice=button.getAttribute("aria-expanded")==="true"?"":row.dataset.castDevice;paintReceivers();return;}
     if(button.hasAttribute("data-cast-compatibility-test")){selfTest?.open(button,row.dataset.castDevice);return;}
+    const here=cast().connected&&cast().selected===row.dataset.castDevice;
     void action(button,()=>button.hasAttribute("data-cast-notice")?answerNotice(button,row)
-      :castAction("connect",{device_key:row.dataset.castDevice}));
+      :here?disconnectConnected():castAction("connect",{device_key:row.dataset.castDevice}));
   });
   const choiceOf=event=>event.target.closest?.("[data-cast-choice]");
   const settleStep=()=>{if(!stepping)return;const {select,timer}=stepping;clearTimeout(timer);stepping=null;choose(select);};

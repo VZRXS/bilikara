@@ -675,7 +675,7 @@ impl State {
             // Host-only: the scanned code's receiver, compared in the Host page
             // with a listed receiver that asked for scan authorization.
             "room_target":self.room.as_ref().and_then(|r| Some(format!("{}:{}", r.description.host_str()?, r.description.port_or_known_default()?))),
-            "devices":devices,"profiles":self.profiles.snapshot(now),"machine":Machine::of(&self.profiles, now).snapshot(),"bit_rates":profiles::BIT_RATES,"frame_rates":if show::expected_codec() == "h264" {&FRAME_RATES[..]} else {&[]},
+            "devices":devices,"profiles":self.profiles.snapshot(now),"machine":Machine::of(&self.profiles, now).snapshot(),"bit_rates":profiles::BIT_RATES,"frame_rates":if show::expected_codec() == "h264" {&FRAME_RATES[..]} else {&FRAME_RATES[..1]},
             "selected":self.selected,"receiver_state":self.receiver_state,"position":self.position,
             "duration":self.duration,"is_paused":self.paused,"error_code":self.error_code.as_deref().or(self.track_error),"resume":self.resume,
             "resume_pending":self.resume_status_pending && self.resume.is_some() && self.published_resume == self.resume,

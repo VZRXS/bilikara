@@ -6,18 +6,24 @@ import vm from 'node:vm';
 import {chromium} from 'playwright';
 import {openManage,idle,dictionary,appSection,read} from './cast_browser_support.mjs';
 
-for(const [width,platform] of [[700,'desktop'],[360,'android']])test(`Host cast problem marker stays visible and guarded on ${platform}`,async t=>{
+for(const [width,platform] of [[700,'desktop'],[360,'android']])test(`Host problem report waits in a quiet row and stays guarded on ${platform}`,async t=>{
   const page=await openManage(t,{width,platform});
-  const mark=page.locator('#cast-mark-problem');
-  assert.equal(await mark.isVisible(),false);
+  const mark=page.locator('#cast-mark-problem'),row=page.locator('#cast-trouble');
+  assert.equal(await row.isVisible(),false);
   await page.evaluate(()=>fixture.update({cast:{connected:true,generation:2,phase:'active',owns_playback:true},purek:{connected:true}}));
   for(const language of ['zh','en','ja']){
     await page.evaluate(value=>fixture.language(value),language);
+    // One line of secondary text at the end of the view; the action is inside.
+    const summary=row.locator('summary');
+    assert.equal(await summary.innerText(),dictionary[language]['cast.trouble']);
+    assert.equal(await mark.isVisible(),false);
+    const [line,devices]=await Promise.all([summary.boundingBox(),page.locator('#cast-devices').boundingBox()]);
+    assert.ok(line.y>=devices.y+devices.height&&line.height===44,JSON.stringify({line,devices}));
+    await summary.click();
     assert.equal(await mark.innerText(),dictionary[language]['cast.markProblem']);
     const box=await mark.boundingBox();
-    assert.equal(box.height,44);
-    assert.ok(box.x>=0&&box.x+box.width<=width);
-    assert.deepEqual(await mark.evaluate(n=>[getComputedStyle(n).fontSize,getComputedStyle(n).borderRadius]),['16px','14px']);
+    assert.ok(box.height===44&&box.x>=0&&box.x+box.width<=width,JSON.stringify(box));
+    if(language!=='ja')await summary.click();
   }
   await mark.click();
   await mark.evaluate(node=>node.click());
@@ -352,8 +358,15 @@ test('a receiver found during discovery connects at once and later scan rows kee
     purek:{connected:true,room_name:'Fixture TV'},media_output:{authorized:true}}));
   await idle(page,'[data-cast-connect="one"]');
   await idle(page,'#cast-discover');
-  assert.equal(await connect.innerText(),dictionary.zh['cast.connected']);
+  // The row that began the connection ends it; nothing else in the dialog does.
+  assert.equal(await connect.innerText(),dictionary.zh['cast.disconnect']);
+  assert.equal(await connect.isEnabled(),true);
+  assert.equal(await page.locator('#cast-submit').isVisible(),false);
+  assert.equal(await page.locator('#cast-modal .media-output-toggle').count(),0,'the switch belongs to the menu');
   assert.equal(await page.locator('[data-cast-device="two"]').count(),1,'the list keeps rows found before the connection');
+  await connect.click();
+  assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/disconnect');
+  assert.equal(await connect.isDisabled(),true);
 });
 
 test('Host can prepare a KTV QR while the discover button awaits its terminal snapshot',async t=>{
@@ -392,6 +405,8 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
   assert.equal(await cancel.isVisible(),true);
   assert.equal(await cancel.isEnabled(),true);
   assert.equal(await page.locator('#cast-submit').isEnabled(),false);
+  const dismiss=page.locator('#cast-cancel');
+  assert.equal(await dismiss.isVisible(),false,'no second Cancel that would only close the dialog');
   await cancel.click();
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/disconnect',payload:{}}]);
   await page.evaluate(()=>{
@@ -399,6 +414,29 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
     fixture.resolve({accepted:true,operation_id:2},'/api/cast/disconnect');
   });
   await idle(page,'#cast-cancel-operation');
+  assert.equal(await cancel.isVisible(),false);
+  assert.equal(await dismiss.isVisible(),true,'the prepared room has its own Cancel again');
+});
+
+test('Check again keeps its place while it or another action runs',async t=>{
+  const page=await openManage(t);
+  await page.evaluate(()=>fixture.update({cast:{phase:'active',connected:true,selected:'one',operation_id:1},
+    purek:{connected:true,room_name:'Living room',output:{status:'authorized'}}}));
+  const probe=page.locator('#cast-probe'),mode=page.locator('[data-cast-device="one"] [data-cast-choice="mode"]');
+  assert.deepEqual([await probe.isVisible(),await probe.isEnabled()],[true,true]);
+  await mode.selectOption('live');
+  assert.deepEqual([await probe.isVisible(),await probe.isEnabled()],[true,false],'another action only disables it');
+  await page.evaluate(()=>fixture.resolve(structuredClone(state.data)));
+  await idle(page,'[data-cast-device="one"] [data-cast-choice="mode"]');
+  await probe.click();
+  assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/probe');
+  await page.evaluate(()=>fixture.update({purek:{busy:true}}));
+  assert.deepEqual([await probe.isVisible(),await probe.innerText()],[true,dictionary.zh['cast.working']]);
+  await page.evaluate(()=>{fixture.update({purek:{busy:false}});fixture.resolve({accepted:true,operation_id:1});});
+  await idle(page,'#cast-probe');
+  assert.deepEqual([await probe.isVisible(),await probe.isEnabled()],[true,true]);
+  await page.evaluate(()=>fixture.update({purek:{output:{status:'streaming',pipeline_level:'L1'}}}));
+  assert.equal(await probe.isVisible(),false,'a running output has nothing to check');
 });
 
 // Retry now first settles the local playback status; a Disconnect or an
@@ -710,8 +748,8 @@ test('Manage active-session text follows actual output in every language',async 
   const page=await openManage(t);
   for(const language of ['zh','en','ja']){
     await page.evaluate(language=>fixture.language(language),language);
-    for(const [target,output_enabled,key]of [['local',false,'cast.connected'],['local',true,'cast.connected'],['native',true,'cast.connected'],['purek',true,'cast.phase.active'],['purek',false,'cast.connected'],['purek',undefined,'cast.phase.active']]){
-      await page.evaluate(({target,output_enabled})=>fixture.update({cast:{phase:'active',connected:true,owns_playback:true,output_enabled},media_output:{target}}),{target,output_enabled});
+    for(const [target,output_enabled,key,status='streaming']of [['local',false,'cast.connected'],['local',true,'cast.connected'],['native',true,'cast.connected'],['purek',true,'cast.phase.active'],['purek',false,'cast.connected'],['purek',undefined,'cast.phase.active'],['purek',true,'mediaOutput.status.paused','paused']]){
+      await page.evaluate(({target,output_enabled,status})=>fixture.update({cast:{phase:'active',connected:true,owns_playback:true,output_enabled},media_output:{target,status}}),{target,output_enabled,status});
       assert.equal(await page.locator('#cast-status').innerText(),dictionary[language][key],`${language}/${target}/${output_enabled}`);
     }
   }

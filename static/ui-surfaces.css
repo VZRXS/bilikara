@@ -481,6 +481,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   color: var(--ink);
 }
 :root .action-destructive {
+  --pill-fill: var(--danger-btn-bg);
+  --pill-ink: var(--danger-btn-color, var(--red));
   border: 1px solid transparent;
   background: var(--danger-btn-bg);
   color: var(--danger-btn-color, var(--red));
@@ -490,6 +492,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background: var(--host-control-pressed-bg);
 }
 :root .action-destructive:active {
+  --pill-fill: var(--danger-btn-hover-bg);
   background: var(--danger-btn-hover-bg);
   color: var(--danger-btn-color, var(--red));
 }
@@ -515,6 +518,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     color: var(--primary-action-color);
   }
   :root:not([data-ui-client="remote"]) .action-destructive:not(:disabled):hover {
+    --pill-fill: var(--danger-btn-hover-bg);
     background: var(--danger-btn-hover-bg);
     color: var(--danger-btn-color, var(--red));
   }
@@ -909,8 +913,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   margin-top: var(--panel-header-control-offset);
   margin-bottom: calc(-1 * var(--panel-header-control-offset));
   border: 0;
-  background: var(--btn-secondary-bg);
-  color: var(--ink);
+  background: var(--pill-fill, var(--btn-secondary-bg));
+  color: var(--pill-ink, var(--ink));
   white-space: nowrap;
 }
 @media (pointer: coarse) {
