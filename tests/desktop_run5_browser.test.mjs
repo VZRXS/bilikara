@@ -678,6 +678,7 @@ test('14 desktop settings finder locates fields from the header in every languag
         ['service.resetOffset', 'reset-offset-checkbox'],
         ['service.copyDiagnosticsMarkdown', 'diagnostic-copy-button'],
         ['network.title', 'network-diagnostics-toggle'],
+        ['cast.downloadPacing.label', 'cast-download-pacing-toggle'],
       ]) {
         const text = await page.evaluate(key => t(key), key);
         await page.locator('#settings-find-trigger').click();

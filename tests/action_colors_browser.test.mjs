@@ -19,7 +19,7 @@ const DANGER = ['#clear-playlist-button', '#clear-history-button', '#cache-clear
   '#user-sync-clear', '#cast-wait-disconnect', '#developer-tag-reset-confirm', '#developer-tag-reset-delete-mid',
   '#session-user-trash', '[data-action="remove"]', '[data-action="history-remove"]'];
 const DISCONNECT = '断开';
-const DANGER_CONFIRMATIONS = ['clear-playlist', 'clear-history', 'clear-cache', 'reset-data', 'reset-player', 'remove-item', 'remove-history', 'remove-sources'];
+const DANGER_CONFIRMATIONS = ['clear-playlist', 'clear-backup', 'clear-history', 'clear-cache', 'reset-data', 'reset-player', 'remove-item', 'remove-history', 'remove-sources'];
 const OTHER_CONFIRMATIONS = ['duplicate-add', 'export-history', 'gatcha-uid-add', 'install-app-update', 'prepare-download-source', 'reorder-item', 'restart-application'];
 // Labels with such a word that lose nothing of the kind.
 const LOSS_WORDS = '清空|清除|清理|删除|移除|断开|重置|拉黑|关闭房间';

@@ -280,6 +280,21 @@ function check(value,{twoLine,englishMinimum}) {
   }
 }
 
+test('Remote stays on the owner list after adding an owner that is already followed',{skip:!nativeAvailable,timeout:90000},async t=>{
+  const page=await open(t,chromium);
+  await page.waitForFunction(()=>state.followBrowseData&&!state.followBrowseLoading);
+  await page.route('**/api/gatcha/uids/preview',route=>route.fulfill({json:{ok:true,data:{uid:'42',name:'Fixture UP',already_followed:true,cache_mode:'incremental'}}}));
+  await page.route('**/api/gatcha/uids/add',route=>route.fulfill({json:{ok:true,data:{uid:'42',queued:true,duplicate:false}}}));
+  await page.route(/\/api\/gatcha\/browse(?:\?|$)/,route=>route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:1}],
+    selected_uid:new URL(route.request().url()).searchParams.get('uid')||'',query:'',items:[],matched_count:0,has_more:false,next_offset:0}}}));
+  page.on('dialog',dialog=>dialog.accept());
+  await page.locator('#sources-follow-uid-input').fill('42');
+  await page.locator('#sources-add-follow-uid-button').click();
+  await page.waitForFunction(()=>state.followBrowseData.owners.length===1&&!state.followBrowseLoading&&!state.gatchaUidSaving);
+  assert.equal(await page.evaluate(()=>state.followBrowseSelectedUid),'');
+  assert.equal(await page.locator('#sources-follow-grid [data-uid="42"]').isVisible(),true);
+});
+
 for(const engine of [chromium,webkit])test(`${engine.name()} Remote UID rows keep one row with readable English inputs [G14]`,
   {skip:!nativeAvailable,timeout:120000},async t=>{
     const page=await open(t,engine);

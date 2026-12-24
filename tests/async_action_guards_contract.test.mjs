@@ -499,6 +499,39 @@ assert.deepEqual(res["intent"]["type"], "duplicate-add");
 assert.deepEqual(res["intent"]["source"], "gatcha");
 assert.deepEqual(res["intent"]["requesterName"], "Exact User");
 },
+async test_confirmed_gatcha_duplicate_blocks_a_new_draw_until_it_is_added() {
+let res;
+res = (await this.run_node_app_test(`
+            let draws = 0;
+            let resolveAdd;
+            global.fetch = function(url) {
+              if (String(url).includes("/api/gatcha/candidate")) draws += 1;
+              return new Promise(() => {});
+            };
+            global.submitAddRequest = function() { return new Promise(resolve => { resolveAdd = resolve; }); };
+            global.state.data = { bbdown: { login: { logged_in: true } } };
+            global.state.gatchaCandidate = { url: "https://bilibili.com/video/BVduplicate", title: "Duplicate Song" };
+            global.state.gatchaView = "candidate";
+            global.state.confirmIntent = { type: "duplicate-add", source: "gatcha", url: "https://bilibili.com/video/BVduplicate" };
+            const retry = global.elements.gatchaRetryButton;
+            const adding = global.elements.confirmOk.click();
+            const during = { disabled: retry.disabled };
+            retry.click();
+            resolveAdd(false);
+            Promise.resolve(adding).then(() => {
+              process.stdout.write(JSON.stringify({
+                draws,
+                during,
+                finalDisabled: retry.disabled,
+                candidate: global.state.gatchaCandidate,
+              }));
+            });
+            `));
+assert.deepEqual(res["during"]["disabled"], true);
+assert.deepEqual(res["draws"], 0);
+assert.deepEqual(res["finalDisabled"], false);
+assert.deepEqual(res["candidate"]["title"], "Duplicate Song");
+},
 async test_remote_gatcha_confirm_button_prevents_duplicate_and_restores() {
 let completed, end, function_source, result, script, source, start;
 source = readFileSync(this.remote_js, "utf8");
@@ -519,6 +552,8 @@ const button = {
 };
 const elements = { gatchaConfirmButton: button };
 function t() { return "添加中..."; }
+const requestBusy = [];
+function renderGatchaView() { requestBusy.push(state.gatchaRequestBusy); }
 let addCalls = 0;
 let resolveAdd;
 function addByUrl() {
@@ -538,6 +573,7 @@ Promise.all([first, second]).then((results) => {
   process.stdout.write(JSON.stringify({
     addCalls,
     during,
+    requestBusy,
     results,
     finalDisabled: button.disabled,
     finalAriaBusy: button.attributes["aria-busy"] || null,
@@ -551,6 +587,7 @@ assert.deepEqual(result["addCalls"], 1);
 assert.ok(hasContent(result["during"]["disabled"]));
 assert.deepEqual(result["during"]["ariaBusy"], "true");
 assert.deepEqual(result["during"]["text"], "添加中...");
+assert.deepEqual(result["requestBusy"], [true, false], "drawing stays locked for exactly one add");
 assert.deepEqual(result["results"], [true, false]);
 assert.ok(!hasContent(result["finalDisabled"]));
 assert.equal(result["finalAriaBusy"], null);
@@ -790,6 +827,7 @@ test("AsyncActionGuardsTest.test_gatcha_confirm_button_prevents_duplicate_and_re
 test("AsyncActionGuardsTest.test_gatcha_draw_is_single_flight_and_exposes_busy_state", async () => { const instance = Object.create(AsyncActionGuardsTest); await instance.setUpClass(); await instance.test_gatcha_draw_is_single_flight_and_exposes_busy_state(); });
 test("AsyncActionGuardsTest.test_stale_gatcha_add_retains_candidate", async () => { const instance = Object.create(AsyncActionGuardsTest); await instance.setUpClass(); await instance.test_stale_gatcha_add_retains_candidate(); });
 test("AsyncActionGuardsTest.test_gatcha_duplicate_confirmation_keeps_exact_source_and_requester", async () => { const instance = Object.create(AsyncActionGuardsTest); await instance.setUpClass(); await instance.test_gatcha_duplicate_confirmation_keeps_exact_source_and_requester(); });
+test("AsyncActionGuardsTest.test_confirmed_gatcha_duplicate_blocks_a_new_draw_until_it_is_added", async () => { const instance = Object.create(AsyncActionGuardsTest); await instance.setUpClass(); await instance.test_confirmed_gatcha_duplicate_blocks_a_new_draw_until_it_is_added(); });
 test("AsyncActionGuardsTest.test_remote_gatcha_confirm_button_prevents_duplicate_and_restores", async () => { const instance = Object.create(AsyncActionGuardsTest); await instance.setUpClass(); await instance.test_remote_gatcha_confirm_button_prevents_duplicate_and_restores(); });
 test("AsyncActionGuardsTest.test_history_readd_button_prevents_duplicate_and_restores", async () => { const instance = Object.create(AsyncActionGuardsTest); await instance.setUpClass(); await instance.test_history_readd_button_prevents_duplicate_and_restores(); });
 test("AsyncActionGuardsTest.test_resort_playlist_button_prevents_duplicate_and_restores", async () => { const instance = Object.create(AsyncActionGuardsTest); await instance.setUpClass(); await instance.test_resort_playlist_button_prevents_duplicate_and_restores(); });

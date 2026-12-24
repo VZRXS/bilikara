@@ -142,7 +142,9 @@ const state = {
   gatchaFavlistIntent: null,
   poolConfigSheetOpen: false,
   poolConfigData: null,
+  poolConfigLoading: false,
   poolConfigSaving: false,
+  poolConfigSequence: 0,
   reorderConfirmSheetOpen: false,
   reorderConfirmIntent: null,
   reorderConfirmSaving: false,
@@ -156,6 +158,7 @@ const state = {
   eventStreamRetryMs: eventStreamInitialRetryMs,
   gatchaCandidate: null,
   gatchaDrawBusy: false,
+  gatchaRequestBusy: false,
   gatchaUidSaving: false,
   gatchaRefreshSaving: false,
   gatchaFavlistSaving: false,
@@ -246,6 +249,7 @@ const state = {
   ratingQueuedKeys: new Set(),
   ratingSavedScores: new Map(),
   ratingPromptScoreDirty: false,
+  ratingPromptSubmissionKey: "",
   ratingOptOut: false,
   // Deferred auto-ratings: items that crossed the play threshold but whose
   // auto score=5 has not been submitted yet. The auto-rating fires TWO songs
@@ -2567,7 +2571,9 @@ function refreshOpenRatingPrompt(current) {
   state.ratingPromptActiveTab = tab;
   state.ratingPromptItem = items[tab];
   state.ratingPromptItemId = String(items[tab]?.id || "");
-  if (changed) state.ratingPromptScoreDirty = false;
+  const submissionKey = items[tab] ? ratingSubmissionKey(items[tab]) : "";
+  if (changed || submissionKey !== state.ratingPromptSubmissionKey) state.ratingPromptScoreDirty = false;
+  state.ratingPromptSubmissionKey = submissionKey;
   if (!state.ratingPromptScoreDirty || !isItemRateable(items[tab])) {
     state.ratingPromptScore = savedSongRatingScore(items[tab]);
     state.ratingPromptScoreDirty = false;
@@ -2690,6 +2696,7 @@ function setRatingPromptActiveTab(tab) {
   state.ratingPromptScore = savedSongRatingScore(activeItem);
   state.ratingPromptScoreDirty = false;
   state.ratingPromptItemId = String(activeItem?.id || activeItem?.bvid || "").trim();
+  state.ratingPromptSubmissionKey = ratingSubmissionKey(activeItem);
   renderRatingPromptContent();
 }
 
@@ -2721,6 +2728,7 @@ function closeRatingPrompt({ submit = false, restoreFocus = true, trigger = null
   state.ratingPromptActiveTab = "current";
   state.ratingPromptItemId = "";
   state.ratingPromptBvid = "";
+  state.ratingPromptSubmissionKey = "";
   state.ratingPromptPreviousFocus = null;
   state.ratingPromptReturnFocusToDock = false;
   if (!playbackSheetIsOpen()) unlockPlaybackSheetDocumentScroll();
@@ -2803,6 +2811,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   state.ratingPromptBvid = String(activeItem?.bvid || "").trim();
   state.ratingPromptScore = savedSongRatingScore(activeItem);
   state.ratingPromptScoreDirty = false;
+  state.ratingPromptSubmissionKey = activeItem ? ratingSubmissionKey(activeItem) : "";
   state.ratingPromptSubmitted = false;
 
   const root = document.createElement("div");
@@ -3120,12 +3129,12 @@ async function loadHistoryExportSessions() {
     const result = await response.json();
     if (!response.ok || !result.ok || !Array.isArray(result.data)) throw new Error(t("error.requestFailed"));
     if (request !== historyExportSessionsRequest || !elements.historyExportDialog.open) return;
-    // Same recent-session choices as desktop Host; values come from Host.
+    // Every saved session, as on the Host.
     const selected = select.value;
     select.querySelectorAll("optgroup").forEach((group) => group.remove());
     const group = document.createElement("optgroup");
     group.label = t("history.otherSessions");
-    for (const session of result.data.slice(0, 10)) {
+    for (const session of result.data) {
       if (!/^played-[^/\\]+\.json$/.test(String(session.id || ""))) continue;
       const option = document.createElement("option");
       option.value = session.id;
@@ -4530,7 +4539,8 @@ function remoteResultPaginationOptions(container, items, emptyText) {
     key = JSON.stringify([owner, search.seq]);
     data = search.data || {};
     loading = search.loading;
-    const query = search.query;
+    // The shared query follows the draft; later pages belong to the submitted text.
+    const query = owner === "shared" ? search.submitted : search.query;
     if (typeof data.has_more === "boolean") {
       load = page => owner === "shared" ? searchCatalog(query, page) : searchGatchaCache(query, page);
     }
@@ -4771,9 +4781,12 @@ async function executeCanonicalBilikaraSearch(queryStr) {
     if (canonicalBilikaraSearch.seq !== searchSeq) {
       return;
     }
+    // A failed read is not an empty result: hide the list and forget its pages.
+    canonicalBilikaraSearch.data = null;
     canonicalBilikaraSearch.items = [];
     canonicalBilikaraSearch.message = "";
     canonicalBilikaraSearch.isError = false;
+    canonicalBilikaraSearch.hasSearched = false;
     setAppMessage(error.message || t("error.sharedSearchFailed"), true);
   } finally {
     if (canonicalBilikaraSearch.seq === searchSeq) {
@@ -5024,13 +5037,13 @@ function renderD1BrowseView(kind = state.remoteDiscoverMode) {
       }
       pager.update({key: JSON.stringify([normalizedKind, mode.letter, mode.query, mode.seq]),
         items: tags, total: tags.length, limited: true, hasMore: false, loading: mode.loading,
-        emptyText: t(mode.loading ? "search.browseLoading" : "search.browseNoTags"), language: state.language});
+        emptyText: t(mode.loading ? "search.browseLoading" : mode.error ? "error.sharedSearchFailed" : "search.browseNoTags"), language: state.language});
     }
   }
   if (results) {
     if (mode.tag) {
       const scrollTop = results.scrollTop;
-      renderSearchResultItems(results, items, t(mode.loading ? "search.browseItemsLoading" : "search.sharedNoResults"));
+      renderSearchResultItems(results, items, t(mode.loading ? "search.browseItemsLoading" : mode.error ? "error.sharedSearchFailed" : "search.sharedNoResults"));
       results.scrollTop = scrollTop;
     } else {
       results.innerHTML = "";
@@ -5212,7 +5225,8 @@ function renderCategoryBrowseView() {
   }
   if (results) {
     renderSearchResultItems(results, state.categoryBrowseItems,
-      t(state.categoryBrowseLoading ? "search.browseItemsLoading" : "search.sharedNoResults"));
+      t(state.categoryBrowseLoading ? "search.browseItemsLoading"
+        : state.categoryBrowseError ? "error.sharedSearchFailed" : "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
@@ -5822,8 +5836,10 @@ async function loadFollowBrowse({
 async function refreshFollowBrowseAfterGatchaUidAdd(uid = "") {
   state.sourcesFollowBrowseRenderSignature = "";
   const currentUid = String(state.followBrowseSelectedUid || "").trim();
-  const nextUid = currentUid || String(uid || "").trim();
-  await loadFollowBrowse({ uid: nextUid, query: "", keepQuery: false });
+  // Keep the owner list visible after a pull, like the Host: an owner that is
+  // already followed would open with the songs from before the pull.
+  void uid;
+  await loadFollowBrowse({ uid: currentUid, query: "", keepQuery: false });
 }
 
 async function addGatchaUidFromInput(input, { messageTarget = "sources-follow" } = {}) {
@@ -5915,7 +5931,8 @@ function gatchaDice() {
 }
 
 async function handleGatchaDraw(event = null) {
-  if (state.gatchaDrawBusy || !gatchaLoggedIn()) return;
+  // Accepting the shown song clears the candidate, so no new draw starts meanwhile.
+  if (state.gatchaDrawBusy || state.gatchaRequestBusy || !gatchaLoggedIn()) return;
   const control = event?.currentTarget === elements.gatchaRetryButton ? elements.gatchaRetryButton : elements.gatchaButton;
   // Keyboard activation moves focus to the next action once the result is in.
   const keyboardFocus = event?.detail === 0 && document.activeElement === control;
@@ -6034,7 +6051,7 @@ function renderGatchaView() {
     elements.gatchaButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.title");
   }
   if (elements.gatchaRetryButton) {
-    elements.gatchaRetryButton.disabled = !loggedIn || state.gatchaDrawBusy;
+    elements.gatchaRetryButton.disabled = !loggedIn || state.gatchaDrawBusy || state.gatchaRequestBusy;
     if (state.gatchaDrawBusy) elements.gatchaRetryButton.setAttribute("aria-busy", "true");
     else elements.gatchaRetryButton.removeAttribute("aria-busy");
     elements.gatchaRetryButton.textContent = t(state.gatchaDrawBusy ? "gatcha.drawing" : "gatcha.retry");
@@ -7903,6 +7920,7 @@ function renderPoolConfigOption({ type, id, title, meta, checked }) {
   input.name = type === "uid" ? "gatcha-pool-uid" : "gatcha-pool-favlist";
   input.value = String(id || "");
   input.checked = Boolean(checked);
+  input.disabled = state.poolConfigLoading || state.poolConfigSaving;
 
   const copy = document.createElement("div");
   const titleEl = document.createElement("div");
@@ -7923,10 +7941,12 @@ function renderPoolConfigSheet() {
   const excludedUids = new Set((Array.isArray(data.excluded_uids) ? data.excluded_uids : []).map(String));
   const excludedFolders = new Set((Array.isArray(data.excluded_favlist_folders) ? data.excluded_favlist_folders : []).map(String));
   const uidWeight = Math.max(0, Math.min(100, Number(data.uid_weight ?? 50)));
+  const detailLoaded = Array.isArray(data.uid_options) || Array.isArray(data.favlist_folder_options);
+  const locked = state.poolConfigLoading || state.poolConfigSaving;
 
   if (elements.poolConfigWeightSlider) {
     elements.poolConfigWeightSlider.value = String(uidWeight);
-    elements.poolConfigWeightSlider.disabled = state.poolConfigSaving;
+    elements.poolConfigWeightSlider.disabled = locked || !detailLoaded;
   }
   updatePoolConfigWeightLabel();
 
@@ -7981,18 +8001,16 @@ function renderPoolConfigSheet() {
   const hasUidOptions = Boolean(elements.poolConfigUidOptions?.querySelector('input[name="gatcha-pool-uid"]'));
   const hasFavlistOptions = Boolean(elements.poolConfigFavlistOptions?.querySelector('input[name="gatcha-pool-favlist"]'));
   [elements.poolConfigUidSelectAll, elements.poolConfigUidSelectNone].forEach((button) => {
-    if (button) button.disabled = state.poolConfigSaving || !hasUidOptions;
+    if (button) button.disabled = locked || !hasUidOptions;
   });
   [elements.poolConfigFavlistSelectAll, elements.poolConfigFavlistSelectNone].forEach((button) => {
-    if (button) button.disabled = state.poolConfigSaving || !hasFavlistOptions;
+    if (button) button.disabled = locked || !hasFavlistOptions;
   });
   if (elements.poolConfigSheetReset) {
-    const detailLoaded = Array.isArray(data.uid_options) || Array.isArray(data.favlist_folder_options);
-    elements.poolConfigSheetReset.disabled = state.poolConfigSaving || !detailLoaded;
+    elements.poolConfigSheetReset.disabled = locked || !detailLoaded;
   }
   if (elements.poolConfigSheetSave) {
-    const detailLoaded = Array.isArray(data.uid_options) || Array.isArray(data.favlist_folder_options);
-    elements.poolConfigSheetSave.disabled = state.poolConfigSaving || !detailLoaded;
+    elements.poolConfigSheetSave.disabled = locked || !detailLoaded;
     if (state.poolConfigSaving) {
       elements.poolConfigSheetSave.setAttribute("aria-busy", "true");
     } else {
@@ -8010,6 +8028,10 @@ async function openPoolConfigSheet() {
   retireTransientPlaybackModalForModal();
   state.poolConfigSheetOpen = true;
   remoteModalOpened("poolConfig");
+  // Opening and closing retire the replies of an earlier opening.
+  state.poolConfigSequence += 1;
+  const sequence = state.poolConfigSequence;
+  state.poolConfigLoading = true;
   state.poolConfigSaving = false;
   state.poolConfigData = { ...state.data?.gatcha_pool_config };
   elements.poolConfigSheet.classList.remove("hidden");
@@ -8021,17 +8043,24 @@ async function openPoolConfigSheet() {
     elements.poolConfigSheet.classList.add("is-open");
   });
   try {
-    state.poolConfigData = await fetchPoolConfig();
+    const loaded = await fetchPoolConfig();
+    if (state.poolConfigSequence !== sequence) return;
+    state.poolConfigData = loaded;
     poolConfigSetMessage("");
   } catch (error) {
+    if (state.poolConfigSequence !== sequence) return;
     poolConfigSetMessage(error.message, true);
   }
+  state.poolConfigLoading = false;
   renderPoolConfigSheet();
 }
 
 function closePoolConfigSheet() {
   state.poolConfigSheetOpen = false;
+  state.poolConfigSequence += 1;
+  state.poolConfigLoading = false;
   state.poolConfigSaving = false;
+  poolConfigSetMessage("");
   elements.poolConfigSheet?.classList.remove("is-open");
   elements.poolConfigSheet?.setAttribute("aria-hidden", "true");
   window.setTimeout(() => {
@@ -8041,7 +8070,6 @@ function closePoolConfigSheet() {
     elements.poolConfigSheet?.classList.add("hidden");
     remoteModalClosed("poolConfig");
     state.poolConfigData = null;
-    poolConfigSetMessage("");
   }, 280);
 }
 
@@ -8082,9 +8110,10 @@ function poolConfigExcludedValues(name) {
 }
 
 async function submitPoolConfigSheet() {
-  if (state.poolConfigSaving) {
+  if (state.poolConfigSaving || state.poolConfigLoading) {
     return;
   }
+  const sequence = state.poolConfigSequence;
   const uidWeight = Math.max(0, Math.min(100, Number(elements.poolConfigWeightSlider?.value || 50)));
   const payload = {
     ...(elements.poolConfigScope?.value ? { scope: elements.poolConfigScope.value } : {}),
@@ -8101,7 +8130,9 @@ async function submitPoolConfigSheet() {
   renderPoolConfigSheet();
   poolConfigSetMessage(t("gatcha.poolSaving"));
   try {
-    state.poolConfigData = await savePoolConfig(payload);
+    const saved = await savePoolConfig(payload);
+    if (state.poolConfigSequence !== sequence) return;
+    state.poolConfigData = saved;
     if (state.data) {
       state.data.gatcha_pool_config = {
         scope: state.poolConfigData.scope,
@@ -8113,12 +8144,13 @@ async function submitPoolConfigSheet() {
       };
     }
     closePoolConfigSheet();
-  } catch (error) {
-    poolConfigSetMessage(error.message, true);
-  } finally {
-    state.poolConfigSaving = false;
     elements.poolConfigSheetSave?.removeAttribute("aria-busy");
-    if (state.poolConfigSheetOpen) {
+    poolConfigSetMessage(t("gatcha.poolSaved"));
+  } catch (error) {
+    if (state.poolConfigSequence === sequence) poolConfigSetMessage(error.message, true);
+  } finally {
+    if (state.poolConfigSequence === sequence) {
+      state.poolConfigSaving = false;
       renderPoolConfigSheet();
     }
   }
@@ -9608,6 +9640,8 @@ async function confirmGatchaCandidate() {
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
   button.textContent = t("search.adding");
+  state.gatchaRequestBusy = true;
+  renderGatchaView();
   try {
     await addByUrl(String(state.gatchaCandidate.url), "tail", "gatcha");
     return true;
@@ -9615,6 +9649,8 @@ async function confirmGatchaCandidate() {
     button.disabled = false;
     button.removeAttribute("aria-busy");
     button.textContent = previousText;
+    state.gatchaRequestBusy = false;
+    renderGatchaView();
   }
 }
 

@@ -89,6 +89,30 @@ const vm = require('node:vm');
     assert.equal(state.data.song_ratings[0].score,5,'Completion updates the original user’s saved projection');
     assert.equal(state.ratingSavedScores.get('alice::played'),5);
   }
+  state.ratingSubmittedKeys.clear();state.ratingQueuedKeys.clear();state.ratingSavedScores.clear();
+  state.data.song_ratings=[];
+  assert.equal(context.submitSongRating(item,5,button),true);
+  resolve({ok:true,json:async()=>({ok:true,data:{success:true,duplicate:true}})});await tick();
+  assert.equal(state.ratingSavedScores.size,0,'A refused second rating is not remembered as saved');
+  // An unsaved score belongs to the singer who chose it.
+  const part = name => {const start=source.indexOf('function '+name+'(');return source.slice(start,source.indexOf('\n}',start)+2);};
+  let singer='Alice';
+  const current={id:'played',bvid:'BV1z84y1p7oS'};
+  const prompt={ratingPromptElement:{},ratingPromptItems:{current},ratingPromptActiveTab:'current',ratingPromptItemId:'played',
+    ratingSubmittedKeys:new Set(),ratingPendingKeys:new Set(),ratingQueuedKeys:new Set(),ratingSavedScores:new Map(),
+    data:{current_item:current,session_generation:1}};
+  const dialog=vm.createContext({state:prompt,selectedRequesterName:()=>singer,renderRatingPromptContent(){},syncRatingPromptControls(){}});
+  vm.runInContext(['ratingSubmissionUserName','ratingSubmissionPlayId','ratingSubmissionUserId','ratingBelongsToUser','ratingSubmissionKey',
+    'serverRatingStatus','hasSubmittedSongRating','savedSongRatingScore','normalizeRatingPromptItem','previousRatingPromptItem',
+    'ratingPromptItemsForItem','isItemRateable','refreshOpenRatingPrompt','activeRatingPromptItem','setRatingPromptActiveTab'].map(part).join('\n'),dialog);
+  dialog.setRatingPromptActiveTab('current');
+  Object.assign(prompt,{ratingPromptScore:2,ratingPromptScoreDirty:true});
+  dialog.refreshOpenRatingPrompt(current);
+  assert.equal(prompt.ratingPromptScore,2,'Unrelated snapshots keep the unsaved score');
+  singer='Bob';
+  dialog.refreshOpenRatingPrompt(current);
+  assert.equal(prompt.ratingPromptScore,5,'Another singer starts without the unsaved score');
+  assert.equal(prompt.ratingPromptScoreDirty,false);
   console.log(file + ' rating retries and busy/dedup guards: PASS');
  }
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -1,7 +1,9 @@
 //! UIKit Files/share adapter. Rust owns selection/rendering; UIKit owns the
 //! destination. No caller path, URL, cookie or record crosses the WK bridge.
 use crate::{
-    ios_bridge_policy::{DiagnosticFormat, ExportOptions, HostFramePolicy, ShareAnchor},
+    ios_bridge_policy::{
+        DiagnosticFormat, ExportOptions, HostFramePolicy, ShareAnchor, export_failure_message,
+    },
     ios_platform::{HostWebView, reply_data},
 };
 use bilikara_runtime::native_host::{NativeJsonClient, NativeJsonRequest, NativePlaylistExporter};
@@ -274,7 +276,8 @@ fn prepared(document: &str, id: u32, result: Result<Output, String>) {
         Ok(output) => output,
         Err(error) => {
             eprintln!("[ios-export] stage=ios_prepare status=failed error={error}");
-            finish(document, id, "failed", Some("无法准备导出文件，请重试"));
+            let reason = export_failure_message(&error).unwrap_or("无法准备导出文件，请重试");
+            finish(document, id, "failed", Some(reason));
             return;
         }
     };

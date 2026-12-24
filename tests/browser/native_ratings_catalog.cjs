@@ -143,6 +143,9 @@ async function until(fn, label, timeout=5000) {const deadline=performance.now()+
      if(!await page.locator("#open-rating-button").isVisible())await page.locator("#work-rail-queue").click();
     } else if(!await page.locator("#open-rating-button").isVisible())await page.locator("#playback-dock").click();
     await page.locator("#open-rating-button").click();
+    await page.waitForFunction(()=>document.activeElement?.matches(".rating-modal:not(.closing) .rating-close"));
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(()=>Boolean(document.activeElement?.closest(".rating-card"))),true,`${role} keeps Tab inside the rating dialog`);
     await page.locator('.rating-modal:not(.closing) [data-rating-tab="previous"]').click();
     assert.equal(await page.evaluate(()=>activeRatingPromptItem().play_id),"played-9");
     await page.locator('.rating-modal:not(.closing) [data-rating-score="4"]').click();

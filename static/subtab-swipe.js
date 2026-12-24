@@ -163,7 +163,7 @@
         suppressUntil=0;suppressTarget=null;event.preventDefault();event.stopImmediatePropagation();
       }
     }, true);
-    for(const event of ['resize','orientationchange','blur','pagehide','popstate','bilikara:ios-edge-back','bilikara:ime']) on(window,event,cancel);
+    for(const event of ['resize','orientationchange','blur','pagehide','popstate','bilikara:ime']) on(window,event,cancel);
     on(document,'visibilitychange',cancel);
     on(document,'bilikara:subtab-route',cancel);
     const observer = new MutationObserver(() => {

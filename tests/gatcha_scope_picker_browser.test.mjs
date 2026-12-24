@@ -39,7 +39,7 @@ async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop'
   if (!remote) await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
   const saves = [];
-  let saveGate = null;
+  let saveGate = null, loadGate = null;
   let saved = {scope: 'pool', uid_weight: 50, favlist_weight: 50, excluded_uids: [], excluded_favlist_folders: []};
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -53,7 +53,7 @@ async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop'
         saves.push(route.request().postDataJSON());
         await saveGate;
         saved = {...saved, ...saves.at(-1)};
-      }
+      } else await loadGate;
       return route.fulfill({json: {ok: true, data: {...saved, uid_options: [{uid: '123', name: 'Fixture UP', count: 4}],
         favlist_folder_options: [{id: '456', title: 'Fixture folder', count: 2}]}}});
     }
@@ -81,6 +81,7 @@ async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop'
   };
   await openSettings();
   return {page, saves, openSettings, holdSaves: () => { let release; saveGate = new Promise(r => { release = r; }); return release; },
+    holdLoads: () => { let release; loadGate = new Promise(r => { release = r; }); return release; },
     save: remote ? '#gatcha-pool-config-sheet-save' : '#gatcha-pool-config-modal-save'};
 }
 
@@ -213,6 +214,50 @@ for (const role of ['host', 'remote']) {
     assert.equal(await value(page), 'pool');
     assert.equal(await tab(page, 'pool').getAttribute('aria-selected'), 'true');
     assert.ok((await personalVisible(page)).every(Boolean));
+  });
+}
+
+for (const role of ['host', 'remote']) {
+  test(`${role} pool settings lock while pending and ignore a save from an earlier opening`, {skip, timeout: 120000}, async t => {
+    const {page, saves, holdSaves, holdLoads, save} = await open(t, role);
+    const dialog = page.locator(role === 'remote' ? '#gatcha-pool-config-sheet' : '#gatcha-pool-config-modal');
+    const cancel = page.locator(role === 'remote' ? '#gatcha-pool-config-sheet-cancel' : '#gatcha-pool-config-modal-cancel');
+    const locked = () => page.evaluate(() => [document.querySelector('#gatcha-pool-weight-slider'),
+      ...document.querySelectorAll('input[name="gatcha-pool-uid"], input[name="gatcha-pool-favlist"]')].every(node => node.disabled));
+    // Mark the moment after the page has handled a save's reply.
+    await page.evaluate(() => {
+      const original = savePoolConfig;
+      window.settledSaves = 0;
+      savePoolConfig = async (...args) => {
+        try { return await original(...args); }
+        finally { setTimeout(() => { window.settledSaves += 1; }); }
+      };
+    });
+    const releaseSave = holdSaves();
+    await page.locator(save).click();
+    await page.waitForFunction(() => state.poolConfigSaving);
+    assert.equal(await locked(), true, 'the values being saved cannot change');
+    await cancel.click();
+    await dialog.waitFor({state: 'hidden'});
+
+    const releaseLoad = holdLoads();
+    await page.locator('#gatcha-pool-config-toggle').evaluate(node => node.click());
+    await dialog.waitFor({state: 'visible'});
+    assert.equal(await locked(), true, 'nothing can be changed before the saved values arrive');
+    releaseLoad();
+    await page.waitForFunction(() => !document.querySelector('#gatcha-pool-weight-slider').disabled);
+    releaseSave();
+    await page.waitForFunction(() => window.settledSaves === 1);
+    assert.equal(await page.evaluate(role => role === 'remote' ? state.poolConfigSheetOpen
+      : !elements.poolConfigModal.classList.contains('hidden'), role), true, 'the earlier save leaves the new dialog open');
+    assert.equal(await locked(), false);
+
+    await page.locator(save).click();
+    await page.waitForFunction(() => window.settledSaves === 2);
+    assert.equal(saves.length, 2);
+    assert.deepEqual(await page.evaluate(() => [(elements.toastMessage || elements.appToast).textContent, elements.appToast.classList.contains('hidden')]),
+      [await page.evaluate(() => t('gatcha.poolSaved')), false]);
+    await dialog.waitFor({state: 'hidden'});
   });
 }
 

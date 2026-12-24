@@ -97,7 +97,7 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) .fullscreen-ac
 
 html[data-host-layout="portrait"] {
   --mobile-dock-height: 68px;
-  --mobile-content-trailing-inset: max(0px, calc(var(--mobile-dock-height) - var(--mobile-ime-height, var(--android-ime-height, 0px))));
+  --mobile-content-trailing-inset: max(0px, calc(var(--mobile-dock-height) - var(--mobile-ime-height, 0px)));
 }
 
 /* IOS-09-07: a local, edge-free page underlay. The viewport gradient and
@@ -165,7 +165,7 @@ html[data-host-layout="portrait"] .host-brand h1 { margin: 0; font-size: calc(28
 html[data-host-layout="portrait"] .android-page-heading .section-tag { grid-row: 2; }
 html[data-host-layout="portrait"] .android-page-heading h2 { grid-row: 1; }
 html[data-host-layout="portrait"] .critical-banner-region { grid-row: 2; padding: 0 12px; }
-html[data-host-layout="portrait"] .shell-body { grid-column: 1; grid-row: 3; padding: 12px 14px calc(12px + max(0px, var(--mobile-ime-height, var(--android-ime-height, 0px)) - var(--mobile-dock-height))); }
+html[data-host-layout="portrait"] .shell-body { grid-column: 1; grid-row: 3; padding: 12px 14px calc(12px + max(0px, var(--mobile-ime-height, 0px) - var(--mobile-dock-height))); }
 html[data-host-layout="portrait"] .layout { display: block; }
 html[data-host-layout="portrait"] .layout > .work-rail { display: none; }
 
@@ -862,7 +862,7 @@ html[data-host-layout="portrait"] #host-workspace-request .search-result-url {
 }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-owner { flex: 1; }
 html[data-host-layout="portrait"] .tag-browser-message { font-size: var(--text-caption); padding: 4px 8px; }
-html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-dock-height), var(--mobile-ime-height, var(--android-ime-height, 0px))) + 12px); }
+html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-dock-height), var(--mobile-ime-height, 0px)) + 12px); }
 
 /* A phone in landscape has desktop width but not desktop height. Keep the
    countdown and next songs visible without scaling the player/video itself. */
@@ -1118,7 +1118,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"])[data-host-co
   overflow-y: auto;
   overscroll-behavior-y: contain;
   overflow-anchor: none;
-  padding-bottom: calc(12px + var(--mobile-ime-height, var(--android-ime-height, 0px)));
+  padding-bottom: calc(12px + var(--mobile-ime-height, 0px));
   scroll-padding-bottom: 12px;
 }
 html:is([data-host-platform="android"], [data-host-platform="ios"])[data-host-columns="compact"]:not([data-host-layout="portrait"]) .app-shell[data-narrow-tool-layout="overlay"] #host-workspace-request[data-result-scroll-owner="panel"] .request-workspace-body {
@@ -1158,7 +1158,6 @@ html[data-native-host="true"][data-host-platform="ios"] .app-shell {
     max(9px, var(--ios-safe-bottom)) max(9px, var(--ios-safe-left));
 }
 html[data-host-platform="ios"][data-host-layout="portrait"] {
-  --request-pager-edge-inset: 4px;
   /* 24px icon + 3px gap + label line + 4px button padding, at least 44pt.
      Add the dock's 4/6px padding and 1px border once, then the safe area.
      The ordinary 16px root font gives a 56px body; larger text can grow it. */
@@ -1241,13 +1240,13 @@ html[data-host-platform="ios"][data-ios-native-dock="true"] .selection-modal-car
 /* Playback retains its continuous page behind the floating dock. */
 html[data-host-layout="portrait"][data-host-page="playback"] .shell-body {
   grid-row: 3 / 5;
-  padding-bottom: var(--mobile-ime-height, var(--android-ime-height, 0px));
+  padding-bottom: var(--mobile-ime-height, 0px);
 }
 /* Ordinary Web/Android docks retain bounded scrollports. Native iOS Glass
    extends real continuous content below this boundary in its scoped rules. */
 html[data-host-layout="portrait"]:is([data-host-page="my"], [data-host-page="queue"]) .shell-body {
   grid-row: 3;
-  padding-bottom: max(0px, calc(var(--mobile-ime-height, var(--android-ime-height, 0px)) - var(--mobile-dock-height)));
+  padding-bottom: max(0px, calc(var(--mobile-ime-height, 0px) - var(--mobile-dock-height)));
 }
 html[data-host-layout="portrait"][data-host-navigation-transition="true"] :is(.shell-body, .layout, .host-content-region) {
   overflow: visible;
@@ -1400,7 +1399,7 @@ html[data-host-layout="portrait"] .android-my-scroll > .android-menu-row { margi
 /* The pager reserves the measured native/fallback dock track above; avoid a
    second page-bottom gutter. Card rows retain their own scrollable viewport. */
 html[data-host-layout="portrait"][data-host-page="request"] .shell-body {
-  padding-bottom: max(0px, calc(var(--mobile-ime-height, var(--android-ime-height, 0px)) - var(--mobile-dock-height)));
+  padding-bottom: max(0px, calc(var(--mobile-ime-height, 0px) - var(--mobile-dock-height)));
 }
 
 /* Only the active sub-tab frame escapes the former content-column clip while

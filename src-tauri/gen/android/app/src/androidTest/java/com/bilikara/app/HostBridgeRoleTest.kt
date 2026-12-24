@@ -63,6 +63,7 @@ class HostBridgeRoleTest {
           }).install(view, origin))
           presentation = HostPresentation(activity)
           assertTrue(presentation.install(view, origin))
+          assertTrue(activity.exports.install(view, origin))
         }
         try {
           for (path in listOf("/", "/remote", "/remote.html", "/controller.html", "/audience", "/index.html")) {
@@ -92,6 +93,9 @@ class HostBridgeRoleTest {
                   const reply = JSON.parse(e.data);
                   bridgeReplies.presentation = reply.ok && typeof reply.data === 'boolean';
                 };
+                BilikaraHostExport.onmessage = e => bridgeReplies.exports = JSON.parse(e.data).status;
+                // An invalid request is answered without preparing or saving anything.
+                BilikaraHostExport.postMessage(JSON.stringify({id:'exportRole',format:'exe',source:'history',pageSize:50}));
                 BilikaraHostWindow.postMessage('enter');
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'role-test',action:'environment'}));
                 BilikaraHostPlatform.postMessage(JSON.stringify({id:'wifiPermission',action:'request-wifi-detection-permission'}));
@@ -121,6 +125,7 @@ class HostBridgeRoleTest {
             if (path in listOf("/", "/index.html")) {
               assertEquals("entered", replies.getString("window"))
               assertTrue(replies.getBoolean("platform"))
+              assertEquals("failed", replies.getString("exports"))
               // This Activity has no permission launcher. A Host page gets the
               // typed error without ever opening a real device permission dialog.
               val permission = replies.getJSONObject("wifiPermission")
@@ -151,6 +156,7 @@ class HostBridgeRoleTest {
             } else {
               assertFalse("Window authority on $path", replies.has("window"))
               assertFalse("Platform authority on $path", replies.has("platform"))
+              assertFalse("Export authority on $path", replies.has("exports"))
               assertFalse("Wi-Fi permission authority on $path", replies.has("wifiPermission"))
               assertFalse("Camera permission authority on $path", replies.has("cameraPermission"))
               assertFalse("App settings authority on $path", replies.has("appSettings"))

@@ -453,7 +453,8 @@ const state = {language: 'zh', followBrowseData: {query: 'song', matched_count: 
   favlistBrowseData: {query: 'favorite', matched_count: 214, has_more: true},
   favlistBrowseSelectedFolderId: '7', favlistBrowseSeq: 6, favlistBrowseLoading: false};
 const requestDetailOwnerForContainer = owner => owner;
-const canonicalBilikaraSearch = {seq: 9, loading: false, query:'song', data:{has_more:true, matched_count:221}};
+// The user has typed on since submitting; later pages still belong to 'song'.
+const canonicalBilikaraSearch = {seq: 9, loading: false, submitted:'song', query:'song and a draft', data:{has_more:true, matched_count:221}};
 const localLibrarySearch = {seq:2,loading:false,query:'local song',data:{has_more:true,matched_count:612}};
 const searchCatalog = (...args) => args;
 const searchGatchaCache = (...args) => args;

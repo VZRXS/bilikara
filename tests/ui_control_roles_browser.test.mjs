@@ -430,6 +430,96 @@ for (const engine of [chromium,webkit]) test(engine.name()+' clear-history is a 
   await page.unroute('**/api/history/clear');
 });
 
+// A queue change writes the backup. The native snapshot never reports an
+// automatic restore, so the page is told of one.
+async function restoredBackup(page, host) {
+  await host.api('/api/session-users/add',{name:'B'});
+  await page.waitForFunction(()=>state.data.backup?.available&&state.data.session_users.length===2);
+  await page.evaluate(()=>{
+    const paint=renderBackupBanner;
+    renderBackupBanner=(backup,previous,current,queue)=>paint(backup,previous,current,queue,true);
+    render();
+  });
+}
+// The time left is long here, so that a slow runner cannot end the banner between two steps.
+async function askToClearBackup(page) {
+  await page.evaluate(()=>{state.backupBannerDismissed=false;startBackupBannerTimer();state.backupBannerDeadline=Date.now()+600000;showBackupBanner();});
+  await settled(page);
+  await page.locator('#backup-action-button').click();
+  await page.locator('#confirm-popover').waitFor({state:'visible'});
+  await page.mouse.move(2,2);
+}
+for (const [engine,platform] of [[chromium,'desktop'],[webkit,'desktop'],[chromium,'android'],[webkit,'ios']]) test(`${engine.name()} ${platform} clear backup asks before it deletes the backup and the list`, {skip,timeout:120000}, async t => {
+  const {page,host} = await open(t,engine,platform,{history:true});
+  await restoredBackup(page,host);
+  let requests=0,release,fail=true;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await page.route('**/api/backup/discard',async route=>{
+    requests++;
+    if (fail) return route.fulfill({status:500,json:{ok:false,code:'fixture_failure',error:'fixture backup failure'}});
+    await gate;
+    return route.continue();
+  });
+  const popover=page.locator('#confirm-popover'),ok=page.locator('#confirm-ok');
+  const songs=async()=>{const {current_item,playlist,backup}=await host.api('/api/state');return [current_item?.id,playlist.map(item=>item.id),backup.available];};
+  const banner=()=>page.evaluate(()=>({paused:state.backupBannerPaused,dismissed:state.backupBannerDismissed}));
+  const goesOn=()=>page.waitForFunction(()=>!state.backupBannerPaused&&!state.backupBannerDismissed&&state.backupBannerCountdownTimer);
+
+  await askToClearBackup(page);
+  assert.equal(requests,0,'one press deletes nothing');
+  assert.deepEqual(await banner(),{paused:true,dismissed:false},'the countdown waits, also after the pointer left the banner');
+  assert.match(await ok.getAttribute('class'),/action-destructive/);
+  await settled(page);
+  const above=await page.locator('#backup-banner').boundingBox(),question=await popover.boundingBox();
+  assert.ok(question.y>=above.y+above.height&&question.y+question.height<=page.viewportSize().height,'the banner does not cover the question: '+JSON.stringify({above,question}));
+  for (const language of ['en','ja','zh']) {
+    await page.evaluate(language=>setLanguage(language),language);
+    assert.equal(await page.locator('#confirm-text').textContent(),await page.evaluate(()=>t('backup.clearRestoredConfirm')),language+': the current song and the list are named');
+  }
+  const [shown,expected]=await page.evaluate(()=>{
+    renderBackupBanner({available:true,playlist_count:2},null,false,0);renderConfirmPopover();
+    const shown=elements.confirmText.textContent;render();
+    return [shown,t('backup.clearConfirm',{count:2})];
+  });
+  assert.equal(shown,expected,'without songs in the list only the backup is named');
+  await page.locator('#confirm-cancel').click();await popover.waitFor({state:'hidden'});
+  await goesOn();
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'backup-action-button','Cancel returns the focus');
+  await askToClearBackup(page);
+  await page.keyboard.press('Escape');await popover.waitFor({state:'hidden'});
+  await goesOn();
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'backup-action-button','Escape returns the focus');
+  assert.equal(requests,0,'Cancel and Escape send nothing');
+  assert.deepEqual(await songs(),['A0',['A1'],true],'the backup and the queue are still there');
+
+  await askToClearBackup(page);
+  await ok.click();
+  await page.waitForFunction(()=>document.getElementById('app-toast').textContent==='fixture backup failure'&&!document.getElementById('confirm-ok').hasAttribute('aria-busy'));
+  assert.equal(await popover.isVisible(),true,'a failure keeps the question');
+  assert.deepEqual(await banner(),{paused:true,dismissed:false});
+  assert.deepEqual(await songs(),['A0',['A1'],true]);
+  fail=false;
+  await ok.click();
+  await page.waitForFunction(()=>document.getElementById('confirm-ok').getAttribute('aria-busy')==='true');
+  assert.equal(await ok.isDisabled(),true);
+  await ok.dispatchEvent('click');
+  release();
+  await popover.waitFor({state:'hidden'});await page.locator('#backup-banner').waitFor({state:'hidden'});
+  assert.equal(requests,2,'one failed attempt and exactly one deletion');
+  assert.deepEqual(await songs(),[undefined,[],false]);
+});
+
+test('the question about a backup closes when the backup is gone', {skip,timeout:90000}, async t => {
+  const {page,host} = await open(t,chromium,'desktop',{history:true});
+  await restoredBackup(page,host);
+  await askToClearBackup(page);
+  await host.api('/api/playlist/clear',{});
+  await page.waitForFunction(()=>!state.data.backup.available&&state.confirmIntent===null);
+  await page.locator('#confirm-popover').waitFor({state:'hidden'});
+  await page.locator('#backup-banner').waitFor({state:'hidden'});
+  assert.equal((await host.api('/api/state')).current_item.id,'A0','only the list and its backup were cleared');
+});
+
 for (const engine of [chromium,webkit]) test(engine.name()+' Remote uses the shared primary pairing and bounded help/scope controls', {skip,timeout:90000}, async t => {
   const {page} = await open(t,engine,'android',{remote:true});
   await page.locator('#gatcha-pool-config-toggle').click();

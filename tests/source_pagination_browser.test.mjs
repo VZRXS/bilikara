@@ -584,6 +584,85 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote catalog load
   }
 });
 
+for(const engine of [chromium,webkit])test(`${engine.name()} Host browsing drops the previous choice and Back retires late replies`,{
+  skip:process.platform!=='linux',timeout:90000,
+},async t=>{
+  const {page}=await open(t,'desktop',engine),pending=[];
+  const hold=(route,data)=>new Promise(resolve=>pending.push({
+    async reply(value=data){await route.fulfill({json:{ok:true,data:value}});resolve();},
+    async fail(){await route.fulfill({status:503,json:{ok:false,error:'Fixture catalog failed'}});resolve();},
+  }));
+  const read=index=>waitFor(()=>pending[index],`browse read ${index}`);
+  await page.context().route('**/api/d1/**',route=>hold(route));
+  const empty={items:[],tags:[],has_more:false,next_offset:0,matched_count:0};
+  await page.locator('[data-host-workspace="request"]').click();
+  await page.locator('[data-request-view="discover"]').click();
+  await page.locator('[data-category-id]:visible').first().click();await read(0);
+  const category=page.locator('#request-discover-categories [data-category-browse-results]');
+  assert.match(await category.innerText(),/正在读取歌曲/);
+  await pending[0].reply({...empty,items:[{...posts[0],cover_url:'https://i0.hdslb.com/missing.jpg'}]});
+  await category.locator('.search-result-cover-fallback').waitFor();
+  assert.equal(await category.locator('.search-result-cover img').count(),0,'a failed cover leaves the placeholder');
+
+  await page.locator('[data-discover-mode="name"]').click();
+  const names=page.locator('#request-discover-name'),songs=names.locator('[data-d1-browse-results]');
+  const letter=value=>names.locator(`[data-letter="${value}"]`),tag=value=>names.locator(`[data-tag="${value}"]`);
+  await letter('A').click();await read(1);
+  await pending[1].reply({...empty,tags:[{tag:'Alpha',count:1}]});await tag('Alpha').waitFor();
+  await letter('B').click();await read(2);await pending[2].fail();
+  await page.waitForFunction(()=>!state.d1BrowseLoading);
+  assert.equal(await tag('Alpha').count(),0,'a failed letter must not list the previous names');
+  const failed=await page.evaluate(()=>t('error.sharedSearchFailed'));
+  assert.equal((await names.locator('[data-d1-browse-tags]').innerText()).trim(),failed,'a failed read does not say that there are no names');
+  await letter('B').click();await read(3);
+  await pending[3].reply({...empty,tags:[{tag:'Beta',count:1},{tag:'Bravo',count:1}]});
+  await tag('Beta').click();await read(4);
+  await pending[4].reply({...empty,items:[{...posts[0],title:'Beta song'}]});await songs.getByText('Beta song').waitFor();
+  await names.locator('[data-d1-browse-back]').click();
+  await tag('Bravo').click();await read(5);
+  assert.equal(await songs.getByText('Beta song').count(),0,'a pending name must not list the previous songs');
+  assert.match(await songs.innerText(),/正在读取歌曲/);
+  await pending[5].fail();
+  await page.waitForFunction(()=>!state.d1BrowseLoading);
+  assert.equal((await songs.innerText()).trim(),failed,'nor that there are no songs');
+
+  const owner={uid:'42',name:'Fixture UP',count:1},folder={id:'42:7',folder_id:'7',title:'Fixture favorites',count:1};
+  await page.context().route(/\/api\/gatcha\/(?:favlist\/)?browse(?:\?|$)/,route=>{
+    const url=new URL(route.request().url()),favorites=url.pathname.includes('/favlist/');
+    const selected=url.searchParams.get(favorites?'folder_id':'uid')||'';
+    const data={...empty,owners:[owner],folders:[folder],selected_uid:favorites?'':selected,
+      selected_folder_id:favorites?selected:'',query:'',items:selected?[{...posts[0],url:posts[0].source_url}]:[]};
+    return selected?hold(route,data):route.fulfill({json:{ok:true,data}});
+  });
+  await page.locator('[data-request-view="sources"]').click();
+  for(const [index,mode,source,card,back,selectedState,loadingState] of [
+    [6,'uids','uid','#follow-up-grid [data-uid="42"]','#follow-browse-back','followBrowseSelectedUid','followBrowseLoading'],
+    [7,'favorites','favlist','#favlist-grid [data-folder-id="42:7"]','#favlist-browse-back','favlistBrowseSelectedFolderId','favlistBrowseLoading'],
+  ]){
+    await page.locator(`[data-sources-mode="${mode}"]`).click();
+    await page.locator(card).click();await read(index);
+    await page.evaluate(([mode,source])=>{window.flushedReload='';
+      BilikaraSourceStatus.queueReload(mode,()=>sourceBrowseReady(source),()=>{window.flushedReload=mode;});},[mode,source]);
+    await page.locator(back).click();
+    assert.equal(await page.evaluate(()=>window.flushedReload),mode,'a reload that waited for the retired read still runs');
+    await pending[index].reply();
+    await page.waitForFunction(({selectedState,loadingState})=>!state[selectedState]&&!state[loadingState],{selectedState,loadingState});
+    assert.equal(await page.locator(card).isVisible(),true,'a late source reply must not reopen its detail');
+  }
+
+  // Closing song details returns the focus to its row even if a reload rebuilt the list.
+  await page.locator('[data-sources-mode="uids"]').click();
+  await page.locator('#follow-up-grid [data-uid="42"]').click();await read(8);await pending[8].reply();
+  const row=page.locator('#follow-song-results .search-result-item');await row.locator('.search-result-title').click();
+  await page.waitForFunction(()=>document.activeElement?.matches('[data-song-detail-close]'));
+  const original=await row.elementHandle();
+  const reload=page.evaluate(()=>loadFollowBrowse({uid:'42',query:'',keepQuery:true}));
+  await read(9);await pending[9].reply();await reload;
+  assert.equal(await original.evaluate(node=>node.isConnected),false);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>document.activeElement?.matches('#follow-song-results .search-result-item'));
+});
+
 for(const engine of [chromium,webkit])test(`${engine.name()} phone songs keep at least three stable rows and prefetch the next database page`,{skip:process.platform!=='linux',timeout:90000},async t=>{
   const {page,errors}=await open(t,'ios',engine,{nativeDock:true}),reads=[];
   await page.context().route('**/api/gatcha/browse*',route=>{
@@ -996,4 +1075,26 @@ for (const engine of [chromium,webkit]) test(engine.name()+' source detail reser
   const heading=await gesture('title',-100);
   assert.equal(heading.inside,false);
   assert.equal(heading.after,'request.sources.favorites',JSON.stringify(heading));
+});
+
+// A failed read says nothing about what the catalog holds.
+for(const client of ['desktop','remote'])test(`${client} categories and names say that a read failed instead of that nothing was found`,{
+  skip:process.platform!=='linux',timeout:60000,
+},async t=>{
+  const {page}=await open(t,client,chromium);let failing=true;
+  await page.context().route('**/api/d1/**',route=>route.fulfill(failing
+    ?{status:503,json:{ok:false,error:'Fixture catalog failed'}}
+    :{json:{ok:true,data:{items:[],tags:[],has_more:false,next_offset:0,matched_count:0}}}));
+  if(client==='desktop')await page.locator('[data-host-workspace="request"]').click();
+  await page.locator(client==='desktop'?'[data-request-view="discover"]':'[data-remote-request-view="discover"]').click();
+  const text=await page.evaluate(()=>({failed:t('error.sharedSearchFailed'),songs:t('search.sharedNoResults'),names:t('search.browseNoTags')}));
+  const results=page.locator('[data-category-browse-results]:visible'),names=page.locator('[data-d1-browse-tags]:visible');
+  const says=(place,expected)=>waitFor(async()=>(await place.innerText()).trim()===expected,expected);
+  await page.locator('[data-category-id]:visible').first().click();await says(results,text.failed);
+  failing=false;await page.locator('[data-category-id]:visible').nth(1).click();await says(results,text.songs);
+  failing=true;await page.locator(client==='desktop'?'[data-discover-mode="name"]':'[data-remote-discover-mode="name"]').click();
+  await page.locator('[data-letter="B"]:visible').click();await says(names,text.failed);
+  // The Remote shows the letters again after Back.
+  failing=false;if(client==='remote')await page.locator('[data-d1-browse-back]:visible').click();
+  await page.locator('[data-letter="C"]:visible').click();await says(names,text.names);
 });

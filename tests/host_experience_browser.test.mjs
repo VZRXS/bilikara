@@ -973,6 +973,23 @@ test('native layout fixture publishes readable media after Host artifact recover
   }
 });
 
+test('the export offers every saved session on the Host and on the Remote', { skip: nativeLimit, timeout: 60000 }, async t => {
+  const sessions = Array.from({ length: 12 }, (_, index) => ({ id: `played-20261${String(index + 101).slice(1)}-200000.json`,
+    session_started_at: 1790000000 + index * 86400, song_count: 3 }));
+  for (const client of ['host', 'remote']) {
+    const { page } = await open(t, chromium, client);
+    await page.evaluate(() => { fetchState = async () => {}; state.eventSource?.close(); });
+    await page.route('**/api/played-sessions', route => route.fulfill({ json: { ok: true, data: sessions } }));
+    await page.evaluate(remote => remote ? openHistoryExportDialog() : fetchPlayedSessions(), client === 'remote');
+    const source = page.locator(client === 'remote' ? '#history-export-source' : '#confirm-source');
+    await page.waitForFunction(select => select.querySelectorAll('optgroup option').length > 0, await source.elementHandle());
+    const shown = await source.evaluate(select => ({ ids: [...select.options].map(option => option.value).filter(value => value.startsWith('played-')),
+      notes: [...select.options].filter(option => option.disabled).length }));
+    assert.deepEqual(shown.ids.sort(), sessions.map(session => session.id).sort(), client);
+    assert.equal(shown.notes, 0, 'nothing says that the list is shortened');
+  }
+});
+
 for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
   test(`${name} public Remote refuses export before requests and renders localized transfer/list toasts`, {
     skip: nativeLimit, timeout: 60000,

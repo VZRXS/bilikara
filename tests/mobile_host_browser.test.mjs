@@ -796,7 +796,7 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
     await page.evaluate(() => {
       // Controlled discovery responses verify shared UI classification, not
       // physical AirPlay, Android display enumeration or UIKit Scene support.
-      window.BilikaraAndroidPresentation = {invoke: async () => ({displays: []})};
+      window.BilikaraNativePresentation = {invoke: async () => ({displays: []})};
     });
     for (const [expected, info, busy, error] of [
       ['discovering', null, true, ''], ['no_targets', {displays: []}, false, ''],
@@ -1787,6 +1787,24 @@ test('Host selection cards open at their final scale with reduced motion', {skip
     await dialog.locator('#cast-close').click();
     await dialog.waitFor({state: 'hidden'});
   }
+});
+
+test('Android cast dialog and phone access menu make room for the keyboard', {skip: unavailable}, async t => {
+  const {page} = await open(t, 'android');
+  await openCastMenu(page);
+  await page.locator('#cast-open').click();
+  await page.locator('#cast-modal').waitFor({state: 'visible'});
+  // The shell reports the covered height in physical pixels (HostWindowInsets.kt).
+  const keyboard = height => page.evaluate(height => {
+    dispatchEvent(new CustomEvent('bilikara:ime', {detail: {bottom: height * devicePixelRatio}}));
+    const pixels = (selector, property) => parseFloat(getComputedStyle(document.querySelector(selector))[property]);
+    return {dialog: pixels('#cast-modal', 'paddingBottom'), menu: pixels('.topbar .remote-mini-popover-card', 'maxHeight')};
+  }, height);
+  const closed = await keyboard(0), typing = await keyboard(300);
+  assert.ok(closed.dialog < 300 && Math.abs(typing.dialog - 312) < 1, JSON.stringify({closed, typing}));
+  assert.ok(Math.abs((closed.menu - typing.menu) - (typing.dialog - closed.dialog)) < 1, JSON.stringify({closed, typing}));
+  await page.waitForFunction(() => document.querySelector('#cast-modal .cast-card').getBoundingClientRect().bottom <= innerHeight - 300);
+  assert.deepEqual(await keyboard(0), closed);
 });
 
 test('Rating opens with a visible card and backdrop on the first reduced-motion frame', {skip: unavailable}, async t => {

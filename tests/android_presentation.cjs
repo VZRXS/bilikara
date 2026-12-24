@@ -15,6 +15,11 @@ async function bridgeTests() {
     clearTimeout:id => timers.delete(id)};
   vm.runInNewContext(fs.readFileSync("static/android-presentation.js", "utf8"), context);
   const api = window.BilikaraAndroidPresentation;
+  // The shared pages read only the shared name; Android's own adapters keep theirs.
+  assert.equal(window.BilikaraNativePresentation, api);
+  for (const file of ["app.js", "cast-ui.js", "controller.js", "host-layout.js"]) {
+    assert.ok(!fs.readFileSync("static/" + file, "utf8").includes("BilikaraAndroidPresentation"), file);
+  }
   const pending = api.invoke("get_presentation_displays");
   assert.equal(sent[0].command, "get_presentation_displays");
   window.BilikaraHostPresentation.onmessage({data:JSON.stringify({id:sent[0].id,ok:true,data:{displays:[]}})});
@@ -88,7 +93,7 @@ async function stageTests() {
     listen: async (name, fn) => {listeners[name]=fn;return()=>delete listeners[name];},
     isForeground:()=>foreground, reportOutput:data=>telemetry.push(data),
   };
-  const window = {BilikaraAndroidPresentation:bridge,BilikaraPresentationSync:sync,
+  const window = {BilikaraNativePresentation:bridge,BilikaraPresentationSync:sync,
     BilikaraPresentationScene:scenes,BilikaraPresentationRenderer:{renderScene(){}},
     location:{search:"?presentationGeneration=7"},addEventListener:(name,fn)=>{events[name]=fn;},
     setInterval:fn=>intervals.push(fn),setTimeout:()=>1,clearTimeout(){}};

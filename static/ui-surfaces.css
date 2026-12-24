@@ -2761,7 +2761,7 @@ html[data-host-layout="portrait"] .category-browser-tab-name {font-size:var(--te
 html[data-host-layout="portrait"] .category-browser-tab.active {box-shadow:none;}
 html[data-host-layout="portrait"] .category-browser-tab.active .category-browser-tab-name {font-weight:700;}
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mode-panel:is(:has(.android-result-frame:not([hidden]) .host-result-pager:not([hidden])), :where([data-legacy-has~="r29"])) {
-  padding-bottom: var(--request-pager-edge-inset, 4px);
+  padding-bottom: 4px;
 }
 
 /* Fixed labels in the owned mobile document are not selectable prose.
