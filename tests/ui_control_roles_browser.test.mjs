@@ -1,5 +1,6 @@
 // Shipped Host controls against a real native Host. Platform markers select the
 // actual CSS/navigation; the iOS case uses the web dock, not a UIKit simulator.
+import {openCastMenu} from './browser/host_tool_navigation.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -124,10 +125,11 @@ async function open(t, engine, platform, {history = false, remote = false} = {})
   return {page, host};
 }
 async function workspace(page, platform, name) {
+  if (name === 'cast') return openCastMenu(page);
   if (platform === 'desktop') return page.locator('#work-rail-' + name).click();
-  if (name === 'settings' || name === 'tools') {
+  if (name === 'settings' || name === 'my') {
     await page.locator('[data-android-page="my"]').click();
-    if (name === 'tools') return page.locator('#android-my-page:not([inert])').waitFor({state:'visible'});
+    if (name === 'my') return page.locator('#android-my-page:not([inert])').waitFor({state:'visible'});
     await page.locator('#android-open-settings').click();
     return page.locator('#host-workspace-settings').waitFor({state:'visible'});
   }
@@ -143,7 +145,7 @@ async function workspace(page, platform, name) {
 }
 async function revealOwner(page, platform, selector) {
   const destination = await page.locator(selector).evaluate(n => ({
-    name: n.closest('#android-my-page') ? 'tools' : n.closest('[data-host-workspace-panel]')?.dataset.hostWorkspacePanel || 'settings',
+    name: n.closest('#presentation-settings-panel') ? 'cast' : n.closest('#android-my-page') ? 'my' : n.closest('[data-host-workspace-panel]')?.dataset.hostWorkspacePanel || 'settings',
     inactive: Boolean(n.closest('[hidden], [inert]')),
   }));
   if (destination.inactive || !await page.locator(selector).isVisible()) await workspace(page, platform, destination.name);
@@ -346,7 +348,7 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
     assert.equal(switchGeometry.statusHidden,true);
     assert.equal(switchGeometry.label,'ear-monitor-host-label');
     const wasChecked = await page.locator('#ear-monitor-host-toggle').isChecked();
-    await page.locator('#ear-monitor-host-title').click();
+    await page.locator('#cast-preferences-title').click();
     assert.equal(await page.locator('#ear-monitor-host-toggle').isChecked(),wasChecked,'neighbor heading does not toggle the switch');
     await workspace(page, platform, 'random');
     await page.locator('#gatcha-pool-config-toggle').click();
@@ -479,7 +481,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
     const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
     await page.route('http://ui-controls.test/**',route=>new URL(route.request().url()).pathname==='/accent-palette.css'
       ?route.fulfill({path:path.join(root,'static/accent-palette.css'),contentType:'text/css'}):route.abort());
-    await page.setContent('<html data-ui-client="host" data-host-platform="'+platform+'" data-host-layout="'+(platform==='desktop'?'landscape':'portrait')+'"><head><base href="http://ui-controls.test/"></head><body><main class="settings-workspace-body" style="width:calc(100% - 28px);max-width:480px;margin:14px"><section class="settings-section-card"><div data-media-output="settings"></div></section></main></body></html>');
+    await page.setContent('<html data-ui-client="host" data-host-platform="'+platform+'" data-host-layout="'+(platform==='desktop'?'landscape':'portrait')+'"><head><base href="http://ui-controls.test/"></head><body><main class="settings-workspace-body" style="width:calc(100% - 28px);max-width:480px;margin:14px"><section class="settings-section-card"><div data-media-output="settings"></div><div class="cast-pipeline-row" id="cast-pipeline-row"><span class="cast-pipeline-label">Casting</span></div></section></main></body></html>');
     for(const file of ['styles.css','host-layout.css','ui-surfaces.css','cast-ui.css','media-output.css']) await page.addStyleTag({path:path.join(root,'static',file)});
     await page.addScriptTag({path:path.join(root,'static/media-output.js')});
     await page.evaluate(()=>{window.BilikaraNativeOutput={decoderKind:()=> 'mse'};window.pipelineRequests=0;});
@@ -496,7 +498,7 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pipeline tool inher
       const style=await readControl(page,'.media-output-pipeline-test');
       const geometry=await button.evaluate(n=>{
         const b=n.getBoundingClientRect(),p=n.parentElement.getBoundingClientRect();
-        const outside=document.elementFromPoint(Math.min(innerWidth-1,p.right-2),b.top+b.height/2);
+        const outside=document.elementFromPoint(p.left+2,b.top+b.height/2);
         return {containerWidth:p.width,overflow:n.scrollWidth-n.clientWidth,inside:b.left>=p.left-.5&&b.right<=p.right+.5,
           outsideIsButton:n===outside||n.contains(outside),radius:getComputedStyle(n).borderRadius};
       });

@@ -1,21 +1,12 @@
 // Exercise the public navigation route, never expose a hidden panel by editing
-// its DOM state. Desktop uses Tools; native phone layouts keep the controls on My.
-export async function openHostDeviceTools(page) {
-  const phone = await page.evaluate(() => document.documentElement.dataset.hostLayout === 'portrait'
-    && ['android', 'ios'].includes(document.documentElement.dataset.hostPlatform));
-  if (phone) {
-    if (await page.locator('#android-settings-back').isVisible()) await page.locator('#android-settings-back').click();
-    if (!await page.locator('#android-my-page').isVisible()) {
-      await page.locator('[data-android-page="my"]').click();
-    }
-  } else if (await page.locator('#work-rail-tools').getAttribute('aria-selected') !== 'true'
-      || !await page.locator('#host-workspace-tools').isVisible()) {
-    await page.locator('#work-rail-tools').click();
-  }
+// its DOM state. Casting is in the menu of the top bar; phones show it on Playback.
+export async function openCastMenu(page) {
+  const toggle = page.locator('#presentation-settings-toggle');
+  if (!await toggle.isVisible()) await page.locator('[data-android-page="playback"]').click();
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
   await page.waitForFunction(() => {
-    const panel = document.getElementById('cast-settings').closest('[data-host-workspace-panel], #android-my-page');
     const action = document.getElementById('cast-open');
-    return panel && !action.closest('[hidden], [inert], [aria-hidden="true"]') && action.getClientRects().length && action.tabIndex >= 0;
+    return !action.closest('[hidden], [inert], .hidden') && action.getClientRects().length && action.tabIndex >= 0;
   });
   await page.locator('#cast-settings').waitFor({ state: 'visible' });
   await page.evaluate(() => Promise.allSettled(document.getAnimations()
@@ -31,6 +22,9 @@ export async function openHostSettingControl(page, id) {
     phone: document.documentElement.dataset.hostLayout === 'portrait'
       && ['android', 'ios'].includes(document.documentElement.dataset.hostPlatform),
   }));
+  if (await page.locator('#presentation-settings-toggle').getAttribute('aria-expanded') === 'true') {
+    await page.locator('#presentation-settings-toggle').click();
+  }
   if (destination.quick) {
     if (destination.phone) await page.locator('[data-android-page="my"]').click();
     else if (!await page.locator('#cache-panel').isVisible()) await page.locator('#cache-settings-toggle').click();

@@ -268,10 +268,10 @@ test('phone Host keeps its original quick request, console and tools layout', {s
   assert.deepEqual(result.icons, [], 'phone form actions keep their plain labels');
 });
 
-test('desktop output cards give the actual tools the same compact insets', {skip, timeout: 120000}, async t => {
+test('desktop casting settings keep compact insets', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
-  await page.locator('#work-rail-tools').click();
-  await page.evaluate(() => { for (const id of ['cast-settings', 'ear-monitor-host-settings']) document.getElementById(id).hidden = false; });
+  await page.locator('#work-rail-settings').click();
+  await page.locator('#cast-preferences').waitFor({state: 'visible'});
   for (const theme of THEMES) {
     await page.evaluate(theme => applyTheme(theme), theme);
     assert.equal(await page.locator('.output-route-figure').count(),0);
@@ -282,9 +282,8 @@ test('desktop output cards give the actual tools the same compact insets', {skip
     assert.deepEqual(card.slice(0,2),['7px','7px']);
     assert.ok(card[2]>=44);
   }
-  await page.evaluate(() => { document.getElementById('cast-output').hidden = false; });
-  assert.ok(await page.locator('#cast-output').isVisible());
-  assert.equal(await page.locator('#ear-monitor-host-title').innerText(), await page.evaluate(() => t('earMonitor.hostTitle')));
+  assert.equal(await page.locator('#cast-preferences-title').innerText(), await page.evaluate(() => t('cast.preferencesTitle')));
+  assert.ok(await page.locator('label[for="ear-monitor-host-toggle"]').isVisible());
 });
 
 test('phone-access headings and song detail actions carry small icons; compact cards do not',

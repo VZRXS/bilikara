@@ -844,7 +844,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   :root #android-account-slot #bbdown-status-row { min-height: 0; }
   :root [data-catalog-tool] { min-height: 44px; }
   /* Maintenance and casting groups wrap: each tool keeps a 44px layout slot. */
-  :root :is(.settings-workspace-body, .android-my-scroll > .settings-section, #host-device-tools, .ktv-menu-content, .ktv-dialog, .media-output-handoff-actions)
+  :root :is(.settings-workspace-body, .cast-menu-body, .ktv-menu-content, .ktv-dialog, .media-output-handoff-actions)
     :is(.settings-tool-button, .cache-retry-current-button, .cache-update-button, .cache-data-reset-button) {
     margin-block: 7px;
   }

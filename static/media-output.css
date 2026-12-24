@@ -65,8 +65,9 @@
 }
 @media (prefers-reduced-motion:reduce) {.media-output-card button,.media-output-card select {transition:none;transform:none !important;}}
 
-[data-media-output="console"] {grid-column:1 / -1;grid-row:3;justify-self:stretch;width:100%;padding:0;border:0;background:transparent;}
-[data-media-output="console"] .media-output-heading {display:none;}
+/* The player page only says what needs attention; the switch is in the menu. */
+.stage-output-notice {grid-column:1 / -1;grid-row:3;margin:0;color:var(--accent-text);font-size:13px;line-height:1.45;overflow-wrap:anywhere;}
+.stage-output-notice[hidden] {display:none;}
 
 /* Keep the mounted Web split pair and DSP graph for a reversible mode change. */
 #player-frame.has-native-output > :is(video:not(.native-output-video),audio) {visibility:hidden;pointer-events:none;}

@@ -36,7 +36,6 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
   get("android-display-settings").className = "settings-section android-display-settings";
   get("settings-body").append(get("android-display-settings"));
   get("host-workspace-settings").append(get("settings-body"));
-  get("host-device-tools").append(get("cast-settings"), get("ear-monitor-host-settings"));
   for (const name of ["queue", "history", "request", "users"]) {
     get(name + "-header").append(get(name + "-heading"));
     get(name + "-heading").append(get("workspace-" + name + "-heading"));

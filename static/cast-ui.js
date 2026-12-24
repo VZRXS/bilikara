@@ -5,7 +5,7 @@
   const byId=id=>document.getElementById(id), section=byId("cast-settings"),modal=byId("cast-modal");
   if(!section||!modal)return;
   const discoverButton=byId("cast-discover");
-  let snapshot=null, assistance={devices:[],session:null},pending=false,opened=false,previousFocus=null,inert=[];
+  let snapshot=null, assistance={devices:[],session:null},pending=false,opened=false,previousFocus=null,inert=[],menuWaits=false;
   const retiredEpochs=new Set();
   // R1 T6 (695e9917, retained through b49e1ae): keyed receiver rows,
   // authoritative operation completion and one bounded preference retry.
@@ -228,6 +228,7 @@
     text(byId("cast-wifi-help"), help.join(" "));
     const location = byId("cast-location-settings");
     location.hidden = !desktop || !(needsPermission || network.same_ssid?.status === "needs_permission");
+    byId("cast-location-row").hidden = location.hidden;
     location.disabled = wifiAction !== null;
     text(location, t(wifiAction === location ? "cast.working" : "network.openLocationSettings"));
     paintSwitchProgress(network, android, enabled);
@@ -584,9 +585,9 @@
   // Rust result is retained in diagnostics even after its on-page context changes.
   let pipelineContext="", pipelineResultKey="", pipelineWasRunning=false;
   function paintPipelineCheck(){
-    const button=document.querySelector('[data-media-output="settings"] .media-output-pipeline-test');
+    const row=byId("cast-pipeline-row"),button=row?.querySelector(".media-output-pipeline-test");
     if(!button)return;
-    let line=button.parentElement.querySelector(".media-output-pipeline-check");
+    let line=row.querySelector(".media-output-pipeline-check");
     if(!line){line=document.createElement("p");line.className="media-output-pipeline-check";line.setAttribute("role","status");button.after(line);}
     const running=cast().pipeline_running===true,result=cast().pipeline_result;
     const data=state.data,item=data?.current_item;
@@ -615,13 +616,12 @@
     }
     line.classList.toggle("is-error",failure);
     line.hidden=!value;text(line,value);
+    row.hidden=button.hidden&&line.hidden;
   }
   function paint(){
     paintPipelineCheck();
     const connected=snapshot?.connected===true,output=snapshot?.output,home=snapshot?.room_kind==="home";
     if(connected||officialOwner&&officialOwner!==candidateKey()){officialUrl="";officialOwner="";}
-    // The compact Tools card retains a separate connected-room row.
-    byId("cast-output").hidden = !connected;
     const outputName = byId("cast-output-name");
     outputName.hidden = !snapshot?.room_name;
     text(outputName, snapshot?.room_name || "");
@@ -633,6 +633,10 @@
     const quickDisconnect = connected && !mobile && !reconnecting && !waiting;
     const entryKey=reconnecting?"cast.manage":canRetryNow()||canReconnectFresh()?"cast.reconnect":quickDisconnect?"cast.disconnect":connected?"cast.manage":mobile?(snapshot?.room_name?"cast.manage":"ktv.scan"):"ktv.requestScan";
     byId("cast-output-manage").hidden = !quickDisconnect;
+    // Finding devices is one step away while nothing is connected or coming back.
+    const find = byId("cast-find");
+    find.hidden = connected || reconnecting || waiting;
+    find.disabled = pending || discovering() || snapshot?.busy === true;
     byId("cast-open").setAttribute("aria-haspopup", quickDisconnect ? "false" : "dialog");
     byId("cast-open").dataset.i18n=entryKey;byId("cast-open").textContent=t(entryKey);byId("cast-open").disabled=pending||(!reconnecting&&!discovering()&&snapshot?.busy===true);
     const dialogKey=waiting||snapshot?.connected?"cast.manage":mobile?(snapshot?.room_name?"cast.title":"ktv.scan"):"ktv.selectDevice";
@@ -762,6 +766,9 @@
   }
   function show(){
     if(opened||!snapshot)return;opened=true;previousFocus=document.activeElement;
+    // The menu makes room for the dialog and comes back when it closes.
+    menuWaits=state.presentationSettingsOpen===true;
+    if(menuWaits){state.presentationSettingsOpen=false;syncPresentationPanelVisibility();}
     // The critical banner region (e.g. the startup session choice) paints above
     // dialogs and must stay operable. An inert ancestor cannot be undone below
     // it, so inert the app shell's other children instead of the whole shell.
@@ -775,7 +782,12 @@
     stopScan();
     clearInterval(waitTimer);
     waitTimer = null;
-    gatedTarget="";officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("cast-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];previousFocus?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("cast-close");}
+    gatedTarget="";officialUrl="";officialOwner="";byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;byId("cast-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];
+    if(menuWaits&&!force){state.presentationSettingsOpen=true;syncPresentationPanelVisibility();}
+    menuWaits=false;
+    // What opened the dialog may be gone once a device is connected.
+    const target=[previousFocus,byId("cast-output-manage"),byId("cast-open"),byId("presentation-settings-toggle")].find(node=>node?.getClientRects().length&&!node.disabled);
+    target?.focus({preventScroll:true});window.BilikaraHostWindow?.postMessage("cast-close");}
   // Opens the existing acquisition: the local scanner on a mobile Host, the
   // Remote assistance chooser on desktop. Pairing still waits for a scan.
   function scanGated(address,button){
@@ -795,6 +807,7 @@
     snapshot?.connection_type==="purek"?{retain_room:true}:{});
   byId("cast-open").addEventListener("click",()=>{if(cast().auto_reconnect||waitingForNetwork()){show();return;}if(snapshot?.connected&&!mobile){void action(byId("cast-open"),disconnectConnected);return;}show();if(mobile&&!snapshot?.room_name)void openScanner(scanner.capture);if(!mobile&&!snapshot?.connected)void action(byId("cast-open"),async()=>{const r=await fetch("/api/ktv/host",{cache:"no-store"});const p=await r.json();if(!r.ok||!p.ok)throw Error();applyAssistance(p.data);});});
   byId("cast-output-manage").addEventListener("click",show);
+  byId("cast-find").addEventListener("click",()=>{show();if(!discovering()&&!discoverButton.disabled)discoverButton.click();});
   byId("cast-close").addEventListener("click",close);byId("cast-cancel").addEventListener("click",close);
   let backdrop=false;
   // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.
@@ -971,5 +984,5 @@
   // Settings. This module owns receiver actions and their presentation only.
   document.addEventListener("bilikara:i18n",paint);
   window.BilikaraCast={close,show,syncPresentation,requestOutput,settleOutput,sync(value){if(stale(value)){if(state.data)state.data.purek=snapshot;return;}apply(value||null);section.hidden=!snapshot;if(!snapshot){close({force:true});wake();return;}
-    applyAssistance(state.data?.ktv_assistance);paint();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
+    applyAssistance(state.data?.ktv_assistance);paint();syncCastPreferences();syncPresentation();if(assistance.session?.status==="approval_pending")show();}};
 })();

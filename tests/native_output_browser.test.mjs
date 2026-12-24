@@ -1,4 +1,4 @@
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openCastMenu,openHostSettingControl} from './browser/host_tool_navigation.mjs';
 // Browser plugin is unavailable. Actual Rust Host + prepared L1 companion and
 // decoded MPEG-TS/HLS; only the OS window relay is a fixture. No device gate.
 import assert from 'node:assert/strict';
@@ -55,11 +55,10 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  const remote=new HttpClient(host.base);await remote.request('/remote');
  assert.equal((await remote.request('/api/player/output',{target:'native',experimental:true})).status,403);
  assert.equal((await host.request('/api/player/output',{target:'native'})).status,400);
- await openHostDeviceTools(page);
+ await openCastMenu(page);
  // B5b (R8 §14.3, 4554dce): with no device connected the DLNA switch is off and disabled and never starts a
- // pipeline. The explicit standalone test starts from the output group's own action (7a6aaa8, AGENTS §5.3).
- // The original output group is reachable in My on the phone Host.
- const group=page.locator('[data-media-output="settings"]'),target=group.locator('.media-output-targets'),pipeline=group.locator('.media-output-pipeline-test');
+ // pipeline. The explicit standalone test has its own row in Settings (AGENTS §5.3).
+ const group=page.locator('#cast-settings'),target=group.locator('.media-output-targets'),pipeline=page.locator('#cast-pipeline-row .media-output-pipeline-test');
  await group.waitFor({state:'visible'});
  await target.scrollIntoViewIfNeeded();
  assert.equal(await target.locator('input').isDisabled(),true,'no device: the DLNA switch is disabled');
@@ -89,6 +88,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
    assert.deepEqual(await page.evaluate(()=>({same:webPair.video===state.hostPlaybackSession.video&&webPair.audio===state.hostPlaybackSession.audio,playing:!webPair.video.paused&&!webPair.audio.paused})),{same:true,playing:true});
    assert.deepEqual(requests.filter(path=>path==='/api/player/output'),[]);assert.deepEqual(errors,[]);return;
  }
+ await openHostSettingControl(page,'cast-pipeline-row');
  await pipeline.waitFor({state:'visible'});
  assert.equal(await pipeline.isVisible(),true,'companion and local decoder available: the pipeline test action is offered');
  assert.equal(await pipeline.isEnabled(),true);
@@ -108,8 +108,8 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
      }
      throw error;
    }
-   assert.equal(await page.locator('[data-media-output="settings"] .media-output-retry').isVisible(),true);
-   await page.locator('[data-media-output="settings"] .media-output-retry').click();
+   assert.equal(await page.locator('#cast-pipeline-row .media-output-retry').isVisible(),true);
+   await page.locator('#cast-pipeline-row .media-output-retry').click();
  }
  const playing=()=>page.waitForFunction(()=>{const v=state.nativeOutputPreview?.video();return state.data?.media_output?.status==='streaming'&&v?.currentTime>.05&&!v.paused&&!v.ended&&v.videoWidth>0;});
  await playing();

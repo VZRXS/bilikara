@@ -478,12 +478,12 @@ test('connection preserves physical output; the output switch reserves native ow
   await idle(page,'[data-cast-connect="one"]');
   assert.equal(await page.evaluate(()=>state.presentationSession.mode),'localDualScreen');
   await page.locator('#cast-close').click();
-  await page.locator('[data-media-output="settings"] .media-output-targets').click();
+  await page.locator('#cast-settings .media-output-targets').click();
   await page.waitForFunction(()=>!BilikaraMediaOutput.busy());
   assert.equal(await page.evaluate(()=>fixture.calls.length),1,'physical display must be closed explicitly before changing output');
   assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),dictionary.zh['mediaOutput.closeDisplay']);
   await page.evaluate(()=>fixture.finishPhysical());
-  await page.locator('[data-media-output="settings"] .media-output-targets').click();
+  await page.locator('#cast-settings .media-output-targets').click();
   await page.waitForFunction(()=>fixture.calls.some(c=>c.path==='/api/player/output'));
   assert.equal(await page.locator('#cast-open').isDisabled(),true,'connection actions cannot race pending output admission');
   assert.deepEqual(await page.evaluate(()=>fixture.calls.slice(-2)),[{native:'set_network_presentation',args:{active:true,generation:2}},{path:'/api/player/output',payload:{target:'purek',experimental:true}}]);
@@ -719,13 +719,14 @@ test('iOS shows one Manage entry and one active receiver name in its dialog', as
   const card = page.locator('#cast-settings');
   assert.equal(await card.getByRole('button',{name:dictionary.zh['cast.manage'],exact:true}).count(), 1);
   const connection=card.locator('.cast-heading #ktv-host-room-status');
-  const activity=card.locator('.cast-settings-card [data-media-output="settings"] .media-output-status');
-  assert.equal(await connection.isVisible(),true);
-  assert.equal(await connection.innerText(),dictionary.zh['cast.connected']);
+  const activity=card.locator('.media-output-status');
+  // One state at a time: what the output does replaces the plain connection.
+  assert.equal(await connection.isVisible(),false);
+  assert.equal(await card.locator('#cast-output-name').innerText(),'Living room');
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.streaming']);
   await page.evaluate(()=>fixture.update({media_output:{status:'error',last_error:'purek_output_codec'}}));
-  assert.equal(await connection.innerText(),dictionary.zh['cast.connected']);
+  assert.equal(await connection.isVisible(),false);
   assert.equal(await activity.isVisible(),true);
   assert.equal(await activity.innerText(),dictionary.zh['mediaOutput.status.error']);
   const error=card.locator('#cast-info .media-output-error');
@@ -1220,8 +1221,8 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   const page=await openManage(t,{language});
   // A usable decoder makes next's pipeline test action available in settings.
   await page.evaluate(()=>{window.BilikaraNativeOutput={decoderKind:()=>'mse'};render();});
-  const button=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
-  const line=page.locator('[data-media-output="settings"] .media-output-pipeline-check');
+  const button=page.locator('#cast-pipeline-row .media-output-pipeline-test');
+  const line=page.locator('#cast-pipeline-row .media-output-pipeline-check');
   assert.equal(await button.isVisible(),true);
   assert.equal(await line.isVisible(),false);
   const text=dictionary[language];
@@ -1229,7 +1230,7 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   assert.equal(await line.textContent(),text['mediaOutput.pipelineCheck.running']);
   assert.equal(await line.isVisible(),true);
   assert.equal(await line.evaluate(node=>getComputedStyle(node).color),
-    await page.locator('[data-media-output="settings"] .media-output-status').evaluate(node=>getComputedStyle(node).color));
+    await page.locator('#cast-settings .media-output-status').evaluate(node=>getComputedStyle(node).color));
   await page.evaluate(()=>fixture.update({cast:{pipeline_running:false,pipeline_result:{ok:true,first_byte:true,sample_b:'verified'}}}));
   assert.equal(await line.isVisible(),false);
   assert.equal(await page.evaluate(()=>fixture.messages.at(-1)),text['mediaOutput.pipelineCheck.passed']);
@@ -1260,7 +1261,7 @@ for(const language of ['zh','en','ja'])test(`pipeline test result reports the R1
   assert.equal(await button.isVisible(),true);
   assert.equal(await line.isVisible(),false);
   assert.equal(await line.textContent(),'');
-  assert.equal((await page.locator('[data-media-output="settings"]').innerText()).includes(text['cast.error.cast_cancelled']),false);
+  assert.equal((await page.locator('#cast-settings').innerText()).includes(text['cast.error.cast_cancelled']),false);
 });
 
 test('Host can confirm a scanned web handoff while casting without calling Pure K or replacing the output', async t => {
@@ -1362,7 +1363,7 @@ test('pipeline feedback distinguishes prerequisites, cancellation and failures, 
   });
   const result=page.locator('.media-output-pipeline-check');
   assert.equal(await result.innerText(),dictionary.en['mediaOutput.pipelineCheck.running']);
-  const stop=page.locator('[data-media-output="settings"] .media-output-pipeline-test');
+  const stop=page.locator('#cast-pipeline-row .media-output-pipeline-test');
   assert.equal(await stop.innerText(),dictionary.en['mediaOutput.pipelineStop']);
   assert.ok(await stop.evaluate(button=>button.offsetWidth<button.parentElement.clientWidth));
   const update=(running,result)=>page.evaluate(({running,result})=>fixture.update({cast:{pipeline_running:running,pipeline_result:result}}),{running,result});

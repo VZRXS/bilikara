@@ -9,6 +9,7 @@ import { chromium, webkit } from 'playwright';
 import { root } from './desktop_construction_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
 import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
+import { openCastMenu, openHostSettingControl } from './browser/host_tool_navigation.mjs';
 
 const qrcode = createRequire(import.meta.url)('../static/qrcode-generator.js');
 const unavailable = process.platform !== 'linux' && 'Linux browser layout evidence; native platform acceptance is separate';
@@ -66,12 +67,8 @@ async function settle(page) {
   });
 }
 
-async function openTools(page, platform) {
-  if (platform === 'desktop') await page.locator('#work-rail-tools').click();
-  else {
-    await page.locator('[data-android-page="my"]').click();
-  }
-  await page.locator('#ear-monitor-host-toggle').waitFor({ state: 'visible' });
+async function openPreferences(page) {
+  await openHostSettingControl(page, 'ear-monitor-host-toggle');
   await settle(page);
 }
 
@@ -86,7 +83,7 @@ async function openQuickSettings(page, platform) {
 }
 
 for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'android', 'ios']) {
-  test(`${engine.name()} ${platform} Tools routing preserves one set of controls and quick cache policy`, {
+  test(`${engine.name()} ${platform} casting menu and settings keep one set of controls and quick cache policy`, {
     skip: unavailable, timeout: 120000,
   }, async t => {
     const { page, host } = await open(t, engine, platform, platform === 'desktop'
@@ -95,36 +92,47 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
     page.on('request', request => {
       if (request.method() === 'POST') posts.push(new URL(request.url()).pathname);
     });
-    await openTools(page, platform);
+    await openCastMenu(page);
     assert.equal(await page.locator('#ktv-host-room-status').innerText(), await page.evaluate(() => t('mediaOutput.status.notConnected')));
-    assert.equal(await page.locator('[data-media-output="settings"] .media-output-status').isVisible(), false, 'the heading owns the ordinary disconnected summary');
-    const home = platform === 'desktop' ? 'host-workspace-tools' : 'android-my-page';
-    assert.deepEqual(await page.evaluate(() => ['cast-settings', 'ear-monitor-host-settings'].map(id =>
-      document.getElementById(id).closest('[data-host-workspace-panel], #android-my-page').id)), [home, home]);
+    assert.equal(await page.locator('#cast-settings .media-output-status').isVisible(), false, 'the heading owns the ordinary disconnected summary');
+    assert.equal(await page.evaluate(() => document.getElementById('cast-settings').parentElement.id), 'presentation-settings-panel');
+    assert.equal(await page.evaluate(() => document.getElementById('ear-monitor-host-settings')
+      .closest('[data-host-workspace-panel]').id), 'host-workspace-settings');
+    assert.equal(await page.locator('.work-rail-label').evaluateAll(labels => labels.length), 6, 'no separate tools page');
     if (platform !== 'desktop') {
       assert.equal(await page.locator('#android-host-dock [data-android-page]').count(), 5);
       assert.equal(await page.evaluate(() => {
         const body = document.getElementById('android-my-scroll');
         return [...body.children].filter(node => node.matches('.android-my-card, .settings-section, #android-open-settings'))
           .map(node => node.id).join(',');
-      }), 'android-settings-slot,android-account-slot,cast-settings,ear-monitor-host-settings,android-open-settings',
-      'phone My orders runtime/account content, tools, then one Settings entry');
+      }), 'android-settings-slot,android-account-slot,android-open-settings',
+      'phone My orders runtime/account content, then one Settings entry');
     }
     const layouts = platform === 'desktop'
       ? [{ width: 1440, height: 900 }, { width: 700, height: 600 }]
       : [{ width: 393, height: 844 }, { width: 360, height: 640 }];
     for (const viewport of layouts) {
       await page.setViewportSize(viewport);
-      if (platform === 'desktop') await page.locator('#work-rail-tools').click();
-      await settle(page);
       for (const theme of ['light', 'dark', 'blue']) {
         await page.evaluate(theme => applyTheme(theme), theme);
-        await settle(page);
+        await openCastMenu(page);
+        const menu = await page.evaluate(() => {
+          const box = id => document.getElementById(id).getBoundingClientRect();
+          const panel = box('presentation-settings-panel'), toggle = box('presentation-settings-toggle'), peer = box('remote-mini-trigger');
+          return { inside: panel.left >= 0 && panel.right <= innerWidth + 1 && panel.bottom <= innerHeight + 1,
+            peerHeight: Math.abs(toggle.height - peer.height), iconOnly: toggle.width < 50 ? Math.abs(toggle.width - peer.width) : 0,
+            dots: document.querySelectorAll('.presentation-state-dot').length,
+            state: document.getElementById('cast-output-icon').dataset.outputState };
+        });
+        assert.deepEqual(menu, { inside: true, peerHeight: 0, iconOnly: 0, dots: 0, state: 'off' }, JSON.stringify(menu));
+        await page.screenshot({ path: path.join(evidence, `${engine.name()}-${platform}-${viewport.width}-${theme}-cast-menu.png`) });
+        await openPreferences(page);
+        await page.locator('#cast-preferences').scrollIntoViewIfNeeded();
         const geometry = await page.evaluate(() => {
-          const section = document.getElementById('cast-settings');
+          const section = document.getElementById('cast-preferences');
           const heading = section.querySelector('.settings-section-heading').getBoundingClientRect();
           const card = section.querySelector('.settings-section-card').getBoundingClientRect();
-          const panel = section.closest('[data-host-workspace-panel], #android-my-page');
+          const panel = section.closest('[data-host-workspace-panel]');
           return { overflow: document.documentElement.scrollWidth - innerWidth,
             titleBeforeCard: heading.bottom <= card.top + 1,
             cardInside: card.left >= 0 && card.right <= innerWidth + 1,
@@ -139,24 +147,22 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
         if (platform === 'desktop') {
           await page.locator('#work-rail-settings').scrollIntoViewIfNeeded();
           const chrome = await page.evaluate(() => {
-            const tools=document.getElementById('work-rail-tools'),settings=document.getElementById('work-rail-settings');
-            const rail=tools.parentElement, railBounds=rail.getBoundingClientRect();
-            const a=tools.getBoundingClientRect(),b=settings.getBoundingClientRect();
-            const gap=parseFloat(getComputedStyle(rail).rowGap)||0;
+            const settings=document.getElementById('work-rail-settings'),users=document.getElementById('work-rail-users');
+            const railBounds=settings.parentElement.getBoundingClientRect();
+            const a=users.getBoundingClientRect(),b=settings.getBoundingClientRect();
             const link=document.getElementById('project-link'),logo=document.querySelector('.host-brand h1');
             const c=link.getBoundingClientRect(),d=logo.getBoundingClientRect();
-            return {adjacent:Math.abs(b.top-a.bottom-gap)<1,ordered:Boolean(tools.compareDocumentPosition(settings)&Node.DOCUMENT_POSITION_FOLLOWING),
-              reachable:a.top>=railBounds.top-1&&b.bottom<=railBounds.bottom+1,
-              gap,toolsBottom:a.bottom,settingsTop:b.top,
+            return {below:b.top>=a.bottom-1,atEnd:Math.abs(railBounds.bottom-b.bottom)<24,
+              reachable:b.bottom<=railBounds.bottom+1,
               linkCenterDelta:c.top+c.height/2-d.top-d.height/2,
               linkFits:c.left>=0&&c.right<=innerWidth,
               logoColor:getComputedStyle(logo).color,linkColor:getComputedStyle(link).color};
           });
-          assert.ok(chrome.adjacent&&chrome.ordered&&chrome.reachable,'Tools and Settings form one reachable bottom rail group: '+JSON.stringify(chrome));
+          assert.ok(chrome.below&&chrome.atEnd&&chrome.reachable,'Settings keeps the lower end of the rail: '+JSON.stringify(chrome));
           assert.ok(chrome.linkFits&&Math.abs(chrome.linkCenterDelta)<=3,'repository entry has an optically centered lockup: '+JSON.stringify(chrome));
           assert.notEqual(chrome.logoColor,chrome.linkColor,'repository link retains secondary emphasis');
         }
-        await page.screenshot({ path: path.join(evidence, `${engine.name()}-${platform}-${viewport.width}-${theme}-tools.png`) });
+        await page.screenshot({ path: path.join(evidence, `${engine.name()}-${platform}-${viewport.width}-${theme}-preferences.png`) });
       }
     }
     // The moved switch still writes once through the existing Rust-owned API.
@@ -220,32 +226,29 @@ for (const engine of [chromium, webkit]) for (const platform of ['desktop', 'and
     if (platform === 'desktop') {
       await page.locator('#work-rail-users').focus();
       await page.keyboard.press('ArrowDown');
-      assert.equal(await page.evaluate(() => document.activeElement.id), 'work-rail-tools');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'work-rail-settings');
       await page.keyboard.press('Enter');
       await settle(page);
-      assert.equal(await page.locator('#work-rail-tools').getAttribute('aria-selected'), 'true');
-      assert.equal(await page.locator('#host-workspace-region').getAttribute('aria-labelledby'), 'work-rail-tools');
+      assert.equal(await page.locator('#work-rail-settings').getAttribute('aria-selected'), 'true');
+      assert.equal(await page.locator('#host-workspace-region').getAttribute('aria-labelledby'), 'work-rail-settings');
     } else {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
-      await page.locator('#work-rail-tools').click();
-      assert.equal(await page.locator('#host-device-tools #ear-monitor-host-settings').count(), 1);
+      await openPreferences(page);
       await page.locator('#ear-monitor-host-toggle').focus();
       await page.setViewportSize({ width: 393, height: 844 });
       await page.waitForFunction(() => BilikaraHostLayout.isPortrait());
-      await page.locator('#android-my-page #ear-monitor-host-toggle').waitFor({ state: 'visible' });
+      await page.locator('#ear-monitor-host-toggle').waitFor({ state: 'visible' });
       assert.equal(await page.evaluate(() => navigationNodes.every(node => node === document.getElementById(node.id))), true);
       assert.equal(await page.locator('#android-host-dock [aria-current="page"]').getAttribute('data-android-page'), 'my');
       assert.equal(await page.evaluate(() => document.activeElement.id), 'ear-monitor-host-toggle');
-      assert.equal(await page.locator('#host-workspace-tools').evaluate(panel => panel.hidden && panel.inert), true);
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.waitForFunction(() => !BilikaraHostLayout.isPortrait());
-      assert.equal(await page.locator('#work-rail-tools').getAttribute('aria-selected'), 'true');
+      assert.equal(await page.locator('#work-rail-settings').getAttribute('aria-selected'), 'true');
       assert.deepEqual(await page.evaluate(() => ({
         active: document.activeElement.id,
         visible: !document.activeElement.closest('[hidden], [inert]'),
-        settingsHidden: document.getElementById('host-workspace-settings').hidden && document.getElementById('host-workspace-settings').inert,
-      })), { active: 'ear-monitor-host-toggle', visible: true, settingsHidden: true });
+      })), { active: 'ear-monitor-host-toggle', visible: true });
     }
   });
 }

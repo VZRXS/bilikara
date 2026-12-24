@@ -1,4 +1,4 @@
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openCastMenu} from './browser/host_tool_navigation.mjs';
 // Driven by the Rust test host_find_devices_lists_unpaired_dpsplayer_for_scan_authorization:
 // a real native Host serving the production pages, real Rust discovery, and a
 // loopback receiver that refuses its description like an unpaired DpsPlayer.
@@ -22,7 +22,7 @@ try{
     .catch(async error=>{throw new Error('Host page never received its purek snapshot: '+await describe(),{cause:error});});
   assert.equal(await page.evaluate(()=>state.data.cast),undefined);
 
-  await openHostDeviceTools(page);
+  await openCastMenu(page);
   await page.locator('#cast-open').click();
   await page.locator('#cast-modal:not(.hidden)').waitFor({timeout:10000});
   assert.equal(await page.locator('[data-cast-gated]').count(),0);

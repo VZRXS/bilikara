@@ -15,7 +15,7 @@ import {chromium} from 'playwright';
 import {root, runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
-import {openHostDeviceTools} from './browser/host_tool_navigation.mjs';
+import {openCastMenu} from './browser/host_tool_navigation.mjs';
 import {settledRequests} from './browser/page_requests.mjs';
 
 const skip = process.platform !== 'linux' && !process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY
@@ -163,7 +163,7 @@ async function open(t, role, {phone = false, clock = false} = {}) {
   return {host, page, mock};
 }
 
-const card = page => page.locator('[data-media-output="settings"]');
+const card = page => page.locator('#cast-settings');
 const room = page => page.locator('[data-media-output="room"]');
 const binding = page => page.evaluate(() => structuredClone(state.data.cast.handoff_binding));
 const outputBusy = page => page.evaluate(() => BilikaraMediaOutput.busy());
@@ -184,7 +184,7 @@ async function labelsRestored(page) {
 }
 const toastIs = (page, message) => page.waitForFunction(message => document.getElementById('app-toast').textContent === message, message);
 async function tools(page) {
-  await openHostDeviceTools(page);
+  await openCastMenu(page);
   await page.locator('#cast-settings').scrollIntoViewIfNeeded();
 }
 
@@ -205,7 +205,7 @@ test('CAST-HANDOFF frontend: Host yields explicitly with a busy guard, and only 
   const sent = await binding(page);
   assert.deepEqual(Object.keys(sent).sort(), [...BINDING_FIELDS].sort());
   await yieldButton.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-yield')?.getAttribute('aria-busy') === 'true');
+  await page.waitForFunction(() => document.querySelector('#cast-settings .media-output-yield')?.getAttribute('aria-busy') === 'true');
   assert.equal(await yieldButton.isDisabled(), true, 'disabled immediately');
   // Both Host entries share the guard.
   assert.equal(await room(page).locator('.media-output-yield').evaluate(n => n.disabled), true, 'the dialog entry is blocked too');
@@ -265,7 +265,7 @@ test('CAST-HANDOFF frontend: Host yields explicitly with a busy guard, and only 
   // Confirming the yield from foreign posts the current binding and waits.
   const foreignBinding = await binding(page);
   await yieldButton.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-yield')?.getAttribute('aria-busy') === 'true');
+  await page.waitForFunction(() => document.querySelector('#cast-settings .media-output-yield')?.getAttribute('aria-busy') === 'true');
   assert.deepEqual(mock.posts.at(-1), {path: '/api/cast/yield', body: foreignBinding});
   assert.notDeepEqual(foreignBinding, sent, 'each request carries its own binding');
   await page.waitForTimeout(200);
@@ -277,7 +277,7 @@ test('CAST-HANDOFF frontend: Host yields explicitly with a busy guard, and only 
   await busyFree(page);
   const resumeBinding = await binding(page);
   await resume.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-resume')?.getAttribute('aria-busy') === 'true');
+  await page.waitForFunction(() => document.querySelector('#cast-settings .media-output-resume')?.getAttribute('aria-busy') === 'true');
   assert.deepEqual(mock.posts.at(-1), {path: '/api/cast/resume', body: resumeBinding});
   await page.evaluate(() => publish({state: 'resuming'}));
   await page.evaluate(() => publish({state: 'active', can_yield: true}));
@@ -297,7 +297,7 @@ test('CAST-HANDOFF frontend: Host binds the wait to its request: early, unrelate
   // 1. The progress snapshot arrives before the accepted reply.
   let release; mock.gate = new Promise(resolve => { release = resolve; });
   await yieldButton.click();
-  await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-yield')?.getAttribute('aria-busy') === 'true');
+  await page.waitForFunction(() => document.querySelector('#cast-settings .media-output-yield')?.getAttribute('aria-busy') === 'true');
   await page.evaluate(() => publish({state: 'yielded', can_resume: true}));
   release(); mock.gate = null;
   await page.waitForFunction(() => !BilikaraMediaOutput.busy(), null, {timeout: 2000});
@@ -335,7 +335,7 @@ test('CAST-HANDOFF frontend: Host binds the wait to its request: early, unrelate
     let release; if (early) mock.gate = new Promise(resolve => { release = resolve; });
     const count = mock.replied;
     await resume.click();
-    await page.waitForFunction(() => document.querySelector('[data-media-output="settings"] .media-output-resume')?.getAttribute('aria-busy') === 'true');
+    await page.waitForFunction(() => document.querySelector('#cast-settings .media-output-resume')?.getAttribute('aria-busy') === 'true');
     if (early) {
       // The repeated failure arrives before the accepted reply.
       await page.evaluate(failed => publish(failed, {connection_id: 'conn-2', room_generation: 4, bump: 2}), failed);
@@ -474,7 +474,7 @@ test('CAST-HANDOFF frontend: Remote shows the state read-only and offers no play
 test('CAST-HANDOFF frontend: an omitted handoff field on a casting Host leaves the group unchanged', {skip, timeout: 180000}, async t => {
   const {page} = await open(t, 'host');
   await page.evaluate(() => publish(undefined));
-  await openHostDeviceTools(page);
+  await openCastMenu(page);
   const group = card(page);
   assert.equal(await page.evaluate(() => state.data.media_output.target), 'purek');
   assert.equal(await group.locator('.media-output-handoff').isVisible(), false);

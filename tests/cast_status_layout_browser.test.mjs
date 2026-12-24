@@ -1,5 +1,5 @@
-// Actual Rust HTTP/SSE Host. The console cast status row lives inside the
-// player heading; its appearance must re-measure the persistent stage at once.
+// Actual Rust HTTP/SSE Host. The line about an output that needs attention is in
+// the player heading; its appearance must re-measure the persistent stage at once.
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -13,7 +13,7 @@ import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 let alpha;
 before(async () => { if (process.platform === 'linux') alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout: 300000});
 
-test('desktop cast status row and DLNA switch re-measure the stage without a page switch', {
+test('desktop cast notice re-measures the stage without a page switch', {
   skip: process.platform !== 'linux' && 'Linux rendered browser evidence', timeout: 180000,
 }, async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'bilikara-cast-status-layout-'));
@@ -51,7 +51,7 @@ test('desktop cast status row and DLNA switch re-measure the stage without a pag
   }, output);
   const sample = () => page.evaluate(() => {
     const rect = n => { const r = n.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom)}; };
-    const tray = elements.stageControlTray, console = document.querySelector('[data-media-output="console"]');
+    const tray = elements.stageControlTray, console = document.querySelector('[data-media-output-notice]');
     return {columns: document.documentElement.dataset.hostColumns, layout: elements.appShell.dataset.stageControlsLayout,
       mode: elements.appShell.dataset.stageMode, open: state.stageControlTrayOpen,
       frameVar: elements.playerPanel.style.getPropertyValue('--stage-frame-block-size'),
@@ -115,7 +115,9 @@ test('desktop cast status row and DLNA switch re-measure the stage without a pag
       await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'waiting', waiting_reason: 'song'});
       await check(`${width}x${height} ${theme} connected`, true, expected);
       await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'streaming'});
-      await check(`${width}x${height} ${theme} status text changed`, true, expected);
+      await check(`${width}x${height} ${theme} playing needs no notice`, false, expected);
+      await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'error', last_error: 'purek_output_codec'});
+      await check(`${width}x${height} ${theme} failure`, true, expected);
       await cast(null);
       await check(`${width}x${height} ${theme} disconnected`, false, expected);
     }

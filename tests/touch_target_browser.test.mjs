@@ -111,8 +111,9 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} phone Host compa
   const go = name => page.evaluate(name => document.querySelector(`[data-android-page="${name}"]`).click(), name);
   balanced(await page.evaluate(headingRoom, ['#av-sync-panel', '#volume-panel', '#key-shift-panel'].map(panel => panel + ' .cache-advanced-label-row')));
   await go('queue'); await reach('#next-button', 30); await reach('#open-rating-button', 30); await readable('.android-page-tabs > [aria-pressed="true"]'); await readable('.audio-variant-button.active, .android-page-tabs > [aria-pressed="false"]');
-  await go('my'); await reach('#runtime-playback-preferences', 30); await reach('#cache-clear-button', 30); await reach('#cast-open', 30); await reach('#bbdown-login-button', 30);
-  balanced(await page.evaluate(headingRoom, ['#cast-settings > .settings-section-heading']));
+  await go('my'); await reach('#runtime-playback-preferences', 30); await reach('#cache-clear-button', 30); await reach('#bbdown-login-button', 30);
+  await go('playback'); await page.locator('#presentation-settings-toggle').tap(); await reach('.cast-menu-tools button', 30);
+  await page.locator('#presentation-settings-toggle').tap(); await go('my');
   await page.evaluate(() => document.querySelector('#android-open-settings').click());
   await reach('#language-switch .mode-button', 32, true); await reach('#theme-switch .mode-button', 32, true);
   assert.deepEqual(await page.evaluate(circles), {plain: [32, 32, 32], enlarged: true});

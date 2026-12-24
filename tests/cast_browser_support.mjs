@@ -7,7 +7,8 @@ import {chromium} from 'playwright';
 export const read=name=>readFileSync(new URL(`../static/${name}`,import.meta.url),'utf8');
 export const dictionary=JSON.parse(read('i18n.json')).languages;
 const html=read('index.html');
-const settings=html.slice(html.indexOf('<section class="settings-section cast-settings"'),html.indexOf('</section>',html.indexOf('id="cast-settings"'))+10);
+const section=id=>html.slice(html.lastIndexOf('<section',html.indexOf(`id="${id}"`)),html.indexOf('</section>',html.indexOf(`id="${id}"`))+10);
+const settings=section('cast-settings')+section('cast-preferences');
 const modal=html.slice(html.indexOf('<div class="selection-modal hidden" id="cast-modal"'),html.indexOf('<script src="/part-selector.js"'));
 export function appSection(start,end){const app=read('app.js'),a=app.indexOf(start),b=app.indexOf(end,a);assert.ok(a>=0&&b>a,start);return app.slice(a,b);}
 
@@ -105,6 +106,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
   await page.addScriptTag({content:read('ktv-scanner.js')});
   if(!realScanner)await page.evaluate(()=>{window.BilikaraKtvScanner={...BilikaraKtvScanner,surface:fixtureScannerSurface};});
   await page.addScriptTag({content:appSection('function recordHostDiagnosticError(', 'function setAppMessage(')});
+  await page.addScriptTag({content:appSection('function syncCastPreferences()','function renderEarMonitorHostSetting()')});
   await page.addScriptTag({content:read('cast-ui.js')});
   await page.evaluate(language=>{fixture.language(language);render();},language);
   await page.locator('#cast-open').click();

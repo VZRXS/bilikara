@@ -123,15 +123,6 @@
     head.before(anchor);
     return {head, anchor, view: head.parentElement.dataset.requestPanel};
   });
-  // One live set of device controls: desktop owns a Tools workspace; phone
-  // My places the same sections after runtime controls and before Settings.
-  const deviceSections = Array.from(byId("host-device-tools").children, section => {
-    const anchor = document.createComment("desktop device section position");
-    section.before(anchor);
-    return { section, anchor };
-  });
-  const phoneToolsAnchor = document.createComment("phone device tools position");
-  byId("android-open-settings").before(phoneToolsAnchor);
   const cacheSettings = byId("cache-settings");
   const cacheAnchor = document.createComment("desktop cache settings position");
   cacheSettings.before(cacheAnchor);
@@ -493,11 +484,11 @@
     if (target === "request") requestView = workspace;
     if (!portrait) {
       page = target;
-      settings = target === "my" && workspace !== "tools";
+      settings = target === "my";
       saveRoute(true);
       return;
     }
-    navigate(target, {openSettings: target === "my" && workspace !== "tools"});
+    navigate(target, {openSettings: target === "my"});
   }
 
   // Android phone page titles: when the space beside the actions and complete
@@ -636,7 +627,6 @@
     if (root.dataset.hostLayout && next === portrait) return;
     if (state.requestWorkspaceExpansion) closeExpandedRequestWorkspace({ restoreFocus: false });
     const focused = document.activeElement;
-    const focusedDeviceSection = deviceSections.some(entry => entry.section.contains(focused));
     const selection = focused && typeof focused.selectionStart === "number"
       ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
     const scrolls = Array.from(document.querySelectorAll(".host-workspace-panel, .settings-workspace-body, #cache-panel, .android-my-scroll"))
@@ -664,7 +654,6 @@
       for (const property of ["position", "left", "right", "top"]) {
         elements.cachePanel.style.removeProperty(property);
       }
-      phoneToolsAnchor.after(...deviceSections.map(entry => entry.section));
       byId("android-settings-slot").append(cacheSettings);
       byId("android-account-slot").append(account);
       byId("android-account-heading").append(accountStatus);
@@ -680,10 +669,6 @@
       for (const entry of contextualHeads) entry.anchor.after(entry.head);
       sharedRequestTabs.hidden = false;
       requestTabsAnchor.after(sharedRequestTabs);
-      for (const entry of deviceSections) entry.anchor.after(entry.section);
-      // A focused device control moves from phone My back into Tools.
-      // Reveal its new parent before restoring focus; do not focus a hidden tree.
-      if (focusedDeviceSection) activateHostWorkspace("tools", {inputOrigin: "host-navigation"});
       cacheAnchor.after(cacheSettings);
       accountAnchor.after(account);
       accountStatusAnchor.after(accountStatus);

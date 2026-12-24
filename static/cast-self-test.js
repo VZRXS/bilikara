@@ -102,7 +102,8 @@
     }
     function close() { if (!current().running && !buttons.size) {
       dialog.close(); countdown();
-      const target = [opener, document.getElementById('cast-close'), document.getElementById('cast-open')]
+      const target = [opener, document.getElementById('cast-close'), document.getElementById('cast-open'),
+        document.getElementById('presentation-settings-toggle')]
         .find(node => node?.getClientRects().length && !node.disabled);
       target?.focus();
     } }
