@@ -67,7 +67,9 @@
       gesture = null; stopAnimation(); suppressUntil = 0; suppressTarget = null;
     }
     function valid() { return gesture && !blocked(root) && allowed() && gesture.signature === signature(); }
-    function start(x, y, target, id) {
+    // When the finger moved, not when a busy page came round to handling it.
+    const time = event => event.timeStamp || performance.now();
+    function start(x, y, target, id, event) {
       cancel();
       // Fixed chrome is an exclusion, never an alternate content origin.
       // Reject it before creating a candidate, preview or click guard.
@@ -77,7 +79,7 @@
       if (leaves.length < 2 || !leaves.some(leaf => leaf.key === key)) return;
       const node = panel();
       if (!node || !node.contains(target)) return;
-      gesture = {x, y, id, lastX: x, lastY: y, started: performance.now(), axis: "", node,
+      gesture = {x, y, id, lastX: x, lastY: y, started: time(event), axis: "", node,
         clickTarget: target.closest('button,input,textarea,a') || target,
         transform: node.style.transform, signature: signature(), width: node.getBoundingClientRect().width};
     }
@@ -96,11 +98,11 @@
       // requests, route changes or selected-pill changes during preview.
       if (!reduced()) gesture.node.style.transform = `translateX(${Math.max(-28, Math.min(28, dx * (next ? .12 : .035)))}px)`;
     }
-    function finish() {
+    function finish(event) {
       if (!gesture) return;
       if (!valid()) { cancel(); return; }
       const active = gesture, dx = active.lastX - active.x;
-      const next = completed(dx, active.width, performance.now() - active.started, active.axis)
+      const next = completed(dx, active.width, time(event) - active.started, active.axis)
         ? neighbor(tree(), current(), dx < 0 ? 1 : -1) : null;
       active.node.style.transform = active.transform;
       active.release?.();
@@ -139,7 +141,7 @@
     if ('ontouchstart' in window) {
       on(root, 'touchstart', event => {
         if (event.touches.length !== 1) { cancel(); return; }
-        const touch = event.touches[0];start(touch.clientX, touch.clientY, event.target, touch.identifier);
+        const touch = event.touches[0];start(touch.clientX, touch.clientY, event.target, touch.identifier, event);
       }, {passive: true});
       on(root, 'touchmove', event => {
         if (event.touches.length !== 1) {cancel();return;}
@@ -150,10 +152,10 @@
     } else {
       on(root, 'pointerdown', event => {
         if (!event.isPrimary || event.button !== 0 || !['touch', 'pen'].includes(event.pointerType)) { cancel(); return; }
-        start(event.clientX, event.clientY, event.target, event.pointerId);
+        start(event.clientX, event.clientY, event.target, event.pointerId, event);
       });
       on(window, 'pointermove', event => {if(gesture?.id === event.pointerId) move(event.clientX,event.clientY,event);}, {passive:false});
-      on(window, 'pointerup', event => {if(gesture?.id === event.pointerId) finish();});
+      on(window, 'pointerup', event => {if(gesture?.id === event.pointerId) finish(event);});
       on(window, 'pointercancel', cancel);
     }
     on(root, 'click', event => {
