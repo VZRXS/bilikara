@@ -43,7 +43,7 @@ Host 从登录凭据读取 `DedeUserID`，取得 nav 结果时同时检查 `data
 
 Host 的 K 歌统计可以选“本账号”：从云端恢复的演唱，加上这台设备还没上传的。未登录时不显示“本账号”，只有本机统计，原因在标题旁的帮助里。它只读 Host 已保存的同步记录，不发送新请求，断网和重启后仍可看。“本机”照旧统计这台设备的历史，两个范围会重叠，不相加。Remote 只有“本机”的统计。
 
-- 快照的 `capabilities.account_history` 只给 Host。`status` 是 `signedOut`、`disabled`、`unconfigured`、`conflict`、`pending`、`retry`、`deleting` 或 `ready`；`account: true` 才能读取。从未恢复过的账号不可读，不显示为 0。
+- 快照的 `capabilities.account_history` 只给 Host。`status` 是 `signedOut`、`expired`（登录已过期，重新扫码后恢复）、`disabled`、`unconfigured`、`conflict`、`pending`、`retry`、`deleting` 或 `ready`；`account: true` 才能读取。从未恢复过的账号不可读，不显示为 0。
 - `GET /api/stats/summary?scope=account&range=all|30d&access_revision=…`，可加 `singer`。`singer` 用应答里 `profiles` 的 `handle`；应答不含 UID 和同步用的点歌者 ID。
 - `access_revision` 随登录、同步开关和 Host 重启变化；`account_revision` 随显示的记录变化。两者只比较是否相同，与快照不同的应答要丢弃。
 - 计算规则与“本机”相同。记录只有结束时间，所以按结束时间统计，`totals.sessions` 为 `null`。`records.capped` 表示已达 10,000 条，只含最近的演唱。

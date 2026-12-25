@@ -20,6 +20,11 @@
       "status": "conflict",
       "access_revision": "71"
     },
+    "expired": {
+      "account": false,
+      "status": "expired",
+      "access_revision": "71"
+    },
     "restoring": {
       "account": false,
       "status": "pending",

@@ -329,8 +329,18 @@ fn unreadable_accounts_name_their_reason_instead_of_a_zero() {
         s.status = "ready".into();
     });
     assert_eq!(read(&app, &id, &q)["totals"]["plays"], 0);
-    for status in ["signedOut", "conflict", "disabled", "unconfigured"] {
+    for status in [
+        "expired",
+        "signedOut",
+        "conflict",
+        "disabled",
+        "unconfigured",
+    ] {
         change(&mut app, |s| match status {
+            "expired" => {
+                s.login_expired = true;
+                s.generation += 1;
+            }
             "disabled" => {
                 s.login(Some("42".into()), "ready");
                 s.account_mut().unwrap().disable();

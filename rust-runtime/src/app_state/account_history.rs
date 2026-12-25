@@ -54,8 +54,11 @@ impl AppState {
         let label = sync.label();
         let deleting = account.and_then(|a| a.pending_delete.as_deref());
         let status = match label {
-            "disabled" => "disabled",
             "unconfigured" => "unconfigured",
+            // The label calls it signed out, but the reader still has an account
+            // and learns what brings it back.
+            _ if sync.login_expired => "expired",
+            "disabled" => "disabled",
             "conflict" => "conflict",
             "signedOut" => "signedOut",
             _ if deleting.is_some() => "deleting",
@@ -70,7 +73,7 @@ impl AppState {
             deleting != Some("")
                 && !matches!(
                     status,
-                    "disabled" | "unconfigured" | "conflict" | "signedOut"
+                    "disabled" | "unconfigured" | "conflict" | "signedOut" | "expired"
                 )
                 // Before the first restore an empty account proves nothing.
                 && (status == "ready"

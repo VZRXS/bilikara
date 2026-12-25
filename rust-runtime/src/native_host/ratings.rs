@@ -29,6 +29,14 @@ pub(super) struct Submission {
 }
 
 impl RatingLedger {
+    /// Somebody's rating of this performance is on its way or was accepted.
+    fn taken(&self, generation: u64, play: &str) -> bool {
+        self.generation == generation
+            && self
+                .entries
+                .iter()
+                .any(|entry| entry.play == play && !matches!(entry.status, "failed" | "discarded"))
+    }
     fn reserve(
         &mut self,
         generation: u64,
@@ -124,10 +132,34 @@ pub(super) fn prepare(
     identity: &Identity,
     body: &Value,
 ) -> Result<Option<Submission>, ApiError> {
-    let user = app.native_requester(identity, body["session_user_name"].as_str().unwrap_or(""))?;
+    let mut user =
+        app.native_requester(identity, body["session_user_name"].as_str().unwrap_or(""))?;
     let snapshot = app.native_core_snapshot()?;
     if !snapshot.session_users.contains(&user) {
         return Err(ApiError::new(403, "identity_required", "请先登记点歌人"));
+    }
+    // Five stars that no person gave: every phone sends them for a song that
+    // nobody rated. One performance counts once, for its singer. A rating by
+    // hand, of anybody, takes their place.
+    if body["automatic"] == true {
+        let play = body["play_id"].as_str().unwrap_or("");
+        let Some(song) = snapshot
+            .session_played
+            .iter()
+            .find(|song| song.item_id == play && song.threshold_reached)
+        else {
+            return Ok(None);
+        };
+        if app
+            .native()
+            .ratings
+            .taken(snapshot.session_generation, play)
+        {
+            return Ok(None);
+        }
+        if snapshot.session_users.contains(&song.requester_name) {
+            user = song.requester_name.clone();
+        }
     }
     let user_id = snapshot
         .session_user_entries
@@ -542,6 +574,69 @@ mod tests {
             "accepted"
         );
         assert!(prepare(&mut app, &host, &body).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_performance_nobody_rated_is_uploaded_once_for_its_singer() {
+        let phones = |app: &mut AppState| {
+            for name in ["Bob", "Carol"] {
+                app.native_execute(crate::AppStateRequest::AddSessionUser {
+                    schema_version: 1,
+                    name: name.into(),
+                    now: 2.5,
+                })
+                .unwrap();
+            }
+        };
+        let automatic = |name: &str| json!({"session_user_name":name,"play_id":"current","bvid":"BV1z84y1p7oS","score":5,"automatic":true});
+        let (mut app, host, _) = waiting_fixture();
+        phones(&mut app);
+        assert!(
+            prepare(&mut app, &host, &automatic("Bob"))
+                .unwrap()
+                .is_none()
+        );
+        observe(&mut app, 60.0);
+        let first = prepare(&mut app, &host, &automatic("Bob"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.payload["session_user_name"], "Alice");
+        assert!(
+            prepare(&mut app, &host, &automatic("Carol"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            prepare(&mut app, &host, &automatic("Alice"))
+                .unwrap()
+                .is_none()
+        );
+        // It never arrived: the next phone may bring it.
+        finish(&mut app, &first, false);
+        let second = prepare(&mut app, &host, &automatic("Carol"))
+            .unwrap()
+            .unwrap();
+        finish(&mut app, &second, true);
+        assert!(
+            prepare(&mut app, &host, &automatic("Bob"))
+                .unwrap()
+                .is_none()
+        );
+
+        let (mut app, host, mut body) = waiting_fixture();
+        phones(&mut app);
+        observe(&mut app, 60.0);
+        body["session_user_name"] = json!("Bob");
+        let by_hand = prepare(&mut app, &host, &body).unwrap().unwrap();
+        assert_eq!(by_hand.payload["session_user_name"], "Bob");
+        assert!(
+            prepare(&mut app, &host, &automatic("Carol"))
+                .unwrap()
+                .is_none()
+        );
+        // Everybody may still rate by hand.
+        body["session_user_name"] = json!("Carol");
+        assert!(prepare(&mut app, &host, &body).unwrap().is_some());
     }
 
     #[test]

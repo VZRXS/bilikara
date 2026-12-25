@@ -259,6 +259,7 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
       case "disabled": return [tr("account.whyOff")];
       case "pending": return [tr("account.whyRestoring"), tr("account.restoring")];
       case "conflict": return [tr("account.whyConflict"), tr("account.conflict")];
+      case "expired": return [tr("account.whyExpired"), tr("account.expired")];
       case "retry": return [tr("account.whyOffline"), tr("account.cannotSync")];
       case "deleting": return [tr(part ? "account.whyDeleting" : "account.whyClearing"), tr(part ? "account.deleting" : "account.deletingAll")];
       default: return [tr("account.unavailable")];
@@ -524,7 +525,8 @@ function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo
     const before = anchor && anchor.getBoundingClientRect().top;
     const old = body.querySelectorAll(NAMES), now = cards.content.querySelectorAll(NAMES);
     if (old.length !== now.length) { paint({again:true}); return; }
-    now.forEach((n, i) => { if (old[i].textContent !== n.textContent) old[i].textContent = n.textContent; });
+    // The children, not the text: the night card counts its songs on a line of their own.
+    now.forEach((n, i) => { if (old[i].textContent !== n.textContent) old[i].replaceChildren(...n.childNodes); });
     const owner = cards.content.querySelector(".owner"), image = cards.content.querySelector(".cover img");
     if (owner && !body.querySelector(".owner")) body.querySelector(".song-title").after(owner);
     if (image && !body.querySelector(".cover img")) body.querySelector(".cover").append(image);

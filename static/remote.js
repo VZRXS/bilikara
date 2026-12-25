@@ -2961,8 +2961,23 @@ function flushPendingAutoRating(playId, itemData) {
     ratingLog("flush: skipping " + playId + " (user already rated)");
     return;
   }
+  submitAutomaticRating(playId, pending.item);
+}
+
+// Five stars for a song nobody rated. Every phone sends them; the Host takes one
+// per performance, for its singer, and none when somebody rated it by hand. A
+// phone in a public room leaves it to the others. Nobody asked for it, so a
+// failure is not reported.
+function submitAutomaticRating(playId, item) {
+  const bvid = String(item?.bvid || "").trim();
+  if (!bvid || window.BilikaraRemoteTransport?.mode === "internet") return;
   ratingLog("flush: submitting auto score=5 for " + playId);
-  submitSongRating(pending.item, 5);
+  fetch("/api/rating/submit", {
+    method: "POST",
+    headers: clientHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ session_user_name: ratingSubmissionUserName(item), play_id: playId, bvid, score: 5, automatic: true }),
+    keepalive: true,
+  }).catch((error) => console.warn("Automatic rating failed:", error));
 }
 
 function flushAllPendingAutoRatings() {

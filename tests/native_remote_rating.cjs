@@ -67,11 +67,12 @@ const vm = require('node:vm');
     vm.runInContext(source.slice(source.indexOf('function flushPendingAutoRating('),source.indexOf('function flushAllPendingAutoRatings(')), context);
     const before=calls;
     context.flushPendingAutoRating('played',{item});assert.equal(calls,before);
-    state.ratingSubmittedKeys.clear();
+    state.ratingSubmittedKeys.clear();context.window={BilikaraRemoteTransport:{mode:'lan'}};
     context.flushPendingAutoRating('played',{item});assert.equal(calls,before+1);assert.equal(payload.score,5);
-    context.flushPendingAutoRating('played',{item});assert.equal(calls,before+1);
-    resolve({ok:true,json:async()=>({ok:true,data:{success:true}})});await tick();
-    assert.equal(state.ratingSubmittedKeys.size,1);
+    assert.equal(payload.automatic,true,'The Host counts one of these per performance');
+    resolve({ok:true,json:async()=>({ok:true,data:{success:true,duplicate:true}})});await tick();
+    assert.equal(state.ratingSubmittedKeys.size,0,'Nobody rated this song by hand');
+    context.flushPendingAutoRating('played');assert.equal(calls,before+1,'Sent once by each phone');
   }
   if(file.endsWith('app.js')) {
     state.ratingSubmittedKeys.clear();state.ratingQueuedKeys.clear();

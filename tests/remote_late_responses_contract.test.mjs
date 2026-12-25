@@ -199,3 +199,24 @@ test("RemoteLateResponseTest.test_bare_av_decision_only_applies_if_request_snaps
 test("RemoteLateResponseTest.test_queue_actions_and_drag_reject_late_snapshots_across_revision_and_epoch", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_queue_actions_and_drag_reject_late_snapshots_across_revision_and_epoch(); });
 test("RemoteLateResponseTest.test_queue_busy_survives_button_replacement_and_clears_after_success_or_failure", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_queue_busy_survives_button_replacement_and_clears_after_success_or_failure(); });
 test("RemoteLateResponseTest.test_resort_guards_repeated_activation_and_restores_original_disabled_state", async () => { const instance = Object.create(RemoteLateResponseTest); await instance.test_resort_guards_repeated_activation_and_restores_original_disabled_state(); });
+
+test('the Remote marks the score nobody gave, and leaves it to others after a rating or in a public room', async () => {
+  const source = readFileSync(path.join(ROOT, 'static/remote.js'), 'utf8');
+  const start = sourceIndex(source, 'function flushPendingAutoRating('), end = sourceIndex(source, 'function flushAllPendingAutoRatings(', start);
+  await checked(process.execPath, ['-e', `
+const assert = require('node:assert/strict'), window = {BilikaraRemoteTransport: {mode: 'lan'}}, sent = [];
+const item = {id: 'play', bvid: 'BV1xx411c7mD', requester_name: 'Alice'};
+const state = {pendingAutoRatings: new Map(), ratingSubmittedKeys: new Set()};
+const ratingLog = () => {}, clientHeaders = value => value, ratingSubmissionUserName = () => 'Bob', ratingSubmissionKey = value => 'Bob|' + value.play_id;
+const isSongRatingQueued = () => false;
+globalThis.fetch = (url, options) => { sent.push([url, JSON.parse(options.body)]); return Promise.resolve(); };
+${source.slice(start, end)}
+const pend = () => { state.pendingAutoRatings.set('play', {playId: 'play', item}); flushPendingAutoRating('play'); return sent.length; };
+assert.equal(pend(), 1);
+assert.deepEqual(sent[0], ['/api/rating/submit', {session_user_name: 'Bob', play_id: 'play', bvid: item.bvid, score: 5, automatic: true}]);
+window.BilikaraRemoteTransport.mode = 'internet';
+assert.equal(pend(), 1);
+window.BilikaraRemoteTransport.mode = 'lan'; state.ratingSubmittedKeys.add('Bob|play');
+assert.equal(pend(), 1);
+`]);
+});
