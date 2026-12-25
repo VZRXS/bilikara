@@ -1,5 +1,7 @@
 # Local QR reader
 
+The fallback of `zxing-reader.wasm`, for engines and pages without WebAssembly.
+
 `qr-decoder.js` is the unmodified browser distribution `dist/jsQR.js` from
 [jsQR 1.4.0](https://github.com/cozmo/jsQR), distributed under Apache-2.0;
 `qr-decoder.LICENSE` contains the complete upstream license, omitting only its

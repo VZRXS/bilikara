@@ -11,6 +11,7 @@ const asset = name => readFileSync(new URL(`../static/${name}`, import.meta.url)
 // A decoder that never returns, served only after the page has loaded the real
 // one, so the worker's importScripts receives it.
 const hangingDecoder = 'self.jsQR=function(){for(;;){}};';
+const hangingReader = 'self.ZXingWASM={prepareZXingModule:async()=>{},readBarcodes(){for(;;){}}};';
 // Normal closing takes well under a second; past this the browser is stuck.
 export const CLOSE_MS = 15000;
 
@@ -21,15 +22,20 @@ function bounded(work, ms, label) {
     .finally(() => clearTimeout(timer));
 }
 
-export async function open(t, {closeMs = CLOSE_MS} = {}) {
-  const server = {hang: false};
+// `reader`: serve the WebAssembly reader too ('refused': under a policy that forbids it). Without it jsQR reads.
+export async function open(t, {closeMs = CLOSE_MS, reader = false} = {}) {
+  const server = {hang: false, requests: []};
   const http = createServer((request, response) => {
     const path = new URL(request.url, 'http://localhost').pathname;
+    server.requests.push(path);
+    if (server.stall && path === '/zxing-reader.wasm') return; // never answered
     const body = path === '/' ? '<!doctype html><meta charset="utf-8"><body><script src="/qrcode-generator.js"></script><script src="/qr-decoder.js"></script><script src="/ktv-scanner.js"></script></body>'
       : path === '/qr-decoder.js' && server.hang ? hangingDecoder
-      : ['/qr-decoder.js', '/ktv-scanner.js', '/qrcode-generator.js'].includes(path) ? asset(path.slice(1)) : null;
+      : path === '/zxing-reader.js' && server.hang ? hangingReader
+      : ['/qr-decoder.js', '/ktv-scanner.js', '/qrcode-generator.js', ...reader ? ['/zxing-reader.js', '/zxing-reader.wasm'] : []].includes(path) ? asset(path.slice(1)) : null;
     if (body === null) {response.writeHead(404).end(); return;}
-    response.writeHead(200, {'content-type': path === '/' ? 'text/html' : 'text/javascript', 'cache-control': 'no-store'}).end(body);
+    response.writeHead(200, {'content-type': path === '/' ? 'text/html' : path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript', 'cache-control': 'no-store',
+      ...reader && {'content-security-policy': `default-src 'self'; script-src 'self'${reader === 'refused' ? '' : " 'wasm-unsafe-eval'"}; img-src 'self' blob:`}}).end(body);
   });
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
   server.port = http.address().port;

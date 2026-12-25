@@ -333,7 +333,8 @@ test('all WebView page and worker scripts parse unchanged for the Android WebVie
   // HTML, so new pages, dynamic imports and workers cannot silently escape.
   // Runtime edges: native-output.js -> vendor/hls/hls.light.min.js;
   // pitch-player.js -> SignalsmithStretch83.js (import AND AudioWorklet);
-  // ktv-scanner.js -> itself (Worker and nested Worker) -> qr-decoder.js.
+  // ktv-scanner.js -> itself (Worker and nested Worker) -> qr-decoder.js,
+  // zxing-reader.js.
   // The modern Signalsmith source is not loaded on 83: pitch-player selects
   // its generated *83.js variant. android_webview83.test.mjs checks that
   // artifact against build_webview83.mjs. compat83/ contains generated CSS,
@@ -350,7 +351,7 @@ test('all WebView page and worker scripts parse unchanged for the Android WebVie
       assert.ok(covered.has(name), `${page} loads unchecked script ${src}`);
     }
   }
-  for (const name of ['ktv-scanner.js', 'qr-decoder.js', 'vendor/hls/hls.light.min.js',
+  for (const name of ['ktv-scanner.js', 'qr-decoder.js', 'zxing-reader.js', 'vendor/hls/hls.light.min.js',
     'vendor/signalsmith-stretch/SignalsmithStretch83.js']) {
     assert.ok(covered.has(name), `missing dynamic/worker script ${name}`);
   }

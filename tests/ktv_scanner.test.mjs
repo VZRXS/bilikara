@@ -149,9 +149,9 @@ test('without a live camera the photo capture asks first: refusals are reported,
    const node=()=>({value:'',files:[],disabled:false,hidden:true,textContent:'',clicks:0,listeners:{},attributes:{},
      setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},
      addEventListener(key,fn){this.listeners[key]=fn;},click(){this.clicks++;}});
-   for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#shot-image-input','#shot-capture-input'])elements.set(key,node());
+   for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','.ktv-scan-zoom','.ktv-scan-expand','#shot-image-input','#shot-capture-input'])elements.set(key,node());
    elements.set('video',e.video);e.context.document.addEventListener??=()=>{};
-   const root={classList:{add(){}},set innerHTML(value){},querySelector:key=>elements.get(key)};
+   const root={classList:{add(){}},addEventListener(){},set innerHTML(value){},querySelector:key=>elements.get(key)};
    const surface=e.scanner.surface({root,prefix:'shot',translate:key=>key,onDecode(){},onError(){},onCamera(){},onFile(){}});
    assert.equal(surface.live(),false);
    return{e,surface,input:elements.get('#shot-capture-input'),settings:elements.get('.ktv-scan-settings')};
@@ -176,9 +176,9 @@ test('a blocked camera offers the App settings page with a busy guard; other out
    const node=()=>({value:'',files:[],disabled:false,hidden:true,textContent:'',listeners:{},attributes:{},
      setAttribute(key,value){this.attributes[key]=value;},removeAttribute(key){delete this.attributes[key];},
      addEventListener(key,fn){this.listeners[key]=fn;},click(){if(!this.disabled)return this.listeners.click?.();}});
-   for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#perm-image-input','#perm-capture-input'])elements.set(key,node());
+   for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','.ktv-scan-zoom','.ktv-scan-expand','#perm-image-input','#perm-capture-input'])elements.set(key,node());
    elements.set('video',e.video);let markup='';
-   const root={classList:{add(){}},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
+   const root={classList:{add(){}},addEventListener(){},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
    const errors=[];
    const surface=e.scanner.surface({root,prefix:'perm',translate:key=>`t:${key}`,onDecode(){},onError:error=>errors.push(error.code),onCamera(){},onFile(){}});
    return{e,surface,settings:elements.get('.ktv-scan-settings'),markup:()=>markup,errors};
@@ -305,9 +305,9 @@ test('Android camera denial retains the permission hint and the same surface can
  const node=()=>({value:'',files:[],disabled:false,clicks:0,listeners:{},attributes:{},
    setAttribute(key,value){this.attributes[key]=value;},addEventListener(key,fn){this.listeners[key]=fn;},
    click(){this.clicks++;if(!this.disabled)this.listeners.click?.();}});
- for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#denied-image-input','#denied-capture-input'])elements.set(key,node());
+ for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','.ktv-scan-zoom','.ktv-scan-expand','#denied-image-input','#denied-capture-input'])elements.set(key,node());
  elements.set('video',e.video);
- const root={classList:{add(){}},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
+ const root={classList:{add(){}},addEventListener(){},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
  e.context.document.addEventListener=()=>{};
  e.context.navigator.mediaDevices.getUserMedia=async value=>{constraints=value;throw new DOMException('Permission denied','NotAllowedError');};
  const surface=e.scanner.surface({root,prefix:'denied',translate:key=>key,onDecode:raw=>decoded.push(raw),
@@ -335,9 +335,9 @@ test('Android system picker retains image/* and imports a valid GIF QR through t
  // Android picker were verified by the emulator. This guards the UI/file path.
  const elements=new Map(),decoded=[];let markup='',loading;
  const node=()=>({value:'',files:[],listeners:{},clicks:0,setAttribute(){},addEventListener(key,fn){this.listeners[key]=fn;},click(){this.clicks++;this.listeners.click?.();}});
- for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','#gif-image-input','#gif-capture-input'])elements.set(key,node());
+ for(const key of ['.ktv-scan-gallery','.ktv-scan-capture','.ktv-scan-settings','.ktv-scan-zoom','.ktv-scan-expand','#gif-image-input','#gif-capture-input'])elements.set(key,node());
  elements.set('video',e.video);e.context.document.addEventListener=()=>{};
- const root={classList:{add(){}},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
+ const root={classList:{add(){}},addEventListener(){},set innerHTML(value){markup=value;},querySelector:key=>elements.get(key)};
  const surface=e.scanner.surface({root,prefix:'gif',translate:key=>key,onCamera(){},onDecode:raw=>decoded.push(raw),onError:error=>assert.fail(error),
    onFile:selected=>{assert.equal(selected,file);loading=surface.file(selected);}});
  assert.equal((markup.match(/accept="image\/\*"/g)||[]).length,2,'gallery and capture keep all browser-supported image formats');

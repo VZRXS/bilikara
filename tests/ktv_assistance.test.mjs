@@ -331,8 +331,9 @@ test('a fresh approved scan discards recovery instead of silently rebinding a pr
   await assert.rejects(b.send('ktv.authorization.check',bound),e=>e.code==='ktv_scan_required');assert.deepEqual(tv.state.actions,[]);
 });
 
-test('the bundled QR decoder and complete license retain their independently pinned bytes',()=>{
-  for(const [file,expected]of[['qr-decoder.js','bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859'],['qr-decoder.LICENSE','b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1']])assert.equal(createHash('sha256').update(readFileSync(new URL('../static/'+file,import.meta.url))).digest('hex'),expected);
+test('the bundled QR readers and complete licenses retain their independently pinned bytes',()=>{
+  for(const [file,expected]of[['zxing-reader.js','456a27a109cfc6019695f19de634e8aac9e92b0b984757036de467a3c4f31057'],['zxing-reader.wasm','98354cd653ca45dd875673c34ab4b0e995672f3eda758d6ab79a1ed8b77811f1'],
+    ['qr-decoder.js','bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859'],['qr-decoder.LICENSE','b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1']])assert.equal(createHash('sha256').update(readFileSync(new URL('../static/'+file,import.meta.url))).digest('hex'),expected);
 });
 
 test('real invitation deadline expires without an offline queue and rejects a late acceptance',options,async t=>{

@@ -42,6 +42,11 @@
   // SPOT_LIMIT crops of SPOT_MIN..SPOT_MAX px, densest first. Further
   // candidates are not read (a documented limit).
   const SPOT_LIMIT=4,SPOT_MIN=256,SPOT_MAX=768,SPOT_PAD=32;
+  // The WebAssembly reader gets the source's own pixels, at most READ_PIXELS (a
+  // 12 MP photo, below the canvas limit of iOS). It loads within READER_MS or
+  // jsQR reads. Codes too small for it are looked for in parts of TILE pixels,
+  // enlarged, for at most PARTS_MS.
+  const READ_PIXELS=16000000,READER_MS=3000,TILE=700,TILE_STEP=500,TILES_CLOSEST=8,PARTS_MS=5000;
   // Synchronous decoder steps cannot be interrupted, so a serial step starts
   // only if a conservative estimate fits: at least STEP_FLOOR_MS; before any
   // step is measured, the worst case seen on noisy photos (about 1 s per
@@ -264,6 +269,63 @@
     const pixels=image.width*image.height;
     return Math.max(STEP_FLOOR_MS,STEP_SAFETY*longest,rate?STEP_SAFETY*rate*pixels:pixels*STEP_MS_PER_MEGAPIXEL/1e6);
   };
+  const middleOf=(region,width,height)=>({x:Math.max(0,region.x+(region.width-width)/2),y:Math.max(0,region.y+(region.height-height)/2),width,height});
+  // Undoes the softness of the enlarging and of the lens: each gray pixel is
+  // pushed away from the mean of its surroundings.
+  function sharpen(gray,width,height,radius){
+    const size=(2*radius+1)**2,sums=new Uint32Array(width),out=new Uint32Array(width*height),row=y=>Math.max(0,Math.min(height-1,y))*width;
+    const add=(at,sign)=>{for(let x=0;x<width;x++)sums[x]+=sign*gray[at+x];};
+    for(let y=-radius;y<=radius;y++)add(row(y),1);
+    for(let y=0;y<height;y++){
+      let sum=0;for(let x=-radius;x<=radius;x++)sum+=sums[Math.max(0,Math.min(width-1,x))];
+      for(let x=0,at=y*width;x<width;x++,at++){
+        let v=(3*gray[at]-2*sum/size)|0;v=v<0?0:v>255?255:v;out[at]=0xff000000|v<<16|v<<8|v;
+        sum+=sums[Math.min(width-1,x+radius+1)]-sums[Math.max(0,x-radius)];
+      }
+      add(row(y+radius+1),1);add(row(y-radius),-1);
+    }
+    return {width,height,data:new Uint8ClampedArray(out.buffer)};
+  }
+  // One part of a picture `factor` times larger, as sharpened gray pixels.
+  function enlarge(image,part,factor){
+    const x0=Math.floor(part.x),y0=Math.floor(part.y),width=Math.round(part.width*factor),height=Math.round(part.height*factor);
+    const from=image.data,stride=image.width*4,out=new Uint8Array(width*height);
+    const {min,max,floor}=Math,lastX=min(image.width,x0+part.width)-1,lastY=min(image.height,y0+part.height)-1;
+    const left=new Int32Array(width),right=new Int32Array(width),share=new Float32Array(width);
+    for(let x=0;x<width;x++){const at=max(0,(x+0.5)/factor-0.5),i=floor(at);left[x]=min(lastX,x0+i)*4;right[x]=min(lastX,x0+i+1)*4;share[x]=at-i;}
+    const upper=new Float32Array(width),lower=new Float32Array(width);let have=-1;
+    const read=(row,line)=>{const at=row*stride,luma=p=>from[at+p]*0.299+from[at+p+1]*0.587+from[at+p+2]*0.114;
+      for(let x=0;x<width;x++){const a=luma(left[x]);line[x]=a+(luma(right[x])-a)*share[x];}};
+    for(let y=0;y<height;y++){
+      const at=max(0,(y+0.5)/factor-0.5),i=floor(at),t=at-i;
+      if(i!==have){read(min(lastY,y0+i),upper);read(min(lastY,y0+i+1),lower);have=i;}
+      const row=y*width;
+      for(let x=0;x<width;x++)out[row+x]=upper[x]+(lower[x]-upper[x])*t+0.5;
+    }
+    return sharpen(out,width,height,2*factor+1);
+  }
+  // Overlapping parts of a picture by the number of luma steps above its noise,
+  // most first, then by nearness to the middle.
+  function busyParts(image){
+    const {width,height,data}=image,cell=100,columns=Math.ceil(width/cell),rows=Math.ceil(height/cell),counts=new Uint32Array(columns*rows);
+    const histogram=new Uint32Array(256),abs=Math.abs;let total=0,median=0,seen=0;
+    for(let y=0;y<height;y+=7)for(let p=(y*width+1)*4,end=(y*width+width-3)*4;p<end;p+=28){histogram[abs(data[p+1]-data[p+9])]++;total++;}
+    while(median<255&&(seen+=histogram[median])*2<total)median++;
+    const threshold=Math.max(12,4*median);
+    for(let y=0;y<height;y+=2){
+      const row=Math.floor(y/cell)*columns;
+      for(let x=0,p=y*width*4+1;x+2<width;x++,p+=4)if(abs(data[p]-data[p+8])>threshold)counts[row+(x/cell|0)]++;
+    }
+    const starts=length=>{const list=[];for(let at=0;;at+=TILE_STEP){if(at+TILE>=length){list.push(Math.max(0,length-TILE));return list;}list.push(at);}};
+    const parts=[];
+    for(const y of starts(height))for(const x of starts(width)){
+      let busy=0;
+      for(let cy=Math.floor(y/cell);cy<Math.min(rows,Math.ceil((y+TILE)/cell));cy++)for(let cx=Math.floor(x/cell);cx<Math.min(columns,Math.ceil((x+TILE)/cell));cx++)busy+=counts[cy*columns+cx];
+      const w=Math.min(TILE,width),h=Math.min(TILE,height);
+      parts.push({x,y,width:w,height:h,busy,far:Math.hypot(x+w/2-width/2,y+h/2-height/2)});
+    }
+    return parts.sort((a,b)=>b.busy-a.busy||a.far-b.far);
+  }
   // One macrotask yield; the handle is released once it fires.
   const tick=()=>new Promise(resolve=>{const id=setTimeout(()=>{clearTimeout(id);resolve();},0);});
   const clock=()=>{const performance=global.performance;return performance&&performance.now?performance.now():Date.now();};
@@ -386,10 +448,61 @@
       throw error;
     }
   }
-  // Worker mode: decode one imported picture off the main thread. The page
-  // terminates this worker at its deadline or when the scanner closes.
+  // Worker mode: decode one imported picture, or one look of the camera after
+  // another, off the main thread. The page terminates this worker at its
+  // deadline or when the scanner closes.
   if(typeof document==="undefined"&&typeof importScripts==="function"){
     importScripts("qr-decoder.js");
+    // zxing-cpp reads smaller and softer codes than jsQR, and much faster. Only
+    // an engine that refuses WebAssembly, or a file that does not come, leaves
+    // the reading to jsQR. Loaded with the first picture of this worker; a photo
+    // waits for it, the camera's looks begin with jsQR.
+    let reader=null,readerState="";
+    function loadReader(wait){
+      if(!reader)reader=(async()=>{
+        importScripts("zxing-reader.js");
+        await global.ZXingWASM.prepareZXingModule({overrides:{locateFile:()=>new URL("zxing-reader.wasm",global.location.href).href},fireImmediately:true});
+        readerState="ready";
+      })().catch(()=>{readerState="refused";});
+      return Promise.race([reader,new Promise(resolve=>setTimeout(resolve,wait))]).then(()=>readerState==="ready");
+    }
+    const codesIn=async image=>(await global.ZXingWASM.readBarcodes(image,{formats:["QRCode"]}))
+      .filter(code=>code.isValid).map(code=>decodedText({binaryData:code.bytes}));
+    // Every different text counts, whichever part of the picture shows it.
+    function collector(known){
+      const found=new Set(known.map(code=>code.text));
+      const add=texts=>{for(const text of texts)found.add(text);if(found.size>1)throw failure("qr_multiple");};
+      add([]);
+      return {add,get text(){return found.size?found.values().next().value:null;}};
+    }
+    async function readLook(image,known){
+      const found=collector(known);
+      found.add(await codesIn(image));
+      // Smaller than the reader needs: the middle, enlarged.
+      if(found.text===null)found.add(await codesIn(enlarge(image,middleOf({x:0,y:0,width:image.width,height:image.height},Math.min(TILE,image.width),Math.min(TILE,image.height)),2)));
+      return found.text;
+    }
+    async function readPhoto(image,known,deadline){
+      const found=collector(known);
+      found.add(await codesIn(image));
+      if(found.text!==null)return found.text;
+      // Nothing at the photo's own detail: its parts enlarged, those with the
+      // most edges first. After a hit, only parts that are about as busy could
+      // hold a second code.
+      const parts=busyParts(image),until=Math.min(deadline,clock()+PARTS_MS);
+      let longest=0,enough=0;
+      for(const [factor,list]of [[2,parts],[3,parts.slice(0,TILES_CLOSEST)]]){
+        for(const part of list){
+          if(part.busy<enough||clock()+longest*1.5>=until)break;
+          const at=clock();
+          found.add(await codesIn(enlarge(image,part,factor)));
+          longest=Math.max(longest,clock()-at);
+          if(found.text!==null&&!enough)enough=part.busy/2||1;
+        }
+        if(found.text!==null)break;
+      }
+      return found.text;
+    }
     function verificationReader(worker){
       let failed=false,pending=null;
       const finish=value=>{if(pending)pending(value);pending=null;};
@@ -404,7 +517,26 @@
         });
       };
     }
+    // performance.now() has a different zero in each worker. Translate the
+    // page deadline so script loading and message transit count too.
+    function pageDeadline(data){
+      const origin=global.performance.timeOrigin;
+      return Number.isFinite(origin)&&Number.isFinite(data.deadlineEpoch)?data.deadlineEpoch-origin:clock()+data.budgetMs;
+    }
     self.onmessage=async({data})=>{
+      if(data.look||data.read){
+        const sharp=await loadReader(data.look?0:READER_MS);
+        try{
+          const image={width:data.width,height:data.height,data:new Uint8ClampedArray(data.buffer)};
+          if(data.look)self.postMessage({sharp,text:sharp?await readLook(image,data.known):await search(view(image),{known:data.known})});
+          else if(!sharp)self.postMessage({missing:readerState||"slow"});
+          else{
+            const deadline=pageDeadline(data);checkDeadline(deadline);
+            self.postMessage({text:await readPhoto(image,data.known,deadline)});
+          }
+        }catch(error){self.postMessage({sharp,code:error.code||"qr_read"});}
+        return;
+      }
       if(data.tile){
         try{
           const result=global.jsQR(new Uint8ClampedArray(data.buffer),data.width,data.height,{inversionAttempts:"dontInvert"});
@@ -417,11 +549,7 @@
         const frame=view({width:data.width,height:data.height,data:new Uint8ClampedArray(data.buffer)});
         const fine=data.fine?view({width:data.fine.width,height:data.fine.height,data:new Uint8ClampedArray(data.fine.buffer)},data.fine.width/data.width):null;
         const extra=(data.spots||[]).map(spot=>view({width:spot.width,height:spot.height,data:new Uint8ClampedArray(spot.buffer)},spot.scale,spot.x,spot.y));
-        // performance.now() has a different zero in each worker. Translate
-        // the page deadline so script loading and message transit count too.
-        const origin=global.performance.timeOrigin;
-        const deadline=Number.isFinite(origin)&&Number.isFinite(data.deadlineEpoch)?
-          data.deadlineEpoch-origin:clock()+data.budgetMs;
+        const deadline=pageDeadline(data);
         checkDeadline(deadline);
         const readers=[];
         if(fine&&typeof global.Worker==="function"){
@@ -459,10 +587,10 @@
     if(new Set(values.map(value=>value.rawValue)).size>1)throw failure("qr_multiple");
     return values.length?[{text:values[0].rawValue,box:nativeBox(values[0])}]:[];
   }
+  const pixelsOf=canvas=>canvas.getContext("2d",{willReadFrequently:true}).getImageData(0,0,canvas.width,canvas.height);
   async function decode(canvas,detector=null,options={}){
     const known=await nativeKnown(detector,canvas);
-    const context=canvas.getContext("2d",{willReadFrequently:true});
-    return search(view(context.getImageData(0,0,canvas.width,canvas.height)),Object.assign({},options,{known}));
+    return search(view(pixelsOf(canvas)),Object.assign({},options,{known}));
   }
   function coverRegion(width, height, targetWidth, targetHeight) {
     if (![width,height,targetWidth,targetHeight].every(value => Number.isFinite(value) && value > 0)) throw failure("qr_read");
@@ -470,6 +598,12 @@
     const visibleWidth = targetWidth/scale, visibleHeight = targetHeight/scale;
     return {x:(width-visibleWidth)/2, y:(height-visibleHeight)/2, width:visibleWidth, height:visibleHeight};
   }
+  // A camera look for the WebAssembly reader keeps the camera's own detail, up
+  // to SHARP_EDGE; for jsQR it is at most LOOK_EDGE long, about half of the time
+  // that 1024 take. DIGITAL_ZOOM enlarges the picture where the lens cannot go on.
+  const SHARP_EDGE=1920,LOOK_EDGE=800,DIGITAL_ZOOM=5,LENS_ZOOM=10;
+  // Set once a worker of this page was refused WebAssembly.
+  let readerRefused=false;
   const fit=(width,height,edge)=>{const scale=Math.min(1,edge/Math.max(width,height));return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))};};
   const aborted=()=>Object.assign(new Error("Scanner closed"),{name:"AbortError"});
   // The App's camera permission owner for an explicit scan: the Android Host
@@ -484,6 +618,7 @@
   // inert or in the background); onAway() hears that a camera was released
   // because it was not, and onLive() that a camera is attached.
   function create({video,onDecode,onError,present,onAway,onLive}){
+    let zoom=1,lens=null,held=false,looks=0,looker=null,endLook=null,sharp=false;
     let generation=0,stream=null,frame=null,reader=null,objectUrl=null,lastFrame=0,cancelCamera=null;
     // Pending import steps of the current generation; closing or a new import
     // settles every one of them (AbortError) so no caller waits forever.
@@ -513,7 +648,10 @@
       if(cancelCamera)cancelCamera(canceled);cancelCamera=null;
       for(const cancel of Array.from(pending))cancel();pending.clear();
       if(stream)stream.getTracks().forEach(track=>track.stop());stream=null;
-      if(video){video.pause();video.srcObject=null;video.hidden=true;}
+      if(endLook)endLook();
+      if(looker)looker.terminate();looker=null;sharp=false;
+      zoom=1;lens=null;held=false;looks=0;
+      if(video){video.pause();video.srcObject=null;video.hidden=true;if(video.style)video.style.transform="";}
       if(reader){reader.onload=null;reader.onerror=null;reader.src="";reader=null;}
       if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null;
     }
@@ -538,13 +676,59 @@
         timer=setTimeout(timeout,remaining);
       });
     }
-    function paint(source,width,height,region={x:0,y:0,width,height},max=1024){
+    function paint(source,width,height,region={x:0,y:0,width,height},max=1024,grow=1){
       if(!width||!height)throw failure("qr_read");
-      const scale=Math.min(1,max/Math.max(region.width,region.height));canvas.width=Math.max(1,Math.round(region.width*scale));canvas.height=Math.max(1,Math.round(region.height*scale));
+      const scale=Math.min(grow,max/Math.max(region.width,region.height));canvas.width=Math.max(1,Math.round(region.width*scale));canvas.height=Math.max(1,Math.round(region.height*scale));
       const context=canvas.getContext("2d",{willReadFrequently:true});context.imageSmoothingEnabled=true;context.imageSmoothingQuality="high";context.fillStyle="#fff";context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(source,region.x,region.y,region.width,region.height,0,0,canvas.width,canvas.height);
     }
+    // Zoom: the camera's own lens as far as the browser lets a page move it,
+    // then an enlarged picture. Preview and decoder always share both parts.
+    function readLens(track){
+      let range=null,start=0;
+      try{range=track.getCapabilities&&track.getCapabilities().zoom;start=Number(track.getSettings&&track.getSettings().zoom)||Number(range&&range.min);}catch{/* no lens */}
+      lens=range&&start>0&&range.max>start?{track,start,top:Math.min(LENS_ZOOM,range.max/start),at:1,busy:false}:null;
+    }
+    const enlarged=()=>lens?zoom/Math.min(zoom,lens.top):zoom;
+    // One request at a time; the newest value follows it.
+    function moveLens(){
+      const own=lens,to=Math.min(zoom,own.top);
+      if(own.busy||own.at===to)return;
+      own.busy=true;
+      own.track.applyConstraints({advanced:[{zoom:own.start*to}]}).then(()=>true,()=>false).then(moved=>{
+        own.busy=false;
+        if(lens!==own)return;
+        // A camera that refuses is used like one without a lens.
+        if(!moved){lens=null;setZoom(zoom);return;}
+        own.at=to;moveLens();
+      });
+    }
+    function setZoom(value){
+      if(!stream)return zoom;
+      zoom=Math.max(1,Math.min(lens?Math.max(DIGITAL_ZOOM,lens.top):DIGITAL_ZOOM,value));
+      if(lens)moveLens();
+      const more=enlarged();video.style.transform=more>1?`scale(${more})`:"";
+      return zoom;
+    }
+    // One look at the canvas, beside the page where a worker starts, so that
+    // the preview keeps moving. Without one, or once it failed, on the page.
+    async function look(ticket){
+      const known=await nativeKnown(nativeDetector(),canvas),alive=()=>current(ticket);
+      if(!alive())return null;
+      if(looker===null&&workerUrl&&typeof global.Worker==="function")try{looker=new global.Worker(workerUrl);}catch{looker=false;}
+      if(!looker)return search(view(pixelsOf(canvas)),{known,alive});
+      const worker=looker,image=pixelsOf(canvas);
+      return new Promise((resolve,reject)=>{
+        const done=(settle,value)=>{clearTimeout(timer);endLook=null;settle(value);};
+        const lost=next=>{worker.terminate();if(looker===worker){looker=next;sharp=false;}done(resolve,null);};
+        const timer=setTimeout(()=>lost(null),BUDGET_MS);
+        endLook=()=>done(resolve,null);
+        worker.onmessage=({data})=>{if(looker===worker)sharp=data.sharp===true;if(data.code)done(reject,failure(data.code));else done(resolve,data.text);};
+        worker.onerror=event=>{if(event.preventDefault)event.preventDefault();lost(false);};
+        worker.postMessage({look:true,width:image.width,height:image.height,buffer:image.data.buffer,known},[image.data.buffer]);
+      });
+    }
     async function deliver(ticket){
-      const raw=await decode(canvas,nativeDetector(),{alive:()=>current(ticket)});
+      const raw=await look(ticket);
       if(!current(ticket)||!raw)return false;
       if(raw.length>12000)throw failure("qr_read");
       // A code read while the view was covered or left is never handed over.
@@ -592,7 +776,9 @@
       }
       let timer;
       try{
-        const request=navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"}}});
+        // Browsers open a camera at 640x480 unless asked: too coarse for a code
+        // across the room.
+        const request=navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080}}});
         request.then(value=>{if(!current(ticket))value.getTracks().forEach(t=>t.stop());},()=>{});
         const value=await Promise.race([request,new Promise((_,reject)=>{cancelCamera=reject;timer=setTimeout(()=>reject(failure("camera_permission")),30000);})]);
         if(!current(ticket)){value.getTracks().forEach(t=>t.stop());return;}
@@ -601,6 +787,7 @@
         // The same holds for a scan view that left the screen while waiting.
         if(document.hidden||present&&!present()){value.getTracks().forEach(t=>t.stop());stop();if(onAway)onAway();return;}
         stream=value;video.srcObject=value;video.hidden=false;
+        readLens((value.getVideoTracks?value.getVideoTracks():value.getTracks())[0]||{});
         // Watch the view from the moment the camera is held: a cover or exit
         // while the preview is still starting stops it too, and stop() ends a
         // play() that never settles.
@@ -611,10 +798,16 @@
         if(present&&!present()){stop();if(onAway)onAway();return;}
         async function scan(time){
           frame=null;if(!current(ticket))return;
-          try{if(time-lastFrame>=400&&video.readyState>=2){lastFrame=time;
+          try{if(!held&&time-lastFrame>=400&&video.readyState>=2){lastFrame=time;
             // Every decode tick re-checks that the view is still usable.
             if(present&&!present()){stop();if(onAway)onAway();return;}
-            paint(video,video.videoWidth,video.videoHeight,coverRegion(video.videoWidth,video.videoHeight,video.clientWidth||video.videoWidth,video.clientHeight||video.videoHeight));if(await deliver(ticket))return;}}
+            const filled=coverRegion(video.videoWidth,video.videoHeight,video.clientWidth||video.videoWidth,video.clientHeight||video.videoHeight),more=enlarged();
+            const shown=middleOf(filled,filled.width/more,filled.height/more);
+            // jsQR gets a reduced picture, in which a distant code is lost: every
+            // other look of it reads only the middle, at the camera's own detail.
+            const middle=!sharp&&Math.max(shown.width,shown.height)>LOOK_EDGE*1.2&&looks++%2;
+            paint(video,video.videoWidth,video.videoHeight,middle?middleOf(shown,Math.min(shown.width,LOOK_EDGE),Math.min(shown.height,LOOK_EDGE)):shown,sharp?SHARP_EDGE:LOOK_EDGE,sharp?1:2);
+            if(await deliver(ticket))return;}}
           catch(error){if(current(ticket)){stop();onError(error);}return;}
           if(current(ticket))frame=requestAnimationFrame(scan);
         }
@@ -658,23 +851,18 @@
       }
       return spots;
     }
-    // Resolves to the text, null when nothing was found, or undefined when no
-    // worker could start (the caller then decodes on the main thread).
-    function inWorker(ticket,work,fine,spots,known,deadline){
+    // One question to a worker of its own. Resolves to its answer, or undefined
+    // when no worker could start.
+    function ask(ticket,message,transfer,deadline){
       if(!workerUrl||typeof global.Worker!=="function")return Promise.resolve(undefined);
       let instance;try{instance=new global.Worker(workerUrl);}catch{return Promise.resolve(undefined);}
       const started=new Promise((resolve,reject)=>{
         const at=clock();
         checkDeadline(deadline,at);
-        instance.onmessage=({data})=>data.code?reject(failure(data.code)):resolve(data.text===undefined?null:data.text);
+        instance.onmessage=({data})=>data.code?reject(failure(data.code)):resolve(data);
         instance.onerror=event=>{if(event.preventDefault)event.preventDefault();resolve(undefined);};
-        const transfer=[work.data.buffer];if(fine)transfer.push(fine.data.buffer);
-        for(const spot of spots)transfer.push(spot.image.data.buffer);
         const origin=global.performance&&global.performance.timeOrigin;
-        instance.postMessage({width:work.width,height:work.height,buffer:work.data.buffer,
-          fine:fine?{width:fine.width,height:fine.height,buffer:fine.data.buffer}:null,
-          spots:spots.map(({image,scale,x,y})=>({width:image.width,height:image.height,buffer:image.data.buffer,scale,x,y})),known,budgetMs:deadline-at,
-          deadlineEpoch:Number.isFinite(origin)?origin+deadline:null},transfer);
+        instance.postMessage(Object.assign({budgetMs:deadline-at,deadlineEpoch:Number.isFinite(origin)?origin+deadline:null},message),transfer);
       });
       // The import deadline (or close) terminates the worker even inside a
       // decoder call that never returns.
@@ -682,45 +870,84 @@
         instance.onmessage=null;instance.onerror=null;instance.terminate();
       });
     }
+    // The source decoded beside the page, reduced to `size` in the same step if
+    // one is given. Null where the engine cannot: the page then draws the image.
+    async function bitmapOf(ticket,file,size,deadline){
+      if(typeof global.createImageBitmap!=="function")return null;
+      try{return await guard(ticket,size?global.createImageBitmap(file,{resizeWidth:size.width,resizeHeight:size.height,resizeQuality:"high"}):global.createImageBitmap(file),deadline,late=>{if(late&&late.close)late.close();});}
+      catch(error){if(error.name==="AbortError"||error.code==="qr_timeout")throw error;return null;}
+    }
+    // The photo at its own detail for the WebAssembly reader. Resolves to its
+    // answer, or to why jsQR has to read: in a worker, or on the page where no
+    // worker starts.
+    async function readSharp(ticket,file,image,{width,height},deadline){
+      if(readerRefused)return {plain:"worker"};
+      if(!workerUrl||typeof global.Worker!=="function")return {plain:"page"};
+      const scale=Math.min(1,Math.sqrt(READ_PIXELS/(width*height)));
+      let size={width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale))};
+      const bitmap=await bitmapOf(ticket,file,scale<1?size:null,deadline);
+      if(!bitmap&&width*height>FULL_DECODE_PIXELS)return {plain:"worker"};
+      let painted;
+      try{
+        // Some engines leave the camera's rotation out of a bitmap.
+        if(bitmap)size={width:bitmap.width||size.width,height:bitmap.height||size.height};
+        painted=pixels(bitmap||image,size.width,size.height);
+      }finally{if(bitmap&&bitmap.close)bitmap.close();}
+      const known=await guard(ticket,nativeKnown(nativeDetector(),painted.surface),deadline);
+      // Give the canvas memory back before the worker needs its own.
+      painted.surface.width=painted.surface.height=0;
+      checkDeadline(deadline);
+      const answer=await ask(ticket,{read:true,width:size.width,height:size.height,buffer:painted.image.data.buffer,known},[painted.image.data.buffer],deadline);
+      if(!answer)return {plain:"page"};
+      if(answer.missing){readerRefused=answer.missing==="refused";return {plain:"worker"};}
+      return answer;
+    }
+    // jsQR: a working frame, a finer view and a few crops of the source.
+    async function readPlain(ticket,file,image,{width,height},deadline,where){
+      const fineSize=fit(width,height,FINE_EDGE),workSize=fit(width,height,WORK_EDGE);
+      // Decode the source once, at most FINE_EDGE, where the engine can
+      // resize while decoding. Without that, only moderate sources are drawn
+      // at full size; larger ones are refused instead of risking OOM.
+      const bitmap=fineSize.width<width?await bitmapOf(ticket,file,fineSize,deadline):null;
+      if(!bitmap&&width*height>FULL_DECODE_PIXELS)throw failure("qr_too_large");
+      let work,fine;
+      try{
+        const source=bitmap||image;
+        work=pixels(source,workSize.width,workSize.height);
+        fine=fineSize.width>workSize.width?pixels(source,fineSize.width,fineSize.height):null;
+      }finally{if(bitmap&&bitmap.close)bitmap.close();}
+      const spots=await sourceSpots(ticket,file,image,{width,height},fine,fineSize,workSize,deadline);
+      const known=await guard(ticket,nativeKnown(nativeDetector(),work.surface),deadline);
+      // The import deadline is the only cutoff: decoding may use all of it.
+      checkDeadline(deadline);
+      const picture=entry=>({width:entry.image.width,height:entry.image.height,buffer:entry.image.data.buffer});
+      if(where==="worker"){
+        const answer=await ask(ticket,Object.assign(picture(work),{fine:fine?picture(fine):null,
+          spots:spots.map(spot=>Object.assign(picture(spot),{scale:spot.scale,x:spot.x,y:spot.y})),known}),
+        [work,fine,...spots].filter(Boolean).map(entry=>entry.image.data.buffer),deadline);
+        if(answer)return answer.text;
+        checkDeadline(deadline);
+      }
+      // No worker: decode on the page. Buffers may already have been
+      // transferred, so read them again from this import's canvases.
+      const reread=entry=>entry.surface.getContext("2d",{willReadFrequently:true}).getImageData(0,0,entry.surface.width,entry.surface.height);
+      const fineView=fine?view(reread(fine),fineSize.width/workSize.width):null;
+      const extra=spots.map(spot=>view(reread(spot),spot.scale,spot.x,spot.y));
+      return guard(ticket,search(view(reread(work)),{thorough:true,known,fine:fineView,extra,deadline,alive:()=>current(ticket)}),deadline);
+    }
     async function file(file){
       stop();const ticket=generation;
-      let deadline=clock()+IMPORT_MS;
+      const deadline=clock()+IMPORT_MS;
       if(!file||(file.type&&!file.type.startsWith("image/")))throw failure("qr_read");
       if(file.size>MAX_IMAGE_BYTES)throw failure("qr_too_large");
       const image=new Image();reader=image;objectUrl=URL.createObjectURL(file);
-      let bitmap=null;
       try{
         await guard(ticket,new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(failure("qr_read"));image.src=objectUrl;}),deadline);
-        const width=image.naturalWidth,height=image.naturalHeight;
-        if(!width||!height)throw failure("qr_read");
-        if(width*height>MAX_IMAGE_PIXELS)throw failure("qr_too_large");
-        const fineSize=fit(width,height,FINE_EDGE),workSize=fit(width,height,WORK_EDGE);
-        // Decode the source once, at most FINE_EDGE, where the engine can
-        // resize while decoding. Without that, only moderate sources are drawn
-        // at full size; larger ones are refused instead of risking OOM.
-        if(fineSize.width<width&&typeof global.createImageBitmap==="function"){
-          try{bitmap=await guard(ticket,global.createImageBitmap(file,{resizeWidth:fineSize.width,resizeHeight:fineSize.height,resizeQuality:"high"}),deadline,late=>{if(late&&late.close)late.close();});}
-          catch(error){if(error.name==="AbortError"||error.code==="qr_timeout")throw error;bitmap=null;}
-        }
-        if(!bitmap&&width*height>FULL_DECODE_PIXELS)throw failure("qr_too_large");
-        const source=bitmap||image;
-        const work=pixels(source,workSize.width,workSize.height);
-        const fine=fineSize.width>workSize.width?pixels(source,fineSize.width,fineSize.height):null;
-        if(bitmap){bitmap.close();bitmap=null;}
-        const spots=await sourceSpots(ticket,file,image,{width,height},fine,fineSize,workSize,deadline);
-        const known=await guard(ticket,nativeKnown(nativeDetector(),work.surface),deadline);
-        // The import deadline is the only cutoff: decoding may use all of it.
-        checkDeadline(deadline);
-        let raw=await inWorker(ticket,work.image,fine&&fine.image,spots,known,deadline);
-        if(raw===undefined){
-          checkDeadline(deadline);
-          // No worker: decode on the page. Buffers may already have been
-          // transferred, so read them again from this import's canvases.
-          const reread=entry=>entry.surface.getContext("2d",{willReadFrequently:true}).getImageData(0,0,entry.surface.width,entry.surface.height);
-          const fineView=fine?view(reread(fine),fineSize.width/workSize.width):null;
-          const extra=spots.map(spot=>view(reread(spot),spot.scale,spot.x,spot.y));
-          raw=await guard(ticket,search(view(reread(work)),{thorough:true,known,fine:fineView,extra,deadline,alive:()=>current(ticket)}),deadline);
-        }
+        const size={width:image.naturalWidth,height:image.naturalHeight};
+        if(!size.width||!size.height)throw failure("qr_read");
+        if(size.width*size.height>MAX_IMAGE_PIXELS)throw failure("qr_too_large");
+        const {plain,text}=await readSharp(ticket,file,image,size,deadline);
+        const raw=plain?await readPlain(ticket,file,image,size,deadline,plain):text;
         if(!current(ticket))return;
         checkDeadline(deadline);
         if(!raw)throw failure("qr_not_found");
@@ -730,7 +957,6 @@
         if(current(ticket))checkDeadline(deadline);
         throw error;
       }finally{
-        if(bitmap&&bitmap.close)bitmap.close();
         if(current(ticket))stop();
       }
     }
@@ -747,7 +973,10 @@
     const streaming=()=>stream!==null;
     // A camera request still pending (not an Android permission dialog).
     const requesting=()=>stream===null&&cancelCamera!==null&&!waitingForAndroidPermission();
-    return Object.freeze({camera,file,stop,permission,waitingForAndroidPermission,streaming,requesting});
+    return Object.freeze({camera,file,stop,permission,waitingForAndroidPermission,streaming,requesting,setZoom,
+      zoom:()=>zoom,
+      // No look while fingers move the picture.
+      hold(value){held=value;}});
   }
   // The same acquisition surface is mounted by mobile Host and Remote.
   // A live camera is optional; HTTP uses the system picture/capture picker.
@@ -757,18 +986,59 @@
       <button type="button" id="${prefix}-capture" class="ktv-scan-capture" data-i18n-aria-label="ktv.camera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M8 8h3v3H8zm5 0h3v3h-3zm-5 5h3v3H8zm5 0h3v3h-3z"/></svg></button>
       <button type="button" id="${prefix}-import" class="ktv-scan-gallery" data-i18n-aria-label="cast.import"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m4 17 5-5 4 4 3-3 5 5"/></svg></button>
       <button type="button" id="${prefix}-camera-settings" class="ktv-scan-settings" hidden></button>
+      <button type="button" id="${prefix}-zoom" class="settings-tool-button ktv-scan-zoom" hidden></button>
+      <button type="button" id="${prefix}-expand" class="ktv-scan-expand" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path class="ktv-scan-larger" d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/><path class="ktv-scan-smaller" d="M20 10h-6V4M4 14h6v6M14 10l7-7M10 14l-7 7"/></svg></button>
       <input id="${prefix}-image-input" type="file" accept="image/*" hidden>
       <input id="${prefix}-capture-input" type="file" accept="image/*" capture="environment" hidden>`;
     const video=root.querySelector("video"),gallery=root.querySelector(".ktv-scan-gallery"),capture=root.querySelector(".ktv-scan-capture");
     const imageInput=root.querySelector(`#${prefix}-image-input`),captureInput=root.querySelector(`#${prefix}-capture-input`);
-    const settings=root.querySelector(".ktv-scan-settings");
+    const settings=root.querySelector(".ktv-scan-settings"),zoom=root.querySelector(".ktv-scan-zoom"),expand=root.querySelector(".ktv-scan-expand");
+    // The view can fill the screen. It moves to the top layer where it stands:
+    // the camera goes on, and leaving puts it back into its panel.
+    let expanded=false,pinch=null;
+    const canExpand=typeof root.showPopover==="function";
+    function controls(){
+      const on=scanner.streaming()&&!video.hidden,value=`${Math.round(scanner.zoom()*10)/10}×`;
+      zoom.hidden=!on;expand.hidden=!expanded&&!(on&&canExpand);
+      if(zoom.textContent!==value)zoom.textContent=value;
+      zoom.setAttribute("aria-label",`${translate("ktv.zoom")} ${value}`);
+      expand.setAttribute("aria-label",translate(expanded?"ktv.shrink":"ktv.expand"));
+      expand.setAttribute("aria-expanded",String(expanded));
+    }
+    // Escape and the system's Back leave the large view before its dialog. The
+    // window hears a key before the page's own list of open layers does.
+    const back=event=>{if(event.type==="keydown"&&event.key!=="Escape")return;event.preventDefault();event.stopImmediatePropagation();setExpanded(false);};
+    function setExpanded(value){
+      if(value===expanded||value&&!canExpand)return;
+      const focused=root.contains(document.activeElement)?document.activeElement:null,dialog=root.closest("dialog");
+      expanded=value;
+      if(value){root.setAttribute("popover","manual");root.showPopover();}
+      else{if(root.matches(":popover-open"))root.hidePopover();root.removeAttribute("popover");}
+      for(const [target,type]of [[window,"keydown"],[dialog,"cancel"]])if(target)target[value?"addEventListener":"removeEventListener"](type,back,true);
+      controls();
+      if(focused&&focused.getClientRects().length)focused.focus({preventScroll:true});
+    }
+    expand.addEventListener("click",()=>setExpanded(!expanded));
+    // Two fingers, or the steps of the button for one hand.
+    zoom.addEventListener("click",()=>{const now=scanner.zoom();scanner.setZoom(now<1.95?2:now<3.95?4:1);controls();});
+    const spread=touches=>Math.hypot(touches[0].clientX-touches[1].clientX,touches[0].clientY-touches[1].clientY);
+    root.addEventListener("touchstart",event=>{
+      if(event.touches.length!==2||!scanner.streaming())return;
+      pinch={spread:spread(event.touches)||1,zoom:scanner.zoom()};scanner.hold(true);
+    },{passive:true});
+    root.addEventListener("touchmove",event=>{
+      if(expanded||pinch){if(event.cancelable)event.preventDefault();event.stopPropagation();}
+      if(!pinch||event.touches.length<2)return;
+      scanner.setZoom(pinch.zoom*spread(event.touches)/pinch.spread);controls();
+    },{passive:false});
+    for(const type of ["touchend","touchcancel"])root.addEventListener(type,event=>{if(pinch&&event.touches.length<2){pinch=null;scanner.hold(false);}},{passive:true});
     // The live camera belongs to the scan view while the user can see and use
     // it. Leaving it (scrolled out of its panel, an ancestor hidden, invisible
     // or inert, a modal or native layer above it, the page in the background)
     // stops the tracks at once; the same view becoming usable again asks for
     // the camera through its own capture action. stop() (closing a panel, a new
     // session) always ends that return; suspend() keeps it (background pauses).
-    let resume=false,watching=null,pendingCheck=0;
+    let resume=false,refused=false,watching=null,pendingCheck=0;
     // The view's area inside the viewport and every clipping ancestor, or null
     // when it is not rendered, invisible or clipped to nothing (touching an
     // edge counts as nothing).
@@ -776,7 +1046,7 @@
       if(!root.isConnected||!root.getClientRects().length||getComputedStyle(root).visibility!=="visible")return null;
       const box=root.getBoundingClientRect();
       let top=Math.max(box.top,0),bottom=Math.min(box.bottom,window.innerHeight),left=Math.max(box.left,0),right=Math.min(box.right,window.innerWidth);
-      for(let node=root.parentElement;node&&node!==document.documentElement;node=node.parentElement){
+      if(!expanded)for(let node=root.parentElement;node&&node!==document.documentElement;node=node.parentElement){
         const style=getComputedStyle(node);
         if(/(auto|scroll|hidden|clip)/.test(style.overflowX+style.overflowY)){
           const clip=node.getBoundingClientRect();
@@ -813,7 +1083,7 @@
       document.removeEventListener("scroll",schedule,{capture:true});window.removeEventListener("resize",schedule);
     };
     function schedule(){if(pendingCheck)return;pendingCheck=requestAnimationFrame(()=>{pendingCheck=0;check();});}
-    const away=()=>{if(!scanner.streaming())return;scanner.stop();resume=true;watch();};
+    const away=()=>{if(!scanner.streaming())return;scanner.stop();resume=true;watch();controls();};
     // The return is consumed only when the capture action can actually start.
     function check(){
       if(scanner.streaming()){if(!usable())away();return;}
@@ -821,14 +1091,20 @@
       if(capture.disabled||!usable())return;
       resume=false;unwatch();capture.click();
     }
-    const scanner=create({video,onDecode,onError,present:usable,onAway:()=>{resume=true;watch();},onLive:watch});
+    // The answer stands in the panel: go back to it with every result.
+    const scanner=create({video,present:usable,onDecode:raw=>{setExpanded(false);controls();return onDecode(raw);},
+      onError:error=>{setExpanded(false);controls();onError(error);},onAway:()=>{resume=true;watch();controls();},onLive:()=>{watch();controls();}});
     if(typeof IntersectionObserver==="function")new IntersectionObserver(check).observe(root);
     document.addEventListener("visibilitychange",check);
+    // A camera that does not come (back) is explained in the panel.
+    const camera=()=>scanner.camera().catch(error=>{setExpanded(false);controls();throw error;});
     // Only a blocked camera (permanently refused or switched off) offers the
     // App's system settings page, and only where the App can open it.
     const settingsPage=()=>cameraProvider("openAppSettings");
-    const live=()=>window.isSecureContext&&Boolean(navigator.mediaDevices)&&typeof navigator.mediaDevices.getUserMedia==="function";
-    const localize=()=>{gallery.setAttribute("aria-label",translate("cast.import"));capture.setAttribute("aria-label",translate("ktv.camera"));settings.textContent=translate("ktv.cameraSettings");};
+    // A page whose server forbids the camera takes a photo with the system camera.
+    const allowed=()=>{const policy=document.permissionsPolicy||document.featurePolicy;try{return !policy||policy.allowsFeature("camera");}catch{return true;}};
+    const live=()=>allowed()&&window.isSecureContext&&Boolean(navigator.mediaDevices)&&typeof navigator.mediaDevices.getUserMedia==="function";
+    const localize=()=>{gallery.setAttribute("aria-label",translate("cast.import"));capture.setAttribute("aria-label",translate("ktv.camera"));settings.textContent=translate("ktv.cameraSettings");controls();};
     localize();document.addEventListener("bilikara:i18n",localize);
     gallery.addEventListener("click",()=>{imageInput.value="";imageInput.click();});
     capture.addEventListener("click",onCamera);
@@ -841,23 +1117,29 @@
       finally{settings.disabled=false;settings.removeAttribute("aria-busy");}
     });
     for(const input of[imageInput,captureInput])input.addEventListener("change",()=>{const file=input.files&&input.files[0];if(file)onFile(file,input);});
-    return Object.freeze({...scanner,capture,gallery,video,imageInput,captureInput,live,
+    return Object.freeze({...scanner,camera,capture,gallery,video,imageInput,captureInput,live,
       // Releasing a busy capture action re-checks a pending return.
       setDisabled(value){gallery.disabled=value;capture.disabled=value;if(!value&&resume)schedule();},
       // Closing the panel, a new session or a decoded code: no return.
-      stop(){resume=false;unwatch();scanner.stop();imageInput.value="";captureInput.value="";settings.hidden=true;},
+      stop(){resume=false;refused=false;unwatch();scanner.stop();setExpanded(false);controls();imageInput.value="";captureInput.value="";settings.hidden=true;},
       // A background pause: a running or requested camera comes back with the view.
       suspend(){
         const held=scanner.streaming()||scanner.requesting();
-        scanner.stop();imageInput.value="";captureInput.value="";settings.hidden=true;
+        scanner.stop();controls();imageInput.value="";captureInput.value="";settings.hidden=true;
         if(held)resume=true;if(resume)watch();
       },
-      file(selected){resume=false;unwatch();settings.hidden=true;return scanner.file(selected);},
+      file(selected){resume=false;unwatch();settings.hidden=true;setExpanded(false);const reading=scanner.file(selected);controls();return reading;},
       open(){
         resume=false;settings.hidden=true;
         const reveal=error=>{if(error&&error.code==="camera_blocked"&&settingsPage())settings.hidden=false;throw error;};
-        if(live())return scanner.camera().catch(reveal);
         const pick=()=>{captureInput.value="";captureInput.click();};
+        // A refusal is said once; the permission may be given meanwhile. Refused
+        // again, the press goes on to the system camera.
+        if(live())return camera().catch(error=>{
+          const again=refused;refused=Boolean(error)&&error.code==="camera_permission";
+          if(again&&refused&&(!navigator.userActivation||navigator.userActivation.isActive)){pick();return;}
+          reveal(error);
+        });
         if(!cameraProvider("requestCameraPermission")){pick();return Promise.resolve();}
         return scanner.permission().then(()=>{
           // The picker needs this tap's user activation. After a system

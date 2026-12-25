@@ -50,3 +50,23 @@ export function screenPhoto({width,height,codes,moire=0.16,noise=22,blur=1,seed=
   for(let i=0;i<source.length;i++){const v=source[i];data[i*4]=v;data[i*4+1]=v*0.98;data[i*4+2]=v*1.04;data[i*4+3]=255;}
   return {width,height,data,version:(cards[0].modules-17)/4};
 }
+
+/** Runs in a page: a phone's 12-megapixel photo of screens across a dark room, as a JPEG file.
+ * Codes: [{text, x, y, module}] with their middle in fractions and `module` pixels for one module. */
+export async function distantPhoto({codes,blur=1.2,noise=10,width=3024,height=4032}){
+  const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+  const context=canvas.getContext('2d',{willReadFrequently:true});context.imageSmoothingQuality='high';
+  const room=context.createRadialGradient(width/2,height*.4,100,width/2,height*.4,height*.7);room.addColorStop(0,'#4a3040');room.addColorStop(1,'#120d12');
+  context.fillStyle=room;context.fillRect(0,0,width,height);
+  for(const {text,x,y,module}of codes){
+    const code=qrcode(0,'M');code.addData(text);code.make();const n=code.getModuleCount(),sharp=document.createElement('canvas');sharp.width=sharp.height=(n+8)*8;
+    const g=sharp.getContext('2d');g.fillStyle='#f4f1ec';g.fillRect(0,0,sharp.width,sharp.height);g.fillStyle='#1c1a22';
+    for(let my=0;my<n;my++)for(let mx=0;mx<n;mx++)if(code.isDark(my,mx))g.fillRect((mx+4)*8,(my+4)*8,8,8);
+    const side=(n+8)*module;context.save();context.translate(width*x,height*y);context.rotate(.05);context.filter=`blur(${blur}px)`;
+    context.fillStyle='#241a2c';context.fillRect(-side*1.2,-side*.8,side*2.4,side*1.6);context.drawImage(sharp,-side/2,-side/2,side,side);context.restore();
+  }
+  const image=context.getImageData(0,0,width,height),data=image.data;let state=1;
+  for(let i=0;i<data.length;i+=4){state=(Math.imul(state,1664525)+1013904223)>>>0;const add=(state>>>24)*(2*noise+1)/256-noise;data[i]+=add;data[i+1]+=add;data[i+2]+=add;}
+  context.putImageData(image,0,0);
+  return new File([await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.85))],'IMG_0001.jpg',{type:'image/jpeg'});
+}

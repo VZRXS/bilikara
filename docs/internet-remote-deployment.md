@@ -55,5 +55,8 @@ page uses the Host-approved recovery. See the [KTV assistance
 protocol](internet-remote-v1-protocol.md#ktv-assistance-extension).
 
 The page needs no runtime CDN or additional CSP script origin; licenses and provenance files travel
-with the copied `qr-decoder.js`. A deployment that sets CSP must allow `blob:` in `img-src` for
-local photo decoding. Camera access still requires a secure context and browser permission.
+with the copied QR readers (`zxing-reader.*`, `qr-decoder.*`). A deployment that sets CSP must allow
+`blob:` in `img-src` for local photo decoding, and `'wasm-unsafe-eval'` in `script-src` for the better
+reader; without it the page falls back to jsQR, which misses small and blurred codes. Serve `.wasm` as
+`application/wasm`. A `Permissions-Policy` must keep `camera=(self)`, or the page cannot open the camera.
+Camera access still requires a secure context and browser permission.

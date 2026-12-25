@@ -63,6 +63,23 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} Back on the Remo
     await back(); await depth(left);
     assert.equal(await page.evaluate(() => state.remoteRequestView !== 'discover' ? 'quick' : state.categoryBrowseSelectedId ? 'songs' : 'categories'), seen);
   }
+  // The camera of a scan: Back and Escape first leave the screen-filling preview, then the dialog.
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
+    setInterval(() => canvas.getContext('2d').fillRect(0, 0, 64, 64), 50);
+    Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getUserMedia: async () => canvas.captureStream(20)}});
+    window.dispatchEvent(new Event('remote-rescan'));
+  });
+  const preview = page.locator('#remote-rescan-view'), small = await preview.boundingBox();
+  for (const leave of [back, () => page.keyboard.press('Escape'), () => page.evaluate(() => closeTopRemoteLayer())]) {
+    await page.locator('#remote-rescan-expand').click(); await depth(2);
+    assert.deepEqual(await preview.boundingBox(), {x: 0, y: 0, width: 390, height: 844});
+    await leave(); await depth(1);
+    assert.deepEqual([await preview.boundingBox(), await page.locator('#remote-rescan-dialog').evaluate(node => node.open)], [small, true]);
+  }
+  await back(); await depth(0);
+  assert.equal(await page.locator('#remote-rescan-dialog').evaluate(node => node.open), false);
+
   // From the deepest level straight to another tab: no entry is left over.
   await page.locator('[data-remote-request-view="discover"]').click(); await page.locator('[data-category-id]').first().click(); await depth(2);
   await page.locator('#remote-request-secondary-back').click(); await depth(0);

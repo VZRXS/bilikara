@@ -190,6 +190,7 @@ pub(crate) fn main() {
                 "jpg" | "jpeg" => "image/jpeg",
                 "webp" => "image/webp",
                 "woff2" => "font/woff2",
+                "wasm" => "application/wasm",
                 _ => "application/octet-stream",
             };
             Some(Asset {

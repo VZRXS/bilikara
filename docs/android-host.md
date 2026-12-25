@@ -132,9 +132,9 @@ express a TURN-only rule or pin DNS answers; the exception trusts the service's 
 session and is revoked with it. WebViewClient still rejects foreign documents and resources.
 
 The bundled public document alone sends `Permissions-Policy: camera=(self)`, so that its Pure K
-assistance scan can use the camera. Its scanner asks the App through the mode bridge first; both
-answer only that document, and the WebView request is granted video capture only. DataChannels need
-no microphone or camera grant.
+assistance scan can use the camera, and allows `'wasm-unsafe-eval'` for the bundled QR reader. Its
+scanner asks the App through the mode bridge first; both answer only that document, and the WebView
+request is granted video capture only. DataChannels need no microphone or camera grant.
 
 A join has a deadline, renewed when the App returns to the foreground. Leaving the app keeps the
 document and the grace of an active [assistance

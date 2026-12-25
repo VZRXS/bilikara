@@ -570,9 +570,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
   playback sheet show a line only while output waits, recovers, is held or fails. Clear a passing error when
   menu or dialog closes or the device changes.
 - The device dialog (`#cast-modal`) has two views, Devices and Scan QR code. It opens in the one used last;
-  a connection that begins moves to the list. The camera runs only in the scan view. The manual address and
-  the connection step are in both. Title and views stand still, only the body scrolls, and nothing of the
-  menu is repeated here.
+  a connection that begins moves to the list. The camera runs only in the scan view. On every client its preview
+  zooms with two fingers or the pill at its lower edge, and the corner button lets it fill the screen without a new
+  camera; Back and Escape leave that first. The manual address and the connection step are in both. Title and
+  views stand still, only the body scrolls, and nothing of the menu is repeated here.
 - A found device can be connected at once: the search stops, found rows stay, and the button keeps its busy
   state through later lists until the authoritative final snapshot.
 - After a revision conflict a preference is sent again once, and only if device and action are still valid.

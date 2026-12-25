@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {open} from './ktv_scanner_page_support.mjs';
+import {distantPhoto} from './qr_photo_fixture.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {connect} from 'node:net';
@@ -38,8 +39,9 @@ async function importPhoto(page,text,{spread=128,base=96}={}){
   },{text,spread,base});
 }
 
-test('an imported photo decodes in a worker while the page keeps running',{timeout:TEST_TIMEOUT},async t=>{
-  const {page}=await open(t),text='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=0123abcd-4567-89ef-0123-456789abcdef&name=worker';
+for(const reader of [false,true])
+test(`an imported photo decodes in a worker while the page keeps running (${reader?'WebAssembly':'jsQR'})`,{timeout:TEST_TIMEOUT},async t=>{
+  const {page}=await open(t,{reader}),text='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=0123abcd-4567-89ef-0123-456789abcdef&name=worker';
   // A light screen-like background with sensor noise, as in a real capture.
   const result=await importPhoto(page,text,{base:200,spread:40});
   assert.equal(result.code,null);assert.equal(result.decoded,text);
@@ -52,8 +54,9 @@ test('an imported photo decodes in a worker while the page keeps running',{timeo
   assert.ok(result.maxGap<400,`main thread stayed responsive (longest stall ${Math.round(result.maxGap)} ms)`);
 });
 
-test('a pure-noise worst case settles by the import deadline without blocking the page',{timeout:TEST_TIMEOUT},async t=>{
-  const {page}=await open(t);
+for(const reader of [false,true])
+test(`a pure-noise worst case settles by the import deadline without blocking the page (${reader?'WebAssembly':'jsQR'})`,{timeout:TEST_TIMEOUT},async t=>{
+  const {page}=await open(t,{reader});
   const result=await importPhoto(page,'http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=noise');
   assert.ok(result.code===null||result.code==='qr_timeout',String(result.code));
   assert.ok(result.workers>=1);
@@ -61,8 +64,9 @@ test('a pure-noise worst case settles by the import deadline without blocking th
   assert.ok(result.maxGap<400,`main thread stayed responsive (longest stall ${Math.round(result.maxGap)} ms)`);
 });
 
-test('a decoder that never returns is terminated at the hard deadline with an explicit timeout',{timeout:TEST_TIMEOUT},async t=>{
-  const {page,server}=await open(t);server.hang=true;
+for(const reader of [false,true])
+test(`a decoder that never returns is terminated at the hard deadline with an explicit timeout (${reader?'WebAssembly':'jsQR'})`,{timeout:TEST_TIMEOUT},async t=>{
+  const {page,server}=await open(t,{reader});server.hang=true;
   const result=await importPhoto(page,'https://example.invalid/never-decoded');
   assert.equal(result.decoded,null);assert.equal(result.code,'qr_timeout');
   assert.ok(result.workers>=1);
@@ -89,12 +93,58 @@ async function importDrawn(page,{width,height,codes,type='image/png',background=
 const A='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.8:49152&token=aaaaaaaa';
 const B='http://conn.dolphinstar.cn/Remote?url=http://192.168.1.9:49152&token=bbbbbbbb';
 
-test('through file(), a small second code that the working frame cannot resolve is still ambiguous',{timeout:TEST_TIMEOUT},async t=>{
-  const {page}=await open(t);
+for(const reader of [false,true])
+test(`through file(), a small second code that the working frame cannot resolve is still ambiguous (${reader?'WebAssembly':'jsQR'})`,{timeout:TEST_TIMEOUT},async t=>{
+  const {page}=await open(t,{reader});
   assert.deepEqual(await importDrawn(page,{width:2048,height:2048,codes:[{text:A,x:97,y:125,scale:7},{text:B,x:1681,y:1703,scale:1}]}),{decoded:null,code:'qr_multiple'});
   assert.deepEqual(await importDrawn(page,{width:2048,height:2048,codes:[{text:A,x:97,y:125,scale:7}]}),{decoded:A},'the large code alone still decodes');
   assert.deepEqual(await importDrawn(page,{width:900,height:700,codes:[{text:A,x:80,y:80,scale:5},{text:A,x:555,y:95,scale:5},{text:B,x:555,y:470,scale:4}]}),{decoded:null,code:'qr_multiple'});
   assert.deepEqual(await importDrawn(page,{width:900,height:700,codes:[{text:A,x:80,y:80,scale:5},{text:A,x:555,y:95,scale:5}]}),{decoded:A});
+});
+
+// Codes as long as a venue's, photographed with a phone from across the room.
+const venue=place=>`http://wx.chunk.cn/projection/login?bill_id=00000000-0000-4000-8000-000000000000&place_code=${place}&projection_url=${'QWxs'.repeat(46)}`;
+async function importDistant(page,photo){
+  return page.evaluate(`(async()=>{
+    const file=await (${distantPhoto})(${JSON.stringify(photo)});let decoded=null;
+    const scanner=window.lastScanner=BilikaraKtvScanner.create({video:document.createElement('video'),onDecode:value=>{decoded=value;},onError:()=>{}}),at=performance.now();
+    try{await scanner.file(file);return {decoded,elapsed:performance.now()-at};}catch(error){return {decoded,code:error.code||error.name,elapsed:performance.now()-at};}
+  })()`);
+}
+const middle=(module,place=101)=>({text:venue(place),x:.5,y:.42,module});
+
+test('a small and soft code in a 12-megapixel photo is read, with the reader from this origin only',{timeout:TEST_TIMEOUT},async t=>{
+  const {page,server}=await open(t,{reader:true}),foreign=[];
+  page.on('request',request=>{if(!request.url().startsWith(`http://127.0.0.1:${server.port}/`)&&!request.url().startsWith('blob:'))foreign.push(request.url());});
+  // Small, out of focus, so small that only an enlarged part shows it, and then only sharpened.
+  for(const photo of [{codes:[middle(3)],blur:1.2},{codes:[middle(5)],blur:2.5},{codes:[middle(2.6)],blur:1},{codes:[middle(2.2)],blur:1}]){
+    const {decoded,code,elapsed}=await importDistant(page,photo);
+    assert.deepEqual([decoded,code],[venue(101),undefined],JSON.stringify(photo.codes[0].module));
+    assert.ok(elapsed<8000,`${Math.round(elapsed)} ms`);
+  }
+  assert.ok(server.requests.includes('/zxing-reader.wasm'));assert.deepEqual(foreign,[]);
+  // Two rooms in one photo stay a question, also when both are small; the same code twice is one room.
+  const pair=place=>({codes:[{...middle(2.6),x:.35},{...middle(2.6,place),x:.65}],blur:1});
+  assert.equal((await importDistant(page,pair(102))).code,'qr_multiple');
+  assert.equal((await importDistant(page,pair(101))).decoded,venue(101));
+  assert.equal((await importDistant(page,{codes:[]})).code,'qr_not_found');
+});
+
+test('jsQR misses that photo and still reads an ordinary one where a policy refuses WebAssembly',{timeout:TEST_TIMEOUT},async t=>{
+  const {page,server}=await open(t,{reader:'refused'});
+  assert.equal((await importDistant(page,{codes:[middle(3)],blur:1.2})).code,'qr_not_found');
+  assert.equal((await importDistant(page,{codes:[middle(8)],blur:1.2})).decoded,venue(101));
+  assert.equal(server.requests.filter(path=>path==='/zxing-reader.js').length,1,'refused once, not asked again');
+});
+
+test('a reader that does not arrive leaves time for jsQR; closing meanwhile ends the import',{timeout:TEST_TIMEOUT},async t=>{
+  const {page,server}=await open(t,{reader:true});server.stall=true;
+  const {decoded,elapsed}=await importDistant(page,{codes:[middle(8)],blur:1.2});
+  assert.equal(decoded,venue(101));assert.ok(elapsed>=3000&&elapsed<8000,`${Math.round(elapsed)} ms`);
+  const asked=server.requests.filter(path=>path==='/zxing-reader.wasm').length,closing=importDistant(page,{codes:[middle(8)],blur:1.2});
+  while(server.requests.filter(path=>path==='/zxing-reader.wasm').length===asked)await new Promise(resolve=>setTimeout(resolve,20));
+  await page.evaluate(()=>window.lastScanner.stop());
+  assert.equal((await closing).code,'AbortError');
 });
 
 // The fine view is capped at 2048px, where a 1 px/module code in a 3200px
@@ -107,8 +157,9 @@ test('through file(), a small second code that the working frame cannot resolve 
 // that case is covered in ktv_scanner.test.mjs), so 120 is the variant where
 // a second code could otherwise go unnoticed.
 for(const [variant,background,ink] of [['black on white','#fff','#000'],['low contrast','#e6e6e6','#787878']])
-test(`a 3200px photo keeps a 1 px/module code that the 2048px fine view cannot resolve (${variant})`,{timeout:TEST_TIMEOUT},async t=>{
-  const {page}=await open(t);
+for(const reader of [false,true])
+test(`a 3200px photo keeps a 1 px/module code that the 2048px fine view cannot resolve (${variant}, ${reader?'WebAssembly':'jsQR'})`,{timeout:TEST_TIMEOUT},async t=>{
+  const {page}=await open(t,{reader});
   const large={text:A,x:100,y:125,scale:9},small={text:B,x:2798,y:2788,scale:1,ink},photo={width:3200,height:3200,background};
   // Positive control: at native scale the small code is readable on its own.
   assert.equal(await page.evaluate(({text,background,ink})=>{
@@ -123,8 +174,9 @@ test(`a 3200px photo keeps a 1 px/module code that the 2048px fine view cannot r
   if(ink==='#000')assert.deepEqual(await importDrawn(page,{...photo,codes:[small]}),{decoded:B},'the small code decodes on its own');
 });
 
-test('large photos keep identical copies and reject a low-contrast small third code',{timeout:TEST_TIMEOUT},async t=>{
-  const {page}=await open(t);
+for(const reader of [false,true])
+test(`large photos keep identical copies and reject a low-contrast small third code (${reader?'WebAssembly':'jsQR'})`,{timeout:TEST_TIMEOUT},async t=>{
+  const {page}=await open(t,{reader});
   const copies=[{text:A,x:97,y:125,scale:7},{text:A,x:1150,y:240,scale:6}];
   const photo={width:2048,height:2048,background:'#e6e6e6'};
   assert.deepEqual(await importDrawn(page,{...photo,codes:copies}),{decoded:A});

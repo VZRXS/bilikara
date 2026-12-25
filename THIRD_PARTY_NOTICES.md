@@ -539,9 +539,16 @@ Wuffs (Apache-2.0) and, for Android, the NDK's cpu-features (BSD-2-Clause).
 All license texts are in `third_party/skia-LICENSES.txt`, packaged as
 `assets/licenses/skia-LICENSES.txt`. No release package contains Skia.
 
+## zxing-wasm and zxing-cpp
+
+QR codes in photos and camera pictures are read by the unmodified reader of
+zxing-wasm 3.1.9 by Ze-Zheng Wu (MIT), which contains zxing-cpp (Apache-2.0) and
+stb_image (public domain or MIT). See `static/zxing-reader.LICENSE` for the full
+texts and `static/zxing-reader.README.md` for source, integrity and update.
+
 ## jsQR
 
-The Remote's local QR reader uses the unmodified jsQR 1.4.0 browser distribution
+Where WebAssembly is not available, the local QR reader is the unmodified jsQR 1.4.0 browser distribution
 by Cosmo Wolfe and contributors, under Apache-2.0. See
 `static/qr-decoder.LICENSE` for its full license and
 `static/qr-decoder.README.md` for source, integrity and reproduction instructions.

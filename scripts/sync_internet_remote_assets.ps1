@@ -65,7 +65,11 @@ $files = @(
     "status-indicators.css",
     "source-status.js",
     "volume-control.css",
-    "volume-control.js"
+    "volume-control.js",
+    "zxing-reader.js",
+    "zxing-reader.wasm",
+    "zxing-reader.LICENSE",
+    "zxing-reader.README.md"
 )
 
 New-Item -ItemType Directory -Path $destinationRoot -Force | Out-Null

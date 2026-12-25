@@ -2360,8 +2360,19 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .ktv-scan-capture {position:absolute;inset:0;display:grid;place-items:center;width:100%;height:100%;padding:10px;border:0;border-radius:inherit;background:transparent;color:#fff;}
 .ktv-scan-view video:not([hidden]) ~ .ktv-scan-capture {display:none;}
 .ktv-scan-capture svg {width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
-:root .ktv-scan-gallery {position:absolute;right:12px;bottom:12px;display:flex;align-items:center;justify-content:center;gap:0;width:44px;min-width:44px;max-width:44px;min-height:44px;height:44px;padding:0;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:var(--text-body);font-weight:400;line-height:var(--text-body-line);box-shadow:none;}
-.ktv-scan-gallery svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;}
+:root :is(.ktv-scan-gallery,.ktv-scan-expand) {position:absolute;right:12px;bottom:12px;display:flex;align-items:center;justify-content:center;gap:0;width:44px;min-width:44px;max-width:44px;min-height:44px;height:44px;padding:0;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:var(--text-body);font-weight:400;line-height:var(--text-body-line);box-shadow:none;}
+:is(.ktv-scan-gallery,.ktv-scan-expand) svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;}
+:root .ktv-scan-expand {top:12px;bottom:auto;}
+.ktv-scan-expand[aria-expanded="false"] .ktv-scan-smaller,.ktv-scan-expand[aria-expanded="true"] .ktv-scan-larger {display:none;}
+/* The zoom in use, as on a phone's camera: a pill; a tap goes on to 2, 4 and back to 1. */
+:root .ktv-scan-view .ktv-scan-zoom {position:absolute;left:50%;bottom:18px;transform:translateX(-50%);min-width:48px;border:1px solid rgba(255,255,255,.4);background:#fff;color:#242424;font-variant-numeric:tabular-nums;box-shadow:none;}
+/* One finger still scrolls the panel; two belong to the camera. */
+.ktv-scan-view {touch-action:pan-x pan-y;}
+.ktv-scan-view[popover] {position:fixed;inset:0;z-index:auto;width:100vw;max-width:none;height:100vh;height:100dvh;min-height:0;max-height:none;margin:0;padding:0;border:0;border-radius:0;aspect-ratio:auto;touch-action:none;}
+.ktv-scan-view[popover] .ktv-scan-expand {top:calc(12px + env(safe-area-inset-top,0px));right:calc(12px + env(safe-area-inset-right,0px));}
+.ktv-scan-view[popover] .ktv-scan-gallery {right:calc(12px + env(safe-area-inset-right,0px));bottom:calc(12px + env(safe-area-inset-bottom,0px));}
+.ktv-scan-view[popover] .ktv-scan-settings {left:calc(12px + env(safe-area-inset-left,0px));bottom:calc(12px + env(safe-area-inset-bottom,0px));}
+:root .ktv-scan-view[popover] .ktv-scan-zoom {bottom:calc(18px + env(safe-area-inset-bottom,0px));}
 /* Shown only for a blocked camera: an ordinary control beside the gallery action. */
 :root .ktv-scan-settings {position:absolute;left:12px;bottom:12px;box-sizing:border-box;width:auto;min-width:0;max-width:calc(100% - 76px);min-height:44px;height:auto;padding:6px 14px;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:var(--text-body);font-weight:400;line-height:var(--text-body-line);white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:none;}
 .ktv-scan-view button:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}

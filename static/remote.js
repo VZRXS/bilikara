@@ -10440,7 +10440,8 @@ function openRemoteLevels() {
   const names = state.remoteRequestView === "discover" && state.remoteDiscoverMode !== "categories" ? d1BrowseModeState(state.remoteDiscoverMode) : null;
   return openRemoteModalLayers().filter(layer => !layer.closing?.()).length
     + Number(Boolean(state.remoteMenuOpen)) + Number(Boolean(state.openQueueMenuId || state.openHistoryMenuId))
-    + remoteLevelsUp().length + Number(Boolean(names?.letter && names.tag));
+    + remoteLevelsUp().length + Number(Boolean(names?.letter && names.tag))
+    + Number(Boolean(document.querySelector(".ktv-scan-view[popover]")));
 }
 
 const modeExit = document.getElementById("remote-mode-exit");

@@ -60,6 +60,10 @@ on:
       - static/source-status.js
       - static/volume-control.css
       - static/volume-control.js
+      - static/zxing-reader.js
+      - static/zxing-reader.wasm
+      - static/zxing-reader.LICENSE
+      - static/zxing-reader.README.md
       - static/pic/*
   workflow_dispatch:
 
@@ -124,6 +128,7 @@ jobs:
           node --check static/search-result-media.js
           node --check static/song-detail.js
           node --check static/volume-control.js
+          node --check static/zxing-reader.js
 
       - name: Note optional deployment configuration
         if: vars.INTERNET_REMOTE_WORKER_REPOSITORY == ''
