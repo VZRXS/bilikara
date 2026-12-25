@@ -1,61 +1,83 @@
-//! Pure K QR / UPnP wire validation. Protocol reference: ChunK-Helper (MIT),
-//! e223fac61e3991689bf7ef7125297583f5b56b9e; attribution in third-party notices.
-use super::*;
+//! What the Host connects to: a scanned code or a typed DLNA description.
+use super::{ApiError, authorization_error, failure, t9};
+use crate::dlna::dlna_policy::AddressScope;
+use std::net::Ipv4Addr;
+use t9::{PureKError, PureKErrorCode, RoomKind};
+use url::{Host, Url};
+
+const MAX_ADDRESS_CHARS: usize = 4096;
 
 #[derive(Clone)]
 pub(crate) struct Room {
+    /// Shown to the Host. An unnamed device gets its own name on connection.
     pub name: String,
     pub description: Url,
-    pub authorization: Option<crate::dlna::purek::Room>,
+    /// The scanned code. A typed address has none.
+    pub authorization: Option<t9::Room>,
 }
-fn invalid() -> ApiError {
-    failure(400, "qr_invalid", "请使用完整的纯 K 房间投屏二维码")
-}
-pub(super) fn local_address(url: &Url) -> Result<Ipv4Addr, ApiError> {
-    let ip = url
-        .host_str()
-        .and_then(|s| s.parse::<Ipv4Addr>().ok())
-        .ok_or_else(invalid)?;
-    let allowed = ip.is_private();
-    #[cfg(test)]
-    let allowed = allowed || ip.is_loopback();
-    if !matches!(url.scheme(), "http" | "https")
-        || !allowed
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.query().is_some()
-    {
-        return Err(invalid());
-    }
-    Ok(ip)
-}
+
 impl Room {
     #[cfg(test)]
     pub fn from_input(raw: &str) -> Result<Self, ApiError> {
         Self::from_input_at(raw, None)
     }
 
-    pub fn from_input_at(raw: &str, discovered_location: Option<&str>) -> Result<Self, ApiError> {
-        if t9::qr::is_official_qr(raw.trim()) || t9::qr::cast_qr_vendor(raw).is_some() {
-            Self::parse_at(raw, discovered_location)
+    /// A code or an address, whichever the text is.
+    pub fn from_input_at(raw: &str, discovered: Option<&str>) -> Result<Self, ApiError> {
+        if t9::qr::is_official_qr(raw) || t9::qr::cast_qr_vendor(raw).is_some() {
+            Self::parse_at(raw, discovered)
         } else {
             Self::dlna(raw)
         }
     }
 
+    /// The description address of an ordinary DLNA device. The Host reads it
+    /// without any authorization, so only a plain private address is accepted.
     pub fn dlna(raw: &str) -> Result<Self, ApiError> {
-        let invalid = || failure(400, "description_invalid", "请填写局域网 DLNA 设备描述地址");
-        if raw.len() > 4096 || raw.chars().any(char::is_control) {
-            return Err(invalid());
-        }
-        let description = Url::parse(raw.trim()).map_err(|_| invalid())?;
-        local_address(&description).map_err(|_| invalid())?;
+        let url = (raw.chars().count() <= MAX_ADDRESS_CHARS && !raw.chars().any(char::is_control))
+            .then(|| Url::parse(raw).ok())
+            .flatten()
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.port() != Some(0)
+                    && local_address(url).is_some()
+            })
+            .ok_or_else(|| {
+                failure(
+                    400,
+                    "description_invalid",
+                    "请填写局域网 DLNA 设备的描述地址",
+                )
+            })?;
         Ok(Self {
-            name: "DLNA".into(),
-            description,
+            name: "DLNA 设备".into(),
+            description: url,
             authorization: None,
         })
+    }
+
+    #[cfg(test)]
+    pub fn parse(raw: &str) -> Result<Self, ApiError> {
+        Self::parse_at(raw, None)
+    }
+
+    /// `discovered` completes a code at home that names no address.
+    pub fn parse_at(raw: &str, discovered: Option<&str>) -> Result<Self, ApiError> {
+        read(raw, discovered)
+            .map(Self::from_authorization)
+            .map_err(|error| authorization_error(&error))
+    }
+
+    pub fn from_authorization(room: t9::Room) -> Self {
+        Self {
+            name: room.name().to_owned(),
+            description: room.description_url().clone(),
+            authorization: Some(room),
+        }
     }
 
     pub fn connection_type(&self) -> &'static str {
@@ -68,38 +90,37 @@ impl Room {
 
     pub fn room_kind(&self) -> Option<&'static str> {
         self.authorization.as_ref().map(|room| match room.kind() {
-            t9::RoomKind::Ktv => "ktv",
-            t9::RoomKind::Home => "home",
+            RoomKind::Ktv => "ktv",
+            RoomKind::Home => "home",
         })
     }
 
+    /// The scanned link. It holds the token: only for the person who scanned.
     pub fn authorization_url(&self) -> Option<&str> {
-        self.authorization
+        self.authorization.as_ref().map(t9::Room::authorization_url)
+    }
+}
+
+fn read(raw: &str, discovered: Option<&str>) -> Result<t9::Room, PureKError> {
+    let room = t9::Room::parse_with_discovery(raw, AddressScope::Lan, discovered);
+    // Test receivers listen on this machine; production never accepts that.
+    if cfg!(test)
+        && room
             .as_ref()
-            .map(crate::dlna::purek::Room::authorization_url)
+            .is_err_and(|error| error.code == PureKErrorCode::AddressNotAllowed)
+    {
+        t9::Room::parse_with_discovery(raw, AddressScope::LoopbackOnly, discovered).or(room)
+    } else {
+        room
     }
+}
 
-    #[cfg(test)]
-    pub fn parse(raw: &str) -> Result<Self, ApiError> {
-        Self::parse_at(raw, None)
-    }
-
-    pub fn parse_at(raw: &str, discovered_location: Option<&str>) -> Result<Self, ApiError> {
-        use crate::dlna::dlna_policy::NetworkPolicy;
-        let parsed = t9::Room::parse_with_discovery(raw, NetworkPolicy::Lan, discovered_location);
-        #[cfg(test)]
-        let parsed = parsed.or_else(|_| {
-            t9::Room::parse_with_discovery(raw, NetworkPolicy::LoopbackFixture, discovered_location)
-        });
-        let authorization = parsed.map_err(|error| super::authorization_error(&error))?;
-        Ok(Self::from_authorization(authorization))
-    }
-
-    pub fn from_authorization(authorization: t9::Room) -> Self {
-        Self {
-            name: authorization.name().to_owned(),
-            description: authorization.description_url().clone(),
-            authorization: Some(authorization),
+/// A typed address names the device by a private IPv4 literal.
+fn local_address(url: &Url) -> Option<Ipv4Addr> {
+    match url.host()? {
+        Host::Ipv4(address) if address.is_private() || cfg!(test) && address.is_loopback() => {
+            Some(address)
         }
+        _ => None,
     }
 }

@@ -35,8 +35,8 @@ export async function receiver(t){
   assert.ok(ip,'a real private local interface is required for the production URL validator; loopback is not a product exception');
   const state={authorized:false,identity:'receiver-one',protocol:'http-get:*:video/MP2T:*',deny:false,actions:[],descriptions:0,hold:null};
   const server=http.createServer(async(req,res)=>{
-    // A LAN control point can answer our SSDP announcement with an event
-    // subscription. This fixture implements descriptions and SOAP only.
+    // A LAN control point may try an event subscription. This fixture
+    // implements descriptions and SOAP only.
     if(req.method==='SUBSCRIBE'||req.method==='UNSUBSCRIBE'){res.writeHead(405);return res.end();}
     const parts=[];for await(const part of req)parts.push(part);const body=Buffer.concat(parts).toString('utf8');res.setHeader('content-type','text/xml');
     if(req.method==='GET'){
@@ -51,7 +51,7 @@ export async function receiver(t){
     const action=String(req.headers.soapaction||'').match(/#([^"\s]+)/)?.[1];
     state.actions.push(action??req.method);
     if(action==='SetDeviceAuthorization'){
-      assert.equal(req.url,'/manager','KTV uses the endpoint advertised in its description');
+      assert.equal(req.url,'/_urn:schemas-upnp-org:service:ConnectionManager_control','a room registers at the fixed path, not at the advertised one');
       if(state.hold)await state.hold;
       if(state.deny&&body.includes('<Enable>1</Enable>'))return res.end('<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>s:Client</faultcode></s:Fault></s:Body></s:Envelope>');
       assert.ok(body.includes('<Token>synthetic-ktv-private</Token>'));state.authorized=body.includes('<Enable>1</Enable>');return res.end(soap(action));

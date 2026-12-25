@@ -1,11 +1,9 @@
 use super::*;
 
-const HEALTH_FIRST: usize = 5;
-const HEALTH_LAST: usize = 20;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EndMechanism {
+    /// These two come only from the summary of an older version.
     HealthOffline,
     HealthIdentityChanged,
     TransportStopped,
@@ -121,10 +119,9 @@ pub(super) struct SessionEvidence {
     different_track_polls: u64,
     pub(super) end_mechanism: Option<EndMechanism>,
     http: VecDeque<EndpointEvidence>,
-    health_failures: Vec<HealthRead>,
+    /// Always empty and zero: older versions read both fields.
+    health_failures: [(); 0],
     dropped_health_failures: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_health_veto: Option<purek::HealthVeto>,
     transport_polls: VecDeque<TimedPoll>,
     monitor_disabled: Option<MonitorDisabled>,
     song_ends: VecDeque<SongEnd>,
@@ -151,89 +148,6 @@ struct EndpointEvidence {
     started_ms: u64,
     #[serde(flatten)]
     facts: super::super::cast_http::HttpEvidence,
-}
-
-#[derive(Clone, Serialize)]
-struct HealthRead {
-    phase: &'static str,
-    at_ms: u64,
-    elapsed_ms: Option<u64>,
-    transport_error: Option<&'static str>,
-    http_status: Option<u16>,
-    description: Option<Box<super::super::DescriptionFacts>>,
-    consecutive_failures: usize,
-    offline: Option<Offline>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    veto: Option<purek::HealthVeto>,
-}
-
-#[derive(Clone, Serialize)]
-struct Offline {
-    recent_delivery: bool,
-    since_last_delivery_ms: Option<u64>,
-    since_first_failure_ms: u64,
-}
-
-impl State {
-    pub(super) fn record_health(&mut self, phase: &purek::PhaseResult, event: &Event) {
-        use purek::HealthState;
-        let facts = &phase.facts;
-        if !facts.health_read || facts.health_decision == Some(HealthState::Cancelled) {
-            return;
-        }
-        if let Some(veto) = facts.veto {
-            self.evidence.last_health_veto = Some(veto);
-        }
-        let offline = facts.health_decision == Some(HealthState::Offline);
-        if phase.stage.result.is_err() || offline {
-            if !self.health_chain_open {
-                self.evidence.health_failures.clear();
-                self.evidence.dropped_health_failures = 0;
-                self.health_chain_open = true;
-            }
-            let chain = &mut self.evidence.health_failures;
-            if chain.len() == HEALTH_FIRST + HEALTH_LAST {
-                chain.remove(HEALTH_FIRST);
-                self.evidence.dropped_health_failures =
-                    self.evidence.dropped_health_failures.saturating_add(1);
-            }
-            let first_ms = chain.first().map_or(event.at_ms, |read| read.at_ms);
-            chain.push(HealthRead {
-                phase: event.stage,
-                at_ms: event.at_ms,
-                elapsed_ms: event.elapsed_ms,
-                transport_error: event.transport_error,
-                http_status: event.http_status,
-                description: event.description.clone(),
-                consecutive_failures: if phase.phase == purek::Phase::Health {
-                    facts.consecutive_failures
-                } else {
-                    self.evidence
-                        .dropped_health_failures
-                        .saturating_add(chain.len() + 1)
-                },
-                veto: facts.veto,
-                offline: offline.then(|| Offline {
-                    recent_delivery: facts.recent_delivery,
-                    since_last_delivery_ms: facts.since_delivery.map(ms),
-                    since_first_failure_ms: facts
-                        .since_first_failure
-                        .map_or_else(|| event.at_ms.saturating_sub(first_ms), ms),
-                }),
-            });
-        } else {
-            self.health_chain_open = false;
-        }
-        match facts.health_decision {
-            Some(HealthState::Offline) => {
-                self.evidence.end_mechanism = Some(EndMechanism::HealthOffline)
-            }
-            Some(HealthState::IdentityChanged) => {
-                self.evidence.end_mechanism = Some(EndMechanism::HealthIdentityChanged)
-            }
-            _ => {}
-        }
-    }
 }
 
 impl SessionTrace {

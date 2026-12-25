@@ -36,7 +36,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
     const report = { diagnostics: { cast_self_test: { schema_version: 1, conclusion: { decision_row: 2 }, cells: [] } }, text: 'Safe diagnostic summary' };
     const controller = BilikaraCastSelfTest.create({
       snapshot: () => state, translate: key => { translations.push(key); return dictionary[language][key] || key; },
-      physicalBusy: () => false, castBusy: () => false, closePhysical: async () => {}, disconnect: async () => {},
+      externalScreenChanging: () => false, castBusy: () => false, closeExternalScreen: async () => {}, disconnect: async () => {},
       refresh: async () => controller.render(), error: message => errors.push(message),
       post: async (path, payload) => { calls.push({ path, payload }); return new Promise(resolve => pending.set(path.split('/').at(-1), resolve)); },
       getReport: async () => report,

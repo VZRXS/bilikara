@@ -603,7 +603,7 @@ test('network admission waits for physical recovery and releases its lease when 
     window.outputFailure=null;
     void BilikaraCast.requestOutput('/api/player/output',{target:'purek',experimental:true}).catch(error=>{window.outputFailure=error;});
   });
-  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{native:'closePhysical'}]);
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{native:'closeExternalScreen'}]);
   await page.evaluate(()=>fixture.finishPhysical());
   await page.waitForFunction(()=>fixture.calls.some(c=>c.path==='/api/player/output'));
   assert.deepEqual(await page.evaluate(()=>fixture.calls.slice(-2)),[{native:'set_network_presentation',args:{active:true,generation:2}},{path:'/api/player/output',payload:{target:'purek',experimental:true}}]);
@@ -611,6 +611,26 @@ test('network admission waits for physical recovery and releases its lease when 
   await page.waitForFunction(()=>state.presentationSession.mode==='singleScreen');
   assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1).args),{active:false,generation:3});
   assert.equal(await page.evaluate(()=>window.outputFailure.code),'purek_output_backend_unavailable');
+});
+
+test('no test starts while the external screen opens, closes or recovers',async t=>{
+  const page=await openManage(t,{selfTest:true});
+  const trigger=page.locator('[data-cast-device="one"] [data-cast-compatibility-test]');
+  const screen=(phase,busy=false)=>page.evaluate(([phase,busy])=>{
+    state.presentationSession={mode:phase==='inactive'?'singleScreen':'localDualScreen',phase,generation:1};
+    state.presentationControlBusy=busy;BilikaraCast.syncPresentation();
+  },[phase,busy]);
+  // An open screen is no obstacle: the test closes it first.
+  for(const [phase,busy,free]of [['inactive',true,false],['activating',false,false],['active',false,true],
+    ['active',true,false],['recovering',false,false],['inactive',false,true]]){
+    await screen(phase,busy);
+    assert.equal(await trigger.isEnabled(),free,`${phase}${busy?', switching':''}`);
+  }
+  await screen('active');await trigger.click();await page.locator('[data-test-start]').click();
+  await page.waitForFunction(()=>fixture.calls.length>0);
+  assert.deepEqual(await page.evaluate(()=>fixture.calls),[{native:'closeExternalScreen'}],'casting waits for the screen');
+  await page.evaluate(()=>fixture.finishPhysical());
+  await page.waitForFunction(()=>fixture.calls.some(call=>call.path==='/api/cast/disconnect'));
 });
 
 test('Manage self-test opens for its receiver, stays above Manage, and restores the device-row focus',async t=>{

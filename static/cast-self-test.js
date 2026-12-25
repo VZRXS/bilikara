@@ -133,7 +133,7 @@
     el("[data-test-start]").addEventListener("click", event => action(event.currentTarget, async () => {
       const payload = selectedPayload();
       // Revoke the ordinary session but keep the prepared Pure K room for S2/S3.
-      await adapter.closePhysical(); await adapter.disconnect({ retain_room: true });
+      await adapter.closeExternalScreen(); await adapter.disconnect({ retain_room: true });
       report = null; reportKey = "";
       exportStatus = "";
       await post("start", payload);
@@ -194,7 +194,7 @@
       const test = current(), running = Boolean(test.running);
       for (const trigger of triggers()) {
         trigger.hidden = adapter.selfTestAvailable?.() === false;
-        trigger.disabled = Boolean(adapter.castBusy?.() || adapter.physicalBusy());
+        trigger.disabled = Boolean(adapter.castBusy?.() || adapter.externalScreenChanging());
       }
       for (const node of dialog.querySelectorAll("[data-test-text]")) node.textContent = labelText(node.dataset.testText);
       el("[data-test-close]").setAttribute("aria-label", adapter.translate("common.close"));

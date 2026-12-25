@@ -378,7 +378,7 @@ fn authorize_audio(
 fn candidates(
     app: &AppState,
 ) -> Result<Vec<(crate::app_state::PlaylistItem, &'static str)>, ApiError> {
-    let input = app.native_cast_input()?;
+    let input = app.current_program()?;
     Ok(input
         .current_item
         .into_iter()

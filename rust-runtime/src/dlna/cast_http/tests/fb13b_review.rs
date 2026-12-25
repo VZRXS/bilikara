@@ -4,7 +4,7 @@ use super::*;
 use crate::dlna::{
     HTTP_TIMEOUT,
     control::{CapabilityQuery, ControlClient, DeliveryPolicy, StartRequest},
-    dlna_policy::{NetworkPolicy, SoapAction},
+    dlna_policy::{AddressScope, SoapAction},
     test_support::{Fixture, Reply as SoapReply, fault},
 };
 use std::io::{Read as _, Write as _};
@@ -44,7 +44,7 @@ fn handoff_does_not_poll_while_slow_set_uri_or_play_is_pending() {
         let client = ControlClient::with_policy(
             fixture.renderer(),
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
         )
         .unwrap();
@@ -94,7 +94,7 @@ fn candidate_track_delivery_has_one_seven_second_deadline_across_both_attempts()
         let client = ControlClient::with_policy(
             fixture.renderer(),
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
         )
         .unwrap();
@@ -172,7 +172,7 @@ fn candidate_retry_leaves_time_for_a_body_when_neither_stop_is_confirmed() {
         let client = ControlClient::with_policy(
             fixture.renderer(),
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
         )
         .unwrap();
@@ -237,7 +237,7 @@ fn delivery_window_follows_the_retried_play() {
         let client = ControlClient::with_policy(
             fixture.renderer(),
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
         )
         .unwrap();
@@ -306,7 +306,7 @@ fn stalled_retry_keeps_a_late_receipt_in_the_reconnected_report() {
         let client = ControlClient::with_policy(
             fixture.renderer(),
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
         )
         .unwrap();

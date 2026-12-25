@@ -197,7 +197,7 @@ pub(super) async fn run(operation: u64, client: Arc<ControlClient>, cancel: Canc
                 return Ok((true, None));
             }
             let playing_program = cast.playback_generation;
-            if !active(cast, operation) || !app.native_cast_program_matches(playing_program) {
+            if !active(cast, operation) || !app.is_current_program(playing_program) {
                 return Ok((false, None));
             }
             let can_write = last_write.is_none_or(|last| last.elapsed() >= SEND_INTERVAL);

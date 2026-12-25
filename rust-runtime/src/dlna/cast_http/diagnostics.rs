@@ -76,7 +76,6 @@ struct Records {
     dropped: usize,
     bytes: u64,
     sampled_period: u64,
-    last_written: Option<Instant>,
     mismatches: u64,
     rejected: u64,
     first: bool,
@@ -105,7 +104,6 @@ impl Diagnostics {
             evidence: Default::default(),
             records: Mutex::new(Records {
                 sampled_period: 0,
-                last_written: None,
                 stages: VecDeque::new(),
                 dropped: 0,
                 bytes: 0,
@@ -207,9 +205,7 @@ impl Diagnostics {
 
     pub(super) fn written(&self, bytes: usize, generation: u64) {
         let mut r = self.records.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        self.sample_until(&mut r, now.saturating_duration_since(self.clock));
-        r.last_written = Some(now);
+        self.sample_until(&mut r, self.clock.elapsed());
         r.bytes = r.bytes.saturating_add(bytes as u64);
         if r.generation == Some(generation) {
             r.first = true;
@@ -228,13 +224,6 @@ impl Diagnostics {
                 .sample(records.sampled_period + 1, period, records.bytes);
             records.sampled_period = period;
         }
-    }
-
-    pub(super) fn last_written(&self) -> Option<Instant> {
-        self.records
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_written
     }
 
     pub(super) fn sample_delivery(&self) {

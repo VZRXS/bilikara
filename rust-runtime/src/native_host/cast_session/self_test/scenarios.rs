@@ -1,6 +1,7 @@
 //! End-to-end self-test through actual T3/T4/T2/T9, with event-synchronized answers.
 use super::*;
 use crate::dlna::diagnostics::{Answer, UserAnswers, VideoAnswer};
+use crate::dlna::purek::sample_codes;
 use crate::native_host::cast_session::self_test;
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -487,10 +488,12 @@ fn privacy(text: &str) {
         "127.0.0.1",
         "127.0.0.2",
         "uuid:cast-fixture",
-        "test-secret-token",
-        "test-place",
-        "test-bill",
-        "Test Room",
+        sample_codes::TOKEN,
+        // The number alone may stand in a report as any other number.
+        "place_code",
+        sample_codes::BILL,
+        sample_codes::APPID,
+        sample_codes::NAME,
         "projection_url",
         "conn.dolphinstar.cn",
     ] {
@@ -1032,7 +1035,7 @@ fn self_test_ui_order_disconnect_revokes_session_but_keeps_room_for_purek_test()
     host.post("/api/cast/connect", json!({})).unwrap();
     host.wait(|s| s["cast"]["phase"] == "active" && s["cast"]["connected"] == true);
     assert_eq!(registrations(&receiver), 1);
-    // static/cast-self-test.js: closePhysical(); disconnect({retain_room:true}); start.
+    // static/cast-self-test.js: closeExternalScreen(); disconnect({retain_room:true}); start.
     host.post("/api/cast/disconnect", json!({"retain_room":true}))
         .unwrap();
     host.wait(|s| {

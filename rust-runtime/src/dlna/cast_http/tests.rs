@@ -1785,7 +1785,7 @@ fn real_backpressure_disconnects_only_after_fifteen_seconds_without_progress() {
             "stall after {quiet:?} without progress; progress (ms, bytes): {progress:?}"
         );
         let evidence = endpoint.evidence();
-        assert!(endpoint.last_delivery().is_some());
+        assert!(endpoint.diagnostics().bytes_written > 0);
         let diag = endpoint.shutdown().await;
         let terminal = diag
             .stages

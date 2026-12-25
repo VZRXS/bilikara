@@ -508,7 +508,7 @@ async fn discover(
 }
 
 fn reconnect_current(app: &mut crate::app_state::AppState, r: &Reconnect) -> bool {
-    app.native_cast_program_matches(r.generation)
+    app.is_current_program(r.generation)
         && app.native().cast.room_generation == r.room_generation
         && !app.native().local_output.controller.owns_playback
         && !app.native().cast.self_test.running
@@ -604,7 +604,7 @@ fn confirm_takeover(
             current.playback_generation,
         )
     };
-    if restarting && !app.native_cast_program_matches(program) {
+    if restarting && !app.is_current_program(program) {
         return Err(error("stale_player"));
     }
     if retiring {
@@ -627,7 +627,7 @@ fn admit_paused_connection(
     id: u64,
     cancel: &CancellationToken,
     entry: EnteredBy,
-    input: &crate::app_state::native_session::NativeCastInput,
+    input: &crate::app_state::native_session::CurrentProgram,
 ) -> Result<bool, ApiError> {
     let s = &app.native().cast;
     let paused = match entry {
@@ -888,7 +888,7 @@ pub(super) fn restore_handback(state: &mut State) {
 }
 
 fn hand_back_local(app: &mut crate::app_state::AppState, id: u64) -> Result<(), ApiError> {
-    let snap = app.native_cast_input()?;
+    let snap = app.current_program()?;
     let state = &mut app.native().cast;
     restore_handback(state);
     if state.playback_generation != snap.playback_generation {
@@ -911,7 +911,7 @@ fn restore_with_output(
 ) {
     let _ = with_app(|app| {
         let generation = app
-            .native_cast_input()
+            .current_program()
             .ok()
             .map(|input| input.playback_generation);
         let local_output_active = app.native().local_output.controller.owns_playback;
@@ -1906,7 +1906,7 @@ impl ConsumptionWatch {
                 && !s.room_held()
                 && !s.cancel.is_cancelled()
                 && s.control.is_none()
-                && app.native_cast_program_matches(program);
+                && app.is_current_program(program);
             let s = &mut app.native().cast;
             let Some(reader) = reader.filter(|_| eligible) else {
                 self.reset();
@@ -2176,8 +2176,7 @@ type Prefetch = (
 );
 
 // Both output loops return to this barrier before handling another program.
-// Keep the platform lease and registration, but never run ordinary health
-// maintenance here: a route change there can revoke or redo registration.
+// Keep the platform lease and registration; only a return reads the room.
 async fn wait_for_return(
     id: u64,
     room: &mut Option<purek::Session>,
@@ -2220,7 +2219,7 @@ async fn wait_for_return(
                 None => Err("purek_identity_changed"),
             };
             if with_app(|app| {
-                let input = app.native_cast_input()?;
+                let input = app.current_program()?;
                 let s = &mut app.native().cast;
                 if s.operation != id || cancel.is_cancelled() {
                     return Err(error("cancelled"));
@@ -2262,7 +2261,7 @@ fn failed_return(id: u64) -> bool {
             return Ok(false);
         }
         s.handoff_failed("cast_resume_failed");
-        let generation = app.native_cast_input()?.playback_generation;
+        let generation = app.current_program()?.playback_generation;
         app.native().cast.sync_held_program(generation);
         app.native().revision += 1;
         Ok(true)
@@ -2340,7 +2339,7 @@ async fn play_session(
     room: &mut Option<purek::Session>,
 ) -> Result<(), ApiError> {
     let (trace, connection) = diagnostic;
-    let session_generation = with_app(|app| Ok(app.native_cast_input()?.session_generation))?;
+    let session_generation = with_app(|app| Ok(app.current_program()?.session_generation))?;
     trace.renderer(&renderer);
     let reconnecting = with_app(|app| {
         if app.native().cast.operation != id {
@@ -2481,7 +2480,7 @@ async fn play_session(
         let position = if let Some(progress) = retry.local_progress {
             // Receiver and local player durations can outlast the program
             // metadata used for preparation. Reserve a second of media.
-            let input = app.native_cast_input()?;
+            let input = app.current_program()?;
             let duration = input.current_item.as_ref().map_or(0.0, item_duration);
             bounded_reconnect_progress(progress, duration)
         } else {
@@ -2537,7 +2536,6 @@ async fn play_session(
                 trace,
                 connection,
                 cancel,
-                room,
                 &mut events,
                 &mut output_ids,
                 &mut attempted_output,
@@ -2566,7 +2564,7 @@ async fn play_session(
         let result = async {
         let mut paused_switch = false;
         let (position, paused, start_now) = with_app(|app| {
-            let input = app.native_cast_input()?;
+            let input = app.current_program()?;
             let s = &mut app.native().cast;
             let position = (s.playback_generation, s.position);
             let paused = s.paused;
@@ -2650,14 +2648,11 @@ async fn play_session(
         let mut next_poll = Instant::now();
         let mut recovery: Option<Since> = None;
         let mut stopped = 0u8;
-        let mut last_health_probe = None;
         loop {
             if cancel.is_cancelled() {
                 break;
             }
             if suppress.load(Ordering::Acquire){switch=true;return Ok(());}
-            room_health(room, &endpoint, trace, connection, id, cancel, &mut last_health_probe).await?;
-            if suppress.load(Ordering::Acquire){continue;}
             // The device switched to the composited picture: retire this
             // output and hand the receiver to the continuous cast.
             if wants_show(id) {
@@ -2729,7 +2724,7 @@ async fn play_session(
                     s.control_busy = s.output_enabled || matches!(s.control, Some(Control::Probe));
                     s.volume_host_gain = false;
                     s.observation_sequence = s.observation_sequence.saturating_add(1);
-                    if had_output || (held && app.native_cast_program_matches(generation)) {
+                    if had_output || (held && app.is_current_program(generation)) {
                         hand_back_local(app, id)?;
                     }
                     app.native().revision += 1;
@@ -2748,7 +2743,7 @@ async fn play_session(
             if output.is_none() {
                 drain_http(trace, &mut events, &output_ids, None);
                 let PictureDispatch::Ready(start) = with_picture_dispatch(id, None, |app| {
-                    let input = app.native_cast_input()?;
+                    let input = app.current_program()?;
                     check_session(&input, session_generation)?;
                     let ready = input.current_item.as_ref().filter(|item| item.cache_status == "ready");
                     let s = &mut app.native().cast;
@@ -2877,7 +2872,7 @@ async fn play_session(
             }
             let dispatch = with_picture_dispatch(id, None, |app| {
                 Ok((
-                    app.native_cast_input()?,
+                    app.current_program()?,
                     app.native().cast.control.take(),
                     app.native().cast.mode,
                     app.native().cast.playback_generation,
@@ -3110,7 +3105,7 @@ async fn play_session(
                         endpoint.clear_generation();
                         output = None;
                         if let Some((key, stopping, _)) = &prefetched
-                            && (!next || !with_app(|app| Ok(app.native_cast_input()?.current_item
+                            && (!next || !with_app(|app| Ok(app.current_program()?.current_item
                                 .is_some_and(|item| item.cache_status == "ready" && media_key(&item) == *key)))?) {
                             stopping.store(true, Ordering::Release);
                         }
@@ -3251,7 +3246,6 @@ async fn play_session(
                 let mut poll = observed_poll(out.id, &sample, out.seen_playing, out.intentional_stop);
                 let poll_interval = out.last_poll_start.replace(poll_started)
                     .map_or(Duration::from_secs(2), |previous| poll_started.duration_since(previous));
-                let mut measured_progress = None;
                 let mut position_failed = false;
                 let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
                 let previous = out.receiver_position.map(|p| p - out.receiver_origin);
@@ -3315,9 +3309,7 @@ async fn play_session(
                                     } else {
                                         measured_now = measured;
                                     }
-                                    let advanced = position.zip(out.last_position).map(|(p, old)| p > old);
-                                    measured_progress = measured.and(advanced);
-                                    poll.position_advanced = advanced;
+                                    poll.position_advanced = position.zip(out.last_position).map(|(p, old)| p > old);
                                     let duration = out.receiver_duration.unwrap_or(out.duration);
                                     poll.position_duration_ratio = measured.filter(|_| duration > 0.0).map(|p| p / duration);
                                     let advances = position.is_some_and(|p| out.last_position.is_none_or(|old| p > old));
@@ -3383,9 +3375,6 @@ async fn play_session(
                         out.began = Instant::now();
                     }
                     out.clock_running = running;
-                }
-                if let Some(room) = room.as_mut() {
-                    room.record_transport_poll(out.generation, sample.state, measured_progress, transport_observed_at);
                 }
                 end_duration.source = end_duration.source_for(out.receiver_position);
                 if !terminal {
@@ -3552,7 +3541,7 @@ async fn play_session(
                                 output = None;
                                 attempted_output = false;
                                 if let Some((key, stopping, _)) = &prefetched
-                                    && !with_app(|app| Ok(app.native_cast_input()?.current_item
+                                    && !with_app(|app| Ok(app.current_program()?.current_item
                                         .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
                                 {
                                     stopping.store(true, Ordering::Release);
@@ -3747,7 +3736,7 @@ async fn play_session(
                         .is_err_and(|e| e.code == "cast_receiver_stalled")
                         && (out.live_handback.sample.is_some()
                             || out.live_handback.replacement_started.is_some())))
-                    && app.native_cast_program_matches(out.playback_generation)
+                    && app.is_current_program(out.playback_generation)
             });
             let state = &mut app.native().cast;
             if state.operation == id && state.reconnect.is_none() {
@@ -3865,7 +3854,7 @@ async fn play_session(
         }
     };
     // Revoke immediately, concurrently with HTTP/producer cleanup. Do not stack
-    // our Stop timeout in front of T9's independent three-second release budget.
+    // our Stop timeout in front of the withdrawal's own time limit.
     let release_room = async {
         if let Some(room) = room.as_mut() {
             let released = room.release().await;
@@ -3903,81 +3892,6 @@ fn composite_refusal(error: &ApiError) -> Option<&'static str> {
     ]
     .into_iter()
     .find(|reason| error.code == "cast_prepare_failed" && error.message == *reason)
-}
-
-/// Keeps a Pure K room's lease and health; shared by both playback loops.
-async fn room_health(
-    room: &mut Option<purek::Session>,
-    endpoint: &CastEndpoint,
-    trace: &SessionTrace,
-    connection: u64,
-    id: u64,
-    cancel: &CancellationToken,
-    last_health_probe: &mut Option<Instant>,
-) -> Result<(), ApiError> {
-    let Some(room) = room.as_mut() else {
-        return Ok(());
-    };
-    room.record_output_delivery(
-        endpoint.active_generation(),
-        endpoint.diagnostics().bytes_written,
-    );
-    if last_health_probe.is_some_and(|last| Instant::now() < room.next_health_probe(last)) {
-        return Ok(());
-    }
-    // Serialize admission with a probe which can re-register or release.
-    if !with_app(|app| {
-        let cast = &mut app.native().cast;
-        if cast.operation != id || cast.room_held() {
-            return Ok(false);
-        }
-        cast.handoff.health_running = true;
-        Ok(true)
-    })? {
-        return Ok(());
-    }
-    if let Some(stage) = room.renew_announcement(cancel).await {
-        trace.purek(connection, &stage);
-    }
-    let health = room
-        .poll_health_with_delivery_time(cancel, || endpoint.last_delivery())
-        .await;
-    if network_diagnostics::enabled()
-        && let Some(read) = health
-            .stages
-            .iter()
-            .find(|stage| stage.phase == purek::Phase::Health)
-    {
-        network_diagnostics::observe(id, Some(&read.stage), false);
-    }
-    trace.record_purek_operation(connection, &health);
-    update(id, |s| s.handoff.health_running = false);
-    *last_health_probe = Some(Instant::now());
-    if !matches!(
-        health.result,
-        Ok(purek::HealthState::Online | purek::HealthState::Suspect)
-    ) {
-        record_room_failure(id, &health);
-        update(id, |s| {
-            let code = if matches!(health.result, Ok(purek::HealthState::IdentityChanged)) {
-                "purek_identity_changed".into()
-            } else {
-                s.room_failure
-                    .take()
-                    .map(|f| f.0)
-                    .unwrap_or_else(|| "purek_unavailable".into())
-            };
-            s.room_failure = Some((code, "health_check"));
-        });
-        return Err(error(
-            if matches!(health.result, Ok(purek::HealthState::Offline)) {
-                "cast_receiver_unreachable"
-            } else {
-                "cast_purek_unavailable"
-            },
-        ));
-    }
-    Ok(())
 }
 
 /// The show that should run: its picture and bit rate, `None` for pure media.
@@ -4029,7 +3943,7 @@ fn item_duration(item: &PlaylistItem) -> f64 {
 // refused show is paused without a producer. Bind its limit with the song.
 fn bind_program(
     s: &mut State,
-    input: &crate::app_state::native_session::NativeCastInput,
+    input: &crate::app_state::native_session::CurrentProgram,
     position: f64,
 ) {
     if s.playback_generation != input.playback_generation || s.duration <= 0.0 {
@@ -4045,8 +3959,8 @@ fn bind_program(
 /// the session to its generation.
 pub(super) fn follow_program(app: &mut crate::app_state::AppState) -> Result<(), ApiError> {
     let known = app.native().cast.playback_generation;
-    if !app.native_cast_program_matches(known) {
-        let input = app.native_cast_input()?;
+    if !app.is_current_program(known) {
+        let input = app.current_program()?;
         bind_program(&mut app.native().cast, &input, 0.0);
         app.native().revision += 1;
     }
@@ -4064,7 +3978,6 @@ async fn play_show(
     trace: &SessionTrace,
     connection: u64,
     cancel: &CancellationToken,
-    room: &mut Option<purek::Session>,
     events: &mut tokio::sync::broadcast::Receiver<HttpStageResult>,
     output_ids: &mut std::collections::BTreeMap<u64, u64>,
     attempted_output: &mut bool,
@@ -4091,7 +4004,6 @@ async fn play_show(
     let mut next_observation = Instant::now();
     let mut recovery: Option<Since> = None;
     let mut stopped = 0u8;
-    let mut last_health_probe = None;
     let teardown = |running: Option<Running>| async move {
         if let Some(r) = running {
             let shared = r.show.shared.clone();
@@ -4125,17 +4037,6 @@ async fn play_show(
                 if with_app(|app| Ok(app.native().cast.handoff.retiring()))? {
                     return Ok(ShowExit::Held);
                 }
-            } else if !closed {
-                room_health(
-                    room,
-                    endpoint,
-                    trace,
-                    connection,
-                    id,
-                    cancel,
-                    &mut last_health_probe,
-                )
-                .await?;
             }
             // Reconnect probes the fresh connection before starting the show.
             // Do not spend a SOAP timeout here or replay the queued probe there.
@@ -4223,7 +4124,7 @@ async fn play_show(
             if running.is_none() {
                 // A picture switch can keep the same playback owner.
                 let generation = with_app(|app| {
-                    let input = app.native_cast_input()?;
+                    let input = app.current_program()?;
                     let s = &mut app.native().cast;
                     if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
@@ -4344,7 +4245,7 @@ async fn play_show(
                             return Err(publish_error(cause));
                         }
                     };
-                if !with_app(|app|Ok(!app.native().cast.handoff.restarting || app.native_cast_program_matches(playback_generation)))?{
+                if !with_app(|app|Ok(!app.native().cast.handoff.restarting || app.is_current_program(playback_generation)))?{
                     show.stop().await;
                     return Err(error("stale_player"));
                 }
@@ -4475,7 +4376,7 @@ async fn play_show(
             // Host controls retarget the generator; the receiver keeps playing.
             // Each command belongs to the song it was accepted for.
             let dispatch = with_picture_dispatch(id, shown, |app| {
-                let program = app.native_cast_input()?.program_epoch;
+                let program = app.current_program()?.program_epoch;
                 Ok(app.native().cast.control.take().map(|control| (control, program)))
             })?;
             let PictureDispatch::Ready(control) = dispatch else { continue; };
@@ -4499,7 +4400,7 @@ async fn play_show(
                     Control::Seek(position) => {
                         let accepted = with_app(|app| {
                             // The next song does not start at the last one's target.
-                            let current = app.native_cast_input()?.program_epoch == program;
+                            let current = app.current_program()?.program_epoch == program;
                             let cast = &mut app.native().cast;
                             let accepted = current && cast.operation == id;
                             if accepted {
@@ -4520,7 +4421,7 @@ async fn play_show(
                             if (cast.operation, cast.generation) != (id, r.generation) {
                                 return Err(error("cancelled"));
                             }
-                            let input = app.native_cast_input()?;
+                            let input = app.current_program()?;
                             // The song ended by itself meanwhile, or another one
                             // was picked: the queue has already moved.
                             if input.program_epoch != program {
@@ -4545,7 +4446,7 @@ async fn play_show(
                 next_observation = Instant::now() + Duration::from_millis(500);
                 trace.composite_timing(r.output, r.show.shared.timing());
                 trace.composite_pipeline(r.output, r.show.shared.pipeline());
-                let snap = with_app(|app| app.native_cast_input())?;
+                let snap = with_app(|app| app.current_program())?;
                 let song_error = r.show.shared.song_error();
                 update(id, |s| {
                     s.delivered |= delivered;
@@ -5214,12 +5115,12 @@ pub(super) fn finish_song(id: u64, generation: u64) -> Result<bool, ApiError> {
             || !s.owns_playback
             || s.playback_generation != generation
             || s.control.is_some()
-            || !app.native_cast_program_matches(generation)
+            || !app.is_current_program(generation)
         {
             return Ok(false);
         }
         advance_locked(app, generation)?;
-        let next = app.native_cast_input()?;
+        let next = app.current_program()?;
         // Reserve a ready successor before releasing the lock. An empty or
         // uncached head uses the same waiting state as an idle connection.
         let ready = next
@@ -5250,7 +5151,7 @@ fn reserve_program(s: &mut State, generation: u64, ready: bool) {
 
 // Resetting or replacing the Host session still retires its receiver.
 fn check_session(
-    input: &crate::app_state::native_session::NativeCastInput,
+    input: &crate::app_state::native_session::CurrentProgram,
     expected: u64,
 ) -> Result<(), ApiError> {
     if input.session_generation != expected {
@@ -5326,7 +5227,7 @@ async fn start_output(
     let mut keyframe = true;
     loop {
         let input = with_app(|app| {
-            let input = app.native_cast_input()?;
+            let input = app.current_program()?;
             check_session(&input, session_generation)?;
             let state = &mut app.native().cast;
             if state.operation != resources.id || resources.cancel.is_cancelled() {
@@ -5437,7 +5338,7 @@ async fn start_output(
         });
         if let Some(fallback) = fallback
             && with_app(|app| {
-                if !app.native_cast_program_matches(generation) {
+                if !app.is_current_program(generation) {
                     return Ok(false);
                 }
                 let s = &mut app.native().cast;
@@ -5450,7 +5351,7 @@ async fn start_output(
             resources.entry = EnteredBy::AutoFallback;
             continue;
         }
-        let after = with_app(|app| app.native_cast_input())?;
+        let after = with_app(|app| app.current_program())?;
         if resources.cancel.is_cancelled() || generation == after.playback_generation {
             return result.map(Some);
         }
@@ -5740,7 +5641,7 @@ pub(super) fn attempt_stop(
 
 async fn start_output_once(
     resources: OutputContext<'_>,
-    snap: crate::app_state::native_session::NativeCastInput,
+    snap: crate::app_state::native_session::CurrentProgram,
     mode: Mode,
     reason: diagnostics::DeliveryReason,
     resume: Resume,
@@ -6050,8 +5951,7 @@ async fn start_output_once(
     // Preparation can outlast a program change: publish only for the current
     // program and connection operation.
     let current = with_app(|app| {
-        Ok(app.native_cast_program_matches(snap.playback_generation)
-            && app.native().cast.operation == id)
+        Ok(app.is_current_program(snap.playback_generation) && app.native().cast.operation == id)
     })?;
     // A rebuild that still produced a file from 0 for a target past the RelTime
     // tolerance would replay the song while claiming the target: a
@@ -6076,7 +5976,7 @@ async fn start_output_once(
     let sinks = query_capabilities(client, id, trace, connection, Some(output_id), cancel).await;
     if !with_app(|app| {
         Ok(!app.native().cast.handoff.restarting
-            || app.native_cast_program_matches(snap.playback_generation))
+            || app.is_current_program(snap.playback_generation))
     })? {
         if let Some(producer) = live {
             producer.stop().await;
@@ -6301,7 +6201,7 @@ async fn start_output_once(
         return Err(error("cancelled"));
     }
     let committed = with_app(|app| {
-        if !app.native_cast_program_matches(snap.playback_generation) {
+        if !app.is_current_program(snap.playback_generation) {
             return Err(error("stale_player"));
         }
         confirm_takeover(app, id, cancel)?;
@@ -6540,7 +6440,7 @@ async fn replace_file_track(
             if result?["found"] != true {
                 return Err(error("cast_track_not_cached"));
             }
-            Ok(app.native_cast_input()?.playback_generation)
+            Ok(app.current_program()?.playback_generation)
         }),
         Err(error) => Err(error),
     };
@@ -6557,7 +6457,7 @@ async fn replace_file_track(
         }
         Err(_) if resources.cancel.is_cancelled() => return Err(error("cancelled")),
         Err(failure) => {
-            let generation = with_app(|app| Ok(app.native_cast_input()?.playback_generation))?;
+            let generation = with_app(|app| Ok(app.current_program()?.playback_generation))?;
             if generation != playback_generation {
                 // A different program now owns the receiver. The main loop will
                 // publish it; never restart an obsolete song during rollback.
@@ -6615,7 +6515,7 @@ async fn play_replacement_file(
     let (generation, media) = with_app(|app| {
         // Capability negotiation awaits the receiver. The original program
         // must still own this operation when its replacement URI is published.
-        let current = app.native_cast_program_matches(playback_generation);
+        let current = app.is_current_program(playback_generation);
         let state = &mut app.native().cast;
         if state.operation != resources.id || state.cancel.is_cancelled() {
             return Err(error("cancelled"));
@@ -6701,8 +6601,7 @@ async fn play_replacement_file(
 }
 
 async fn program_superseded(playback_generation: u64) {
-    while with_app(|app| Ok(app.native_cast_program_matches(playback_generation))).unwrap_or(false)
-    {
+    while with_app(|app| Ok(app.is_current_program(playback_generation))).unwrap_or(false) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -6787,30 +6686,20 @@ async fn query_capabilities(
 }
 
 fn record_room_failure<T>(id: u64, operation: &purek::PureKOperation<T>) {
-    let failed = operation.stages.iter().rev().find(|s| {
-        s.stage.result.is_err()
-            && !matches!(s.phase, purek::Phase::Revoke | purek::Phase::Announcement)
-    });
-    // Health checks return a terminal HealthState, with the cause in their
-    // stage list. Ignore later revoke errors when presenting that cause.
-    let staged_error = failed.and_then(|s| {
-        Some(purek::PureKError {
-            code: s.error_code?,
-            cause: s.stage.result.as_ref().err()?.clone(),
-        })
-    });
-    let Some(error) = operation.result.as_ref().err().or(staged_error.as_ref()) else {
+    let Err(error) = &operation.result else {
         return;
     };
-    let stage = failed
+    // A failed connection also withdraws its registration: not the cause.
+    let stage = operation
+        .stages
+        .iter()
+        .rev()
+        .find(|s| s.stage.result.is_err() && s.phase != purek::Phase::Revoke)
         .map(|s| match s.phase {
             purek::Phase::Parse | purek::Phase::Resolve | purek::Phase::Route => "route",
             purek::Phase::DescriptionBefore => "description",
-            purek::Phase::Register | purek::Phase::Revoke | purek::Phase::Announcement => {
-                "authorization"
-            }
+            purek::Phase::Register | purek::Phase::Revoke => "authorization",
             purek::Phase::Confirm => "revalidation",
-            purek::Phase::Health => "health_check",
         })
         .unwrap_or("route");
     let code = super::super::purek::authorization_error(error).code;

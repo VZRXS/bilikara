@@ -129,7 +129,6 @@ struct State {
     archive_state: ArchiveState,
     recent: VecDeque<StageSummary>,
     evidence: SessionEvidence,
-    health_chain_open: bool,
     previous_sessions: VecDeque<SessionEnd>,
     devices: BTreeMap<String, Device>,
     discovered: BTreeSet<String>,
@@ -253,7 +252,6 @@ impl SessionTrace {
                 archive_state: ArchiveState::NoReceiverActivity,
                 recent: VecDeque::new(),
                 evidence: SessionEvidence::default(),
-                health_chain_open: false,
                 previous_sessions: VecDeque::new(),
                 devices: BTreeMap::new(),
                 discovered: BTreeSet::new(),
@@ -612,7 +610,6 @@ impl SessionTrace {
         if let Some(description) = &f.description {
             e.description = Some(description.clone());
         }
-        s.record_health(phase, &e);
         if let Some(d) = e.device_key.as_ref().and_then(|key| s.devices.get_mut(key))
             && let Some(summary) = &f.services
         {
@@ -651,8 +648,9 @@ impl SessionTrace {
             "address_class":f.address_class.map(purek_class),"local_address_class":f.local_address_class.map(purek_class),
             "same_subnet_24":f.same_subnet_24,"services":services,"udn_same":f.udn_same,
             "registration_endpoint_changed":f.registration_endpoint_changed,"services_changed_after_auth":f.services_changed_after_auth,
-            "route_changed":f.route_changed,"unconfirmed_response":f.unconfirmed_response,"alive":f.alive,
-            "announcements_sent":f.announcements_sent,"consecutive_failures":f.consecutive_failures,"recent_delivery":f.recent_delivery,"health_veto":f.veto});
+            "unconfirmed_response":f.unconfirmed_response,
+            // Without a source now. Older versions read these names.
+            "route_changed":null,"alive":null,"announcements_sent":0,"consecutive_failures":0,"recent_delivery":false,"health_veto":null});
         self.push(&mut s, e);
     }
     pub fn record_purek_operation<T>(&self, connection: u64, operation: &purek::PureKOperation<T>) {
@@ -1185,7 +1183,7 @@ fn purek_class(c: purek::AddressClass) -> &'static str {
         purek::AddressClass::Shared => "shared",
         purek::AddressClass::LinkLocal => "link_local",
         purek::AddressClass::Hostname => "hostname",
-        purek::AddressClass::LoopbackFixture => "loopback",
+        purek::AddressClass::LoopbackOnly => "loopback",
     }
 }
 fn http_code(reason: Reason) -> &'static str {

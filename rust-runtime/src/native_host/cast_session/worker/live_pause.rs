@@ -92,7 +92,7 @@ pub(super) async fn wait_for_rebind(
             }
             if app.native().cast.handoff.retiring()
                 || !app.native().cast.output_enabled
-                || !app.native_cast_program_matches(generation)
+                || !app.is_current_program(generation)
             {
                 return Ok(true);
             }
@@ -120,7 +120,7 @@ pub(super) async fn wait_for_rebind(
                 }
                 Some(Control::Next) => {
                     advance_locked(app, generation)?;
-                    let next = app.native_cast_input()?;
+                    let next = app.current_program()?;
                     let ready = next
                         .current_item
                         .is_some_and(|item| item.cache_status == "ready");

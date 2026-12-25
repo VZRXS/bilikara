@@ -1,24 +1,7 @@
 //! Retained next QR contracts. Network coverage lives in T2/T4/T5/T9 and the
 //! Node receiver scripts (`node_receiver_tests`).
 use super::*;
-
-fn qr(base: &str, token: &str) -> String {
-    let mut inner = Url::parse("https://conn.dolphinstar.cn/Remote").unwrap();
-    inner
-        .query_pairs_mut()
-        .append_pair("url", base)
-        .append_pair("token", token)
-        .append_pair("name", "Fixture room");
-    let mut outer = Url::parse("https://wx.chunk.cn/projection/login").unwrap();
-    outer
-        .query_pairs_mut()
-        .append_pair(
-            "projection_url",
-            &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(inner.as_str()),
-        )
-        .append_pair("place_code", "fixture");
-    outer.into()
-}
+use t9::sample_codes::{NAME, PLACE, TOKEN, venue};
 
 #[test]
 fn third_party_cast_codes_return_the_same_actionable_error_for_prepare_and_assistance() {
@@ -60,7 +43,7 @@ fn home_code_uses_the_authorized_prepare_adapter_and_sanitized_projection() {
 }
 #[test]
 fn qr_uses_t9_bounds_and_keeps_private_authorization_out_of_snapshots() {
-    let raw = qr("http://192.168.1.8:1234/render", "a+b/c=&<");
+    let raw = venue("192.168.1.8:1234/render");
     let room = Room::parse(&raw).unwrap();
     assert_eq!(room.authorization_url(), Some(raw.as_str()));
     assert_eq!(
@@ -69,9 +52,9 @@ fn qr_uses_t9_bounds_and_keeps_private_authorization_out_of_snapshots() {
     );
     for raw in [
         raw.replace("wx.chunk.cn", "evil.example"),
-        format!("{raw}&place_code=duplicate"),
-        qr("http://8.8.8.8", "x"),
-        qr("http://user:pass@192.168.1.8", "x"),
+        format!("{raw}&place_code={PLACE}"),
+        venue("8.8.8.8:1234"),
+        venue("user:pass@192.168.1.8:1234"),
     ] {
         assert!(Room::parse(&raw).is_err());
     }
@@ -80,7 +63,8 @@ fn qr_uses_t9_bounds_and_keeps_private_authorization_out_of_snapshots() {
         ..Default::default()
     };
     let snapshot = state.room_snapshot().to_string();
-    assert!(!snapshot.contains("a+b"));
+    assert!(snapshot.contains(NAME));
+    assert!(!snapshot.contains(TOKEN));
     assert!(!snapshot.contains("projection_url"));
     assert!(!snapshot.contains("192.168"));
 }
@@ -108,7 +92,7 @@ fn ordinary_dlna_input_is_local_explicit_and_has_no_vendor_authorization() {
         );
     }
     assert_eq!(
-        Room::from_input(&qr("http://192.168.1.8", "opaque"))
+        Room::from_input(&venue("192.168.1.8:80"))
             .unwrap()
             .connection_type(),
         "purek"
@@ -124,7 +108,7 @@ fn ordinary_dlna_input_is_local_explicit_and_has_no_vendor_authorization() {
 
 #[test]
 fn qr_image_decode_works_without_browser_barcode_detector() {
-    let raw = qr("http://192.168.1.8", "fixture");
+    let raw = venue("192.168.1.8:80");
     let code = crate::qr_image::encode_qr(&raw).unwrap();
     let width = (code.width() + 8) * 3;
     let mut pixels = vec![255; width * width];
@@ -161,11 +145,7 @@ fn qr_image_decode_works_without_browser_barcode_detector() {
 fn dense_room_qr_survives_a_photographed_screen() {
     // Synthetic camera frame: dense modules, skewed screen, antialiasing and
     // uneven screen brightness. No venue credentials or user photo is stored.
-    let raw = format!(
-        "{}&bill_id={}",
-        qr("http://192.168.1.8", "fixture"),
-        "7".repeat(90)
-    );
+    let raw = venue("192.168.111.208:49152");
     let code = crate::qr_image::encode_qr(&raw).unwrap();
     let width = 324;
     let height = 576;
@@ -218,8 +198,8 @@ fn photo_with_multiple_valid_rooms_is_ambiguous() {
     let height = 288;
     let mut pixels = vec![255; width * height];
     for (left, raw) in [
-        (20, qr("http://192.168.1.8", "one")),
-        (310, qr("http://192.168.1.9", "two")),
+        (20, venue("192.168.1.8:80")),
+        (310, venue("192.168.1.9:80")),
     ] {
         let code = crate::qr_image::encode_qr(&raw).unwrap();
         assert!((code.width() + 8) * 3 < height);

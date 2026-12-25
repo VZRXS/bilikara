@@ -84,7 +84,7 @@ export async function openManage(t,{width=700,height=800,language='zh',platform=
     };
     window.tauriInvoke=()=>null;
     window.handlePresentationSession=async value=>{state.presentationSession=value;BilikaraCast.syncPresentation();};
-    window.deactivateLocalPresentation=async()=>{calls.push({native:'closePhysical'});state.presentationSession.phase='recovering';};
+    window.deactivateLocalPresentation=async()=>{calls.push({native:'closeExternalScreen'});state.presentationSession.phase='recovering';};
     window.saveTauriBackendDownload=()=>apiPost('/fixture/save',{});
     window.BilikaraDiagnosticsCopy={copyText:value=>apiPost('/fixture/copy',{text:value})};
     window.fixture={state,calls,messages,qrCodes:{},refreshes:()=>refreshes,

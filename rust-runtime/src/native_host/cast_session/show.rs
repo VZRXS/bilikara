@@ -1488,7 +1488,7 @@ fn identity_of(item: Option<&PlaylistItem>) -> (String, String) {
 
 /// The queue authority's current generation of `program`.
 fn generation_of(app: &crate::app_state::AppState, program: u64) -> Result<u64, ApiError> {
-    let input = app.native_cast_input()?;
+    let input = app.current_program()?;
     if input.program_epoch != program {
         return Err(ApiError::new(
             409,

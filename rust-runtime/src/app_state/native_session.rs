@@ -639,8 +639,9 @@ pub(crate) struct NativeSession {
     library_diagnostics: VecDeque<crate::native_host::LibraryDiagnostic>,
 }
 
-/// Bounded worker input: never clone queue history on the polling hot path.
-pub(crate) struct NativeCastInput {
+/// What a thread outside the lock follows of the playback. It is read several
+/// times a second, so the rest of the queue and the history are not copied.
+pub(crate) struct CurrentProgram {
     pub session_generation: u64,
     pub current_item: Option<PlaylistItem>,
     pub next_item: Option<PlaylistItem>,
@@ -1438,12 +1439,13 @@ impl AppState {
         result
     }
 
-    pub(crate) fn native_cast_input(&self) -> Result<NativeCastInput, ApiError> {
+    /// Fails while the Host has no session yet.
+    pub(crate) fn current_program(&self) -> Result<CurrentProgram, ApiError> {
         let data = self
             .data
             .as_ref()
             .ok_or_else(|| ApiError::new(503, "state_unavailable", "Host is not initialized"))?;
-        Ok(NativeCastInput {
+        Ok(CurrentProgram {
             session_generation: data.session_generation,
             current_item: data.current_item.clone(),
             next_item: data.playlist.first().cloned(),
@@ -1462,7 +1464,9 @@ impl AppState {
         self.native_session.cast.review_show(program, current);
     }
 
-    pub(crate) fn native_cast_program_matches(&self, generation: u64) -> bool {
+    /// Whether the program that a worker took up with `generation` is still the
+    /// one to play. Otherwise the result of its work is void.
+    pub(crate) fn is_current_program(&self, generation: u64) -> bool {
         self.data
             .as_ref()
             .is_some_and(|data| data.playback_generation == generation)
@@ -2416,7 +2420,7 @@ impl AppState {
         position: f64,
         duration: f64,
     ) {
-        let Ok(input) = self.native_cast_input() else {
+        let Ok(input) = self.current_program() else {
             return;
         };
         let Some(item) = input.current_item else {

@@ -1123,7 +1123,7 @@ mod tests {
         let root = root();
         let (mut app, _, _) = fixture(&root);
         let key = Key::new(
-            &app.native_cast_input()
+            &app.current_program()
                 .unwrap()
                 .current_item
                 .unwrap()
@@ -1224,7 +1224,7 @@ mod tests {
     fn running_work_yields_to_cast_current_idle_and_retirement() {
         let root = root();
         let (mut app, _, _) = fixture(&root);
-        let inputs = app.native_cast_input().unwrap();
+        let inputs = app.current_program().unwrap();
         let current = Key::new(&inputs.current_item.unwrap().artifact_set_id, "flac");
         let next = Key::new(&inputs.next_item.unwrap().artifact_set_id, "flac");
         app.native().ear_transcode.touch();
@@ -1350,7 +1350,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         let root = root();
         let (mut fixture, _, remote) = fixture(&root);
-        let item = fixture.native_cast_input().unwrap().current_item.unwrap();
+        let item = fixture.current_program().unwrap().current_item.unwrap();
         let key = Key::new(&item.artifact_set_id, "flac");
         let source = item.audio_variants[1]["audio_url"]
             .as_str()
@@ -1638,7 +1638,7 @@ mod tests {
         let started = Instant::now();
         let (key, file) = loop {
             let result = with_app(|app| {
-                let item = app.native_cast_input()?.current_item.unwrap();
+                let item = app.current_program()?.current_item.unwrap();
                 let key = Key::new(&item.artifact_set_id, "flac");
                 if let Some(Entry {
                     outcome: Outcome::Failed(reason),

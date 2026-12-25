@@ -69,7 +69,7 @@ mp4 = "0.14"
 png = { version = "0.18.1", default-features = false }
 qrcode = { version = "0.14.1", default-features = false }
 regex = "1"
-socket2 = { version = "0.6", optional = true }
+socket2 = { version = "0.6", optional = true, features = ["all"] }
 roxmltree = { version = "=0.20.0", optional = true }
 rxing = { version = "=0.9.3", optional = true, default-features = false, features = ["qrcode", "decoders", "multi_barcode_readers", "encoding_rs"] }
 rquickjs = { version = "=0.14.0", default-features = false, features = ["std"] }

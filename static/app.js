@@ -3408,6 +3408,7 @@ async function toggleLocalPresentation() {
   } finally {
     state.presentationControlBusy = false;
     renderPresentationOutputControl();
+    globalThis.BilikaraCast?.syncPresentation();
   }
 }
 

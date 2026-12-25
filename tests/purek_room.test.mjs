@@ -43,17 +43,16 @@ test('Pure K API is Host-only, validates offline, and never persists the room to
   assert.equal(output.schema_version,1);assert.equal(output.status,'stopped');
   assert.equal(output.target_room_id,null);assert.equal(output.pipeline_level,null);
   assert.equal(output.capabilities.supports_live_stream,false);
-  for(const bad of [qr('http://127.0.0.1'),qr('http://8.8.8.8'),qr('http://100.63.255.255'),qr('http://100.128.0.1'),qr('http://user:pass@192.168.1.8'),qr().replace('wx.chunk.cn','evil.example')]){
+  for(const bad of [qr('http://127.0.0.1'),qr('http://8.8.8.8'),qr('http://100.63.255.255'),qr('http://100.128.0.1'),qr('http://user:pass@192.168.1.8'),qr().replace('wx.chunk.cn','evil.example'),qr('http://192.168.1.8/room#fragment'),`${qr()}#fragment`]){
     const response=await server.request('/api/purek/prepare',{qr_url:bad});assert.equal(response.status,400);assert.ok(!response.body.includes(Buffer.from('synthetic-only-secret')));
   }
-  for(const base of ['http://100.64.0.1:1200/room?private=query#fragment','http://100.127.255.254','http://169.254.169.254','http://192.168.1.8/DESCRIPTION.XML']){
+  for(const base of ['http://100.64.0.1:1200/room?private=query','http://100.127.255.254','http://169.254.169.254','http://192.168.1.8/DESCRIPTION.XML']){
     const raw=new URL(qr(base));const inner=new URL(Buffer.from(raw.searchParams.get('projection_url'),'base64url').toString());
-    inner.hostname='CONN.DOLPHINSTAR.CN';inner.port='8443';inner.pathname='/remote/';inner.hash='inner-fragment';
-    raw.hostname='WX.CHUNK.CN';raw.port='8443';raw.pathname='/PROJECTION/LOGIN/';raw.hash='outer-fragment';
+    inner.hostname='CONN.DOLPHINSTAR.CN';inner.port='8443';inner.pathname='/remote/';
+    raw.hostname='WX.CHUNK.CN';raw.port='8443';raw.pathname='/PROJECTION/LOGIN/';
     raw.searchParams.set('projection_url',Buffer.from(inner.href).toString('base64url'));
     const prepared=await server.api('/api/purek/prepare',{qr_url:raw.href});
-    const official=new URL(raw);official.hash='';
-    assert.equal(prepared.room_name,'Fixture room');assert.equal(prepared.connection_type,'purek');assert.equal(prepared.authorization_url,official.href);
+    assert.equal(prepared.room_name,'Fixture room');assert.equal(prepared.connection_type,'purek');assert.equal(prepared.authorization_url,raw.href);
   }
   // Parsing a hostname grants no permission to resolve it or register a device.
   assert.equal((await server.api('/api/purek/prepare',{qr_url:qr('http://public.example')})).connection_type,'purek');
@@ -72,7 +71,7 @@ test('Pure K API is Host-only, validates offline, and never persists the room to
   assert.equal((await server.request('/api/cast/connect',{})).status,400);
 });
 
-test('Pure K confirmation compares only UDN and revokes the original registration endpoint', {skip:process.platform!=='linux',timeout:60000}, async t=>{
+test('Pure K confirmation compares only UDN and revokes where it registered', {skip:process.platform!=='linux',timeout:60000}, async t=>{
   const {server}=await host(t);
   const ip=Object.values(networkInterfaces()).flat().find(x=>x?.family==='IPv4'&&!x.internal&&(/^(10\.|192\.168\.)/.test(x.address)||/^172\.(1[6-9]|2\d|3[01])\./.test(x.address)))?.address;
   assert.ok(ip,'the production policy requires a real private interface');
@@ -84,19 +83,19 @@ test('Pure K confirmation compares only UDN and revokes the original registratio
       const action=String(req.headers.soapaction||'').match(/#([^"\s]+)/)?.[1];seen.push({path:req.url,body,action});
       res.setHeader('content-type','text/xml');
       if(req.method==='GET'){
-        assert.equal(req.url,'/room/description.xml','QR query/fragment never reaches the receiver');
+        assert.equal(req.url,'/room/description.xml','QR query never reaches the receiver');
         const udn=registered?(changedIdentity?'uuid:other':'uuid:ROOM'):'uuid:room';
         return res.end(`<root><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><UDN>${udn}</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:${registered?2:1}</serviceType><controlURL>/${registered?'new':'original'}</controlURL></service>${registered?'<service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/av</controlURL></service>':''}</serviceList></device></root>`);
       }
       const kind=action==='GetProtocolInfo'?'ConnectionManager:2':'ConnectionManager:1';
       if(action==='SetDeviceAuthorization'){
-        assert.equal(req.url,'/original');assert.ok(body.includes('<Token>synthetic-only-secret</Token>'));registered=body.includes('<Enable>1</Enable>');
+        assert.equal(req.url,'/room/_urn:schemas-upnp-org:service:ConnectionManager_control','below the address of the code, as the description');assert.ok(body.includes('<Token>synthetic-only-secret</Token>'));registered=body.includes('<Enable>1</Enable>');
       }else{assert.equal(action,'GetProtocolInfo',`unexpected ${req.method} on the receiver control endpoint`);assert.equal(req.url,'/new');}
       res.end(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:${action}Response xmlns:u="urn:schemas-upnp-org:service:${kind}">${action==='GetProtocolInfo'?'<Source/><Sink>http-get:*:video/MP2T:*</Sink>':''}</u:${action}Response></s:Body></s:Envelope>`);
     });
     await new Promise(resolve=>receiver.listen(0,'0.0.0.0',resolve));
     t.after(async()=>{receiver.closeAllConnections();await new Promise(resolve=>receiver.close(resolve));});
-    await server.api('/api/purek/prepare',{qr_url:qr(`http://${ip}:${receiver.address().port}/room?secret=qr-only#room`)});
+    await server.api('/api/purek/prepare',{qr_url:qr(`http://${ip}:${receiver.address().port}/room?secret=qr-only`)});
     const response=await server.request('/api/cast/connect',{});
     assert.equal(response.status,200);
     const result=await waitFor(async()=>{const s=await server.api('/api/state');return (s.cast.connected||s.cast.error_code)&&!s.purek.busy&&s;},'asynchronous room confirmation');

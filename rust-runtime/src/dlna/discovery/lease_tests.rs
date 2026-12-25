@@ -5,9 +5,11 @@ use crate::cast_platform::{
     self,
     test_support::{self, RecordingPlatform},
 };
+use std::net::SocketAddr;
 use std::{cell::RefCell, sync::Arc};
+use tokio::net::UdpSocket;
 
-type Setup = (Vec<Ipv4Addr>, NetworkPolicy, Options);
+type Setup = (Vec<Ipv4Addr>, AddressScope, Options);
 thread_local! {
     static SETUP: RefCell<Option<Setup>> = const { RefCell::new(None) };
 }
@@ -24,7 +26,7 @@ fn scoped<T>(interfaces: Vec<Ipv4Addr>, destination: SocketAddr, action: impl Fn
     let _reset = Reset(SETUP.with(|v| {
         v.replace(Some((
             interfaces,
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             Options {
                 destination,
                 window: Duration::from_millis(120),
@@ -111,6 +113,28 @@ fn discover_platform_lease_covers_udp_and_releases_on_finish_cancel_error_and_dr
                 assert_eq!(result.result.unwrap_err().code, ErrorCode::NoInterfaces);
                 assert!(since.elapsed() < Duration::from_secs(1));
                 platform.assert_finished(4);
+            })
+        });
+    });
+}
+
+#[test]
+fn a_search_with_a_limit_ends_at_it() {
+    test_support::scoped(|| {
+        let platform = Arc::new(RecordingPlatform::default());
+        cast_platform::install(platform.clone()).unwrap();
+        let udp = StdUdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        // The search of `scoped` takes 120 ms.
+        scoped(vec![Ipv4Addr::LOCALHOST], udp.local_addr().unwrap(), || {
+            crate::dlna::test_support::run(async {
+                let cancel = CancellationToken::new();
+                let limited = discover_for(Duration::from_millis(10), &cancel, |_| {}).await;
+                let limited = limited.stages.last().unwrap().elapsed;
+                let usual = discover_for(Duration::from_secs(60), &cancel, |_| {}).await;
+                let usual = usual.stages.last().unwrap().elapsed;
+                assert!(limited < Duration::from_millis(120), "{limited:?}");
+                assert!(usual >= Duration::from_millis(120), "{usual:?}");
+                platform.assert_finished(2);
             })
         });
     });

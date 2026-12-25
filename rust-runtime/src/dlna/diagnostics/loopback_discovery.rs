@@ -1,6 +1,8 @@
 //! Test-only access to the existing private loopback transport; no production API change.
 use super::*;
+use std::net::SocketAddr;
 use std::sync::Mutex;
+use tokio::net::UdpSocket;
 
 static HOST_SCANS: Mutex<Option<(SocketAddr, Duration)>> = Mutex::new(None);
 
@@ -20,11 +22,11 @@ pub(crate) fn route_host_scans(destination: SocketAddr, window: Duration) -> Hos
     HostScans(())
 }
 
-pub(super) fn host_scan_setup() -> Option<(Vec<Ipv4Addr>, NetworkPolicy, Options)> {
+pub(super) fn host_scan_setup() -> Option<(Vec<Ipv4Addr>, AddressScope, Options)> {
     let (destination, window) = (*HOST_SCANS.lock().unwrap_or_else(|e| e.into_inner()))?;
     Some((
         vec![Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         Options {
             window,
             destination,
@@ -60,7 +62,7 @@ pub(crate) async fn discover(
     let mut found = None;
     let operation = discover_on(
         vec![Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         Options {
             window: SEARCH_WINDOW,
             destination,
@@ -95,7 +97,7 @@ pub(crate) async fn load_offline(
         "",
         "",
         &[],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
         cancel,
     )
@@ -108,7 +110,7 @@ pub(crate) async fn load(location: &str, cancel: &CancellationToken) -> Operatio
         "",
         "",
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
         cancel,
     )

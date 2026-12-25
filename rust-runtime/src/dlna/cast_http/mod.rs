@@ -1,9 +1,8 @@
-//! T4 private cast transport. Independent listener, shared capability and
-//! diagnostics for file (F) and live (L) generations. AppState and UI mode
-//! selection belong to T5/T6. No existing Host /media route is involved.
+//! Serves a cast to its receiver: a listener of its own with one secret address
+//! per song (a file) or stream (live) and with diagnostics. No `/media` route of
+//! the Host is involved. AppState decides what is played and how.
 //!
-//! Contract: design dlna-lessons-and-fix-plan.md §5.2/5.2b/5.5, T4 and §8.3;
-//! media-libav/CAST_MUX.md schema 2.
+//! See README.md in this directory and media-libav/CAST_MUX.md.
 mod continuity;
 #[cfg(test)]
 #[path = "../diagnostics/loopback_http.rs"]
@@ -616,7 +615,7 @@ impl CastEndpoint {
         drop(self.take_watch());
     }
     /// The diagnostic snapshot retains the last publication after clear_generation.
-    /// Health evidence belongs only to the URI the listener can still serve.
+    #[cfg(test)]
     pub(crate) fn active_generation(&self) -> Option<u64> {
         self.shared
             .current
@@ -627,9 +626,6 @@ impl CastEndpoint {
             .map(|media| media.id)
     }
 
-    pub(crate) fn last_delivery(&self) -> Option<std::time::Instant> {
-        self.shared.diag.last_written()
-    }
     pub(crate) fn evidence(&self) -> HttpEvidence {
         self.shared.diag.evidence.clone()
     }

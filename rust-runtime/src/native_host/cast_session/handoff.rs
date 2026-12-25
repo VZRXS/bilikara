@@ -22,7 +22,6 @@ pub(in crate::native_host) struct Handoff {
     revision: u64,
     foreign: bool,
     pub restarting: bool,
-    pub health_running: bool,
     pub error: Option<&'static str>,
     relation: TrackRelation,
 }
@@ -53,7 +52,6 @@ impl State {
             && self.owns_playback
             && self.reconnect.is_none()
             && !self.cancel.is_cancelled()
-            && !self.handoff.health_running
             && !self.control_busy
             && self.control.is_none()
             && !self.room_busy
@@ -183,7 +181,7 @@ impl State {
 }
 
 pub(super) fn request(app: &mut AppState, path: &str, body: &Value) -> Result<Value, ApiError> {
-    let input = app.native_cast_input()?;
+    let input = app.current_program()?;
     let cast = &mut app.native().cast;
     if !cast.in_room()
         || *body != cast.handoff_binding()

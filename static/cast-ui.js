@@ -49,24 +49,31 @@
     if(acceptHostStateSnapshot(value))render();
     else if(value.purek?.revision===snapshot?.revision)applyAssistance(value.ktv_assistance);
   }
-  async function closePhysical(){
-    if(state.presentationSession?.mode!=="localDualScreen"||state.presentationSession.phase==="inactive")return;
+  // Only one big screen at a time: the external one is off before casting starts.
+  async function closeExternalScreen(){
+    const off=()=>state.presentationSession.phase==="inactive";
+    if(state.presentationSession?.mode!=="localDualScreen"||off())return;
+    // A recovering screen is closing already.
     if(state.presentationSession.phase!=="recovering")await deactivateLocalPresentation();
-    await waitUntil(()=>state.presentationSession.phase==="inactive");
+    await waitUntil(off);
   }
+  // While it opens, closes or recovers, nothing can be cast.
+  const externalScreenChanging=()=>state.presentationControlBusy===true||
+    ["activating","recovering"].includes(state.presentationSession?.phase);
   async function networkPresentation(active){
     if(nativeTransition)await nativeTransition;
     const invoke=tauriInvoke("presentation");
     if(!invoke||window.BilikaraNativePresentation)return;
     if((state.presentationSession?.mode==="networkRenderer")===active)return;
     nativeTransition=(async()=>{
-      if(active)await closePhysical();
+      if(active)await closeExternalScreen();
       await handlePresentationSession(await invoke("set_network_presentation",{active,generation:state.presentationSession.generation}));
     })();
     try{await nativeTransition;}finally{nativeTransition=null;}
   }
   function syncPresentation(){
-    wake();
+    // The test buttons follow the external screen, also between two snapshots.
+    selfTest?.render();wake();
     if(nativeTransition)return;
     const desired=networkRequestPending||state.data?.media_output?.target==="purek";
     if((state.presentationSession?.mode==="networkRenderer")===desired)return;
@@ -1144,8 +1151,7 @@
   },true);
   const hostPlatform=()=>document.documentElement.dataset.nativeHost==="true"?document.documentElement.dataset.hostPlatform:"";
   selfTest=window.BilikaraCastSelfTest?.create({snapshot:()=>state.data,translate:t,post:request,refresh,
-    closePhysical,disconnect:payload=>castAction("disconnect",payload),castBusy:()=>pending||castWorking(),
-    physicalBusy:()=>state.presentationControlBusy||["activating","recovering"].includes(state.presentationSession?.phase),
+    closeExternalScreen,externalScreenChanging,disconnect:payload=>castAction("disconnect",payload),castBusy:()=>pending||castWorking(),
     selfTestAvailable:()=>Boolean(cast().self_test),error:message=>setAppMessage(message,true),
     getReport:async()=>{const response=await fetch("/api/cast/self-test/report",{cache:"no-store"}),value=await response.json();if(!response.ok||!value.ok)throw value;return value.data;},
     // Phones hand the file to the system: iOS saves or shares it, the Android

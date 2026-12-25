@@ -306,17 +306,18 @@ pub(crate) mod vocabulary {
         HttpStage::Rejected,
         HttpStage::Disconnect,
     ];
-    const PHASES: [Phase; 9] = [
+    const PHASES: [Phase; 7] = [
         Phase::Parse,
         Phase::Resolve,
         Phase::Route,
         Phase::DescriptionBefore,
         Phase::Register,
         Phase::Confirm,
-        Phase::Announcement,
-        Phase::Health,
         Phase::Revoke,
     ];
+    /// Steps of older versions. A stored file may still name them, and a file
+    /// with an unknown name is neither read nor replaced.
+    const FORMER_PHASES: [&str; 2] = ["purek_announcement", "purek_health"];
     const ERRORS: [ErrorCode; 30] = [
         ErrorCode::Cancelled,
         ErrorCode::NoInterfaces,
@@ -436,6 +437,7 @@ pub(crate) mod vocabulary {
                 .chain(ACTIONS.iter().map(|a| a.as_str()))
                 .chain(HTTP_STAGES.iter().map(|s| s.as_str()))
                 .chain(PHASES.iter().map(|p| p.as_str()))
+                .chain(FORMER_PHASES)
                 .chain(["session"]),
         )
     }
@@ -498,7 +500,15 @@ pub(crate) mod vocabulary {
                 let name = serde_json::to_value(mechanism).unwrap();
                 assert_eq!(end_mechanism(name.as_str().unwrap()), name.as_str());
             }
-            for name in ["Play", "description", "http.get", "purek_revoke", "session"] {
+            for name in [
+                "Play",
+                "description",
+                "http.get",
+                "purek_revoke",
+                "purek_health",
+                "purek_announcement",
+                "session",
+            ] {
                 assert_eq!(stage(name), Some(name));
             }
             for name in [

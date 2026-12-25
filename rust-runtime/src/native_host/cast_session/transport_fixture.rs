@@ -4,19 +4,19 @@ pub(crate) fn control(renderer: Renderer) -> Result<control::ControlClient, Dlna
     control::ControlClient::with_policy(
         renderer,
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
     )
 }
 
 pub(crate) fn renderer(location: &str, description: &str) -> Renderer {
     Renderer {
-        description: dlna_policy::parse_description(
+        description: dlna_policy::read_description(
             description,
             location,
             "",
             "",
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
         )
         .unwrap(),
         local_address: Ipv4Addr::LOCALHOST,

@@ -123,12 +123,12 @@ fn network_xml_node_budget_applies_to_all_protocol_parsers() {
     let text = format!("<root>{}</root>", "<n/>".repeat(8191));
     assert!(text.len() < MAX_SOAP_BYTES);
     assert_eq!(
-        parse_description(
+        read_description(
             &text,
             "http://192.168.1.8/description.xml",
             "uuid:fixture",
             "",
-            NetworkPolicy::Lan
+            AddressScope::Lan
         ),
         Err(PolicyError::InvalidXml)
     );
@@ -140,7 +140,7 @@ fn network_xml_node_budget_applies_to_all_protocol_parsers() {
         parse_sink_protocol_info(&text),
         Err(PolicyError::InvalidXml)
     );
-    assert_eq!(parse_transport_info(&text), Err(PolicyError::InvalidXml));
+    assert_eq!(transport_state(&text), Err(PolicyError::InvalidXml));
     assert_eq!(parse_position_info(&text), Err(PolicyError::InvalidXml));
 }
 
@@ -161,7 +161,7 @@ fn network_xml_retains_smaller_soap_and_utf8_byte_budgets() {
         Err(PolicyError::TooLarge)
     );
     assert_eq!(parse_sink_protocol_info(&text), Err(PolicyError::TooLarge));
-    assert_eq!(parse_transport_info(&text), Err(PolicyError::TooLarge));
+    assert_eq!(transport_state(&text), Err(PolicyError::TooLarge));
     assert_eq!(parse_position_info(&text), Err(PolicyError::TooLarge));
     assert!(bounded_xml("<叶/>", 6).is_ok());
     assert_eq!(bounded_xml("<叶/>", 5).unwrap_err(), PolicyError::TooLarge);

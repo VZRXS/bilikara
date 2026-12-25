@@ -300,7 +300,7 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     {
         return false;
     }
-    let Ok(input) = app.native_cast_input() else {
+    let Ok(input) = app.current_program() else {
         return false;
     };
     let Some(item) = input.current_item else {
@@ -455,7 +455,7 @@ pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
         return None;
     }
     let facts = app.native_output_audio_facts().ok()?;
-    let item = app.native_cast_input().ok()?.current_item?;
+    let item = app.current_program().ok()?.current_item?;
     let track = item
         .audio_variants
         .iter()
@@ -906,7 +906,7 @@ pub(crate) fn maintain(context: Arc<HostContext>) {
 #[test]
 fn resume_pending_stays_retired_after_native_output_returns_to_web() {
     let (mut app, _) = crate::app_state::native_session::ear_monitor_tests::setup();
-    let generation = app.native_cast_input().unwrap().playback_generation;
+    let generation = app.current_program().unwrap().playback_generation;
     let resume = json!({"item_id":"first","playback_generation":generation,
         "position":21.0,"is_paused":false,"operation_id":1});
     let cast = &mut app.native().cast;

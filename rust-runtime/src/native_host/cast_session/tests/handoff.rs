@@ -17,7 +17,7 @@ fn only_current_active_room_can_yield_and_held_room_rejects_late_advances() {
     host.post("/api/purek/prepare", json!({"qr_url":receiver.qr()}))
         .unwrap();
     let generation = with_app(|app| {
-        let generation = app.native_cast_input()?.playback_generation;
+        let generation = app.current_program()?.playback_generation;
         let s = &mut app.native().cast;
         s.connected = true;
         s.owns_playback = true;
@@ -86,7 +86,7 @@ fn assert_held_settings(foreign: bool) {
             loopback: false,
             client: "remote".into(),
         };
-        let generation = app.native_cast_input()?.playback_generation;
+        let generation = app.current_program()?.playback_generation;
         let s = &mut app.native().cast;
         s.connected = true;
         s.owns_playback = true;

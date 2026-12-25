@@ -1,5 +1,15 @@
-//! Test-only construction of the existing loopback policy, isolated from production.
+//! Test-only client for receivers on this machine, isolated from production.
 use super::*;
+
+pub(crate) fn client() -> PureKClient {
+    PureKClient {
+        policy: AddressScope::LoopbackOnly,
+        interfaces: Some(vec![Ipv4Addr::LOCALHOST]),
+        timeout: Duration::from_secs(2),
+        route: |_| Ok(Ipv4Addr::LOCALHOST),
+        resolve: |_, _| Err(std::io::ErrorKind::NotFound.into()),
+    }
+}
 
 pub(crate) async fn connect(qr: &str) -> PureKOperation<Session> {
     client()
@@ -11,18 +21,6 @@ pub(crate) async fn connect(qr: &str) -> PureKOperation<Session> {
         .await
 }
 
-pub(crate) fn client() -> PureKClient {
-    PureKClient {
-        policy: NetworkPolicy::LoopbackFixture,
-        interfaces: Some(vec![Ipv4Addr::LOCALHOST]),
-        timeout: Duration::from_secs(2),
-        retry_interval: Duration::from_millis(1),
-        route_lookup: |_| Ok(Ipv4Addr::LOCALHOST),
-        notify_destination: (Ipv4Addr::LOCALHOST, 9).into(),
-    }
-}
-
-#[allow(dead_code)] // P6 cast-session fixtures use this parser.
 pub(crate) fn parse(qr: &str) -> Result<Room, PureKError> {
-    Room::parse_on(qr, NetworkPolicy::LoopbackFixture)
+    Room::parse_with_discovery(qr, AddressScope::LoopbackOnly, None)
 }

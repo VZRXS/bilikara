@@ -243,7 +243,7 @@ impl Inner {
         let version = self.shared.version.load(Ordering::Acquire);
         app.review_show();
         let media = self.authority.media();
-        let snap = app.native_cast_input()?;
+        let snap = app.current_program()?;
         let queue = app.native_cast_queue(LISTED + 1)?;
         let facts = match app.native_output_audio_facts() {
             Ok(facts) => Some(facts),
@@ -458,7 +458,7 @@ impl Inner {
             Commit::Advance => {
                 worker::advance_locked(app, generation)?;
                 worker::follow_program(app)?;
-                let song = identity_of(app.native_cast_input()?.current_item.as_ref());
+                let song = identity_of(app.current_program()?.current_item.as_ref());
                 *self.promoted.lock().unwrap_or_else(|e| e.into_inner()) = Some((program, song));
                 // A Next or a seek still waiting for the worker was meant for
                 // the song that just ended: the queue moves once.

@@ -1,4 +1,6 @@
-//! One joined worker owns network resources; all observable state lives in AppState.
+//! Casting to one receiver. Every session has a thread of its own that talks to
+//! the receiver and never holds the AppState lock while it waits. All that a
+//! page, a Remote or a report can see lies in `State`, which AppState owns.
 use super::*;
 use crate::app_state::cast::{LearnedMode, Mode, Picture, Variant, profiles};
 use crate::app_state::native_session::text;
@@ -1196,7 +1198,7 @@ fn change_profile(
 
 fn preference_key(renderer: &Renderer) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let udn = crate::dlna::dlna_policy::canonical_usn(&renderer.description.id);
+    let udn = crate::dlna::dlna_policy::device_udn(&renderer.description.id);
     if !udn.starts_with("uuid:")
         || udn.len() <= 5
         || udn == renderer.description.location.to_ascii_lowercase()
@@ -1644,9 +1646,9 @@ pub(super) fn route(
                     .map(|_| text(body, "description_url"))
                     .transpose()?;
                 if let Some(location) = &location {
-                    crate::dlna::dlna_policy::lan_url(
+                    crate::dlna::dlna_policy::local_url(
                         location,
-                        crate::dlna::dlna_policy::NetworkPolicy::Lan,
+                        crate::dlna::dlna_policy::AddressScope::Lan,
                     )
                     .map_err(|_| ApiError::invalid("Discovery requires a LAN IPv4 URL"))?;
                 }
@@ -2179,7 +2181,7 @@ pub(crate) fn recovery_action(
         state.resume_status_pending = false;
         let operation = state.operation;
         state.local_handback = Some(operation);
-        let item = app.native_cast_input()?.current_item.map(|item| item.id);
+        let item = app.current_program()?.current_item.map(|item| item.id);
         app.native().cast.resume = Some(json!({"playback_generation":generation,"item_id":item,
             "position":position,"is_paused":was_paused,"operation_id":operation}));
         projection::resume_local(app)?;
@@ -2201,7 +2203,7 @@ fn ensure_worker(
             .spawn("dlna-session", move || worker::run(ctx))
             .is_err()
         {
-            let input = app.native_cast_input()?;
+            let input = app.current_program()?;
             let state = &mut app.native().cast;
             state.pending = None;
             state.room_busy = false;
@@ -2246,7 +2248,7 @@ pub(crate) fn admit_prepared(
         ));
     }
     let snapshot = app.native_snapshot(true)?;
-    let has_media = app.native_cast_input()?.current_item.is_some();
+    let has_media = app.current_program()?.current_item.is_some();
     let check_receiver_first = room.room_kind() != Some("home");
     let state = &mut app.native().cast;
     state.platform_output_id = Some(output.id());

@@ -39,12 +39,9 @@
     const stages = after.cast.stages.filter(stage => stage.sequence > cursor.sequence);
     const failed = stage => stage.outcome !== "ok" || stage.facts?.unconfirmed_response;
     if (stages.some(s => s.stage === "stop_unconfirmed" || s.stage === "Stop" && failed(s))) return "receiverStop";
-    if (stages.some(s => (s.stage === "purek_revoke" || s.stage === "purek_announcement" && s.facts?.alive === false) &&
-      failed(s))) return "revoke";
+    if (stages.some(s => s.stage === "purek_revoke" && failed(s))) return "revoke";
     if (cursor.purek && !stages.some(s => s.stage === "purek_revoke")) return "receipt";
-    if (cursor.dropped !== after.cast.dropped_stages &&
-      !(stages.some(s => s.stage === "Stop") && (!cursor.purek ||
-        stages.some(s => s.stage === "purek_announcement" && s.facts?.alive === false)))) return "receipt";
+    if (cursor.dropped !== after.cast.dropped_stages && !stages.some(s => s.stage === "Stop")) return "receipt";
     return null;
   }
 

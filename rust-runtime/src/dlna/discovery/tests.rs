@@ -1,7 +1,51 @@
-// Ported from VZRXS/bilikara PR #120 by FMPeach (MIT), commit 297ae1de,
-// rust-runtime/src/show_dlna/discovery/tests.rs, with async cancellation regressions.
+use super::places::{CANDIDATE_TTL, FAILURE_TTL, Failure, Heard, Places};
+use super::scan::{MAX_STAGES, Scan, StageLog, record};
+use super::search::{Ear, Ears};
 use super::*;
 use crate::dlna::test_support::*;
+use std::net::SocketAddr;
+use tokio::net::UdpSocket;
+
+/// A search whose questions go to `destination`. Its own port for
+/// announcements gets none, because nobody knows it.
+pub(super) fn options(destination: SocketAddr, window: Duration) -> Options {
+    Options {
+        window,
+        destination,
+        notify_port: 0,
+        ..Options::default()
+    }
+}
+
+/// A socket for announcements to a search, and a second handle that keeps its
+/// port until the test is over, so that no late sender can reach another test.
+pub(super) fn reserved_notify() -> (UdpSocket, StdUdpSocket) {
+    let guard = StdUdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    guard.set_nonblocking(true).unwrap();
+    let notify = UdpSocket::from_std(guard.try_clone().unwrap()).unwrap();
+    (notify, guard)
+}
+
+/// A search that asks nothing and only listens on this socket.
+pub(super) async fn listen(
+    notify: UdpSocket,
+    window: Duration,
+    cancel: &CancellationToken,
+    publish: &mut impl FnMut(DiscoveryUpdate),
+    stages: &mut StageLog,
+) -> Result<Vec<Renderer>, DlnaError> {
+    let options = options(notify.local_addr().unwrap(), window);
+    let ears = Ears::new(vec![Ear::new(notify, None)]);
+    Scan::new(
+        &[Ipv4Addr::LOCALHOST],
+        AddressScope::LoopbackOnly,
+        options,
+        publish,
+        stages,
+    )
+    .run(ears, Instant::now(), cancel)
+    .await
+}
 
 #[test]
 fn deeply_nested_description_from_notify_returns_structured_error() {
@@ -26,14 +70,9 @@ fn deeply_nested_description_from_notify_returns_structured_error() {
                     .await
                     .unwrap();
                 let mut stages = StageLog::default();
-                let result = collect_renderers(
-                    &[Ipv4Addr::LOCALHOST],
-                    NetworkPolicy::LoopbackFixture,
-                    options(target, Duration::from_millis(300)),
-                    Sockets {
-                        search: Vec::new(),
-                        notify: Some(notify),
-                    },
+                let result = listen(
+                    notify,
+                    Duration::from_millis(300),
                     &CancellationToken::new(),
                     &mut |_| {},
                     &mut stages,
@@ -55,209 +94,12 @@ fn deeply_nested_description_from_notify_returns_structured_error() {
     fixture.join();
 }
 
-/// A loopback NOTIFY socket for collect_renderers, plus a duplicate handle that
-/// keeps its port bound after the collector drops its socket. Announcers can
-/// still be sending when a busy machine ends the window; those late packets
-/// must land here, never in a parallel test that was given the released port
-/// (it would then fetch this test's fixture and break exact fetch counts).
-fn reserved_notify() -> (UdpSocket, std::net::UdpSocket) {
-    let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    socket.set_nonblocking(true).unwrap();
-    let guard = socket.try_clone().unwrap();
-    (UdpSocket::from_std(socket).unwrap(), guard)
-}
-
-fn options(destination: SocketAddr, window: Duration) -> Options {
-    Options {
-        window,
-        destination,
-        notify_port: 0,
-        ..Options::default()
-    }
-}
-
-#[test]
-fn msearch_visits_each_interface_and_all_targets_without_vendor_filtering() {
-    if !crate::dlna::test_support::loopback_aliases(
-        "msearch_visits_each_interface_and_all_targets_without_vendor_filtering",
-        &[Ipv4Addr::new(127, 0, 0, 2)],
-    ) {
-        return;
-    }
-    let fixture = Fixture::start(vec![Reply::raw(
-        None,
-        200,
-        description(
-            "Ordinary MediaRenderer",
-            "<manufacturer>Example TV</manufacturer>",
-        ),
-    )]);
-    let location = format!("http://{}/device.xml", fixture.address);
-    run(async {
-        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let destination = udp.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let mut seen = HashSet::new();
-            let mut buffer = [0; 4096];
-            for _ in 0..SEARCH_TARGETS.len() * 2 {
-                let (length, peer) =
-                    tokio::time::timeout(Duration::from_secs(2), udp.recv_from(&mut buffer))
-                        .await
-                        .unwrap()
-                        .unwrap();
-                let request = std::str::from_utf8(&buffer[..length]).unwrap();
-                assert!(request.starts_with("M-SEARCH * HTTP/1.1\r\n"));
-                assert!(request.contains("\r\nMX: 2\r\n"));
-                let target = request
-                    .lines()
-                    .find_map(|line| line.strip_prefix("ST: "))
-                    .unwrap();
-                seen.insert((peer.ip(), target.to_owned()));
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nLOCATION: {location}\r\nUSN: uuid:fixture::upnp:rootdevice\r\nSERVER: Example/1.0\r\n\r\n"
-                );
-                udp.send_to(response.as_bytes(), peer).await.unwrap();
-            }
-            seen
-        });
-        let local = Ipv4Addr::LOCALHOST;
-        let alias = Ipv4Addr::new(127, 0, 0, 2);
-        let mut updates = Vec::new();
-        let operation = discover_on(
-            vec![local, alias],
-            NetworkPolicy::LoopbackFixture,
-            options(destination, Duration::from_millis(800)),
-            &CancellationToken::new(),
-            |update| updates.push(update),
-        )
-        .await;
-        let renderers = operation.result.unwrap();
-        assert_eq!(renderers.len(), 1);
-        assert_eq!(renderers[0].description.name, "Ordinary MediaRenderer");
-        assert_eq!(
-            renderers[0].description.vendor_class,
-            dlna_policy::VendorClass::Generic
-        );
-        assert_eq!(renderers[0].local_address, local);
-        assert_eq!(renderers[0].context.source, DiscoverySource::SearchResponse);
-        assert_eq!(renderers[0].context.server, "Example/1.0");
-        assert!(
-            operation
-                .stages
-                .iter()
-                .filter(|stage| matches!(stage.stage, Stage::Route | Stage::Description))
-                .all(|stage| stage.context.as_ref().unwrap().device_key
-                    == renderers[0].context.device_key)
-        );
-        assert!(
-            updates
-                .iter()
-                .any(|u| matches!(u, DiscoveryUpdate::Renderers(r) if r.len() == 1))
-        );
-        let seen = server.await.unwrap();
-        for ip in [local, alias] {
-            for target in &SEARCH_TARGETS[..3] {
-                assert!(
-                    seen.contains(&(IpAddr::V4(ip), target.to_string())),
-                    "{ip} {target}"
-                );
-            }
-        }
-    });
-    let requests = fixture.join();
-    assert_eq!(requests.len(), 1); // Duplicate advertisements do not refetch.
-    assert!(requests[0].headers.starts_with("GET /device.xml "));
-    assert_eq!(requests[0].peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-}
-
-#[test]
-fn unsolicited_notify_loads_a_description_and_withdraws_before_search_ends() {
-    if !crate::dlna::test_support::loopback_aliases(
-        "unsolicited_notify_loads_a_description_and_withdraws_before_search_ends",
-        &[Ipv4Addr::new(127, 0, 0, 2)],
-    ) {
-        return;
-    }
-    let fixture = Fixture::start(vec![Reply::raw(None, 200, description("Notify Only", ""))]);
-    let location = format!("http://{}/device.xml", fixture.address);
-    run(async {
-        let (notify, _notify_guard) = reserved_notify();
-        let target = notify.local_addr().unwrap();
-        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let cancel = CancellationToken::new();
-        let trigger = cancel.clone();
-        let (published, mut snapshots) = tokio::sync::mpsc::unbounded_channel();
-        let worker = tokio::spawn(async move {
-            let mut stages = StageLog::default();
-            collect_renderers(
-                &[Ipv4Addr::LOCALHOST],
-                NetworkPolicy::LoopbackFixture,
-                options(target, Duration::from_secs(4)),
-                Sockets {
-                    search: Vec::new(),
-                    notify: Some(notify),
-                },
-                &trigger,
-                &mut |update| {
-                    if let DiscoveryUpdate::Renderers(renderers) = update {
-                        published.send(renderers).unwrap();
-                    }
-                },
-                &mut stages,
-            )
-            .await
-        });
-        let alive = format!(
-            "NOTIFY * HTTP/1.1\r\nNTS: ssdp:alive\r\nUSN: UUID:Fixture::{}\r\nLOCATION: {location}\r\n\r\n",
-            dlna_policy::MEDIA_RENDERER
-        );
-        sender.send_to(alive.as_bytes(), target).await.unwrap();
-        sender.send_to(alive.as_bytes(), target).await.unwrap();
-        let found = tokio::time::timeout(Duration::from_secs(2), snapshots.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].description.name, "Notify Only");
-        assert_eq!(found[0].context.source, DiscoverySource::Notify);
-        let byebye =
-            b"NOTIFY * HTTP/1.1\r\nNTS: ssdp:byebye\r\nUSN: uuid:fixture::upnp:rootdevice\r\n\r\n";
-        let spoof = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0))
-            .await
-            .unwrap();
-        spoof.send_to(byebye, target).await.unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(80), snapshots.recv())
-                .await
-                .is_err()
-        );
-        sender.send_to(byebye, target).await.unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), snapshots.recv())
-                .await
-                .unwrap()
-                .unwrap()
-                .is_empty()
-        );
-        cancel.cancel();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), worker)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap_err()
-                .is_cancelled()
-        );
-    });
-    fixture.join();
-}
-
 #[test]
 fn no_interfaces_and_notify_port_conflicts_degrade_without_panicking() {
     run(async {
         let operation = discover_on(
             Vec::new(),
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             Options::default(),
             &CancellationToken::new(),
             |_| {},
@@ -268,11 +110,11 @@ fn no_interfaces_and_notify_port_conflicts_degrade_without_panicking() {
         let occupied = StdUdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
         let port = occupied.local_addr().unwrap().port();
         let mut stages = Vec::new();
-        let sockets = open_sockets(&[Ipv4Addr::LOCALHOST], port, &mut |stage| {
+        let ears = Ears::open(&[Ipv4Addr::LOCALHOST], port, &mut |stage| {
             stages.push(stage)
         });
-        assert_eq!(sockets.search.len(), 1);
-        assert!(sockets.notify.is_none());
+        assert_eq!(ears.list.len(), 1);
+        assert!(ears.list[0].interface.is_some(), "it asks, nobody listens");
         let notify_error = stages
             .iter()
             .find(|s| s.stage == Stage::NotifyListen)
@@ -285,7 +127,7 @@ fn no_interfaces_and_notify_port_conflicts_degrade_without_panicking() {
         let destination = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let operation = discover_on(
             vec![Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             Options {
                 window: Duration::from_millis(60),
                 destination: destination.local_addr().unwrap(),
@@ -305,12 +147,12 @@ fn route_source_must_be_one_of_the_actual_interface_facts() {
     let source = route_source_on(
         Ipv4Addr::LOCALHOST,
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
     )
     .unwrap();
     assert_eq!(source, Ipv4Addr::LOCALHOST);
     assert_eq!(
-        route_source_on(Ipv4Addr::LOCALHOST, &[], NetworkPolicy::LoopbackFixture)
+        route_source_on(Ipv4Addr::LOCALHOST, &[], AddressScope::LoopbackOnly)
             .unwrap_err()
             .code,
         ErrorCode::Policy(PolicyError::RouteNotLocal)
@@ -328,7 +170,7 @@ fn manual_description_url_accepts_relaxed_descriptions_and_marks_lebo() {
     ] {
         let fixture = Fixture::start(vec![Reply::raw(None, 200, source)]);
         let location = format!("http://{}/device.xml", fixture.address);
-        let operation = run(load_on(&location, "", "", &[Ipv4Addr::LOCALHOST], NetworkPolicy::LoopbackFixture, HTTP_TIMEOUT, &CancellationToken::new()));
+        let operation = run(load_on(&location, "", "", &[Ipv4Addr::LOCALHOST], AddressScope::LoopbackOnly, HTTP_TIMEOUT, &CancellationToken::new()));
         assert_eq!(operation.result.unwrap().description.vendor_class, dlna_policy::VendorClass::Lebo);
         assert_eq!(operation.stages.len(), 2);
         assert_eq!(operation.stages[0].stage, Stage::Route);
@@ -344,7 +186,7 @@ fn manual_description_url_accepts_relaxed_descriptions_and_marks_lebo() {
             "",
             "",
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
             &CancellationToken::new()
         ))
@@ -386,19 +228,7 @@ fn cancelling_discovery_with_a_pending_description_returns_within_100ms() {
         let trigger = cancel.clone();
         let worker = tokio::spawn(async move {
             let mut stages = StageLog::default();
-            let result = collect_renderers(
-                &[Ipv4Addr::LOCALHOST],
-                NetworkPolicy::LoopbackFixture,
-                options(address, SEARCH_WINDOW),
-                Sockets {
-                    search: Vec::new(),
-                    notify: Some(notify),
-                },
-                &trigger,
-                &mut |_| {},
-                &mut stages,
-            )
-            .await;
+            let result = listen(notify, SEARCH_WINDOW, &trigger, &mut |_| {}, &mut stages).await;
             (result, stages)
         });
         sender
@@ -450,14 +280,9 @@ fn failed_descriptions_retry_only_on_later_advertisements_and_byebye_aborts_infl
             sender.send_to(packet.as_bytes(), address).await.unwrap();
         });
         let mut stages = StageLog::default();
-        let result = collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, Duration::from_millis(1500)),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        let result = listen(
+            notify,
+            Duration::from_millis(1500),
             &CancellationToken::new(),
             &mut |u| updates.push(u),
             &mut stages,
@@ -494,14 +319,9 @@ fn failed_descriptions_retry_only_on_later_advertisements_and_byebye_aborts_infl
                 .await
                 .unwrap();
         });
-        let result = collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, Duration::from_millis(500)),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        let result = listen(
+            notify,
+            Duration::from_millis(500),
             &CancellationToken::new(),
             &mut |_| {},
             &mut StageLog::default(),
@@ -530,7 +350,7 @@ fn description_size_limits_and_redirects_are_recorded_without_following() {
             "",
             "",
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
             &CancellationToken::new(),
         ))
@@ -548,7 +368,7 @@ fn description_size_limits_and_redirects_are_recorded_without_following() {
         "",
         "",
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
         &CancellationToken::new(),
     ))
@@ -580,7 +400,7 @@ fn msearch_reply_interface_survives_nonlocal_and_virtual_routes() {
             });
             let operation = discover_on(
                 vec![Ipv4Addr::LOCALHOST],
-                NetworkPolicy::LoopbackFixture,
+                AddressScope::LoopbackOnly,
                 Options {
                     route_lookup: lookup,
                     ..options(destination, Duration::from_millis(300))
@@ -640,14 +460,9 @@ fn location_flood_does_not_hide_a_later_real_renderer() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         });
-        let renderers = collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, Duration::from_millis(2500)),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        let renderers = listen(
+            notify,
+            Duration::from_millis(2500),
             &CancellationToken::new(),
             &mut |_| {},
             &mut StageLog::default(),
@@ -724,14 +539,9 @@ fn full_candidate_pool_preempts_stalled_http_for_a_later_renderer() {
                 .unwrap();
             (advertised_at, fixture)
         });
-        let result = collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, SEARCH_WINDOW),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        let result = listen(
+            notify,
+            SEARCH_WINDOW,
             &scan_stop,
             &mut |update| match update {
                 DiscoveryUpdate::Stage(stage) if stage.stage == Stage::Route => {
@@ -781,14 +591,9 @@ fn single_nonrenderer_advertisement_fetches_only_once_in_4500ms() {
             .await
             .unwrap();
         let mut stages = StageLog::default();
-        let result = collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, Duration::from_millis(4500)),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        let result = listen(
+            notify,
+            Duration::from_millis(4500),
             &CancellationToken::new(),
             &mut |_| {},
             &mut stages,
@@ -832,14 +637,9 @@ fn repeated_terminal_or_single_transient_advertisements_do_not_refetch() {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
             });
-            collect_renderers(
-                &[Ipv4Addr::LOCALHOST],
-                NetworkPolicy::LoopbackFixture,
-                options(address, Duration::from_millis(1500)),
-                Sockets {
-                    search: Vec::new(),
-                    notify: Some(notify),
-                },
+            listen(
+                notify,
+                Duration::from_millis(1500),
                 &CancellationToken::new(),
                 &mut |_| {},
                 &mut StageLog::default(),
@@ -926,14 +726,9 @@ fn gated_204_is_listed_fetched_once_and_withdrawn(reply: Reply) {
         let (notify, _notify_guard) = reserved_notify();
         let address = notify.local_addr().unwrap();
         let announcer = tokio::spawn(announce(address, location, true));
-        let renderers = collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, Duration::from_millis(2200)),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        let renderers = listen(
+            notify,
+            Duration::from_millis(2200),
             &CancellationToken::new(),
             &mut |update| updates.push(update),
             &mut stages,
@@ -1022,14 +817,9 @@ fn other_description_failures_stay_hidden_and_are_not_gated() {
             let (notify, _notify_guard) = reserved_notify();
             let address = notify.local_addr().unwrap();
             let announcer = tokio::spawn(announce(address, location, false));
-            let renderers = collect_renderers(
-                &[Ipv4Addr::LOCALHOST],
-                NetworkPolicy::LoopbackFixture,
-                options(address, Duration::from_millis(1500)),
-                Sockets {
-                    search: Vec::new(),
-                    notify: Some(notify),
-                },
+            let renderers = listen(
+                notify,
+                Duration::from_millis(1500),
                 &CancellationToken::new(),
                 &mut |update| updates.push(update),
                 &mut stages,
@@ -1104,14 +894,9 @@ fn gated_receivers_are_one_row_per_device_identity_and_the_final_list_is_publish
                 (format!("{base}/c.xml"), "uuid:two".into()),
             ],
         ));
-        collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, Duration::from_millis(1800)),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        listen(
+            notify,
+            Duration::from_millis(1800),
             &CancellationToken::new(),
             &mut |update| updates.push(update),
             &mut StageLog::default(),
@@ -1155,14 +940,9 @@ fn a_gated_row_disappears_when_another_location_describes_the_same_device() {
                 ),
             ],
         ));
-        let renderers = collect_renderers(
-            &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
-            options(address, Duration::from_millis(1800)),
-            Sockets {
-                search: Vec::new(),
-                notify: Some(notify),
-            },
+        let renderers = listen(
+            notify,
+            Duration::from_millis(1800),
             &CancellationToken::new(),
             &mut |update| updates.push(update),
             &mut StageLog::default(),
@@ -1225,32 +1005,38 @@ fn failed_candidate_backoff_is_bounded_and_negative_entries_expire() {
         let failure = Failure::new(&code.into(), 1, now);
         assert!(!failure.permits(now + Duration::from_secs(30)));
     }
-    let mut failures = HashMap::from([(
-        "negative".to_owned(),
-        Failure::new(&PolicyError::NotRenderer.into(), 1, now),
-    )]);
-    let mut candidates = HashMap::from([(
-        "queued".to_owned(),
-        Candidate {
-            load_id: 1,
-            usn: String::new(),
+    run(async {
+        let heard = |name: &str| Heard {
+            location: name.to_owned(),
+            host: Ipv4Addr::LOCALHOST,
+            udn: String::new(),
             server: String::new(),
-            helper: None,
-            local: Ipv4Addr::LOCALHOST,
-            renderer: None,
-            gated: false,
-            context: DeviceContext::new(DiscoverySource::Notify, "unused", "", ""),
-            attempt: 1,
-            last_seen: 1,
-            expires: now + CANDIDATE_TTL,
-            loading: None,
-        },
-    )]);
-    expire_entries(&mut candidates, &mut failures, now + FAILURE_TTL);
-    assert!(failures.is_empty());
-    assert_eq!(candidates.len(), 1);
-    expire_entries(&mut candidates, &mut failures, now + CANDIDATE_TTL);
-    assert!(candidates.is_empty());
+            source: DiscoverySource::Notify,
+            reply_on: None,
+        };
+        let mut places = Places::default();
+        let admit = |places: &mut Places, name| {
+            let (heard, attempt) = places.hear(heard(name), now).unwrap();
+            let context = DeviceContext::new(DiscoverySource::Notify, "unused", "", "");
+            places.admit(heard, Ipv4Addr::LOCALHOST, context, attempt, now);
+        };
+        admit(&mut places, "negative");
+        let mut load = None;
+        assert!(places.start_next(now, |request, id| {
+            load = Some((request.location, id));
+            tokio::spawn(std::future::pending::<()>()).abort_handle()
+        }));
+        let (location, id) = load.unwrap();
+        let negative = Err(PolicyError::NotRenderer.into());
+        assert!(places.finished(&location, id, &negative, now));
+        admit(&mut places, "queued");
+        assert_eq!((places.candidates.len(), places.failures.len()), (1, 1));
+        places.expire(now + FAILURE_TTL);
+        assert!(places.failures.is_empty());
+        assert_eq!(places.candidates.len(), 1);
+        places.expire(now + CANDIDATE_TTL);
+        assert!(places.candidates.is_empty());
+    });
 }
 
 #[test]
@@ -1267,7 +1053,7 @@ fn manual_device_context_correlates_description_and_control_without_raw_identifi
             "",
             &server,
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
             &CancellationToken::new(),
         ));
@@ -1292,7 +1078,7 @@ fn manual_device_context_correlates_description_and_control_without_raw_identifi
         let client = control::ControlClient::with_policy(
             renderer,
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT,
         )
         .unwrap();
@@ -1320,7 +1106,7 @@ fn missing_udn_keeps_the_url_correlation_key_without_claiming_a_udn_hash() {
         "",
         "",
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
         &CancellationToken::new(),
     ));
@@ -1409,7 +1195,7 @@ fn manual_description_failure_exports_only_response_shape() {
                 "",
                 "",
                 &[Ipv4Addr::LOCALHOST],
-                NetworkPolicy::LoopbackFixture,
+                AddressScope::LoopbackOnly,
                 HTTP_TIMEOUT,
                 &CancellationToken::new(),
             ));

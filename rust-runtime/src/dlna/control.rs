@@ -1,14 +1,12 @@
-// Ported from VZRXS/bilikara PR #120 by FMPeach (MIT), commit 297ae1de,
-// rust-runtime/src/show_dlna.rs. SOAP/DIDL: Kirakara-App e449070 (MIT),
-// lib/services/dlna/dlna_control_point.dart. See THIRD_PARTY_NOTICES.md.
 //! Cancellable SOAP control, independent of the media producer and session store.
 
 use super::*;
 use dlna_policy::{
     AV_TRANSPORT, CONNECTION_MANAGER, FileMetadata, PositionInfo, RENDERING_CONTROL,
-    ServiceEndpoint, TransportState, build_didl, choose_mpeg_ts_protocol_info, format_upnp_time,
-    lan_url, lan_web_url, parse_position_info, parse_sink_protocol_info, parse_transport_info,
-    parse_volume, service_version, soap_envelope, validate_route_source, validate_soap_response,
+    ServiceEndpoint, TransportState, action_request, format_upnp_time, live_protocol_info,
+    local_url, local_web_url, media_item, own_address, parse_position_info,
+    parse_sink_protocol_info, parse_volume, service_version, transport_state,
+    validate_soap_response,
 };
 use std::sync::{
     Arc,
@@ -75,7 +73,7 @@ pub struct StartResult {
 pub struct ControlClient {
     renderer: Renderer,
     client: reqwest::Client,
-    policy: NetworkPolicy,
+    policy: AddressScope,
     /// Of the last transport query (`CurrentTransportStatus`).
     transport_error: Arc<AtomicBool>,
 }
@@ -84,8 +82,8 @@ impl ControlClient {
     pub fn new(renderer: Renderer) -> Result<Self, DlnaError> {
         Self::with_policy(
             renderer,
-            &local_ipv4(NetworkPolicy::Lan),
-            NetworkPolicy::Lan,
+            &local_ipv4(AddressScope::Lan),
+            AddressScope::Lan,
             HTTP_TIMEOUT,
         )
     }
@@ -93,7 +91,7 @@ impl ControlClient {
     pub(super) fn with_policy(
         renderer: Renderer,
         interfaces: &[Ipv4Addr],
-        policy: NetworkPolicy,
+        policy: AddressScope,
         timeout: Duration,
     ) -> Result<Self, DlnaError> {
         Self::with_route_lookup(
@@ -108,12 +106,12 @@ impl ControlClient {
     fn with_route_lookup(
         mut renderer: Renderer,
         interfaces: &[Ipv4Addr],
-        policy: NetworkPolicy,
+        policy: AddressScope,
         timeout: Duration,
         lookup: fn(Ipv4Addr) -> Result<Ipv4Addr, DlnaError>,
     ) -> Result<Self, DlnaError> {
-        let (location, address) = lan_web_url(&renderer.description.location, policy)?;
-        validate_route_source(renderer.local_address, interfaces, policy)?;
+        let (location, address) = local_web_url(&renderer.description.location, policy)?;
+        own_address(renderer.local_address, interfaces, policy)?;
         // A valid interface fallback must survive VPN/TUN route changes.
         // Binding the chosen local source is the transport constraint.
         let routed = lookup(address).ok();
@@ -126,7 +124,7 @@ impl ControlClient {
                     .unwrap_or(LocalSourceKind::Explicit),
             ),
             routed_source_is_local: routed
-                .map(|source| validate_route_source(source, interfaces, policy).is_ok()),
+                .map(|source| own_address(source, interfaces, policy).is_ok()),
             route_matches_selected: routed.map(|source| source == renderer.local_address),
             route_matches_reply: previous.and_then(|r| r.route_matches_reply),
         });
@@ -152,7 +150,7 @@ impl ControlClient {
                         .control(&location, Url::parse(&service.control_url).ok().as_ref());
                     DlnaError::from(code).description(facts)
                 };
-                if lan_web_url(&service.control_url, policy)
+                if local_web_url(&service.control_url, policy)
                     .map_err(failure)?
                     .1
                     != address
@@ -197,8 +195,8 @@ impl ControlClient {
             } else {
                 &endpoint.service_type
             };
-            let body = soap_envelope(service_type, action, args)?;
-            let (url, _) = lan_web_url(&endpoint.control_url, self.policy)?;
+            let body = action_request(service_type, action, args)?;
+            let (url, _) = local_web_url(&endpoint.control_url, self.policy)?;
             let reply = http_request(
                 &self.client,
                 url,
@@ -227,7 +225,6 @@ impl ControlClient {
                 ) {
                     return Err(DlnaError::from(error).status(reply.status));
                 }
-                // Kirakara accepts any 2xx acknowledgement for no-value actions.
                 // Parsing is still bounded, and a recognizable Fault wins above.
                 nonconforming_body = Some(error);
             }
@@ -352,7 +349,7 @@ impl ControlClient {
         if cancel.is_cancelled() {
             return Err(DlnaError::new(ErrorCode::Cancelled));
         }
-        if lan_url(request.uri, self.policy)?.1 != self.renderer.local_address {
+        if local_url(request.uri, self.policy)?.1 != self.renderer.local_address {
             return Err(PolicyError::RouteNotLocal.into());
         }
         let (entries, protocol_info_state) = match request.capabilities {
@@ -389,8 +386,8 @@ impl ControlClient {
                 (entries, state)
             }
         };
-        let protocol_info = choose_mpeg_ts_protocol_info(&entries);
-        let metadata = build_didl(request.uri, request.title, &protocol_info, request.file);
+        let protocol_info = live_protocol_info(&entries);
+        let metadata = media_item(request.uri, request.title, &protocol_info, request.file);
         let auto_live = matches!(delivery, Some((_, _, DeliveryPolicy::AutoLive)));
         let mut readback_started = false;
         let mut confirmed_set = None;
@@ -658,16 +655,15 @@ impl ControlClient {
         cancel: &CancellationToken,
     ) -> Operation<()> {
         // Public commands enforce the same route as start, even outside its sequence.
-        if let Err(error) =
-            lan_url(uri, self.policy)
-                .map_err(DlnaError::from)
-                .and_then(|(_, address)| {
-                    if address == self.renderer.local_address {
-                        Ok(())
-                    } else {
-                        Err(PolicyError::RouteNotLocal.into())
-                    }
-                })
+        if let Err(error) = local_url(uri, self.policy)
+            .map_err(DlnaError::from)
+            .and_then(|(_, address)| {
+                if address == self.renderer.local_address {
+                    Ok(())
+                } else {
+                    Err(PolicyError::RouteNotLocal.into())
+                }
+            })
         {
             let result = Err(error);
             return Operation {
@@ -746,7 +742,7 @@ impl ControlClient {
             self.transport_error
                 .store(dlna_policy::transport_error(body), Ordering::Relaxed);
         }
-        parsed(operation, parse_transport_info)
+        parsed(operation, transport_state)
     }
     pub async fn get_position_info(&self, cancel: &CancellationToken) -> Operation<PositionInfo> {
         self.position_for("", None, cancel).await.0

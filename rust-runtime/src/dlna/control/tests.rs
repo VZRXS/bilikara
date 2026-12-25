@@ -1,5 +1,3 @@
-// Ported from VZRXS/bilikara PR #120 by FMPeach (MIT), commit 297ae1de,
-// rust-runtime/src/show_dlna.rs (SOAP fixtures), with fix-plan regressions.
 use super::*;
 use crate::dlna::test_support::*;
 
@@ -26,7 +24,7 @@ fn fixture_client(fixture: &Fixture, timeout: Duration) -> ControlClient {
     ControlClient::with_policy(
         fixture.renderer(),
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         timeout,
     )
     .unwrap()
@@ -358,7 +356,7 @@ fn protocol_info_failure_timeout_empty_or_unchecked_never_blocks_play() {
         ));
         let started = operation.result.unwrap();
         assert_eq!(started.protocol_info_state, state);
-        assert_eq!(started.protocol_info, dlna_policy::DEFAULT_PROTOCOL_INFO);
+        assert_eq!(started.protocol_info, dlna_policy::FALLBACK_PROTOCOL_INFO);
         assert_eq!(fixture.join().len(), 5);
     }
     for capabilities in [
@@ -396,7 +394,7 @@ fn missing_connection_manager_is_advisory_and_reported_mime_is_used() {
     let client = ControlClient::with_policy(
         renderer,
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
     )
     .unwrap();
@@ -802,7 +800,7 @@ fn lebo_uses_the_same_control_sequence_and_untrusted_routes_are_rejected() {
     let client = ControlClient::with_policy(
         renderer.clone(),
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
     )
     .unwrap();
@@ -821,7 +819,7 @@ fn lebo_uses_the_same_control_sequence_and_untrusted_routes_are_rejected() {
         ControlClient::with_policy(
             renderer,
             &[Ipv4Addr::LOCALHOST],
-            NetworkPolicy::LoopbackFixture,
+            AddressScope::LoopbackOnly,
             HTTP_TIMEOUT
         )
         .is_err()
@@ -842,7 +840,7 @@ fn selected_local_interface_is_used_even_when_the_route_changes_to_tun() {
     let client = ControlClient::with_route_lookup(
         renderer,
         &[Ipv4Addr::LOCALHOST],
-        NetworkPolicy::LoopbackFixture,
+        AddressScope::LoopbackOnly,
         HTTP_TIMEOUT,
         |_| Ok(Ipv4Addr::new(198, 18, 0, 1)),
     )
@@ -880,7 +878,7 @@ fn rejected_control_endpoint_reports_only_address_class_and_port_match() {
         let e = ControlClient::with_route_lookup(
             renderer.clone(),
             &[renderer.local_address],
-            NetworkPolicy::Lan,
+            AddressScope::Lan,
             HTTP_TIMEOUT,
             |_| Ok(Ipv4Addr::new(192, 168, 1, 5)),
         )
@@ -995,6 +993,48 @@ fn an_address_lost_in_the_network_is_not_offered_again() {
         let (result, stages, _) = set_and_play(vec![reply], METADATA, Duration::from_millis(200));
         assert_eq!(result.unwrap_err().code, code);
         assert_eq!(course(&stages), [(SET, 1, Disposition::Applied, false)]);
+    }
+}
+
+#[test]
+fn arguments_arrive_as_they_were_given_and_in_the_order_of_the_action() {
+    let metadata = "<item title=\"Rain & 'Wind' <live>\">\r\n\t雨と風 🎤 &amp; ]]></item>";
+    let fixture = Fixture::start(vec![Reply::ok(SET), Reply::ok(PLAY)]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let uri = format!(
+        "http://{}/songs/rain.ts?singer=Ann's&key=+2&mark=%3C%26%3E",
+        fixture.address
+    );
+    let cancel = CancellationToken::new();
+    run(client.set_and_play(&uri, metadata, &cancel, &mut Vec::new())).unwrap();
+    let requests = fixture.join();
+    for (request, action, expected) in [
+        (
+            &requests[0],
+            "SetAVTransportURI",
+            vec![
+                ("InstanceID", "0"),
+                ("CurrentURI", uri.as_str()),
+                ("CurrentURIMetaData", metadata),
+            ],
+        ),
+        (
+            &requests[1],
+            "Play",
+            vec![("InstanceID", "0"), ("Speed", "1")],
+        ),
+    ] {
+        let document =
+            dlna_policy::bounded_xml(&request.body, dlna_policy::MAX_SOAP_BYTES).unwrap();
+        let call = document
+            .descendants()
+            .find(|node| node.tag_name().name() == action)
+            .unwrap();
+        let sent: Vec<_> = call
+            .children()
+            .map(|field| (field.tag_name().name(), field.text().unwrap_or_default()))
+            .collect();
+        assert_eq!(sent, expected);
     }
 }
 

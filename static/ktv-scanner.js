@@ -1150,12 +1150,17 @@
       }
     });
   }
+  // Whether a link is one of the vendor's two pages: the only link that is ever
+  // shown or copied. The codes that were seen are plain http. Tolerated, though
+  // nobody has met it: https, and one `/` behind the path of a venue.
   function validOfficial(raw){try{const u=new URL(raw);return ["http:","https:"].includes(u.protocol)
     &&(u.hostname==="wx.chunk.cn"&&u.pathname.replace(/\/$/,"")==="/projection/login"||u.hostname==="conn.dolphinstar.cn"&&u.pathname==="/Remote")
     &&!u.username&&!u.password&&!u.port&&!u.hash;}catch{return false;}}
   function classify(raw) {
     if (typeof raw !== 'string' || !raw.trim() || raw.length > 12000) return {kind:'invalid'};
     const trimmed = raw.trim();
+    // Tolerated: the link of a receiver without its scheme, as a person may
+    // copy it. No code was seen like that.
     const value = trimmed.startsWith('conn.dolphinstar.cn/Remote?') ? 'https://' + trimmed : trimmed;
     const match = /^([a-z][a-z0-9+.-]*):/i.exec(value), scheme = match ? match[1].toLowerCase() : undefined;
     if (!scheme) return {kind:'text', value};
@@ -1170,6 +1175,8 @@
       url = new URL(value);
     } catch { return {kind:'invalid'}; }
     if (!url.hostname || url.port === '0' || url.username || url.password || /^https?:\/\/[^/?#]*@/i.test(value)) return {kind:'invalid'};
+    // Dots at the end name the same host. Such a link counts as a room's, so
+    // that it is never offered as a web page; the Host refuses it.
     const host = url.hostname.replace(/\.+$/, '');
     if (host === 'wx.chunk.cn' || host === 'conn.dolphinstar.cn') return {kind:'purek', value};
     try {

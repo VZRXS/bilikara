@@ -2,7 +2,8 @@
 use super::*;
 use crate::dlna::purek as t9;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{net::Ipv4Addr, time::Instant};
+use std::time::Instant;
+#[cfg(test)]
 use url::Url;
 pub(crate) mod assistance;
 mod room;

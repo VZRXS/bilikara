@@ -1194,7 +1194,7 @@ fn l2_follow_program_updates_duration_before_the_next_show_sample() {
             now: 12.0,
         })?;
         worker::follow_program(app)?;
-        let input = app.native_cast_input()?;
+        let input = app.current_program()?;
         let s = &app.native().cast;
         Ok((old, input, s.playback_generation, s.position, s.duration))
     })

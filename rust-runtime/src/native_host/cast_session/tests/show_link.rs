@@ -18,7 +18,7 @@ struct Fixture {
 fn open(host: &Host) -> Fixture {
     let cancel = CancellationToken::new();
     with_app(|app| {
-        let program = app.native_cast_input()?.playback_generation;
+        let program = app.current_program()?.playback_generation;
         let cast = &mut app.native().cast;
         (cast.operation, cast.generation) = SHOW;
         cast.playback_generation = program;
@@ -97,7 +97,7 @@ fn quickly<T>(what: &str, mut action: impl FnMut() -> T) -> T {
 }
 /// The queue moves to another song, as after a Next.
 fn move_on(app: &mut crate::app_state::AppState) {
-    let generation = app.native_cast_input().unwrap().playback_generation;
+    let generation = app.current_program().unwrap().playback_generation;
     worker::advance_locked(app, generation).unwrap();
 }
 pub(super) fn eventually(what: &str, mut done: impl FnMut() -> bool) {

@@ -31,9 +31,9 @@ attachment can only be an immutable `Report`, never JSON from a page.
    `matched_after_device_key`) and never infers a match itself. An unknown match stays
    null.
 4. Pure K phases arrive through `record_purek_operation` or `purek`. Parsing,
-   resolution, route, description, registration, confirmation, announcement, health and
-   revocation stay separate. Services keep their known kind and version; unknown ones
-   get a digest. QR fields keep presence, length and address class only.
+   resolution, route, description, registration, confirmation and revocation stay
+   separate. Services keep their known kind and version; unknown ones get a digest. QR
+   fields keep presence, length and address class only.
 5. `renderer(&renderer)` stores route, address class, subnet relation and bounded
    metadata of a device.
 6. `begin_output(context, config)` returns an output ID. Send control results through

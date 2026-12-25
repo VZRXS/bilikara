@@ -154,7 +154,7 @@ fn confirmed_eof_consumes_each_generation_once_and_retains_empty_room() {
         .unwrap_or_else(|p| p.into_inner());
     let host = Host::new();
     with_app(|app| {
-        let input = app.native_cast_input()?;
+        let input = app.current_program()?;
         let s = &mut app.native().cast;
         s.phase = Phase::Active;
         s.connected = true;
@@ -698,11 +698,8 @@ fn empty_room_connection_and_probe_never_control_unrelated_receiver_playback() {
                 host.snapshot()["purek"]["error_code"],
                 "purek_authorization"
             );
-            host.post(
-                "/api/purek/prepare",
-                json!({"qr_url":receiver.qr_with_token("refreshed-room-token")}),
-            )
-            .unwrap();
+            host.post("/api/purek/prepare", json!({"qr_url":receiver.next_qr()}))
+                .unwrap();
             assert_eq!(host.snapshot()["purek"]["error_code"], Value::Null);
             assert_eq!(host.snapshot()["purek"]["error_stage"], Value::Null);
         }

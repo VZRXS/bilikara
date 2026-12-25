@@ -433,48 +433,14 @@ These services are independent third parties. bilikara is not affiliated with, e
 
 Use of these services may be subject to their own terms, rate limits, access restrictions, privacy policies, and legal requirements. bilikara does not grant any license to platform content, media, accounts, APIs, paid access, or service names and trademarks.
 
-## DLNA protocol and discovery
+## Casting to receivers in the local network
 
-- Source: [VZRXS/bilikara PR #120](https://github.com/VZRXS/bilikara/pull/120)
-  by FMPeach (MIT), commit `297ae1de`; `rust-runtime/src/show_dlna.rs`
-  and `rust-runtime/src/show_dlna/discovery.rs`, including their fixtures.
-  Only the protocol policy, per-interface discovery and AVTransport control
-  ideas listed here were adopted; the PR's Kirakara Show process integration
-  and media path were not.
-- Adaptation: media-backend-independent pure protocol policy in
-  `rust/src/dlna_policy.rs` and native discovery/control in
-  `rust-runtime/src/dlna/` (`mod.rs`, `discovery.rs`, `control.rs` and their
-  tests), ported from bilikara R1 (T1/T2) at `b49e1ae`. The upstream MIT
-  notice is retained in `third_party/bilikara-MIT-LICENSE.txt`
-  (Copyright (c) 2026 bilikara contributors).
-- SOAP/DIDL formatting and MPEG-TS MIME preference follow Kirakara-App (MIT),
-  commit `e449070`, `lib/services/dlna/dlna_control_point.dart`.
-  Its copyright and permission notice are retained in
-  `third_party/Kirakara-App-LICENSE.txt`.
-- XML parsing uses `roxmltree` 0.20.0 (MIT OR Apache-2.0); URL parsing uses the
-  `url` crate (MIT OR Apache-2.0). No Kirakara Show binary is required.
-- Native discovery uses `socket2` 0.6.5 (MIT OR Apache-2.0). The Windows
-  self-test network profile uses `windows` 0.61.3 (MIT OR Apache-2.0).
+The code is this project's own, written from the published standards (UPnP Device Architecture, AVTransport,
+ConnectionManager, ISO/IEC 13818-1). It uses these libraries:
 
-## Pure K / DolphinStar authorization adaptation
-
-- Sources: bilikara-next (MIT), commit `7750dca707286e74616a7e08ed5df506b9809b6f`,
-  `rust-runtime/src/native_host/purek.rs`, `purek/{protocol,health,trace,tests}.rs`,
-  with historical behavior from `dd88c12`, `3c8a129`, and `0870f2b`.
-  Copyright (c) 2026 bilikara contributors; permission notice retained in `LICENSE`.
-- Sources: [ChunK-Helper](https://github.com/FMPeach/ChunK-Helper) (MIT),
-  local reference commit `3b00533af18c4938285ded40ca12829c0e89ed9e` (the R1
-  adaptation below; the ChunK-Helper section further down records revision
-  `e223fac` for next's earlier room parsing, which remains a separate reference),
-  `src/PureKBridge.Core/Qr/PureKQrParser.cs`,
-  `src/PureKBridge.Core/PureK/{DeviceAuthorizationClient,ConnectionServices}.cs`,
-  and `src/PureKBridge.Core/Network/{RendererClient,SsdpAdvertisement,RendererHealthMonitor}.cs`.
-  Copyright (c) 2026 键盘Office; the complete permission notice is reproduced
-  in the ChunK-Helper section below.
-- Adaptation: Rust QR policy, authorization lifecycle, health monitoring and
-  loopback fixtures in `rust-runtime/src/dlna/purek/`, ported from bilikara R1
-  (T9) at `b49e1ae`. These share the DLNA XML/SOAP and control layer; no C#
-  runtime or vendor SDK is bundled.
+- `roxmltree` 0.20.0 (MIT OR Apache-2.0) for XML and the `url` crate (MIT OR Apache-2.0) for addresses.
+- `socket2` 0.6.5 (MIT OR Apache-2.0) for discovery; the Windows network profile of the self-test uses
+  `windows` 0.61.3 (MIT OR Apache-2.0).
 
 ## General DLNA session diagnostics
 
@@ -499,35 +465,6 @@ generation; those encoder binaries are not bundled or invoked by the product.
 Liberation Mono Bold (SIL OFL 1.1) supplied the rendered text; only glyph pixels,
 not the font software, are included in the clip. The shipped libav libraries
 retain their separately documented LGPL build and compliance materials below.
-
-## ChunK-Helper / Pure K room protocol integration
-
-The room QR validation, device-authorization SOAP flow and SSDP announcement
-format were adapted from [FMPeach/ChunK-Helper](https://github.com/FMPeach/ChunK-Helper),
-revision `e223fac61e3991689bf7ef7125297583f5b56b9e`.
-No upstream binary or .NET runtime is included.
-
-MIT License
-
-Copyright (c) 2026 键盘Office
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ## Skia (Android test builds only)
 

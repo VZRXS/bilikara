@@ -1,18 +1,28 @@
-// Adapted from bilikara-next 7750dca, native_host/purek/protocol.rs (MIT),
-// and ChunK-Helper 3b00533, Qr/PureKQrParser.cs (MIT, (c) 2026 键盘Office).
-// Rewritten with bounded, redacted inputs. See THIRD_PARTY_NOTICES.md.
-//! Pure QR interpretation. No network access or authorization side effects.
+//! The two codes: a venue wraps the address that a code at home is.
+//!
+//! `docs/purek-protocol.md` shows the codes that were seen. No venue can be
+//! visited for a test, so more than that is read; each such place is marked
+//! "Tolerated" and rests on no code that anybody has seen.
 
 use super::*;
-use base64::{Engine, engine::general_purpose::STANDARD};
-use std::collections::HashMap;
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use url::Host;
 
-pub const MAX_QR_BYTES: usize = 32_768;
-pub const MAX_TOKEN_BYTES: usize = 4_096;
-static STANDARD_TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}$").expect("fixed standard QR token pattern")
-});
+const MAX_CODE_BYTES: usize = 32 * 1024;
+const MAX_NAME_CHARS: usize = 100;
+/// Shown for a code that names neither a room nor a place. The page shows the
+/// name as it is, so it has to read the same in every language.
+const UNNAMED: &str = "Pure K";
+/// Host and path of the vendor's pages.
+/// Tolerated: https, any port, any case and `/` at the end of the path.
+const VENUE: (&str, &str) = ("wx.chunk.cn", "/projection/login");
+const RECEIVER: (&str, &str) = ("conn.dolphinstar.cn", "/remote");
+/// All that a code may hold. Tolerated: a venue without `bill_id`, a code at
+/// home with `appid`, and either without a name.
+const VENUE_FIELDS: &[&str] = &["bill_id", "place_code", "projection_url"];
+const RECEIVER_FIELDS: &[&str] = &["url", "token", "name", "appid"];
 
+/// Other casting apps whose codes a person may scan by mistake.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CastQrVendor {
     Lebo,
@@ -30,34 +40,43 @@ impl CastQrVendor {
     }
 }
 
-pub(crate) fn cast_qr_vendor(raw: &str) -> Option<CastQrVendor> {
-    let url = Url::parse(raw.trim()).ok()?;
-    match url.scheme() {
-        "lelink" | "hpplay" => Some(CastQrVendor::Lebo),
-        "youzi" | "youzicast" => Some(CastQrVendor::Youzi),
-        "dangbei" => Some(CastQrVendor::Dangbei),
-        "http" | "https" => {
-            let host = url.domain()?.trim_end_matches('.');
-            [
-                ("hpplay.cn", CastQrVendor::Lebo),
-                ("hpplay.com.cn", CastQrVendor::Lebo),
-                ("youzicast.com", CastQrVendor::Youzi),
-                ("dangbei.com", CastQrVendor::Dangbei),
-            ]
-            .into_iter()
-            .find_map(|(domain, vendor)| {
-                let prefix = host.strip_suffix(domain)?;
-                (prefix.is_empty() || prefix.ends_with('.')).then_some(vendor)
-            })
-        }
-        _ => None,
+/// By scheme or by domain, subdomains included.
+pub fn cast_qr_vendor(raw: &str) -> Option<CastQrVendor> {
+    if raw.len() > MAX_CODE_BYTES {
+        return None;
     }
+    match raw.split_once(':')?.0.to_ascii_lowercase().as_str() {
+        "lelink" | "hpplay" => return Some(CastQrVendor::Lebo),
+        "youzi" | "youzicast" => return Some(CastQrVendor::Youzi),
+        "dangbei" => return Some(CastQrVendor::Dangbei),
+        _ => {}
+    }
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str()?.trim_end_matches('.');
+    [
+        ("hpplay.cn", CastQrVendor::Lebo),
+        ("hpplay.com.cn", CastQrVendor::Lebo),
+        ("youzicast.com", CastQrVendor::Youzi),
+        ("dangbei.com", CastQrVendor::Dangbei),
+    ]
+    .into_iter()
+    .find(|(domain, _)| {
+        host.strip_suffix(domain)
+            .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+    })
+    .map(|(_, vendor)| vendor)
 }
 
-pub(crate) fn is_official_qr(raw: &str) -> bool {
-    raw.starts_with("conn.dolphinstar.cn/Remote?")
-        || Url::parse(raw)
-            .is_ok_and(|url| matches!(url.host_str(), Some("wx.chunk.cn" | "conn.dolphinstar.cn")))
+/// Whether the text is a link to one of the vendor's own hosts. It may still
+/// be a code that `Room::parse` refuses.
+pub fn is_official_qr(raw: &str) -> bool {
+    raw.len() <= MAX_CODE_BYTES
+        && Url::parse(raw).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && [VENUE.0, RECEIVER.0]
+                    .iter()
+                    .any(|host| url.host_str() == Some(host))
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,434 +85,325 @@ pub enum RoomKind {
     Home,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AddressClass {
-    Private,
-    Shared,
-    LinkLocal,
-    Hostname,
-    LoopbackFixture,
-}
-
-pub(super) fn address_class(address: Ipv4Addr, policy: NetworkPolicy) -> Option<AddressClass> {
-    if !policy.allows(address) {
-        None
-    } else if address.is_loopback() {
-        Some(AddressClass::LoopbackFixture)
-    } else if address.is_private() {
-        Some(AddressClass::Private)
-    } else if address.is_link_local() {
-        Some(AddressClass::LinkLocal)
-    } else {
-        Some(AddressClass::Shared)
-    }
-}
-
-/// Only these facts may enter a diagnostic record. Room values are ephemeral.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QrFacts {
-    pub place_present: bool,
-    pub bill_present: bool,
-    pub token_present: bool,
-    pub token_bytes: usize,
-    pub name_present: bool,
-    pub appid_present: bool,
-    pub address_class: AddressClass,
-    pub requires_address_confirmation: bool,
-}
-
+/// A code that was understood. Nothing was asked of the receiver yet.
 #[derive(Clone)]
 pub struct Room {
-    pub(super) description: Url,
-    pub(super) token: String,
-    authorization_url: String,
+    kind: RoomKind,
     name: String,
-    pub(super) facts: QrFacts,
+    pub(super) token: String,
+    code: Url,
+    address: Address,
+    facts: QrFacts,
+}
+
+/// Where the receiver is.
+#[derive(Clone)]
+struct Address {
+    description: Url,
+    /// Path of the address in the code, without `/` at its end. The vendor's
+    /// page puts the path of the service behind the whole address, so the
+    /// description and the registration both lie below it.
+    prefix: String,
+    class: AddressClass,
 }
 
 impl std::fmt::Debug for Room {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Room")
-            .field("facts", &self.facts)
+            .field("kind", &self.kind)
             .finish_non_exhaustive()
     }
 }
 
+fn invalid() -> PureKError {
+    PureKError::new(PureKErrorCode::InvalidQr, PolicyError::InvalidUrl)
+}
+
+fn not_allowed() -> PureKError {
+    PureKError::new(
+        PureKErrorCode::AddressNotAllowed,
+        PolicyError::AddressNotAllowed,
+    )
+}
+
 impl Room {
     pub fn parse(raw: &str) -> Result<Self, PureKError> {
-        Self::parse_on(raw, NetworkPolicy::Lan)
+        Self::parse_with_discovery(raw, AddressScope::Lan, None)
     }
 
-    /// Include the parsed destination and the outer room/bill binding.
-    /// The caller holds a new random salt for a single failed attempt.
-    pub(crate) fn retry_key(&self, salt: &[u8; 32]) -> [u8; 16] {
-        let mut digest = Sha256::new();
-        digest.update(salt);
-        digest.update(self.description.as_str().as_bytes());
-        digest.update([0]);
-        digest.update(self.token.as_bytes());
-        digest.update([0]);
-        digest.update(self.authorization_url.as_bytes());
-        digest.finalize()[..16].try_into().expect("SHA-256 prefix")
+    /// `discovered_location` is the description of the only fitting receiver
+    /// that discovery found.
+    /// Tolerated: it completes a code at home without an address.
+    pub fn parse_with_discovery(
+        raw: &str,
+        policy: AddressScope,
+        discovered_location: Option<&str>,
+    ) -> Result<Self, PureKError> {
+        if let Some(vendor) = cast_qr_vendor(raw) {
+            return Err(PureKError::new(
+                PureKErrorCode::ThirdPartyQr(vendor),
+                PolicyError::InvalidUrl,
+            ));
+        }
+        if let Some(code) = official(raw, RECEIVER) {
+            let fields = Fields::read(&code, RECEIVER_FIELDS)?;
+            let address = match (fields.text("url")?, discovered_location) {
+                (Some(value), _) => receiver(&value, RoomKind::Home, policy)?,
+                (None, Some(location)) => discovered(location, policy)?,
+                (None, None) => return Err(invalid()),
+            };
+            return Self::new(RoomKind::Home, &code, &fields, address, None, false);
+        }
+        let code = official(raw, VENUE).ok_or_else(invalid)?;
+        let outer = Fields::read(&code, VENUE_FIELDS)?;
+        let place = outer.text("place_code")?.ok_or_else(invalid)?;
+        let wrapped = outer.text("projection_url")?.ok_or_else(invalid)?;
+        let inner = official(&unwrap(&wrapped).ok_or_else(invalid)?, RECEIVER);
+        let inner = inner.ok_or_else(invalid)?;
+        let fields = Fields::read(&inner, RECEIVER_FIELDS)?;
+        let address = fields.text("url")?.ok_or_else(invalid)?;
+        let address = receiver(&address, RoomKind::Ktv, policy)?;
+        let bill = outer.text("bill_id")?.is_some();
+        Self::new(RoomKind::Ktv, &code, &fields, address, Some(&place), bill)
+    }
+
+    fn new(
+        kind: RoomKind,
+        code: &Url,
+        fields: &Fields<'_>,
+        address: Address,
+        place: Option<&str>,
+        bill_present: bool,
+    ) -> Result<Self, PureKError> {
+        let token = fields.text("token")?.ok_or_else(invalid)?;
+        let name = fields.name()?;
+        let facts = QrFacts {
+            place_present: place.is_some(),
+            bill_present,
+            token_present: true,
+            token_bytes: token.len(),
+            name_present: name.is_some(),
+            appid_present: fields.text("appid")?.is_some(),
+            address_class: address.class,
+            requires_address_confirmation: address.class == AddressClass::Hostname,
+        };
+        // The number alone, because a word beside it would have a language.
+        let name = name.as_deref().or(place).unwrap_or(UNNAMED);
+        Ok(Self {
+            kind,
+            name: name.chars().take(MAX_NAME_CHARS).collect(),
+            token,
+            code: code.clone(),
+            address,
+            facts,
+        })
+    }
+
+    pub fn kind(&self) -> RoomKind {
+        self.kind
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn facts(&self) -> &QrFacts {
         &self.facts
     }
 
-    pub fn kind(&self) -> RoomKind {
-        if self.facts.place_present {
-            RoomKind::Ktv
-        } else {
-            RoomKind::Home
-        }
-    }
-
-    /// Sensitive, for explicit local UI use only; never log or persist this URL.
+    /// The scanned link itself. A venue admits a phone on that page.
     pub fn authorization_url(&self) -> &str {
-        &self.authorization_url
+        self.code.as_str()
     }
 
-    /// Sensitive room label, for the local UI only, never diagnostic metadata.
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn description_url(&self) -> &Url {
+        &self.address.description
     }
 
-    /// Private Host adapter input, never a public snapshot or diagnostic field.
-    pub(crate) fn description_url(&self) -> &Url {
-        &self.description
+    /// `path` of the receiver as the code addresses it.
+    pub(super) fn path_on_receiver(&self, path: &str) -> String {
+        format!("{}{path}", self.address.prefix)
     }
 
-    pub(super) fn parse_on(raw: &str, policy: NetworkPolicy) -> Result<Self, PureKError> {
-        Self::parse_with_discovery(raw, policy, None)
+    /// Tells two codes apart without keeping them.
+    pub fn retry_key(&self, salt: &[u8]) -> [u8; 16] {
+        let digest = Sha256::new()
+            .chain_update(salt)
+            .chain_update(self.code.as_str())
+            .finalize();
+        let mut key = [0; 16];
+        key.copy_from_slice(&digest[..16]);
+        key
     }
+}
 
-    pub(crate) fn parse_with_discovery(
-        raw: &str,
-        policy: NetworkPolicy,
-        discovered_location: Option<&str>,
-    ) -> Result<Self, PureKError> {
-        let raw = raw.trim();
-        if raw.len() > MAX_QR_BYTES || raw.chars().any(char::is_control) {
-            return Err(invalid());
-        }
-        if let Some(vendor) = cast_qr_vendor(raw) {
-            return Err(PureKError::new(
-                PureKErrorCode::ThirdPartyQr(vendor),
-                PolicyError::InvalidUrl.into(),
-            ));
-        }
-        if raw.starts_with("conn.dolphinstar.cn/Remote?") {
-            return Self::parse_home(&format!("https://{raw}"), policy, discovered_location);
-        }
-        if Url::parse(raw).is_ok_and(|url| url.host_str() == Some("conn.dolphinstar.cn")) {
-            return Self::parse_home(raw, policy, discovered_location);
-        }
-        let outer = web(raw, "wx.chunk.cn", "/projection/login")?;
-        let fields = query(&outer)?;
-        let place = required(&fields, "place_code")?;
-        let encoded = required(&fields, "projection_url")?
-            .replace('-', "+")
-            .replace('_', "/");
-        let encoded: String = encoded.chars().filter(|c| *c != ' ').collect();
-        let encoded = format!("{encoded}{}", "=".repeat((4 - encoded.len() % 4) % 4));
-        let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
-        let inner = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
-        let inner = web(inner, "conn.dolphinstar.cn", "/Remote")
-            .or_else(|_| web(&decode(inner, false)?, "conn.dolphinstar.cn", "/Remote"))?;
-        let inner_fields = query(&inner)?;
-        let mut description = safe_web(required(&inner_fields, "url")?)?;
-        // Like ChunK's DescriptionUrl, accept receiver query/fragment syntax
-        // without sending QR room/bill parameters to HTTP or multicast peers.
-        description.set_query(None);
-        description.set_fragment(None);
-        // Intentional production policy: confirmation never permits public
-        // literals or public DNS answers, keeping registration tokens on LAN.
-        // Hostname confirmation only admits resolution to allowed IPv4 addresses.
-        let class = match description.host() {
-            Some(url::Host::Ipv4(address)) => address_class(address, policy).ok_or_else(invalid)?,
-            Some(url::Host::Domain(host))
-                if host.len() <= 253
-                    && host.split('.').all(|part| {
-                        !part.is_empty()
-                            && part.len() <= 63
-                            && !part.starts_with('-')
-                            && !part.ends_with('-')
-                            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    }) =>
-            {
-                AddressClass::Hostname
-            }
-            _ => return Err(invalid()),
-        };
-        let path = description.path().trim_end_matches('/');
-        if !path.to_ascii_lowercase().ends_with("/description.xml") {
-            let path = format!("{path}/description.xml");
-            description.set_path(&path);
-        }
-        let token = required(&inner_fields, "token")?.to_owned();
-        if token.len() > MAX_TOKEN_BYTES {
-            return Err(invalid());
-        }
-        let name = inner_fields
-            .get("name")
-            .filter(|name| !name.trim().is_empty());
-        if name.is_some_and(|name| name.chars().count() > 100) {
-            return Err(invalid());
-        }
-        let facts = QrFacts {
-            place_present: !place.is_empty(),
-            bill_present: present(&fields, "bill_id"),
-            token_present: true,
-            token_bytes: token.len(),
-            name_present: name.is_some(),
-            appid_present: present(&inner_fields, "appid"),
-            address_class: class,
-            requires_address_confirmation: class == AddressClass::Hostname,
-        };
-        Ok(Self {
-            description,
-            token,
-            authorization_url: outer.into(),
-            name: name.cloned().unwrap_or_else(|| format!("房间 {place}")),
-            facts,
+/// `raw` as a link to exactly this page of the vendor.
+fn official(raw: &str, (host, path): (&str, &str)) -> Option<Url> {
+    // `Url` drops tabs and line ends in silence, so look for them first.
+    if raw.len() > MAX_CODE_BYTES || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str() == Some(host)
+        && url.path().trim_end_matches('/').eq_ignore_ascii_case(path)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+/// Standard base64 without end marks.
+/// Tolerated: end marks and the alphabet for links.
+fn unwrap(value: &str) -> Option<String> {
+    let value = value.trim_end_matches('=');
+    let standard: String = value
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
         })
-    }
-
-    fn parse_home(
-        raw: &str,
-        policy: NetworkPolicy,
-        discovered_location: Option<&str>,
-    ) -> Result<Self, PureKError> {
-        let inner = safe_web_on(raw, false)?;
-        let (authority, path) = raw
-            .split_once("://")
-            .and_then(|(_, rest)| rest.split_once('/'))
-            .ok_or_else(invalid)?;
-        if !authority.eq_ignore_ascii_case("conn.dolphinstar.cn")
-            || !path.starts_with("Remote?")
-            || inner.host_str() != Some("conn.dolphinstar.cn")
-            || inner.path() != "/Remote"
-            || inner.port().is_some()
-            || inner.fragment().is_some()
-        {
-            return Err(invalid());
-        }
-        let mut fields = query_on(&inner, true)?;
-        if fields
-            .keys()
-            .any(|key| !["url", "token", "name", "appid"].contains(&key.as_str()))
-        {
-            return Err(invalid());
-        }
-        let discovered = if fields.get("url").is_none_or(String::is_empty) {
-            let mut location = safe_web(discovered_location.ok_or_else(invalid)?)?;
-            if location.scheme() != "http" {
-                return Err(invalid());
-            }
-            let host = location.host_str().ok_or_else(invalid)?;
-            let port = location.port_or_known_default().ok_or_else(invalid)?;
-            fields.insert("url".into(), format!("http://{host}:{port}"));
-            location.set_fragment(None);
-            Some(location)
-        } else {
-            None
-        };
-        let base = required(&fields, "url")?;
-        let mut description = safe_web(base)?;
-        let address = match description.host() {
-            Some(url::Host::Ipv4(address))
-                if address.is_private()
-                    || policy == NetworkPolicy::LoopbackFixture && address.is_loopback() =>
-            {
-                address
-            }
-            _ => return Err(invalid()),
-        };
-        let base_authority = base.split_once("://").ok_or_else(invalid)?.1;
-        let authority = base_authority.strip_suffix('/').unwrap_or(base_authority);
-        let (host, port) = authority.split_once(':').ok_or_else(invalid)?;
-        if description.scheme() != "http"
-            || description.path() != "/"
-            || description.query().is_some()
-            || description.fragment().is_some()
-            || host != address.to_string()
-            || port.is_empty()
-            || !port.bytes().all(|b| b.is_ascii_digit())
-            || port.parse::<u16>().ok().is_none_or(|port| port == 0)
-        {
-            return Err(invalid());
-        }
-        let token = required(&fields, "token")?;
-        if !STANDARD_TOKEN.is_match(token)
-            || fields
-                .get("appid")
-                .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err(invalid());
-        }
-        let name = fields.get("name").filter(|name| !name.trim().is_empty());
-        if name.is_some_and(|name| name.chars().count() > 100) {
-            return Err(invalid());
-        }
-        if let Some(location) = discovered {
-            description = location;
-        } else {
-            description.set_path("/description.xml");
-        }
-        // Re-encode the decoded label as UTF-8. The private link can then round
-        // trip through prepare/assistance and the registration parser unchanged.
-        let mut authorization = inner;
-        authorization.query_pairs_mut().clear();
-        for key in ["url", "token", "name", "appid"] {
-            if let Some(value) = fields.get(key) {
-                authorization.query_pairs_mut().append_pair(key, value);
-            }
-        }
-        Ok(Self {
-            description,
-            token: token.to_owned(),
-            authorization_url: authorization.into(),
-            name: name.cloned().unwrap_or_else(|| "Dolphinstar".into()),
-            facts: QrFacts {
-                place_present: false,
-                bill_present: false,
-                token_present: true,
-                token_bytes: token.len(),
-                name_present: name.is_some(),
-                appid_present: present(&fields, "appid"),
-                address_class: address_class(address, policy).ok_or_else(invalid)?,
-                requires_address_confirmation: false,
-            },
-        })
-    }
+        .collect();
+    String::from_utf8(STANDARD_NO_PAD.decode(standard).ok()?).ok()
 }
 
-fn invalid() -> PureKError {
-    PureKError::new(PureKErrorCode::InvalidQr, PolicyError::InvalidUrl.into())
-}
-
-pub(super) fn safe_web(raw: &str) -> Result<Url, PureKError> {
-    safe_web_on(raw, true)
-}
-
-fn safe_web_on(raw: &str, utf8_query: bool) -> Result<Url, PureKError> {
-    if raw.len() > MAX_QR_BYTES
-        || raw.chars().any(char::is_control)
-        || raw.contains(['\\', '<', '>', '"', '`'])
-    {
-        return Err(invalid());
-    }
-    let url = Url::parse(raw).map_err(|_| invalid())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
+/// The receiver that a code names: a private IPv4 address with its port.
+/// Tolerated in both: a path, and a query, which is dropped. In a venue also
+/// the other local addresses, a host name and a missing port.
+fn receiver(value: &str, kind: RoomKind, policy: AddressScope) -> Result<Address, PureKError> {
+    let mut url = Url::parse(value).map_err(|_| invalid())?;
+    if url.scheme() != "http"
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.port_or_known_default() == Some(0)
+        || url.fragment().is_some()
+        || url.port() == Some(0)
     {
         return Err(invalid());
     }
-    // URL parsers otherwise normalize away some dangerous encoded characters.
-    let path = decode(url.path(), false)?;
-    if utf8_query {
-        decode(url.query().unwrap_or_default(), false)?;
+    let class = match url.host() {
+        Some(Host::Ipv4(address)) if policy.admits(address) => AddressClass::of(address),
+        // Whether the name may be used is asked before it is looked up.
+        Some(Host::Domain(_)) => AddressClass::Hostname,
+        _ => return Err(not_allowed()),
+    };
+    if kind == RoomKind::Home {
+        // No page of the vendor vouches for this address, so it has to be as
+        // plain as the receiver writes it: a private address with its port.
+        if !matches!(class, AddressClass::Private | AddressClass::LoopbackOnly) {
+            return Err(not_allowed());
+        }
+        if !names_port(value) {
+            return Err(invalid());
+        }
     }
-    if path.chars().any(char::is_control) || path.contains(['\\', '<', '>', '"', '`']) {
-        return Err(invalid());
-    }
-    Ok(url)
+    let prefix = url.path().trim_end_matches('/').to_owned();
+    url.set_path(&format!("{prefix}/description.xml"));
+    url.set_query(None);
+    Ok(Address {
+        description: url,
+        prefix,
+        class,
+    })
 }
 
-fn web(raw: &str, host: &str, path: &str) -> Result<Url, PureKError> {
-    let mut url = safe_web(raw)?;
-    if url.host_str() != Some(host) || !url.path().trim_end_matches('/').eq_ignore_ascii_case(path)
-    {
-        return Err(invalid());
+/// `Url::port` is empty for a written `:80`.
+fn names_port(value: &str) -> bool {
+    value
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?']).next())
+        .and_then(|authority| authority.rsplit_once(':'))
+        .is_some_and(|(_, port)| !port.is_empty())
+}
+
+/// A description may lie anywhere on the receiver, so a found one tells no
+/// prefix.
+fn discovered(location: &str, policy: AddressScope) -> Result<Address, PureKError> {
+    let (url, address) = dlna_policy::local_url(location, policy)
+        .map_err(|error| PureKError::new(PureKErrorCode::AddressNotAllowed, error))?;
+    Ok(Address {
+        description: url,
+        prefix: String::new(),
+        class: AddressClass::of(address),
+    })
+}
+
+/// The query of a code as it stands there. The address and the name in it are
+/// not escaped, so only `&` and the first `=` separate.
+/// Tolerated: escaped values.
+struct Fields<'a>(Vec<(&'a str, &'a str)>);
+
+impl<'a> Fields<'a> {
+    fn read(code: &'a Url, known: &[&str]) -> Result<Self, PureKError> {
+        let mut fields = Vec::new();
+        for part in code.query().ok_or_else(invalid)?.split('&') {
+            let (key, value) = part.split_once('=').ok_or_else(invalid)?;
+            if !known.contains(&key) || fields.iter().any(|(seen, _)| *seen == key) {
+                return Err(invalid());
+            }
+            fields.push((key, value));
+        }
+        Ok(Self(fields))
     }
-    url.set_fragment(None);
-    Ok(url)
+
+    fn raw(&self, key: &str) -> Option<&'a str> {
+        self.0
+            .iter()
+            .find(|(name, value)| *name == key && !value.is_empty())
+            .map(|(_, value)| *value)
+    }
+
+    /// `None` when it is missing or empty.
+    fn text(&self, key: &str) -> Result<Option<String>, PureKError> {
+        self.raw(key)
+            .map(|value| readable(String::from_utf8(unescape(value)).ok()))
+            .transpose()
+    }
+
+    /// Tolerated: `+` for a space and GBK. Only here, because a name is shown
+    /// and never sent back.
+    fn name(&self) -> Result<Option<String>, PureKError> {
+        self.raw("name")
+            .map(|value| {
+                let bytes = unescape(&value.replace('+', " "));
+                readable(
+                    String::from_utf8(bytes)
+                        .or_else(|error| {
+                            encoding_rs::GBK
+                                .decode_without_bom_handling_and_without_replacement(
+                                    error.as_bytes(),
+                                )
+                                .map(|name| name.into_owned())
+                                .ok_or(error)
+                        })
+                        .ok(),
+                )
+            })
+            .transpose()
+    }
 }
 
-fn present(fields: &HashMap<String, String>, key: &str) -> bool {
-    fields.get(key).is_some_and(|value| !value.is_empty())
-}
-
-fn required<'a>(fields: &'a HashMap<String, String>, key: &str) -> Result<&'a str, PureKError> {
-    fields
-        .get(key)
-        .map(String::as_str)
-        .filter(|value| !value.trim().is_empty())
+fn readable(text: Option<String>) -> Result<String, PureKError> {
+    text.filter(|text| !text.chars().any(char::is_control))
         .ok_or_else(invalid)
 }
 
-fn query(url: &Url) -> Result<HashMap<String, String>, PureKError> {
-    query_on(url, false)
-}
-
-fn query_on(url: &Url, gbk_name: bool) -> Result<HashMap<String, String>, PureKError> {
-    let mut fields = HashMap::new();
-    for pair in url
-        .query()
-        .unwrap_or_default()
-        .split('&')
-        .filter(|s| !s.is_empty())
-    {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = decode(key, false)?.to_ascii_lowercase();
-        let value = if gbk_name && key == "name" {
-            let bytes = decode_bytes(value, true)?;
-            let decoded = std::str::from_utf8(&bytes)
-                .map(std::borrow::Cow::Borrowed)
-                .ok()
-                .or_else(|| {
-                    encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&bytes)
-                })
-                .ok_or_else(invalid)?
-                .into_owned();
-            if decoded.chars().any(char::is_control) {
-                return Err(invalid());
+/// Resolves `%xx`; anything else stays as it is, `+` as well.
+fn unescape(value: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut rest = value.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let digit = |at: usize| tail.get(at).and_then(|&b| char::from(b).to_digit(16));
+        match (first, digit(0), digit(1)) {
+            (b'%', Some(high), Some(low)) => {
+                bytes.push((high * 16 + low) as u8);
+                rest = &tail[2..];
             }
-            decoded
-        } else {
-            decode(value, key == "name")?
-        };
-        if fields.insert(key, value).is_some() {
-            return Err(invalid());
+            _ => {
+                bytes.push(first);
+                rest = tail;
+            }
         }
     }
-    Ok(fields)
-}
-
-/// Percent-decode exactly once; only raw '+' in a name is a form space.
-/// Malformed escapes remain errors, unlike ChunK's Uri.UnescapeDataString.
-/// Keep this strict interpretation until actual InvalidQr samples justify it.
-fn decode(value: &str, form: bool) -> Result<String, PureKError> {
-    let decoded = String::from_utf8(decode_bytes(value, form)?).map_err(|_| invalid())?;
-    if decoded.chars().any(char::is_control) {
-        return Err(invalid());
-    }
-    Ok(decoded)
-}
-
-fn decode_bytes(value: &str, form: bool) -> Result<Vec<u8>, PureKError> {
-    let mut bytes = Vec::with_capacity(value.len());
-    let mut input = value.bytes();
-    while let Some(byte) = input.next() {
-        bytes.push(match byte {
-            b'%' => {
-                let high = input
-                    .next()
-                    .and_then(|b| (b as char).to_digit(16))
-                    .ok_or_else(invalid)?;
-                let low = input
-                    .next()
-                    .and_then(|b| (b as char).to_digit(16))
-                    .ok_or_else(invalid)?;
-                ((high << 4) | low) as u8
-            }
-            b'+' if form => b' ',
-            _ => byte,
-        });
-    }
-    Ok(bytes)
+    bytes
 }

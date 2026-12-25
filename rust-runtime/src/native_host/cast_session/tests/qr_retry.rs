@@ -56,8 +56,8 @@ fn rejected_room_scan_is_suppressed_without_reauthorizing() {
     assert_eq!(evidence["registration"], "failed");
     assert_eq!(evidence["confirmation"], "not_attempted");
     for secret in [
-        "test-secret-token",
-        "test-bill",
+        sample_codes::TOKEN,
+        sample_codes::BILL,
         "projection_url",
         "qr_fingerprint",
     ] {
@@ -70,11 +70,8 @@ fn rejected_room_scan_is_suppressed_without_reauthorizing() {
             && s["purek"]["busy"] == false
             && receiver.state.lock().unwrap().releases == 2
     });
-    host.post(
-        "/api/purek/prepare",
-        json!({"qr_url":receiver.qr_with_token("updated-token")}),
-    )
-    .unwrap();
+    host.post("/api/purek/prepare", json!({"qr_url":receiver.next_qr()}))
+        .unwrap();
     assert_eq!(
         report(&host)["diagnostics"]["cast"]["session_evidence"]["pairing"]["qr_relation"],
         "different"
@@ -148,7 +145,7 @@ fn assistance_must_have_a_valid_grant_and_does_not_replace_the_room_on_repeat() 
         assert_eq!(view["session"]["error_code"], "purek_qr_unchanged");
         assert_eq!(view["session"]["request_id"], *id);
         for forbidden in [
-            "test-secret-token",
+            sample_codes::TOKEN,
             "fingerprint",
             "projection_url",
             "authorization_url",
@@ -158,7 +155,7 @@ fn assistance_must_have_a_valid_grant_and_does_not_replace_the_room_on_repeat() 
     }
     // The SSE publisher checks the revision even for rejected requests.
     assert!(revision() > before_repeat);
-    submit(receiver.qr_with_token("updated-token")).unwrap();
+    submit(receiver.next_qr()).unwrap();
     for view in [host_view(), phone_view()] {
         assert_eq!(view["session"]["status"], "authorization_pending");
         assert!(view["session"]["error_code"].is_null());

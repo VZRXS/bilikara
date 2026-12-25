@@ -99,12 +99,10 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dlna::purek::sample_codes::{BILL, home, venue};
     #[test]
     fn home_code_never_suppressed() {
-        let room = Room::parse(
-            "http://conn.dolphinstar.cn/Remote?url=http://10.1.2.3:80&token=1234abcd-5678",
-        )
-        .unwrap();
+        let room = Room::parse(&home("10.1.2.3:80")).unwrap();
         let mut retry = Retry::default();
         retry.finish(&room, 1, Some(PureKErrorCode::AuthorizationRejected));
         assert!(
@@ -114,13 +112,10 @@ mod tests {
     }
     #[test]
     fn repeat_does_not_extend_window_or_survive_network_change() {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        let inner=URL_SAFE_NO_PAD.encode("https://conn.dolphinstar.cn/Remote?url=http://10.1.2.3:80/room&token=test-secret-token&name=test&appid=test-app");
-        let url = format!(
-            "https://wx.chunk.cn/projection/login?place_code=a&bill_id=b&projection_url={inner}"
-        );
-        let room = Room::parse(&url).unwrap();
-        let other_bill = Room::parse(&url.replace("bill_id=b", "bill_id=c")).unwrap();
+        let code = venue("10.1.2.3:80");
+        let room = Room::parse(&code).unwrap();
+        let next_bill = BILL.replacen('0', "f", 1);
+        let other_bill = Room::parse(&code.replace(BILL, &next_bill)).unwrap();
         let mut retry = Retry::default();
         retry.finish(&room, 1, Some(PureKErrorCode::AuthorizationRequired));
         let now = retry.failure.as_ref().unwrap().at;

@@ -144,7 +144,6 @@ test('a normal retry after reconnect accepts fresh release evidence even if the 
     const response = await read(path);
     if (path === '/api/cast/report' && response.diagnostics.cast.stages.length) {
       const cast = response.diagnostics.cast;
-      cast.stages.push({sequence:9,stage:'purek_announcement',facts:{alive:false},outcome:'ok'});
       cast.dropped_stages++;
     }
     return response;

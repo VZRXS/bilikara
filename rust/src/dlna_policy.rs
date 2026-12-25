@@ -1,11 +1,25 @@
-// Ported from VZRXS/bilikara PR #120 by FMPeach (MIT), commit 297ae1de,
-// rust-runtime/src/show_dlna.rs and rust-runtime/src/show_dlna/discovery.rs.
-// SOAP/DIDL and MIME preference follow Kirakara-App (MIT), commit e449070,
-// lib/services/dlna/dlna_control_point.dart. See THIRD_PARTY_NOTICES.md.
-//! Immutable DLNA protocol policy. No sockets, state, clocks or other I/O.
+//! Protocol rules for finding and controlling a UPnP media renderer: local
+//! addresses, announcements, device descriptions, SOAP messages and XML limits.
+//! Pure functions of their arguments: no sockets, clocks, state or other I/O.
 
-use roxmltree::{Document, Node};
-use std::net::Ipv4Addr;
+mod address;
+mod announcement;
+mod description;
+mod element;
+mod message;
+
+pub use address::{AddressScope, LocalSource, local_url, local_web_url, own_address, pick_source};
+pub use announcement::{Announcement, announced_at, device_udn, read_notify, read_search_reply};
+pub use description::{RENDERER_DEVICE, read_description, read_description_observed};
+pub use message::{
+    FALLBACK_PROTOCOL_INFO, action_request, live_protocol_info, media_item, transport_state,
+    validate_soap_response,
+};
+
+use address::is_shared;
+use element::{is_named, text_of};
+use message::{response_fields, with_reply};
+use roxmltree::Document;
 use std::time::Duration;
 use url::Url;
 
@@ -15,8 +29,6 @@ pub const MAX_SOAP_BYTES: usize = 64 * 1024;
 pub const MAX_SSDP_BYTES: usize = 16 * 1024;
 pub const MAX_XML_DEPTH: usize = 64;
 pub const MAX_XML_NODES: u32 = 8192;
-pub const DEFAULT_PROTOCOL_INFO: &str = "http-get:*:video/MP2T:*";
-pub const MEDIA_RENDERER: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
 pub const AV_TRANSPORT: &str = "urn:schemas-upnp-org:service:AVTransport:";
 pub const CONNECTION_MANAGER: &str = "urn:schemas-upnp-org:service:ConnectionManager:";
 pub const RENDERING_CONTROL: &str = "urn:schemas-upnp-org:service:RenderingControl:";
@@ -41,249 +53,11 @@ pub enum PolicyError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NetworkPolicy {
-    Lan,
-    /// Explicit local fixture policy, never selected by production adapters.
-    LoopbackFixture,
-}
-
-impl NetworkPolicy {
-    pub fn allows(self, address: Ipv4Addr) -> bool {
-        match self {
-            Self::Lan => {
-                let [first, second, ..] = address.octets();
-                address.is_private()
-                    || address.is_link_local()
-                    || (first == 100 && (64..=127).contains(&second))
-            }
-            Self::LoopbackFixture => address.is_loopback(),
-        }
-    }
-}
-
-pub fn lan_url(value: &str, policy: NetworkPolicy) -> Result<(Url, Ipv4Addr), PolicyError> {
-    let result = lan_web_url(value, policy)?;
-    if result.0.scheme() != "http" {
-        return Err(PolicyError::InvalidUrl);
-    }
-    Ok(result)
-}
-
-/// QR-directed receivers may use HTTPS. Discovery keeps its HTTP-only contract.
-/// Both variants require literal, allowed IPv4 addresses and no credentials.
-pub fn lan_web_url(value: &str, policy: NetworkPolicy) -> Result<(Url, Ipv4Addr), PolicyError> {
-    let uri = Url::parse(value).map_err(|_| PolicyError::InvalidUrl)?;
-    let address = uri
-        .host_str()
-        .and_then(|host| host.parse::<Ipv4Addr>().ok())
-        .filter(|&address| policy.allows(address))
-        .ok_or(PolicyError::AddressNotAllowed)?;
-    if !matches!(uri.scheme(), "http" | "https")
-        || !uri.username().is_empty()
-        || uri.password().is_some()
-        || uri.fragment().is_some()
-        || uri.port_or_known_default() == Some(0)
-    {
-        return Err(PolicyError::InvalidUrl);
-    }
-    Ok((uri, address))
-}
-
-pub fn canonical_usn(usn: &str) -> String {
-    usn.split("::")
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AdvertisementLocation {
-    pub url: Url,
-    pub address: Ipv4Addr,
-    pub helper: Option<Ipv4Addr>,
-}
-
-/// Only an on-device publisher or a local NOTIFY helper may advertise a target.
-pub fn accept_advertisement(
-    location: &str,
-    sender: Ipv4Addr,
-    reply_on: Option<Ipv4Addr>,
-    interfaces: &[Ipv4Addr],
-    policy: NetworkPolicy,
-) -> Result<AdvertisementLocation, PolicyError> {
-    let (url, address) = lan_url(location, policy)?;
-    let helper = (sender != address).then_some(sender);
-    if helper.is_some_and(|sender| reply_on.is_some() || !interfaces.contains(&sender)) {
-        return Err(PolicyError::AdvertisementSourceMismatch);
-    }
-    Ok(AdvertisementLocation {
-        url,
-        address,
-        helper,
-    })
-}
-
-pub fn validate_route_source(
-    source: Ipv4Addr,
-    interfaces: &[Ipv4Addr],
-    policy: NetworkPolicy,
-) -> Result<Ipv4Addr, PolicyError> {
-    if interfaces.contains(&source) && policy.allows(source) {
-        Ok(source)
-    } else {
-        Err(PolicyError::RouteNotLocal)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalSourceKind {
     Route,
     ReplyInterface,
     SameSubnet,
     Explicit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LocalSource {
-    pub address: Ipv4Addr,
-    pub kind: LocalSourceKind,
-}
-
-/// Prefer the OS route, then the proven receiving interface (PR #120), then
-/// a local /24 for unsolicited NOTIFY/manual URLs. Every choice must be local.
-pub fn select_local_source(
-    target: Ipv4Addr,
-    routed: Option<Ipv4Addr>,
-    reply_on: Option<Ipv4Addr>,
-    interfaces: &[Ipv4Addr],
-    policy: NetworkPolicy,
-) -> Result<LocalSource, PolicyError> {
-    if !policy.allows(target) {
-        return Err(PolicyError::AddressNotAllowed);
-    }
-    let valid = |source| validate_route_source(source, interfaces, policy).ok();
-    if let Some(address) = routed.and_then(valid) {
-        return Ok(LocalSource {
-            address,
-            kind: LocalSourceKind::Route,
-        });
-    }
-    if let Some(address) = reply_on.and_then(valid) {
-        return Ok(LocalSource {
-            address,
-            kind: LocalSourceKind::ReplyInterface,
-        });
-    }
-    interfaces
-        .iter()
-        .copied()
-        .find(|source| source.octets()[..3] == target.octets()[..3] && valid(*source).is_some())
-        .map(|address| LocalSource {
-            address,
-            kind: LocalSourceKind::SameSubnet,
-        })
-        .ok_or(PolicyError::RouteNotLocal)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SsdpChannel {
-    SearchResponse,
-    Notify,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdvertisementKind {
-    Response,
-    Alive,
-    Update,
-    Byebye,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SsdpMessage {
-    pub kind: AdvertisementKind,
-    pub location: Option<String>,
-    pub usn: String,
-    pub server: String,
-}
-
-/// Parse the socket's expected message class. Legacy non-UTF-8 optional SERVER
-/// headers are omitted, while invalid critical headers invalidate the message.
-pub fn parse_ssdp(packet: &[u8], channel: SsdpChannel) -> Option<SsdpMessage> {
-    if packet.len() > MAX_SSDP_BYTES {
-        return None;
-    }
-    let mut lines = packet.split(|&byte| byte == b'\n');
-    let mut start = std::str::from_utf8(lines.next()?)
-        .ok()?
-        .split_ascii_whitespace();
-    let first = start.next()?;
-    let second = start.next()?;
-    match channel {
-        SsdpChannel::SearchResponse => {
-            if !(first.eq_ignore_ascii_case("HTTP/1.1") || first.eq_ignore_ascii_case("HTTP/1.0"))
-                || second != "200"
-            {
-                return None;
-            }
-        }
-        SsdpChannel::Notify => {
-            if !first.eq_ignore_ascii_case("NOTIFY")
-                || second != "*"
-                || !start.next()?.eq_ignore_ascii_case("HTTP/1.1")
-                || start.next().is_some()
-            {
-                return None;
-            }
-        }
-    }
-    let mut location = None;
-    let mut usn = "";
-    let mut nts = "";
-    let mut server = "";
-    for line in lines {
-        if line == b"\r" || line.is_empty() {
-            break;
-        }
-        let Some(colon) = line.iter().position(|&byte| byte == b':') else {
-            continue;
-        };
-        let Ok(name) = std::str::from_utf8(&line[..colon]) else {
-            continue;
-        };
-        let value = std::str::from_utf8(&line[colon + 1..]);
-        if name.trim().eq_ignore_ascii_case("location") {
-            if location.replace(value.ok()?.trim().to_owned()).is_some() {
-                return None;
-            }
-        } else if name.trim().eq_ignore_ascii_case("usn") {
-            usn = value.ok()?.trim();
-        } else if name.trim().eq_ignore_ascii_case("nts") {
-            nts = value.ok()?.trim();
-        } else if name.trim().eq_ignore_ascii_case("server") {
-            server = value.unwrap_or_default().trim();
-        }
-    }
-    let usn = canonical_usn(usn);
-    let kind = match channel {
-        SsdpChannel::SearchResponse => AdvertisementKind::Response,
-        SsdpChannel::Notify if nts.eq_ignore_ascii_case("ssdp:alive") => AdvertisementKind::Alive,
-        SsdpChannel::Notify if nts.eq_ignore_ascii_case("ssdp:update") => AdvertisementKind::Update,
-        SsdpChannel::Notify if nts.eq_ignore_ascii_case("ssdp:byebye") && !usn.is_empty() => {
-            AdvertisementKind::Byebye
-        }
-        _ => return None,
-    };
-    if kind != AdvertisementKind::Byebye && location.as_ref().is_none_or(|s| s.is_empty()) {
-        return None;
-    }
-    Some(SsdpMessage {
-        kind,
-        location,
-        usn,
-        server: server.to_owned(),
-    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,32 +116,8 @@ pub struct RendererDescription {
     pub vendor_class: VendorClass,
 }
 
-fn direct_text<'a>(node: Node<'a, 'a>, name: &str) -> Option<&'a str> {
-    node.children()
-        .find(|child| child.is_element() && child.tag_name().name() == name)
-        .and_then(|child| child.text())
-        .map(str::trim)
-}
-
 pub fn service_version(kind: &str, prefix: &str) -> Option<u32> {
     kind.strip_prefix(prefix)?.parse().ok().filter(|&v| v > 0)
-}
-
-pub fn parse_description(
-    source: &str,
-    location: &str,
-    usn: &str,
-    server: &str,
-    policy: NetworkPolicy,
-) -> Result<RendererDescription, PolicyError> {
-    parse_description_observed(
-        source,
-        location,
-        usn,
-        server,
-        policy,
-        &mut DescriptionFailure::default(),
-    )
 }
 
 /// Only coarse address classes and parser positions can cross the trace boundary.
@@ -387,11 +137,7 @@ impl DescriptionFailure {
             Some(url::Host::Ipv4(ip)) if matches!(base.host(), Some(url::Host::Ipv4(other)) if ip.octets()[..3] == other.octets()[..3]) => {
                 "same_subnet_24"
             }
-            Some(url::Host::Ipv4(ip))
-                if ip.is_private()
-                    || ip.is_link_local()
-                    || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1])) =>
-            {
+            Some(url::Host::Ipv4(ip)) if ip.is_private() || ip.is_link_local() || is_shared(ip) => {
                 "other_private"
             }
             Some(url::Host::Ipv6(ip)) if ip.is_loopback() => "loopback",
@@ -408,146 +154,6 @@ impl DescriptionFailure {
             .map(|(a, b)| a == b);
     }
 }
-pub fn parse_description_observed(
-    source: &str,
-    location: &str,
-    usn: &str,
-    server: &str,
-    policy: NetworkPolicy,
-    facts: &mut DescriptionFailure,
-) -> Result<RendererDescription, PolicyError> {
-    let (location, address) = lan_url(location, policy)?;
-    let document = bounded_xml_observed(source, MAX_DESCRIPTION_BYTES, facts)?;
-    let renderer = document
-        .descendants()
-        .find(|node| {
-            node.is_element()
-                && node.tag_name().name() == "device"
-                && direct_text(*node, "deviceType").is_some_and(|kind| {
-                    service_version(kind, "urn:schemas-upnp-org:device:MediaRenderer:").is_some()
-                })
-        })
-        .ok_or(PolicyError::NotRenderer)?;
-    // Cross-origin/invalid URLBase is an advisory defect, not a discovery failure.
-    let base = direct_text(document.root_element(), "URLBase")
-        .and_then(|value| lan_url(value, policy).ok())
-        .map(|(base, _)| base)
-        .filter(|base| base.origin() == location.origin())
-        .unwrap_or_else(|| location.clone());
-    let service_list = renderer
-        .children()
-        .find(|node| node.is_element() && node.tag_name().name() == "serviceList")
-        .ok_or(PolicyError::MissingAvTransport)?;
-    let mut endpoint = |prefix: &str| -> Result<Option<ServiceEndpoint>, PolicyError> {
-        let selected = service_list
-            .children()
-            .filter(|node| node.is_element() && node.tag_name().name() == "service")
-            .filter_map(|node| {
-                let kind = direct_text(node, "serviceType")?;
-                let version = service_version(kind, prefix)?;
-                let control = direct_text(node, "controlURL").filter(|s| !s.is_empty())?;
-                Some((version, kind, control))
-            })
-            .max_by_key(|(version, _, _)| *version);
-        let Some((_, kind, control)) = selected else {
-            return Ok(None);
-        };
-        // MStar/Myou put a colon in the first segment of a relative path.
-        let control =
-            if !control.starts_with('/') && control.contains(':') && !control.contains("://") {
-                format!("./{control}")
-            } else {
-                control.to_owned()
-            };
-        let control = base.join(&control).map_err(|_| {
-            facts.control(&location, None);
-            PolicyError::InvalidUrl
-        })?;
-        let (control, control_address) = lan_url(control.as_str(), policy)
-            .inspect_err(|_| facts.control(&location, Some(&control)))?;
-        if control_address != address {
-            facts.control(&location, Some(&control));
-            return Err(PolicyError::ExternalControl);
-        }
-        Ok(Some(ServiceEndpoint {
-            service_type: kind.to_owned(),
-            control_url: control.into(),
-        }))
-    };
-    let av_transport = endpoint(AV_TRANSPORT)?.ok_or(PolicyError::MissingAvTransport)?;
-    let name = direct_text(renderer, "friendlyName")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| location.host_str().unwrap_or_default())
-        .to_owned();
-    let manufacturer = direct_text(renderer, "manufacturer")
-        .unwrap_or_default()
-        .to_owned();
-    let model_name = direct_text(renderer, "modelName")
-        .unwrap_or_default()
-        .to_owned();
-    let model_description = direct_text(renderer, "modelDescription")
-        .unwrap_or_default()
-        .to_owned();
-    let vendor_class = vendor_class(&[
-        &manufacturer,
-        &model_name,
-        &model_description,
-        &name,
-        server,
-    ]);
-    let id = direct_text(renderer, "UDN")
-        .filter(|s| !s.is_empty())
-        .unwrap_or(usn);
-    let id = if id.is_empty() {
-        location.to_string()
-    } else {
-        canonical_usn(id)
-    };
-    Ok(RendererDescription {
-        id,
-        name,
-        location: location.to_string(),
-        av_transport,
-        connection_manager: endpoint(CONNECTION_MANAGER)?,
-        rendering_control: endpoint(RENDERING_CONTROL)?,
-        manufacturer,
-        model_name,
-        model_description,
-        vendor_class,
-    })
-}
-
-/// Match Kirakara-App's MIME ordering and preserve the receiver's MIME casing.
-/// Missing/failed/not-yet-queried capabilities all use the same safe trial default.
-pub fn choose_mpeg_ts_protocol_info(sink_entries: &[String]) -> String {
-    for preferred in ["video/mp2t", "video/mpeg", "video/vnd.dlna.mpeg-tts"] {
-        for entry in sink_entries {
-            let parts: Vec<_> = entry.split(':').collect();
-            if parts.len() >= 4
-                && parts[0].eq_ignore_ascii_case("http-get")
-                && parts[2].trim().eq_ignore_ascii_case(preferred)
-            {
-                return format!("http-get:*:{}:*", parts[2].trim());
-            }
-        }
-    }
-    DEFAULT_PROTOCOL_INFO.to_owned()
-}
-
-// Text escaping matches Dart XmlText.toXmlString(), with its explicit '>' escape.
-fn xml_text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn xml_attribute(value: &str) -> String {
-    xml_text(value)
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryMode {
     File,
@@ -568,29 +174,6 @@ pub fn content_features(mode: DeliveryMode, converted: bool) -> String {
 pub struct FileMetadata {
     pub size: u64,
     pub duration: Duration,
-}
-
-pub fn build_didl(
-    uri: &str,
-    title: &str,
-    protocol_info: &str,
-    file: Option<FileMetadata>,
-) -> String {
-    let file = file
-        .map(|file| {
-            format!(
-                " size=\"{}\" duration=\"{}\"",
-                file.size,
-                format_upnp_time(file.duration)
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"0\" parentID=\"0\" restricted=\"1\"><dc:title>{}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"{}\"{file}>{}</res></item></DIDL-Lite>",
-        xml_text(title),
-        xml_attribute(protocol_info),
-        xml_text(uri)
-    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -628,29 +211,6 @@ impl SoapAction {
             Self::SetVolume => "SetVolume",
         }
     }
-}
-
-pub fn soap_envelope(
-    service_type: &str,
-    action: SoapAction,
-    arguments: &[(&str, &str)],
-) -> Result<String, PolicyError> {
-    let mut argument_xml = String::new();
-    for (name, value) in arguments {
-        if !name.starts_with(|c: char| c.is_ascii_alphabetic())
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        {
-            return Err(PolicyError::InvalidSoap);
-        }
-        argument_xml.push_str(&format!("<{name}>{}</{name}>", xml_text(value)));
-    }
-    let action = action.as_str();
-    Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{}\">{argument_xml}</u:{action}></s:Body></s:Envelope>",
-        xml_attribute(service_type)
-    ))
 }
 
 /// Shared network XML entry point: at most 1 MiB, 64 levels and 8192 nodes.
@@ -774,42 +334,6 @@ fn check_xml_depth(source: &str) -> Result<(), (PolicyError, usize)> {
     Ok(())
 }
 
-/// A Fault can be returned with HTTP 200. Keep the UPnP code for diagnostics.
-pub fn validate_soap_response(source: &str, action: SoapAction) -> Result<(), PolicyError> {
-    let document = bounded_xml(source, MAX_SOAP_BYTES)?;
-    soap_response(&document, action).map(|_| ())
-}
-
-fn soap_response<'a>(
-    document: &'a Document<'_>,
-    action: SoapAction,
-) -> Result<Node<'a, 'a>, PolicyError> {
-    if let Some(fault) = document
-        .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == "Fault")
-    {
-        let code = fault
-            .descendants()
-            .find(|node| node.is_element() && node.tag_name().name() == "errorCode")
-            .and_then(|node| node.text())
-            .and_then(|s| s.trim().parse().ok());
-        return Err(PolicyError::SoapFault(code));
-    }
-    let body = document
-        .root_element()
-        .children()
-        .find(|node| node.is_element() && node.tag_name().name() == "Body");
-    let response = format!("{}Response", action.as_str());
-    if document.root_element().tag_name().name() != "Envelope" {
-        return Err(PolicyError::InvalidSoap);
-    }
-    body.and_then(|body| {
-        body.children()
-            .find(|node| node.is_element() && node.tag_name().name() == response)
-    })
-    .ok_or(PolicyError::InvalidSoap)
-}
-
 /// The standard receiver acknowledges pairing with a private UUID. Validate
 /// its presence without copying the value into the session or diagnostics.
 pub fn validate_pairing_response(source: &str) -> Result<(), PolicyError> {
@@ -818,36 +342,21 @@ pub fn validate_pairing_response(source: &str) -> Result<(), PolicyError> {
 
 /// Private identity for an in-memory comparison with the subsequent description.
 pub fn pairing_uuid(source: &str) -> Result<String, PolicyError> {
-    let document = bounded_xml(source, MAX_SOAP_BYTES)?;
-    let response = soap_response(&document, SoapAction::SetDeviceAuthorization)?;
-    if response.tag_name().namespace() != Some("urn:schemas-upnp-org:service:ConnectionManager:1") {
-        return Err(PolicyError::InvalidSoap);
-    }
-    response
-        .children()
-        .filter(|node| node.is_element() && node.tag_name().name() == "Uuid")
-        .filter_map(|node| node.text().map(str::trim))
-        .find(|uuid| {
-            uuid.strip_prefix("uuid:")
-                .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
-        })
-        .map(str::to_owned)
-        .ok_or(PolicyError::InvalidSoap)
-}
-
-fn response_fields(source: &str, action: SoapAction) -> Result<Vec<(String, String)>, PolicyError> {
-    let document = bounded_xml(source, MAX_SOAP_BYTES)?;
-    let response = soap_response(&document, action)?;
-    Ok(response
-        .children()
-        .filter(|node| node.is_element())
-        .map(|node| {
-            (
-                node.tag_name().name().to_owned(),
-                node.text().unwrap_or_default().trim().to_owned(),
-            )
-        })
-        .collect())
+    with_reply(source, SoapAction::SetDeviceAuthorization, |reply| {
+        if reply.tag_name().namespace() != Some("urn:schemas-upnp-org:service:ConnectionManager:1")
+        {
+            return None;
+        }
+        reply
+            .children()
+            .filter(|field| is_named(*field, "Uuid"))
+            .map(text_of)
+            .find(|uuid| {
+                uuid.strip_prefix("uuid:")
+                    .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+            })
+    })?
+    .ok_or(PolicyError::InvalidSoap)
 }
 
 /// Raw receiver input for immediate comparison. Never include it in diagnostics.
@@ -892,22 +401,6 @@ pub enum TransportState {
     Stopped,
     NoMedia,
     Unknown,
-}
-
-pub fn parse_transport_info(source: &str) -> Result<TransportState, PolicyError> {
-    let fields = response_fields(source, SoapAction::GetTransportInfo)?;
-    let value = fields
-        .iter()
-        .find(|(name, _)| name == "CurrentTransportState")
-        .ok_or(PolicyError::InvalidSoap)?;
-    Ok(match value.1.to_ascii_uppercase().as_str() {
-        "PLAYING" => TransportState::Playing,
-        "PAUSED_PLAYBACK" | "PAUSED_RECORDING" => TransportState::Paused,
-        "TRANSITIONING" => TransportState::Transitioning,
-        "STOPPED" => TransportState::Stopped,
-        "NO_MEDIA_PRESENT" => TransportState::NoMedia,
-        _ => TransportState::Unknown,
-    })
 }
 
 /// `CurrentTransportStatus`: a receiver that accepted an address and then

@@ -395,7 +395,7 @@ fn lock_screen_unapplied_return_does_not_follow_a_song_change() {
         app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
             expected_queue_version: None,
             schema_version: 1,
-            expected_playback_generation: app.native_cast_input()?.playback_generation,
+            expected_playback_generation: app.current_program()?.playback_generation,
             reset_av_delay: false,
             now: 12.,
         })?;
@@ -878,7 +878,7 @@ fn lock_screen_loading_page_intent_changes_no_media_observation() {
         app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
             expected_queue_version: None,
             schema_version: 1,
-            expected_playback_generation: app.native_cast_input()?.playback_generation,
+            expected_playback_generation: app.current_program()?.playback_generation,
             reset_av_delay: false,
             now: 12.,
         })?;
@@ -1001,7 +1001,7 @@ fn lock_screen_applies_a_toggle_once_while_the_next_song_loads() {
                 app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
                     expected_queue_version: None,
                     schema_version: 1,
-                    expected_playback_generation: app.native_cast_input()?.playback_generation,
+                    expected_playback_generation: app.current_program()?.playback_generation,
                     reset_av_delay: false,
                     now: 12.,
                 })?;
@@ -1057,7 +1057,7 @@ fn unreported_pause(next_song: bool, action: &str, acked: bool) {
             app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
                 expected_queue_version: None,
                 schema_version: 1,
-                expected_playback_generation: app.native_cast_input()?.playback_generation,
+                expected_playback_generation: app.current_program()?.playback_generation,
                 reset_av_delay: false,
                 now: 12.0,
             })?;

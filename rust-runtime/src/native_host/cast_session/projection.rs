@@ -269,13 +269,13 @@ impl State {
                             | "cast_purek_address_confirmation_required"
                             | "cast_purek_resolve"
                             | "cast_purek_route"
+                            | "cast_purek_unavailable"
                             | "route_unavailable"
                             | "route_not_local" => "route",
                             "cast_purek_authorization_rejected" => "authorization",
                             "cast_purek_identity_changed" | "cast_purek_route_changed" => {
                                 "revalidation"
                             }
-                            "cast_purek_unavailable" => "health_check",
                             "cast_receiver_unreachable" => "receiver_lost",
                             "cast_reconnect_exhausted" => "receiver_lost",
                             "cast_receiver_stalled" => "receiver_stalled",
@@ -581,7 +581,7 @@ pub(crate) fn resume_local(app: &mut crate::app_state::AppState) -> Result<(), A
         app.native().cast.clear_published_resume();
         return Ok(());
     };
-    let input = app.native_cast_input()?;
+    let input = app.current_program()?;
     let Some(item) = input.current_item else {
         return Ok(());
     };
@@ -635,7 +635,7 @@ mod tests {
 
     fn lock_handback(paused: bool) -> (crate::app_state::AppState, Identity, u64) {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
-        let generation = app.native_cast_input().unwrap().playback_generation;
+        let generation = app.current_program().unwrap().playback_generation;
         // The receiver's display advanced past the last trustworthy position.
         // Its pause never replaced the page's pre-cast play intent.
         let cast = &mut app.native().cast;
@@ -864,7 +864,7 @@ mod tests {
     #[test]
     fn lock_screen_keeps_ordinary_web_playback_and_transient_hold_behavior() {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
-        let generation = app.native_cast_input().unwrap().playback_generation;
+        let generation = app.current_program().unwrap().playback_generation;
         assert!(!enter_background(&mut app));
         app.native().cast.phase = Phase::Recovering; // Historical error, no retry.
         paused_status(&mut app, &host, 1, 21.8);
@@ -946,7 +946,7 @@ mod tests {
 
     fn paused_handback() -> (crate::app_state::AppState, Identity, u64) {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
-        let generation = app.native_cast_input().unwrap().playback_generation;
+        let generation = app.current_program().unwrap().playback_generation;
         let cast = &mut app.native().cast;
         cast.operation = 1;
         cast.resume = Some(json!({"item_id":"first","playback_generation":generation,
@@ -977,7 +977,7 @@ mod tests {
         seq: u64,
         position: f64,
     ) {
-        let generation = app.native_cast_input().unwrap().playback_generation;
+        let generation = app.current_program().unwrap().playback_generation;
         app.native_player_status(
             host,
             &json!({"item_id":"first","playback_generation":generation,
@@ -1200,7 +1200,7 @@ mod tests {
     #[test]
     fn resume_pending_tracks_each_handback_only_on_the_host() {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
-        let generation = app.native_cast_input().unwrap().playback_generation;
+        let generation = app.current_program().unwrap().playback_generation;
         let resume = json!({"item_id":"first","playback_generation":generation,
             "position":21.0,"is_paused":false,"operation_id":1});
         app.native().cast.operation = 1;

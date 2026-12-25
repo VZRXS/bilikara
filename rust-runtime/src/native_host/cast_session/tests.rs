@@ -1,6 +1,7 @@
 //! Actual loopback SOAP and HTTP reads with T3's trusted companion.
 use super::*;
 use crate::app_state::{AppStateRequest, native_session::GLOBAL_APP_TEST_LOCK};
+use crate::dlna::purek::sample_codes;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -1213,24 +1214,11 @@ impl Receiver {
         crate::dlna::session_fixture::renderer(&location, &description)
     }
     fn qr(&self) -> String {
-        self.qr_with_token("test-secret-token")
+        sample_codes::venue(&self.address.to_string())
     }
-    fn qr_with_token(&self, token: &str) -> String {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        let mut inner = url::Url::parse("https://conn.dolphinstar.cn/Remote").unwrap();
-        inner
-            .query_pairs_mut()
-            .append_pair("url", &format!("http://{}/room", self.address))
-            .append_pair("token", token)
-            .append_pair("name", "Test Room")
-            .append_pair("appid", "test-app");
-        let mut outer = url::Url::parse("https://wx.chunk.cn/projection/login").unwrap();
-        outer
-            .query_pairs_mut()
-            .append_pair("place_code", "test-place")
-            .append_pair("bill_id", "test-bill")
-            .append_pair("projection_url", &URL_SAFE_NO_PAD.encode(inner.as_str()));
-        outer.into()
+    /// The code that the same room shows next.
+    fn next_qr(&self) -> String {
+        sample_codes::venue_with(&self.address.to_string(), sample_codes::NEXT_TOKEN)
     }
 }
 
@@ -2265,7 +2253,7 @@ fn cast_volume_rendering_control_coalesces_and_fences_writes() {
     let initial_host_volume =
         with_app(|app| Ok(app.native_core_snapshot()?.player_settings.volume_percent)).unwrap();
     with_app(|app| {
-        let program = app.native_cast_input()?.playback_generation;
+        let program = app.current_program()?.playback_generation;
         let cast = &mut app.native().cast;
         cast.operation = 1;
         cast.generation = 1;
@@ -3077,7 +3065,7 @@ fn l0_live_rejects_part_selection_without_leaving_a_pending_command() {
         .unwrap_or_else(|p| p.into_inner());
     let host = Host::with_initial_storage(30, None, true);
     with_app(|app| {
-        let generation = app.native_cast_input()?.playback_generation;
+        let generation = app.current_program()?.playback_generation;
         let state = &mut app.native().cast;
         state.operation = 1;
         state.playback_generation = generation;
@@ -3110,7 +3098,7 @@ fn restore_without_a_program_still_releases_the_receiver() {
         .unwrap_or_else(|p| p.into_inner());
     crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
     with_app(|app| {
-        assert!(app.native_cast_input().is_err());
+        assert!(app.current_program().is_err());
         let state = &mut app.native().cast;
         state.operation = 42;
         state.owns_playback = true;
@@ -5938,11 +5926,8 @@ fn first_loss_survives_reconnect_description_refusal() {
     })
     .unwrap();
     host.post("/api/cast/command",json!({"command":"cast.set_device_mode","device_key":key,"revision":host.snapshot()["revision"],"mode":"live"})).unwrap();
-    host.post(
-        "/api/cast/connect",
-        json!({"purek_qr":receiver.qr_with_token("new-fixture")}),
-    )
-    .unwrap();
+    host.post("/api/cast/connect", json!({"purek_qr":receiver.next_qr()}))
+        .unwrap();
     let snap =
         host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
     assert_eq!(snap["media_output"]["pipeline_level"], "L1");

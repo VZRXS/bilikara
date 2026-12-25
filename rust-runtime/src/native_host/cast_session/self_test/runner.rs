@@ -853,7 +853,7 @@ async fn start(
         media.content_type,
         if media.length.is_some() { "01" } else { "00" }
     );
-    let metadata = dlna::dlna_policy::build_didl(
+    let metadata = dlna::dlna_policy::media_item(
         &media.uri,
         "bilikara compatibility test",
         &protocol,

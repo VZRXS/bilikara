@@ -1,5 +1,3 @@
-// Ported from VZRXS/bilikara PR #120 by FMPeach (MIT), commit 297ae1de,
-// rust-runtime/src/show_dlna.rs. See THIRD_PARTY_NOTICES.md.
 //! Media-backend-independent native DLNA I/O. Session ownership stays with
 //! AppState; these operations return typed, recordable facts for its worker.
 
@@ -16,7 +14,7 @@ pub(crate) mod test_support;
 pub use bilikara_rust::dlna_policy;
 pub use tokio_util::sync::CancellationToken;
 
-use dlna_policy::{LocalSourceKind, NetworkPolicy, PolicyError, RendererDescription, SoapAction};
+use dlna_policy::{AddressScope, LocalSourceKind, PolicyError, RendererDescription, SoapAction};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
@@ -61,7 +59,7 @@ impl GatedReceiver {
     /// The same receiver once its description is available (after pairing or
     /// from another LOCATION): same UDN, or same address when no UDN was seen.
     pub fn same_device(&self, renderer: &Renderer) -> bool {
-        let udn = dlna_policy::canonical_usn(&renderer.description.id);
+        let udn = dlna_policy::device_udn(&renderer.description.id);
         (!self.udn.is_empty() && self.udn == udn)
             || url_authority(&renderer.description.location).as_deref() == Some(&self.authority)
     }
@@ -128,7 +126,7 @@ fn identifier_hash(value: &str) -> String {
 
 impl DeviceContext {
     fn new(source: DiscoverySource, location: &str, usn: &str, server: &str) -> Self {
-        let usn = dlna_policy::canonical_usn(usn);
+        let usn = dlna_policy::device_udn(usn);
         let udn_hash = (!usn.is_empty()).then(|| identifier_hash(&usn));
         Self {
             device_key: udn_hash.clone().unwrap_or_else(|| {
@@ -365,27 +363,72 @@ pub struct Operation<T> {
     pub dropped_stages: usize,
 }
 
-pub(crate) fn local_ipv4(policy: NetworkPolicy) -> Vec<Ipv4Addr> {
+pub(crate) fn local_ipv4(policy: AddressScope) -> Vec<Ipv4Addr> {
     crate::networking::local_transport_addresses()
         .into_iter()
         .filter_map(|address| match address {
-            IpAddr::V4(address) if policy.allows(address) => Some(address),
+            IpAddr::V4(address) if policy.admits(address) => Some(address),
             _ => None,
         })
         .collect()
 }
 
+/// Name and version of the system as one product token. Major and minor are
+/// enough: the rest of a kernel release describes only this machine, and it may
+/// hold characters that a token must not have.
+#[cfg(windows)]
+fn system_product() -> String {
+    let (major, minor, _) = crate::networking::windows_version().unwrap_or_default();
+    format!("Windows/{major}.{minor}")
+}
+#[cfg(unix)]
+fn system_product() -> String {
+    // SAFETY: `utsname` consists of character arrays, so zeroes are valid, and
+    // `uname` ends each text with NUL. If it fails, the texts stay empty.
+    let (name, release) = unsafe {
+        let mut system: libc::utsname = std::mem::zeroed();
+        libc::uname(&mut system);
+        let text = |field: &[libc::c_char]| {
+            std::ffi::CStr::from_ptr(field.as_ptr())
+                .to_string_lossy()
+                .into_owned()
+        };
+        (text(&system.sysname), text(&system.release))
+    };
+    let name = if name.is_empty() { "Unix" } else { &name };
+    let mut numbers = release
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|number| !number.is_empty());
+    let mut next = || numbers.next().unwrap_or("0");
+    format!("{name}/{}.{}", next(), next())
+}
+
+/// The three product tokens that a UPnP 1.1 control point names itself by.
+fn user_agent() -> String {
+    format!(
+        "{} UPnP/1.1 bilikara/{}",
+        system_product(),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// `timeout` limits the connection as well as the whole exchange.
 fn http_client(local: Ipv4Addr, timeout: Duration) -> Result<reqwest::Client, DlnaError> {
     crate::http_client::async_builder()
-        .no_proxy()
+        .user_agent(user_agent())
+        // The receiver is in the LAN of this very interface, not behind a proxy.
         .local_address(IpAddr::V4(local))
+        .no_proxy()
+        // A receiver must not send us to an address that nobody has checked.
         .redirect(reqwest::redirect::Policy::none())
+        // Play or Seek must not happen twice; callers decide about a repetition.
         .retry(reqwest::retry::never())
         .http1_only()
+        // Many receivers close a kept connection without telling, and the next
+        // action would be lost in it.
+        .pool_max_idle_per_host(0)
         .connect_timeout(timeout)
         .timeout(timeout)
-        .pool_max_idle_per_host(0)
-        .user_agent("bilikara/0.8 UPnP/1.1")
         .build()
         .map_err(|_| DlnaError::new(ErrorCode::HttpInitialization))
 }
@@ -468,6 +511,7 @@ async fn http_request_observed(
     cancel: &CancellationToken,
     mut facts: Option<&mut DescriptionFacts>,
 ) -> Result<HttpReply, DlnaError> {
+    use reqwest::header::{ACCEPT, CONNECTION, CONTENT_TYPE};
     let mut bytes = Vec::new();
     let mut received = 0usize;
     let mut declared = None;
@@ -477,15 +521,20 @@ async fn http_request_observed(
         _ = cancel.cancelled() => Err(DlnaError::new(ErrorCode::Cancelled)),
         result = async {
             let sent = soap.as_ref().map_or(0, |(_,_,body)| body.len());
-            let request = if let Some((service, action, body)) = soap {
-                client.post(url).header(reqwest::header::CONTENT_TYPE, "text/xml; charset=\"utf-8\"")
-                    .header("SOAPACTION", format!("\"{service}#{action}\""))
-                    .header(reqwest::header::CONTENT_LENGTH, body.len())
-                    .header(reqwest::header::CONNECTION, "close").body(body)
-            } else {
-                client.get(url).header(reqwest::header::ACCEPT, "text/xml, application/xml")
-                    .header(reqwest::header::CONNECTION, "close")
-            };
+            // The whole body is known, so it goes out with its length: receivers
+            // that speak only HTTP/1.0 cannot read chunks.
+            let request = match soap {
+                Some((service_type, action, body)) => client
+                    .post(url)
+                    .header(CONTENT_TYPE, "text/xml; charset=\"utf-8\"")
+                    .header("SOAPACTION", format!("\"{service_type}#{action}\""))
+                    .body(body),
+                // Any type is better than a refusal: the text is checked, not its label.
+                None => client
+                    .get(url)
+                    .header(ACCEPT, "text/xml, application/xml, */*;q=0.1"),
+            }
+            .header(CONNECTION, "close");
             let mut response = request.send().await.map_err(request_error)?;
             crate::native_host::network_diagnostics::add(crate::native_host::network_diagnostics::CastUp, sent as u64);
             let status = response.status().as_u16();
@@ -522,3 +571,88 @@ async fn http_request_observed(
 #[cfg(test)]
 #[path = "../native_host/cast_session/transport_fixture.rs"]
 pub(crate) mod session_fixture;
+
+#[cfg(test)]
+mod http_tests {
+    use super::test_support::{Fixture, Reply, run};
+    use super::*;
+
+    async fn send(
+        client: &reqwest::Client,
+        fixture: &Fixture,
+        soap: Option<(&str, &str, String)>,
+    ) -> Result<HttpReply, DlnaError> {
+        let url = Url::parse(&format!("http://{}/a?b=1", fixture.address)).unwrap();
+        http_request(client, url, soap, 1024, &CancellationToken::new()).await
+    }
+
+    #[test]
+    fn requests_have_the_form_that_receivers_expect() {
+        const SERVICE: &str = "urn:schemas-upnp-org:service:AVTransport:1";
+        let fixture = Fixture::start(vec![
+            Reply::raw(None, 200, "<root/>"),
+            Reply::ok(SoapAction::Play),
+        ]);
+        let client = http_client(Ipv4Addr::LOCALHOST, HTTP_TIMEOUT).unwrap();
+        let body = "<演唱/>".to_owned();
+        run(async {
+            let read = send(&client, &fixture, None).await.unwrap();
+            assert_eq!((read.status, read.body.as_str()), (200, "<root/>"));
+            send(&client, &fixture, Some((SERVICE, "Play", body.clone())))
+                .await
+                .unwrap();
+        });
+        let host = fixture.address.to_string();
+        let [get, post] = &fixture.join()[..] else {
+            panic!("two requests")
+        };
+        assert!(get.headers.starts_with("GET /a?b=1 HTTP/1.1\r\n"));
+        assert!(get.header("accept").unwrap().starts_with("text/xml"));
+        assert_eq!(get.header("soapaction"), None);
+        assert!(post.headers.starts_with("POST /a?b=1 HTTP/1.1\r\n"));
+        assert_eq!(
+            post.header("content-type"),
+            Some("text/xml; charset=\"utf-8\"")
+        );
+        assert_eq!(
+            post.header("soapaction"),
+            Some(format!("\"{SERVICE}#Play\"").as_str())
+        );
+        assert_eq!(
+            post.header("content-length"),
+            Some(body.len().to_string().as_str())
+        );
+        assert_eq!(post.body, body);
+        for request in [get, post] {
+            assert_eq!(request.header("host"), Some(host.as_str()));
+            assert_eq!(request.header("connection"), Some("close"));
+            assert_eq!(request.header("transfer-encoding"), None);
+            let agent = request.header("user-agent").unwrap();
+            let [system, upnp, product] = agent.split(' ').collect::<Vec<_>>()[..] else {
+                panic!("{agent}")
+            };
+            let (name, version) = system.split_once('/').unwrap();
+            assert!(!name.is_empty() && version.split('.').all(|n| n.parse::<u32>().is_ok()));
+            assert_eq!(upnp, "UPnP/1.1");
+            assert_eq!(product, concat!("bilikara/", env!("CARGO_PKG_VERSION")));
+        }
+        assert_ne!(get.peer, post.peer, "each request has its own connection");
+    }
+
+    #[test]
+    fn a_lost_answer_is_not_asked_for_again() {
+        let fixture = Fixture::start(vec![
+            Reply::reset(SoapAction::Play),
+            Reply::ok(SoapAction::Stop),
+        ]);
+        let client = http_client(Ipv4Addr::LOCALHOST, HTTP_TIMEOUT).unwrap();
+        run(async {
+            let lost = send(&client, &fixture, Some(("s", "Play", String::new()))).await;
+            assert_eq!(lost.err().unwrap().code, ErrorCode::Io);
+            // The receiver would refuse a second Play here.
+            let next = send(&client, &fixture, Some(("s", "Stop", String::new()))).await;
+            assert_eq!(next.unwrap().status, 200);
+        });
+        assert_eq!(fixture.join().len(), 2);
+    }
+}
