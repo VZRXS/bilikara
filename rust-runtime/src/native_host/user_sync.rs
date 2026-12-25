@@ -63,6 +63,18 @@ fn extract(cookie: &str, nav: Option<&str>) -> Result<Option<String>, ()> {
     }
     Ok(uid)
 }
+pub(super) fn expire(app: &mut AppState) -> Result<(), ApiError> {
+    let uid = extract(&app.native().cookie, None).ok().flatten();
+    let s = app.sync_runtime()?;
+    if s.generation == 0 {
+        s.active = uid;
+    }
+    s.login_expired = true;
+    s.generation += 1;
+    s.qr_prompt = false;
+    Ok(())
+}
+
 pub(super) fn login(
     context: &HostContext,
     app: &mut AppState,
@@ -100,34 +112,29 @@ pub(super) fn login(
         Ok((s.generation, resolve, enabled))
     })?;
     if run || resolve {
+        let check = resolve.then(|| login::confirmation(app.native())).flatten();
         let stop = context.stop.clone();
         context
             .spawn("user-sync-login", move || {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                if resolve {
-                    let value = crate::bilibili_service::BilibiliHttpClient::for_video(
-                        &cookie,
-                        crate::native_video::USER_AGENT,
-                        "https://www.bilibili.com/",
-                        5000,
-                    )
-                    .and_then(|client| {
-                        client.get_api_json("https://api.bilibili.com/x/web-interface/nav", "login")
-                    });
-                    let uid = value
-                        .ok()
-                        .filter(|v| v["data"]["isLogin"] == true)
-                        .and_then(|v| mid(&v))
-                        .filter(|s| decimal(s));
+                if let Some(check) = check {
+                    let uid = match check.run() {
+                        login::Nav::Valid(uid) => uid.filter(|s| decimal(s)),
+                        login::Nav::Expired => return,
+                        login::Nav::Unknown => None,
+                    };
                     if with_app(|app| {
                         app.sync_change(|s| {
                             if s.generation != generation {
                                 return Err(stale());
                             }
-                            let status = if uid.is_some() { "pending" } else { "conflict" };
-                            s.resolve_identity(uid, status);
+                            if uid.is_some() {
+                                s.resolve_identity(uid, "pending");
+                            } else {
+                                s.status = "conflict".into();
+                            }
                             s.login_prompt(qr_completed);
                             if s.enabled() {
                                 let account = s.account_mut().unwrap();
@@ -306,7 +313,7 @@ fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
 fn summary(s: &Store, present: &dyn Fn(&str) -> bool) -> Value {
     let account = s.active.as_ref().and_then(|u| s.accounts.get(u));
     json!({"generation":s.generation,"status":s.label(),
-      "enabled":s.enabled(),"uid":s.active,"view":account.filter(|_|s.enabled()).map(|a|&a.view),"bindings":account.filter(|_|s.enabled()).map(|a|&a.bindings),
+      "enabled":s.enabled(),"uid":s.active.as_ref().filter(|_|!s.login_expired),"view":account.filter(|_|s.enabled()).map(|a|&a.view),"bindings":account.filter(|_|s.enabled()).map(|a|&a.bindings),
       // The "choose a previous name" list: each name once, preferring the
       // profile a present room member is already bound to (Rows::past_names).
       "past_names":account.filter(|_|s.enabled()).map(|a|a.view.past_names(|singer|a.bindings.iter()
@@ -339,7 +346,7 @@ pub(super) fn route(
     with_app(|app| {
         app.native_authorize(identity, true)?;
         let s = app.sync_store()?;
-        if s.generation != g || s.root.is_empty() || s.active.is_none() {
+        if s.generation != g || s.root.is_empty() || s.active.is_none() || s.login_expired {
             return Err(stale());
         }
         Ok(())
@@ -519,7 +526,7 @@ pub(super) fn route(
     current()
 }
 pub(super) fn imported(app: &mut AppState, value: &Value, folders: bool) -> Result<(), ApiError> {
-    if !app.sync_store()?.enabled() {
+    if !app.sync_store()?.records_locally() {
         return Ok(());
     }
     let now = ms();

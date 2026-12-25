@@ -54,7 +54,7 @@ mod library;
 pub mod lifecycle;
 mod listener;
 pub(crate) use library::{LibraryDiagnostic, SourceQueue};
-mod login;
+pub(crate) mod login;
 mod user_sync;
 pub(crate) use login::LoginDiagnostic;
 mod admin;
@@ -667,6 +667,10 @@ fn start_observed(
         aria2_prepare: std::sync::Mutex::new(()),
         workers: std::sync::Mutex::new(Vec::new()),
     });
+    with_app(|app| {
+        app.native().login_checks.context = Arc::downgrade(&context);
+        Ok(())
+    })?;
     network::refresh_now(&context, network::RefreshReason::Startup)?;
     progress.enter(Stage::WorkerStart);
     let runtime = tokio::runtime::Builder::new_multi_thread()

@@ -10,7 +10,7 @@ use url::form_urlencoded;
 
 mod request_gate;
 
-const NAV_URL: &str = "https://api.bilibili.com/x/web-interface/nav";
+pub(crate) const NAV_URL: &str = "https://api.bilibili.com/x/web-interface/nav";
 const PLAYURL_URL: &str = "https://api.bilibili.com/x/player/wbi/playurl";
 const WBI_CACHE_TTL: Duration = Duration::from_secs(600);
 const WBI_MIXIN_TABLE: [usize; 64] = [
@@ -131,6 +131,8 @@ struct CachedWbiKeys {
 static WBI_KEYS: OnceLock<Mutex<Option<CachedWbiKeys>>> = OnceLock::new();
 
 pub(crate) struct BilibiliHttpClient {
+    #[cfg(feature = "native-host")]
+    login_version: Option<std::sync::Arc<()>>,
     client: Client,
     scope: String,
     timeout: Duration,
@@ -198,6 +200,8 @@ impl BilibiliHttpClient {
             Sha256::digest(format!("{cookie}\0{user_agent}\0{referer}"))
         );
         Ok(Self {
+            #[cfg(feature = "native-host")]
+            login_version: crate::native_host::login::version(cookie),
             client,
             scope,
             timeout: Duration::from_millis(timeout_ms.max(100) + 2000),
@@ -252,9 +256,30 @@ impl BilibiliHttpClient {
     }
 
     pub(crate) fn get_video_json(&self, url: &str) -> Result<Value, BilibiliServiceError> {
-        request_gate::run(&self.scope, url, self.timeout, || {
+        let result = request_gate::run(&self.scope, url, self.timeout, || {
             self.get_video_json_unshared(url)
-        })
+        });
+        self.observe_api(url, result)
+    }
+
+    // Only report after leaving the request gate. Login candidates use nav
+    // too, but a rejected candidate says nothing about the committed login.
+    fn observe_api(
+        &self,
+        _url: &str,
+        result: Result<Value, BilibiliServiceError>,
+    ) -> Result<Value, BilibiliServiceError> {
+        #[cfg(feature = "native-host")]
+        if _url.starts_with("https://api.bilibili.com/")
+            && _url != NAV_URL
+            && result
+                .as_ref()
+                .is_err_and(|error| error.api_code == Some(-101))
+            && let Some(version) = &self.login_version
+        {
+            crate::native_host::login::rejected(version, false);
+        }
+        result
     }
 
     fn get_video_json_unshared(&self, url: &str) -> Result<Value, BilibiliServiceError> {
@@ -298,8 +323,10 @@ impl BilibiliHttpClient {
         fallback: &str,
     ) -> Result<Value, BilibiliServiceError> {
         let payload = self.get_json(url)?;
-        ensure_api_success(&payload, fallback)?;
-        Ok(payload)
+        self.observe_api(
+            url,
+            ensure_api_success(&payload, fallback).map(|()| payload),
+        )
     }
 
     pub(crate) fn get_api_json_controlled(
@@ -312,8 +339,10 @@ impl BilibiliHttpClient {
             request_gate::run_controlled(&self.scope, url, self.timeout, stopped, || {
                 get_json(&self.client, url)
             })?;
-        ensure_api_success(&payload, fallback)?;
-        Ok(payload)
+        self.observe_api(
+            url,
+            ensure_api_success(&payload, fallback).map(|()| payload),
+        )
     }
 
     pub(crate) fn get_wbi_json(
@@ -333,13 +362,26 @@ impl BilibiliHttpClient {
         stopped: impl Fn() -> bool,
     ) -> Result<Value, BilibiliServiceError> {
         let key = format!("{url}:{params:?}");
-        request_gate::run_controlled(&self.scope, &key, self.timeout, stopped, || {
-            let (img_key, sub_key) = cached_wbi_keys(&self.client)?;
+        #[cfg(feature = "native-host")]
+        let mut expired = false;
+        let result = request_gate::run_controlled(&self.scope, &key, self.timeout, stopped, || {
+            let (img_key, sub_key) = cached_wbi_keys(&self.client, |_nav| {
+                #[cfg(feature = "native-host")]
+                {
+                    use crate::native_host::login::Nav;
+                    expired = Nav::parse(_nav) == Nav::Expired;
+                }
+            })?;
             let query = sign_params(params, &img_key, &sub_key, unix_timestamp());
             let payload = get_json(&self.client, &format!("{url}?{query}"))?;
             ensure_api_success(&payload, fallback)?;
             Ok(payload)
-        })
+        });
+        #[cfg(feature = "native-host")]
+        if expired && let Some(version) = &self.login_version {
+            crate::native_host::login::rejected(version, true);
+        }
+        self.observe_api(url, result)
     }
 }
 
@@ -467,7 +509,10 @@ fn insert_header(
     Ok(())
 }
 
-fn cached_wbi_keys(client: &Client) -> Result<(String, String), BilibiliServiceError> {
+fn cached_wbi_keys(
+    client: &Client,
+    observe: impl FnOnce(&Value),
+) -> Result<(String, String), BilibiliServiceError> {
     let cache = WBI_KEYS.get_or_init(|| Mutex::new(None));
     {
         let guard = cache
@@ -480,6 +525,7 @@ fn cached_wbi_keys(client: &Client) -> Result<(String, String), BilibiliServiceE
         }
     }
     let payload = get_json(client, NAV_URL)?;
+    observe(&payload);
     let (img_key, sub_key) = parse_wbi_keys(&payload)?;
     let mut guard = cache
         .lock()

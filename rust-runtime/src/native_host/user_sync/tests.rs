@@ -75,6 +75,9 @@ fn host(directory: &Path) -> NativeHost {
     ] {
         std::fs::write(directory.join(name), data.to_string()).unwrap();
     }
+    open_host(directory)
+}
+fn open_host(directory: &Path) -> NativeHost {
     let seed = serde_json::from_value(
         json!({"session_started_at":1,"updated_at":1,"session_played_file":"native.json"}),
     )
@@ -82,6 +85,159 @@ fn host(directory: &Path) -> NativeHost {
     assert!(initialize_native_host(directory, seed).error().is_none());
     NativeHost::start(directory, Arc::new(|_| None)).unwrap()
 }
+#[test]
+#[ignore = "requires the local login and sync fixtures in tests/user_sync_e2e.test.mjs"]
+fn login_expiry() {
+    use crate::bilibili_service::BilibiliHttpClient;
+    use std::fs;
+    let directory = PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap());
+    let ca = fs::read(directory.join("certs/ca.pem")).unwrap();
+    crate::http_client::TEST_ROOT
+        .set(reqwest::Certificate::from_pem(&ca).unwrap())
+        .unwrap();
+    let h = host(&directory);
+    wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+    perform_first_song(&h);
+    let current = api(&h, "/api/state", None)["current_item"]["id"].clone();
+    with_app(|app| {
+        app.sync_change(|s| {
+            s.account_mut().unwrap().seal();
+            Ok(())
+        })
+    })
+    .unwrap();
+    drop(h);
+    command(json!({"command":"shutdown"}));
+
+    let path = directory.join("bilibili-login.json");
+    let saved = json!({"schema_version":1,"cookie":"SESSDATA=expired; bili_jct=test"}).to_string();
+    fs::write(&path, &saved).unwrap();
+    let h = open_host(&directory);
+    let sync = || api(&h, "/api/user-sync", None);
+    let login = || api(&h, "/api/state", None)["bbdown"].clone();
+    let start = |force| api(&h, "/api/bbdown/login/start", Some(json!({"force":force})));
+    let expired = || {
+        let b = login();
+        assert_eq!(b["logged_in"], false);
+        assert_eq!(b["login"]["logged_in"], false);
+        assert_eq!(b["login"]["state"], "failed");
+        assert_eq!(b["login"]["message"], "登录已过期，请重新扫码");
+        assert_eq!(sync()["status"], "signedOut");
+        assert!(
+            with_app(|app| Ok(app.native_snapshot(false)?["bbdown"].get("login").is_none()))
+                .unwrap()
+        );
+    };
+    wait(|| matches!(sync()["status"].as_str(), Some("conflict" | "signedOut")));
+    api(
+        &h,
+        "/api/session/startup-choice",
+        Some(json!({"choice":"continue"})),
+    );
+    expired();
+    assert_sync_denied(&h);
+    start(false);
+    wait(|| login()["login"]["state"] == "waiting");
+    let web = |op, body: Value| super::super::login::web_login(&h.context, op, &body).unwrap();
+    let next = web("begin", json!({}));
+    web("cancel", next);
+    assert_eq!(login()["logged_in"], false);
+    assert_eq!(login()["login"]["state"], "failed");
+    assert!(fs::read_to_string(&path).unwrap() == saved);
+    start(true);
+    wait(|| sync()["status"] == "ready");
+    assert_eq!(sync()["uid"], "42");
+    assert_eq!(login()["logged_in"], true);
+    assert_room_names(&h);
+    with_app(|app| {
+        let s = app.sync_store()?;
+        assert!(s.accounts["42"].sealed.is_empty());
+        assert_eq!(json!(s)["items"][current.as_str().unwrap()]["uid"], "42");
+        Ok(())
+    })
+    .unwrap();
+    let client = with_app(|app| Ok(app.native().cookie.clone())).unwrap();
+    let api_client =
+        BilibiliHttpClient::new(&client, "test", "https://www.bilibili.com/", 5000).unwrap();
+    for i in 0..7 {
+        let url = format!("https://api.bilibili.com/x/v3/fav/folder/info?bad={i}");
+        let _ = api_client.get_api_json(&url, "fixture");
+        assert_eq!(login()["logged_in"], true);
+    }
+    let generation = sync()["generation"].as_u64().unwrap();
+    for i in 0..4 {
+        let url = format!("https://api.bilibili.com/x/v3/fav/folder/info?probe={i}");
+        let _ = api_client.get_api_json(&url, "fixture");
+        wait(|| with_app(|app| Ok(app.native().login_checks.retry_at.is_some())).unwrap());
+        let _ = api_client.get_api_json(&format!("{url}&repeat"), "fixture");
+        assert_eq!(login()["logged_in"], true);
+        with_app(|app| {
+            // Advance past the cooldown without sleeping for ten minutes.
+            app.native().login_checks.retry_at = None;
+            Ok(())
+        })
+        .unwrap();
+    }
+    std::thread::scope(|scope| {
+        for i in 0..4 {
+            let client = &api_client;
+            scope.spawn(move || {
+                let url = format!("https://api.bilibili.com/x/v3/fav/folder/info?media_id={i}");
+                assert_eq!(
+                    client.get_api_json(&url, "fixture").unwrap_err().api_code,
+                    Some(-101)
+                );
+            });
+        }
+    });
+    wait(|| login()["logged_in"] == false);
+    expired();
+    assert_eq!(sync()["generation"], generation + 1);
+    start(false);
+    wait(|| sync()["status"] == "ready");
+    assert_eq!(sync()["uid"], "77");
+    assert_room_names(&h);
+    let _ = api_client.get_api_json(
+        "https://api.bilibili.com/x/v3/fav/folder/info?late",
+        "fixture",
+    );
+    assert_eq!(login()["logged_in"], true);
+    assert!(sync()["view"]["songs"].as_array().unwrap().is_empty());
+    let cookie = with_app(|app| Ok(app.native().cookie.clone())).unwrap();
+    let request =
+        serde_json::from_value(json!({"bvid":"BV1xx411c7mD","cid":987,"cookie":cookie})).unwrap();
+    // Keep candidate validation in flight while the previous login expires.
+    let host = h.json_client();
+    std::thread::scope(|scope| {
+        let candidate = scope.spawn(move || {
+            host.execute(NativeJsonRequest {
+                method: "POST".into(),
+                path: "/api/config/cookie".into(),
+                client_id: "sync-e2e".into(),
+                body: Some(json!({"sessdata":"candidate","bili_jct":"test"})),
+            })
+            .unwrap()
+            .status
+        });
+        wait(|| directory.join("validating").exists());
+        assert_eq!(
+            crate::bilibili_service::fetch_dash_playurl(&request)
+                .unwrap_err()
+                .api_code,
+            Some(-101)
+        );
+        wait(|| login()["logged_in"] == false);
+        expired();
+        fs::write(directory.join("resume"), []).unwrap();
+        assert_eq!(candidate.join().unwrap(), 200);
+    });
+    wait(|| sync()["status"] == "ready");
+    assert_eq!(sync()["uid"], "42");
+    assert_eq!(login()["logged_in"], true);
+    drop(h);
+    command(json!({"command":"shutdown"}));
+}
+
 fn wait(mut f: impl FnMut() -> bool) {
     let end = std::time::Instant::now() + Duration::from_secs(20);
     while !f() {
