@@ -2570,28 +2570,36 @@ async fn play_session(
             let available = s.output_enabled && input.current_item.is_some();
             // Starting fresh after leaving a show already applies a pending
             // picture change. Do not restart that new output a second time.
-            if restore_show_pause && matches!(s.control, Some(Control::Restart)) {
+            let picture_restart = restore_show_pause && matches!(s.control, Some(Control::Restart));
+            if picture_restart {
                 s.control = None;
                 s.control_busy = false;
-                // Only an explicit switch away from a paused show. A new
-                // URI's startup PLAYING could otherwise undo our later Pause.
-                if matches!(show_exit, Some(ShowExit::Pure))
-                    && s.picture == crate::app_state::cast::Picture::Pure
-                    && available && paused && s.owns_playback && s.connected
-                    && s.playback_generation == input.playback_generation
-                    && !s.handoff.restarting && !s.self_test_handoff_active
-                {
-                    confirm_takeover(app, id, cancel)?;
-                    let s = &mut app.native().cast;
-                    s.receiver_state = None;
-                    s.delivered = false;
-                    s.l1 = false;
-                    hold_without_output(app);
-                    app.native_cast_observation(id, input.playback_generation)?;
-                    paused_switch = true;
-                    entry = EnteredBy::Restart;
-                    return Ok((position, paused, false));
+            }
+            // A paused show may play a silent still. Neither an explicit
+            // switch nor a final refusal may start the actual song to pause it.
+            let switched = picture_restart && matches!(show_exit, Some(ShowExit::Pure))
+                && s.picture == crate::app_state::cast::Picture::Pure;
+            if (switched || matches!(show_exit, Some(ShowExit::Refused(_))))
+                && available && paused && s.owns_playback && s.connected
+                && s.playback_generation == input.playback_generation
+                && !s.handoff.restarting && !s.self_test_handoff_active
+            {
+                confirm_takeover(app, id, cancel)?;
+                let s = &mut app.native().cast;
+                s.reconnect = None;
+                s.resume = None;
+                s.clear_published_resume();
+                if s.duration <= 0.0 {
+                    s.duration = input.current_item.as_ref().map_or(0.0, item_duration);
                 }
+                s.receiver_state = None;
+                s.delivered = false;
+                s.l1 = false;
+                hold_without_output(app);
+                app.native_cast_observation(id, input.playback_generation)?;
+                paused_switch = true;
+                entry = EnteredBy::Restart;
+                return Ok((position, paused, false));
             }
             if !available && app.native().cast.handoff.restarting {
                 return Err(error("cast_no_media"));
@@ -2683,6 +2691,7 @@ async fn play_session(
             }
             let enabled = with_app(|app| Ok(app.native().cast.output_enabled))?;
             if !enabled {
+                let had_output = output.is_some();
                 if let Some(mut previous) = output.take() {
                     trace.ended(previous.id, EndedBy::Manual);
                     // Stop is best effort: a receiver fault must not revoke the room.
@@ -2694,24 +2703,33 @@ async fn play_session(
                     trace.complete_output(previous.id, Default::default());
                     if let Some((_, stopping, _)) = &prefetched { stopping.store(true, Ordering::Release); }
                     let _ = take_prefetch(&mut prefetched, cancel).await;
-                    with_app(|app| {
-                        let s = &mut app.native().cast;
-                        s.owns_playback = false;
-                        s.l1 = false;
-                        s.composited = None;
-                        s.composite_fallback = None;
-                        s.control = None;
-                        s.control_busy = false;
-                        hand_back_local(app, id)?;
-                        app.native().revision += 1;
-                        Ok(())
-                    })?;
                 }
-                update(id, |s| {
-                    s.phase = Phase::Active; s.owns_playback = false; s.l1 = false; s.composited = None; s.composite_fallback = None;
+                // A paused owner can hold a newer seek without ever having a
+                // producer. Publish it once, in the same lock that drops ownership.
+                with_app(|app| {
+                    let s = &mut app.native().cast;
+                    if s.operation != id || cancel.is_cancelled() || s.handoff.retiring() || s.output_enabled {
+                        return Ok(());
+                    }
+                    let held = s.owns_playback && s.paused && !had_output;
+                    let generation = s.playback_generation;
+                    s.phase = Phase::Active;
+                    s.owns_playback = false;
+                    s.l1 = false;
+                    s.composited = None;
+                    s.composite_fallback = None;
+                    if had_output || held {
+                        s.control = None;
+                    }
                     s.control_busy = matches!(s.control, Some(Control::Probe));
                     s.volume_host_gain = false;
-                });
+                    s.observation_sequence = s.observation_sequence.saturating_add(1);
+                    if had_output || (held && app.native_cast_program_matches(generation)) {
+                        hand_back_local(app, id)?;
+                    }
+                    app.native().revision += 1;
+                    Ok(())
+                })?;
                 // Keep the connection/room lease, but do not monitor the receiver
                 // while output is off. Restart detects a receiver that went away.
                 tokio::time::sleep(Duration::from_millis(30)).await;
@@ -2727,10 +2745,10 @@ async fn play_session(
                 let PictureDispatch::Ready(start) = with_picture_dispatch(id, None, |app| {
                     let input = app.native_cast_input()?;
                     check_session(&input, session_generation)?;
-                    let ready = input.current_item.is_some_and(|item| item.cache_status == "ready");
+                    let ready = input.current_item.as_ref().filter(|item| item.cache_status == "ready");
                     let s = &mut app.native().cast;
                     if s.operation != id || cancel.is_cancelled() { return Err(error("cancelled")); }
-                    if !ready {
+                    if ready.is_none() {
                         if s.phase != Phase::Active || s.owns_playback || s.control_busy || s.playback_generation != input.playback_generation {
                             reserve_program(s, input.playback_generation, false);
                             app.native().revision += 1;
@@ -2764,6 +2782,7 @@ async fn play_session(
                                     // No receiver output exists to seek or reconfigure.
                                     if let Control::Seek(target) = command {
                                         s.position = target;
+                                        s.handback_position = None;
                                     }
                                     s.control_busy = false;
                                     app.native().revision += 1;
@@ -2775,10 +2794,23 @@ async fn play_session(
                     let snap = app.native_snapshot(true)?;
                     let s = &mut app.native().cast;
                     let take_local_position = !s.owns_playback;
+                    let reopening = take_local_position && s.connected && s.control_busy
+                        && !s.handoff.restarting && !s.self_test_handoff_active;
                     s.owns_playback = true; s.control_busy = true; s.resume = None;
                     s.paused = take_local_position && super::local_paused(s, &snap);
-                    s.position = if take_local_position { super::local_position(s, &snap) } else { 0.0 };
-                    s.playback_generation = input.playback_generation;
+                    let position = if take_local_position { super::local_position(s, &snap) } else { 0.0 };
+                    bind_program(s, &input, position);
+                    if reopening && s.paused {
+                        // Capture the pending handback before retiring its Web controls.
+                        s.clear_published_resume();
+                        s.receiver_state = None;
+                        s.delivered = false;
+                        app.native_clear_output_controls();
+                        hold_without_output(app);
+                        app.native_cast_observation(id, input.playback_generation)?;
+                        paused_switch = true;
+                        return Ok(None);
+                    }
                     let start = ((input.playback_generation, s.position), s.paused);
                     app.native().revision += 1;
                     Ok(Some(start))
@@ -3986,6 +4018,20 @@ fn item_duration(item: &PlaylistItem) -> f64 {
     item.selected_durations.first().copied().unwrap_or(0).max(0) as f64
 }
 
+// A seek can arrive before the show's next on-air sample, or while a
+// refused show is paused without a producer. Bind its limit with the song.
+fn bind_program(
+    s: &mut State,
+    input: &crate::app_state::native_session::NativeCastInput,
+    position: f64,
+) {
+    if s.playback_generation != input.playback_generation || s.duration <= 0.0 {
+        s.duration = input.current_item.as_ref().map_or(0.0, item_duration);
+    }
+    s.playback_generation = input.playback_generation;
+    s.position = position;
+}
+
 /// A new song starts at zero until the receiver shows it. Keeping the previous
 /// song's position would offer it to the pages, and to the next output or local
 /// playback when the show is left in between. A new audio track already moved
@@ -3993,10 +4039,8 @@ fn item_duration(item: &PlaylistItem) -> f64 {
 pub(super) fn follow_program(app: &mut crate::app_state::AppState) -> Result<(), ApiError> {
     let known = app.native().cast.playback_generation;
     if !app.native_cast_program_matches(known) {
-        let generation = app.native_cast_input()?.playback_generation;
-        let s = &mut app.native().cast;
-        s.playback_generation = generation;
-        s.position = 0.0;
+        let input = app.native_cast_input()?;
+        bind_program(&mut app.native().cast, &input, 0.0);
         app.native().revision += 1;
     }
     Ok(())
@@ -4177,6 +4221,7 @@ async fn play_show(
                     if matches!(s.control, Some(Control::Probe)) {
                         return Ok(None);
                     }
+                    let mut position = s.position;
                     if s.handoff.restarting {
                         if input.playback_generation != s.playback_generation {
                             return Err(error("stale_player"));
@@ -4194,9 +4239,9 @@ async fn play_show(
                             let snap = app.native_snapshot(true)?;
                             let s = &mut app.native().cast;
                             s.paused = super::local_paused(s, &snap);
-                            if input.current_item.is_some() {
-                                s.position = super::local_position(s, &snap);
-                            }
+                            position = if input.current_item.is_some() {
+                                super::local_position(s, &snap)
+                            } else { 0.0 };
                         }
                         let s = &mut app.native().cast;
                         s.resume = None;
@@ -4209,7 +4254,7 @@ async fn play_show(
                     s.composited = None;
                     s.composite_fallback = None;
                     s.delivered = false;
-                    s.playback_generation = input.playback_generation;
+                    bind_program(s, &input, position);
                     s.phase = Phase::Connecting;
                     app.native().revision += 1;
                     let cast = &app.native().cast;

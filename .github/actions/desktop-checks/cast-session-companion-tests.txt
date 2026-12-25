@@ -35,6 +35,7 @@ native_host::cast_session::tests::endpoint::file_pause_rebinds_without_play
 native_host::cast_session::tests::endpoint::initial_bind_failure_is_a_local_endpoint_error
 native_host::cast_session::tests::endpoint::l2_endpoint_closes_during_delivery_confirmation
 native_host::cast_session::tests::endpoint::l2_first_loss_survives_reconnect_refusal
+native_host::cast_session::tests::endpoint::l2_follow_program_updates_duration_before_the_next_show_sample
 native_host::cast_session::tests::endpoint::l2_long_pause_waits_for_network_then_holds
 native_host::cast_session::tests::endpoint::l2_pause_grace_allows_yield_and_disconnect
 native_host::cast_session::tests::endpoint::l2_pause_grace_dispatches_probe_restart_and_next
@@ -47,7 +48,9 @@ native_host::cast_session::tests::endpoint::l2_picture_pause_reverse_during_pure
 native_host::cast_session::tests::endpoint::l2_picture_pause_reverse_ignores_pre_cast_play_intent
 native_host::cast_session::tests::endpoint::l2_playing_rebinds_without_pause_grace
 native_host::cast_session::tests::endpoint::l2_producer_exit_with_healthy_listener_only_disables_output
+native_host::cast_session::tests::endpoint::l2_reconnect_refusal_respects_the_saved_intent
 native_host::cast_session::tests::endpoint::l2_refused_pictures_are_halved_before_the_show_is_given_up
+native_host::cast_session::tests::endpoint::l2_rejected_reopen_bounds_seeks_to_the_new_song
 native_host::cast_session::tests::endpoint::l2_reopen_detects_closed_endpoint_before_publish
 native_host::cast_session::tests::endpoint::l2_short_pause_rebinds_to_a_still
 native_host::cast_session::tests::endpoint::live_dps_backward_seek_ignores_previous_stream_time
@@ -95,6 +98,11 @@ native_host::cast_session::tests::endpoint::manual_connect_paused_waits_for_play
 native_host::cast_session::tests::endpoint::manual_connect_playing_starts_immediately
 native_host::cast_session::tests::endpoint::manual_next_loses_endpoint_before_live_preparation
 native_host::cast_session::tests::endpoint::output_reenabled_after_listener_closed_rebinds
+native_host::cast_session::tests::endpoint::paused_auto_picture_no_encoder_holds_until_play
+native_host::cast_session::tests::endpoint::paused_auto_picture_refusal_allows_next_as_l0
+native_host::cast_session::tests::endpoint::paused_auto_picture_refusal_must_not_start_file
+native_host::cast_session::tests::endpoint::paused_output_off_hands_back_the_seek_once_and_reopens_silently
+native_host::cast_session::tests::endpoint::paused_output_reopen_does_not_apply_an_old_seek_to_the_next_song
 native_host::cast_session::tests::endpoint::wifi_lost_paused_retries_route_until_network_returns
 native_host::cast_session::tests::endpoint::wifi_lost_playing_retries_route_until_network_returns
 native_host::cast_session::tests::endpoint::wifi_no_route_on_manual_connect_does_not_retry
