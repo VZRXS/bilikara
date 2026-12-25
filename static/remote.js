@@ -1710,6 +1710,13 @@ function setFormMessage(message, isError = false) {
 
 function setAppMessage(message, isError = false, offerReconnect = false) {
   if (state.lanDisplaySuspended && (offerReconnect || (!message && state.toastOffersReconnect))) return;
+  // A request that never reached the Host carries only the browser's own
+  // English words, which differ between engines.
+  if (isError && /^(Failed to fetch|Load failed|NetworkError|The network connection was lost|The Internet connection appears|Could not connect to the server)/i.test(message)) {
+    message = t("remote.connectionOfflineToast");
+  } else if (isError && /^(signal is aborted|Fetch is aborted|This operation was aborted|The (user|operation)( was)? aborted)/i.test(message)) {
+    message = t("error.requestTimeout");
+  }
   if (state.lanRecoveryFailed && message === t("remote.connectionOfflineToast")) message = t("remote.resumeLanFailed");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
@@ -1738,7 +1745,7 @@ function setAppMessage(message, isError = false, offerReconnect = false) {
       if (remoteIssueSignatureSet().has("remote-connection-offline")) {
         setAppMessage(t("remote.connectionOfflineToast"), true, true);
       }
-    }, 2800);
+    }, isError ? 5200 : 3200);
   }
 }
 
@@ -2156,6 +2163,7 @@ async function submitRemoteIdentity(event, pastRequester = "") {
   const name = String(pastRequester || elements.remoteIdentityInput?.value || "").trim();
   if (!name || Array.from(name).length > 24) {
     state.remoteIdentityError = t(name ? "session.nameLength" : "remoteIdentity.required");
+    state.remoteIdentityLastToast = "";
     renderRemoteIdentity();
     return;
   }
@@ -5020,6 +5028,7 @@ function renderD1BrowseView(kind = state.remoteDiscoverMode) {
         remoteResultPagers.set(tagGrid, pager);
       }
       pager.update({key: JSON.stringify([normalizedKind, mode.letter, mode.query, mode.seq]),
+        positionKey: JSON.stringify([normalizedKind, mode.letter, mode.query]),
         items: tags, total: tags.length, limited: true, hasMore: false, loading: mode.loading,
         emptyText: t(mode.loading ? "search.browseLoading" : mode.error ? "error.sharedSearchFailed" : "search.browseNoTags"), language: state.language});
     }
@@ -5058,6 +5067,7 @@ async function loadD1Browse({ kind = state.remoteDiscoverMode, letter = "", quer
     mode.tag = String(tag || "").trim();
     mode.locale = String(locale || "").trim();
     mode.data = null;
+    if (!mode.tag) mode.tagList = null;
   }
   mode.loading = true;
   mode.error = "";
@@ -5080,6 +5090,7 @@ async function loadD1Browse({ kind = state.remoteDiscoverMode, letter = "", quer
     if (typeof data?.has_more === "boolean") {
       mode.data.has_more = data.has_more && Number.isSafeInteger(data.next_offset) && data.next_offset > offset && Boolean(data.items?.length);
     }
+    if (!mode.tag) mode.tagList = { letter: mode.letter, query: mode.query, data: mode.data };
   } catch (error) {
     if (mode.seq === searchSeq) {
       mode.error = error.message;
@@ -7574,6 +7585,9 @@ function markRemoteKeyShiftWrite(keyShift) {
 
 // Rust refuses playback parameters while the Pure K room holds playback.
 function remotePlaybackWriteMessage(error) {
+  // The song changed while the write was on its way. The new song's own values
+  // are on screen, so there is nothing to report (the Host drops it as well).
+  if (error?.code === "stale_item") return "";
   return error?.code === "cast_yielded" ? t("cast.handoff.request.cast_yielded") : error?.message;
 }
 
@@ -7592,7 +7606,10 @@ async function setRemoteKeyShift(keyShift) {
   const requestSeq = markRemoteKeyShiftWrite(boundedKeyShift);
   renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   try {
-    const nextData = await apiPost("/api/player/key-shift", { key_shift: boundedKeyShift });
+    const nextData = await apiPost("/api/player/key-shift", {
+      key_shift: boundedKeyShift,
+      expected_item_incarnation_id: state.data?.current_item?.item_incarnation_id || "",
+    });
     if (requestSeq !== state.remoteKeyShiftSaveSeq) {
       return;
     }
@@ -7669,6 +7686,27 @@ function setRemoteIconVisibility(button, attribute, visibleValue) {
   });
 }
 
+// As on the Host: a receiver that gets the media unprocessed (neither L1 nor
+// the composited picture) cannot follow pitch and delay. The controls are
+// disabled and the help beside them says why.
+function renderRemoteDspAvailability(panel, helpKey) {
+  const output = state.data?.media_output;
+  const unavailable = output?.target === "purek" && !["L1", "L2"].includes(output.pipeline_level);
+  const help = panel.querySelector(".remote-setting-header .remote-tooltip-bubble");
+  if (!help) return unavailable;
+  const key = !unavailable ? helpKey
+    : output.pipeline_reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable";
+  if (help.dataset.i18n !== key) {
+    help.dataset.i18n = key;
+    setTextContent(help, key);
+  }
+  for (const control of panel.querySelectorAll(".remote-setting-controls input, .remote-setting-controls button")) {
+    if (unavailable) control.setAttribute("aria-describedby", help.id);
+    else control.removeAttribute("aria-describedby");
+  }
+  return unavailable;
+}
+
 function renderRemoteAvSyncControls(playbackMode, playerSettings) {
   if (!elements.remoteAvSyncPanel || !elements.remoteAvOffsetInput) {
     return;
@@ -7678,7 +7716,8 @@ function renderRemoteAvSyncControls(playbackMode, playerSettings) {
   const offsetMs = currentRemoteAvOffsetMs(playerSettings);
   const delayState = playerSettings?.av_delay || {};
   // A Pure K room handoff holds playback parameters with playback itself.
-  const held = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
+  const held = renderRemoteDspAvailability(elements.remoteAvSyncPanel, "player.avSyncHint")
+    || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
   elements.remoteAvOffsetInput.disabled = state.remoteAvDelaySaving || held;
   elements.remoteAvSyncPanel.querySelectorAll("button[data-av-step]").forEach((button) => {
     button.disabled = state.remoteAvDelaySaving || held;
@@ -7746,7 +7785,8 @@ function renderRemoteKeyShiftControls(playbackMode, playerSettings) {
   if (document.activeElement !== elements.remoteKeyShiftInput) {
     elements.remoteKeyShiftInput.value = String(keyShift);
   }
-  const held = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
+  const held = renderRemoteDspAvailability(elements.remoteKeyShiftPanel, "player.keyShiftHint")
+    || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
   for (const control of [elements.remoteKeyShiftInput, elements.remoteKeyShiftDecButton, elements.remoteKeyShiftIncButton]) {
     if (control) control.disabled = held;
   }
@@ -8218,6 +8258,8 @@ async function confirmReorderConfirmSheet() {
     setFormMessage(t("remote.queueOrderUpdated"));
     render();
   } catch (error) {
+    // The sheet names a place in an order that is gone; asking again cannot succeed.
+    if (error.code === "queue_changed" && state.reorderConfirmIntent === intent) closeReorderConfirmSheet();
     setFormMessage(error.message, true);
   } finally {
     state.reorderConfirmSaving = false;
@@ -8381,7 +8423,7 @@ async function confirmBindingSheet() {
     if (["search", "shared", "local", "categories", "name", "artist", "uids", "favorites"].includes(source)) {
       searchDetailController?.close({ immediate: true });
     }
-    if (intent.clearInput) {
+    if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
       elements.urlInput.value = "";
     }
     if (intent.source === "gatcha") {
@@ -9418,9 +9460,11 @@ function renderHistory(history) {
     node.querySelector(".history-time").textContent = formatHistoryTime(entry.requested_at);
     node.querySelector(".history-count").textContent = t("history.requestCount", { count: entry.request_count });
     node.querySelectorAll("button").forEach((button) => {
-      button.dataset.url = entry.original_url || entry.resolved_url || "";
+      // The resolved link names the part that was sung, so a song with several
+      // parts offers that one first again, as on the Host.
+      button.dataset.url = entry.resolved_url || entry.original_url || "";
     });
-    if (state.openHistoryMenuId === (entry.original_url || entry.resolved_url || "")) {
+    if (state.openHistoryMenuId === (entry.resolved_url || entry.original_url || "")) {
       const menu = node.querySelector(".menu-content");
       if (menu) {
         menu.classList.remove("hidden");
@@ -9449,10 +9493,8 @@ function formatHistoryTime(timestamp) {
 async function submitRequest(position) {
   const url = elements.urlInput.value.trim();
   const requesterName = selectedRequesterName();
-  if (!url || state.submitting) {
-    if (!url) {
-      setFormMessage(t("request.urlRequired"), true);
-    }
+  if (!url) {
+    setFormMessage(t("request.urlRequired"), true);
     return;
   }
   if (!requesterName) {
@@ -9460,19 +9502,21 @@ async function submitRequest(position) {
     return;
   }
 
-  state.submitting = true;
-  setFormMessage(position === "next" ? t("remote.addingNext") : t("remote.addingTail"));
-
   const button = position === "next"
     ? elements.addNextButton
     : elements.requestForm?.querySelector('button[type="submit"]');
+  if (button?.disabled) return;
+  setFormMessage(position === "next" ? t("remote.addingNext") : t("remote.addingTail"));
   let originalText = "";
   if (button) {
     button.disabled = true;
+    button.setAttribute("aria-busy", "true");
     originalText = button.textContent;
     button.textContent = t("search.adding") || "添加中...";
   }
 
+  const release = await requestTurn();
+  state.submitting = true;
   try {
     const result = await submitAddRequestWithDuplicateConfirm(url, position, requesterName);
     if (result.cancelled) {
@@ -9480,7 +9524,8 @@ async function submitRequest(position) {
       return;
     }
     applyStateSnapshot(result.data, { forceRender: true });
-    elements.urlInput.value = "";
+    // A link pasted while this one was being read stays in the field.
+    if (elements.urlInput.value.trim() === url) elements.urlInput.value = "";
     setFormMessage(position === "next" ? t("request.addedNext") : t("request.addedTail"));
   } catch (error) {
     if (error.code === "manual_binding_required") {
@@ -9499,8 +9544,10 @@ async function submitRequest(position) {
     setFormMessage(error.message, true);
   } finally {
     state.submitting = false;
+    release();
     if (button) {
       button.disabled = false;
+      button.removeAttribute("aria-busy");
       button.textContent = originalText;
     }
   }
@@ -9508,7 +9555,7 @@ async function submitRequest(position) {
 
 async function handleAddByHistory(url, position) {
   const requesterName = selectedRequesterName();
-  if (!url || state.submitting) {
+  if (!url) {
     return;
   }
   if (!requesterName) {
@@ -9516,8 +9563,9 @@ async function handleAddByHistory(url, position) {
     return;
   }
 
-  state.submitting = true;
   setFormMessage(position === "next" ? t("remote.historyAddingNext") : t("history.addingFromHistory"));
+  const release = await requestTurn();
+  state.submitting = true;
   try {
     const result = await submitAddRequestWithDuplicateConfirm(url, position, requesterName);
     if (result.cancelled) {
@@ -9543,6 +9591,7 @@ async function handleAddByHistory(url, position) {
     setFormMessage(error.message, true);
   } finally {
     state.submitting = false;
+    release();
   }
 }
 
@@ -9571,7 +9620,7 @@ async function resortPlaylistByCycle() {
 
 async function addByUrl(url, position = "tail", source = "search") {
   const requesterName = selectedRequesterName();
-  if (!url || state.submitting) {
+  if (!url) {
     return false;
   }
   if (!requesterName) {
@@ -9579,8 +9628,9 @@ async function addByUrl(url, position = "tail", source = "search") {
     return false;
   }
 
-  state.submitting = true;
   setAppMessage(t("remote.addingSelected"));
+  const release = await requestTurn();
+  state.submitting = true;
   try {
     const result = await submitAddRequestWithDuplicateConfirm(url, position, requesterName);
     if (result.cancelled) {
@@ -9611,12 +9661,26 @@ async function addByUrl(url, position = "tail", source = "search") {
     return false;
   } finally {
     state.submitting = false;
+    release();
   }
+}
+
+// Reading a video takes seconds. Another song asked for meanwhile waits for its
+// turn, also behind an open part selection; it is never dropped without a word.
+async function requestTurn() {
+  const previous = state.requestTail;
+  let release;
+  state.requestTail = new Promise((resolve) => { release = resolve; });
+  await previous;
+  while (state.submitting || state.bindingSheetOpen) {
+    await new Promise((resolve) => window.setTimeout(resolve, 100));
+  }
+  return release;
 }
 
 async function confirmGatchaCandidate() {
   const button = elements.gatchaConfirmButton;
-  if (!button || button.disabled || state.submitting || state.gatchaDrawBusy || !state.gatchaCandidate?.url) {
+  if (!button || button.disabled || state.gatchaRequestBusy || state.gatchaDrawBusy || !state.gatchaCandidate?.url) {
     return false;
   }
 
@@ -10048,7 +10112,18 @@ elements.remoteRequestDiscoverPanel?.addEventListener("click", async (event) => 
       ? "artist"
       : "name";
     const mode = d1BrowseModeState(kind);
-    if (mode.tag) {
+    const list = mode.tagList;
+    if (mode.tag && list?.letter === mode.letter) {
+      // Not a new question: the list this name was chosen from is still there.
+      mode.seq += 1;
+      mode.tag = "";
+      mode.locale = "";
+      mode.query = list.query;
+      mode.data = list.data;
+      mode.loading = false;
+      mode.error = "";
+      renderD1BrowseView(kind);
+    } else if (mode.tag) {
       loadD1Browse({
         kind,
         letter: mode.letter,
@@ -10887,16 +10962,16 @@ globalThis.BilikaraVolumeControl?.bind({
   bindInfo: (region) => bindRemoteContextualInfo(region),
   closeInfo: () => closeRemoteContextualInfo(),
   modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed },
+  // Slider, editor and inline -/+ alike: a nonzero volume unmutes and 0 keeps
+  // the mute state, matching the Host. Rapid input merges into one write.
   onInput: (percent) => setRemoteVolumeSettings({
     volumePercent: percent,
-    isMuted: currentRemoteMuted(),
+    isMuted: percent > 0 ? false : currentRemoteMuted(),
   }, { debounce: true }),
   onCommit: (percent) => setRemoteVolumeSettings({
     volumePercent: percent,
-    isMuted: currentRemoteMuted(),
+    isMuted: percent > 0 ? false : currentRemoteMuted(),
   }),
-  // Inline -/+: rapid presses merge into one write; a nonzero result unmutes
-  // and 0 keeps the mute state, matching the Host.
   onStep: (percent) => setRemoteVolumeSettings({
     volumePercent: percent,
     isMuted: percent > 0 ? false : currentRemoteMuted(),

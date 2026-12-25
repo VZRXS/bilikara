@@ -216,6 +216,19 @@ test('Remote volume buttons step exactly, merge rapid presses and follow the sha
   assert.deepEqual([silent.volume_percent, silent.is_muted], [0, true]);
   await setServerVolume(page, host, 0, true);
   assert.deepEqual(await Promise.all([-5, -1, 1, 5].map(n => step(page, n).isDisabled())), [true, true, false, false]);
+
+  // The editor and the slider follow the same rule, as on the Host.
+  await setServerVolume(page, host, 30, true);
+  const editor = await openEditor(page);
+  const edited = await written(page, () => editor.locator('[data-volume-step="10"]').tap());
+  assert.deepEqual([edited.volume_percent, edited.is_muted], [40, false]);
+  await editor.locator('.volume-display-row').tap();
+  await closeEditor(page);
+  await setServerVolume(page, host, 30, true);
+  const slid = await written(page, () => page.locator('#remote-volume-slider').evaluate(n => {
+    n.value = '55'; n.dispatchEvent(new Event('input', {bubbles: true}));
+  }));
+  assert.deepEqual([slid.volume_percent, slid.is_muted], [55, false]);
 });
 
 test('Remote volume buttons stop at 100% while a DLNA receiver owns the volume', {skip, timeout: 90000}, async t => {

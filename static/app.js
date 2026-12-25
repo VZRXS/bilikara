@@ -9011,11 +9011,11 @@ function androidBrowseOptions(container, items, emptyText) {
     readSize:["shared","local"].includes(owner) ? 72 : undefined,
     readAhead:load ? 2 : 0, prefetch:Boolean(load)};
 }
-function androidGridPages(container, items, key, renderPage, {loading = false, emptyText = ""} = {}) {
+function androidGridPages(container, items, key, renderPage, {loading = false, emptyText = "", positionKey} = {}) {
   const record = androidBrowseFrame(container, renderPage);
   const signature = JSON.stringify([key, items]);
   if (record.signature !== signature) { record.signature = signature; record.items = items; }
-  record.pager.update({key, items:record.items, total:items.length,
+  record.pager.update({key, positionKey, items:record.items, total:items.length,
     limited:true, loading, emptyText, language:state.language});
 }
 
@@ -9362,7 +9362,7 @@ function renderD1BrowseView() {
             const count = document.createElement("span"); count.className = "tag-browser-tag-count";
             count.textContent = t("search.browseTagCount", {count:Number(entry.count || 0)}); button.append(name, count); target.append(button);
           }
-        }, {loading:state.d1BrowseLoading, emptyText});
+        }, {loading:state.d1BrowseLoading, emptyText, positionKey:JSON.stringify([kind, mode.letter, mode.query])});
     } else if (level !== "items") {
       if (state.d1BrowseLoading) {
         const loading = document.createElement("div");
@@ -9409,8 +9409,8 @@ function renderD1BrowseView() {
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-d1-browse-search]"), navigation, {
-    key: JSON.stringify([kind, mode.letter, mode.tag, mode.locale]),
-    title: mode.tag || [d1BrowseTitle(kind), mode.letter].filter(Boolean).join(" / "),
+    key: JSON.stringify([kind, level, mode.letter, mode.tag, mode.locale]),
+    title: (level === "items" && mode.tag) || [d1BrowseTitle(kind), mode.letter].filter(Boolean).join(" / "),
     query: mode.query, loading: mode.loading, translate: t, available: level !== "alphabet",
   });
 }
@@ -9438,8 +9438,14 @@ async function loadD1Browse({ kind = state.d1BrowseKind || "name", letter = stat
     isolatedMode.scrollPositions[targetLevel] = 0;
     // The previous choice's data must not appear, or be reused, under this heading.
     isolatedMode.data = null;
-    if (targetLevel === "items") isolatedMode.itemData = null;
-    else isolatedMode.tagData = null;
+    // Each level keeps the filter that made its list.
+    if (targetLevel === "items") {
+      isolatedMode.itemData = null;
+      isolatedMode.itemQuery = normalizedQuery;
+    } else {
+      isolatedMode.tagData = null;
+      isolatedMode.tagQuery = normalizedQuery;
+    }
   }
   state.d1BrowseKind = normalizedKind;
   state.d1BrowseLevel = targetLevel;
@@ -22042,7 +22048,7 @@ async function confirmBindingModal() {
     if (intent.originatedFromDetail) {
       if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
     }
-    if (source !== "gatcha" && !intent.preserveInput) {
+    if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
       elements.urlInput.value = "";
     }
     if (source === "gatcha") {
@@ -22059,7 +22065,7 @@ async function confirmBindingModal() {
           url: intent.url,
           position: intent.position || "tail",
           requesterName: intent.requesterName || selectedRequesterName(),
-          preserveInput: intent.preserveInput,
+          clearInput: intent.clearInput,
           allowRepeat: intent.allowRepeat,
           originatedFromDetail: Boolean(intent.originatedFromDetail),
           source,
@@ -22077,7 +22083,7 @@ async function confirmBindingModal() {
         url: intent.url,
         position: intent.position || "tail",
         requesterName: intent.requesterName || selectedRequesterName(),
-        preserveInput: intent.preserveInput,
+        clearInput: intent.clearInput,
         originatedFromDetail: Boolean(intent.originatedFromDetail),
         source,
         selectedVideoPage,
@@ -22127,7 +22133,8 @@ async function handleAdd(position, anchorPoint) {
   setFormMessage(t("request.parsing"));
   try {
     await submitAddRequest(url, position, { requesterName });
-    elements.urlInput.value = "";
+    // A link pasted while this one was being read stays in the field.
+    if (elements.urlInput.value.trim() === url) elements.urlInput.value = "";
     setFormMessage(position === "next" ? t("request.addedNext") : t("request.addedTail"));
     render();
   } catch (error) {
@@ -22137,7 +22144,7 @@ async function handleAdd(position, anchorPoint) {
           url,
           position,
           requesterName,
-          preserveInput: true,
+          clearInput: true,
         },
         error.payload?.binding,
       );
@@ -22149,7 +22156,7 @@ async function handleAdd(position, anchorPoint) {
         url,
         position,
         requesterName,
-        preserveInput: true,
+        clearInput: true,
         message: duplicateConfirmMessage(
           error.payload?.duplicate_item,
           error.payload?.session_entry,
@@ -22203,7 +22210,7 @@ async function handleAddByUrl(
           url,
           position,
           requesterName,
-          preserveInput: false,
+          clearInput: false,
           originatedFromDetail: Boolean(originatedFromDetail),
           source,
         },
@@ -22217,7 +22224,7 @@ async function handleAddByUrl(
         url,
         position,
         requesterName,
-        preserveInput: false,
+        clearInput: false,
         originatedFromDetail: Boolean(originatedFromDetail),
         source,
         message: duplicateConfirmMessage(
@@ -22270,6 +22277,7 @@ async function clearPlaylist(queueVersion) {
     setAppMessage(t("list.cleared"));
     render();
   } catch (error) {
+    if (error.code === "queue_changed") closeConfirm();
     setAppMessage(error.message, true);
   }
 }
@@ -25128,7 +25136,9 @@ window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-
 
 elements.historyExportButton?.addEventListener("click", (event) => {
   const point = anchorPointForEvent(event, elements.historyExportButton);
-  loadPlayedSessions().catch((err) => {
+  loadPlayedSessions().then((loaded) => {
+    if (!loaded) setAppMessage(t("history.sessionsLoadFailed"), true);
+  }).catch((err) => {
     console.warn("加载历史场次失败:", err);
   });
   openConfirm({
@@ -26089,12 +26099,8 @@ elements.confirmOk.addEventListener("click", async () => {
       if (intent.originatedFromDetail) {
         if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
       }
-      if (source !== "gatcha") {
-        if (!intent.preserveInput) {
-          elements.urlInput.value = "";
-        } else {
-          elements.urlInput.value = "";
-        }
+      if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
+        elements.urlInput.value = "";
       }
       const message = intent.position === "next" ? t("request.confirmedNext") : t("request.confirmedTail");
       setRequestActionMessage(message);
@@ -26107,6 +26113,8 @@ elements.confirmOk.addEventListener("click", async () => {
     if (intent?.type === "duplicate-add") {
       setRequestActionMessage(error.message, true);
     } else {
+      // The question named an order that is gone; asking it again cannot succeed.
+      if (error.code === "queue_changed" && state.confirmIntent === intent) closeConfirm();
       setAppMessage(error.message, true);
     }
   } finally {
@@ -26776,6 +26784,7 @@ elements.requestWorkspace?.addEventListener("click", (event) => {
     mode.seq += 1;
     mode.loading = false;
     mode.level = state.d1BrowseLevel === "items" ? "tags" : "alphabet";
+    mode.query = mode.level === "tags" ? mode.tagQuery || "" : "";
     restoreD1BrowseMode(kind);
     state.d1BrowseData = mode.level === "items" ? mode.itemData : mode.tagData;
     renderD1BrowseView();
@@ -26793,6 +26802,7 @@ elements.requestWorkspace?.addEventListener("click", (event) => {
     rememberDiscoverHierarchyScrollPosition(activeRequestScrollOwner(), kind);
     if (mode.letter === letter && mode.tagData) {
       mode.level = "tags";
+      mode.query = mode.tagQuery || "";
       restoreD1BrowseMode(kind);
       state.d1BrowseData = mode.tagData;
       renderD1BrowseView();
@@ -26819,6 +26829,7 @@ elements.requestWorkspace?.addEventListener("click", (event) => {
     rememberDiscoverHierarchyScrollPosition(activeRequestScrollOwner(), kind);
     if (mode.tag === tag && mode.locale === locale && mode.itemData) {
       mode.level = "items";
+      mode.query = mode.itemQuery || "";
       restoreD1BrowseMode(kind);
       state.d1BrowseData = mode.itemData;
       renderD1BrowseView();
@@ -27172,7 +27183,7 @@ async function confirmGatchaCandidate(event = null) {
           url,
           position: "tail",
           requesterName,
-          preserveInput: false,
+          clearInput: false,
           source: "gatcha",
           title,
           focusElement: elements.gatchaConfirmButton,
@@ -27188,7 +27199,7 @@ async function confirmGatchaCandidate(event = null) {
         url,
         position: "tail",
         requesterName,
-        preserveInput: false,
+        clearInput: false,
         source: "gatcha",
         title,
         focusElement: elements.gatchaConfirmButton,

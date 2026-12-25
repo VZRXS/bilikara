@@ -546,17 +546,17 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote catalog load
     result:n.querySelector('[data-d1-browse-results]').getBoundingClientRect().top}));
   assert.ok(geometry.result-geometry.nav<32,`no empty track above artist results: ${JSON.stringify(geometry)}`);
   await artist.locator('[data-d1-browse-back]').click();
+  // The list of artists is still there: Back shows it before any reply.
+  assert.equal(await artist.locator('[data-tag="YOASOBI"]').isVisible(),true);
   await reply(3,{...empty,items:[{...posts[0],title:'Late YOASOBI result'}]});
-  await reply(4,{...empty,tags});
   await page.waitForFunction(()=>!state.d1BrowseModes.artist.loading&&!state.d1BrowseModes.artist.tag);
   assert.equal(await artist.locator('[data-tag="YOASOBI"]').isVisible(),true);
   assert.equal(await artist.locator('[data-d1-browse-results]').isVisible(),false);
   await artist.locator('[data-tag="YOASOBI"]').click();
-  await reply(5,empty);
+  await reply(4,empty);
   await page.waitForFunction(()=>!state.d1BrowseModes.artist.loading);
   assert.match(await artist.locator('[data-d1-browse-results]').innerText(),/没有匹配结果/);
   await artist.locator('[data-d1-browse-back]').click();
-  await reply(6,{...empty,tags});
   await artist.locator('[data-d1-browse-back]').click();
 
   const owner={uid:'42',name:'Fixture UP',count:3};
@@ -572,8 +572,8 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote catalog load
   await page.locator('#remote-request-secondary-back').click();
   await page.locator('[data-remote-request-view="sources"]').click();
   for(const [index,mode,card,back,selectedState,loadingState] of [
-    [7,'uids','#sources-follow-grid [data-uid="42"]','#sources-follow-back','followBrowseSelectedUid','followBrowseLoading'],
-    [8,'favorites','#favlist-grid [data-folder-id="42:7"]','#favlist-browse-back','favlistBrowseSelectedFolderId','favlistBrowseLoading'],
+    [5,'uids','#sources-follow-grid [data-uid="42"]','#sources-follow-back','followBrowseSelectedUid','followBrowseLoading'],
+    [6,'favorites','#favlist-grid [data-folder-id="42:7"]','#favlist-browse-back','favlistBrowseSelectedFolderId','favlistBrowseLoading'],
   ]){
     await page.locator(`[data-remote-sources-mode="${mode}"]`).click();
     await page.locator(card).click();await waitFor(()=>pending[index],`${mode} detail read`);
@@ -582,6 +582,63 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote catalog load
     await page.waitForFunction(({selectedState,loadingState})=>!state[selectedState]&&!state[loadingState],{selectedState,loadingState});
     assert.equal(await page.locator(card).isVisible(),true,'a late source reply must not reopen its detail');
   }
+});
+
+// Back from a name's songs is not a new question: the list of names is there at
+// once, on the page and with the filter it had, and nothing is read again.
+for(const client of ['desktop','android','remote'])test(`${client} Back from a name's songs returns to the same page and filter of names`,{
+  skip:process.platform!=='linux',timeout:90000,
+},async t=>{
+  const {page}=await open(t,client),reads=[],remote=client==='remote';
+  const names=Array.from({length:60},(_,i)=>({tag:`Aname ${i+1}`,locale:'ja',count:2}));
+  await page.context().route('**/api/d1/browse**',route=>{
+    const params=new URL(route.request().url()).searchParams,tag=params.get('tag'),query=params.get('query')||params.get('q')||'';
+    reads.push([tag||'',query]);
+    const tags=tag?[]:names.filter(entry=>!query||entry.tag.endsWith(query));
+    return route.fulfill({json:{ok:true,data:{items:tag?posts.slice(0,2):[],tags,has_more:false,next_offset:tag?2:0,matched_count:tag?2:tags.length}}});
+  });
+  const panel=page.locator(remote?'#remote-discover-name-panel':'#request-discover-name');
+  await page.evaluate(remote=>{
+    if(remote){activateRemoteRequestView('discover');activateRemoteDiscoverMode('name');}
+    else{activateHostWorkspace('request');activateRequestSubview('discover');activateDiscoverMode('name');}
+  },remote);
+  await panel.locator('[data-letter="A"]').click();
+  await panel.locator('.tag-browser-tag').first().waitFor();
+  const shown=()=>panel.evaluate(n=>[...n.querySelectorAll('.tag-browser-tag')].filter(b=>b.getClientRects().length).map(b=>b.dataset.tag));
+  if(client!=='desktop'){
+    await settlePager(page);
+    await panel.locator('.result-pager:visible [data-page-action="next"]').click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.result-pager')].some(n=>n.getClientRects().length&&n.dataset.page==='2'));
+    await settlePager(page);
+  }
+  const before=await shown(),count=reads.length;
+  await panel.locator(`[data-tag="${before[1]}"]`).click();
+  await panel.locator('[data-d1-browse-results] .search-result-item').first().waitFor();
+  assert.equal(reads.length,count+1);
+  await panel.locator('[data-d1-browse-back]').click();
+  await panel.locator(`[data-tag="${before[1]}"]`).waitFor();
+  assert.deepEqual(await shown(),before,'the same names stand there again');
+  assert.equal(reads.length,count+1,'Back reads nothing');
+
+  // A filtered list still says that it is one.
+  const bar=()=>panel.evaluate(n=>{const form=n.querySelector('[data-d1-browse-search]'),input=form.querySelector('input');
+    return {open:form.closest('.browse-search-bar').classList.contains('is-open'),value:input.value,label:input.placeholder};});
+  assert.deepEqual({...await bar(),label:''},{open:false,value:'',label:''});
+  const search=async value=>{
+    await panel.locator('.browse-search-cancel').click();
+    await panel.locator('[data-d1-browse-query]').fill(value);
+    await panel.locator('[data-d1-browse-query]').press('Enter');
+  };
+  await search('7');
+  await page.waitForFunction(()=>[...document.querySelectorAll('.tag-browser-tag')].filter(n=>n.getClientRects().length).every(n=>n.dataset.tag.endsWith('7')));
+  const filtered=await shown(),label=(await bar()).label;
+  await panel.locator(`[data-tag="${filtered[0]}"]`).click();
+  await panel.locator('[data-d1-browse-results] .search-result-item').first().waitFor();
+  assert.deepEqual({...await bar(),label:''},{open:false,value:'',label:''},'the songs start without a filter');
+  await panel.locator('[data-d1-browse-back]').click();
+  await panel.locator(`[data-tag="${filtered[0]}"]`).waitFor();
+  assert.deepEqual(await shown(),filtered);
+  assert.deepEqual(await bar(),{open:true,value:'7',label},'the list shows the filter that made it');
 });
 
 for(const engine of [chromium,webkit])test(`${engine.name()} Host browsing drops the previous choice and Back retires late replies`,{

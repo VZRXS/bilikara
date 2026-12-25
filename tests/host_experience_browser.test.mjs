@@ -977,6 +977,195 @@ test('native layout fixture publishes readable media after Host artifact recover
   }
 });
 
+// The link field belongs to Quick Request. Only a request that came from it may
+// clear it, and only while the requested link is still in it.
+for (const role of ['host', 'remote']) test(`${role} keeps the Quick link field for its own requests, also with parts to choose`, {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, chromium, role, {reducedMotion: 'reduce'});
+  const parts = [1, 2].map(n => ({page: n, part: `Part ${n}`, duration: 60 * n, cid: n}));
+  const bodies = [];
+  let gate = null;
+  await page.context().route('**/api/playlist/add', async route => {
+    const body = route.request().postDataJSON();
+    bodies.push(body);
+    if (gate) await gate;
+    if (/multi/.test(body.url) && !body.selected_audio_pages) return route.fulfill({status: 409, json: {ok: false,
+      code: 'manual_binding_required', error: 'parts', binding: {title: 'Multi', preferred_page: 1, pages: parts}}});
+    if (/again/.test(body.url) && !body.allow_repeat) return route.fulfill({status: 409, json: {ok: false,
+      code: 'duplicate_session_request', error: 'again', duplicate_item: {display_title: 'Again'}, active_item: null, session_entry: {requester_name: 'Alice'}}});
+    return route.fulfill({json: {ok: true, data: await page.evaluate(() => structuredClone(state.data))}});
+  });
+  const ui = role === 'host'
+    ? {form: '#add-form', confirm: '#binding-modal-confirm', dialog: '#binding-modal', again: '#confirm-ok'}
+    : {form: '#request-form', confirm: '#binding-sheet-confirm', dialog: '#binding-sheet', again: '#duplicate-request-dialog button[value="confirm"]'};
+  if (role === 'host') await page.evaluate(() => { activateHostWorkspace('request'); activateRequestSubview('quick'); elements.requesterSelect.value = 'Alice'; });
+  const field = page.locator('#url-input');
+  const added = async count => { for (let i = 0; bodies.length < count; i++) { assert.ok(i < 200, `request ${count}`); await page.waitForTimeout(25); } };
+  const chooseParts = async () => {
+    await page.locator(ui.dialog).waitFor({state: 'visible'});
+    if (role === 'remote') await page.locator('#binding-audio-toggle').click();
+    await page.locator(`${ui.dialog} input[name="binding-audio-page"]`).first().check();
+    await page.locator(ui.confirm).click();
+    await page.locator(ui.dialog).waitFor({state: 'hidden'});
+  };
+  await field.fill('https://www.bilibili.com/video/BVmulti');
+  await page.locator(`${ui.form} button[type="submit"]`).click();
+  await chooseParts();
+  assert.equal(await field.inputValue(), '', 'a requested link leaves the field, with parts as without');
+
+  // A song asked for elsewhere does not touch a link that somebody typed.
+  await field.fill('draft link');
+  const elsewhere = url => page.evaluate(([role, url]) => { void (role === 'host'
+    ? handleAddByUrl(url, 'tail', {x: 200, y: 200}, 'history') : handleAddByHistory(url, 'tail')); }, [role, url]);
+  await elsewhere('https://www.bilibili.com/video/BVmulti');
+  await chooseParts();
+  assert.equal(await field.inputValue(), 'draft link');
+  await elsewhere('https://www.bilibili.com/video/BVagain');
+  await page.locator(ui.again).click();
+  await page.waitForFunction(role => role === 'host' ? !state.confirmIntent : !state.submitting, role);
+  assert.equal(bodies[bodies.length - 1].allow_repeat, true);
+  assert.equal(await field.inputValue(), 'draft link');
+
+  // Nor does an answer erase the next link, pasted while the first was read.
+  let answer;
+  gate = new Promise(resolve => { answer = resolve; });
+  const count = bodies.length;
+  await field.fill('https://www.bilibili.com/video/BVfirst');
+  await page.locator(`${ui.form} button[type="submit"]`).click();
+  await added(count + 1);
+  await field.fill('https://www.bilibili.com/video/BVsecond');
+  answer(); gate = null;
+  await page.waitForFunction(form => !document.querySelector(`${form} button[type="submit"]`).disabled, ui.form);
+  assert.equal(await field.inputValue(), 'https://www.bilibili.com/video/BVsecond');
+});
+
+test('Remote takes a second song while the first one is still being read', {skip: nativeLimit, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'remote', {reducedMotion: 'reduce'});
+  const asked = [], held = [];
+  await page.context().route('**/api/playlist/add', async route => {
+    asked.push(route.request().postDataJSON().url);
+    await new Promise(resolve => held.push(resolve));
+    await route.fulfill({json: {ok: true, data: await page.evaluate(() => structuredClone(state.data))}});
+  });
+  const until = async (check, what) => { for (let i = 0; !check(); i++) { assert.ok(i < 200, what); await page.waitForTimeout(25); } };
+  await page.evaluate(() => { window.done = []; for (const name of ['one', 'two']) void handleAddByHistory(name, 'tail').then(() => window.done.push(name));
+    void addByUrl('three', 'tail', 'search').then(added => window.done.push(['three', added].join())); });
+  await until(() => held.length === 1, 'first request');
+  await page.waitForTimeout(150);
+  assert.deepEqual(asked, ['one'], 'one song is read at a time');
+  held[0](); await until(() => held.length === 2, 'second request');
+  held[1](); await until(() => held.length === 3, 'third request');
+  held[2](); await page.waitForFunction(() => window.done.length === 3);
+  assert.deepEqual(asked, ['one', 'two', 'three'], 'none was dropped');
+  assert.deepEqual(await page.evaluate(() => window.done), ['one', 'two', 'three,true']);
+});
+
+test('Remote messages stay as long as on the Host and name a lost connection', {skip: nativeLimit, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'remote');
+  const shown = () => page.locator('#remote-toast-message').textContent();
+  assert.deepEqual(await page.evaluate(() => {
+    const original = window.setTimeout, times = [];
+    window.setTimeout = (task, ms, ...rest) => { times.push(ms); return original(task, ms, ...rest); };
+    try { setAppMessage('done'); setAppMessage('refused', true); } finally { window.setTimeout = original; }
+    return times;
+  }), [3200, 5200]);
+  await page.context().route('**/api/playlist/add', route => route.abort('internetdisconnected'));
+  await page.locator('#url-input').fill('https://www.bilibili.com/video/BV17x411w7KC');
+  for (const language of ['zh', 'en', 'ja']) {
+    await page.evaluate(language => setLanguage(language), language);
+    await page.locator('#request-form button[type="submit"]').click();
+    const words = await page.evaluate(() => t('remote.connectionOfflineToast'));
+    await page.waitForFunction(words => document.getElementById('remote-toast-message').textContent === words, words);
+    assert.doesNotMatch(await shown(), /fetch/i);
+  }
+  for (const message of ['Load failed', 'NetworkError when attempting to fetch resource.']) {
+    await page.evaluate(message => setAppMessage(message, true), message);
+    assert.equal(await shown(), await page.evaluate(() => t('remote.connectionOfflineToast')));
+  }
+  await page.evaluate(() => setAppMessage('signal is aborted without reason', true));
+  assert.equal(await shown(), await page.evaluate(() => t('error.requestTimeout')));
+  // The same refusal is said again on the next press, like on the Host.
+  await page.evaluate(() => { openRemoteIdentityRename(); elements.remoteIdentityInput.value = 'x'.repeat(25); });
+  for (let press = 0; press < 2; press++) {
+    await page.evaluate(() => setAppMessage(''));
+    await page.locator('#remote-identity-submit').click();
+    assert.equal(await shown(), await page.evaluate(() => t('session.nameLength')), `press ${press + 1}`);
+  }
+});
+
+test('Remote pitch and delay are off, with the reason, while a receiver plays the song unprocessed', {skip: nativeLimit, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'remote', {reducedMotion: 'reduce'});
+  const posts = [];
+  await page.context().route('**/api/player/key-shift', route => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({status: 409, json: {ok: false, code: 'stale_item', error: '此歌曲已更换'}});
+  });
+  await page.evaluate(() => { closeEventStream(); connectStateStream = () => {}; fetchState = async () => false; openPlaybackSheet({animate: false}); });
+  const read = output => page.evaluate(output => {
+    state.data.media_output = output; state.data.player_settings.key_shift = 2;
+    state.data.player_settings.av_delay = {has_local_adjustment: true, lock_button_enabled: true, effective_delay_ms: 50};
+    renderRemoteKeyShiftControls('local', state.data.player_settings); renderRemoteAvSyncControls('local', state.data.player_settings);
+    return ['remote-key-shift-panel', 'remote-av-sync-panel'].map(id => {
+      const panel = document.getElementById(id), help = panel.querySelector('.remote-tooltip-bubble');
+      const controls = [...panel.querySelectorAll('.remote-setting-controls :is(button, input)')];
+      return {off: controls.every(n => n.disabled), on: controls.every(n => !n.disabled), help: help.textContent,
+        described: controls.every(n => n.getAttribute('aria-describedby') === help.id), info: panel.querySelector('.remote-info-button').disabled};
+    });
+  }, output);
+  const words = key => page.evaluate(key => t(key), key);
+  for (const language of ['en', 'zh']) {
+    await page.evaluate(language => setLanguage(language), language);
+    for (const output of [{target: 'purek', pipeline_level: 'L0'}, {target: 'purek', pipeline_level: null}]) {
+      const help = await words('mediaOutput.dspUnavailable');
+      assert.deepEqual(await read(output), Array(2).fill({off: true, on: false, help, described: true, info: false}), JSON.stringify(output));
+    }
+    assert.equal((await read({target: 'purek', pipeline_level: 'L0', pipeline_reason: 'long_gop'}))[0].help, await words('mediaOutput.dspUnavailableSource'));
+    for (const output of [{target: 'purek', pipeline_level: 'L1'}, {target: 'purek', pipeline_level: 'L2'}, {target: 'local'}]) {
+      const [key, delay] = await read(output);
+      assert.deepEqual([key.on, key.help, key.described, delay.on, delay.help], [true, await words('player.keyShiftHint'), false, true, await words('player.avSyncHint')], JSON.stringify(output));
+    }
+  }
+  // A pitch belongs to the song on screen; one that arrives after it says nothing.
+  await page.evaluate(async () => {
+    setAppMessage(''); state.data.current_item = {id: 'song', item_incarnation_id: 'first', display_title: 'Song', cache_status: 'ready'};
+    await setRemoteKeyShift(3);
+  });
+  assert.deepEqual(posts, [{key_shift: 3, expected_item_incarnation_id: 'first'}]);
+  assert.equal(await page.locator('#app-toast').isVisible(), false);
+});
+
+test('Remote asks for a song from history by the part that was sung', {skip: nativeLimit, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'remote');
+  assert.deepEqual(await page.evaluate(() => {
+    renderHistory([{key: 'a', display_title: 'Song', requester_name: 'Alice', requested_at: 1, request_count: 1,
+      original_url: 'https://www.bilibili.com/video/BV17x411w7KC', resolved_url: 'https://www.bilibili.com/video/BV17x411w7KC?p=2'}]);
+    return [...document.querySelectorAll('#history-list button[data-action^="history-"]')].map(n => n.dataset.url);
+  }), Array(2).fill('https://www.bilibili.com/video/BV17x411w7KC?p=2'));
+});
+
+for (const role of ['host', 'remote']) test(`${role} question about a queue that has changed closes with its reason`, {skip: nativeLimit, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, role, {reducedMotion: 'reduce'});
+  let posts = 0;
+  await page.context().route(/\/api\/playlist\/(reorder|remove|clear)$/, async route => {
+    posts++;
+    await route.fulfill({status: 409, json: {ok: false, code: 'queue_changed', error: '队列已更新，请刷新后重试'}});
+  });
+  const reason = await page.evaluate(() => t('remote.queueChanged'));
+  if (role === 'remote') {
+    await page.evaluate(() => openReorderConfirmSheet({itemId: 'song', targetIndex: 1, queueVersion: 'old', title: 'Song'}));
+    await page.locator('#reorder-confirm-sheet-confirm').click();
+    await page.locator('#reorder-confirm-sheet').waitFor({state: 'hidden'});
+    assert.equal(await page.locator('#remote-toast-message').textContent(), reason);
+  } else for (const intent of [{type: 'reorder-item', itemId: 'song', targetIndex: 1}, {type: 'remove-item', itemId: 'song'}, {type: 'clear-playlist'}]) {
+    await page.evaluate(intent => openConfirm({...intent, queueVersion: 'old', message: 'Question', x: 300, y: 300}), intent);
+    await page.locator('#confirm-ok').click();
+    await page.locator('#confirm-popover').waitFor({state: 'hidden'});
+    assert.equal(await page.locator('#app-toast').textContent(), reason);
+  }
+  assert.equal(posts, role === 'remote' ? 1 : 3);
+});
+
 test('the export offers every saved session on the Host and on the Remote', { skip: nativeLimit, timeout: 60000 }, async t => {
   const sessions = Array.from({ length: 12 }, (_, index) => ({ id: `played-20261${String(index + 101).slice(1)}-200000.json`,
     session_started_at: 1790000000 + index * 86400, song_count: 3 }));
@@ -991,6 +1180,16 @@ test('the export offers every saved session on the Host and on the Remote', { sk
       notes: [...select.options].filter(option => option.disabled).length }));
     assert.deepEqual(shown.ids.sort(), sessions.map(session => session.id).sort(), client);
     assert.equal(shown.notes, 0, 'nothing says that the list is shortened');
+  }
+});
+
+test('Host and Remote both say when the earlier sessions cannot be offered for export', { skip: nativeLimit, timeout: 60000 }, async t => {
+  for (const client of ['host', 'remote']) {
+    const { page } = await open(t, chromium, client);
+    await page.route('**/api/played-sessions', route => route.fulfill({ status: 503, json: { ok: false, error: 'busy' } }));
+    await page.evaluate(remote => { if (remote) openHistoryExportDialog(); else { activateHostWorkspace('history'); elements.historyExportButton.click(); } }, client === 'remote');
+    const words = await page.evaluate(() => t('history.sessionsLoadFailed'));
+    await page.locator(client === 'remote' ? '#history-export-status' : '#app-toast').getByText(words).waitFor();
   }
 });
 

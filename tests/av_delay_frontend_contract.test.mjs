@@ -164,7 +164,8 @@ const icons = ['locked', 'unlocked'].map(value => ({
 }));
 function element() { return { disabled: false, value: '', textContent: '', title: '', dataset: {},
   attributes: {}, setAttribute(k, v) { this.attributes[k] = String(v); },
-  classList: { toggle() {} }, querySelectorAll(selector) { return selector === "[data-av-lock-icon]" ? icons : []; } }; }
+  classList: { toggle() {} }, querySelector() { return null; },
+  querySelectorAll(selector) { return selector === "[data-av-lock-icon]" ? icons : []; } }; }
 const elements = { ` + String(lock_key) + ": element(), " + String(reset_key) + ": element(), " + String(input_key) + ": element(), " + String(panel_key) + `: element() };
 const state = { ` + String(busy_key) + `: false };
 const document = { activeElement: null, getElementById() { return null; } };

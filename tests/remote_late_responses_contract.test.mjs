@@ -15,7 +15,7 @@ function extract(start, end) {
 offset = sourceIndex(source, start);
 return source.slice(offset, sourceIndex(source, end, offset));
 }
-functions = [extract("function currentStateRevision(", "const CACHE_VOLATILE_ITEM_KEYS"), extract("function applyStateSnapshot(", "function clearEventStreamReconnectTimer("), extract("async function handleAddByHistory(", "async function addByUrl("), extract("async function dispatchRemoteAvDelayAction(", "function clearRemoteVolumeCommitTimer(")].join(`
+functions = [extract("function currentStateRevision(", "const CACHE_VOLATILE_ITEM_KEYS"), extract("function applyStateSnapshot(", "function clearEventStreamReconnectTimer("), extract("async function handleAddByHistory(", "async function addByUrl("), extract("async function requestTurn(", "async function confirmGatchaCandidate("), extract("async function dispatchRemoteAvDelayAction(", "function clearRemoteVolumeCommitTimer(")].join(`
 `);
 queue = readFileSync(path.join(ROOT, "static/remote-queue.js"), "utf8");
 functions += concatenate(`
@@ -77,6 +77,7 @@ for (const action of ['resort','add']) {
   const old = snapshot('host',5,80,[{id:'removed-song'}]);
   state.data = old;
   const pending = action === 'resort' ? resortPlaylistByCycle() : handleAddByHistory('fixture','tail');
+  await Promise.resolve();await Promise.resolve();
   const latest = snapshot('host',6,90,[]);
   assert.equal(applyStateSnapshot(latest),true);
   resolvePost(action === 'resort' ? old : {data:old,cancelled:false});
