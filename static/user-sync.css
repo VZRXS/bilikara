@@ -15,12 +15,19 @@
   display:inline-flex; align-items:center; min-height:44px; padding:0;
   background:transparent; border:0; border-radius:999px; cursor:pointer;
 }
+/* The pills stand in 44px, and so does the switch by touch. Below the last row
+   that spare height is part of the card's inset; a row that follows the pills
+   keeps its distance. */
+#user-sync-actions { margin-bottom:-6px; }
+#remote-names-setting, #user-sync-actions:not([hidden]) + #remote-names-setting[hidden] + #user-sync-message { margin-top:6px; }
+@media (hover: none), (pointer: coarse) { #remote-names-setting { margin-bottom:-7px; } }
 #user-sync-settings .user-sync-tools > button:disabled { opacity:.55; cursor:not-allowed; }
 #user-sync-settings .user-sync-tools > button:not(:disabled):active > span { background:var(--cache-retry-hover-bg); }
 @media (hover: hover) and (pointer: fine) {
   #user-sync-settings .user-sync-tools > button:not(:disabled):hover > span { background:var(--cache-retry-hover-bg); }
 }
-#remote-names-prompt .selection-modal-head { align-items:flex-start; gap:8px; }
+/* The 44px row below brings the rest of the room under the question. */
+#remote-names-prompt .selection-modal-head { align-items:flex-start; gap:8px; margin-bottom:4px; }
 #remote-names-question { min-width:0; overflow-wrap:anywhere; }
 #remote-names-prompt label[for="remote-names-suppress"] {
   display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer;
@@ -33,6 +40,7 @@
 #remote-names-suppress:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 #remote-names-error:empty { display:none; }
 #user-sync-category { margin:12px 0; }
+#user-sync-member-label:not([hidden]) { display:grid; gap:8px; margin-top:var(--panel-header-content-gap); }
 #user-sync-privacy { font-size:var(--text-passage); line-height:var(--text-passage-line); }
 #user-sync-status[data-sync-status="signedOut"] { color:var(--accent); font-size:var(--text-help); line-height:var(--text-help-line); font-weight:700; }
 #user-sync-status[data-sync-status="conflict"] {
@@ -41,6 +49,8 @@
 #user-sync-settings .user-sync-tools[hidden] { display:none; }
 #user-sync-dialog .toolbar-button { font:inherit; line-height:1; }
 #user-sync-list { margin:8px 0 14px; }
+#user-sync-pager:not([hidden]) ~ :is(#user-sync-feedback, #user-sync-clear),
+#user-sync-feedback:not(:empty) ~ #user-sync-clear { margin-top:12px; }
 #user-sync-message:empty, #user-sync-feedback:empty { display:none; }
 #user-sync-dialog [hidden], #user-sync-settings [hidden] {display:none;}
 #user-sync-settings .user-sync-tools > button[hidden] { display:none; }

@@ -313,7 +313,7 @@ test('actual desktop Host calibration, local/public authorization and rendered s
     const waitingLabels={en:'Waiting for volume reference',ja:'音量の基準設定を待っています',zh:'等待设定音量基准'};
     assert.equal(geometry.statusText,waitingLabels[language]);
     assert.ok(geometry.height<=60 && geometry.toggleInRow && geometry.labelInside && geometry.statusInside,
-      'translated title/switch and the separate state row fit without clipping');
+      'translated title/switch and the separate state row fit without clipping '+JSON.stringify(geometry));
     const reference=dialog.locator('[data-auto-reference]');
     assert.equal(await reference.isEnabled(),true);
     const hints={en:'No reference has been set',ja:'基準はまだ設定されていません',zh:'尚未设定基准'};

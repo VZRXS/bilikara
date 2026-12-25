@@ -387,8 +387,13 @@ assert.ok(contains(".remote-menu-section-toggle-chevron", this.styles));
 assert.ok(contains(".remote-menu-panel .remote-tooltip-bubble", this.styles));
 assert.ok(contains("max-height: var(--remote-menu-available-height, calc(calc(var(--legacy-vh, 1dvh) * 100) - 68px));", this.styles));
 assert.ok(!contains("max-height: min(620px", this.styles));
-(await this.assert_declaration_parity(".cache-panel-label", ".remote-menu-setting-label", ["color", "font-size", "line-height", "letter-spacing", "text-transform"]));
-assert.ok(contains("font-weight: 400", this.styles.match(new RegExp("\\.remote-menu-setting-label\\s*\\{([^}]*)\\}",""))[1]));
+(await this.assert_declaration_parity(".cache-panel-label", ".remote-menu-setting-label", ["color", "font-size", "line-height", "font-weight"]));
+assert.ok(contains("font-weight: 700", this.styles.match(new RegExp("\\.remote-menu-setting-label\\s*\\{([^}]*)\\}",""))[1]));
+// The name of a setting is ordinary text on both clients.
+for (const [styles, selector] of [[this.host_styles, ".cache-panel-label"], [this.styles, ".remote-menu-setting-label"]]) {
+const label = (await this._first_base_rule(styles, selector));
+assert.ok(!contains("letter-spacing", label) && !contains("text-transform", label), selector);
+}
 mode_button_rule = this.styles.match(new RegExp("\\.remote-menu-panel \\.mode-button\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("min-height: 30px", mode_button_rule));
 assert.ok(contains("padding: 6px 12px", mode_button_rule));

@@ -54,8 +54,8 @@
   --btn-border: none;
   --remote-primary-button-bg: var(--primary-action-bg);
   --remote-primary-button-color: var(--primary-action-color);
-  --remote-primary-button-disabled-bg: var(--accent);
-  --remote-primary-button-disabled-color: var(--on-accent);
+  --remote-primary-button-disabled-bg: var(--remote-secondary-button-disabled-bg);
+  --remote-primary-button-disabled-color: var(--remote-secondary-button-disabled-color);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
   --remote-secondary-button-color: var(--ink);
   --remote-secondary-button-disabled-bg: rgba(109, 98, 88, 0.16);
@@ -534,14 +534,15 @@ h1 {
 
 .remote-menu-panel > * { flex-shrink: 0; }
 .remote-menu-panel:is(:has(.remote-menu-settings-content:not(.hidden)), :where([data-legacy-has~="r17"])) {
-  padding-bottom: 16px;
+  /* 16px as at the sides, with the 5px that the last field has around it. */
+  padding-bottom: 11px;
 }
 .remote-menu-panel .remote-tooltip-bubble:not(.is-visible):not(.is-closing):not(:popover-open) { display: none; }
 .remote-menu-panel:is(:has(.remote-share-card.is-dual), :where([data-legacy-has~="r18"])) { width: min(390px, calc(100vw - 32px)); }
 .remote-menu-panel .remote-share-card {
   width: 100%;
   min-width: 0;
-  padding: 10px 0 0;
+  padding: 10px 0;
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -709,10 +710,8 @@ h1 {
 .remote-menu-setting-label {
   color: var(--muted);
   font-size: var(--text-caption);
-  font-weight: 400;
+  font-weight: 700;
   line-height: var(--text-caption-line);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
 }
 
 .remote-menu-panel .mode-switch {
@@ -721,7 +720,7 @@ h1 {
   padding: 3px;
   border: var(--switch-border);
   border-radius: 999px;
-  background: var(--switch-bg);
+  background: var(--remote-segmented-control-bg);
   box-shadow: none;
 }
 
@@ -899,6 +898,12 @@ h1 {
   margin-bottom: 12px;
 }
 
+/* The title, then the small line in the other language, as on the phone Host. */
+.panel-head .panel-tag {
+  margin-top: 2px;
+  letter-spacing: 0.16em;
+}
+
 .panel-head-stack {
   align-items: flex-start;
 }
@@ -916,7 +921,6 @@ h1 {
 
 .remote-request-head {
   display: block;
-  margin-bottom: 10px;
 }
 
 .remote-request-head > :first-child {
@@ -946,7 +950,7 @@ h1 {
 .remote-request-tabs-viewport {
   width: 100%;
   max-width: 100%;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
@@ -1015,12 +1019,10 @@ h1 {
   min-width: 0;
 }
 
-/* The four-arrow pager can use the panel's inner gutters for its counts. */
-@media (min-width: 375px) and (max-width: 420px) {
-  .remote-shell .request-panel .result-pager {
-    margin-inline: -14px;
-    column-gap: 0;
-  }
+/* The panel's own inset leaves the pager less width than on the phone Host. Its
+   counts end where the cards end, so the outer arrows give way a little sooner. */
+@media (max-width: 389px) {
+  .remote-shell .request-panel .result-pager :is([data-page-action="first"], [data-page-action="last"]) { display: none; }
 }
 
 @media (max-width: 420px) {
@@ -1177,14 +1179,12 @@ h1 {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding-right: 4px;
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb-bg) var(--scrollbar-track-bg);
 }
 
 .list-heading {
-  margin-top: 6px;
-  display: inline-flex;
+  display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 7px;
@@ -1194,7 +1194,6 @@ h1 {
 }
 
 .panel-title {
-  margin-top: 6px;
   font-size: var(--text-section);
   line-height: var(--text-section-line);
 }
@@ -1621,7 +1620,7 @@ h1 {
   width: 100%;
   min-width: 0;
   padding-inline: 8px;
-  border: 1px solid rgba(67, 53, 41, 0.08);
+  border: var(--player-btn-border);
 }
 
 #remote-key-shift-panel .remote-input-wrap {
@@ -1654,7 +1653,7 @@ h1 {
   padding-inline: 0;
   display: grid;
   place-items: center;
-  border: 1px solid rgba(67, 53, 41, 0.08);
+  border: var(--player-btn-border);
   font-size: 18px;
   line-height: 1;
 }
@@ -2058,6 +2057,7 @@ button[data-control-action="next-track"] {
   display: grid;
   gap: 10px;
 }
+.binding-sheet-head + :is(.binding-sheet-section, #gatcha-favlist-sheet-text) { margin-top: var(--panel-header-content-gap); }
 
 #gatcha-favlist-sheet .binding-sheet-section,
 .pool-config-sheet .binding-sheet-section {
@@ -2196,6 +2196,7 @@ button[data-control-action="next-track"] {
 
 .binding-option-title {
   font-size: var(--text-help);
+  font-weight: 700;
   line-height: var(--text-help-line);
 }
 
@@ -2205,15 +2206,13 @@ button[data-control-action="next-track"] {
   color: var(--muted);
 }
 
+/* One gap between body and footer, as large as the panel's inset below it. */
 .binding-sheet-actions {
   flex: 0 0 auto;
-  margin-top: 18px;
+  margin-top: 20px;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
-  padding-top: 14px;
-  padding-bottom: 2px;
-  border-top: 1px solid rgba(67, 53, 41, 0.08);
   background: transparent;
 }
 
@@ -2436,7 +2435,7 @@ select:disabled {
   cursor: not-allowed;
   background: var(--remote-primary-button-disabled-bg);
   color: var(--remote-primary-button-disabled-color);
-  opacity: 0.72;
+  opacity: 0.48;
 }
 
 .secondary-button:disabled,
@@ -2445,7 +2444,7 @@ select:disabled {
   cursor: not-allowed;
   background: var(--remote-secondary-button-disabled-bg);
   color: var(--remote-secondary-button-disabled-color);
-  opacity: 0.62;
+  opacity: 0.48;
 }
 
 .message {
@@ -2461,6 +2460,8 @@ select:disabled {
 .app-toast {
   z-index: var(--remote-layer-toast);
 }
+/* 12px above the 68px playback dock, whose song title stays readable. */
+:root .app-toast { bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 80px); }
 
 .app-toast.has-reconnect-action {
   pointer-events: none;
@@ -2565,7 +2566,7 @@ select:disabled {
 
 /* Native modal semantics; visual tokens match the existing Remote sheets. */
 .history-export-dialog {
-  width: min(560px, calc(100% - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  width: min(560px, calc(100% - var(--remote-modal-inset-left) - var(--remote-modal-inset-right)));
   max-height: calc(calc(var(--legacy-vh, 1vh) * 100) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); max-height: calc(calc(var(--legacy-vh, 1dvh) * 100) - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   margin: auto;
   padding: 20px;
@@ -2596,7 +2597,10 @@ select:disabled {
   background: var(--modal-backdrop-bg);
   backdrop-filter: blur(var(--modal-backdrop-blur));
 }
-.history-export-dialog .history-export-field { display: grid; min-width: 0; gap: 8px; }
+/* The help target reaches beyond the line of its label and ends at the fields
+   above and below, 12px away. */
+.history-export-dialog .history-export-field { display: grid; min-width: 0; gap: 12px; }
+.history-export-dialog .history-export-field .info-trigger-wrap { height: var(--text-help-line); }
 .history-export-dialog .history-export-field label { color: var(--ink); font-size: var(--text-help); font-weight: 700; }
 .history-export-dialog .history-export-row { margin-top: 12px; gap: 12px; }
 /* The range check spans the row; dense flow keeps side-by-side fields together. */
@@ -2648,7 +2652,6 @@ select:disabled {
   min-height: 0;
   max-height: none;
   overflow: visible;
-  padding-right: 4px;
 }
 
 .search-results::-webkit-scrollbar,
@@ -2812,7 +2815,7 @@ select:disabled {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: 4px 4px 4px 0;
+  padding: 4px 0;
 }
 
 .follow-up-button {
@@ -2962,7 +2965,7 @@ select:disabled {
   align-items: start;
   align-content: start;
   grid-auto-rows: max-content;
-  padding: 2px 4px 2px 0;
+  padding: 2px 0;
   max-height: none;
   min-height: 0;
   overflow-x: hidden;
@@ -3206,7 +3209,6 @@ select:disabled {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding-right: 4px;
 }
 
 
@@ -3288,7 +3290,6 @@ select:disabled {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--request-song-grid-gap);
   overflow: visible;
-  padding-right: 4px;
 }
 
 
@@ -3788,7 +3789,7 @@ body.remote-identity-modal-open {
 }
 
 .remote-identity-actions .primary-button:only-child,
-.remote-identity-actions .hidden+.primary-button {
+.remote-identity-actions .hidden + .hidden + .primary-button {
   grid-column: 1 / -1;
 }
 
@@ -3945,10 +3946,6 @@ body.remote-identity-modal-open {
   gap: 10px;
 }
 
-.rating-actions [data-rating-submit] {
-  --remote-primary-button-disabled-bg: var(--remote-secondary-button-disabled-bg);
-  --remote-primary-button-disabled-color: var(--remote-secondary-button-disabled-color);
-}
 
 .rating-message {
   min-height: 20px;
@@ -4782,10 +4779,14 @@ body.remote-identity-modal-open {
   display: none;
 }
 
+/* Closed, the panel is one row, and that row already holds the room around its
+   text: the group adds none below it, as above. */
+.playback-sheet-secondary .remote-ear-monitor-panel { padding-bottom: 0; }
 .ear-monitor-settings {
   display: grid;
   min-width: 0;
   gap: 10px;
+  padding-bottom: 13px;
 }
 
 .ear-monitor-delay,
@@ -4895,6 +4896,7 @@ body.remote-identity-modal-open {
 }
 
 #ear-monitor-error {
+  padding-bottom: 13px;
   color: var(--red);
 }
 
@@ -5253,8 +5255,8 @@ html.remote-modal-scroll-locked {
   --btn-border: 1px solid rgba(246, 241, 235, 0.1);
   --remote-primary-button-bg: var(--primary-action-bg);
   --remote-primary-button-color: var(--primary-action-color);
-  --remote-primary-button-disabled-bg: var(--accent);
-  --remote-primary-button-disabled-color: var(--on-accent);
+  --remote-primary-button-disabled-bg: var(--remote-secondary-button-disabled-bg);
+  --remote-primary-button-disabled-color: var(--remote-secondary-button-disabled-color);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
   --remote-secondary-button-color: var(--ink);
   --remote-secondary-button-disabled-bg: rgba(246, 241, 235, 0.1);
@@ -5369,8 +5371,8 @@ html.remote-modal-scroll-locked {
   --btn-border: 1px solid rgba(148, 202, 233, 0.14);
   --remote-primary-button-bg: var(--primary-action-bg);
   --remote-primary-button-color: var(--primary-action-color);
-  --remote-primary-button-disabled-bg: var(--accent);
-  --remote-primary-button-disabled-color: #06111f;
+  --remote-primary-button-disabled-bg: var(--remote-secondary-button-disabled-bg);
+  --remote-primary-button-disabled-color: var(--remote-secondary-button-disabled-color);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
   --remote-secondary-button-color: var(--ink);
   --remote-secondary-button-disabled-bg: rgba(148, 202, 233, 0.14);
@@ -5496,8 +5498,8 @@ html.remote-modal-scroll-locked {
   --btn-border: 1px solid rgba(255, 255, 255, 0.12);
   --remote-primary-button-bg: var(--primary-action-bg);
   --remote-primary-button-color: var(--primary-action-color);
-  --remote-primary-button-disabled-bg: var(--accent);
-  --remote-primary-button-disabled-color: #06111f;
+  --remote-primary-button-disabled-bg: var(--remote-secondary-button-disabled-bg);
+  --remote-primary-button-disabled-color: var(--remote-secondary-button-disabled-color);
   --remote-secondary-button-bg: var(--btn-secondary-bg);
   --remote-secondary-button-color: var(--ink);
   --remote-secondary-button-disabled-bg: rgba(255, 255, 255, 0.12);
@@ -5559,7 +5561,7 @@ html.remote-modal-scroll-locked {
 }
 
 /* Dark theme extracted surface fixes. */
-:root:is([data-theme="dark"], [data-theme="blue"]) .remote-menu-panel .mode-switch,
+:root:is([data-theme="dark"], [data-theme="blue"]) .remote-menu-panel .mode-switch { border-color: var(--dark-surface-border-color); }
 :root:is([data-theme="dark"], [data-theme="blue"]) .theme-switch .mode-button:not(.active) {
   background: var(--theme-switch-button-bg);
   border-color: var(--dark-surface-border-color);
@@ -5569,10 +5571,10 @@ html.remote-modal-scroll-locked {
   box-shadow: var(--dark-control-rail-shadow);
 }
 
-:root:is([data-theme="dark"], [data-theme="blue"]) .remote-step-button,
-:root:is([data-theme="dark"], [data-theme="blue"]) .remote-reset-button,
+:root:is([data-theme="dark"], [data-theme="blue"]) .remote-step-button:not(:disabled),
+:root:is([data-theme="dark"], [data-theme="blue"]) .remote-reset-button:not(:disabled),
 :root:is([data-theme="dark"], [data-theme="blue"]) .remote-mute-button,
-:root:is([data-theme="dark"], [data-theme="blue"]) .audio-variant-button,
+:root:is([data-theme="dark"], [data-theme="blue"]) .audio-variant-button:not(.active),
 :root:is([data-theme="dark"], [data-theme="blue"]) .binding-accordion-toggle,
 :root:is([data-theme="dark"], [data-theme="blue"]) .binding-option,
 :root:is([data-theme="dark"], [data-theme="blue"]) .pool-config-empty,
@@ -5823,11 +5825,6 @@ html[data-remote-transport="internet-pending"] body {
   font-weight: 700;
 }
 .gatcha-login-notice[hidden] { display: none; }
-.gatcha-panel .primary-button:disabled {
-  background: var(--remote-secondary-button-disabled-bg);
-  color: var(--remote-secondary-button-disabled-color);
-  opacity: 1;
-}
 
 /* Touch controls keep their position on hover and press. */
 button:active { transform: none !important; }

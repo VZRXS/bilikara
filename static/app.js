@@ -1393,6 +1393,7 @@ function setLanguage(language) {
   announceStaticI18n();
   renderLanguageSwitch();
   render();
+  syncRemoteAccessRows();
   if (state.catalogAdvancedTool === "maintenance") {
     renderMaintenanceView();
   }
@@ -11100,6 +11101,7 @@ function setSharedSearchMessage(message, isError = false) {
   }
   elements.sharedSearchMessage.textContent = message || "";
   elements.sharedSearchMessage.classList.toggle("is-error", Boolean(isError));
+  elements.sharedSearchMessage.classList.remove("is-only-spoken");
 }
 
 function localizedCacheMessage(message, cacheStatus = "") {
@@ -11784,6 +11786,41 @@ function syncTopControlPopoverPositions() {
   });
 }
 
+// The phone access menu keeps its actions and the line for the App beside the
+// QR code, each on one line. On a narrow phone the code makes room for them;
+// what does not fit beside the smallest code takes a row of its own below.
+const remoteAccessQrSizes = [128, 160];
+function syncRemoteAccessRows() {
+  const content = document.getElementById("internet-remote-local-content");
+  const parts = content && [content.querySelector(".internet-remote-primary-actions"), document.getElementById("app-remote-hint")];
+  if (!parts?.every(part => part?.offsetWidth)) return;
+  // The longer label of a running refresh must not move the actions meanwhile.
+  if (document.getElementById("host-network-refresh")?.hasAttribute("aria-busy")) return;
+  const [smallest, largest] = remoteAccessQrSizes;
+  const room = content.clientWidth - (parseFloat(getComputedStyle(content).columnGap) || 0);
+  content.classList.add("is-measuring");
+  const widths = parts.map(part => Math.ceil(part.getBoundingClientRect().width));
+  content.classList.remove("is-measuring");
+  const actionsBelow = widths[0] > room - smallest;
+  // The line for the App comes after the actions, wherever they are.
+  const hintBelow = actionsBelow || widths[1] > room - smallest;
+  content.classList.toggle("is-actions-below", actionsBelow);
+  content.classList.toggle("is-hint-below", hintBelow);
+  // Beside three short lines the smallest code leaves the least room unused.
+  const column = actionsBelow ? room : Math.max(widths[0], hintBelow ? 0 : widths[1]);
+  content.closest(".remote-access-card").style.setProperty("--qr-size", `${Math.min(largest, Math.max(smallest, room - column))}px`);
+}
+
+if (typeof ResizeObserver === "function") {
+  // Neither changes its own size with the arrangement: the title row tells the
+  // width of the menu and its opening, the tool that it became available.
+  const remoteAccessRows = new ResizeObserver(syncRemoteAccessRows);
+  for (const node of [document.getElementById("internet-remote-summary")?.parentElement, document.getElementById("host-network-tools")]) {
+    if (node) remoteAccessRows.observe(node);
+  }
+}
+document.fonts?.addEventListener?.("loadingdone", syncRemoteAccessRows);
+
 function scheduleTopControlPopoverPositionSync() {
   if (state.topControlPopoverPositionFrame !== null) {
     return;
@@ -12115,6 +12152,7 @@ function renderRemoteAccess(remoteAccess) {
   document.querySelectorAll("[data-local-connection-label]").forEach(node => {
     setTextContent(node, t("remote.connectionCount", { count: localConnectedCount }));
   });
+  document.getElementById("internet-remote-summary")?.parentElement?.classList.toggle("is-active", localConnectedCount > 0);
 
   for (const link of [elements.remoteUrlLink, elements.remotePopoverUrlLink, elements.stageInviteUrl]) {
     if (!link) continue;
@@ -23850,6 +23888,8 @@ async function handleSharedSearchSubmit(event) {
     elements.sharedSearchResults.classList.remove("hidden");
   }
   setSharedSearchMessage(t("search.sharedSearching"));
+  // The button turns and outlines of the cards appear: the words are for screen readers.
+  elements.sharedSearchMessage?.classList.add("is-only-spoken");
   globalThis.BilikaraBrowseSearch?.wait(elements.sharedSearchResults, true);
   try {
     const page = await searchCatalog(query);

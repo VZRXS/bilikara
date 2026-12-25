@@ -196,10 +196,13 @@ test('Remote source pager keeps the range and total visible beside four arrows [
   const page = await open(t, chromium);
   const pager = page.locator('#remote-sources-uids-panel .result-pager:visible');
   await pager.waitFor({state: 'visible'});
-  for (const width of [393, 375, 374]) {
+  // The counts end where the cards end. Below 390px that leaves no room for the
+  // two outer arrows; the page number still reaches every page.
+  for (const width of [393, 390, 389, 375, 374]) {
     await page.setViewportSize({width, height: 844});
     const arrows = pager.locator('[data-page-action]:visible');
-    assert.equal(await arrows.count(), width < 375 ? 2 : 4);
+    assert.equal(await arrows.count(), width < 390 ? 2 : 4);
+    assert.equal(await pager.locator('input').isVisible(), true, 'the page number stays at ' + width);
     for (const arrow of await arrows.all()) {
       const box = await arrow.boundingBox();
       assert.deepEqual([box.width, box.height], [44, 44]);

@@ -1,6 +1,6 @@
 /* Reuse the shared menu, controls, floating dialog surface and modal backdrop. */
 .ktv-menu-content .settings-tool-button { justify-self:end;white-space:normal;overflow-wrap:anywhere; }
-.ktv-menu-content { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:4px 0 12px;min-width:0; }
+.ktv-menu-content { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding-top:4px;min-width:0; }
 .ktv-menu-content > * {grid-column:1/-1;}
 /* Under the row's title: the state in full, its help and one action. */
 .ktv-menu-device {display:flex;align-items:center;gap:var(--info-gap, 6px);min-width:0;min-height:44px;}
@@ -8,13 +8,21 @@
 .ktv-menu-content .ktv-menu-device > #ktv-room-status {flex:0 1 auto;min-width:0;}
 .ktv-menu-device > button {margin-inline-start:auto;}
 /* Output status and its delay mode belong to this casting group, not the drawer. */
-.ktv-menu-content > [data-media-output] {padding-top:12px;border-top:1px solid var(--line);}
+.ktv-menu-content > [data-media-output] {padding-top:12px;padding-bottom:8px;border-top:1px solid var(--line);}
+/* The 44px device row brings the room below it itself; what may follow does not. */
+.ktv-menu-content > #ktv-menu-recovery {padding-bottom:7px;}
+.ktv-menu-content > #ktv-menu-resume {margin-bottom:12px;}
+.ktv-menu-content .media-output-mode {margin-bottom:4px;}
+.ktv-menu-content .media-output-error {margin-bottom:8px;}
 .ktv-menu-content.hidden, .ktv-dialog [hidden] { display:none!important; }
 .ktv-menu-device > .info-trigger-wrap {flex:none;}
 .ktv-menu-content [hidden] {display:none!important;}
 .ktv-menu-content p, .ktv-dialog p {margin:0;color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);overflow-wrap:anywhere;}
 :root .ktv-menu-content button:not(.settings-tool-button):not(.remote-info-button), :root .ktv-dialog .ktv-actions button:not(.settings-tool-button), :root #ktv-submit-url {min-height:44px;height:auto;font-size:var(--text-body);font-weight:400;border-radius:14px;padding:10px 14px;white-space:normal;}
-.ktv-dialog {width:min(440px,calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));box-sizing:border-box;}
+/* The dialog's own gap spaces its parts, and its inset ends the last one. */
+.history-export-dialog.ktv-dialog [role="status"]:not(.app-toast) {margin:0;}
+.ktv-dialog #ktv-rescan {margin-bottom:0;}
+.ktv-dialog {width:min(440px,calc(100% - 28px - env(safe-area-inset-left) - env(safe-area-inset-right)));box-sizing:border-box;}
 .ktv-dialog[open] {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--panel-header-content-gap);}
 #ktv-invitation:not([hidden]) {display:grid;gap:var(--panel-header-content-gap);}
 #ktv-invitation > p {color:var(--ink);font-size:var(--text-body);line-height:var(--text-body-line);}
@@ -23,7 +31,8 @@
 .ktv-dialog-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-height:32px;}
 .ktv-dialog-head h2 {margin:0;font-size:var(--text-title);line-height:var(--text-title-line);min-width:0;overflow-wrap:anywhere;}
 .ktv-dialog-heading {display:flex;align-items:flex-start;gap:8px;min-width:0;}
-.ktv-dialog-heading .info-trigger-wrap {align-self:flex-start;transform:translateY(calc(12px - 50%));}
+/* As high as the close control: a larger touch target adds no room below. */
+.ktv-dialog-heading .info-trigger-wrap {align-self:flex-start;height:32px;transform:translateY(calc(12px - 50%));}
 #ktv-transport-info > span {display:block;}
 #ktv-transport-info > span + span {margin-top:8px;}
 :root .ktv-dialog .ktv-close {box-sizing:border-box;display:grid;place-items:center;flex:0 0 32px;width:32px;min-width:32px;max-width:32px;height:32px;min-height:32px;max-height:32px;margin-top:-4px;margin-right:-4px;padding:0;border-radius:50%;}

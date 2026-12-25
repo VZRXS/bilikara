@@ -18,7 +18,9 @@ owner. Client sheets add only the variants listed here.
 | Field and action focus | `static/ui-surfaces.css`, field shells | Each wrapped field delegates to its shell, which draws the line once. |
 | Setting switches | `static/ui-surfaces.css`, `static/native-switch.js` | The external-screen switch, a button, shares track and thumb. On iOS 17.4 and later the script marks the page and the system switch takes the place of the drawn one; layout must not assume the drawn width. |
 | Help buttons and bubbles | `static/ui-surfaces.css`, `static/help-text.js`, `static/styles.css`, `static/remote.css`, `static/app.js` | `--info-gap` and the targets are shared; each client positions its own bubble from the icon. Host adds hover for a fine pointer. `tests/info_buttons_browser.test.mjs` checks every client. |
+| Room above and below rows | The sheet of each card | A row that is 44px high for touch brings its own room, so its card gives up as much padding. `tests/card_room_browser.test.mjs` measures the cards of both clients; add a new card or a new hidden state there. |
 | Dialog headers and close icons | `static/ui-surfaces.css` | Header actions, rating, gacha scope tabs and close icons share one title axis and `--panel-header-content-gap`. |
+| Width of dialogs on phones | `static/host-layout.css`, `--remote-modal-inset-*` in `static/remote.css` | 14px from both sides of the screen. `static/ui-surfaces.css` lifts the limit that browsers set for a modal `dialog`. `tests/card_room_browser.test.mjs` measures both clients. |
 | Toast | `static/ui-surfaces.css` | Up to 75% of the viewport and 16px from each edge; short messages stay compact. Client sheets set only the stacking layer; `static/host-layout.css` lifts it above the phone dock and keyboard. |
 
 ## Request
@@ -29,7 +31,7 @@ owner. Client sheets add only the variants listed here.
 | Grid gaps | `static/ui-surfaces.css` | Song and compact gaps with scoped desktop values. Client sheets only read the tokens. |
 | Song-grid columns | `static/styles.css` | The measured two-column admission alone allows the narrower minimum. |
 | Song-card rows | `static/ui-surfaces.css` | Equal cover, title and metadata rows, also without an owner name. |
-| Page capacity, pager and scroll inset | `static/result-pagination.js`, `static/styles.css` | Native panels fit measured rows; Remote uses fixed document budgets. The 4px scroll inset is decided at the uninset width and cannot feed back into the decision. |
+| Page capacity, pager and scroll inset | `static/result-pagination.js`, `static/styles.css` | Native panels fit measured rows; Remote uses fixed document budgets. The 4px scroll inset is decided at the uninset width and cannot feed back into the decision. The pager's parts look the same on the phone Host and the Remote; from 375 to 460px the Remote's pager reaches 14px into the panel gutters. `tests/source_pagination_browser.test.mjs` compares them. |
 | Gesture ownership | `static/result-pagination.js`, `static/subtab-swipe.js` | The pager owns its whole viewport; the resolver handles the rest of the active leaf. Host and Remote adapters commit the route. |
 | Short landscape scrolling | `static/host-layout.css`, `static/result-pagination.js`, `static/source-removal.js` | See [whole-panel scrolling](../shared-host-ui.md#short-landscape-request). |
 | Category strip position | `static/catalog-categories.js` (`revealStrip`) | Entering or switching a category scrolls the strip once; other renders restore the reader's own position, and reader input ends a reveal where it stopped. |

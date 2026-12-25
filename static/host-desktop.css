@@ -20,9 +20,11 @@
   grid-template-columns: var(--queue-badge-column-width) var(--song-cover-width) minmax(0, 1fr);
   align-items: center;
   min-height: 0;
-  padding: 8px 8px 8px 10px;
+  --row-divider-end: 14px;
+  padding: 10px 14px 10px 10px;
   border-radius: 14px;
 }
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .song-item:first-child { padding-top: 0; }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) :is(.song-cover, .queue-current-cover) {
   display: block;
   position: relative;

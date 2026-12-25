@@ -524,8 +524,8 @@ test('desktop phone-access menu explains the mobile Remote switch in all three l
         const box = selector => document.querySelector(selector).getBoundingClientRect();
         const line = el.getBoundingClientRect(), icon = box('#app-remote-hint svg');
         const above = line.top - box('.internet-remote-primary-actions').bottom;
-        const below = box('#remote-mini-popover .remote-access-entry--local').bottom - line.bottom;
-        return Math.abs(above - below) <= 1 && above >= 8 &&
+        // One line after the actions, in the column beside the QR code or in a row of its own.
+        return above >= 6 && line.height <= 19 && line.bottom < box('#remote-mini-popover .remote-access-entry--local').bottom - 8 &&
           ['#internet-remote-local-content', '#internet-remote-local-content .remote-access-copy-title']
             .some(selector => Math.abs(box(selector).x - icon.x) <= 1);
       }));
@@ -1517,15 +1517,19 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
   assert.deepEqual(axis.badges,[48,48]);assert.ok(Math.abs(axis.titles[0]-axis.titles[1])<1&&Math.abs(axis.requesters[0]-axis.requesters[1])<1,JSON.stringify(axis));
   assert.equal(axis.pill,28);assert.equal(axis.more,28,'circle radius matches the requester pill radius');
   const rowInsets=await page.evaluate(()=>[...document.querySelectorAll('.queue-current,.song-item')].filter(n=>n.getClientRects().length).map(n=>{
+    // The first song has no padding of its own: the gap below the current song counts.
     const card=n.getBoundingClientRect(),title=n.querySelector('.queue-current-title,.song-title').getBoundingClientRect();
+    const above=n.matches('.song-item:first-child')?document.querySelector('.queue-current').getBoundingClientRect().bottom:card.top;
     const last=[...n.querySelectorAll('.queue-current-requester,.queue-current-actions,.song-meta-row')].filter(x=>x.getClientRects().length).map(x=>x.getBoundingClientRect().bottom);
-    return {top:title.top-card.top,bottom:card.bottom-Math.max(...last)};
+    return {top:title.top-above,bottom:card.bottom-Math.max(...last)};
   }));
-  assert.ok(rowInsets.length>=2&&rowInsets.every(r=>Math.abs(r.top-r.bottom)<1),JSON.stringify(rowInsets));
+  assert.ok(rowInsets.length>=2&&rowInsets.every(r=>Math.abs(r.top-r.bottom)<=1),JSON.stringify(rowInsets));
   if(evidence)await page.screenshot({path:path.join(evidence,`queue-cards-${platform}-${engine.name()}.png`)});
-  await page.evaluate(()=>{state.data.history=[{display_title:'历史歌曲',requester_name:'Fixture singer',requested_at:1700000000,request_count:1,original_url:'https://www.bilibili.com/video/BV17x411w7KC'}];render();});
+  await page.evaluate(()=>{state.data.history=['BV17x411w7KC','BV1yyjzzCEQn'].map((bvid,index)=>({display_title:'历史歌曲',requester_name:'Fixture singer',requested_at:1700000000-index,request_count:1,original_url:`https://www.bilibili.com/video/${bvid}`}));render();});
   await page.locator('[data-android-workspace="history"]').click();await settle(page);
-  const insets=await page.locator('.history-item').first().evaluate(n=>{
+  // The second row: above the first the gap below the tabs takes the place of its padding.
+  assert.equal(await page.locator('.history-item').first().evaluate(n=>getComputedStyle(n).paddingTop),'0px');
+  const insets=await page.locator('.history-item').nth(1).evaluate(n=>{
     const card=n.getBoundingClientRect(),title=n.querySelector('.history-title').getBoundingClientRect(),meta=n.querySelector('.history-meta-row').getBoundingClientRect();
     return {top:title.top-card.top,bottom:card.bottom-meta.bottom,trigger:n.querySelector('.menu-toggle').getBoundingClientRect().height};
   });

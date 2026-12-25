@@ -1077,6 +1077,94 @@ for (const engine of [chromium,webkit]) test(engine.name()+' source detail reser
   assert.equal(heading.after,'request.sources.favorites',JSON.stringify(heading));
 });
 
+// The phone Host and the Remote draw one pager. Only the frame around it
+// differs: a bounded panel above the dock, a panel in the scrolling document.
+const pagerParts=node=>{
+  const px=value=>Math.round(value*2)/2,box=part=>part.getBoundingClientRect();
+  const controls=node.querySelector('.result-pager-controls'),origin=box(controls),slot=box(node);
+  const line=document.createElement('i');line.style.color='var(--line)';node.append(line);
+  const lineColor=getComputedStyle(line).color;line.remove();
+  const parts={},shown=part=>part.getClientRects().length>0;
+  for(const [name,selector] of Object.entries({range:'.result-pager-count',items:'.result-pager-items-total',first:'[data-page-action="first"]',
+    previous:'[data-page-action="previous"]',number:'[data-page-input]',pages:'.result-pager-total',next:'[data-page-action="next"]',last:'[data-page-action="last"]'})){
+    const part=node.querySelector(selector);
+    if(!shown(part)){parts[name]='hidden';continue;}
+    const style=getComputedStyle(part),rect=box(part);
+    parts[name]={size:[px(rect.width),px(rect.height)],top:px(rect.top-slot.top),
+      text:[style.fontFamily,style.fontSize,style.fontWeight,style.lineHeight,style.textAlign],color:style.color,opacity:style.opacity,
+      padding:style.padding,radius:style.borderRadius,border:[style.borderTopWidth,style.borderTopStyle]};
+    // The side columns take what the panel leaves; the controls keep their places.
+    if(controls.contains(part))parts[name].left=px(rect.left-origin.left);
+    else parts[name].size.shift();
+  }
+  const clipped=['.result-pager-count','.result-pager-items-total'].filter(selector=>{const part=node.querySelector(selector);return part.scrollWidth>part.clientWidth;});
+  const panel=node.closest('.request-mode-panel,.source-mode-panel,.request-panel');
+  const last=[...node.querySelectorAll('[data-page-action]')].find(shown);
+  const cards=[...document.querySelectorAll('.search-result-item')].filter(card=>shown(card)&&!card.closest('.result-page-preview')).map(box);
+  const range=box(node.querySelector('.result-pager-count')),items=box(node.querySelector('.result-pager-items-total'));
+  return {parts,clipped,pageSize:node.dataset.pageSize,slot:slot.height,
+    edges:[range.left-Math.min(...cards.map(card=>card.left)),items.right-Math.max(...cards.map(card=>card.right))],
+    centered:Math.abs((origin.left+origin.right-slot.left-slot.right)/2),
+    below:box(panel).bottom-parseFloat(getComputedStyle(panel).borderBottomWidth)-box(last).bottom,
+    fieldLine:[getComputedStyle(node.querySelector('[data-page-input]')).borderTopColor,lineColor]};
+};
+for(const engine of [chromium,webkit])test(`${engine.name()} the pager's parts look the same on the phone Host and on the Remote`,{
+  skip:process.platform!=='linux',timeout:120000,
+},async t=>{
+  const clients=[];
+  for(const client of ['android','remote']){
+    const {page}=await open(t,client,engine),remote=client==='remote';
+    await page.evaluate(()=>{fetchState=async()=>{};state.eventSource?.close();});
+    if(!remote)await page.locator('[data-android-page="request"]').click();
+    await page.locator(`[${remote?'data-remote-request-view':'data-request-view'}="sources"]`).click();
+    await page.locator(remote?'#sources-follow-grid [data-uid="42"]':'#follow-up-grid [data-uid="42"]').click();
+    await page.locator(remote?'#sources-follow-results .search-result-item':'#follow-song-results .search-result-item').first().waitFor();
+    clients.push({client,page,pager:page.locator('.result-pager:visible')});
+  }
+  // An arrow answers a press before the page turns.
+  for(const {client,page,pager} of clients){
+    const arrow=pager.locator('[data-page-action="next"]');
+    await arrow.evaluate(node=>node.scrollIntoView({block:'center'}));await settlePager(page);
+    const {x,y,width,height}=await arrow.boundingBox();
+    const fill=()=>arrow.evaluate(node=>getComputedStyle(node).backgroundColor),rest=await fill();
+    await page.mouse.move(x+width/2,y+height/2);await page.mouse.down();
+    await waitFor(async()=>await fill()!==rest,`${client}: a pressed arrow`);
+    await page.mouse.move(2,2);await page.mouse.up();await arrow.evaluate(node=>node.blur());
+  }
+  for(const width of [360,375,390,428,440])for(const number of [1,101]){
+    const [host,remote]=await Promise.all(clients.map(async({page,pager})=>{
+      // Too low for the Host's three rows at 390px: a page that scrolls ends at the same edge.
+      await page.setViewportSize({width,height:width===390?800:844});
+      const settled=()=>waitFor(async()=>await pager.getAttribute('aria-busy')==='false','a settled pager');
+      await settlePager(page);await settled();
+      if(await pager.getAttribute('data-page')!==String(number)){
+        const input=pager.locator('[data-page-input]');await input.fill(String(number));await input.press('Enter');
+        await waitFor(async()=>await pager.getAttribute('data-page')===String(number),`page ${number}`);
+      }
+      // The dots of a page turn leave before the number is back.
+      await waitFor(()=>pager.evaluate(node=>!node.classList.contains('is-interacting')&&!node.contains(document.activeElement)),'a pager at rest');
+      await settled();await settlePager(page);
+      return pager.evaluate(pagerParts);
+    }));
+    const at=`${width}px, page ${number}: `+JSON.stringify({host,remote});
+    assert.equal(host.pageSize,'6',at);assert.equal(remote.pageSize,'6',at);
+    // The Remote's panel has an inset of its own, so its outer arrows leave a little sooner.
+    if(width===375)for(const name of ['first','last']){assert.notEqual(host.parts[name],'hidden',at);assert.equal(remote.parts[name],'hidden',at);}
+    else assert.deepEqual(host.parts,remote.parts,at);
+    for(const sample of [host,remote]){
+      assert.equal(sample.slot,52,at);
+      assert.deepEqual(sample.parts.number.border,['1px','solid'],at);
+      assert.equal(sample.fieldLine[0],sample.fieldLine[1],'the number stands in a field with the line of the theme: '+at);
+      assert.equal(sample.parts.previous.opacity,number===1?'0.3':'1',at);
+      assert.equal(sample.parts.first==='hidden',width<(sample===remote?390:375),at);
+      assert.ok(sample.edges.every(edge=>Math.abs(edge)<=1),'the counts end where the cards end: '+at);
+      assert.ok(sample.centered<=1&&Math.abs(sample.below-8)<=1,at);
+      // Only a range of three digits beside four arrows may be cut on a narrow pager.
+      if(number===1||width>=428||(sample===host&&width===390))assert.deepEqual(sample.clipped,[],'both counts are readable: '+at);
+    }
+  }
+});
+
 // A failed read says nothing about what the catalog holds.
 for(const client of ['desktop','remote'])test(`${client} categories and names say that a read failed instead of that nothing was found`,{
   skip:process.platform!=='linux',timeout:60000,

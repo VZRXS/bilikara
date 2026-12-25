@@ -22,7 +22,7 @@
 }
 @media (max-width: 800px) {
   :root:is([data-host-platform="android"], [data-host-platform="ios"]) body:not(.is-presentation-control-host):not(.is-presentation-stage-only) #player-fullscreen-remote-popover .remote-access-card { grid-template-columns: minmax(0, 1fr); }
-  :root:is([data-host-platform="android"], [data-host-platform="ios"]) body:not(.is-presentation-control-host):not(.is-presentation-stage-only) #player-fullscreen-remote-popover .remote-access-entry--local { padding-right: 0; padding-bottom: 12px; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"]) body:not(.is-presentation-control-host):not(.is-presentation-stage-only) #player-fullscreen-remote-popover .remote-access-card:not(.is-local-only-preview) .remote-access-entry--local { padding-right: 0; padding-bottom: 12px; }
   :root:is([data-host-platform="android"], [data-host-platform="ios"]) body:not(.is-presentation-control-host):not(.is-presentation-stage-only) #player-fullscreen-remote-popover .remote-access-entry--public { padding-left: 0; padding-top: 12px; border-left: 0; border-top: 1px solid var(--line); }
 }
 .remote-access-popover {
@@ -67,7 +67,7 @@
 
 .remote-access-card:is(.is-local-only-preview, .is-management-layout)
   .remote-access-entry-content {
-  grid-template-columns: 160px minmax(0, 1fr);
+  grid-template-columns: var(--qr-size, 160px) minmax(0, 1fr);
   align-items: center;
   justify-items: stretch;
   gap: 14px;
@@ -78,8 +78,10 @@
   justify-self: start;
 }
 
+/* Nothing follows it: the card's own padding ends it. */
 .remote-access-card.is-local-only-preview .remote-access-entry--local {
   padding-right: 0;
+  padding-bottom: 0;
 }
 
 .remote-access-card > :is(.internet-remote-divider, .presentation-output-remote-divider) {
@@ -227,8 +229,8 @@
 
 .remote-access-qr {
   display: grid;
-  width: 160px;
-  height: 160px;
+  width: var(--qr-size, 160px);
+  height: var(--qr-size, 160px);
   box-sizing: border-box;
   padding: var(--qr-frame-padding);
   place-items: center;
@@ -372,7 +374,6 @@
 }
 
 @media (max-width: 430px) {
-  html[data-host-layout="portrait"] .remote-access-card.is-management-layout { padding-inline: 14px; }
   .remote-access-card {
     grid-template-columns: minmax(0, 1fr);
   }

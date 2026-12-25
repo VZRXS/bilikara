@@ -767,7 +767,9 @@ for (const engine of [chromium,webkit]) test(engine.name() + ' phone access and 
       assert.ok(box.overflow<=1 && box.scrollers<=1,evidence);
       assert.deepEqual(box.actions,[],evidence);
       if(id==='remote-mini-popover'){
-        assert.deepEqual(box.qr,[160,160]);
+        // The code gives up to 32px to the texts beside it (syncRemoteAccessRows); the
+        // next test measures how much.
+        assert.ok(box.qr[0]===box.qr[1]&&box.qr[0]>=128&&box.qr[0]<=160,evidence);
         if(height<=568) assert.equal(box.scrollers,1,evidence);
       }
       await page.keyboard.press('Escape');
@@ -781,7 +783,7 @@ for (const [engine,platform] of [[chromium,'desktop'],[chromium,'android'],[webk
     const {page}=await open(t,engine,platform);
     const touch=platform!=='desktop';
     const target=touch?44:32;
-    const help=page.locator('.internet-remote-field-heading button');
+    const help=page.locator('.internet-remote-public-info button');
     await page.click('#remote-mini-trigger');
     if (!await page.isVisible('#internet-remote-password')) await page.click('#internet-remote-disclosure');
     for(const width of touch?[320,360,375,390,430]:[700,1280]){
@@ -795,42 +797,78 @@ for (const [engine,platform] of [[chromium,'desktop'],[chromium,'android'],[webk
           const heading=box('#internet-remote-public-row'), action=box('#internet-remote-restart');
           const password=box('#internet-remote-password'),duration=box('#internet-remote-duration');
           const a=box('[for="internet-remote-password"]'), b=box('[for="internet-remote-duration"]');
-          const hit=box('.internet-remote-field-heading button'),glyph=box('.internet-remote-field-heading .contextual-info-glyph');
-          const hint=box('#app-remote-hint'),icon=box('#app-remote-hint svg');
-          const local=box('#remote-mini-popover .remote-access-entry--local');
-          const card=document.querySelector('#remote-mini-popover .remote-access-card');
-          const text=selector=>{const range=new Range();range.selectNodeContents(document.querySelector(selector));return range.getBoundingClientRect();};
-          return {axes:[center(a)-center(b), center(b)-center(glyph),password.top-duration.top,password.bottom-duration.bottom,
+          const hint=box('#app-remote-hint'),icon=box('#app-remote-hint svg'),qr=box('#remote-mini-popover .remote-access-qr');
+          const card=document.querySelector('#remote-mini-popover .remote-access-card'),panel=card.getBoundingClientRect();
+          const local=box('#remote-mini-popover .remote-access-entry--local'),line=box('#remote-mini-popover .remote-access-entry--public').top;
+          const content=document.querySelector('#internet-remote-local-content'),below=name=>content.classList.contains(name);
+          const pictures=[...card.querySelectorAll('.remote-access-heading .presentation-device-icon')].map(node=>node.getBoundingClientRect());
+          const titles=['#internet-remote-summary','#internet-remote-disclosure .remote-access-title'].map(selector=>{
+            const r=box(selector),style=getComputedStyle(document.querySelector(selector));return {left:r.left,center:center(r),font:style.fontSize+' '+style.fontWeight};});
+          const actions=[...document.querySelectorAll('#internet-remote-local-content .internet-remote-primary-actions button')].map(node=>node.getBoundingClientRect());
+          const wide=rects=>Math.max(...rects.map(r=>r.right))-Math.min(...rects.map(r=>r.left)),room=content.getBoundingClientRect().width-14;
+          const hintParts=[...document.querySelectorAll('#app-remote-hint > *')].map(node=>node.getBoundingClientRect());
+          const targets=[...card.querySelectorAll('button')].filter(node=>node.getClientRects().length&&!node.disabled).map(node=>{
+            const r=node.getBoundingClientRect(),extra=getComputedStyle(node,'::after');
+            const more=extra.content!=='none'&&extra.position==='absolute'?Math.max(0,(parseFloat(extra.height)-r.height)/2):0;
+            return {name:node.id||node.getAttribute('aria-describedby'),left:r.left,right:r.right,top:r.top-more,bottom:r.bottom+more};
+          });
+          const clash=targets.flatMap((x,i)=>targets.slice(i+1).filter(y=>Math.min(x.right,y.right)-Math.max(x.left,y.left)>.5
+            &&Math.min(x.bottom,y.bottom)-Math.max(x.top,y.top)>.5).map(y=>[x.name,y.name]));
+          return {axes:[center(a)-center(b),a.left-password.left,b.left-duration.left,password.top-duration.top,password.bottom-duration.bottom,
             box('#internet-remote-regenerate').y-password.y,center(icon)-center(box('#app-remote-hint .contextual-info-glyph'))],
-            red:[box('#remote-mini-popover .remote-access-qr').top-text('#internet-remote-summary').bottom,
-              text('[for="internet-remote-password"]').top-text('#internet-remote-disclosure .remote-access-title').bottom],
-            blue:[box('#remote-popover-copy-link').y-box('#remote-popover-url-hint').bottom,icon.y-box('.internet-remote-primary-actions').bottom],
-            gap:password.y-a.bottom, top:b.y-heading.bottom, line:b.height, shift:action.y-heading.bottom,
-            hit:[hit.width,hit.height],clear:hit.y>=heading.bottom && hit.bottom<=duration.top+.05,
-            nameTarget:box('#app-remote-hint button').width,overflow:card.scrollWidth-card.clientWidth,
-            above:hint.y-box('.internet-remote-primary-actions').bottom,below:local.bottom-hint.bottom};
+            pictures:pictures.map(r=>[r.width,r.height]),titles:titles.map((title,i)=>[title.left-pictures[i].right,title.center-center(pictures[i])]),fonts:titles.map(title=>title.font),
+            inset:[pictures[0].left-panel.left-card.clientLeft,pictures[0].top-panel.top-card.clientTop,pictures[1].top-line-1,
+              panel.bottom-card.clientTop-action.bottom,password.left-panel.left-card.clientLeft],
+            below:[qr.top-pictures[0].bottom,a.top+2-pictures[1].bottom],column:box('.remote-access-copy-title').top-qr.top,
+            room,qr:[qr.width,qr.height],actions:{below:below('is-actions-below'),wide:wide(actions),oneRow:Math.abs(actions[0].y-actions.at(-1).y),left:actions[0].left-(below('is-actions-below')?qr.left:qr.right+14)},
+            hint:{below:below('is-hint-below'),wide:wide(hintParts),left:icon.left-(below('is-hint-below')?qr.left:qr.right+14),lines:hint.height,
+              after:hint.y-Math.max(...actions.map(r=>r.bottom)),afterQr:hint.y-qr.bottom,foot:hint.bottom-qr.bottom,rest:local.bottom-hint.bottom},
+            gap:password.y-a.bottom,action:action.y-password.bottom,
+            hit:[box('.internet-remote-public-info button').width,box('.internet-remote-public-info button').height],clash,
+            nameTarget:[box('#app-remote-hint button').width,box('#app-remote-hint button').height],overflow:card.scrollWidth-card.clientWidth};
         });
-        const detail=JSON.stringify({language,width,result});
+        const detail=JSON.stringify({language,width,result}),near=(value,wanted)=>assert.ok(Math.abs(value-wanted)<=1,wanted+': '+detail);
         assert.ok(result.axes.every(n=>Math.abs(n)<=1),detail);
         assert.deepEqual(result.hit,[target,target],detail);
-        assert.equal(result.nameTarget,target,detail);
-        assert.ok(result.clear && result.overflow<=1 && Math.abs(result.above-result.below)<=1,detail);
-        if(language==='zh'){
-          assert.ok(Math.abs(result.red[0]-result.red[1])<=1,detail);
-          assert.ok(Math.abs(result.blue[0]-9)<=1&&Math.abs(result.blue[0]-result.blue[1])<=1,detail);
-          assert.ok(Math.abs(result.gap-7)<=1,detail);
-          assert.ok(Math.abs(result.shift-(result.top+result.line+7+44+12))<=1,detail);
-        }
+        assert.deepEqual(result.nameTarget,[target,target],detail);
+        assert.deepEqual(result.clash,[],'every target has its own place: '+detail);
+        assert.ok(result.overflow<=1,detail);
+        // The title rows of the cast menu and of the Remote's menu.
+        assert.deepEqual(result.pictures,[[36,36],[36,36]],detail);
+        assert.deepEqual(result.fonts,['16px 700','16px 700'],detail);
+        for(const [gap,level] of result.titles){near(gap,12);near(level,0);}
+        const inset=touch?14:20;
+        for(const value of result.inset) near(value,inset);
+        for(const value of result.below) near(value,12);
+        near(result.gap,7); near(result.action,12); near(result.column,0);
+        // Beside the QR code, which gives up to 32px for it; a row of its own only
+        // for what is too long beside the smallest code.
+        near(result.actions.oneRow,0); near(result.actions.left,0); near(result.hint.left,0);
+        assert.equal(result.actions.below,result.actions.wide>result.room-128+.5,detail);
+        assert.equal(result.hint.below,result.actions.below||result.hint.wide>result.room-128+.5,detail);
+        assert.equal(result.qr[0],result.qr[1],detail);
+        const column=result.actions.below?Infinity:Math.max(result.actions.wide,result.hint.below?0:result.hint.wide);
+        near(result.qr[0],Math.min(160,Math.max(128,result.room-column)));
+        if(language==='zh'&&width>=360) assert.equal(result.hint.below,false,'nothing stands below the code: '+detail);
+        // Only the long name at 320px is wider than the whole menu.
+        assert.equal(result.hint.lines,width===320&&language==='en'?32:18,'the line for the App keeps to one line: '+detail);
+        assert.ok(result.hint.after>=6,detail);
+        if(result.hint.below) assert.ok(result.hint.afterQr>=13,detail);
+        else assert.ok(result.hint.foot>=-1&&result.hint.foot<=20,detail);
+        near(result.hint.rest,inset+1);
       }
     }
     await page.fill('#internet-remote-password','123456');
-    for(const selector of ['#internet-remote-regenerate','.internet-remote-field-heading button','#internet-remote-duration']){
+    for(const selector of ['#internet-remote-regenerate','#internet-remote-duration']){
       await page.keyboard.press('Tab');
       assert.ok(await page.locator(selector).evaluate(el=>el===document.activeElement && el.matches(':focus-visible')));
     }
-    await page.keyboard.press('Shift+Tab');
+    // The section's help also explains the lifetime, and the field names it.
+    assert.equal(await page.locator('#internet-remote-duration').getAttribute('aria-describedby'),await help.getAttribute('aria-describedby'));
+    await help.focus();
     await page.keyboard.press('Enter');
     assert.equal(await help.getAttribute('aria-expanded'),'true');
+    assert.deepEqual(await page.locator('#internet-remote-public-description strong').allTextContents(),['用途：','接続：','有効時間：']);
     await page.keyboard.press('Escape');
     assert.equal(await help.getAttribute('aria-expanded'),'false');
     if(touch){

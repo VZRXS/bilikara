@@ -20,8 +20,9 @@
 .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 12px; }
 html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-body { padding: 0 14px 8px; }
 @media (hover: none), (pointer: coarse) {
-  /* The 44px targets of the tools bring the room around them. */
-  html .topbar .presentation-output-panel .cast-heading { padding-bottom: 0; }
+  /* The 44px targets of the tools bring the room around them. Without tools the
+     state line ends the section and keeps its own. */
+  .topbar .cast-settings:not(.is-idle) .cast-heading { padding-bottom: 0; }
   .cast-menu-tools { gap: 0 8px; }
   .cast-menu-body > .media-output-card:not(.is-empty) { margin-top: 5px; }
 }
@@ -34,7 +35,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-pipeline-row:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; min-height: 44px; }
 .cast-pipeline-row > [hidden] { display: none; }
 .cast-pipeline-label { flex: 1 1 0; min-width: 88px; color: var(--muted); font-size: var(--text-caption); font-weight: 700; }
-.cast-pipeline-row > .media-output-pipeline-check { flex: 1 0 100%; }
+/* The result ends its row and needs the room that the button brings itself. */
+.cast-pipeline-row > .media-output-pipeline-check { flex: 1 0 100%; padding-bottom: 10px; }
 .cast-dim-cover { width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0; background: #000; color: #8a8a8a; }
 .cast-dim-cover[open] { display: grid; place-items: center; }
 .cast-dim-cover::backdrop { background: #000; }
@@ -51,7 +53,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 #cast-modal {
   --cast-top-inset: max(12px, env(safe-area-inset-top, 0px));
   --cast-bottom-inset: max(12px, calc(env(safe-area-inset-bottom, 0px) + 12px), calc(var(--mobile-dock-height, 0px) + 12px), calc(var(--mobile-ime-height, 0px) + 12px));
-  padding: var(--cast-top-inset) max(12px, env(safe-area-inset-right, 0px)) var(--cast-bottom-inset) max(12px, env(safe-area-inset-left, 0px));
+  padding: var(--cast-top-inset) max(14px, env(safe-area-inset-right, 0px)) var(--cast-bottom-inset) max(14px, env(safe-area-inset-left, 0px));
   overflow: hidden;
 }
 #cast-modal .cast-card {
@@ -83,7 +85,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   /* Reaches into the inset below, where a closed last row ends. */
   margin-bottom: -12px; padding-bottom: 12px;
 }
-#cast-input-step, #cast-authorization-step { display: grid; gap: 14px; }
+#cast-input-step { display: grid; gap: 14px; }
+/* An output group with nothing to say leaves no gap below the room. */
+#cast-media-controls > .media-output-card:not(.is-empty) { margin-top: 14px; }
 #cast-modal p { margin: 0; color: var(--muted); font-size: var(--text-help); line-height: var(--text-help-line); overflow-wrap: anywhere; }
 .cast-room-line { display: flex; flex-wrap:wrap; justify-content: space-between; align-items: center; gap: 12px; }
 .cast-room-line strong { min-width: 0; overflow-wrap: anywhere; font-size: var(--text-body); line-height: var(--text-body-line); }
@@ -123,8 +127,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-receivers > .cast-room-line {min-height:32px;flex-wrap:nowrap;}
 .cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:var(--text-help);line-height:var(--text-help-line);font-weight:400;color:var(--muted);text-align:start;}
 .cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
-/* The actions of the list are pills of one size, in line at its right edge. */
-#cast-modal :is(#cast-discover, [data-cast-connect], [data-cast-gated-scan]) {flex:none;margin:0;margin-inline-start:auto;}
+/* The actions of the list are pills of one size, at its right edge and in the
+   middle of their row, not raised to the first line of a title. */
+#cast-modal :is(#cast-discover, [data-cast-connect], [data-cast-gated-scan], [data-cast-notice], [data-cast-compatibility-test]) {flex:none;margin:0;margin-inline-start:auto;}
 #cast-devices {display:grid;min-width:0;}
 #cast-devices:empty {display:none;}
 .cast-receivers h3, #ktv-host-heading, .cast-device h4 {margin:0;min-width:0;font-size:var(--text-body);line-height:var(--text-body-line);overflow-wrap:anywhere;}

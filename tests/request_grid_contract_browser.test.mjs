@@ -221,6 +221,23 @@ for (const client of ['host', 'remote']) {
   });
 }
 
+test('the path beside Back stands in its middle on the phone Host and on the Remote', {skip: !linux, timeout: 60000}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const client of ['host', 'remote']) {
+    const {page, errors} = await openSession(t, browser, {kind: client === 'host' ? 'alpha' : 'desktop', viewport: [390, 844], touch: true, remote: client === 'remote'});
+    await visit(page, pages['name-results'][client].slice(0, 4));
+    const offset = await page.evaluate(() => {
+      const path = [...document.querySelectorAll('.tag-browser-current')].find(node => node.getClientRects().length), range = document.createRange();
+      range.selectNodeContents(path);
+      const text = range.getBoundingClientRect(), back = path.parentElement.querySelector('.tag-browser-back').getBoundingClientRect();
+      return Math.abs(text.top + text.bottom - back.top - back.bottom) / 2;
+    });
+    assert.ok(offset <= 1, `${client} ${offset}`);
+    assert.deepEqual(errors, []);
+  }
+});
+
 for (const engine of [chromium, webkit]) test(`${engine.name()} Discover long list stays still until user scrolls to append`, {
   skip: !linux, timeout: 90000,
 }, async t => {
@@ -567,6 +584,55 @@ for (const engine of engines) for (const layout of heightLayouts) {
       assert.ok(grid.titles.some(title => title.owner) && grid.titles.some(title => !title.owner), `${name}: the page mixes owner and missing-owner cards`);
       assert.ok(grid.titles.every(title => songs.some(song => song.title === title.text)), `${name}: every card keeps its complete title text`);
       assert.equal(new Set(grid.titles.map(title => title.h)).size, 1, `${name}: one title box height, not ${JSON.stringify(grid.titles.map(title => title.h))}`);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  });
+}
+
+for (const engine of engines) {
+  test(`${engine.name()} song cards have one title box and text inset on the phone Host and on the Remote`, {skip: !linux, timeout: 120000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    for (const [client, layout] of [['host', {kind: 'alpha', viewport: [393, 852], touch: true}], ['remote', {kind: 'desktop', viewport: [393, 844], touch: true, remote: true}]]) {
+      const {page, errors} = await openSession(t, browser, layout);
+      await visit(page, pages['search-results'][client]);
+      const card = await page.locator('#shared-search-results .search-result-item').first().evaluate(node => {
+        const title = node.querySelector('.search-result-title'), text = title.getBoundingClientRect(), box = node.getBoundingClientRect(), style = getComputedStyle(title);
+        const view = node.closest('.result-page-viewport');
+        return {height: text.height, lines: 2 * parseFloat(style.lineHeight), font: style.fontSize, room: view ? view.scrollHeight - view.clientHeight : 0,
+          left: text.left - box.left - node.clientLeft, right: box.right - node.clientLeft - text.right};
+      });
+      if (client === 'host') assert.ok(card.room <= 1, `three whole rows fit a common phone: ${JSON.stringify(card)}`);
+      for (const [name, value] of Object.entries({height: 40, lines: 40, left: 10, right: 10}))
+        assert.ok(Math.abs(card[name] - value) <= 0.5, `${client}: ${name} is ${value}px, not ${JSON.stringify(card)}`);
+      assert.equal(card.font, '14px', client);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  });
+
+  test(`${engine.name()} Remote cards end at the edge of their panel and 8px above the arrows of the pager`, {skip: !linux, timeout: 180000}, async t => {
+    const browser = await engine.launch({headless: true}); t.after(() => browser.close());
+    const discover = ['click', '[data-remote-request-view="discover"]'];
+    for (const [name, card, steps] of [
+      ['search-results', '.search-result-item', pages['search-results'].remote],
+      ['source-list', '#sources-follow-grid [data-uid]', pages['source-list'].remote],
+      ['name-tags', '#remote-discover-name-panel .tag-browser-tag', pages['name-results'].remote.slice(0, 4)],
+      ['category-home', '.category-browser-card', [discover, ['click', '[data-remote-discover-mode="categories"]'], ['wait', '.category-browser-card']]],
+    ]) {
+      const {page, errors} = await openSession(t, browser, {kind: 'desktop', viewport: [393, 844], touch: true, remote: true});
+      await visit(page, steps);
+      const room = await page.evaluate(card => {
+        const shown = node => node.getClientRects().length > 0, box = node => node.getBoundingClientRect();
+        const cards = [...document.querySelectorAll(card)].filter(shown).map(box);
+        const panel = document.querySelector('.request-panel'), style = getComputedStyle(panel), edge = box(panel);
+        const arrow = [...panel.querySelectorAll('.result-pager [data-page-action]')].find(shown);
+        return {left: Math.min(...cards.map(r => r.left)) - edge.left - parseFloat(style.borderLeftWidth) - parseFloat(style.paddingLeft),
+          right: edge.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight) - Math.max(...cards.map(r => r.right)),
+          above: box(arrow).top - Math.max(...cards.map(r => r.bottom))};
+      }, card);
+      assert.ok(Math.abs(room.left) <= 1 && Math.abs(room.right) <= 1, `${name}: no room for a scrollbar beside the cards: ${JSON.stringify(room)}`);
+      assert.ok(Math.abs(room.above - 8) <= 1, `${name}: one distance from the cards to the pager: ${JSON.stringify(room)}`);
       assert.deepEqual(errors, []);
       await page.close();
     }

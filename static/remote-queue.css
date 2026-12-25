@@ -15,10 +15,23 @@
 }
 
 
+/* The rows have the insets of the phone Host, where the number badges stand under
+   the play badge of the current song: this page shows that song in its dock.
+   Between two dividers there is as much room above the title as below the singer. */
+#queue-list, #history-list { gap: 0; }
+.queue-item, .history-item {
+  --row-divider-start: 12px;
+  --row-divider-end: 12px;
+  padding: 14px 12px 12px;
+}
+.history-item { padding-bottom: 16px; }
+:is(.queue-item, .history-item):last-child { margin-bottom: -16px; }
+.queue-item { --row-divider-start: 62px; }
+
 .queue-item {
   position: relative;
   gap: 10px;
-  padding: 8px 12px;
+  padding-left: 10px;
   grid-template-columns: minmax(0, 1fr);
   transition:
     border-color 0.18s ease,

@@ -181,6 +181,12 @@ for (const engine of engines) {
       await toggle.click();
       await page.locator('#ear-monitor-settings').waitFor({state: 'hidden'});
       assert.equal(await toggle.isVisible(), true);
+      // Closed, its one row ends the card with as much room below the text as above it.
+      const [above, below] = await page.locator(panel).evaluate(root => {
+        const text = document.getElementById('ear-monitor-title').getBoundingClientRect(), card = root.parentElement.getBoundingClientRect();
+        return [text.top - root.getBoundingClientRect().top, card.bottom - text.bottom];
+      });
+      assert.ok(Math.abs(above - below) <= 2, `${language}: ${above}px above, ${below}px below`);
       assert.equal(await lead.inputValue(), '470');
       await toggle.click();
       await page.locator('#ear-monitor-settings').waitFor({state: 'visible'});

@@ -140,15 +140,15 @@ html[data-host-layout="portrait"] .topbar {
   height: 80px;
   min-height: 80px;
   margin: 0;
-  padding: 14px 16px;
+  padding: 14px;
   align-items: start;
 }
 
 html[data-host-layout="portrait"] .topbar::after {
   content: "";
   position: absolute;
-  left: 16px;
-  right: 16px;
+  left: 14px;
+  right: 14px;
   bottom: 0;
   height: 1px;
   background: var(--line);
@@ -356,12 +356,11 @@ html[data-host-layout="portrait"] .audio-variant-bar.is-expanded {
   max-width: calc(100vw - 24px);
 }
 html[data-host-layout="portrait"] :is(.queue-current-title, .song-title, .history-title) {
-  font-size: var(--text-body);
-  line-height: var(--text-body-line);
+  font-size: var(--text-list-title);
+  line-height: var(--text-list-title-line);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  max-height: 2.8em;
   overflow: hidden;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -406,6 +405,8 @@ html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-cont
   transform: none;
 }
 html[data-host-layout="portrait"] .song-item {
+  --row-divider-start: calc(var(--queue-badge-column-width) + 20px);
+  --row-divider-end: 12px;
   grid-template-columns: var(--queue-badge-column-width) minmax(0, 1fr);
   padding-inline: 12px;
   column-gap: 8px;
@@ -418,7 +419,12 @@ html[data-host-layout="portrait"] .song-progress-badge {
 html[data-host-layout="portrait"] .queue-current-cache-detail { grid-column: 2 / 4; grid-row: 3; }
 
 /* Give each binding choice readable line length; only the choices scroll. */
-html[data-host-layout="portrait"] #binding-modal { padding: 12px; }
+/* Large dialogs end where the content of the page ends, as on the Remote. */
+html[data-host-layout="portrait"] :is(.selection-modal, .rating-modal) { padding-inline: 14px; }
+html[data-host-layout="portrait"] #binding-modal { padding-block: 12px; }
+html[data-host-layout="portrait"] :is(#gatcha-favlist-modal, #developer-tag-reset-modal) .selection-modal-card { width: min(560px, calc(100vw - 28px)); }
+html[data-host-layout="portrait"] #gatcha-pool-config-modal .selection-modal-card { width: min(780px, calc(100vw - 28px)); }
+html[data-host-layout="portrait"] .confirm-popover-wide { width: min(420px, calc(100vw - 28px)); }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-card {
   width: 100%;
   max-width: 480px;
@@ -455,7 +461,6 @@ html[data-host-layout="portrait"] #binding-modal .selection-option {
 }
 html[data-host-layout="portrait"] #binding-modal .selection-option input { width: 18px; height: 18px; margin: 0; }
 html[data-host-layout="portrait"] #binding-modal .selection-option-meta { font-size: var(--text-caption); margin-top: 2px; }
-html[data-host-layout="portrait"] #binding-modal .selection-modal-actions { padding-top: 12px; margin-top: 12px; }
 html[data-host-layout="portrait"] #binding-modal .selection-modal-actions button { min-height: 44px; min-width: 44px; }
 html[data-host-layout="portrait"] #gatcha-favlist-modal .selection-modal-actions .next-button {
   min-width: 0;
@@ -744,7 +749,7 @@ html[data-host-layout="portrait"] #android-settings-slot .cache-slider-row { min
 html[data-host-layout="portrait"] #android-settings-slot .cache-quality-select { max-width: 100%; }
 html[data-host-layout="portrait"] #android-settings-slot #cache-quality-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 /* Keep the original pair until the measured labels and controls no longer fit. */
-html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; letter-spacing: normal; text-transform: none; white-space: nowrap; }
+html[data-host-layout="portrait"] #android-settings-slot #cache-source-row .cache-panel-label { justify-self: start; white-space: nowrap; }
 html[data-host-layout="portrait"] #android-settings-slot #cache-source-row[data-layout="stacked"] .cache-panel-label { white-space: normal; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-panel-row { flex-direction: row; }
 html[data-host-layout="portrait"] #android-settings-slot .cache-limit-slider { width: 100%; min-height: 32px; }
@@ -828,10 +833,12 @@ html[data-host-layout="portrait"] :is(.request-discover-view, .request-search-vi
 html[data-host-layout="portrait"] .category-browser-detail { --category-browser-tab-height: var(--host-control-height); }
 html[data-host-layout="portrait"] #host-workspace-request .search-results { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--request-song-grid-gap); }
 /* Phone feed density: desktop's 118/150px minimum distorts narrow covers.
-   Keep one renderer for category/search/source cards, including missing art. */
+   Keep one renderer for category/search/source cards, including missing art.
+   The letters stand 7px from the cover, from each other and from the edge, so
+   that three whole rows fit a phone of 393 x 852px. */
 html[data-host-layout="portrait"] #host-workspace-request .search-result-item {
-  gap: 5px;
-  padding: 0 0 6px;
+  gap: 4px;
+  padding: 0 0 5px;
 }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-cover {
   flex: 0 0 auto;
@@ -845,16 +852,8 @@ html[data-host-layout="portrait"] #host-workspace-request .search-result-cover i
   position: absolute;
   inset: 0;
 }
-html[data-host-layout="portrait"] #host-workspace-request .search-result-meta {
-  gap: 3px;
-  padding: 0 7px;
-}
-html[data-host-layout="portrait"] #host-workspace-request .search-result-title {
-  font-size: var(--text-help);
-  line-height: var(--text-help-line);
-  min-height: 2.7em;
-  max-height: 2.7em;
-}
+/* ui-surfaces.css owns the title box and the 10px beside the text. */
+html[data-host-layout="portrait"] #host-workspace-request .search-result-meta { gap: 2px; }
 html[data-host-layout="portrait"] #host-workspace-request .search-result-url {
   gap: 4px;
   font-size: var(--text-caption);
@@ -969,7 +968,9 @@ html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
   box-sizing: border-box; width: min(360px, calc(100% - 28px)); max-height: 90%; padding: 20px;
   color: var(--ink);
 }
-:is(#android-remote-dialog, #cast-recovery-dialog) h2 { margin: 0 0 12px; font-size: var(--text-title); line-height: var(--text-title-line); }
+:is(#android-remote-dialog, #cast-recovery-dialog) > .selection-modal-head { margin-bottom: var(--panel-header-content-gap); }
+#android-remote-dialog > p { margin-top: 12px; }
+:is(#android-remote-dialog, #cast-recovery-dialog) h2 { margin: 0; font-size: var(--text-title); line-height: var(--text-title-line); }
 #android-remote-status { overflow-wrap: anywhere; }
 #android-remote-status:empty { display: none; }
 :is(#android-remote-dialog, #cast-recovery-dialog) .android-remote-actions { margin-top: 0; }
@@ -1087,10 +1088,20 @@ html[data-host-layout="portrait"] .host-workspace-region :is(.queue-card, .histo
 /* All phone page titles share the same external header, including My/Users. */
 html[data-host-layout="portrait"] :is(.android-my-heading, #session-users-panel > .request-head, .settings-workspace-head) { display: none; }
 html[data-host-layout="portrait"] .host-workspace-region :is(.queue-card, .history-card) > .list-stage { margin-top: 0; }
+/* The size and corners of the same card on the Remote. */
+html[data-host-layout="portrait"] .queue-empty { padding: 22px 16px; border-radius: 18px; }
+/* The fields of Quick stand as far apart as on the Remote. */
+html[data-host-layout="portrait"] .request-quick-view .compact-form { gap: 12px; }
+/* The pager below the songs has the total. */
+html[data-host-layout="portrait"] :is(#follow-browse-count, #favlist-browse-count) { display: none; }
+/* The random song: its button fills the row like the main button of Quick. */
+html[data-host-layout="portrait"] .gatcha-panel .gatcha-actions > button { flex: 1 1 0; }
 html[data-host-layout="portrait"] .request-mode-tabs { box-sizing: border-box; height: 48px; min-height: 48px; min-width: 0; flex: 1 1 0; overflow-y: hidden; }
 html[data-host-layout="portrait"] .request-subview-copy { min-height: 44px; align-content: start; }
 html[data-host-layout="portrait"] .gatcha-head { grid-template-rows: auto; min-height: 44px; align-items: start; }
 html[data-host-layout="portrait"] .gatcha-head > .host-peer-heading { display: grid; grid-area: 1 / 1; align-content: start; gap: 3px; }
+html[data-host-layout="portrait"] .gatcha-head > .host-peer-heading > .section-tag { grid-row: 2; }
+html[data-host-layout="portrait"] .gatcha-head > .host-peer-heading > h2 { grid-row: 1; }
 html[data-host-layout="portrait"] .gatcha-head > .gatcha-head-actions { grid-column: 2; grid-row: 1; align-self: start; }
 
 /* The Users heading is hidden: the first visible control starts the page. The
@@ -1210,8 +1221,8 @@ html[data-host-platform="ios"][data-host-layout="portrait"] .android-host-dock b
   width: min(calc(100% - 4px), max(68px, calc(3rem + 4px)));
 }
 html[data-native-host="true"][data-host-platform="ios"] .selection-modal {
-  padding: max(12px, var(--ios-safe-top)) max(12px, var(--ios-safe-right))
-    max(12px, var(--ios-safe-bottom), var(--mobile-ime-height, 0px)) max(12px, var(--ios-safe-left));
+  padding: max(12px, var(--ios-safe-top)) max(14px, var(--ios-safe-right))
+    max(12px, var(--ios-safe-bottom), var(--mobile-ime-height, 0px)) max(14px, var(--ios-safe-left));
 }
 html[data-host-platform="ios"] .selection-modal-card,
 html[data-host-platform="ios"] #binding-modal .selection-modal-card {
@@ -1301,6 +1312,8 @@ html[data-host-layout="portrait"] .android-my-scroll {
 }
 html[data-host-layout="portrait"] .app-shell .host-workspace-region .session-users-panel { padding: 0; }
 html[data-host-layout="portrait"] :is(.queue-current, .song-item, .history-item) { padding-block: 8px; min-height: 0; }
+html[data-host-layout="portrait"] :is(.song-item, .history-item) { padding-block: 13px; }
+html[data-host-layout="portrait"] .history-item { --row-divider-start: 12px; --row-divider-end: 12px; padding-inline: 12px; }
 html[data-host-layout="portrait"] .history-item { flex-shrink: 0; }
 html[data-host-layout="portrait"] :is(.queue-current-side, .song-badge-column) { min-height: 0; }
 
@@ -1340,16 +1353,20 @@ html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row { pa
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:first-child { padding-top: 0; }
 html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row:last-child,
 html[data-host-layout="portrait"] .settings-section-card > .settings-requester-group { padding-bottom: 0; }
-/* Diagnostic subrows end the maintenance group even when a later desktop-only
-   subrow stays hidden; two visible subrows keep the ordinary 12px spacing. */
-html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.cache-panel-subrow { padding-bottom: 0; }
-html[data-host-layout="portrait"] .settings-section-card > .cache-panel-subrow:not([hidden]) ~ .cache-panel-subrow { padding-top: 12px; }
+/* These rows end their group although a row for another platform follows them in
+   the markup, hidden. Where that one shows, it brings the room between them. */
+html[data-host-layout="portrait"] .settings-section-card > :is(#cache-source-row, .diagnostic-panel-row, .cache-panel-subrow) { padding-bottom: 0; }
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row ~ .settings-switch-row:not([hidden]) { margin-top: 12px; padding: 12px 0 0; }
+/* A switch row has 7px around its switch: with them the inset below is 14px. */
+html[data-host-layout="portrait"] .settings-section > .cast-settings-card { margin-bottom: -7px; }
 /* Touch: the heading row brings the room above and below its text itself. */
 @media (hover: none), (pointer: coarse) {
   html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.diagnostic-panel-row {
     padding-top: var(--info-heading-inset);
     row-gap: var(--info-heading-gap);
   }
+  /* The last row does too: its text ends 18px above the edge, not 28px. */
+  html[data-host-layout="portrait"] .settings-section > .cache-advanced-inline-view { margin-bottom: -10px; }
 }
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
   margin: 0;

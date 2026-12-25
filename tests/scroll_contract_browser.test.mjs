@@ -309,7 +309,8 @@ for (const engine of [chromium, webkit]) for (const layout of layouts) {
             // D5 (b3-measure.md §4) keeps the desktop song grids unchanged. Linux WebKit, like macOS WKWebView,
             // uses overlay scrollbars there, so the indicator can still touch cards: recorded, not enforced.
             if (sample.platform === 'desktop' && /-(search|song)-results$/.test(owner.el)) continue;
-            const minimum = owner.fullWidth ? 14 : 4;
+            // On a phone the indicator shows only while the page moves and may lie over the cards (AGENTS §5.8).
+            const minimum = owner.fullWidth ? 14 : layout.id.startsWith('android-') ? 0 : 4;
             assert.ok(owner.rightRoom >= minimum - 0.5, `${owner.el} right room ${owner.rightRoom} >= ${minimum}: ` + JSON.stringify(owner));
           }
         });
@@ -423,7 +424,7 @@ for (const engine of [chromium, webkit]) for (const height of [640, 844]) {
 
 // ---------- B3 G3: result viewport inset follows actual overflow, without oscillation ----------
 for (const engine of [chromium, webkit]) {
-  test(`${engine.name()} phone result viewports add 4px only while overflowing and settle at the threshold [B3 G3]`, {skip: !linux, timeout: 240000}, async t => {
+  test(`${engine.name()} phone result viewports keep the edge of the cards and settle at the overflow threshold [B3 G3]`, {skip: !linux, timeout: 240000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
     const {page, errors} = await openSession(t, browser, {id: 'android-393x844', kind: 'alpha', viewport: [393, 844], touch: true});
     let count = songs.length, query = 0;
@@ -451,7 +452,7 @@ for (const engine of [chromium, webkit]) {
     });
     const consistent = (value, label) => {
       assert.equal(value.inset, value.overflow > 1, `${label}: the inset follows actual overflow ` + JSON.stringify(value));
-      assert.equal(value.padding, value.inset ? '4px' : '0px', `${label}: 4px only while scrolling ` + JSON.stringify(value));
+      assert.equal(value.padding, '0px', `${label}: the cards end at the same edge while scrolling ` + JSON.stringify(value));
     };
     await search(songs.length); const long = await inset(); consistent(long, 'long results');
     assert.equal(long.inset, true, 'the phone three-row page overflows at 393x844 ' + JSON.stringify(long));
@@ -491,9 +492,7 @@ for (const engine of [chromium, webkit]) {
       assert.equal(value.restored, true, 'the baseline measurement restores the viewport');
       assert.equal(value.changes, 0, `the inset is stable for 30 settled frames at 393x${height}: ` + JSON.stringify(value));
       assert.equal(value.inset, value.baseOverflow > 1, `393x${height}: the inset follows the overflow without the inset ` + JSON.stringify(value));
-      assert.equal(value.padding, value.inset ? '4px' : '0px', `393x${height}: 4px only while scrolling ` + JSON.stringify(value));
-      if (value.baseOverflow <= 0) assert.equal(value.padding, '0px', `393x${height}: a page that fits keeps no inset`);
-      if (value.baseOverflow > 8) assert.equal(value.padding, '4px', `393x${height}: a clearly overflowing page keeps the inset`);
+      assert.equal(value.padding, '0px', `393x${height}: the cards end at the same edge ` + JSON.stringify(value));
     }
     assert.ok(flips.some(v => v.baseOverflow > 8) && flips.some(v => v.baseOverflow <= 0),
       'the sweep covers fitting and clearly overflowing heights: ' + JSON.stringify(flips.map(v => [v.height, v.baseOverflow])));

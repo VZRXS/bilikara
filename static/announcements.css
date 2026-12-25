@@ -1,5 +1,5 @@
 /* Shared surface tokens remain in ui-surfaces.css; only this panel's layout. */
-#announcements-modal { padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
+#announcements-modal { padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
 #announcements-modal .announcement-card {
   width: min(680px, 100%);
   max-height: min(calc(var(--legacy-vh, 1vh) * 82), 760px); max-height: min(82dvh, 760px);

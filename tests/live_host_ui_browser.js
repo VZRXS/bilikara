@@ -5064,7 +5064,7 @@ async function run() {
         && playerFullscreenRemoteEvidence.localQr.height === 160
         && !playerFullscreenRemoteEvidence.publicEntryVisible
         && playerFullscreenRemoteEvidence.copyTitleVisible
-        && playerFullscreenRemoteEvidence.localHint === "访问设备需与 Host 在同一网络"
+        && playerFullscreenRemoteEvidence.localHint === "需与 Host 在同一网络"
         && playerFullscreenRemoteEvidence.localDetailOrder.indexOf("player-fullscreen-remote-url")
           < playerFullscreenRemoteEvidence.localDetailOrder.indexOf("player-fullscreen-remote-url-hint")
         && playerFullscreenRemoteEvidence.localUrl === playerFullscreenRemoteEvidence.menuLocalUrl

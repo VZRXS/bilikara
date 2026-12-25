@@ -290,16 +290,16 @@ test('phone-access headings and song detail actions carry small icons; compact c
   {skip, timeout: 120000}, async t => {
     const {page} = await open(t, 'desktop', {theme: 'dark'});
     await page.locator('#remote-mini-trigger').click();
-    const titles = await page.evaluate(() => [...document.querySelectorAll('#remote-mini-popover .remote-access-title')].map(node => {
-      const before = getComputedStyle(node, '::before');
-      return {mask: before.webkitMaskImage || before.maskImage, width: parseFloat(before.width), font: parseFloat(getComputedStyle(node).fontSize),
+    const titles = await page.evaluate(() => [...document.querySelectorAll('#remote-mini-popover .remote-access-heading .presentation-device-icon')].map(node => {
+      const before = getComputedStyle(node, '::before'), box = node.getBoundingClientRect();
+      return {mask: before.webkitMaskImage || before.maskImage, width: parseFloat(before.width), box: [box.width, box.height],
       color: before.backgroundColor, text: getComputedStyle(node).color};
     }));
     assert.equal(titles.length, 2);
     for (const title of titles) {
       assert.match(title.mask, /svg/);
-      assert.ok(Math.abs(title.width - title.font * 1.125) < 0.5, 'icons scale with the heading text');
-      assert.equal(title.color, title.text, 'the glyph takes the heading color');
+      assert.deepEqual([title.width, title.box], [20, [36, 36]], 'the picture of the menu rows');
+      assert.equal(title.color, title.text, 'the glyph takes the color of its picture');
     }
     const compact = await page.evaluate(() => [...document.querySelectorAll('.remote-access-title')]
       .filter(node => !node.closest('#remote-mini-popover'))
@@ -477,7 +477,8 @@ test('desktop search outlines occupy the same grid tracks as the results', {skip
   const outline = await page.evaluate(() => [...document.querySelectorAll('.search-wait-card')].map(card => {
     const r = card.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)];
   }));
-  const status = await page.locator('#shared-search-message').evaluate(node => node.getBoundingClientRect().bottom);
+  // Only a screen reader gets the words: the button and the outlines show the search.
+  const spoken = await page.locator('#shared-search-message').evaluate(node => [node.textContent.length > 0, node.getBoundingClientRect().height <= 1]);
   release();
   await page.locator('#shared-search-results .search-result-item').nth(3).waitFor();
   const cards = await page.evaluate(() => [...document.querySelectorAll('#shared-search-results .search-result-item')].map(card => {
@@ -485,9 +486,8 @@ test('desktop search outlines occupy the same grid tracks as the results', {skip
   }));
   assert.deepEqual(outline.map(([left, top, width]) => [left, width]), cards.map(([left, top, width]) => [left, width]),
     'outlines use the result columns');
-  // The searching status occupies its row above the grid only while waiting.
-  assert.ok(outline[0][1] >= status && outline[0][1] - status <= 20, 'the outlines start directly below the status');
-  assert.ok(outline[0][1] >= cards[0][1], 'results take the same place once the status row is gone');
+  assert.deepEqual(spoken, [true, true], 'the status takes no row');
+  assert.ok(Math.abs(outline[0][1] - cards[0][1]) <= 1, 'the results appear where the outlines stood ' + JSON.stringify([outline[0], cards[0]]));
 });
 
 test('Remote song detail actions keep their icons and labels inside 360px in three languages', {skip, timeout: 120000}, async t => {

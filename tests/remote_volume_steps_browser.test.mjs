@@ -146,13 +146,18 @@ test('Remote volume buttons share the delay steps\' look without hover-only styl
     await page.evaluate(theme => applyTheme(theme), theme);
     const roles = await page.evaluate(() => {
       const look = n => { const s = getComputedStyle(n); return {width: s.borderTopWidth, style: s.borderTopStyle, color: s.borderTopColor, size: s.fontSize}; };
-      return {steps: [...document.querySelectorAll('#remote-volume-panel [data-volume-inline-step]')].map(look),
-        delay: look(document.querySelector('#remote-av-sync-panel .remote-step-button'))};
+      const fill = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
+      return {steps: [...document.querySelectorAll('#remote-volume-panel [data-volume-inline-step], #remote-key-shift-panel .remote-step-button')].map(look),
+        mute: look(document.querySelector('#remote-volume-mute-button')), delay: look(document.querySelector('#remote-av-sync-panel .remote-step-button')),
+        // Nothing to reset and nothing to lock.
+        off: ['#remote-av-sync-panel .remote-reset-button:disabled', '#remote-key-shift-panel .remote-reset-button:disabled', '#remote-av-sync-panel .remote-lock-button:disabled'].map(fill)};
     });
     for (const step of roles.steps) {
       assert.deepEqual([step.width, step.style, step.size], ['1px', 'solid', '16px'], theme + ' ' + JSON.stringify(roles));
-      assert.equal(step.color, roles.delay.color, theme + ' volume and delay steps share the outline color');
+      assert.equal(step.color, roles.delay.color, theme + ' volume, key and delay steps share the outline color');
     }
+    assert.equal(roles.mute.color, roles.delay.color, theme + ' the mute button has the outline of the steps');
+    assert.equal(new Set(roles.off).size, 1, theme + ' disabled buttons share one fill ' + JSON.stringify(roles.off));
     assert.equal(roles.delay.size, '16px');
   }
   await page.evaluate(() => applyTheme('light'));

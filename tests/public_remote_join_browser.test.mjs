@@ -202,16 +202,15 @@ test('Remote reconnect controls wait for a live LAN snapshot and fit a 360px men
     const toast = button.closest('.app-toast').getBoundingClientRect();
     const dock = document.getElementById('playback-dock');
     const bar = dock.getBoundingClientRect();
-    const x = Math.max(toast.left,bar.left) + 12;
-    const y = (Math.max(toast.top,bar.top) + Math.min(toast.bottom,bar.bottom)) / 2;
     const action = button.getBoundingClientRect();
     return {
-      overlap:x < Math.min(toast.right,bar.right) && y > Math.max(toast.top,bar.top) && y < Math.min(toast.bottom,bar.bottom),
-      playback:dock.contains(document.elementFromPoint(x,y)),
+      // The message leaves the song in the dock readable.
+      gap:Math.round(bar.top - toast.bottom),
+      playback:dock.contains(document.elementFromPoint(bar.left + bar.width/2,bar.top + bar.height/2)),
       reconnect:button.contains(document.elementFromPoint(action.x+action.width/2,action.y+action.height/2)),
     };
   });
-  assert.deepEqual(hits,{overlap:true, playback:true, reconnect:true});
+  assert.deepEqual(hits,{gap:12, playback:true, reconnect:true});
   await page.locator('#remote-menu-toggle').click();
   for (const language of ['en','zh','ja']) {
     await page.evaluate(language => setLanguage(language), language);

@@ -5003,14 +5003,8 @@ function renderD1BrowseView(kind = state.remoteDiscoverMode) {
   const tags = Array.isArray(mode.data?.tags) ? mode.data.tags : emptyD1Tags;
   const items = Array.isArray(mode.data?.items) ? mode.data.items : [];
   if (current) {
-    const parts = [mode.letter ? title : d1BrowsePickLetterText(normalizedKind)];
-    if (mode.letter) {
-      parts.push(mode.letter);
-    }
-    if (mode.tag) {
-      parts.push(mode.tag);
-    }
-    current.textContent = mode.letter ? parts.join(" / ") : "";
+    // The tab above says whether these are names or artists.
+    current.textContent = mode.letter ? [mode.letter, mode.tag].filter(Boolean).join(" / ") : "";
     current.closest(".tag-browser-nav")?.classList.toggle("hidden", !mode.letter);
   }
   if (tagGrid) {

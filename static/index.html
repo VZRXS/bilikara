@@ -77,7 +77,8 @@
             <div class="remote-card remote-mini-popover-card remote-access-card">
               <section class="remote-access-entry remote-access-entry--local">
               <div class="internet-remote-status-summary cache-contextual-info-region remote-access-heading">
-                <strong class="internet-remote-entry-title remote-access-title ui-icon ui-icon-link" id="internet-remote-summary"
+                <span class="presentation-device-icon ui-icon ui-icon-link" aria-hidden="true"></span>
+                <strong class="internet-remote-entry-title remote-access-title" id="internet-remote-summary"
                   data-i18n="internetRemote.localEntry">本地入口</strong>
                 <span class="cache-advanced-info internet-remote-summary-info">
                   <button type="button" class="cache-advanced-info-button" aria-expanded="false"
@@ -112,7 +113,7 @@
                   <p class="internet-remote-share-title remote-access-copy-title" data-i18n="internetRemote.localScanTitle">扫码连接</p>
                   <a id="remote-popover-url-link" class="internet-remote-local-link remote-access-link" aria-disabled="true" tabindex="-1"></a>
                   <p id="remote-popover-url-hint" class="internet-remote-share-meta remote-access-meta"
-                    data-i18n="internetRemote.localSameNetwork">访问设备需与 Host 在同一网络</p>
+                    data-i18n="internetRemote.localSameNetwork">需与 Host 在同一网络</p>
                   <div class="internet-remote-share-actions">
                     <div class="internet-remote-primary-actions">
                       <button type="button" class="toolbar-button ghost settings-tool-button" id="remote-popover-copy-link" disabled
@@ -147,7 +148,8 @@
                 id="internet-remote-public-row">
                 <button type="button" class="internet-remote-disclosure" id="internet-remote-disclosure"
                   aria-expanded="false" aria-controls="internet-remote-internet-content">
-                  <span class="internet-remote-entry-title remote-access-title ui-icon ui-icon-cloud" data-i18n="internetRemote.internetEntry">公网入口</span>
+                  <span class="presentation-device-icon ui-icon ui-icon-cloud" aria-hidden="true"></span>
+                  <span class="internet-remote-entry-title remote-access-title" data-i18n="internetRemote.internetEntry">公网入口</span>
                 </button>
                 <span class="cache-advanced-info internet-remote-public-info">
                   <button type="button" class="cache-advanced-info-button" aria-expanded="false"
@@ -157,7 +159,9 @@
                   </button>
                   <span class="cache-advanced-tooltip" id="internet-remote-public-description" role="tooltip"
                     data-i18n="internetRemote.description">
-                    不在同一网络也能使用。创建房间后，扫码并输入房间密码即可连接。
+                    用途：不在同一网络也能使用。
+                    连接：创建房间后，扫码并输入房间密码。
+                    有效期：1–24 小时，修改后重建房间生效。
                   </span>
                 </span>
                 <span class="remote-access-public-state">
@@ -194,23 +198,12 @@
                       </svg>
                     </button>
                   </span>
-                  <div class="internet-remote-field-heading cache-contextual-info-region">
-                    <label class="internet-remote-field-label" for="internet-remote-duration"
-                      data-i18n="internetRemote.duration">有效期</label>
-                    <span class="cache-advanced-info">
-                      <button type="button" class="cache-advanced-info-button" aria-expanded="false"
-                        aria-describedby="internet-remote-duration-hint" data-i18n-aria-label="common.moreInfo"
-                        aria-label="更多信息">
-                        <span class="contextual-info-glyph" aria-hidden="true">i</span>
-                      </button>
-                      <span id="internet-remote-duration-hint" class="cache-advanced-tooltip" role="tooltip"
-                        data-i18n="internetRemote.durationHint">可设置 1–24 小时；修改后重建房间生效。</span>
-                    </span>
-                  </div>
+                  <label class="internet-remote-field-label" for="internet-remote-duration"
+                    data-i18n="internetRemote.duration">有效期</label>
                   <div class="internet-remote-duration-control">
                     <input id="internet-remote-duration" class="internet-remote-duration-input" type="number"
                       inputmode="numeric" min="1" max="24" step="1" value="12"
-                      aria-describedby="internet-remote-duration-hint">
+                      aria-describedby="internet-remote-public-description">
                     <span class="internet-remote-duration-unit" data-i18n="internetRemote.durationUnit">小时</span>
                   </div>
                 </div>
@@ -605,8 +598,8 @@
           <div class="android-host-only android-page-tools" id="android-page-tools" hidden>
             <header class="android-page-heading host-peer-head" id="android-page-heading" hidden></header>
             <div id="android-queue-tabs" class="android-page-tabs" hidden>
-              <button type="button" data-android-workspace="queue" data-shared-workspace="queue"></button>
-              <button type="button" data-android-workspace="history" data-shared-workspace="history"></button>
+              <button type="button" data-android-workspace="queue"><span data-i18n="list.title">点歌列表</span></button>
+              <button type="button" data-android-workspace="history"><span data-i18n="history.title">历史记录</span></button>
             </div>
             <div id="android-request-tabs" hidden></div>
 
@@ -707,7 +700,7 @@
                           <a id="player-fullscreen-remote-url" class="internet-remote-local-link remote-access-link"
                             aria-disabled="true" tabindex="-1" target="_blank" rel="noreferrer"></a>
                           <p id="player-fullscreen-remote-url-hint" class="internet-remote-share-meta remote-access-meta">
-                            访问设备需与 Host 在同一网络
+                            需与 Host 在同一网络
                           </p>
                         </div>
                       </div>
@@ -1705,7 +1698,7 @@
                   /remote
                 </a>
                 <p id="remote-url-hint" class="remote-url-hint">
-                  访问设备需与 Host 在同一网络。
+                  需与 Host 在同一网络。
                 </p>
               </div>
             </div>

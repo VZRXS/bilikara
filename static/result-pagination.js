@@ -771,7 +771,7 @@
       totalLabel.hidden = model.pageCount === null;
       itemTotal.hidden = model.total === null;
       setCountLabel(totalLabel, `/ ${pages}`, translate("pagination.totalPages", { count: model.pageCount ?? "?" }));
-      editor.style.setProperty("--page-total-width", `${pages.length + 3}ch`);
+      editor.style.setProperty("--page-total-width", `${pages.length + 2}ch`);
       if (!inputDraft || model.loading) {
         input.value = String(model.page);
         inputDraft = false;
