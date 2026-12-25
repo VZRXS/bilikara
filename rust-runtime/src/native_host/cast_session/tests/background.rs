@@ -72,6 +72,10 @@ fn until(what: &str, heard: &Mutex<Heard>, done: impl Fn(&Heard) -> bool) {
 static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// The page plays the first song and tells the Host, as it does twice a second.
 fn page_plays(host: &Host, seconds: f64, paused: bool) {
+    claim_page(host);
+    page_report(host, seconds, paused, None);
+}
+fn claim_page(host: &Host) {
     let s = host.snapshot();
     let (item, generation) = (&s["current_item"], &s["playback_generation"]);
     host.post(
@@ -80,13 +84,37 @@ fn page_plays(host: &Host, seconds: f64, paused: bool) {
             "artifact_set_id":item["artifact_set_id"]}),
     )
     .unwrap();
-    host.post(
-        "/api/player/status",
-        json!({"playback_generation":generation,"item_id":item["id"],"status_sequence":SEQUENCE.fetch_add(1, Ordering::Relaxed),
+}
+
+fn page_report(host: &Host, seconds: f64, paused: bool, applied: Option<Value>) {
+    page_sample(host, seconds, paused, applied, None);
+}
+/// `intent`: the last control that the reported play intent contains.
+fn page_sample(
+    host: &Host,
+    seconds: f64,
+    paused: bool,
+    applied: Option<Value>,
+    intent: Option<u64>,
+) {
+    let s = host.snapshot();
+    let mut report = json!({"playback_generation":s["playback_generation"],"item_id":s["current_item"]["id"],"status_sequence":SEQUENCE.fetch_add(1, Ordering::Relaxed),
             "observed_phase":if paused {"paused"} else {"playing"},"is_paused":paused,
-            "play_intent":!paused,"current_time":seconds,"duration":30.0}),
-    )
-    .unwrap();
+            "play_intent":!paused,"current_time":seconds,"duration":120.0});
+    if let Some(seq) = applied {
+        report["last_applied_control_seq"] = seq;
+    }
+    if let Some(seq) = intent {
+        report["play_intent_control_seq"] = json!(seq);
+    }
+    host.post("/api/player/status", report).unwrap();
+}
+
+fn applied_report(host: &Host, seconds: f64, paused: bool) {
+    page_report(host, seconds, paused, Some(json!(last_control())));
+}
+fn last_control() -> u64 {
+    with_app(|app| Ok(app.last_player_control_sequence())).unwrap()
 }
 fn position(s: &Value) -> f64 {
     s["media_output"]["position"].as_f64().unwrap()
@@ -125,6 +153,431 @@ fn a_locked_phone_with_nothing_playing_stays_silent() {
     assert_eq!(background.report()["runs"], 0);
     assert_eq!(heard.lock().unwrap().opened, 0);
     assert!(heard.lock().unwrap().held.is_empty());
+}
+
+fn web_control(host: &Host, action: &str, value: f64) {
+    let s = host.snapshot();
+    host.post(
+        "/api/player/control",
+        json!({"action":action,"playback_generation":s["playback_generation"],
+        "item_id":s["current_item"]["id"],"target_seconds":value,"delta_seconds":value}),
+    )
+    .unwrap();
+}
+
+fn unlock_at_forty(paused: bool) -> Host {
+    use crate::native_host::native_output::controller::{enter_background, leave_background};
+    let host = Host::new();
+    page_plays(&host, 18., false);
+    assert!(with_app(|app| Ok(enter_background(app))).unwrap());
+    start_native_controller(&host);
+    web_control(&host, "seek-absolute", 40.);
+    host.wait(|s| position(s) == 40.);
+    if paused {
+        web_control(&host, "pause", 0.);
+        host.wait(|s| s["media_output"]["desired_playing"] == false);
+    }
+    with_app(|app| {
+        leave_background(app);
+        Ok(())
+    })
+    .unwrap();
+    let returned = host.wait(|s| s["media_output"]["target"] == "local");
+    assert_eq!(returned["player_control_command"]["target_seconds"], 40.);
+    assert_eq!(returned["player_control_command"]["play_intent"], !paused);
+    claim_page(&host);
+    host
+}
+
+fn relock() -> bool {
+    with_app(|app| Ok(crate::native_host::native_output::controller::enter_background(app)))
+        .unwrap()
+}
+
+#[test]
+fn lock_screen_pending_pause_survives_an_early_playing_report_and_acks() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(true);
+    page_plays(&host, 18., false);
+    for action in ["seek-absolute", "pause"] {
+        let head = host.snapshot()["player_control_command"].clone();
+        assert_eq!(head["action"], action);
+        assert!(!relock());
+        assert_eq!(host.snapshot()["player_control_command"], head);
+        host.post("/api/player/control-ack", json!({"seq":head["seq"]}))
+            .unwrap();
+    }
+    page_plays(&host, 18., false);
+    assert!(!relock());
+    page_plays(&host, 40., true);
+    assert!(!relock());
+}
+
+#[test]
+fn lock_screen_new_play_overrides_the_returned_pause() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for action in ["play", "toggle-play"] {
+        for stale in [false, true] {
+            let host = unlock_at_forty(true);
+            if stale {
+                page_plays(&host, 18., false);
+            }
+            web_control(&host, action, 0.);
+            assert!(relock(), "{action}");
+            assert_eq!(position(&host.snapshot()), 40., "{action} stale={stale}");
+        }
+    }
+}
+
+#[test]
+fn lock_screen_a_queued_next_survives_a_report_from_before_it() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for returned in [false, true] {
+        let host = if returned {
+            unlock_at_forty(false)
+        } else {
+            let host = Host::new();
+            page_plays(&host, 18., false);
+            host
+        };
+        ack_commands(&host);
+        let before = last_control();
+        remote_control(&host, "next-track", None);
+        page_report(&host, 41., false, Some(json!(before)));
+        assert!(relock());
+        // The snapshot hides the queue from the page while the Host plays.
+        let head = with_app(|app| Ok(app.native_output_control())).unwrap();
+        assert_eq!(head.unwrap()["action"], "next-track", "returned={returned}");
+        start_native_controller(&host);
+        host.wait(|s| s["current_item"]["id"] == "song-two");
+    }
+}
+
+#[test]
+fn lock_screen_keeps_a_pause_queued_after_a_confirmed_return() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for acked in [false, true] {
+        let host = unlock_at_forty(false);
+        ack_commands(&host);
+        applied_report(&host, 41., false);
+        web_control(&host, "pause", 0.);
+        if acked {
+            ack_commands(&host);
+        }
+        assert!(!relock(), "acked={acked}");
+        assert_eq!(host.snapshot()["player_control_command"].is_null(), acked);
+    }
+}
+
+#[test]
+fn lock_screen_a_reclaimed_page_owns_the_place_once_it_reports() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for (reports, wanted) in [(false, 40.), (true, 90.)] {
+        let host = unlock_at_forty(false);
+        ack_commands(&host);
+        with_app(|app| {
+            app.native_release_claim();
+            Ok(())
+        })
+        .unwrap();
+        claim_page(&host);
+        if reports {
+            page_report(&host, 90., false, Some(json!(0)));
+        }
+        assert!(relock());
+        let at = position(&host.snapshot());
+        assert!((wanted..=wanted + 10.).contains(&at), "{reports} {at}");
+    }
+}
+
+#[test]
+fn lock_screen_applies_a_toggle_once_whatever_arrives_first() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for was_playing in [true, false] {
+        for settled in [true, false] {
+            for ack in ["none", "before", "after"] {
+                let host = Host::new();
+                page_plays(&host, 18., !was_playing);
+                web_control(&host, "toggle-play", 0.);
+                let seq = last_control();
+                if ack == "before" {
+                    ack_commands(&host);
+                }
+                // The page reports the result while it runs the command.
+                let applied = if settled { json!(seq) } else { Value::Null };
+                page_sample(&host, 19., was_playing, Some(applied), Some(seq));
+                if ack == "after" {
+                    ack_commands(&host);
+                }
+                let case = format!("was_playing={was_playing} settled={settled} ack={ack}");
+                assert_eq!(relock(), !was_playing, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn lock_screen_applies_a_settling_relative_seek_once() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for acked in [false, true] {
+        let host = Host::new();
+        page_plays(&host, 3., false);
+        web_control(&host, "seek-relative", 12.);
+        // The page shows the target at once; the media are not there yet.
+        page_sample(&host, 15., false, Some(Value::Null), Some(last_control()));
+        if acked {
+            ack_commands(&host);
+        }
+        assert!(relock());
+        assert_eq!(position(&host.snapshot()), 15., "acked={acked}");
+    }
+}
+
+#[test]
+fn lock_screen_repeated_returns_keep_the_unapplied_seek() {
+    use crate::native_host::native_output::controller::leave_background;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    for report in [false, true] {
+        if report {
+            page_plays(&host, 18., false);
+            ack_commands(&host);
+        }
+        assert!(relock());
+        // No speaker in this fixture, so no time elapses between locks.
+        assert_eq!(position(&host.snapshot()), 40.);
+        with_app(|app| {
+            leave_background(app);
+            Ok(())
+        })
+        .unwrap();
+        host.wait(|s| s["media_output"]["target"] == "local");
+    }
+}
+
+#[test]
+fn lock_screen_later_seeks_override_the_return_position_in_order() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    web_control(&host, "seek-absolute", 55.);
+    web_control(&host, "seek-relative", -3.);
+    ack_commands(&host);
+    page_plays(&host, 18., false);
+    assert!(relock());
+    assert_eq!(position(&host.snapshot()), 52.);
+}
+
+#[test]
+fn lock_screen_unapplied_return_does_not_follow_a_song_change() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    with_app(|app| {
+        app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
+            schema_version: 1,
+            expected_playback_generation: app.native_cast_input()?.playback_generation,
+            reset_av_delay: false,
+            now: 12.,
+        })?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(host.snapshot()["current_item"]["id"], "song-two");
+    page_plays(&host, 2., false);
+    assert!(relock());
+    assert!((2.0..=12.0).contains(&position(&host.snapshot())));
+}
+
+#[test]
+fn lock_screen_page_seek_before_confirmation() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    ack_commands(&host);
+    // The user drags the page's own bar before its first playing report.
+    applied_report(&host, 90., false);
+    applied_report(&host, 95., false);
+    applied_report(&host, 100., false);
+    let locked = relock();
+    let at = position(&host.snapshot());
+    assert!(
+        locked && (100.0..=110.0).contains(&at),
+        "relock={locked} position={at}"
+    );
+}
+
+#[test]
+fn lock_screen_page_pause_before_confirmation() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    ack_commands(&host);
+    applied_report(&host, 40., true);
+    assert!(!relock(), "the phone sings a song the user paused");
+}
+
+#[test]
+fn lock_screen_confirmed_then_late_ack() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    applied_report(&host, 40.2, false);
+    applied_report(&host, 45.2, false);
+    ack_commands(&host);
+    applied_report(&host, 90., false);
+    let locked = relock();
+    let at = position(&host.snapshot());
+    assert!(
+        locked && (90.0..=100.0).contains(&at),
+        "relock={locked} position={at}"
+    );
+}
+
+#[test]
+fn lock_screen_pause_long_after_missed_confirmation() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    ack_commands(&host);
+    applied_report(&host, 42., false);
+    applied_report(&host, 70., false);
+    applied_report(&host, 70., true);
+    assert!(!relock(), "the phone sings a song the user paused");
+}
+
+#[test]
+fn lock_screen_page_seek_and_pause_need_only_one_settled_report() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    ack_commands(&host);
+    applied_report(&host, 90., true);
+    assert!(!relock());
+}
+
+#[test]
+fn lock_screen_settled_page_pause_wins_before_the_last_ack() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    let seek = host.snapshot()["player_control_command"]["seq"].clone();
+    host.post("/api/player/control-ack", json!({"seq":seek}))
+        .unwrap();
+    assert_eq!(host.snapshot()["player_control_command"]["action"], "play");
+    applied_report(&host, 90., true);
+    assert!(!relock());
+    assert_eq!(host.snapshot()["player_control_command"]["action"], "play");
+}
+
+#[test]
+fn lock_screen_report_must_cover_the_latest_control() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    let old = with_app(|app| Ok(app.last_player_control_sequence())).unwrap();
+    web_control(&host, "pause", 0.);
+    ack_commands(&host);
+    page_report(&host, 40., false, Some(json!(old)));
+    assert!(!relock());
+    applied_report(&host, 50., false);
+    assert!(relock());
+    assert!(position(&host.snapshot()) >= 50.);
+}
+
+#[test]
+fn lock_screen_old_and_settling_reports_cannot_confirm_a_pause() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(true);
+    let seek = host.snapshot()["player_control_command"]["seq"].clone();
+    ack_commands(&host);
+    for seq in [json!(0), seek, Value::Null, json!(99999)] {
+        page_report(&host, 40., true, Some(seq));
+        page_report(&host, 18., false, Some(json!(0)));
+        assert!(!relock());
+    }
+    applied_report(&host, 90., false);
+    assert!(relock());
+    assert!(position(&host.snapshot()) >= 90.);
+}
+
+#[test]
+fn lock_screen_a_new_page_after_drain_gets_its_own_clock() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    ack_commands(&host);
+    with_app(|app| {
+        app.native_release_claim();
+        Ok(())
+    })
+    .unwrap();
+    claim_page(&host);
+    page_report(&host, 90., true, Some(json!(0)));
+    assert!(!relock());
+}
+
+#[test]
+fn lock_screen_legacy_match_survives_until_ack_or_a_new_command() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for newer in [false, true] {
+        let host = unlock_at_forty(false);
+        page_report(&host, 40.2, false, None);
+        page_report(&host, 45.2, false, None);
+        if newer {
+            web_control(&host, "pause", 0.);
+        }
+        ack_commands(&host);
+        page_report(&host, 90., false, None);
+        assert_eq!(relock(), !newer);
+        if !newer {
+            assert!(position(&host.snapshot()) >= 90.);
+        }
+    }
+}
+
+#[test]
+fn lock_screen_confirmed_return_uses_the_page_clock() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = unlock_at_forty(false);
+    ack_commands(&host);
+    page_plays(&host, 40., false);
+    page_plays(&host, 46., false);
+    assert!(relock());
+    assert!((46.0..=56.0).contains(&position(&host.snapshot())));
 }
 
 #[test]
@@ -293,6 +746,8 @@ fn a_locked_phone_carries_out_what_its_page_did_not() {
     remote_control(&host, "seek-absolute", Some(24.0));
     remote_control(&host, "pause", None);
     assert!(with_app(|app| Ok(enter_background(app))).unwrap());
+    // No intermediate play while the controller drains the two commands.
+    assert_eq!(host.snapshot()["media_output"]["desired_playing"], false);
     start_native_controller(&host);
     let s = host.wait(|s| s["media_output"]["desired_playing"] == false);
     assert_eq!(s["media_output"]["target"], "native");
@@ -388,4 +843,153 @@ fn a_locked_phone_sings_on_and_hands_the_song_back() {
         (&report["runs"], &report["songs"].as_u64().map(|n| n >= 2)),
         (&json!(1), &Some(true))
     );
+}
+
+#[test]
+fn lock_screen_does_not_repeat_a_relative_seek_while_ack_is_in_flight() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    page_plays(&host, 3., false);
+    web_control(&host, "seek-relative", 12.);
+    let reported = Instant::now();
+    applied_report(&host, 15., false);
+    assert!(!host.snapshot()["player_control_command"].is_null());
+    assert!(relock());
+    start_native_controller(&host);
+    host.wait(|_| with_app(|app| Ok(app.native_output_control().is_none())).unwrap());
+    // The only movement allowed is extrapolation since the page reported.
+    let at = position(&host.snapshot());
+    assert!(
+        (15.0..=15.0 + reported.elapsed().as_secs_f64().min(10.) + 0.01).contains(&at),
+        "{at}"
+    );
+}
+
+#[test]
+fn lock_screen_carries_a_pending_pause_without_starting_or_replaying_it() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for action in ["pause", "toggle-play"] {
+        let host = Host::new();
+        page_plays(&host, 18., false);
+        web_control(&host, action, 0.);
+        let pending = host.snapshot()["player_control_command"].clone();
+        if relock() {
+            start_native_controller(&host);
+            let s = host.wait(|s| {
+                s["player_control_command"].is_null()
+                    && s["media_output"]["desired_playing"] == false
+            });
+            assert_ne!(s["media_output"]["status"], "streaming");
+        } else {
+            assert_eq!(host.snapshot()["player_control_command"], pending);
+        }
+    }
+}
+
+fn unreported_pause(next_song: bool, action: &str, acked: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    page_plays(&host, 18.0, false);
+    if next_song {
+        with_app(|app| {
+            app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
+                expected_queue_version: None,
+                schema_version: 1,
+                expected_playback_generation: app.native_cast_input()?.playback_generation,
+                reset_av_delay: false,
+                now: 12.0,
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    web_control(&host, action, 0.);
+    if acked {
+        ack_commands(&host);
+    }
+    assert!(!relock(), "{action} next_song={next_song} acked={acked}");
+    assert_eq!(
+        host.snapshot()["player_control_command"].is_null(),
+        acked,
+        "a pause the page has not consumed stays queued"
+    );
+    // The page plays again and says so: locking works as before.
+    ack_commands(&host);
+    web_control(&host, "play", 0.);
+    ack_commands(&host);
+    page_plays(&host, 5.0, false);
+    assert!(relock(), "next_song={next_song} acked={acked}");
+}
+
+#[test]
+fn lock_screen_keeps_a_queued_pause() {
+    unreported_pause(false, "pause", false);
+}
+
+#[test]
+fn lock_screen_keeps_an_acked_pause() {
+    unreported_pause(false, "pause", true);
+}
+
+#[test]
+fn lock_screen_keeps_a_queued_pause_when_loading() {
+    unreported_pause(true, "pause", false);
+}
+
+#[test]
+fn lock_screen_keeps_an_acked_pause_when_loading() {
+    unreported_pause(true, "pause", true);
+}
+
+#[test]
+fn lock_screen_keeps_a_queued_toggle() {
+    unreported_pause(false, "toggle-play", false);
+}
+
+#[test]
+fn lock_screen_keeps_an_acked_toggle() {
+    unreported_pause(false, "toggle-play", true);
+}
+
+#[test]
+fn lock_screen_pending_pause_survives_reload_until_the_new_page_reports() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    page_plays(&host, 18., false);
+    web_control(&host, "pause", 0.);
+    ack_commands(&host);
+    page_report(&host, 19., false, Some(json!(0)));
+    assert!(!relock());
+    with_app(|app| {
+        app.native_release_claim();
+        Ok(())
+    })
+    .unwrap();
+    claim_page(&host);
+    assert!(!relock());
+    page_report(&host, 20., false, Some(json!(0)));
+    assert!(relock());
+}
+
+#[test]
+fn lock_screen_new_play_or_toggle_can_reverse_an_unreported_pause() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for action in ["play", "toggle-play"] {
+        let host = Host::new();
+        page_plays(&host, 18., false);
+        web_control(&host, "pause", 0.);
+        ack_commands(&host);
+        web_control(&host, action, 0.);
+        assert!(relock(), "{action}");
+    }
 }

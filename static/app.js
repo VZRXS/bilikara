@@ -299,6 +299,7 @@ const state = {
   localPlayerMuted: false,
   pendingPlaybackRestore: null,
   lastAppliedPlayerControlSeq: 0,
+  applyingPlayerControlSeq: 0,
   tauriMediaSessionOwner: null,
   lastTauriMediaSessionPositionAt: 0,
   dragItemId: "",
@@ -19651,6 +19652,18 @@ function renderPlayer(currentItem, playbackMode) {
 
 
 function applyRemotePlayerControl(command, currentItem, playbackMode) {
+  // A report can leave while the command runs. It names this command, or the
+  // Host would apply it once more to the result.
+  const outer = state.applyingPlayerControlSeq || 0;
+  state.applyingPlayerControlSeq = Number(command?.seq || 0);
+  try {
+    runRemotePlayerControl(command, currentItem, playbackMode);
+  } finally {
+    state.applyingPlayerControlSeq = outer;
+  }
+}
+
+function runRemotePlayerControl(command, currentItem, playbackMode) {
   if(networkOutputOwnsPlayback() || state.iosRemoteSuspended || state.data?.remote_mode?.active)return;
   const seq = Number(command?.seq || 0);
   if (!Number.isSafeInteger(seq) || seq < 1) {
@@ -19840,8 +19853,11 @@ async function ackRemotePlayerControl(seq) {
     // this ACK, and a paused player sends no further one, so report the current
     // settled state again (an unchanged state would otherwise be deduplicated).
     const session = state.hostPlaybackSession;
-    if (state.data?.cast?.resume_pending === true && session?.readyCommitted && !session.seekSettling) {
-      session.lastReportedStatusSignature = null;
+    const castReturn = state.data?.cast?.resume_pending === true;
+    if (session?.readyCommitted && !session.seekSettling && (castReturn || usesIosApplicationTransport())) {
+      // An iOS unlock can end in pause, with no playing heartbeat. The
+      // applied sequence alone makes that settled sample distinct.
+      if (castReturn) session.lastReportedStatusSignature = null;
       reportPlayerStatus(session.video?.dataset?.playerItemId || currentItemIdFromData(state.data), session.video, session);
     }
   } catch {
@@ -20027,6 +20043,10 @@ function reportPlayerStatus(itemId, video, session) {
       observed.duration,
     );
   }
+  // Snapshot the command progress with the observation, before HTTP queuing.
+  // Null marks an unsettled seek. An absent field denotes a legacy report.
+  const intentControlSeq = usesIosApplicationTransport() ? playIntentControlSeq() : undefined;
+  const appliedControlSeq = intentControlSeq !== undefined && session.seekSettling ? null : intentControlSeq;
   const signature = [
     normalizedItemId,
     observed.observed_phase,
@@ -20037,6 +20057,8 @@ function reportPlayerStatus(itemId, video, session) {
     observed.play_intent ? "intent" : "no-intent",
     Math.round(observed.current_time),
     Math.round(observed.duration),
+    appliedControlSeq,
+    intentControlSeq,
   ].join("|");
   if (signature === session.lastReportedStatusSignature) {
     return false;
@@ -20052,6 +20074,9 @@ function reportPlayerStatus(itemId, video, session) {
     status_sequence: statusSequence,
     item_id: normalizedItemId,
     ...observed,
+    ...(intentControlSeq !== undefined ? {
+      last_applied_control_seq: appliedControlSeq, play_intent_control_seq: intentControlSeq,
+    } : {}),
     client_info: {
       user_agent: String(window.navigator?.userAgent || ""),
       platform: String(window.navigator?.platform || ""),
@@ -20060,6 +20085,11 @@ function reportPlayerStatus(itemId, video, session) {
     },
   }, signature);
   return true;
+}
+
+// The last control that the reported play intent contains.
+function playIntentControlSeq() {
+  return Math.max(state.lastAppliedPlayerControlSeq, state.applyingPlayerControlSeq || 0);
 }
 
 function reportPlayerStatusHeartbeat(itemId, video, session) {

@@ -779,6 +779,18 @@ mod tests {
                     app.native().cast.reconnect.as_mut().unwrap().attempt = attempt;
                     assert!(!enter_background(&mut app), "initial retry {attempt}");
                 }
+            } else {
+                // A Remote pause cannot reach the FIFO during a network wait.
+                // The page's own pause below arrives as a status report.
+                let refused = app
+                    .native_control(
+                        &host,
+                        &json!({"item_id":"first","playback_generation":generation,"action":"pause"}),
+                        4.0,
+                    )
+                    .unwrap_err();
+                assert_eq!(refused.code, "cast_recovering");
+                assert!(app.native_output_control().is_none());
             }
             paused_status(&mut app, &host, 2, 18.0);
             assert!(!enter_background(&mut app));
@@ -858,6 +870,44 @@ mod tests {
         app.native().cast.local_play_intent = Some((generation, "first".into(), true));
         assert!(enter_background(&mut app));
         assert_eq!(lock_position(&mut app), 21.8);
+    }
+
+    #[test]
+    fn lock_screen_old_sample_after_ack_cannot_supersede_a_paused_handback() {
+        let (mut app, host, generation) = lock_handback(true);
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "pause");
+        let pause = app.last_player_control_sequence();
+        // A sample can be taken before the pause but arrive after its ACK.
+        for (sequence, applied) in [(1, json!(pause - 1)), (2, Value::Null), (3, json!(pause))] {
+            app.native_player_status(
+                &host,
+                &json!({"item_id":"first","playback_generation":generation,
+                    "status_sequence":sequence,"observed_phase":"playing","is_paused":false,
+                    "current_time":32.0,"duration":120.0,"play_intent":true,
+                    "last_applied_control_seq":applied}),
+                4.0,
+            )
+            .unwrap();
+            assert_eq!(enter_background(&mut app), sequence == 3);
+        }
+    }
+
+    #[test]
+    fn lock_screen_keeps_a_pause_acked_after_the_handback_was_confirmed() {
+        let (mut app, host, generation) = lock_handback(false);
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "play");
+        web_playing(&mut app, &host, generation);
+        assert!(!app.native().cast.resume_status_pending);
+        app.native_control(
+            &host,
+            &json!({"item_id":"first","playback_generation":generation,"action":"pause"}),
+            4.0,
+        )
+        .unwrap();
+        ack_head(&mut app, &host, "pause");
+        assert!(!enter_background(&mut app));
     }
 
     fn paused_handback() -> (crate::app_state::AppState, Identity, u64) {

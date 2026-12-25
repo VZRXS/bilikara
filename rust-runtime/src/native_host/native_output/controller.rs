@@ -328,6 +328,8 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     let cast = &app.native().cast;
     let pending = cast_session::pending_local_resume(cast, &snapshot);
     let handback = pending.is_some();
+    let mut playing = true;
+    let mut through = 0;
     let position = if let Some(resume) = pending {
         // A later command belongs to the page, even between its ACK and
         // status report. Never discard it or play through a pending pause.
@@ -348,16 +350,35 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
             Some((_, _, playing)) => !known && *playing,
             None => known && status["is_paused"] == false,
         };
-        if !intended {
-            return false;
-        }
         let since = status["anchor"]["host_mono_ms"]
             .as_f64()
             .filter(|_| known && status["is_paused"] == false)
             .map_or(0.0, |at| {
                 (crate::native_host::host_mono_ms() - at).clamp(0.0, 10_000.0) / 1000.0
             });
-        seconds("current_time") + since
+        let position = seconds("current_time") + since;
+        if cast.resume_status_pending {
+            // A publication for another song cannot direct this one.
+            if !intended {
+                return false;
+            }
+            position
+        } else {
+            // Resolve the whole transport prefix before the first sound.
+            // Preserve a Remote's pending seek even if it ends in pause.
+            let before_controls = intended || (!known && cast.local_play_intent.is_none());
+            let commands = app.lock_commands(Transport {
+                playing: before_controls,
+                position,
+                duration: seconds("duration"),
+            });
+            playing = commands.playing.unwrap_or(intended);
+            if !(playing || intended && commands.queued_seek) {
+                return false;
+            }
+            through = commands.through;
+            commands.position.unwrap_or(position)
+        }
     };
     let duration = seconds("duration");
     let program = output::signature(app, true).ok();
@@ -365,7 +386,7 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     *c = Controller {
         selected: true,
         owns_playback: true,
-        playing: true,
+        playing,
         position,
         duration,
         program,
@@ -382,8 +403,7 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     if handback {
         app.native_clear_output_controls();
     } else {
-        // What a Remote asked for and the page did not carry out yet is the
-        // controller's now, as is the seek of a return that it did not begin.
+        app.accept_lock_commands(through);
         app.native().cast.resume_status_pending = false;
     }
     app.native().revision += 1;
@@ -483,6 +503,22 @@ pub(crate) fn release_for_connect(app: &mut AppState) {
     }
 }
 
+pub(crate) fn transport_command(command: &Value) -> Result<Control, ApiError> {
+    Ok(match command["action"].as_str() {
+        Some("play") => Control::Play,
+        Some("pause") => Control::Pause,
+        Some("toggle-play") => Control::Toggle,
+        Some("seek-relative") => {
+            Control::SeekRelative(command["delta_seconds"].as_f64().unwrap_or(0.0))
+        }
+        Some("seek-absolute") => {
+            Control::SeekAbsolute(command["target_seconds"].as_f64().unwrap_or(0.0))
+        }
+        Some("next-track") => Control::Next,
+        _ => return Err(ApiError::invalid("Invalid output control")),
+    })
+}
+
 fn control(app: &mut AppState, c: &mut Controller, instant: Instant) -> Result<(), ApiError> {
     let Some(command) = app.native_output_control() else {
         return Ok(());
@@ -505,19 +541,7 @@ fn control(app: &mut AppState, c: &mut Controller, instant: Instant) -> Result<(
         })?;
         return Ok(());
     }
-    let action = match command["action"].as_str() {
-        Some("play") => Control::Play,
-        Some("pause") => Control::Pause,
-        Some("toggle-play") => Control::Toggle,
-        Some("seek-relative") => {
-            Control::SeekRelative(command["delta_seconds"].as_f64().unwrap_or(0.0))
-        }
-        Some("seek-absolute") => {
-            Control::SeekAbsolute(command["target_seconds"].as_f64().unwrap_or(0.0))
-        }
-        Some("next-track") => Control::Next,
-        _ => return Err(ApiError::invalid("Invalid output control")),
-    };
+    let action = transport_command(&command)?;
     let intent = policy::control(
         Transport {
             playing: c.playing,

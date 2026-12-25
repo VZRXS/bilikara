@@ -2262,6 +2262,7 @@ function isCurrentHostPlaybackSession(session, video, audio) {
 function syncTauriMediaSessionState() { return true; }
 function publishPresentationPlaybackState() { return Promise.resolve(); }
 function maybeShowRatingPromptForProgress() {}
+function usesIosApplicationTransport() { return false; }
 `, status_source));
 assert.ok(!hasContent(result["beforeCommit"]));
 assert.deepEqual(result["beforeCounts"], {["diagnosticPosts"]: 0, ["mediaSessionPublishes"]: 0, ["presentationPublishes"]: 0});

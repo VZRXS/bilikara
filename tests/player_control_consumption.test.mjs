@@ -8,6 +8,110 @@ import { setImmediate as microtaskTurn } from 'node:timers/promises';
 import test from 'node:test';
 import { root } from './desktop_construction_support.mjs';
 
+test('status acknowledges only settled controls, even if playback looks unchanged', () => {
+  const source = readFileSync(path.join(root, 'static/app.js'), 'utf8');
+  const start = source.indexOf('function reportPlayerStatus(');
+  const end = source.indexOf('function reportPlayerStatusHeartbeat(', start);
+  const state = { data: {}, lastAppliedPlayerControlSeq: 0 };
+  const session = { playbackGeneration: 3 };
+  const sent = [];
+  const report = runInNewContext(source.slice(start, end) + ';reportPlayerStatus;', {
+    state, window: {}, networkOutputOwnsPlayback: () => false, usesIosApplicationTransport: () => true,
+    observedHostPlayerStatus: () => ({
+      observed_phase: 'paused', is_paused: true, play_intent: false, current_time: 40, duration: 120,
+    }),
+    syncTauriMediaSessionState() {}, publishPresentationPlaybackState: async () => {},
+    nextHostPlayerStatusSequence: () => sent.length + 1,
+    sendHostPlayerStatus: (_, payload) => sent.push(payload),
+  });
+  const sample = () => report('song', {}, session);
+  assert.equal(sample(), true);
+  state.lastAppliedPlayerControlSeq = 7;
+  session.seekSettling = true;
+  assert.equal(sample(), true);
+  session.seekSettling = false;
+  assert.equal(sample(), true);
+  assert.equal(sample(), false);
+  state.lastAppliedPlayerControlSeq = 8;
+  assert.equal(sample(), true);
+  assert.deepEqual(sent.map(s => s.last_applied_control_seq), [0, null, 7, 8]);
+  assert.deepEqual(sent.map(s => s.play_intent_control_seq), [0, 7, 7, 8]);
+});
+
+// The production path of a Remote command: consumption, intent, report and ACK.
+function commandPage(engine, { playing, settling = false }) {
+  const source = readFileSync(path.join(root, 'static/app.js'), 'utf8');
+  const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+  const posts = [], media = { currentTime: 20, duration: 90, paused: !playing, dataset: { playerItemId: 'song' }, pause() { this.paused = true; } };
+  const video = { ...media, bilikaraNative: engine === 'native' }, audio = { ...media };
+  const session = { playbackGeneration: 3, video, audio, readyCommitted: true, seekSettling: settling, statusSequence: 0,
+    logicalPlayIntent: playing, phase: playing ? 'playing' : 'paused',
+    native: engine === 'native' ? { pause: async () => {}, play: async () => {}, ended: () => false } : null };
+  const state = { data: { playback_generation: 3, current_item: { id: 'song' } }, hostPlaybackSession: session,
+    lastAppliedPlayerControlSeq: 6, localShouldBePlaying: playing, localPlaybackStartState: 'established' };
+  const nothing = () => {};
+  const apply = runInNewContext(hostOutputGuards()
+    + slice('function requestSplitPlaybackStart(', 'function requestSplitPlaybackStartFromUserGesture(')
+    + slice('function setSplitPlaybackIntent(', 'function tauriWebKitMediaSession(')
+    + slice('function setNativePlaybackIntent(', 'function beginNativePlayerSeek(')
+    + slice('function applyRemotePlayerControl(', 'function reportPlayerStatusHeartbeat(') + ';applyRemotePlayerControl;', {
+    state, window: {}, elements: { playerFrame: { querySelector: s => s === 'video' ? video : audio } }, playerStatusMaxSeconds: 1e6,
+    apiPost: async (route, body) => { posts.push([route.split('/').at(-1), body]); },
+    activeLocalPlayerElements: () => ({ video, audio }), usesIosApplicationTransport: () => true,
+    isCurrentHostPlaybackSession: s => s === session, isActiveSplitPlayer: () => true, isTauriWebKitRuntime: () => false,
+    holdLocalPlaybackForNetworkOutput: () => false, splitPlaybackPairNeedsStart: () => false,
+    shouldHoldCurrentItemForTransition: () => false, isSplitPlayerSeekSettling: () => session.seekSettling,
+    hostPlaybackSessionObservedPlaying: () => !video.paused, setHostPlaybackSessionPhase: (s, phase) => { s.phase = phase; },
+    publishPresentationPlaybackState: async () => {}, currentAvOffsetSeconds: () => 0,
+    clearSplitAudioClockRecovery: nothing, reportSplitStartupDiagnostic: nothing, clearSplitPlaybackStartupWatchdog: nothing,
+    updateSplitPlaybackStartOverlay: nothing, syncTauriMediaSessionState: nothing, showPresentationOperationFeedback: nothing,
+    startSplitPlaybackPair: nothing, syncSplitPlayer: nothing, recordPlaybackTrace: nothing, maybeShowRatingPromptForProgress: nothing,
+  });
+  return { posts, session, consume: command => apply({ item_id: 'song', playback_generation: 3, ...command }, { id: 'song' }, 'local') };
+}
+
+for (const engine of ['web', 'native']) for (const playing of [true, false]) for (const settling of [false, true]) {
+  test(`${engine}: a toggle from ${playing ? 'play' : 'pause'}${settling ? ' in an unsettled seek' : ''} is named by every report`, async () => {
+    const page = commandPage(engine, { playing, settling });
+    page.consume({ seq: 7, action: 'toggle-play' });
+    for (let turn = 0; turn < 5; turn += 1) await microtaskTurn();
+    assert.equal(page.session.logicalPlayIntent, !playing);
+    assert.deepEqual(page.posts.filter(([route]) => route === 'control-ack').map(([, body]) => body.seq), [7]);
+    const reports = page.posts.filter(([route]) => route === 'status').map(([, body]) => body);
+    // A pause tells the Host at once, before the page counts the command.
+    if (playing) assert.equal(page.posts[0][0], 'status');
+    if (playing || !settling) assert.ok(reports.length > 0);
+    for (const report of reports) {
+      assert.equal(report.play_intent, !playing);
+      assert.equal(report.play_intent_control_seq, 7);
+      assert.equal(report.last_applied_control_seq, settling ? null : 7);
+    }
+  });
+}
+
+test('an iOS ACK prompts a settled report even without a playing heartbeat', async () => {
+  const source = readFileSync(path.join(root, 'static/app.js'), 'utf8');
+  const start = source.indexOf('async function ackRemotePlayerControl(');
+  const end = source.indexOf('function observedHostPlayerStatus(', start);
+  const session = { readyCommitted: true, video: { dataset: { playerItemId: 'song' } } };
+  const state = { data: {}, hostPlaybackSession: session };
+  let ios = false;
+  const reports = [];
+  const ack = runInNewContext(source.slice(start, end) + ';ackRemotePlayerControl;', {
+    state, apiPost: async () => {}, usesIosApplicationTransport: () => ios,
+    reportPlayerStatus: item => reports.push(item),
+  });
+  await ack(1);
+  assert.deepEqual(reports, []);
+  ios = true;
+  session.seekSettling = true;
+  await ack(2);
+  assert.deepEqual(reports, []);
+  session.seekSettling = false;
+  await ack(3);
+  assert.deepEqual(reports, ['song']);
+});
+
 test('a current command waits for its session and media mount before being acknowledged',async()=>{
   const source=readFileSync(path.join(root,'static/app.js'),'utf8');
   const start=source.indexOf('function applyRemotePlayerControl('),end=source.indexOf('function observedHostPlayerStatus(',start);

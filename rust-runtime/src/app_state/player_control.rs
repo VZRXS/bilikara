@@ -27,10 +27,62 @@ pub(super) struct PlayerControls {
     sequence: u64,
     pub(super) revision: u64,
     commands: VecDeque<Value>,
+    #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+    pub(super) page: PageDelivery,
+}
+
+// Web ACKs retire FIFO entries. A status sampled before the ACK can still
+// be in flight, or the settled status can arrive first. Keep the effects of
+// just the missing ACKs/reports, never a second queue or a playback clock.
+#[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+#[derive(Debug, Default)]
+pub(super) struct PageDelivery {
+    /// Commands the page has begun, named by its ACK or by a report.
+    begun: u64,
+    /// Their effects that no report has shown yet.
+    pub(super) acked: LockCommands,
+}
+
+#[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct LockCommands {
+    pub playing: Option<bool>,
+    pub position: Option<f64>,
+    pub through: u64,
+    pub queued_seek: bool,
+}
+
+#[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+impl LockCommands {
+    pub(super) fn apply(&mut self, cmd: &Value, base: bilikara_rust::output_controller::Transport) {
+        use bilikara_rust::output_controller::{Transport, control};
+        let Ok(action) = crate::native_host::native_output::controller::transport_command(cmd)
+        else {
+            return;
+        };
+        let state = Transport {
+            playing: self.playing.unwrap_or(base.playing),
+            position: self.position.unwrap_or(base.position),
+            ..base
+        };
+        if let Ok(intent) = control(state, action) {
+            if intent.restart {
+                self.position = Some(intent.transport.position);
+                self.playing = cmd["play_intent"].as_bool().or(self.playing);
+            } else {
+                self.playing = Some(intent.transport.playing);
+            }
+            self.through = cmd["seq"].as_u64().unwrap_or_default();
+        }
+    }
 }
 
 impl PlayerControls {
     pub(super) fn clear(&mut self) {
+        #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+        {
+            self.page = PageDelivery::default();
+        }
         if !self.commands.is_empty() {
             self.commands.clear();
             self.revision = self.revision.saturating_add(1);
@@ -54,6 +106,69 @@ impl PlayerControls {
 }
 
 impl AppState {
+    #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+    pub(crate) fn lock_commands(
+        &self,
+        base: bilikara_rust::output_controller::Transport,
+    ) -> LockCommands {
+        let queue = &self.player_controls;
+        // Each command counts once, also while its ACK is on the way.
+        let mut result = queue.page.acked;
+        for cmd in &queue.commands {
+            // Next still belongs to the controller, including its version check.
+            if cmd["action"] == "next-track" {
+                break;
+            }
+            let seq = cmd["seq"].as_u64().unwrap_or_default();
+            if seq <= queue.page.begun {
+                result.through = seq;
+                continue;
+            }
+            if cmd["play_intent"].is_null()
+                && matches!(
+                    cmd["action"].as_str(),
+                    Some("seek-absolute" | "seek-relative")
+                )
+            {
+                result.queued_seek = true;
+            }
+            result.apply(cmd, base);
+        }
+        result
+    }
+
+    /// The page has begun every command up to `through`. `base` is its state
+    /// before them, so this comes before storing the report that says so.
+    #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+    pub(super) fn begin_page_commands(
+        &mut self,
+        through: u64,
+        base: bilikara_rust::output_controller::Transport,
+    ) {
+        let PlayerControls { commands, page, .. } = &mut self.player_controls;
+        for cmd in &*commands {
+            let seq = cmd["seq"].as_u64().unwrap_or_default();
+            if seq > through || cmd["action"] == "next-track" {
+                break;
+            }
+            if seq > page.begun {
+                page.acked.apply(cmd, base);
+            }
+        }
+        page.begun = page.begun.max(through);
+    }
+
+    #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+    pub(crate) fn accept_lock_commands(&mut self, through: u64) {
+        let queue = &mut self.player_controls;
+        while let Some(seq) = queue.head().and_then(|cmd| cmd["seq"].as_u64())
+            && seq <= through
+        {
+            queue.acknowledge(seq);
+        }
+        queue.page = PageDelivery::default();
+    }
+
     #[cfg(feature = "native-host")]
     pub(crate) fn last_player_control_sequence(&self) -> u64 {
         self.player_controls.sequence
