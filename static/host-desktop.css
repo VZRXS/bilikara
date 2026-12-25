@@ -173,7 +173,7 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   width: 100%;
   min-width: 0;
   /* The same room beside the code as above and below it in the 16:9 frame. */
-  padding: 12px min(24px, 5.6vw);
+  padding: 12px min(24px, calc(var(--stage-frame-inline-size, 100vw) * 0.056));
   box-sizing: border-box;
 }
 :root[data-host-layout="portrait"] .stage-invite[data-ready="true"] {
@@ -181,8 +181,9 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   gap: 16px;
 }
 :root[data-host-layout="portrait"] .stage-invite-qr {
-  width: min(176px, 41vw);
-  height: min(176px, 41vw);
+  /* 41% of the page, or of the narrower frame that a low window leaves. */
+  width: min(176px, calc(var(--stage-frame-inline-size, 100vw) * 0.41));
+  height: min(176px, calc(var(--stage-frame-inline-size, 100vw) * 0.41));
   padding: 3px;
   border-radius: 6px;
   box-shadow: none;

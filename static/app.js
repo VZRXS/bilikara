@@ -6248,6 +6248,47 @@ function measurePersistentStage() {
   return recording ? recording.measure(fitPersistentStage) : fitPersistentStage();
 }
 
+// Phone layout. The picture keeps 16:9 and takes at most 45% of the page, so its
+// width gives way to a low window. Where it would become narrower than this share
+// of the page, title, picture and controls scroll together instead.
+const phoneFrameMinimumShare = 0.4;
+
+function fitPhoneStageFrame(trayMinimum) {
+  const root = document.documentElement;
+  const panel = elements.playerPanel;
+  if (isPlayerPanelFullscreen()) {
+    // Fullscreen has its own frame; the panel's resize measures again after it.
+    panel.style.removeProperty("--stage-frame-inline-size");
+    return;
+  }
+  const gap = parseFloat(window.getComputedStyle(panel).rowGap) || 0;
+  const rowHeight = node => node.offsetHeight && !["absolute", "fixed"].includes(window.getComputedStyle(node).position)
+    ? node.getBoundingClientRect().height + gap : 0;
+  const rows = Array.from(panel.children)
+    .filter(node => node !== elements.playerFrame && node !== elements.stageControlTray)
+    .reduce((sum, node) => sum + rowHeight(node), 0);
+  const heading = panel.querySelector(".panel-head");
+  const keyboard = parseFloat(window.getComputedStyle(root).getPropertyValue("--mobile-ime-height")) || 0;
+  const dock = document.getElementById("android-host-dock")?.offsetHeight || 0;
+  // Under the native iOS dock the tray's 14px end space is not part of its padding.
+  const controls = trayMinimum + (root.dataset.iosNativeDock === "true" ? 14 : 0);
+  const page = elements.leftColumn.clientHeight;
+  const fullHeight = elements.leftColumn.clientWidth * (9 / 16);
+  const heightBeside = (height, covered) => Math.min(fullHeight, height * 0.45, height - covered - rows - gap - controls);
+  // The keyboard covers the dock and must not change the owner of scrolling.
+  const wholePage = heightBeside(page + keyboard, dock) < fullHeight * phoneFrameMinimumShare;
+  const frameHeight = wholePage
+    ? Math.min(fullHeight, Math.max(120, page + keyboard - dock - (heading ? rowHeight(heading) : 0) - gap))
+    : Math.max(0, heightBeside(page, Math.max(0, dock - keyboard)));
+  panel.classList.toggle("is-whole-stage-scrollable", wholePage);
+  // The console's list keeps the full width and its own height.
+  if (frameHeight < fullHeight && !document.body.classList.contains("is-presentation-control-host")) {
+    panel.style.setProperty("--stage-frame-inline-size", `${Math.floor(frameHeight * (16 / 9))}px`);
+  } else {
+    panel.style.removeProperty("--stage-frame-inline-size");
+  }
+}
+
 function fitPersistentStage() {
   if (!elements.appShell || !elements.leftColumn || !elements.playerPanel) {
     return "compact";
@@ -6267,7 +6308,6 @@ function fitPersistentStage() {
     elements.appShell.dataset.stageMode = "portrait";
     elements.appShell.dataset.stageControlsLayout = "inline";
     elements.appShell.dataset.stageControlDensity = "compact";
-    elements.playerPanel.style.removeProperty("--stage-frame-inline-size");
     elements.playerPanel.style.removeProperty("--stage-frame-block-size");
     if (state.performanceRecording) state.performanceRecording.counts.frame_writes++;
     if (changed || !state.stageControlTrayOpen) {
@@ -6278,19 +6318,23 @@ function fitPersistentStage() {
     const groups = Array.from(elements.stageExtendedControls?.children || [])
       .filter(group => !group.hidden && group.offsetHeight);
     const lastGroup = groups[groups.length - 1];
+    let trayMinimum = 0;
     if (lastGroup && elements.stageControlTray) {
       const end = lastGroup.getBoundingClientRect();
       const controls = elements.stageExtendedControls.getBoundingClientRect();
       const trayStyle = getComputedStyle(elements.stageControlTray);
       const scrollInsets = (parseFloat(trayStyle.paddingTop)||0) + (parseFloat(trayStyle.paddingBottom)||0);
-      const minimum = `${Math.ceil(end.height + Math.max(0, controls.bottom - end.bottom) + scrollInsets)}px`;
+      trayMinimum = Math.ceil(end.height + Math.max(0, controls.bottom - end.bottom) + scrollInsets);
+      const minimum = `${trayMinimum}px`;
       if (elements.stageControlTray.style.getPropertyValue("--stage-controls-min-block-size") !== minimum) {
         elements.stageControlTray.style.setProperty("--stage-controls-min-block-size", minimum);
       }
     }
+    fitPhoneStageFrame(trayMinimum);
     return "portrait";
   }
   elements.stageControlTray?.style.removeProperty("--stage-controls-min-block-size");
+  elements.playerPanel.classList.remove("is-whole-stage-scrollable");
   const narrowShell = columns !== "two";
   const presentationActive = presentationCompositionActive() || networkOutputOwnsPlayback();
   const presentationContextChanged = state.stageMeasuredPresentationActive !== presentationActive;
@@ -6364,8 +6408,10 @@ function fitPersistentStage() {
         : previousLayout === "popup"
           ? fullFrameWithInlineControlsFits && inlineFitSlack >= fitHysteresis
           : fullFrameWithInlineControlsFits);
+  // A few missing pixels come from the video; controls that scroll by less than
+  // a row would only look cut off.
   const controlLayout = !inlineControls ? "popup" : narrowShell ? "inline"
-    : fullFrameWithInlineControlsFits ? "inline-natural" : "inline-scrollable";
+    : inlineHeightSlack >= -fitHysteresis ? "inline-natural" : "inline-scrollable";
   const popupHeightSlack = innerHeight - (
     headerHeight
       + variantHeight
@@ -6450,6 +6496,10 @@ function initializePersistentStageFitting() {
     // own box stays fixed, so observe the heading itself.
     const stageHeading = elements.playerPanel.querySelector(".panel-head");
     if (stageHeading) state.stageResizeObserver.observe(stageHeading);
+    // The phone page runs on behind the dock, so only the dock's own box tells
+    // that iOS reported another height for it.
+    const dock = document.getElementById("android-host-dock");
+    if (dock) state.stageResizeObserver.observe(dock);
     if (elements.audioVariantAnchor) {
       state.stageResizeObserver.observe(elements.audioVariantAnchor);
     }
@@ -18227,7 +18277,9 @@ function deactivateNativeVideoSurface() {
   }
   document.documentElement.style.removeProperty("--native-video-hole");
   elements.playerPanel?.style.removeProperty("--native-video-panel-hole");
-  elements.playerPanel?.style.removeProperty("--ios-native-transport-bottom");
+  for (const side of ["left", "right", "bottom"]) {
+    elements.playerPanel?.style.removeProperty(`--ios-native-transport-${side}`);
+  }
   iosNativeStageInput.reset();
   if (state.nativeHoleFrame) window.cancelAnimationFrame(state.nativeHoleFrame);
   state.nativeHoleFrame = null;
@@ -18256,17 +18308,34 @@ function updateNativeVideoHoles() {
     const radius = Number.parseFloat(getComputedStyle(elements.playerFrame).borderTopLeftRadius) || 0;
     const width = Math.max(document.documentElement.clientWidth, window.innerWidth);
     const height = Math.max(document.documentElement.clientHeight, window.innerHeight);
-    const hole = roundedRectPath(frame.x, frame.y, frame.width, frame.height, radius);
+    const panel = elements.playerPanel?.getBoundingClientRect();
+    // A phone page that scrolls as a whole cuts the picture at its own edges.
+    const top = panel ? Math.max(frame.top, panel.top) : frame.top;
+    const visibleHeight = Math.max(0, (panel ? Math.min(frame.bottom, panel.bottom) : frame.bottom) - top);
+    const hole = roundedRectPath(frame.x, top, frame.width, visibleHeight, radius);
     document.documentElement.style.setProperty(
       "--native-video-hole",
       `path(evenodd, "M0 0H${width}V${height}H0Z ${hole}")`,
     );
-    const panel = elements.playerPanel?.getBoundingClientRect();
     if (panel) {
       if (state.hostPlaybackSession?.engine === "ios") {
-        elements.playerPanel.style.setProperty("--ios-native-transport-bottom", `${Math.max(0, panel.bottom - frame.bottom) + 8}px`);
+        // The transport lies 8px inside the picture. Its buttons and a usable
+        // progress bar need 360px, so it reaches past a smaller picture, but
+        // never past the panel.
+        const { clientLeft: border, scrollTop } = elements.playerPanel;
+        const width = Math.max(frame.width - 16, Math.min(360, panel.width - 16));
+        const left = Math.max(8, Math.min(panel.width - 2 * border - width - 8,
+          frame.left + (frame.width - width) / 2 - panel.left - border));
+        const insets = {
+          left,
+          right: panel.width - 2 * border - left - width,
+          bottom: panel.bottom - border - frame.bottom - scrollTop + 8,
+        };
+        for (const [side, inset] of Object.entries(insets)) {
+          elements.playerPanel.style.setProperty(`--ios-native-transport-${side}`, `${inset}px`);
+        }
       }
-      const local = roundedRectPath(frame.x - panel.x, frame.y - panel.y, frame.width, frame.height, radius);
+      const local = roundedRectPath(frame.x - panel.x, top - panel.y, frame.width, visibleHeight, radius);
       elements.playerPanel.style.setProperty(
         "--native-video-panel-hole",
         `path(evenodd, "M-1 -1H${panel.width + 1}V${panel.height + 1}H-1Z ${local}")`,

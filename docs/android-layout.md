@@ -43,6 +43,12 @@ My shows the runtime controls and Bilibili login first and one Settings entry
 last. Casting and the external screen are in the **Cast devices** (投屏设备) menu of
 the top bar, as in every layout.
 
+Playback keeps the title, the 16:9 picture and the track strip in place and scrolls
+only the controls. In a low window the picture gets narrower and stays centred. In a
+split window or a short landscape window, where it would become narrower than two
+fifths of the page, the page scrolls as a whole and the picture fits between title
+and dock.
+
 Sources place their pager below the internally scrolling list and fit complete
 rows to the available width and height. Resizing keeps the visible item in range
 and retains selections. Search, discovery and source details use Remote's result
