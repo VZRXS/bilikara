@@ -72,7 +72,8 @@ function gestureFixture(family) {
   window.matchMedia = () => ({matches: false});
   Object.assign(document, {body: root, hidden: false, querySelector: () => null, querySelectorAll: () => []});
   const clock = {now: 1000};
-  let key = 'request.quick', motions = 0, releases = 0, animations = 0;
+  let key = 'request.quick', motions = 0, releases = 0, animations = 0, remembered = '';
+  window.BilikaraTabMotion = {remember() { remembered = key; }, enter: node => node.animate()};
   vm.runInNewContext(readFileSync(new URL('../static/subtab-swipe.js', import.meta.url), 'utf8'), {
     window, document, Element, innerWidth: 800, performance: {now: () => clock.now},
     MutationObserver: class { observe() {} disconnect() {} },
@@ -93,7 +94,7 @@ function gestureFixture(family) {
   const finish = timeStamp => family === 'touch' ? root.emit('touchend', {timeStamp}) : window.emit('pointerup', {timeStamp, pointerId: 1});
   const cancel = () => family === 'touch' ? root.emit('touchcancel') : window.emit('pointercancel', {pointerId: 1});
   const snapshot = () => ({key, transform: panel.style.transform, motions, releases, animations});
-  return {root, panel, fixed, nestedFixed, content, window, binding, clock, start, move, finish, cancel, snapshot,
+  return {root, panel, fixed, nestedFixed, content, window, binding, clock, start, move, finish, cancel, snapshot, remembered: () => remembered,
     child: (selectors, parent = panel) => new Element(selectors, parent)};
 }
 
@@ -154,8 +155,9 @@ for (const family of ['touch', 'pointer']) {
     assert.equal(f.snapshot().key, 'request.search');
     assert.equal(f.snapshot().transform, '');
     assert.equal(f.snapshot().animations, 1);
+    assert.equal(f.remembered(), 'request.quick', 'the selected block slides from the tab that was chosen');
+    assert.equal(f.snapshot().releases, 1, 'the preview frame is released before the new leaf comes in');
     f.binding.destroy();
-    assert.equal(f.snapshot().releases, 2, 'preview and incoming motion both release');
   });
   test(`${family}: a short swipe is as quick as the finger was, not as the page that handled it`, () => {
     for (const [label, moved, handled, expected] of [

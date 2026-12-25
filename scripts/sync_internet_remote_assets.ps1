@@ -55,6 +55,7 @@ $files = @(
     "result-pagination.css",
     "result-pagination.js",
     "subtab-swipe.js",
+    "tab-motion.js",
     "search-result-media.css",
     "search-result-media.js",
     "request-tabs.css",

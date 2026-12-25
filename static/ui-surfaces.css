@@ -2949,20 +2949,3 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 [data-tab-motion="sliding"] button { transition: color 180ms ease !important; }
 [data-tab-motion="sliding"] button:is([aria-selected="true"], [aria-pressed="true"], .active) { background-color: transparent !important; box-shadow: none !important; }
 .tab-motion-block { position: absolute; z-index: -1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none; will-change: transform; }
-
-/* A list that could not be read: one line, and the way to read it again below. */
-:root[data-theme] .search-empty.is-failed {
-  grid-column: 1 / -1;
-  display: grid;
-  justify-items: center;
-  align-self: start;
-  gap: 12px;
-  margin: 0;
-  padding: 8px 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--text-help);
-  line-height: var(--text-help-line);
-  text-align: center;
-}

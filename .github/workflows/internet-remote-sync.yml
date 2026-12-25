@@ -49,6 +49,7 @@ on:
       - static/result-pagination.css
       - static/result-pagination.js
       - static/subtab-swipe.js
+      - static/tab-motion.js
       - static/search-result-media.css
       - static/search-result-media.js
       - static/request-tabs.css
@@ -119,6 +120,7 @@ jobs:
           node --check static/remote-queue.js
           node --check static/result-pagination.js
           node --check static/subtab-swipe.js
+          node --check static/tab-motion.js
           node --check static/search-result-media.js
           node --check static/song-detail.js
           node --check static/volume-control.js

@@ -138,6 +138,7 @@
     "tests/startup_state_frontend_contract.test.mjs": 0.1,
     "tests/subtab_swipe.test.mjs": 0.1,
     "tests/subtab_swipe_browser.test.mjs": 36.9,
+    "tests/tab_motion_browser.test.mjs": 25,
     "tests/tauri_export_source_contract.test.mjs": 0.1,
     "tests/user_sync_browser.test.mjs": 6.4,
     "tests/user_sync_frontend.test.mjs": 0.1,

@@ -612,11 +612,13 @@ assert.ok(!contains("@keyframes host-tool-transition-veil", this.styles));
 assert.ok(contains("@keyframes host-tool-content-out", this.styles));
 assert.ok(contains("@keyframes host-tool-content-in", this.styles));
 assert.ok(contains("@keyframes host-tool-content-resume", this.styles));
-assert.ok(contains("animation: host-tool-content-out 70ms cubic-bezier(0.4, 0, 1, 1) both", this.styles));
-assert.ok(contains("animation: host-tool-content-in 190ms linear both", this.styles));
+assert.ok(contains("animation: host-tool-content-out 80ms cubic-bezier(0.4, 0, 1, 1) both", this.styles));
+assert.ok(contains("animation: host-tool-content-in 240ms linear both", this.styles));
+assert.ok(contains("const hostWorkspaceContentTransitionMs = 240;", this.script));
 transition_styles = this.styles.slice(sourceIndex(this.styles, ".host-workspace-fragment.is-tool-transition-out"), sourceIndex(this.styles, ".request-workspace {"));
+// The content follows the vertical rail; the card itself never moves.
 assert.ok(!contains("translateX", transition_styles));
-assert.ok(!contains("translateY", transition_styles));
+for (const rule of transition_styles.matchAll(/\.host-workspace-fragment\.is-tool-transition-(?:in|out|resume)(?: > \*)? \{([^}]*)\}/g)) assert.ok(!contains("transform:", rule[1]));
 assert.ok(contains("background-color 150ms ease-out", this.styles));
 assert.ok(!contains("syncHostWorkspaceRailHighlight", this.script));
 assert.ok(contains("renderHostWorkspaceSelection({ measureNarrowLayout: false })", this.script));

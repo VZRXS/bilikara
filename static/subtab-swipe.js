@@ -45,6 +45,7 @@
   function showsCards(node) {
     return [...node.querySelectorAll('.result-page-viewport[data-has-cards], .search-wait-card')].some(card => card.getClientRects().length > 0);
   }
+  const bindings = new Set();
   let composingDocument = false;
   if (typeof document !== "undefined" && document.addEventListener) {
     document.addEventListener("compositionstart", () => { composingDocument = true; }, true);
@@ -60,12 +61,12 @@
   function blocked(root) {
     return blockedByOverlay(root) || Boolean(document.querySelector('[data-source-editing="true"],.source-editor.is-editing'));
   }
-  function bind(root, {scope, tree, current, commit, panel = () => root, fixedZones = () => [], motion = () => null, allowed = () => true}) {
+  function bind(root, {scope, tree, current, commit, panel = () => root, content = panel, fixedZones = () => [], motion = () => null, allowed = () => true}) {
     if (!root) return {cancel() {}, destroy() {}};
-    let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null, finishMotion = null;
+    let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null;
     const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const signature = () => JSON.stringify([scope(), current(), flatten(tree()).map(leaf => leaf.key)]);
-    function stopAnimation() { animation?.cancel(); animation = null; finishMotion?.(); finishMotion = null; }
+    function stopAnimation() { animation?.cancel(); animation = null; }
     function cancel() {
       ticket++;
       if (gesture?.node) gesture.node.style.transform = gesture.transform;
@@ -123,6 +124,7 @@
       // The entire canonical route commits in one synchronous turn. No first
       // frame of an intermediate remembered parent/child is presented.
       if (blocked(root) || !allowed() || unchanged !== active.signature) { cancel(); return; }
+      window.BilikaraTabMotion?.remember();
       commit(next.path);
       if (focused && !focused.getClientRects().length) {
         const heading = panel()?.querySelector('h2,h3,[role="heading"]') || panel();
@@ -131,14 +133,23 @@
           if (old === null) heading.removeAttribute('tabindex'); else heading.setAttribute('tabindex', old);
         }
       }
-      const incoming = panel();
-      if (incoming?.animate && !reduced()) {
-        animationSignature = signature();
-        finishMotion = motion(incoming);
-        animation = incoming.animate([{transform: `translateX(${dx < 0 ? 12 : -12}px)`}, {transform: 'none'}],
-          {duration: 220, easing: 'cubic-bezier(.2,.7,.2,1)'});
-        animation.finished.catch(() => {}).finally(() => {if (ticket === pending) {animation = null;finishMotion?.();finishMotion = null;}});
-      }
+      present(dx < 0 ? 1 : -1, pending);
+    }
+    // The chosen leaf comes in from its side, after a swipe as after a press.
+    // The rows of tabs stay: `content` is what stands below them.
+    function present(direction, pending) {
+      const incoming = content();
+      if (!incoming?.animate || !window.BilikaraTabMotion || reduced()) return;
+      animationSignature = signature();
+      animation = window.BilikaraTabMotion.enter(incoming, direction);
+      animation.finished.catch(() => {}).finally(() => {if (ticket === pending) animation = null;});
+    }
+    function enter(row, direction) {
+      const node = root.contains(row) && allowed() && !blocked(root) && content();
+      if (!node || node.contains(row) || !flatten(tree()).some(leaf => leaf.key === current())) return false;
+      cancel();
+      present(direction, ++ticket);
+      return true;
     }
     const listeners = [];
     const on = (node, type, handler, options) => {node.addEventListener(type, handler, options);listeners.push(() => node.removeEventListener(type, handler, options));};
@@ -176,9 +187,13 @@
       if ((gesture && !valid()) || (animation && (blocked(root) || animationSignature !== signature()))) cancel();
     });
     observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['class','hidden','inert','open','disabled','aria-disabled','aria-hidden','aria-selected','aria-modal']});
-    return {cancel, destroy() {cancel();observer.disconnect();listeners.forEach(remove=>remove());}};
+    const binding = {cancel, enter, destroy() {cancel();bindings.delete(binding);observer.disconnect();listeners.forEach(remove=>remove());}};
+    bindings.add(binding);
+    return binding;
   }
-  const api = {flatten, neighbor, descendant, intent, completed, blockedByOverlay, bind};
+  // A press on a tab of `row`: true when a section of ours moved its content.
+  const enter = (row, direction) => [...bindings].some(binding => binding.enter(row, direction));
+  const api = {flatten, neighbor, descendant, intent, completed, blockedByOverlay, bind, enter};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.BilikaraSubTabSwipe = api;
 })();

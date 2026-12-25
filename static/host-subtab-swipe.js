@@ -36,8 +36,8 @@
     const child = {search:state.searchMode, discover:state.discoverMode, sources:state.sourcesMode}[view];
     return `request.${view}${child ? `.${child}` : ''}`;
   }
-  function panel() {
-    if (window.BilikaraHostLayout?.isPortrait()) return elements.hostWorkspaceRegion;
+  const panel = () => window.BilikaraHostLayout?.isPortrait() ? elements.hostWorkspaceRegion : content();
+  function content() {
     if (state.activeHostWorkspace === 'request') {
       const view = state.requestSubview, child = {search:state.searchMode,discover:state.discoverMode,sources:state.sourcesMode}[view];
       return elements.requestWorkspace?.querySelector(child ? `[data-${view === 'sources' ? 'sources' : view}-panel="${child}"]` : `[data-request-panel="${view}"]`);
@@ -95,7 +95,7 @@
       delete root.dataset.hostSubtabMotion;
     };
   }
-  const binding = api.bind(elements.appShell,{scope,tree,current,commit,panel,fixedZones,motion,
+  const binding = api.bind(elements.appShell,{scope,tree,current,commit,panel,content,fixedZones,motion,
     allowed:() => ['queue','request'].includes(scope()) && !state.catalogAdvancedTool
       && ![...sourceRemovalEditors.values()].some(editor => editor.interacting || editor.editing || editor.pending)});
   window.BilikaraHostSubTabs = {tree,current,restore,cancel:binding.cancel};

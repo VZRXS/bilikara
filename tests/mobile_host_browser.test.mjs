@@ -177,7 +177,10 @@ test('phone favorites picker keeps its close and footer controls fully reachable
 });
 
 
-test('phone queue headings keep the complete count beside a single-line title', {
+// What a tab has just opened comes in from the side: measure it in its place.
+const atRest=page=>page.evaluate(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getComputedTiming().endTime!==Infinity).map(a=>a.finished));});
+
+test('phone queue headings keep the complete count beside or below a single-line title', {
   skip: unavailable, timeout: 60000,
 }, async t => {
   const { page } = await open(t, 'android');
@@ -198,6 +201,14 @@ test('phone queue headings keep the complete count beside a single-line title', 
         await document.fonts.ready;
       }, lang);
       const metrics = await page.locator('#workspace-queue-heading').evaluate(heading => {
+        // English and Japanese: the count follows the small line below the title.
+        const below = card => {
+          const tag = card.querySelector('.section-tag').getBoundingClientRect(), after = getComputedStyle(card, '::after'), pen = document.createElement('canvas').getContext('2d');
+          if (after.content === 'none') return null;
+          pen.font = `${after.fontWeight} ${after.fontSize} ${after.fontFamily}`;
+          const text = after.content.slice(1, -1);
+          return {text, room: Math.round(card.getBoundingClientRect().right - tag.right - 6 - pen.measureText(text).width)};
+        };
         const title = heading.querySelector('#list-title'), count = heading.querySelector('#queue-count');
         const line = heading.getBoundingClientRect(), style = getComputedStyle(title);
         const range = document.createRange();
@@ -206,18 +217,20 @@ test('phone queue headings keep the complete count beside a single-line title', 
         return {
           title: title.textContent, count: count.textContent, overflow: style.textOverflow,
           nowrap: style.whiteSpace, clipped: title.scrollWidth > title.clientWidth,
-          titleFitsBeforeCount: title.getBoundingClientRect().right <= ink.left + 1,
+          titleFitsBeforeCount: title.getBoundingClientRect().right <= ink.left + 1, below: below(heading.closest('.queue-card-heading')),
           countVisible: ink.width > 0 && ink.left >= line.left - 1 && ink.right <= line.right + 1
             && ink.top >= line.top - 1 && ink.bottom <= line.bottom + 1,
         };
       });
       assert.equal(metrics.title, fullTitle);
       assert.equal(metrics.count, fullCount);
-      assert.ok(metrics.countVisible, `${lang} at ${width}px must show the entire count`);
-      assert.ok(metrics.titleFitsBeforeCount);
+      if (lang === 'zh') assert.ok(metrics.countVisible && metrics.titleFitsBeforeCount && !metrics.below, JSON.stringify(metrics));
+      else {
+        assert.ok(metrics.below?.text === fullCount && metrics.below.room >= 0, `${lang} at ${width}px must show the entire count ${JSON.stringify(metrics)}`);
+        if (width > 360) assert.equal(metrics.clipped, false, 'the title has the line to itself');
+      }
       assert.equal(metrics.nowrap, 'nowrap');
       assert.equal(metrics.overflow, 'ellipsis');
-      if (lang === 'en') assert.ok(metrics.clipped, 'the long English title should ellipsize');
     }
   }
 });
@@ -1367,6 +1380,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     assert.equal(await page.locator('#queue-current').evaluate(n=>{const r=n.getBoundingClientRect(),stage=n.closest('.list-stage').getBoundingClientRect();return r.top>=stage.top-.5&&r.bottom<=stage.bottom+.5;}),true,'a taller screen restores the stationary natural-height current card');
     await page.evaluate(()=>{state.data.history=Array.from({length:12},(_,i)=>({display_title:`历史歌曲 ${i}`,requested_at:1700000000+i,request_count:1,requester_name:'Fixture singer',original_url:`https://www.bilibili.com/video/BV17x411w7KC?p=${i+1}`}));renderHistory(state.data.history);});
     await page.locator('[data-android-workspace="history"]').click();
+    await atRest(page);
     await page.locator('#history-list').evaluate(n=>{n.scrollTop=n.scrollHeight;});
     assert.equal(await page.locator('#history-list').evaluate(n=>{const r=n.getBoundingClientRect(),last=n.lastElementChild.getBoundingClientRect(),dock=document.getElementById('android-host-dock').getBoundingClientRect();return Math.abs(r.left)<1&&Math.abs(r.right-innerWidth)<1&&last.top>=r.top-.5&&last.bottom<=Math.min(r.bottom,dock.top)+.5;}),true,'History shares the outer scrollbar and fully reachable last row');
     const dockBoundary=nativeDock?'bottom':'top';
@@ -1607,6 +1621,7 @@ test('phone Host English source UID rows retain the input and all 44px controls'
     await page.setViewportSize({width, height: width === 360 ? 740 : 844});
     for (const mode of ['uids', 'favorites']) {
       await page.locator('[data-sources-mode="' + mode + '"]').click();
+      await atRest(page);
       const form = page.locator('.source-uid-form:visible').first();
       const [input, ...buttons] = await form.locator('input,button').evaluateAll(nodes => nodes.map(n => {
         const r = n.getBoundingClientRect();
@@ -1648,7 +1663,7 @@ test('phone Host request tab labels fit or reveal a scrolling cue at the clipped
         const strip=page.locator('#android-request-tabs [role="tablist"]:visible');
         for (const end of [false,true]) {
           await strip.evaluate((n,end)=>{n.scrollLeft=end ? n.scrollWidth : 0;},end);
-          await strip.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+          await atRest(page);
           const edges=await strip.evaluate((n,end)=>{
             const tabs=[...n.querySelectorAll('button')].filter(b=>b.getClientRects().length);
             const tab=end ? tabs.at(-1) : tabs[0], range=document.createRange();

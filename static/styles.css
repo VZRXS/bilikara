@@ -8241,15 +8241,25 @@ body {
 .host-workspace-fragment.is-tool-transition-in > *,
 .host-workspace-fragment.is-tool-transition-out > *,
 .host-workspace-fragment.is-tool-transition-resume > * {
-  will-change: opacity;
+  will-change: opacity, transform;
+}
+
+/* The card stays where it is; its content moves with the highlight of the rail:
+   up when a lower tool was chosen, down when a higher one was. */
+.host-workspace-region {
+  --host-tool-shift: 20px;
+}
+
+.host-workspace-region[data-tool-transition-direction="backward"] {
+  --host-tool-shift: -20px;
 }
 
 .host-workspace-fragment.is-tool-transition-out > * {
-  animation: host-tool-content-out 70ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: host-tool-content-out 80ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
 .host-workspace-fragment.is-tool-transition-in > * {
-  animation: host-tool-content-in 190ms linear both;
+  animation: host-tool-content-in 240ms linear both;
 }
 
 .host-workspace-fragment.is-tool-transition-resume > * {
@@ -8259,32 +8269,38 @@ body {
 @keyframes host-tool-content-out {
   from {
     opacity: var(--host-tool-start-opacity, 1);
+    transform: translateY(var(--host-tool-start-shift, 0));
   }
 
   to {
     opacity: 0;
+    transform: translateY(calc(var(--host-tool-shift) * -0.5));
   }
 }
 
 @keyframes host-tool-content-in {
   0%,
-  36.842% {
+  30% {
     opacity: 0;
-    animation-timing-function: cubic-bezier(0, 0, 0.2, 1);
+    transform: translateY(var(--host-tool-shift));
+    animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
   }
 
   100% {
     opacity: 1;
+    transform: none;
   }
 }
 
 @keyframes host-tool-content-resume {
   from {
     opacity: var(--host-tool-start-opacity, 0);
+    transform: translateY(var(--host-tool-start-shift, 0));
   }
 
   to {
     opacity: 1;
+    transform: none;
   }
 }
 

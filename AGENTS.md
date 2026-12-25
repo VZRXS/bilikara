@@ -650,8 +650,14 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 - Popups keep node, anchor and size until their exit ends, and reopening cancels the exit. Every motion
   respects reduced motion from its first frame.
-- Changing a workspace on the desktop fades content only. The outgoing panel keeps its layout, size and
-  scroll position.
+- A press or a swipe that changes a tab slides the selected block to the new tab, and the content comes in
+  from the same side: sideways for rows of tabs, along the rail for desktop tools, from the right into a
+  deeper row and from the left on Back. The card, the title and the rows of tabs stay. Sections of the phone
+  dock change at once.
+- `tab-motion.js` owns this motion: 240ms, quick at first and slow at the end. It compares the rows before and
+  after an input and chooses nothing. At rest a selected tab paints its own background; nothing is measured
+  and no block exists.
+- The outgoing desktop workspace keeps its layout, size and scroll position.
 - The iOS back gesture in Settings follows the finger and can be cancelled; a click at a threshold is not
   enough. Do not call it a UIKit transition.
 

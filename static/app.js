@@ -5337,7 +5337,7 @@ const hostWorkspaceRailOrder = Object.freeze([
   "settings",
 ]);
 
-const hostWorkspaceContentTransitionMs = 190;
+const hostWorkspaceContentTransitionMs = 240;
 const hostWorkspaceResumeTransitionMs = 120;
 
 function hostWorkspaceReducedMotion() {
@@ -5349,11 +5349,13 @@ function hostWorkspaceReducedMotion() {
 function hostWorkspaceContentVisual(panel) {
   const content = panel?.firstElementChild || panel;
   if (!content || typeof getComputedStyle !== "function") {
-    return { opacity: 1 };
+    return { opacity: 1, shift: 0 };
   }
   const style = getComputedStyle(content);
   const opacity = Math.max(0, Math.min(1, Number.parseFloat(style.opacity) || 0));
-  return { opacity };
+  // matrix(a, b, c, d, x, y): how far a content that still moves has come.
+  const shift = Number.parseFloat(String(style.transform || "").split(",")[5]) || 0;
+  return { opacity, shift };
 }
 
 function currentHostWorkspaceVisualSource(fallbackWorkspace) {
@@ -5388,12 +5390,14 @@ function currentHostWorkspaceVisualSource(fallbackWorkspace) {
 
 function applyHostWorkspaceTransitionVisual(panel, transition, role) {
   panel.style?.removeProperty?.("--host-tool-start-opacity");
+  panel.style?.removeProperty?.("--host-tool-start-shift");
   for (const key of ["display", "width", "height", "left", "top"]) {
     panel.style?.removeProperty?.(`--host-tool-exit-${key}`);
   }
   if (!transition || !role) {
     return;
   }
+  if (role !== "in") panel.style?.setProperty?.("--host-tool-start-shift", `${transition.startShift || 0}px`);
   if (role === "out") {
     panel.style?.setProperty?.("--host-tool-start-opacity", String(transition.outgoingOpacity ?? 1));
     const geometry = transition.outgoingGeometry;
@@ -5457,6 +5461,7 @@ function beginHostWorkspaceTransition(fromWorkspace, toWorkspace) {
     direction: toIndex > fromIndex ? "forward" : "backward",
     resume,
     outgoingOpacity: visualSource.opacity,
+    startShift: visualSource.shift || 0,
     outgoingGeometry: visualSource.geometry,
     incomingOpacity: resume ? visualSource.opacity : 0,
     token: Number(state.hostWorkspaceTransition?.token || 0) + 1,
