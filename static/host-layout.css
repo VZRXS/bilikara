@@ -572,6 +572,14 @@ html[data-host-layout="portrait"] .android-page-heading[hidden] { display: none;
 .mobile-navigation-header { position: absolute; pointer-events: none; }
 .mobile-navigation-header > .android-page-heading { pointer-events: auto; }
 .mobile-navigation-divider { position: absolute; bottom: 0; height: 1px; background: var(--line); }
+/* Over My while Settings lies beside it, with its darkest line at the edge of Settings. */
+.mobile-navigation-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 19;
+  pointer-events: none;
+  background: linear-gradient(to left, rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.08) 20px);
+}
 html[data-host-navigation-transition="true"] .topbar::after { visibility: hidden; }
 
 /* Queue/History shares the Request segmented control, including its 48px track. */

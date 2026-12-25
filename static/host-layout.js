@@ -341,7 +341,29 @@
       paddingLeft: content.left-frame.left, paddingRight: frame.right-content.right};
   }
 
-  function mountNavigationHeaders(headers, bounds, interactive = false) {
+  // Settings lies above My. On iOS the pages move as UIKit's do: a long, soft
+  // stop, and the page below follows by a third of the way in a light shade.
+  // Android takes the curve of the tabs.
+  const pageMotion = () => root.dataset.hostPlatform === "ios"
+    ? {duration: 450, easing: "cubic-bezier(.32, .72, 0, 1)", follow: .3, shaded: true}
+    : {duration: 240, easing: "cubic-bezier(.2, 0, 0, 1)", follow: .2, shaded: false};
+  // Where My, Settings and the shade stand; open runs from 0 (My) to 1 (Settings).
+  // Both pages have transparent gaps, so My is cut where Settings begins.
+  const pagePlace = (open, width, {follow}) => [
+    {transform: `translateX(${-follow*open*width}px)`, clipPath: `inset(0 ${(1-follow)*open*100}% 0 0)`},
+    {transform: `translateX(${(1-open)*width}px)`},
+    {transform: `translateX(${-open*100}%)`, opacity: open},
+  ];
+
+  function mountPageShade({shaded}) {
+    if (!shaded) return null;
+    const shade = document.createElement("div");
+    shade.className = "mobile-navigation-shade";
+    byId("android-host-dock").before(shade);
+    return shade;
+  }
+
+  function mountNavigationHeaders(headers, bounds, inert) {
     const bar = pageHeading.closest(".topbar"), barBounds = bar.getBoundingClientRect();
     const hidden = pageHeading.hidden, previous = root.dataset.hostNavigationTransition;
     // Last first, so that each node finds its former neighbor in place again.
@@ -351,7 +373,7 @@
       const frame = document.createElement("div");
       frame.className = "mobile-navigation-header";
       frame.dataset.page = header.page;
-      frame.inert = interactive || index === 0;
+      frame.inert = inert(index);
       bar.append(frame);
       const parent = frame.offsetParent, parentBounds = parent.getBoundingClientRect();
       Object.assign(frame.style, {left: `${bounds[index].left-parentBounds.left-parent.clientLeft+parent.scrollLeft}px`,
@@ -426,15 +448,17 @@
     };
     if (slide) {
       const incoming = openSettings ? elements.hostWorkspaceRegion : myPage;
-      const outgoing = openSettings ? myPage : elements.hostWorkspaceRegion;
-      const nodes = [outgoing, incoming];
-      const bounds = [outgoingBounds, navigationPageBounds(incoming)];
-      const headers = mountNavigationHeaders([outgoingHeader, navigationHeader(openSettings)], bounds);
+      // My first, Settings above it, in both directions.
+      const nodes = [myPage, elements.hostWorkspaceRegion], leaving = forward ? 0 : 1;
+      const inOrder = pair => forward ? pair : pair.reverse();
+      const bounds = inOrder([outgoingBounds, navigationPageBounds(incoming)]);
+      const headers = mountNavigationHeaders(inOrder([outgoingHeader, navigationHeader(openSettings)]), bounds, index => index === leaving);
+      const motion = pageMotion(), shade = mountPageShade(motion);
       const saved = nodes.map(node => ["position", "top", "left", "width", "height", "padding-left", "padding-right", "z-index", "clip-path"].map(key =>
         [key, node.style.getPropertyValue(key)]));
       nodes.forEach((node, index) => {
         node.hidden = false;
-        node.inert = index === 0;
+        node.inert = index === leaving;
         node.style.position = "absolute";
         const parent = node.offsetParent;
         const frame = parent.getBoundingClientRect();
@@ -448,16 +472,9 @@
       // Absolute card bounds restore the scroller's real viewport. Restore its
       // offset now, before the first animation frame, rather than only on exit.
       if (!forward) myScroll.scrollTop = myScrollTop;
-      const sign = forward ? 1 : -1;
-      const frames = [
-        // The incoming page has transparent gaps. Clip the covered part of the
-        // outgoing page at the same eased boundary instead of adding a flat base.
-        [{transform: "translateX(0)", clipPath: "inset(0 0 0 0)"},
-          {transform: `translateX(${-sign * bounds[0].width*.2}px)`, clipPath: forward ? "inset(0 80% 0 0)" : "inset(0 0 0 80%)"}],
-        [{transform: `translateX(${sign * bounds[1].width}px)`}, {transform: "translateX(0)"}],
-      ];
-      const animations = nodes.flatMap((node,index) => [node,headers.frames[index]].map(part =>
-        part.animate(frames[index], {duration: 200, easing: "ease-out", fill: "both"})));
+      const [from, to] = [forward ? 0 : 1, forward ? 1 : 0].map(open => pagePlace(open, bounds[1].width, motion));
+      const animations = [[nodes[0], headers.frames[0]], [nodes[1], headers.frames[1]], shade ? [shade] : []].flatMap((parts, index) =>
+        parts.map(part => part.animate([from[index], to[index]], {duration: motion.duration, easing: motion.easing, fill: "both"})));
       const finish = ({restoreFocus: focus = true} = {}) => {
         if (finishSettingsTransition !== finish) return;
         finishSettingsTransition = null;
@@ -465,6 +482,7 @@
         nodes.forEach((node, index) => saved[index].forEach(([key, value]) =>
           value ? node.style.setProperty(key, value) : node.style.removeProperty(key)));
         headers.restore();
+        shade?.remove();
         syncVisibility();
         if (page === "my" && !settings) myScroll.scrollTop = myScrollTop;
         if (focus) restoreFocus();
@@ -790,7 +808,7 @@
     const saved = nodes.map(node => ({css: node.style.cssText, hidden: node.hidden, inert: node.inert}));
     const selection = focused && typeof focused.selectionStart === "number"
       ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
-    const headers = mountNavigationHeaders([navigationHeader(false),navigationHeader(true)], [bounds,bounds], true);
+    const headers = mountNavigationHeaders([navigationHeader(false),navigationHeader(true)], [bounds,bounds], () => true);
     nodes.forEach((node, index) => {
       node.hidden = false; node.inert = true;
       const parent = node.offsetParent;
@@ -801,20 +819,20 @@
         height: `${bounds.height}px`, zIndex: String(index+1), transition: 'none'});
     });
     myScroll.scrollTop = myScrollTop;
-    backTransition = {nodes, saved, headers, focused, selection, width: bounds.width, progress: 0, finishing: false};
+    const motion = pageMotion(), shade = mountPageShade(motion);
+    backTransition = {nodes, saved, headers, focused, selection, motion, shade, width: bounds.width, progress: 0, finishing: false,
+      parts: [[incoming, headers.frames[0]], [outgoing, headers.frames[1]], shade ? [shade] : []]};
+    paintEdgeBack(0);
   }
   function paintEdgeBack(progress) {
     if (!backTransition || backTransition.finishing) return;
     const transition = backTransition;
     transition.progress = Math.max(0, Math.min(1, progress));
-    const [incoming, outgoing] = transition.nodes;
-    for (const node of [incoming,transition.headers.frames[0]]) {
-      node.style.transform = `translateX(${-(1-transition.progress)*transition.width*.25}px)`;
-      node.style.clipPath = `inset(0 ${(1-transition.progress)*75}% 0 0)`;
-    }
-    for (const node of [outgoing,transition.headers.frames[1]]) node.style.transform = `translateX(${transition.progress*transition.width}px)`;
+    const place = pagePlace(1 - transition.progress, transition.width, transition.motion);
+    transition.parts.forEach((parts, index) => parts.forEach(part => Object.assign(part.style, place[index])));
   }
-  function endEdgeBack(commit, immediate = false) {
+  /** velocity: how fast the finger left, in px/s towards the right. */
+  function endEdgeBack(commit, immediate = false, velocity = 0) {
     const transition = backTransition;
     if (!transition) return;
     const restore = () => {
@@ -826,6 +844,7 @@
         node.hidden = transition.saved[index].hidden; node.inert = transition.saved[index].inert;
       });
       transition.headers.restore();
+      transition.shade?.remove();
       if (commit && edgeBackAllowed()) {
         navigate('my', {remember: false, animate: false}); saveRoute(true);
         restoreNavigationFocus(byId("android-open-settings"));
@@ -833,12 +852,15 @@
     };
     if (immediate) {restore(); return;}
     transition.finishing = true;
-    const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160;
-    transition.animations = transition.nodes.flatMap((node, index) => [node,transition.headers.frames[index]].map(part => part.animate(
-      [{transform: part.style.transform, clipPath: part.style.clipPath || "inset(0 0 0 0)"},
-        {transform: `translateX(${index === 1 ? (commit ? transition.width : 0) : (commit ? 0 : -transition.width*.25)}px)`,
-          clipPath: index === 0 && !commit ? "inset(0 75% 0 0)" : "inset(0 0 0 0)"}],
-      {duration, easing: 'ease-out', fill: 'forwards'})));
+    const {motion, width, progress} = transition, open = commit ? 0 : 1;
+    const left = (commit ? 1 - progress : progress) * width, speed = commit ? velocity : -velocity;
+    // The curve starts 2.25 times as fast as its average, so this duration
+    // goes on at the speed of the finger.
+    const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0
+      : Math.max(180, Math.min(motion.duration, speed > 0 ? 2250 * left / speed : motion.duration * Math.sqrt(left / width)));
+    const from = pagePlace(1 - progress, width, motion), to = pagePlace(open, width, motion);
+    transition.animations = transition.parts.flatMap((parts, index) => parts.map(part =>
+      part.animate([from[index], to[index]], {duration, easing: motion.easing, fill: "forwards"})));
     Promise.allSettled(transition.animations.map(animation => animation.finished)).then(restore);
   }
   const edgeBackAllowed = () => root.dataset.hostPlatform === "ios" && portrait && page === "my" && settings
@@ -852,7 +874,7 @@
       || event.target.closest('button,a,input,select,textarea,[contenteditable],[role="slider"],.session-user-badge')) return;
     const touch = event.touches[0];
     if (touch.clientX > 24) return;
-    edgeBack = {id:touch.identifier,x:touch.clientX,y:touch.clientY,claimed:false};
+    edgeBack = {id:touch.identifier,x:touch.clientX,y:touch.clientY,claimed:false,last:{x:touch.clientX,at:event.timeStamp},velocity:0};
   }, {passive:true,capture:true});
   document.addEventListener("touchmove", event => {
     if (!edgeBack) return;
@@ -864,6 +886,11 @@
       if (!edgeBack.claimed) beginEdgeBack();
       edgeBack.claimed=true;event.preventDefault();
     }
+    const passed = event.timeStamp - edgeBack.last.at;
+    if (passed > 0) {
+      edgeBack.velocity = (touch.clientX - edgeBack.last.x) / passed * 1000;
+      edgeBack.last = {x: touch.clientX, at: event.timeStamp};
+    }
     if (edgeBack.claimed) paintEdgeBack(dx / backTransition.width);
   }, {passive:false,capture:true});
   document.addEventListener("touchend", event => {
@@ -872,7 +899,7 @@
     event.preventDefault();
     const touch=[...event.changedTouches].find(touch=>touch.identifier===gesture.id);
     endEdgeBack(Boolean(edgeBackAllowed() && touch && backTransition?.progress >= .35
-      && Math.abs(touch.clientY-gesture.y) <= 40));
+      && Math.abs(touch.clientY-gesture.y) <= 40), false, event.timeStamp - gesture.last.at < 80 ? gesture.velocity : 0);
   }, {passive:false,capture:true});
   document.addEventListener("touchcancel",()=>{
     // UIKit cancels the WebView touch stream when its edge recognizer takes
@@ -890,7 +917,7 @@
     }
     if (!backTransition || backTransition.finishing) return;
     paintEdgeBack(progress);
-    if (phase === "ended") endEdgeBack(progress >= .35 || (progress >= .08 && velocity > 600));
+    if (phase === "ended") endEdgeBack(progress >= .35 || (progress >= .08 && velocity > 600), false, velocity);
   });
   window.addEventListener("popstate", (event) => {
     const route = event.state?.hostLayout;

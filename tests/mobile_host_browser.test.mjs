@@ -1393,7 +1393,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
   `${platform} ${nativeDock?'native':'web'} Settings moves its header with the page and cancels cleanly [IOS-09-03]`,
   {skip:unavailable,timeout:90000},async t=>{
     const {page}=await open(t,platform,{media:true,nativeDock});
-    const moving='#android-my-page,#host-workspace-region,.mobile-navigation-header';
+    const moving='#android-my-page,#host-workspace-region,.mobile-navigation-header,.mobile-navigation-shade';
     const settle=()=>page.evaluate(selector=>Promise.allSettled([...document.querySelectorAll(selector)].flatMap(n=>n.getAnimations().map(a=>a.finished))),moving);
     const finish=()=>page.evaluate(async()=>{const motion=window.headerMotion||[];motion.forEach(a=>a.finish());await Promise.allSettled(motion.map(a=>a.finished));await new Promise(requestAnimationFrame);});
     const clickAndPause=selector=>page.evaluate(({selector,moving})=>{
@@ -1433,13 +1433,25 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       assert.ok(Math.abs(value.title.y-my.title.y)<1&&Math.abs(value.back.y-settings.back.y)<1,'navigation retains the header vertical axes');
       assert.deepEqual(value.dock,my.dock,'the global dock never moves');
     };
+    // Settings lies above My in both directions: it comes from the right and leaves
+    // to the right, and My follows on the left up to its edge.
+    const edge=()=>page.evaluate(()=>{const my=document.getElementById('android-my-page'),r=my.getBoundingClientRect(),shade=document.querySelector('.mobile-navigation-shade');
+      const cut=parseFloat(/^inset\([^ ]+ ([\d.]+)%/.exec(getComputedStyle(my).clipPath)?.[1]??'0');
+      return {my:r.left,cut:r.right-r.width*cut/100,settings:document.getElementById('host-workspace-region').getBoundingClientRect().left,shade:shade?shade.getBoundingClientRect().right:null};});
+    const layered=value=>{
+      assert.ok(value.settings>1&&value.settings<393&&value.my<-1&&value.my>-393*.31,JSON.stringify(value));
+      assert.ok(Math.abs(value.cut-value.settings)<1.5,'My ends where Settings begins: '+JSON.stringify(value));
+      if(platform==='ios')assert.ok(Math.abs(value.shade-value.settings)<1.5,'the shade covers My only: '+JSON.stringify(value));
+      else assert.equal(value.shade,null);
+    };
     const evidence=process.env.BILIKARA_NAVIGATION_EVIDENCE,samples=[];
     await page.locator('#android-open-settings').focus();
     await clickAndPause('#android-open-settings');const forward=await sample();samples.push({phase:'forward',...forward});
     if(evidence){mkdirSync(evidence,{recursive:true});writeFileSync(path.join(evidence,`header-${platform}-${nativeDock?'native':'web'}.json`),JSON.stringify({scroll,my,settings,samples},null,2));await page.screenshot({path:path.join(evidence,`forward-${platform}-${nativeDock?'native':'web'}.png`)});}
-    check(forward);await finish();
+    check(forward);layered(await edge());await finish();
     assert.equal(await page.locator('#android-settings-back').evaluate(n=>n===document.activeElement),true,'opening Settings transfers focus to Back');
-    await clickAndPause('#android-settings-back');const backward=await sample();samples.push({phase:'backward',...backward});check(backward);await finish();
+    await clickAndPause('#android-settings-back');const backward=await sample();samples.push({phase:'backward',...backward});check(backward);layered(await edge());await finish();
+    assert.equal(await page.locator('.mobile-navigation-shade').count(),0);
     assert.equal(await page.locator('#android-open-settings').evaluate(n=>n===document.activeElement),true,'Back returns focus to the Settings entry');
     assert.equal(await page.locator('#android-my-scroll').evaluate(n=>n.scrollTop),scroll);
     if(platform==='ios'){
@@ -1448,7 +1460,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const native=(phase,progress)=>page.evaluate(({phase,progress})=>{document.documentElement.dataset.iosNativeBack='true';dispatchEvent(new CustomEvent('bilikara:ios-back',{detail:{phase,progress,velocity:0}}));},{phase,progress});
       const length=await page.evaluate(()=>history.length);
       await native('began',0);await native('changed',.4);
-      const edge=await sample();samples.push({phase:'interactive',...edge});check(edge);
+      const held=await sample();samples.push({phase:'interactive',...held});check(held);layered(await edge());
       if(evidence)await page.screenshot({path:path.join(evidence,`interactive-${platform}-${nativeDock?'native':'web'}.png`)});
       // Only the color changes between captures, keeping fractional-position
       // text rasterization stable while proving the covered header is clipped.
@@ -1473,13 +1485,25 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       await native('cancelled',.4);await settle();
       assert.equal(await page.locator('#android-settings-back').evaluate(n=>n===document.activeElement),true,'cancelled edge Back restores focus');
       assert.equal(await page.evaluate(()=>history.state.hostLayout.settings),true);
+      // The page goes on at the speed of the finger: the faster, the sooner it is there.
+      const releases=await page.evaluate(async()=>{
+        const send=(phase,progress,velocity=0)=>{document.documentElement.dataset.iosNativeBack='true';dispatchEvent(new CustomEvent('bilikara:ios-back',{detail:{phase,progress,velocity}}));};
+        const motion=()=>document.getElementById('host-workspace-region').getAnimations().map(a=>a.effect.getTiming().duration);
+        const seen=[];
+        for(const velocity of [0,-700,-4000]){send('began',0);send('changed',.2);send('ended',.2,velocity);seen.push(...motion());
+          await Promise.allSettled(document.getElementById('host-workspace-region').getAnimations().map(a=>a.finished));await new Promise(requestAnimationFrame);}
+        return seen;
+      });
+      assert.equal(releases.length,3,JSON.stringify(releases));
+      assert.ok(releases[0]>190&&releases[0]<210&&releases[1]>250&&releases[1]<256&&releases[2]===180,JSON.stringify(releases));
+      assert.equal(await page.evaluate(()=>history.state.hostLayout.settings),true);
       await native('began',0);await native('changed',.6);await native('ended',.6);await settle();
       assert.equal(await page.evaluate(()=>history.state.hostLayout.settings),false);assert.equal(await page.evaluate(()=>history.length),length);
     }
     await page.evaluate(()=>{
       for(let i=0;i<3;i++){document.getElementById('android-open-settings').click();document.getElementById('android-settings-back').click();}
     });await settle();
-    assert.equal(await page.locator('.mobile-navigation-header').count(),0,'rapid reversals retire all temporary header nodes');
+    assert.equal(await page.locator('.mobile-navigation-header,.mobile-navigation-shade').count(),0,'rapid reversals retire all temporary header nodes');
     assert.equal(await page.locator('#android-page-heading').evaluate(n=>n.contains(document.getElementById('android-my-title'))),true);
     await page.locator('#android-open-settings').click();await settle();await page.evaluate(()=>history.back());
     await page.waitForFunction(()=>history.state.hostLayout.settings===false);await settle();
@@ -1489,7 +1513,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     await clickAndPause('#android-open-settings');
     await page.evaluate(()=>{window.headerResizeObserved=false;addEventListener('resize',()=>{window.headerResizeObserved=true;},{once:true});});
     await page.setViewportSize({width:390,height:800});await page.waitForFunction(()=>window.headerResizeObserved);
-    assert.equal(await page.locator('.mobile-navigation-header').count(),0,'resize retires interrupted header layers');
+    assert.equal(await page.locator('.mobile-navigation-header,.mobile-navigation-shade').count(),0,'resize retires interrupted header layers');
     assert.equal(await page.locator('#android-settings-back').isVisible(),true);
     assert.equal(await page.locator('#android-settings-back').evaluate(n=>n===document.activeElement),true,'resize finishing Settings entry preserves destination focus');
     await page.locator('#android-settings-back').click();await settle();

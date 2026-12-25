@@ -1068,12 +1068,12 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
       const previous=outgoing.getBoundingClientRect();document.getElementById(forward?'android-open-settings':'android-settings-back').click();
       const incoming=forward?document.getElementById('host-workspace-region'):document.getElementById('android-my-page');
       const nodes=document.querySelectorAll('#android-my-page,#host-workspace-region,.mobile-navigation-header');
-      const animations=[...nodes].flatMap(node=>node.getAnimations()).filter(animation=>animation.effect.getTiming().duration===200);
+      const animations=[...nodes].flatMap(node=>node.getAnimations()),duration=animations[0]?.effect.getTiming().duration;
       const tops=[],scrolls=[];
       // Sample the live animation at controlled offsets so a compositor frame
       // arriving late cannot skip the intermediate layouts under test.
       for(const animation of animations)animation.pause();
-      if(animations.length)for(const time of [0,100,190]){
+      if(animations.length)for(const time of [0,duration/2,duration-10]){
         for(const animation of animations)animation.currentTime=time;
         tops.push([outgoing.getBoundingClientRect().top,incoming.getBoundingClientRect().top]);
         scrolls.push(document.querySelector('.android-my-scroll').scrollTop);

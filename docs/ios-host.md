@@ -328,9 +328,10 @@ mobile platforms. Specific to iOS:
   hints are the only means. The iOS native engine uses the app's transport instead.
 - **Quality and downloader** are the original HTML selects with the system picker; no other control
   covers them.
-- **Switches:** `static/native-switch.js` marks the page when WebKit knows the `switch` property
-  (iOS 17.4 and later), also in a Remote browser. The system then owns size, motion and haptics;
-  `ui-surfaces.css` sets only the "on" color.
+- **Settings** move over My with the timing of a UIKit push: 450 ms with a long, soft stop; My follows
+  by 30% of the way in a light shade (`pageMotion` in `static/host-layout.js`). The edge gesture drives
+  the same places, and after the release the page goes on at the speed of the finger. Both pages live
+  in one web view, so this is no navigation controller.
 
 ### Native navigation dock (iOS 26+)
 
