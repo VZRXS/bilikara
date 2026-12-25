@@ -52,12 +52,12 @@ pub(super) fn authorization_error(error: &t9::PureKError) -> ApiError {
         status,
         code,
         match code {
-            "qr_invalid" => "请使用完整的纯 K 房间投屏二维码",
-            "address_confirmation_required" => "设备主机名需要单独确认，请使用局域网 IPv4 地址",
-            "authorization" => "房台未确认设备登记，请完成官方授权后重试",
-            "identity_changed" => "房台或网络发生变化，请重新识别房间",
-            "renderer" => "房台未提供可用的设备登记接口",
-            _ => "无法完成房台操作，请检查房间 Wi-Fi 和官方授权",
+            "qr_invalid" => "这不是可用的房间二维码，或内容不完整，请对准接收端屏幕上的二维码重新扫描。",
+            "address_confirmation_required" => "二维码用主机名指向接收端，而 Host 只连接局域网的 IPv4 地址，请确认链接来自当前门店房台后重试。",
+            "authorization" => "接收端未接受 Host 的登记，请先在微信中完成授权，再重试。",
+            "identity_changed" => "连接途中应答的不再是同一台接收端，或 Host 的网络发生了变化，请重新扫描二维码。",
+            "renderer" => "接收端有响应，但不提供登记设备的方式，请在 Host 用“查找设备”连接。",
+            _ => "连接步骤没有完成，请检查 Host 是否连着房间的 Wi-Fi，以及授权是否已完成。",
         },
     )
     .with_diagnostic(facts)

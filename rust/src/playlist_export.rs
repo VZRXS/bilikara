@@ -36,12 +36,13 @@ impl ExportEntry {
         static AV: OnceLock<Regex> = OnceLock::new();
         let bv = BV.get_or_init(|| Regex::new(r"(?i)BV[0-9A-Za-z]+").unwrap());
         let av = AV.get_or_init(|| Regex::new(r"(?i)av\d+").unwrap());
-        for value in [&self.resolved_url, &self.original_url, &self.key] {
-            if let Some(found) = bv.find(value).or_else(|| av.find(value)) {
-                return found.as_str().into();
-            }
-        }
-        String::new()
+        // A link by av number may stand beside one that names the BV of the same video.
+        let links = [&self.resolved_url, &self.original_url, &self.key];
+        [bv, av]
+            .into_iter()
+            .find_map(|id| links.iter().find_map(|link| id.find(link)))
+            .map(|found| found.as_str().into())
+            .unwrap_or_default()
     }
 
     pub fn csv_fields(&self, number: usize, time: String) -> [String; 11] {
@@ -125,6 +126,21 @@ mod tests {
         assert_eq!(entry.csv_fields(81, "local time".into())[1], "CSV title");
         assert_eq!(entry.csv_fields(81, "local time".into())[6], "1");
         assert_eq!(ExportEntry::default().image_title(), "未命名歌曲");
+    }
+
+    #[test]
+    fn a_song_requested_by_its_av_number_is_listed_under_its_bv_number() {
+        let entry = ExportEntry {
+            resolved_url: "https://www.bilibili.com/video/av1004?p=1".into(),
+            original_url: "av1004".into(),
+            key: "BV1z84y1p7oS".into(),
+            ..Default::default()
+        };
+        assert_eq!(entry.video_id(), "BV1z84y1p7oS");
+        assert_eq!(
+            entry.csv_fields(1, String::new())[8],
+            "https://www.bilibili.com/video/av1004?p=1"
+        );
     }
 
     #[test]

@@ -5,12 +5,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HostBilibiliVideoTest {
-  @Test fun canonicalVideosRemainSeparateFromLoginAndRoomAuthorization() {
+  @Test fun canonicalVideosRemainSeparateFromLogin() {
     val base = "https://www.bilibili.com/video/BV1yyjzzCEQn"
     for (value in listOf(base, "$base?p=2", "$base?p=2147483647")) {
       assertEquals(value, HostBilibiliVideo.validated(value))
       assertNull(HostLoginLink.validated(value))
-      assertNull(HostLoginLink.roomAuthorization(value))
     }
     for (value in listOf("http://www.bilibili.com/video/BV1yyjzzCEQn",
       "https://www.bilibili.com:443/video/BV1yyjzzCEQn", "https://user@www.bilibili.com/video/BV1yyjzzCEQn",

@@ -78,6 +78,11 @@ function renderSharedSearchResults(items) {
   elements.sharedSearchResults.classList.remove("hidden");
 }
 
+function renderSearchResultItems(container, items, text) {
+  container.children = items.length ? items : [{ className: "search-empty", textContent: text }];
+  container.classList.remove("hidden");
+}
+
 const requests = [];
 const resolvers = new Map();
 function searchCatalog(query) {
@@ -177,7 +182,7 @@ assert.deepEqual(result["itemBvid"], "B");
 assert.deepEqual(result["inputQuery"], "query B");
 assert.deepEqual(result["requestCount"], 2);
 },
-async test_failed_search_hides_the_list_instead_of_reporting_no_results() {
+async test_failed_search_says_so_instead_of_reporting_no_results() {
 let result;
 result = (await this.run_node(`
 const errors = [];
@@ -192,16 +197,16 @@ resolvers.get("offline").reject(new Error("catalog unavailable"));
 await second;
 console.log(JSON.stringify({
   errors,
-  hidden: elements.sharedSearchResults.classList.contains("hidden"),
+  shown: elements.sharedSearchResults.classList.contains("hidden") ? null : elements.sharedSearchResults.children.map((row) => row.textContent),
   data: canonicalBilikaraSearch.data,
   inputQuery: elements.sharedSearchQuery.value,
   buttonDisabled: elements.sharedSearchButton.disabled,
 }));
 `));
-assert.deepEqual(result, {errors: [["catalog unavailable", true]], hidden: true, data: null, inputQuery: "offline", buttonDisabled: false});
+assert.deepEqual(result, {errors: [["catalog unavailable", true]], shown: ["search.loadFailed"], data: null, inputQuery: "offline", buttonDisabled: false});
 }
 };
 test("RemoteSearchExpansionTest.test_shared_search_has_one_live_owner_and_one_network_request", async () => { const instance = Object.create(RemoteSearchExpansionTest); await instance.setUpClass(); await instance.test_shared_search_has_one_live_owner_and_one_network_request(); });
 test("RemoteSearchExpansionTest.test_no_results_appear_only_after_pending_request_resolves_empty", async () => { const instance = Object.create(RemoteSearchExpansionTest); await instance.setUpClass(); await instance.test_no_results_appear_only_after_pending_request_resolves_empty(); });
-test("RemoteSearchExpansionTest.test_failed_search_hides_the_list_instead_of_reporting_no_results", async () => { const instance = Object.create(RemoteSearchExpansionTest); await instance.setUpClass(); await instance.test_failed_search_hides_the_list_instead_of_reporting_no_results(); });
+test("RemoteSearchExpansionTest.test_failed_search_says_so_instead_of_reporting_no_results", async () => { const instance = Object.create(RemoteSearchExpansionTest); await instance.setUpClass(); await instance.test_failed_search_says_so_instead_of_reporting_no_results(); });
 test("RemoteSearchExpansionTest.test_stale_request_completion_does_not_overwrite_newer_state", async () => { const instance = Object.create(RemoteSearchExpansionTest); await instance.setUpClass(); await instance.test_stale_request_completion_does_not_overwrite_newer_state(); });

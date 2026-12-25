@@ -669,7 +669,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Host browsing drops
   await letter('B').click();await read(2);await pending[2].fail();
   await page.waitForFunction(()=>!state.d1BrowseLoading);
   assert.equal(await tag('Alpha').count(),0,'a failed letter must not list the previous names');
-  const failed=await page.evaluate(()=>t('error.sharedSearchFailed'));
+  const failed=await page.evaluate(()=>t('search.loadFailed')+'\n'+t('search.retry'));
   assert.equal((await names.locator('[data-d1-browse-tags]').innerText()).trim(),failed,'a failed read does not say that there are no names');
   await letter('B').click();await read(3);
   await pending[3].reply({...empty,tags:[{tag:'Beta',count:1},{tag:'Bravo',count:1}]});
@@ -1267,9 +1267,9 @@ for(const client of ['desktop','remote'])test(`${client} categories and names sa
     :{json:{ok:true,data:{items:[],tags:[],has_more:false,next_offset:0,matched_count:0}}}));
   if(client==='desktop')await page.locator('[data-host-workspace="request"]').click();
   await page.locator(client==='desktop'?'[data-request-view="discover"]':'[data-remote-request-view="discover"]').click();
-  const text=await page.evaluate(()=>({failed:t('error.sharedSearchFailed'),songs:t('search.sharedNoResults'),names:t('search.browseNoTags')}));
+  const text=await page.evaluate(()=>({failed:t('search.loadFailed')+t('search.retry'),songs:t('search.sharedNoResults'),names:t('search.browseNoTags')}));
   const results=page.locator('[data-category-browse-results]:visible'),names=page.locator('[data-d1-browse-tags]:visible');
-  const says=(place,expected)=>waitFor(async()=>(await place.innerText()).trim()===expected,expected);
+  const says=(place,expected)=>waitFor(async()=>(await place.textContent()).trim()===expected,expected);
   await page.locator('[data-category-id]:visible').first().click();await says(results,text.failed);
   failing=false;await page.locator('[data-category-id]:visible').nth(1).click();await says(results,text.songs);
   failing=true;await page.locator(client==='desktop'?'[data-discover-mode="name"]':'[data-remote-discover-mode="name"]').click();

@@ -202,8 +202,7 @@ possible.
 
 Rust decodes a photo or image locally. A decode prepares the official authorization link; it neither
 authorizes nor connects. The page offers to copy that link: open it in a WeChat chat, then return
-and check the connection. No Host opens it in WeChat, in a browser or in its own WebView. The shell
-still contains a WeChat opener (`HostRoomAuthorization.kt`), which the page does not call.
+and check the connection. No Host opens it in WeChat, in a browser or in its own WebView.
 
 ## Device acceptance
 

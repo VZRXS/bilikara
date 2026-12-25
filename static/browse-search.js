@@ -288,5 +288,32 @@
       controls.get(form).sync(options);
     },
     reset(form) { controls.get(form)?.reset(); },
+    // The line in place of a list. A list that could not be read offers to read it
+    // again; what the catalog holds is unknown then.
+    empty(text, translate) {
+      const node = document.createElement("div");
+      node.className = "search-empty";
+      node.textContent = text;
+      if (text === translate("search.loadFailed")) {
+        node.classList.add("is-failed");
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = `${document.documentElement.dataset.uiClient === "remote" ? "ghost-button" : "toolbar-button"} settings-tool-button`;
+        retry.dataset.browseRetry = "";
+        retry.textContent = translate("search.retry");
+        node.append(retry);
+      }
+      return node;
+    },
+    bindRetry(node, load) {
+      node?.addEventListener("click", async event => {
+        const button = event.target instanceof Element ? event.target.closest("[data-browse-retry]") : null;
+        if (!button || button.disabled) return;
+        button.disabled = true;
+        button.setAttribute("aria-busy", "true");
+        try { await load(); }
+        finally { button.disabled = false; button.removeAttribute("aria-busy"); }
+      });
+    },
   };
 })(window);

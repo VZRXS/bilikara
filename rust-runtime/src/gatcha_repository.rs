@@ -2098,16 +2098,20 @@ fn draw_candidate(
         .clamp(0, 100) as u32;
     let cache_uids = cache.get("uids").and_then(Value::as_object);
     let mut uid_candidates: Vec<(String, Vec<Value>)> = Vec::new();
+    // Songs are there, but the pool leaves their sources out: waiting brings none.
+    let mut left_out = favlist_weight == 0 && !array(&favlist, "items").is_empty();
     for uid in normalized_strings(uid_payload.get("uids")) {
-        if uid_weight == 0 || excluded_uids.contains(&uid) {
-            continue;
-        }
         let entries = cache_uids
             .and_then(|values| values.get(&uid))
             .and_then(Value::as_array)
             .map(|values| valid_entries(values))
             .unwrap_or_default();
-        if !entries.is_empty() {
+        if entries.is_empty() {
+            continue;
+        }
+        if uid_weight == 0 || excluded_uids.contains(&uid) {
+            left_out = true;
+        } else {
             uid_candidates.push((uid, entries));
         }
     }
@@ -2128,13 +2132,16 @@ fn draw_candidate(
                 format!("{uid}:{folder}")
             };
             if excluded_folders.contains(&folder) || excluded_folders.contains(&compound) {
+                left_out = true;
                 continue;
             }
             fav_candidates.push(value.clone());
         }
     }
     if uid_candidates.is_empty() && fav_candidates.is_empty() {
-        return Err(if cookie_available {
+        return Err(if left_out {
+            error("empty_pool", "卡池是空的，请在「自定义卡池」中选择来源")
+        } else if cookie_available {
             error("empty_pool", "本地稿件缓存还没准备好，请稍后再试")
         } else {
             error("missing_cookie", "请登录 Bilibili 账号或输入 Cookie")
@@ -3767,6 +3774,32 @@ mod tests {
         let result = draw_candidate(&paths, true, None).expect("draw candidate");
         assert_eq!(result["bvid"], "BVLIVE");
         assert_eq!(result["mid"], "2");
+        // Songs are there and every source is left out: waiting would not help.
+        let message = |config: Value| {
+            atomic_write_json(&paths.pool_config_file, &config).unwrap();
+            let refused = draw_candidate(&paths, true, None).unwrap_err();
+            assert_eq!(refused.kind, "empty_pool");
+            refused.message
+        };
+        let empty = "卡池是空的，请在「自定义卡池」中选择来源";
+        assert_eq!(
+            message(json!({"uid_weight": 100, "favlist_weight": 0, "excluded_uids": ["1", "2"]})),
+            empty
+        );
+        assert_eq!(
+            message(json!({"uid_weight": 0, "favlist_weight": 100})),
+            empty
+        );
+        // The only source left out has no songs yet; the other one is still being read.
+        atomic_write_json(
+            &paths.cache_file,
+            &json!({"schema_version": 3, "uids": {}, "profiles": {}, "updated_at": 1}),
+        )
+        .unwrap();
+        assert_ne!(
+            message(json!({"uid_weight": 100, "favlist_weight": 0, "excluded_uids": ["1"]})),
+            empty
+        );
         let _ = fs::remove_dir_all(root);
     }
 

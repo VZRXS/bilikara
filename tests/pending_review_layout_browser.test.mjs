@@ -17,7 +17,7 @@ const fn = name => {
 };
 const functions = ['setTextContent', 'setElementAttribute', 'setElementTitle', 'applyStaticI18n',
   'clearCatalogToolContent', 'mountCatalogToolFrame',
-  'syncDiscoverModeSelection', 'ensurePendingReviewView', 'renderPendingReviewView', 'renderSearchResultItems',
+  'syncDiscoverModeSelection', 'ensurePendingReviewView', 'renderPendingReviewView', 'browseEmptyNode', 'renderSearchResultItems',
   'renderSearchResultPage', 'androidBrowseEnabled', 'androidBrowseFrame', 'openExpandedRequestWorkspace', 'closeExpandedRequestWorkspace',
   'ensureBlacklistView', 'renderBlacklistView', 'renderBlacklistItems', 'createBlacklistResultItem', 'renderMaintenanceView'];
 
@@ -26,6 +26,7 @@ async function openReview(browser, viewport, language, native, portrait = false)
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await loadOfflineHost(page, html, read);
   await page.addScriptTag({content: read('result-pagination.js')});
+  await page.addScriptTag({content: read('browse-search.js')});
   await page.evaluate(({language, translations, native, width, portrait}) => {
     const byId = id => document.getElementById(id);
     document.documentElement.lang = language;

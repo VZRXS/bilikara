@@ -73,7 +73,7 @@ function hostSearch() {
   const js = read('static/app.js');
   const source = js.slice(js.indexOf('async function handleSharedSearchSubmit('), js.indexOf('async function loadMoreHostSearchResults('));
   const mode = {draft: '', items: [], loading: false};
-  const attributes = new Map(), messages = [], errors = [], appended = [], calls = [];
+  const attributes = new Map(), messages = [], errors = [], appended = [], calls = [], shown = [];
   const button = {disabled: false, setAttribute: (k, v) => attributes.set(k, v), removeAttribute: k => attributes.delete(k)};
   const results = {innerHTML: '', classList: {remove() {}}};
   const input = {value: '  karaoke  '};
@@ -89,9 +89,10 @@ function hostSearch() {
     setSharedSearchMessage: message => messages.push(message),
     setAppMessage: (message, error) => errors.push({message, error}),
     syncHostSearchCounts() {},
+    renderSearchResultItems: (container, items, text) => shown.push([container === results, items.length, text]),
   };
   vm.runInNewContext(source, context);
-  return {mode, state, input, button, attributes, results, messages, errors, appended, calls, resolve, reject,
+  return {mode, state, input, button, attributes, results, messages, errors, appended, calls, shown, resolve, reject,
     hidden: () => hidden, submit: () => context.handleSharedSearchSubmit({preventDefault() {}})};
 }
 
@@ -133,6 +134,7 @@ test('Host valid empty search and request failure have separate feedback and rel
   assert.deepEqual(failed.errors, [{message: 'catalog unavailable', error: true}]);
   assert.equal(failed.messages.at(-1), '');
   assert.equal(failed.mode.error, 'catalog unavailable');
+  assert.deepEqual(failed.shown, [[true, 0, 'search.loadFailed']], 'the list says so and offers to try again');
   assert.equal(failed.button.disabled, false);
   assert.equal(failed.attributes.has('aria-busy'), false);
 });

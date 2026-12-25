@@ -127,9 +127,6 @@ internal class HostPlatform(private val activity: AppCompatActivity,
             (cameraPermission ?: error("app_settings_unavailable")).openSettings()
             JSONObject().put("opened", true)
           }
-          "open-room-authorization" -> {
-            HostRoomAuthorization(activity).open(input.optString("url"))
-          }
           "open-bilibili-login" -> {
             val url = HostLoginLink.validated(input.optString("url")) ?: error("invalid_login_url")
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -204,8 +201,6 @@ internal class HostPlatform(private val activity: AppCompatActivity,
           else -> error("Unsupported platform action")
         }
         result.put("ok", true).put("data", data)
-      } catch (_: HostRoomAuthorization.WeChatUnavailable) {
-        result.put("ok", false).put("code", "purek_wechat_unavailable").put("error", "WeChat unavailable")
       } catch (_: Exception) {
         val code = when (action) {
           "open-wifi-settings" -> "wifi_settings_unavailable"

@@ -2935,3 +2935,34 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 .cast-recovery-status { margin: 0; color: var(--ink); font-size: var(--text-body); line-height: var(--text-body-line); overflow-wrap: anywhere; }
 .cast-recovery-note { margin: 12px 0 0; color: var(--muted); font-size: var(--text-help); line-height: var(--text-help-line); overflow-wrap: anywhere; }
 #cast-recovery-dialog .cast-recovery-body .cast-recovery-note { margin: 0; }
+
+/* Touch shows no scroll bar beside these lists, so their right edge is the panel's. */
+@media (hover: none), (pointer: coarse) {
+  :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, .pool-config-sheet .binding-sheet-section, .selection-modal-grid.pool-config-source-list) { padding-inline-end: 0; }
+}
+
+/* static/tab-motion.js: the selected block while it slides to another tab. It
+   wears the look of the selected tab, which shows no background of its own
+   until the block has arrived. */
+[data-tab-motion] { isolation: isolate; }
+[data-tab-motion="still"] button { transition: none !important; }
+[data-tab-motion="sliding"] button { transition: color 180ms ease !important; }
+[data-tab-motion="sliding"] button:is([aria-selected="true"], [aria-pressed="true"], .active) { background-color: transparent !important; box-shadow: none !important; }
+.tab-motion-block { position: absolute; z-index: -1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none; will-change: transform; }
+
+/* A list that could not be read: one line, and the way to read it again below. */
+:root[data-theme] .search-empty.is-failed {
+  grid-column: 1 / -1;
+  display: grid;
+  justify-items: center;
+  align-self: start;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-help);
+  line-height: var(--text-help-line);
+  text-align: center;
+}

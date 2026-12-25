@@ -1265,7 +1265,7 @@
         <a id="ktv-qr-web-open" class="primary-button" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-i18n="qr.open">打开链接</a>
       </div>
       <div id="ktv-authorization" hidden>
-        <p id="ktv-wechat-help" data-i18n="ktv.wechatHelp">复制官方链接，在微信完成授权后返回并检查。本地局域网断线后请重新申请并扫码；公网连接可单独申请恢复，仍须 Host 批准。普通浏览器不保证拉起微信。</p>
+        <p id="ktv-wechat-help" data-i18n="ktv.wechatHelp">门店房间须先在微信中授权，普通浏览器无法完成。请复制链接，发到微信聊天（如文件传输助手）并在那里打开，3 分钟内回到此页点“检查连接”。请勿关闭或刷新此页，否则局域网连接须重新扫码，公网连接须经 Host 允许才能恢复。</p>
         <input id="ktv-authorization-url" type="text" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" aria-label="官方微信授权链接" />
         <div class="ktv-actions">
           <button type="button" id="ktv-copy-authorization" class="ghost-button" data-i18n="purek.authorize">复制微信授权链接</button>
@@ -1277,7 +1277,7 @@
       <p id="ktv-remote-error" role="alert" hidden></p>
       <div class="ktv-actions">
         <button type="button" id="ktv-cancel-session" class="ghost-button" data-i18n="ktv.cancelSession">取消本次协助</button>
-        <button type="button" id="ktv-check" class="primary-button" data-i18n="ktv.check" hidden>我已完成授权 — 检查连接</button>
+        <button type="button" id="ktv-check" class="primary-button" data-i18n="ktv.check" hidden>检查连接</button>
         <button type="button" id="ktv-rescan" class="ghost-button settings-tool-button" data-i18n="ktv.rescan" hidden>重新扫码</button>
       </div>
     </dialog>

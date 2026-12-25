@@ -606,6 +606,21 @@ function localizedApiMessage(message) {
   }
   if (["队列已更新，请重新拖动", "队列已更新，请刷新后重试"].includes(raw)) return t("remote.queueChanged");
   if (raw === "歌曲已离开等待队列，请刷新后重试") return t("remote.queueItemMissing");
+  // The Host answers in Chinese or English; the page has its own language.
+  const known = {
+    "该用户已存在": "error.userExists",
+    "视频不存在或不可访问": "error.videoMissing",
+    "请输入 BV 号、av 号或包含 BV/av 的完整视频链接；请检查视频号或链接": "error.videoLink",
+    "Cannot connect to YouTube; check network access": "error.youtubeUnreachable",
+    "Cannot connect to YouTube player API": "error.youtubeUnreachable",
+    "Trusted distribution aria2 packages unavailable": "error.aria2Missing",
+    "请先在 Host 设置中登录 Bilibili": "error.loginOnHost",
+    "卡池是空的，请在「自定义卡池」中选择来源": "gatcha.poolEmpty",
+  }[raw];
+  if (known) return t(known, { desktop: t("service.title"), phone: t("mobile.me"), name: t("gatcha.poolConfig") });
+  if (/^获取视频信息失败/.test(raw)) return t("error.videoInfoFailed");
+  const users = /^最多只能添加 (\d+) 个用户$/.exec(raw);
+  if (users) return t("error.tooManyUsers", { count: users[1] });
   if (raw === "投屏正在恢复连接") return t("castRecovery.title");
   if (raw === "共享曲库暂时不可用") return t("gatcha.catalogUnavailable");
   if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
@@ -3032,10 +3047,6 @@ function maybeUpdateRemoteRatingPrompt(currentItem) {
   }
 
   const ratio = currentSeconds / durationSeconds;
-  if (ratio >= remoteRatingPromptThreshold && !state.ratingPromptSeenPlayIds.has(playId)) {
-    ratingLog("threshold reached: playId=" + playId + " ratio=" + ratio.toFixed(2)
-      + " seen=" + state.ratingPromptSeenPlayIds.has(playId));
-  }
   if (ratio >= remoteRatingPromptThreshold && isItemRateable(currentItem, true) && !isSongRatingQueued(currentItem)
       && serverRatingStatus(currentItem) !== "failed") {
     // Mark as seen so the auto-prompt can fire, but do NOT auto-submit
@@ -4624,12 +4635,7 @@ function renderRemoteGridPages(container, items, key, renderPage, {loading = fal
 
 function renderSourceCardPage(container, entries, emptyText, favorites = false) {
   container.replaceChildren();
-  if (!entries.length) {
-    const empty = document.createElement("div");
-    empty.className = "search-empty";
-    empty.textContent = emptyText;
-    container.append(empty);
-  }
+  if (!entries.length) container.append(window.BilikaraBrowseSearch.empty(emptyText, t));
   for (const entry of entries) {
     const id = String(favorites ? entry.id : entry.uid);
     const title = favorites
@@ -4676,10 +4682,7 @@ function renderSearchResultPage(container, items, emptyText = "", owner = reques
   const normalizedItems = Array.isArray(items) ? items : [];
   container.classList.remove("hidden");
   if (!normalizedItems.length) {
-    const empty = document.createElement("div");
-    empty.className = "search-empty";
-    empty.textContent = emptyText || t("search.empty");
-    container.replaceChildren(empty);
+    container.replaceChildren(window.BilikaraBrowseSearch.empty(emptyText || t("search.empty"), t));
     syncRemoteRequestPanelSizeTier();
     return;
   }
@@ -4740,7 +4743,9 @@ function syncBilikaraSearchView() {
 
   if (elements.sharedSearchResults) {
     globalThis.BilikaraBrowseSearch?.wait(elements.sharedSearchResults, loading && !items.length);
-    if ((loading && !items.length) || (!hasSearched && !items.length && !message)) {
+    if (isError && !loading) {
+      renderSearchResultItems(elements.sharedSearchResults, [], t("search.loadFailed"));
+    } else if ((loading && !items.length) || (!hasSearched && !items.length && !message)) {
       elements.sharedSearchResults.innerHTML = "";
       elements.sharedSearchResults.classList.add("hidden");
       hideRemoteResultPager(elements.sharedSearchResults);
@@ -4804,11 +4809,11 @@ async function executeCanonicalBilikaraSearch(queryStr) {
     if (canonicalBilikaraSearch.seq !== searchSeq) {
       return;
     }
-    // A failed read is not an empty result: hide the list and forget its pages.
+    // A failed read is not an empty result: forget its pages and offer it again.
     canonicalBilikaraSearch.data = null;
     canonicalBilikaraSearch.items = [];
     canonicalBilikaraSearch.message = "";
-    canonicalBilikaraSearch.isError = false;
+    canonicalBilikaraSearch.isError = true;
     canonicalBilikaraSearch.hasSearched = false;
     setAppMessage(error.message || t("error.sharedSearchFailed"), true);
   } finally {
@@ -4950,12 +4955,7 @@ function ensureD1BrowseView(kind = state.remoteDiscoverMode) {
 const emptyD1Tags = [];
 function renderD1TagPage(container, entries, emptyText = t("search.browseNoTags")) {
   container.replaceChildren();
-  if (!entries.length) {
-    const empty = document.createElement("div");
-    empty.className = "search-empty";
-    empty.textContent = emptyText;
-    container.append(empty);
-  }
+  if (!entries.length) container.append(window.BilikaraBrowseSearch.empty(emptyText, t));
   for (const entry of entries) {
     const button = document.createElement("button");
     button.type = "button";
@@ -5045,13 +5045,13 @@ function renderD1BrowseView(kind = state.remoteDiscoverMode) {
       pager.update({key: JSON.stringify([normalizedKind, mode.letter, mode.query, mode.seq]),
         positionKey: JSON.stringify([normalizedKind, mode.letter, mode.query]),
         items: tags, total: tags.length, limited: true, hasMore: false, loading: mode.loading,
-        emptyText: t(mode.loading ? "search.browseLoading" : mode.error ? "error.sharedSearchFailed" : "search.browseNoTags"), language: state.language});
+        emptyText: t(mode.loading ? "search.browseLoading" : mode.error ? "search.loadFailed" : "search.browseNoTags"), language: state.language});
     }
   }
   if (results) {
     if (mode.tag) {
       const scrollTop = results.scrollTop;
-      renderSearchResultItems(results, items, t(mode.loading ? "search.browseItemsLoading" : mode.error ? "error.sharedSearchFailed" : "search.sharedNoResults"));
+      renderSearchResultItems(results, items, t(mode.loading ? "search.browseItemsLoading" : mode.error ? "search.loadFailed" : "search.sharedNoResults"));
       results.scrollTop = scrollTop;
     } else {
       results.innerHTML = "";
@@ -5236,7 +5236,7 @@ function renderCategoryBrowseView() {
   if (results) {
     renderSearchResultItems(results, state.categoryBrowseItems,
       t(state.categoryBrowseLoading ? "search.browseItemsLoading"
-        : state.categoryBrowseError ? "error.sharedSearchFailed" : "search.sharedNoResults"));
+        : state.categoryBrowseError ? "search.loadFailed" : "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
   window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
@@ -5358,7 +5358,7 @@ function renderFavlistBrowse() {
     renderRemoteGridPages(elements.favlistGrid, [...placeholders, ...folders], "favorites", (target, entries, message) =>
       renderSourceCardPage(target, entries, message, true), {
         loading:state.favlistBrowseLoading,
-        emptyText:t(state.favlistBrowseLoading ? "favlist.loadingFolders" : "favlist.noBrowseFolders"),
+        emptyText:t(state.favlistBrowseLoading ? "favlist.loadingFolders" : state.favlistBrowseError ? "search.loadFailed" : "favlist.noBrowseFolders"),
       });
     setFavlistBrowseMessage(state.favlistBrowseLoading ? t("favlist.loadingFolders") : "");
     syncRemoteRequestPanelSizeTier();
@@ -5392,7 +5392,7 @@ function renderFavlistBrowse() {
   renderSearchResultItems(
     elements.favlistSongResults,
     items,
-    state.favlistBrowseLoading ? t("favlist.loadingItems") : window.BilikaraSourceStatus.emptyText(state.data?.gatcha, {folderId: state.favlistBrowseSelectedFolderId}, t, t("favlist.noItems")),
+    state.favlistBrowseLoading ? t("favlist.loadingItems") : state.favlistBrowseError ? t("search.loadFailed") : window.BilikaraSourceStatus.emptyText(state.data?.gatcha, {folderId: state.favlistBrowseSelectedFolderId}, t, t("favlist.noItems")),
   );
   setFavlistBrowseMessage(paginatedBrowseStatus(items, {
     loading: state.favlistBrowseLoading,
@@ -5746,7 +5746,7 @@ function renderSourcesFollowBrowse() {
     window.BilikaraBrowseSearch?.reset(elements.sourcesFollowSearchForm);
     renderRemoteGridPages(elements.sourcesFollowGrid, [...placeholders, ...owners], "uids", renderSourceCardPage, {
       loading:state.followBrowseLoading,
-      emptyText:t(state.followBrowseLoading ? "follow.loadingOwners" : "follow.noOwners"),
+      emptyText:t(state.followBrowseLoading ? "follow.loadingOwners" : state.followBrowseError ? "search.loadFailed" : "follow.noOwners"),
     });
     setSourcesFollowBrowseMessage(state.followBrowseLoading ? t("follow.loadingOwners") : "");
     syncRemoteRequestPanelSizeTier();
@@ -5776,7 +5776,7 @@ function renderSourcesFollowBrowse() {
   renderSearchResultItems(
     elements.sourcesFollowResults,
     items,
-    state.followBrowseLoading ? t("follow.loadingItems") : window.BilikaraSourceStatus.emptyText(state.data?.gatcha, {uid: state.followBrowseSelectedUid}, t, t("follow.noItems")),
+    state.followBrowseLoading ? t("follow.loadingItems") : state.followBrowseError ? t("search.loadFailed") : window.BilikaraSourceStatus.emptyText(state.data?.gatcha, {uid: state.followBrowseSelectedUid}, t, t("follow.noItems")),
   );
   setSourcesFollowBrowseMessage(paginatedBrowseStatus(items, {
     loading: state.followBrowseLoading,
@@ -9040,7 +9040,7 @@ function queueStateLabel(item) {
   if (item.cache_status === "queued") {
     return t("status.queued");
   }
-  return t("status.waiting");
+  return t("status.pendingCache");
 }
 
 function shouldShowRetryButton(item) {
@@ -9808,6 +9808,8 @@ async function sendPlayerNext() {
   if (!currentItem || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))) {
     return;
   }
+  // The second tap of a double tap was meant for the song that has just left.
+  if (performance.now() - Number(state.playerNextAppliedAt || -Infinity) < 600) return;
   const expectedPlaybackGeneration = state.data.playback_generation;
   if (!Number.isSafeInteger(expectedPlaybackGeneration) || expectedPlaybackGeneration < 1) {
     return;
@@ -9824,6 +9826,7 @@ async function sendPlayerNext() {
       playback_generation: expectedPlaybackGeneration,
     });
     if (outcome.commandApplied) {
+      state.playerNextAppliedAt = performance.now();
       if (typeof clearRemoteIssue === "function") {
         clearRemoteIssue(issueSignature);
       }
@@ -9918,7 +9921,7 @@ elements.requestForm.addEventListener("submit", async (event) => {
   await submitRequest("tail");
 });
 
-elements.searchForm.addEventListener("submit", async (event) => {
+async function handleLocalSearchSubmit(event) {
   event.preventDefault();
   if (localLibrarySearch.loading) return;
   const query = String(elements.searchQuery.value || "").trim();
@@ -9943,7 +9946,8 @@ elements.searchForm.addEventListener("submit", async (event) => {
     renderSearchResults(items);
     setSearchMessage(items.length ? "" : t("search.localNotFound"));
   } catch (error) {
-    hideSearchResults();
+    localLibrarySearch.data = null;
+    renderSearchResultItems(elements.searchResults, [], t("search.loadFailed"));
     setSearchMessage("");
     setAppMessage(error.message, true);
   } finally {
@@ -9951,6 +9955,24 @@ elements.searchForm.addEventListener("submit", async (event) => {
     elements.searchButton.disabled = false;
     elements.searchButton.removeAttribute("aria-busy");
   }
+}
+elements.searchForm.addEventListener("submit", handleLocalSearchSubmit);
+// The same request again, wherever a list could not be read.
+window.BilikaraBrowseSearch.bindRetry(document.querySelector(".request-panel"), () => {
+  const view = state.remoteRequestView;
+  if (view === "discover") {
+    if (state.remoteDiscoverMode === "categories") return loadCategoryBrowse();
+    const { letter, query, tag, locale } = d1BrowseModeState(state.remoteDiscoverMode);
+    return loadD1Browse({ letter, query, tag, locale });
+  }
+  if (view === "sources") {
+    return state.remoteSourcesMode === "favorites"
+      ? loadFavlistBrowse({ query: elements.favlistSearchQuery?.value || "", keepQuery: true })
+      : loadFollowBrowse({ query: elements.sourcesFollowSearchQuery?.value || "", keepQuery: true });
+  }
+  if (state.remoteSearchMode !== "local") return executeCanonicalBilikaraSearch(canonicalBilikaraSearch.submitted);
+  elements.searchQuery.value = localLibrarySearch.query || elements.searchQuery.value;
+  return handleLocalSearchSubmit({ preventDefault() {} });
 });
 
 elements.searchResults.addEventListener("click", async (event) => {

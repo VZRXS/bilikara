@@ -54,7 +54,6 @@
     openLoginLink: url => call("open-bilibili-login", {url}),
     openQrWebLink: url => call("open-qr-web-link", {url}),
     openBilibiliVideo: url => call("open-bilibili-video", {url}),
-    openRoomAuthorization: url => call("open-room-authorization", {url}),
     openWifiSettings: () => call("open-wifi-settings"),
     openLocationSettings: () => call("open-location-settings"),
     requestWifiDetectionPermission: () => call("request-wifi-detection-permission", {}, 120000),

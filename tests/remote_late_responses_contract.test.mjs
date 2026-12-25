@@ -220,3 +220,45 @@ window.BilikaraRemoteTransport.mode = 'lan'; state.ratingSubmittedKeys.add('Bob|
 assert.equal(pend(), 1);
 `]);
 });
+
+test('both clients say what the Host refused in the language of the page', async () => {
+  for (const file of ['app.js', 'remote.js']) {
+    const source = readFileSync(path.join(ROOT, 'static', file), 'utf8');
+    const start = sourceIndex(source, 'function localizedApiMessage('), end = source.indexOf('\n}\n', start) + 3;
+    await checked(process.execPath, ['-e', `
+const assert = require('node:assert/strict');
+const languages = JSON.parse(require('node:fs').readFileSync(${JSON.stringify(path.join(ROOT, 'static/i18n.json'))}, 'utf8')).languages;
+let language = 'ja';
+const t = (key, values = {}) => { const text = languages[language][key]; assert.ok(text, language + ' ' + key); return text.replace(/\\{(\\w+)\\}/g, (_, name) => { assert.ok(name in values, key + ' ' + name); return values[name]; }); };
+const localizedBBDownLoginMessage = value => value, localizedGatchaTaskMessage = localizedBBDownLoginMessage, localizedCacheMessage = localizedBBDownLoginMessage;
+${source.slice(start, end)}
+const said = ['该用户已存在', '最多只能添加 32 个用户', '视频不存在或不可访问', '获取视频信息失败（HTTP 503），请稍后重试', 'Cannot connect to YouTube; check network access',
+  'Trusted distribution aria2 packages unavailable', '请先在 Host 设置中登录 Bilibili', '卡池是空的，请在「自定义卡池」中选择来源', '请输入 BV 号、av 号或包含 BV/av 的完整视频链接；请检查视频号或链接'];
+for (language of ['zh', 'en', 'ja']) for (const text of said) {
+  const shown = localizedApiMessage(text);
+  assert.doesNotMatch(shown, /[{}]/);
+  if (language === 'en') assert.doesNotMatch(shown, /[\\u4e00-\\u9fff]/);
+  if (language !== 'zh') assert.notEqual(shown, /^[A-Z]/.test(text) && language === 'en' ? '' : text);
+}
+language = 'en'; assert.match(localizedApiMessage('最多只能添加 32 个用户'), /32/);
+assert.equal(localizedApiMessage('something new'), 'something new');
+`]);
+  }
+});
+
+test('the second tap of a double tap on Next does not skip the song that has just begun', async () => {
+  const source = readFileSync(path.join(ROOT, 'static/remote.js'), 'utf8');
+  const start = sourceIndex(source, 'async function sendPlayerNext('), end = sourceIndex(source, 'function flushClientPendingRatings(', start);
+  await checked(process.execPath, ['-e', `
+const assert = require('node:assert/strict'), sent = [], window = {}, performance = {now: () => clock};
+let clock = 1000;
+const state = {data: {current_item: {id: 'one'}, playback_generation: 1}};
+const remotePlayerIssueSignature = () => '', renderPlayerControls = () => {}, frontendPlaybackMode = () => 'local', setFormMessage = () => {}, t = key => key;
+const apiPostExactStateCommand = async (url, body) => { sent.push(body.playback_generation); state.data = {current_item: {id: 'next' + sent.length}, playback_generation: sent.length + 1}; return {commandApplied: true}; };
+${source.slice(start, end)}
+(async () => {
+  await sendPlayerNext(); clock += 120; await sendPlayerNext(); assert.deepEqual(sent, [1]);
+  clock += 700; await sendPlayerNext(); assert.deepEqual(sent, [1, 2]);
+})();
+`]);
+});

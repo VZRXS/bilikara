@@ -786,8 +786,9 @@ assert.ok(contains("setAppMessage(message, true)", source_messages));
 shared_search = this.script.slice(sourceIndex(this.script, "async function handleSharedSearchSubmit"), sourceIndex(this.script, "elements.sharedSearchForm?.addEventListener"));
 assert.ok(contains("hideSharedSearchResults()", shared_search));
 assert.ok(!contains("t(\"search.sharedNoResultsLong\")", shared_search));
-local_search = this.script.slice(sourceIndex(this.script, "elements.searchForm?.addEventListener(\"submit\""), sourceIndex(this.script, "elements.searchQuery?.addEventListener(\"input\""));
+local_search = this.script.slice(sourceIndex(this.script, "async function handleLocalSearchSubmit"), sourceIndex(this.script, "elements.searchForm?.addEventListener(\"submit\""));
 assert.ok(contains("hideSearchResults()", local_search));
+assert.ok(contains("t(\"search.loadFailed\")", local_search));
 for (const values of iterableValues(Object.values(this.translations["languages"]))) {
 assert.ok(hasContent(values["search.sharedNoResults"]));
 assert.equal(Object.hasOwn(values, "search.sharedPartialNoResults"), false);

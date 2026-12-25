@@ -316,6 +316,8 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Scroll owners and gutters | `host-layout.css`, `result-pagination.css` | `scroll_contract_frontend`, `scroll_contract_browser` |
 | Request bars, grids, cards, page capacity | `request-tabs.css`, `--request-*`, `result-pagination.js` | `request_topslot_contract`, `source_pagination_browser`, `request_grid_contract_browser` |
 | Swipes between tabs and pages | `subtab-swipe.js`, `result-pagination.js` | `subtab_swipe`, `subtab_swipe_browser`, `source_pagination_browser` |
+| Motion of a chosen tab and its content | `tab-motion.js` | `tab_motion_browser` |
+| Lists that failed to load; Back on the Remote | `browse-search.js`; `remote-back.js` | `browse_retry_browser`; `remote_back_browser` |
 | Casting menu, device dialog, compatibility test | `media-output.js`, `cast-ui.js`, `cast-self-test.js` | `cast_menu_layout_browser`, `cast_browser`, `cast_self_test_browser` |
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
 | Console, up-next screen, feedback cards | `host-desktop.css`, `presentation-renderer.js`, `presentation-feedback.js` | `desktop_run4_browser`, `cast_stage_browser`, `presentation_feedback` |
@@ -735,6 +737,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   Cancel remove them; further pages and lists that keep their results never show them.
 - Session Users explains itself only while the list is empty. A prerequisite (no singer, no display) is bold
   and accent-colored, without a card.
+- A list that could not be loaded says so in this line and offers Try again, which repeats the same question.
+  "Nothing found" is only for an answer without results.
 - Errors a person can act on stay in the toast or message that owns them. A button that already says
   "checking" needs no second message; keep failures and results.
 
