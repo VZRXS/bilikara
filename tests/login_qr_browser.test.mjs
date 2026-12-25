@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
-import {rmSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
@@ -115,4 +115,81 @@ for(const engine of [chromium,webkit])for(const platform of ['desktop','android'
     if(android||value.logged_in){assert.equal(await link.getAttribute('href'),null);assert.equal(await link.isVisible(),false);}else{assert.equal(await link.getAttribute('href'),'https://account.bilibili.com/login');assert.equal(await link.isVisible(),true);}
   }
   assert.deepEqual(errors,[]);
+});
+
+// The Host words an expired login in Chinese; every page shows its own language.
+// The table itself is checked against the Rust sources in login_messages.test.mjs.
+const SENTENCES=[...readFileSync(path.join(root,'static/login-messages.js'),'utf8').split('const loginSentences = new Map([')[1].split(']);')[0].matchAll(/^    \["([^"]+)", "([^"]+)"\],$/gm)].map(([,text,key])=>[text,key]);
+const EXPIRED='登录已过期，请重新扫码',i18n=JSON.parse(readFileSync(path.join(root,'static/i18n.json'),'utf8')).languages;
+for(const engine of [chromium,webkit])for(const [name,platform,width] of [['desktop Host','desktop',1280],['phone Host','android',320]])test(`${engine.name()} ${name} words an expired login in its own language and in its own width`,{timeout:90000,skip:process.platform!=='linux'},async t=>{
+  assert.ok(readFileSync(path.join(root,'rust-runtime/src/native_host/login.rs'),'utf8').includes(`"${EXPIRED}"`),'the sentence of the Host');
+  const home=ownedDirectory('login expired');removeAfterHosts(t, home);
+  const phone=platform!=='desktop';
+  const host=await RunningHost.start(phone?alpha:desktop,home,phone?[home,path.join(root,'static')]:['--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')],isolatedEnvironment(home),phone);
+  t.after(()=>host.close());
+  const browser=await engine.launch();t.after(()=>browser.close());
+  let starts=0;
+  const context=await browser.newContext({viewport:{width,height:phone?700:900},hasTouch:phone});
+  await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+  await context.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
+  await context.route('**/*',r=>{const url=new URL(r.request().url());if(url.pathname==='/api/bbdown/login/start')starts++;return url.origin===host.base?r.continue():r.abort();});
+  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse!==false&&state.data?.bbdown);
+  // It expires while the page is open; opening the desktop settings later asks for a new code.
+  const login=value=>page.evaluate(value=>{
+    state.eventSource?.close();fetchState=async()=>{};
+    state.data.bbdown={...state.data.bbdown,logged_in:value.logged_in,login:value};
+    render();
+  },value);
+  await login({state:'logged_in',logged_in:true,message:'已登录'});
+  await page.locator(phone?'[data-android-page="my"]':'#cache-settings-toggle').click();
+  await login({state:'failed',logged_in:false,message:EXPIRED,qr_image:'',login_url:''});
+  for(const language of ['zh','en','ja']){
+    const words=i18n[language]['service.bilibiliLoginExpired'];
+    await page.evaluate(language=>setLanguage(language),language);
+    assert.equal(await page.evaluate(message=>localizedApiMessage(message),EXPIRED),words);
+    assert.ok(SENTENCES.length>30);
+    assert.deepEqual(await page.evaluate(list=>list.map(([text])=>localizedApiMessage(text)),SENTENCES),SENTENCES.map(([,key])=>i18n[language][key]));
+    if(language!=='zh')assert.deepEqual(await page.evaluate(()=>[document.body.innerText,...[...document.querySelectorAll('[title],[aria-label]')].flatMap(n=>[n.title,n.getAttribute('aria-label')])].filter(text=>text?.includes('过期'))),[],language);
+    const message=page.locator('#bbdown-login-message');await message.waitFor({state:'visible'});
+    assert.equal(await message.textContent(),words);
+    const box=await message.evaluate(n=>{const range=document.createRange();range.selectNodeContents(n);
+      const panel=document.getElementById('bbdown-login-panel').getBoundingClientRect(),text=[...range.getClientRects()];
+      return {inside:text.every(r=>r.left>=panel.left-.5&&r.right<=panel.right+.5&&r.bottom<=panel.bottom+.5),page:document.documentElement.scrollWidth<=innerWidth};});
+    assert.deepEqual(box,{inside:true,page:true},language);
+    // Every other sentence takes the same place and must fit it as well.
+    assert.deepEqual(await page.evaluate(list=>{
+      const node=document.getElementById('bbdown-login-message'),panel=document.getElementById('bbdown-login-panel'),kept=state.data.bbdown.login;
+      const wrong=list.filter(([text])=>{
+        renderBBDownLogin({...kept,message:text},{startIfNeeded:false});
+        const range=document.createRange();range.selectNodeContents(node);const outer=panel.getBoundingClientRect(),rows=[...range.getClientRects()];
+        return node.textContent!==localizedBBDownLoginMessage(text)||!rows.length||rows.some(r=>r.left<outer.left-.5||r.right>outer.right+.5||r.bottom>outer.bottom+.5)||document.documentElement.scrollWidth>innerWidth;
+      });
+      renderBBDownLogin(kept,{startIfNeeded:false});return wrong;
+    },SENTENCES),[],language);
+  }
+  const cookie='环境变量 Cookie 未通过登录验证，已保留原登录状态；可在软件中重新登录',sources='曲库来源配置损坏，已备份原文件并恢复默认来源';
+  for(const language of ['zh','en','ja']){
+    await page.evaluate(language=>setLanguage(language),language);const words=i18n[language];
+    // A restored login is worded by the Host's snapshot, in the title of the state.
+    await login({state:'logged_in',logged_in:true,message:'Bilibili 已登录（设备私有存储）'});
+    assert.equal(await page.locator('#bbdown-status-row').getAttribute('title'),`Bilibili ${words['login.savedOnDevice']}`);
+    for(const [text,shown] of [[cookie,words['login.environment']],[' '+sources,words['startup.sourcesRestored']],[`${cookie} ${sources}`,`${words['login.environment']} ${words['startup.sourcesRestored']}`],['新的启动警告','新的启动警告']]){
+      const toast=await page.evaluate(text=>{
+        state.startupWarningSeen='';acceptHostStateSnapshot({...state.data,state_revision:state.data.state_revision+1,startup_warning:text});
+        const node=document.getElementById('app-toast'),box=node.getBoundingClientRect();
+        return {text:node.textContent.trim(),inside:box.width>0&&box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&node.scrollWidth<=node.clientWidth+1};
+      },text);
+      assert.deepEqual(toast,{text:shown,inside:true},`${language}: ${text}`);
+    }
+    await page.evaluate(()=>{state.data={...state.data,startup_warning:''};});
+  }
+  if(platform==='desktop'){
+    // The login window answers with a sentence of its own.
+    await login({state:'failed',logged_in:false,message:EXPIRED,qr_image:'',login_url:''});
+    await page.evaluate(()=>{window.__TAURI__={core:{invoke:async()=>{throw '登录窗口已超时，请重试或扫码登录';}}};});
+    await page.locator('#bbdown-login-link').click();
+    await page.waitForFunction(text=>document.getElementById('app-toast').textContent.includes(text),i18n.ja['login.windowTimeout']);
+  }
+  assert.deepEqual([errors,starts],[[],0]);
 });
