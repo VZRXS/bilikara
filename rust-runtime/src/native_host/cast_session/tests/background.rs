@@ -128,6 +128,132 @@ fn a_locked_phone_with_nothing_playing_stays_silent() {
 }
 
 #[test]
+fn lock_screen_advance_rejects_the_previous_song_before_and_after_stop() {
+    switch_song(false);
+}
+
+#[test]
+fn lock_screen_next_before_first_sound_rejects_a_late_start() {
+    switch_song(true);
+}
+
+fn switch_song(manual: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.post("/api/player/advance-delay", json!({"delay_seconds":3}))
+        .unwrap();
+    page_plays(&host, 18., false);
+    with_app(|app| {
+        crate::native_host::native_output::controller::test_background_switch(app, manual);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn lock_screen_relocks_before_the_page_reports_a_playing_handback() {
+    relock_before_page_report(LockStart::Handback, false);
+}
+
+#[test]
+fn lock_screen_relocks_paused_after_remote_pauses_a_handback() {
+    relock_before_page_report(LockStart::Handback, true);
+}
+
+#[test]
+fn lock_screen_relocks_paused_after_remote_pauses_local_playback() {
+    relock_before_page_report(LockStart::Local, true);
+}
+
+#[test]
+fn lock_screen_relocks_playing_the_next_song() {
+    relock_before_page_report(LockStart::NextTrack, false);
+}
+
+#[test]
+fn lock_screen_relocks_paused_on_the_next_song() {
+    relock_before_page_report(LockStart::NextTrack, true);
+}
+
+enum LockStart {
+    Handback,
+    Local,
+    NextTrack,
+}
+
+fn relock_before_page_report(start: LockStart, pause: bool) {
+    use crate::native_host::native_output::controller::{enter_background, leave_background};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    // With a handback, the page's old intent is the opposite of the receiver's.
+    let handback = matches!(start, LockStart::Handback);
+    page_plays(&host, 18.0, handback);
+    let s = host.snapshot();
+    with_app(|app| {
+        if handback {
+            let cast = &mut app.native().cast;
+            cast.operation = 1;
+            cast.resume = Some(json!({"item_id":s["current_item"]["id"],
+                "playback_generation":s["playback_generation"],"position":18.0,
+                "is_paused":false,"operation_id":1}));
+            projection::resume_local(app)?;
+        }
+        assert!(enter_background(app));
+        Ok(())
+    })
+    .unwrap();
+    start_native_controller(&host);
+    let control = |action: &str| {
+        let s = host.snapshot();
+        host.post(
+            "/api/player/control",
+            json!({"action":action,"playback_generation":s["playback_generation"],
+                "item_id":s["current_item"]["id"]}),
+        )
+        .unwrap();
+    };
+    if matches!(start, LockStart::NextTrack) {
+        control("next-track");
+        let next = host.wait(|s| s["current_item"]["id"] == "song-two");
+        assert_ne!(next["playback_generation"], s["playback_generation"]);
+    }
+    if pause {
+        control("pause");
+        host.wait(|s| {
+            s["media_output"]["target"] == "native" && s["media_output"]["desired_playing"] == false
+        });
+    }
+    with_app(|app| {
+        leave_background(app);
+        Ok(())
+    })
+    .unwrap();
+    let returned = host.wait(|s| s["media_output"]["target"] == "local");
+    let command = &returned["player_control_command"];
+    assert_eq!(command["item_id"], returned["current_item"]["id"]);
+    assert_eq!(
+        command["playback_generation"],
+        returned["playback_generation"]
+    );
+    assert_eq!(command["play_intent"], !pause);
+    assert_eq!(with_app(|app| Ok(enter_background(app))).unwrap(), !pause);
+    let intent = with_app(|app| Ok(app.native().cast.local_play_intent.clone())).unwrap();
+    let (generation, item, playing) = intent.unwrap();
+    assert_eq!(returned["playback_generation"], generation);
+    assert_eq!(returned["current_item"]["id"], item);
+    assert_eq!(playing, !pause);
+    if pause {
+        assert_eq!(&host.snapshot()["player_control_command"], command);
+    } else {
+        assert_eq!(host.snapshot()["media_output"]["desired_playing"], true);
+    }
+}
+
+#[test]
 #[ignore = "requires the same-build cast companion"]
 fn a_locked_phone_sings_on_and_hands_the_song_back() {
     let _serial = GLOBAL_APP_TEST_LOCK

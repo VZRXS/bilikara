@@ -290,6 +290,7 @@ fn request_native(app: &mut AppState) -> Result<(), ApiError> {
 #[cfg(any(target_os = "ios", test))]
 pub(crate) fn enter_background(app: &mut AppState) -> bool {
     let session = app.native();
+    let recovering = session.cast.reconnect.is_some();
     if session.cast.connected
         || session.cast.owns_playback
         || session.cast.room_busy
@@ -311,25 +312,52 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     let status = &snapshot["player_status"];
     let known =
         status["item_id"] == item.id && status["playback_generation"] == input.playback_generation;
-    // Between two songs the page has reported nothing about the next one yet.
-    let intended = match &app.native().cast.local_play_intent {
-        Some((generation, id, playing)) if *generation == input.playback_generation => {
-            *id == item.id && *playing
-        }
-        Some((_, _, playing)) => !known && *playing,
-        None => known && status["is_paused"] == false,
-    };
-    if !intended {
+    // A network wait can be cancelled during discovery, but not once the
+    // receiver is connecting (room_busy). Require confirmed local playback.
+    if recovering
+        && (!app.native().cast.in_network_wait()
+            || app.native().cast.resume_status_pending
+            || app.native_output_control().is_some()
+            || !known
+            || status["is_paused"] != false)
+    {
         return false;
     }
-    let since = status["anchor"]["host_mono_ms"]
-        .as_f64()
-        .filter(|_| known && status["is_paused"] == false)
-        .map_or(0.0, |at| {
-            (crate::native_host::host_mono_ms() - at).clamp(0.0, 10_000.0) / 1000.0
-        });
     let seconds = |name: &str| status[name].as_f64().filter(|_| known).unwrap_or(0.0);
-    let (position, duration) = (seconds("current_time") + since, seconds("duration"));
+    let last_control = app.last_player_control_sequence();
+    let cast = &app.native().cast;
+    let position = if let Some(resume) = cast_session::pending_local_resume(cast, &snapshot) {
+        // A later command belongs to the page, even between its ACK and
+        // status report. Never discard it or play through a pending pause.
+        if cast.resume_control_seq != last_control || resume["is_paused"] != false {
+            return false;
+        }
+        // The old display clock says nothing about time since this seek.
+        let Some(position) = resume["position"].as_f64() else {
+            return false;
+        };
+        position
+    } else {
+        // Between two songs the page has reported nothing about the next one yet.
+        let intended = match &cast.local_play_intent {
+            Some((generation, id, playing)) if *generation == input.playback_generation => {
+                *id == item.id && *playing
+            }
+            Some((_, _, playing)) => !known && *playing,
+            None => known && status["is_paused"] == false,
+        };
+        if !intended {
+            return false;
+        }
+        let since = status["anchor"]["host_mono_ms"]
+            .as_f64()
+            .filter(|_| known && status["is_paused"] == false)
+            .map_or(0.0, |at| {
+                (crate::native_host::host_mono_ms() - at).clamp(0.0, 10_000.0) / 1000.0
+            });
+        seconds("current_time") + since
+    };
+    let duration = seconds("duration");
     let program = output::signature(app, true).ok();
     let c = &mut app.native().local_output.controller;
     *c = Controller {
@@ -344,6 +372,11 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
         ..Controller::default()
     };
     c.bump();
+    if recovering {
+        // Fence the waiting worker and drain its Disconnect without
+        // publishing the receiver's old seek over the local position.
+        app.native().cast.prefer_local_playback();
+    }
     app.native_clear_output_controls();
     app.native().revision += 1;
     true
@@ -352,7 +385,17 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
 /// The page is back and takes over at the present place.
 #[cfg(any(target_os = "ios", test))]
 pub(crate) fn leave_background(app: &mut AppState) {
-    if app.native().local_output.controller.background.is_some() {
+    let c = &app.native().local_output.controller;
+    if c.background.is_some() {
+        // A Remote can pause or advance the song while locked. Remember the
+        // state we return in case the phone locks again before the page reports.
+        let playing = c.playing;
+        if let Ok(input) = app.native_cast_input()
+            && let Some(item) = input.current_item
+        {
+            app.native().cast.local_play_intent =
+                Some((input.playback_generation, item.id, playing));
+        }
         request_local(app);
         app.native().revision += 1;
     }
@@ -364,6 +407,11 @@ pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
     if !c.selected || !c.playing || c.completed || !c.background.as_ref()?.active {
         return None;
     }
+    // The queue can advance before the worker retires the previous speaker.
+    let program = c.started.clone()?;
+    if program != output::signature(app, true).ok()? {
+        return None;
+    }
     let facts = app.native_output_audio_facts().ok()?;
     let item = app.native_cast_input().ok()?.current_item?;
     let track = item
@@ -371,7 +419,7 @@ pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
         .iter()
         .find(|v| v.get("id").and_then(Value::as_str) == Some(&facts.track))?;
     Some(BackgroundSong {
-        program: c.started.clone()?,
+        program,
         route: track.get("audio_url")?.as_str()?.to_owned(),
         seconds: c.position_at(Instant::now()),
         running: c.clock.is_some(),
@@ -386,6 +434,9 @@ pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
 /// The clock runs only while the speaker does.
 #[cfg(any(target_os = "ios", test))]
 pub(crate) fn background_sound(app: &mut AppState, program: &str, sound: BackgroundSound) {
+    if output::signature(app, true).ok().as_deref() != Some(program) {
+        return;
+    }
     let c = &mut app.native().local_output.controller;
     if c.background.is_none() || c.started.as_deref() != Some(program) {
         return;
@@ -512,7 +563,10 @@ fn advance(
         now: now(),
     })?;
     c.completed = false;
-    c.freeze(instant);
+    c.clock = None;
+    c.position = 0.0;
+    c.anchor = 0.0;
+    c.duration = 0.0;
     c.playing = true;
     c.pending = true;
     c.transition = Some(instant + Duration::from_secs(delay));
@@ -832,6 +886,97 @@ fn resume_pending_stays_retired_after_native_output_returns_to_web() {
     assert_eq!(web["cast"]["resume"], resume);
     assert_eq!(web["cast"]["resume_pending"], false);
     assert_eq!(native["cast"]["resume_pending"], false);
+}
+
+#[cfg(test)]
+pub(crate) fn test_background_switch(app: &mut AppState, manual: bool) {
+    assert!(enter_background(app));
+    let first = plan(app, Instant::now(), true).unwrap().unwrap();
+    assert_eq!(first.action, Action::Start);
+    let old = first.program.unwrap();
+    let c = &mut app.native().local_output.controller;
+    c.background.as_mut().unwrap().active = true;
+    c.started = Some(old.clone());
+    let mut between = None;
+    if manual {
+        let f = app.native_output_audio_facts().unwrap();
+        app.native_execute(AppStateRequest::IssuePlayerControl {
+            schema_version: 1,
+            control: crate::app_state::PlayerControlInput {
+                expected_queue_version: None,
+                action: "next-track".into(),
+                playback_generation: f.source.3,
+                item_id: f.source.0,
+                delta_seconds: 0.,
+                target_seconds: None,
+                play_intent: None,
+            },
+            now: now(),
+        })
+        .unwrap();
+    } else {
+        background_sound(app, &old, BackgroundSound::Started(30.));
+        background_sound(app, &old, BackgroundSound::Ended);
+        assert_eq!(
+            plan(app, Instant::now(), true).unwrap().unwrap().action,
+            Action::Advance
+        );
+        let mut c = app.native().local_output.controller.clone();
+        advance(app, &mut c, None, Instant::now()).unwrap();
+        app.native().local_output.controller = c;
+        between = Some((
+            app.native_snapshot(true).unwrap(),
+            background_song(app).is_none(),
+        ));
+    }
+    let at = Instant::now();
+    let stop = plan(app, at, true).unwrap().unwrap();
+    assert_eq!(stop.action, Action::Stop);
+    let new = stop.program.unwrap();
+    assert_ne!(new, old);
+    app.native()
+        .local_output
+        .controller
+        .background
+        .as_mut()
+        .unwrap()
+        .active = false;
+    background_sound(app, &old, BackgroundSound::Started(30.));
+    let c = &app.native().local_output.controller;
+    assert!(
+        c.clock.is_none(),
+        "the previous speaker must not start the clock"
+    );
+    assert_eq!(c.duration, 0.);
+    let wait = plan(app, Instant::now() + Duration::from_secs(1), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait.action, Action::Wait);
+    let s = app.native_snapshot(true).unwrap();
+    assert_eq!(s["current_item_started"], false);
+    assert_eq!(s["media_output"]["position"], 0.);
+    assert_eq!(s["media_output"]["duration"], 0.);
+    assert_eq!(stop.position, 0.);
+    if let Some((snapshot, silent)) = between {
+        assert_eq!(snapshot["current_item"]["id"], "song-two");
+        assert!(silent);
+        assert_eq!(snapshot["media_output"]["position"], 0.);
+        assert_eq!(snapshot["media_output"]["duration"], 0.);
+    }
+
+    let start = plan(app, at + Duration::from_secs(4), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(start.action, Action::Start);
+    let c = &mut app.native().local_output.controller;
+    c.background.as_mut().unwrap().active = true;
+    c.started = Some(new.clone());
+    background_sound(app, &new, BackgroundSound::Started(120.));
+    plan(app, Instant::now() + Duration::from_secs(1), true).unwrap();
+    assert_eq!(
+        app.native_snapshot(true).unwrap()["current_item_started"],
+        true
+    );
 }
 
 #[cfg(test)]

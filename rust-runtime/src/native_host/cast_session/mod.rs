@@ -1001,6 +1001,12 @@ impl State {
         retry.handback_position_observed
     }
 
+    /// A network wait survives rediscovery, even while its phase is Recovering.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn in_network_wait(&self) -> bool {
+        self.reconnect.as_ref().is_some_and(|r| r.wait.is_some())
+    }
+
     pub(crate) fn prefer_local_playback(&mut self) {
         if self.reconnect.is_some() {
             // Fence a sleeping retry and a connection already awaiting SOAP.
@@ -1283,7 +1289,7 @@ pub(crate) fn disconnect_room(
 /// Host reports a status consistent with this session's own handback, a report
 /// can still describe the session's hold or an unapplied handback seek
 /// (stabilization item 2); the published handback is the intent then.
-fn pending_local_resume<'a>(state: &'a State, snapshot: &Value) -> Option<&'a Value> {
+pub(super) fn pending_local_resume<'a>(state: &'a State, snapshot: &Value) -> Option<&'a Value> {
     state.published_resume.as_ref().filter(|resume| {
         state.resume_status_pending
             && resume["playback_generation"] == snapshot["playback_generation"]

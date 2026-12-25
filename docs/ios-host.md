@@ -255,6 +255,22 @@ off by default) makes the open phone bearable: after two minutes without input t
 page turns black and the brightness goes down. A tap, the end of the cast or leaving
 the app restores both.
 
+When the phone is locked while a lost cast is being recovered or handed back:
+
+- During the first three retries, and whenever a connection to the receiver is under
+  way, the phone stays quiet and recovery goes on.
+- During the network wait the phone takes over if the page has confirmed the handback,
+  is playing the current song and has no command outstanding, even while a periodic
+  search runs. This cancels the wait and discards late search results; casting has to
+  be started again by hand.
+- After recovery, until the page confirms the handback for the current song and
+  playback generation, a pause stays paused. A playing handback starts at the published
+  seek position, without time from the old display clock. A later command from the user
+  takes precedence, even if its ACK arrives before the page reports the result.
+- On unlock the Host remembers whether the song was playing or paused, including a
+  pause or song change from a Remote. Locking again before the page reports back uses
+  that state for the same song and playback generation.
+
 The page keeps both choices in its `localStorage` and repeats the first one to the
 Host after every load.
 
