@@ -14584,6 +14584,8 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
     options.resumeAfterSeek
     && !shouldHoldCurrentItemForTransition(video.dataset.playerItemId),
   );
+  // An accepted seek replaces a restore that a manual start has not used yet.
+  if (session.readyCommitted) session.playbackRestore = null;
   session.seekSettling = true;
   session.internalAudioCorrection = null;
   session.seekResumeAfterSettle = resumeAfterSeek;

@@ -5564,7 +5564,7 @@ console.log(JSON.stringify({stoppedOutput,advanced:state.localPlaybackStartState
 
 // Start-up of a mounted pair: the production listeners of renderPlayer() on
 // fake media, a page that can be pressed, and timers the test releases itself.
-async function mountedStart() {
+async function mountedStart(withControls = false) {
   const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
   const constant = name => Number(fixture.source.match(new RegExp(`const ${name} = (\\d+);`))[1]);
   const support = `
@@ -5616,6 +5616,7 @@ function mount(readyState, properties = {}) {
   state.localShouldBePlaying = session.logicalPlayIntent;
   const synchronizeStartupPlayer = createSplitPlayerStartupSynchronizer(video, audio, () => false);
   session.synchronizeStartup = synchronizeStartupPlayer;
+${withControls ? await fixture._slice('  session.retryReadiness = () => {', '  addMountedPlayerListener(video, "loadedmetadata",') : ''}
   const reportCurrentVideoStatus = () => {};
 ${await fixture._slice('  addMountedPlayerListener(video, "error",', '  addMountedPlayerListener(video, "play",')}
 ${fixture.video_recovery_event_source}
@@ -5630,7 +5631,17 @@ function view({video, audio, session}) {
     button: !mountedOverlay.hidden, waiting: Boolean(session.startWaiting)};
 }
 `;
-  return body => fixture.run_node(body, fixture.program_equality_source, fixture.sync_source, fixture.startup_source, support);
+  const controls = withControls ? `
+${fixture.seek_lifecycle_source}
+${fixture.clear_seek_source}
+${await fixture._slice('function applyRemotePlayerControl(', 'async function ackRemotePlayerControl')}
+function ackRemotePlayerControl() {}
+function showPresentationOperationFeedback() {}
+function formatDurationSeconds() {}
+elements.playerFrame.querySelector = selector => selector === 'video' ? mountedVideo
+  : selector.startsWith('audio') ? mountedAudio : mountedOverlay;
+` : '';
+  return body => fixture.run_node(body, fixture.program_equality_source, fixture.sync_source, fixture.startup_source, support, controls);
 }
 
 test('media that are ready only after the startup watchdog start the claimed program by themselves', async () => {
@@ -5652,6 +5663,54 @@ console.log(JSON.stringify({late, half, started: view(pair), waits,
   assert.deepEqual(result.waits, [true, false], 'the loading panel comes and goes once');
   assert.equal(result.same, true);
 });
+
+async function lateRestore(action) {
+  const run = await mountedStart(true);
+  return run(`
+const {video, audio, session} = mount(0, {
+  playbackRestore: {itemId: 'item', variantId: 'v', currentTime: 100, wasPlaying: true},
+  startSyncTimer() {},
+});
+video.duration = audio.duration = 300;
+fire(splitPlaybackStartupWatchdogMs);
+setSplitPlaybackIntent(video, audio, false);
+arrive(video, audio);
+const waiting = [session.phase, session.readyCommitted, session.playbackRestore?.currentTime];
+session.retryReadiness();
+const times = () => [video.currentTime, audio.currentTime];
+const handback = ${action === 'handback'};
+if (${action !== 'none'}) {
+  applyRemotePlayerControl({
+    seq: 1, action: 'seek-absolute', item_id: 'item', playback_generation: 1, target_seconds: 200,
+    ...(handback ? {play_intent: true} : {}),
+  }, {id: 'item'}, 'local');
+  settleSplitPlayerSeek(video, audio);
+  await settled();
+}
+const afterSeek = times();
+const playingAfterSeek = !video.paused && !audio.paused;
+if (handback) {
+  video.currentTime = audio.currentTime = 230;
+  setSplitPlaybackIntent(video, audio, false);
+}
+if (!requestSplitPlaybackStartFromUserGesture(video, audio)) {
+  setSplitPlaybackIntent(video, audio, true, {userGesture: true});
+}
+await settled();
+console.log(JSON.stringify({waiting, afterSeek, playingAfterSeek, started: times(), playing: !video.paused && !audio.paused}));
+`);
+}
+
+for (const [action, expected] of [['handback', 230], ['remote', 200], ['none', 100]]) {
+  test(`late restore after a pause while loading: ${action}`, async () => {
+    const result = await lateRestore(action);
+    assert.deepEqual(result.waiting, ['failed', false, 100]);
+    if (action !== 'none') assert.deepEqual(result.afterSeek, [200, 200]);
+    assert.equal(result.playingAfterSeek, action === 'handback');
+    assert.deepEqual(result.started, [expected, expected]);
+    assert.equal(result.playing, true);
+  });
+}
 
 test('late media start nothing for a paused song and a returned Host', async () => {
   const run = await mountedStart();
