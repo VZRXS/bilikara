@@ -193,3 +193,113 @@ for(const engine of [chromium,webkit])for(const [name,platform,width] of [['desk
   }
   assert.deepEqual([errors,starts],[[],0]);
 });
+
+// Where no code stands, a button asks for one: after a failed login, an expired login and an expired code.
+const WITHOUT_CODE=['B 站登录请求失败，请检查网络后重试',EXPIRED,'二维码已过期，请重新生成'];
+for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',1280],['android',320]])test(`${engine.name()} ${platform} offers a button where the login code is missing`,{timeout:120000,skip:process.platform!=='linux'},async t=>{
+  assert.ok(readFileSync(path.join(root,'rust-runtime/src/login_service.rs'),'utf8').includes(`"${WITHOUT_CODE[2]}"`),'the sentence of the Host');
+  const home=ownedDirectory('login without code');removeAfterHosts(t, home);
+  const phone=platform==='android';
+  const host=await RunningHost.start(phone?alpha:desktop,home,phone?[home,path.join(root,'static')]:['--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')],isolatedEnvironment(home),phone);
+  t.after(()=>host.close());
+  const browser=await engine.launch();t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width,height:phone?700:900},hasTouch:phone,isMobile:phone});
+  await context.addCookies([...host.cookies].map(([name,value])=>({name,value,url:host.base})));
+  await context.addInitScript(()=>localStorage.setItem('bilikara.update.automatic','false'));
+  await context.route('**/*',r=>new URL(r.request().url()).origin===host.base?r.continue():r.abort());
+  const asked=[];let answer;t.after(()=>answer?.({status:503,json:{ok:false,error:'closed'}}));
+  await context.route('**/api/bbdown/login/start',async route=>{asked.push(route.request().postDataJSON().force);await route.fulfill(await new Promise(resolve=>{answer=resolve;}));});
+  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
+  const show=value=>page.evaluate(value=>{
+    state.eventSource?.close();fetchState=async()=>{};
+    state.bbdownExpiredRetryHandled=true; // The one renewal of an expired code has its own test above.
+    state.data.bbdown={...state.data.bbdown,logged_in:value.logged_in,login:value};render();
+  },value);
+  const reply=async value=>answer({json:{ok:true,data:await page.evaluate(value=>({...state.data,state_revision:state.data.state_revision+1,bbdown:{...state.data.bbdown,login:value}}),value)}});
+  const button=page.locator('#bbdown-login-refresh'),message=page.locator('#bbdown-login-message'),image=page.locator('#bbdown-login-qr-image');
+  const failed=message=>({state:'failed',logged_in:false,message,qr_image:'',login_url:''});
+  const seen=()=>button.evaluate(n=>{
+    const box=n.getBoundingClientRect(),style=getComputedStyle(n),range=document.createRange();range.selectNodeContents(n);
+    const panel=document.getElementById('bbdown-login-panel').getBoundingClientRect(),details=document.querySelector('.bbdown-login-qr-details').getBoundingClientRect(),text=[...range.getClientRects()].filter(r=>r.width);
+    return {name:n.getAttribute('aria-label')||n.innerText.trim(),title:n.title,busy:n.getAttribute('aria-busy'),disabled:n.disabled,
+      height:Math.abs(box.height-44)<0.001?44:box.height,radius:style.borderTopLeftRadius,font:style.fontSize,outline:[style.borderTopWidth,style.borderTopStyle],
+      inside:box.left>=panel.left-.5&&box.right<=details.left+.5&&text.length>0&&text.every(r=>r.left>=box.left+8&&r.right<=box.right-8)&&details.right<=panel.right+.5,
+      page:document.documentElement.scrollWidth<=innerWidth};});
+  const words=(language,key)=>i18n[language][key];
+  const ready=name=>({name,title:'',busy:null,disabled:false,height:44,radius:'14px',font:'16px',outline:['1px','solid'],inside:true,page:true});
+
+  await show({state:'logged_in',logged_in:true,message:'已登录'});
+  await page.locator(phone?'[data-android-page="my"]':'#cache-settings-toggle').click();
+  for(const language of ['zh','en','ja']){
+    await page.evaluate(language=>setLanguage(language),language);
+    for(const text of WITHOUT_CODE){
+      await show(failed(text));await button.waitFor({state:'visible'});
+      assert.deepEqual(await seen(),ready(words(language,'service.getQr')),`${language}: ${text}`);
+      assert.equal(await message.textContent(),words(language,Object.fromEntries(SENTENCES)[text]),`${language}: ${text}`);
+      if(language!=='zh')assert.notEqual(await message.textContent(),text);
+    }
+    // The Host has begun, but its code is still to come.
+    await show({state:'starting',logged_in:false,message:'正在生成 B 站登录二维码',qr_image:'',login_url:''});
+    assert.deepEqual(await seen(),{...ready(words(language,'service.gettingQr')),busy:'true',disabled:true},language);
+    assert.equal(await message.textContent(),words(language,'service.qrPreparing'));
+  }
+  assert.deepEqual(asked,[],'showing the button asks for nothing');
+
+  const badge=page.locator('#bbdown-login-button'),point=(target,options)=>phone?target.tap(options):target.click(options);
+  const entries=()=>page.evaluate(()=>['bbdown-login-refresh','bbdown-login-button'].map(id=>document.getElementById(id)).map(n=>[n.disabled,n.getAttribute('aria-busy')]));
+  const FREE=[[false,null],[false,null]],BUSY=[[true,'true'],[true,'true']];
+  // Neither entry may send a second request, whether pressed for real or by script.
+  const pressBoth=async()=>{
+    for(const target of [button,badge])await point(target,{force:true});
+    await page.evaluate(()=>{document.getElementById('bbdown-login-refresh').click();document.getElementById('bbdown-login-button').click();return startBBDownLogin({force:true});});
+  };
+  // One press, one request, by keyboard and by pointer and from the badge; busy until the code is there.
+  for(const [index,press] of [async()=>{await button.focus();await page.keyboard.press('Enter');},()=>point(button),()=>point(badge)].entries()){
+    await show(failed(EXPIRED));await press();
+    await waitFor(()=>asked.length===index+1,'the button asks for a code');
+    await pressBoth();
+    assert.deepEqual(await entries(),BUSY);
+    assert.deepEqual(await seen(),{...ready(words('ja','service.gettingQr')),busy:'true',disabled:true});
+    assert.equal(await message.evaluate(n=>n.classList.contains('is-error')),false);
+    await reply({state:'starting',logged_in:false,message:'正在生成 B 站登录二维码',qr_image:'',login_url:''});
+    await page.waitForFunction(()=>!state.bbdownLoginRequesting);
+    assert.deepEqual(await entries(),BUSY,'both entries wait for the code, not only for the answer');
+    await pressBoth();await page.evaluate(()=>render());
+    assert.deepEqual([await entries(),asked.length],[BUSY,index+1],'the login being made is not replaced');
+    await show(login('fresh'));await image.waitFor({state:'visible'});
+    assert.deepEqual(await entries(),FREE);
+    assert.deepEqual(await button.evaluate(n=>[n.getAttribute('aria-label'),n.title,n.innerText.trim(),n.disabled,n.getAttribute('aria-busy'),n.classList.contains('toolbar-button')]),
+      [words('ja','service.regenerateQr'),words('ja','service.regenerateQr'),'',false,null,false]);
+    if(!index)assert.equal(await page.evaluate(()=>document.activeElement.id),'bbdown-login-refresh','the keyboard stays at the button');
+    else assert.equal(await button.evaluate(n=>n.matches(':focus-visible')),false,'a press leaves no keyboard line');
+  }
+  // A request that fails gives the button back.
+  await show(failed(EXPIRED));await button.click();await waitFor(()=>asked.length===4,'a fourth request');
+  await answer({status:503,json:{ok:false,error:'isolated login unavailable'}});
+  await page.waitForFunction(()=>!state.bbdownLoginRequesting);
+  assert.deepEqual(await seen(),ready(words('ja','service.getQr')));
+  assert.deepEqual([await entries(),asked],[FREE,[true,true,true,true]]);
+  // So does a code that never came. A finished login frees the badge to log out.
+  const starting={state:'starting',logged_in:false,message:'正在生成 B 站登录二维码',qr_image:'',login_url:''};
+  await show(starting);assert.deepEqual(await entries(),BUSY);
+  await show(failed(WITHOUT_CODE[0]));assert.deepEqual(await entries(),FREE);
+  await show(starting);await show({state:'logged_in',logged_in:true,message:'Bilibili 已登录'});
+  assert.deepEqual((await entries())[1],[false,null],'Log out is not held');
+  let leave;const left=[];
+  await context.route('**/api/bbdown/logout',async route=>{left.push(1);await new Promise(resolve=>{leave=resolve;});await route.fulfill({status:503,json:{ok:false,error:'isolated logout unavailable'}});});
+  await point(badge);if(phone)await point(badge); // A phone asks once more.
+  await waitFor(()=>left.length===1,'the logout is sent');
+  await page.evaluate(()=>render());assert.deepEqual((await entries())[1],[true,'true'],'a snapshot does not free a running logout');
+  leave();await page.waitForFunction(()=>!state.bbdownLogoutRequesting);
+  assert.deepEqual([(await entries())[1],left.length],[[false,null],1]);
+  await show(failed(EXPIRED));
+
+  // Coming back to the page: the desktop asks for a code by itself, a phone waits for a press.
+  if(phone){await page.locator('[data-android-page="playback"]').click();await page.locator('[data-android-page="my"]').click();}
+  else{await page.locator('#cache-settings-toggle').click();await page.locator('#cache-settings-toggle').click();await waitFor(()=>asked.length===5,'the desktop asks by itself');}
+  await button.waitFor({state:'visible'});
+  await page.waitForTimeout(300);
+  assert.equal(asked.length,phone?4:5);
+  assert.deepEqual(errors,[]);
+});
