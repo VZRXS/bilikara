@@ -526,6 +526,166 @@ fn wifi_wait_paused_same_receiver_starts_only_on_play() {
     assert_eq!(after["current_item"]["id"], before["current_item"]["id"]);
 }
 
+// Only the composited URI fails. Rejecting the file as well would hide
+// an unintended Play followed by a compensating Pause.
+fn paused_auto_refusal(no_encoder: bool, next: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let _encoder = no_encoder.then(|| {
+        show::TEST_NO_ENCODER.store(true, Ordering::Release);
+        HookGuard(&show::TEST_NO_ENCODER)
+    });
+    let _l0 = next.then(WithoutL1::new);
+    let host = Host::with_storage(30, false);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().reject_live = !no_encoder;
+    let renderer = receiver.renderer();
+    let key = renderer_key(&renderer);
+    let fingerprint = receiver_fingerprint(&renderer);
+    let dir = host.context.directory.clone();
+    with_app(|app| {
+        let device = crate::app_state::cast::Device {
+            mode: crate::app_state::cast::Mode::File,
+            ..Default::default()
+        };
+        let revision = app.native_core_snapshot()?.revision;
+        if preference_key(&renderer).is_some() {
+            app.cast_set_device(&key, revision, device)?;
+        } else {
+            app.cast_set_session_device(&key, revision, device)?;
+        }
+        app.cast_change_profile(&dir, &key, |profile, now| {
+            let evidence = bilikara_rust::cast_capability::Evidence {
+                composited: Some(true),
+                file: Some(true),
+                ..Default::default()
+            };
+            profile.tested = Some(profiles::Tested::new(&evidence, fingerprint, now));
+        })?;
+        app.cast_measured_machine(&dir, Some(3000))
+    })
+    .unwrap();
+    let cancel = waiting_host(&host, renderer, Some(12.0));
+    let old = host.snapshot();
+    assert_eq!(old["cast"]["resume_pending"], true);
+    assert_eq!(
+        old["cast"]["devices"][key.as_str()]["picture"],
+        "composited"
+    );
+    host.post("/api/cast/connect", json!({"device_key":key}))
+        .unwrap();
+    assert!(cancel.is_cancelled());
+    let reason = if no_encoder {
+        "composite_unavailable"
+    } else {
+        "receiver_rejected"
+    };
+    let back = host.wait(|s| {
+        s["cast"]["phase"] == "active"
+            && s["cast"]["busy"] == false
+            && (s["media_output"]["composite_reason"] == reason
+                || s["media_output"]["composite_reason"] == "composite_timeout")
+    });
+    assert_eq!(count(&receiver, "Play"), 0);
+    assert_eq!(count(&receiver, "Pause"), 0);
+    // A busy machine can miss the deadline for the first picture before the
+    // receiver is asked. Name that cause instead of a bare wait timeout.
+    assert_eq!(
+        back["media_output"]["composite_reason"], reason,
+        "no first composite keyframe before the deadline"
+    );
+    assert_eq!(count(&receiver, "SetAVTransportURI") == 0, no_encoder);
+    assert_eq!(back["cast"]["effective_mode"], "file");
+    assert!(back["cast"]["auto_reconnect"].is_null());
+    assert_eq!(back["cast"]["resume_pending"], false);
+    assert_eq!(back["current_item"]["id"], old["current_item"]["id"]);
+    assert_eq!(back["playback_generation"], old["playback_generation"]);
+    assert_eq!(back["cast"]["position"], 12.0);
+    assert_eq!(back["cast"]["is_paused"], true);
+    assert_eq!(back["media_output"]["status"], "paused");
+    assert_eq!(back["media_output"]["desired_playing"], false);
+    assert_eq!(back["media_output"]["busy"], false);
+    receiver.state.lock().unwrap().actions.clear();
+    host.command(if next { "next" } else { "play" });
+    let active = streaming(&host, &receiver, if next { 0.0 } else { 12.0 });
+    assert_eq!(
+        active["current_item"]["id"],
+        if next { "song-two" } else { "song-one" }
+    );
+    assert_eq!(
+        active["media_output"]["pipeline_level"],
+        if next { "L0" } else { "L1" }
+    );
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn paused_auto_picture_refusal_must_not_start_file() {
+    paused_auto_refusal(false, false);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback receiver"]
+fn paused_auto_picture_no_encoder_holds_until_play() {
+    paused_auto_refusal(true, false);
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn paused_auto_picture_refusal_allows_next_as_l0() {
+    paused_auto_refusal(false, true);
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn l2_reconnect_refusal_respects_the_saved_intent() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for paused in [true, false] {
+        let (host, receiver, uri) = l2_session(false, paused);
+        preference(&host, "mode", "file");
+        let before = host.snapshot();
+        let offline = offline_route();
+        host.context.test_android_network(false);
+        diagnostic_fixture::fail_accept(&uri);
+        host.context.test_android_network(true);
+        let loss = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+        let point = loss["cast"]["resume"]["position"].as_f64().unwrap();
+        assert_eq!(loss["cast"]["resume"]["is_paused"], paused);
+        {
+            let mut r = receiver.state.lock().unwrap();
+            r.actions.clear();
+            r.reject_live = true;
+        }
+        drop(offline);
+        host.context.test_android_network(true);
+        let back = host.wait(|s| {
+            s["cast"]["phase"] == "active"
+                && s["cast"]["busy"] == false
+                && s["media_output"]["composite_reason"] == "receiver_rejected"
+        });
+        assert!(count(&receiver, "SetAVTransportURI") > 0);
+        assert_eq!(count(&receiver, "Play"), usize::from(!paused));
+        assert_eq!(count(&receiver, "Pause"), 0);
+        assert!(back["cast"]["auto_reconnect"].is_null());
+        assert_eq!(back["cast"]["resume_pending"], false);
+        assert_eq!(back["playback_generation"], before["playback_generation"]);
+        assert_eq!(back["cast"]["is_paused"], paused);
+        if paused {
+            assert_eq!(back["cast"]["position"], point);
+            assert_eq!(back["media_output"]["status"], "paused");
+            receiver.state.lock().unwrap().actions.clear();
+            host.command("play");
+            streaming(&host, &receiver, point);
+        } else {
+            assert_eq!(back["media_output"]["status"], "streaming");
+        }
+    }
+}
+
 #[test]
 fn wifi_wait_only_valid_room_preparation_cancels_retry() {
     let _serial = GLOBAL_APP_TEST_LOCK
@@ -693,6 +853,240 @@ fn l2_picture_pause_file() {
 #[ignore = "real composited cast and transport polls"]
 fn l2_picture_pause_auto() {
     paused_picture_switch("auto");
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn paused_output_off_hands_back_the_seek_once_and_reopens_silently() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, _) = l2_session(false, true);
+    preference(&host, "mode", "file");
+    preference(&host, "picture", "pure");
+    let old = host.wait(|s| s["cast"]["busy"] == false && count(&receiver, "Stop") > 0);
+    // A previous loss anchor must not override the user's new seek.
+    with_app(|app| {
+        app.native().cast.handback_position = Some(3.0);
+        Ok(())
+    })
+    .unwrap();
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute",
+        "playback_generation":old["playback_generation"],"target_seconds":7}),
+    )
+    .unwrap();
+    host.wait(|s| s["cast"]["busy"] == false && s["cast"]["position"] == 7.0);
+    assert_eq!(
+        with_app(|app| Ok(app.native().cast.handback_position)).unwrap(),
+        None
+    );
+    receiver.state.lock().unwrap().actions.clear();
+    host.post("/api/cast/output", json!({"enabled":false}))
+        .unwrap();
+    let back = host.wait(|s| s["cast"]["busy"] == false && s["cast"]["owns_playback"] == false);
+    assert_eq!(back["cast"]["resume_pending"], true);
+    assert_eq!(back["cast"]["resume"]["is_paused"], true);
+    assert_eq!(back["cast"]["resume"]["position"], 7.0);
+    assert_eq!(
+        back["cast"]["resume"]["playback_generation"],
+        old["playback_generation"]
+    );
+    let command = &back["player_control_command"];
+    assert_eq!(command["action"], "seek-absolute");
+    assert_eq!(command["target_seconds"], 7.0);
+    assert_eq!(command["play_intent"], false);
+    host.post("/api/player/control-ack", json!({"seq":command["seq"]}))
+        .unwrap();
+    let pause = host.snapshot()["player_control_command"].clone();
+    assert_eq!(pause["action"], "pause");
+    host.post("/api/player/control-ack", json!({"seq":pause["seq"]}))
+        .unwrap();
+    let observed = with_app(|app| Ok(app.native().cast.observation_sequence)).unwrap();
+    host.post("/api/cast/output", json!({"enabled":false}))
+        .unwrap();
+    // Let the disabled worker visit the same connection again after both ACKs.
+    host.wait(|_| with_app(|app| Ok(app.native().cast.observation_sequence > observed)).unwrap());
+    assert!(host.snapshot()["player_control_command"].is_null());
+    assert_eq!(
+        with_app(|app| Ok(app.last_player_control_sequence())).unwrap(),
+        pause["seq"]
+    );
+    host.post("/api/cast/output", json!({"enabled":true}))
+        .unwrap();
+    paused_session(&host, &receiver, 7.0);
+    assert_eq!(host.snapshot()["cast"]["resume_pending"], false);
+    assert!(host.snapshot()["player_control_command"].is_null());
+    host.command("play");
+    streaming(&host, &receiver, 7.0);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback receiver"]
+fn paused_output_reopen_does_not_apply_an_old_seek_to_the_next_song() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for (old, new) in [(15, 30), (30, 15)] {
+        change_song_while_output_is_off(old, new);
+    }
+    let host = Host::new();
+    host.use_long_media();
+    local(&host, true);
+    let receiver = Receiver::new();
+    host.connect(receiver.renderer());
+    paused_session(&host, &receiver, 12.0);
+    host.post("/api/cast/output", json!({"enabled":false}))
+        .unwrap();
+    let old = host.wait(|s| s["cast"]["busy"] == false && s["cast"]["owns_playback"] == false);
+    assert_eq!(old["cast"]["resume"]["position"], 12.0);
+    assert_eq!(old["player_control_command"]["action"], "seek-absolute");
+    assert_eq!(old["cast"]["resume_pending"], true);
+    host.post("/api/cast/output", json!({"enabled":true}))
+        .unwrap();
+    paused_session(&host, &receiver, 12.0);
+    assert_eq!(host.snapshot()["cast"]["resume_pending"], false);
+    assert!(with_app(|app| Ok(app.native().cast.published_resume.is_none())).unwrap());
+    assert!(host.snapshot()["player_control_command"].is_null());
+    host.command("next");
+    let next = streaming(&host, &receiver, 0.0);
+    assert_eq!(next["current_item"]["id"], "song-two");
+    assert_ne!(next["playback_generation"], old["playback_generation"]);
+    assert_eq!(next["cast"]["resume_pending"], false);
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn l2_rejected_reopen_bounds_seeks_to_the_new_song() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.song("replacement", 15);
+    let (receiver, _) = start_l2(&host, false, false);
+    host.wait(|s| s["media_output"]["duration"] == 30.0);
+    host.post("/api/cast/output", json!({"enabled":false}))
+        .unwrap();
+    host.wait(|s| s["cast"]["busy"] == false && s["cast"]["owns_playback"] == false);
+    host.post("/api/playlist/play-now", json!({"item_id":"replacement"}))
+        .unwrap();
+    local(&host, true);
+    let generation = host.snapshot()["playback_generation"].clone();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.actions.clear();
+        r.reject_live = true;
+    }
+    host.post("/api/cast/output", json!({"enabled":true}))
+        .unwrap();
+    let held = host.wait(|s| {
+        s["cast"]["busy"] == false && s["media_output"]["composite_reason"] == "receiver_rejected"
+    });
+    assert_eq!(held["cast"]["owns_playback"], true);
+    assert_eq!(held["cast"]["is_paused"], true);
+    assert_eq!(held["cast"]["position"], 12.0);
+    assert_eq!(held["media_output"]["duration"], 15.0);
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute",
+        "playback_generation":generation,"target_seconds":20}),
+    )
+    .unwrap();
+    let after = host.wait(|s| s["cast"]["busy"] == false);
+    assert_eq!(after["cast"]["position"], 15.0);
+    assert_eq!(count(&receiver, "Play"), 0);
+}
+
+#[test]
+#[ignore = "real composited cast and loopback receiver"]
+fn l2_follow_program_updates_duration_before_the_next_show_sample() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.song("replacement", 15);
+    let (_receiver, _) = start_l2(&host, false, false);
+    host.wait(|s| s["media_output"]["duration"] == 30.0);
+    // Retain the AppState lock across the transition. The next show poll
+    // must not be able to repair an inconsistent snapshot before we see it.
+    let (old, input, generation, position, duration) = with_app(|app| {
+        let old = app.native().cast.playback_generation;
+        app.native_execute(crate::app_state::AppStateRequest::MoveToFront {
+            schema_version: 1,
+            expected_queue_version: None,
+            item_id: "replacement".into(),
+            reset_av_delay: false,
+            now: 12.0,
+        })?;
+        worker::follow_program(app)?;
+        let input = app.native_cast_input()?;
+        let s = &app.native().cast;
+        Ok((old, input, s.playback_generation, s.position, s.duration))
+    })
+    .unwrap();
+    assert_ne!(old, input.playback_generation);
+    assert_eq!(input.current_item.unwrap().id, "replacement");
+    assert_eq!(generation, input.playback_generation);
+    assert_eq!(position, 0.0);
+    assert_eq!(duration, 15.0);
+}
+
+fn change_song_while_output_is_off(old: u64, new: u64) {
+    let host = Host::with_duration(old);
+    host.song("replacement", new);
+    host.use_long_media();
+    local(&host, true);
+    let receiver = Receiver::new();
+    host.connect(receiver.renderer());
+    paused_session(&host, &receiver, 12.0);
+    let disable = || {
+        host.post("/api/cast/output", json!({"enabled":false}))
+            .unwrap();
+        host.wait(|s| s["cast"]["busy"] == false && s["cast"]["owns_playback"] == false)
+    };
+    let enable = || {
+        host.post("/api/cast/output", json!({"enabled":true}))
+            .unwrap()
+    };
+    let before = disable();
+    host.post("/api/playlist/play-now", json!({"item_id":"replacement"}))
+        .unwrap();
+    round1::start_local_playback(&host);
+    let current = host.snapshot();
+    let generation = &current["playback_generation"];
+    assert_ne!(generation, &before["playback_generation"]);
+    assert_eq!(current["current_item"]["id"], "replacement");
+    host.post(
+        "/api/player/status",
+        json!({
+            "playback_generation":generation, "item_id":"replacement",
+            "status_sequence":2, "observed_phase":"paused", "is_paused":true,
+            "play_intent":false, "current_time":6.0, "duration":new
+        }),
+    )
+    .unwrap();
+    enable();
+    paused_session(&host, &receiver, 6.0);
+    assert_eq!(host.snapshot()["media_output"]["duration"], new as f64);
+    // Cross the shorter song's end in either direction. Only the new
+    // duration can bound a seek while there is no active producer.
+    let target = new.min(20) as f64;
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute",
+        "playback_generation":generation,"target_seconds":20}),
+    )
+    .unwrap();
+    paused_session(&host, &receiver, target);
+    let back = disable();
+    assert_eq!(&back["cast"]["resume"]["playback_generation"], generation);
+    assert_eq!(back["cast"]["resume"]["position"], target);
+    assert_eq!(back["cast"]["resume"]["is_paused"], true);
+    enable();
+    paused_session(&host, &receiver, target);
+    host.command("play");
+    streaming(&host, &receiver, target);
 }
 
 enum ReverseSwitch {
@@ -1038,15 +1432,29 @@ fn l2_refused_pictures_are_halved_before_the_show_is_given_up() {
         .unwrap_or_else(|p| p.into_inner());
     let (host, receiver, _) = l2_session(false, true);
     let key = host.snapshot()["cast"]["selected"].clone();
-    let sets = count(&receiver, "SetAVTransportURI");
+    let sets = receiver.state.lock().unwrap().set_uris.len();
     receiver.state.lock().unwrap().fault_on = Some("SetAVTransportURI");
     let choose = json!({"command":"cast.set_device_frame_rate","device_key":key,"frame_rate":60});
     host.post("/api/cast/command", choose).unwrap();
     let pure = host.wait(|s| s["media_output"]["composite_reason"] == "receiver_rejected");
     assert_eq!(pure["media_output"]["composite_slower"], true);
     assert_eq!(pure["cast"]["connected"], true);
-    // One address at 60, one at 30, and at least one of pure media.
-    host.wait(|_| count(&receiver, "SetAVTransportURI") >= sets + 3);
+    // One address at 60 and one at 30. A 714 retries the same address
+    // without metadata. Pure media needs an explicit Play.
+    let held = host.wait(|s| s["cast"]["busy"] == false);
+    assert_eq!(held["media_output"]["status"], "paused");
+    let mut attempts = receiver.state.lock().unwrap().set_uris[sets..].to_vec();
+    attempts.dedup();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(count(&receiver, "Play"), 0);
+    {
+        let mut state = receiver.state.lock().unwrap();
+        state.fault_on = None;
+        state.actions.clear();
+    }
+    host.command("play");
+    let resumed = streaming(&host, &receiver, held["cast"]["position"].as_f64().unwrap());
+    assert_ne!(resumed["media_output"]["pipeline_level"], "L2");
     let row = &pure["cast"]["profiles"][key.as_str().unwrap()];
     assert_eq!(row["frame_rate"], 60);
 }
