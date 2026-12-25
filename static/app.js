@@ -174,6 +174,8 @@ const state = {
   internetRemoteDisplay: null,
   cacheSettingsRenderSignature: "",
   bbdownLoginRenderSignature: "",
+  bbdownLogoutRequesting: false,
+  bbdownLoginRefocus: null,
   gatchaUidFaceRenderSignature: "",
   gatchaUidLastToastSignature: "",
   confirmPopoverRenderSignature: "",
@@ -299,6 +301,8 @@ const state = {
   localPlayerMuted: false,
   pendingPlaybackRestore: null,
   lastAppliedPlayerControlSeq: 0,
+  applyingPlayerControlSeq: 0,
+  handbackIntentThrough: 0,
   tauriMediaSessionOwner: null,
   lastTauriMediaSessionPositionAt: 0,
   dragItemId: "",
@@ -627,6 +631,7 @@ const elements = {
   cachePanelVersion: document.getElementById("cache-panel-version"),
   bbdownStatusRow: document.getElementById("bbdown-status-row"),
   bbdownLoginButton: document.getElementById("bbdown-login-button"),
+  bbdownLoginGetQr: document.getElementById("bbdown-login-get-qr"),
   bbdownLoginPanel: document.getElementById("bbdown-login-panel"),
   bbdownLoginQrImage: document.getElementById("bbdown-login-qr-image"),
   bbdownLoginQrText: document.getElementById("bbdown-login-qr-text"),
@@ -6809,26 +6814,7 @@ function clientHeaders(extraHeaders = {}) {
 }
 
 function localizedBBDownLoginMessage(message) {
-  const raw = String(message || "").trim();
-  if (!raw) {
-    return "";
-  }
-  if (raw === "请使用哔哩哔哩 App 扫码登录" || raw.includes("扫码登录") || raw.startsWith("请使用哔哩哔哩 App 扫码")) {
-    return t("service.scanWithBilibiliApp");
-  }
-  if (raw === "正在启动 BBDown 登录" || raw.includes("启动 BBDown 登录")) {
-    return t("service.startingBBDownLogin");
-  }
-  if (raw === "BBDown 已登录" || raw === "已登录") {
-    return t("service.bbdownLoggedIn");
-  }
-  if (raw === "BBDown 登录失败，请重试" || raw.includes("登录失败")) {
-    return t("service.bbdownLoginFailed");
-  }
-  if (raw === "未登录") {
-    return t("service.notLoggedIn");
-  }
-  return raw;
+  return globalThis.BilikaraLoginMessages?.loginMessage(message) ?? String(message || "").trim();
 }
 
 function localizedApiMessage(message) {
@@ -12376,7 +12362,8 @@ function renderCacheSettings(bbdown, ffmpeg, cachePolicy) {
   const playbackModeText = formatQualityLabel(currentQuality);
   const cacheChipMeta = formatCacheChipMeta(cachePolicy);
   const cacheUsageDetail = formatCacheUsage(cachePolicy);
-  const bbdownTitle = `Bilibili ${localizedBBDownLoginMessage(login.message) || t(login.logged_in ? "service.loggedIn" : "service.notLoggedIn")}`;
+  const bbdownState = login.message || t(login.logged_in ? "service.loggedIn" : "service.notLoggedIn");
+  const bbdownTitle = globalThis.BilikaraLoginMessages?.loginTitle(bbdownState) ?? bbdownState;
   const signature = JSON.stringify({
     serviceState,
     playbackModeText,
@@ -12701,12 +12688,14 @@ function renderBBDownLogin(login, { startIfNeeded = true } = {}) {
         setTextContent(elements.bbdownLoginQrText, qrText);
       }
       if (elements.bbdownLoginMessage) {
-        setTextContent(elements.bbdownLoginMessage, localizedBBDownLoginMessage(login?.message) || t("service.qrPreparing"));
-        setClassToggle(elements.bbdownLoginMessage, "is-error", login?.state === "failed");
+        const fetching = !qrImage && !qrText && bbdownCodePending(login);
+        setTextContent(elements.bbdownLoginMessage, (!fetching && localizedBBDownLoginMessage(login?.message)) || t("service.qrPreparing"));
+        setClassToggle(elements.bbdownLoginMessage, "is-error", !fetching && login?.state === "failed");
       }
     }
   }
 
+  syncBBDownLoginControls(login);
   syncHostAccountPresentation();
   syncAndroidLoginLabel();
   if (loggedIn) {
@@ -12774,15 +12763,50 @@ function maybeStartBBDownLogin(login, options = {}) {
   startBBDownLogin({ force });
 }
 
-async function startBBDownLogin(options = {}) {
-  if (state.bbdownLoginRequesting || state.bbdownWebLoginRequesting) return;
-  state.bbdownLoginRequesting = true;
-  const controls = [elements.bbdownLoginButton, elements.bbdownLoginRefresh]
-    .filter(Boolean).map(button => ({button, disabled: button.disabled}));
-  for (const {button} of controls) {
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
+// The Host answers before the code exists. Until it arrives, a second request
+// would replace the login that is still being made.
+function bbdownCodePending(login = state.data?.bbdown?.login) {
+  return !login?.logged_in && (state.bbdownLoginRequesting
+    || (login?.state === "starting" && !login.qr_image && !login.qr_text));
+}
+
+// The one owner of the busy state of the badge and of the code button. It reads
+// the latest snapshot, so no earlier state can be restored over a newer one.
+function syncBBDownLoginControls(login = state.data?.bbdown?.login) {
+  const badge = elements.bbdownLoginButton, button = elements.bbdownLoginRefresh, label = elements.bbdownLoginGetQr;
+  const pending = bbdownCodePending(login), working = pending || (state.bbdownWebLoginRequesting && !login?.logged_in);
+  for (const [control, busy] of [[badge, working || state.bbdownLogoutRequesting], [button, working]]) {
+    if (!control) continue;
+    control.disabled = Boolean(busy);
+    if (busy) control.setAttribute("aria-busy", "true");
+    else control.removeAttribute("aria-busy");
   }
+  if (button && label) {
+    // One button is the QR code to renew, or asks for one where there is none.
+    const empty = !login?.qr_image && !login?.qr_text, key = pending ? "service.gettingQr" : "service.getQr";
+    setClassToggle(button, "toolbar-button", empty);
+    label.hidden = !empty;
+    label.dataset.i18n = key;
+    setTextContent(label, t(key));
+    // The words on the button name it; the picture needs a name of its own.
+    for (const [name, attribute] of [["i18nAriaLabel", "aria-label"], ["i18nTitle", "title"]]) {
+      if (empty) { delete button.dataset[name]; button.removeAttribute(attribute); }
+      else { button.dataset[name] = "service.regenerateQr"; button.setAttribute(attribute, t("service.regenerateQr")); }
+    }
+  }
+  // A disabled button loses keyboard focus; whoever went elsewhere stays there.
+  const pressed = state.bbdownLoginRefocus;
+  if (!pressed || pressed.disabled) return;
+  state.bbdownLoginRefocus = null;
+  if (document.activeElement === document.body) pressed.focus({preventScroll:true});
+}
+
+async function startBBDownLogin(options = {}) {
+  if (state.bbdownWebLoginRequesting || bbdownCodePending()) return;
+  const pressed = options.event?.detail === 0 ? options.event.currentTarget : null;
+  state.bbdownLoginRefocus = pressed && document.activeElement === pressed ? pressed : null;
+  state.bbdownLoginRequesting = true;
+  syncBBDownLoginControls();
   // QR and browser login belong to the same generation. Remove the previous
   // link immediately, including while a manual or automatic refresh is pending.
   renderBBDownLogin(state.data?.bbdown?.login, { startIfNeeded: false });
@@ -12795,10 +12819,7 @@ async function startBBDownLogin(options = {}) {
     setAppMessage(error.message, true);
   } finally {
     state.bbdownLoginRequesting = false;
-    for (const {button, disabled} of controls) {
-      button.disabled = disabled;
-      button.removeAttribute("aria-busy");
-    }
+    syncBBDownLoginControls();
     renderBBDownLogin(state.data?.bbdown?.login, { startIfNeeded: false });
   }
 }
@@ -13275,7 +13296,7 @@ function acceptHostStateSnapshot(snapshot) {
   state.performanceRecording?.controlsChanged();
   if (snapshot.startup_warning && state.startupWarningSeen !== snapshot.startup_warning) {
     state.startupWarningSeen = snapshot.startup_warning;
-    setAppMessage(snapshot.startup_warning, true);
+    setAppMessage(globalThis.BilikaraLoginMessages?.startupMessage(snapshot.startup_warning) ?? snapshot.startup_warning, true);
   }
   if (previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id) {
     state.playerSettingsEchoSuppressUntil = 0;
@@ -14584,6 +14605,8 @@ function beginSplitPlayerSeek(video, audio, options = {}) {
     options.resumeAfterSeek
     && !shouldHoldCurrentItemForTransition(video.dataset.playerItemId),
   );
+  // An accepted seek replaces a restore that a manual start has not used yet.
+  if (session.readyCommitted) session.playbackRestore = null;
   session.seekSettling = true;
   session.internalAudioCorrection = null;
   session.seekResumeAfterSettle = resumeAfterSeek;
@@ -15322,6 +15345,45 @@ function isPlaybackPolicyRejection(error) {
   return String(error?.name || "") === "NotAllowedError";
 }
 
+// A handback queues a seek that names the play state, then a matching play or
+// pause. A choice the user makes once the page has that seek replaces both.
+function replaceHandbackIntent(deliberate) {
+  const head = state.data?.player_control_command;
+  if (!deliberate || typeof head?.play_intent !== "boolean") return false;
+  state.handbackIntentThrough = Number(head.seq) + 1;
+  return true;
+}
+
+// iOS sends a play event for its own starts as well: that one is no choice.
+function isDeliberateIntent(playing, source, userGesture) {
+  return !playing || (userGesture && source !== "native-video-play-intent");
+}
+
+// Locking can suspend a claimed iOS page before its first media observation.
+// Send only the user's choice, in the same order as subsequent observations.
+function reportLoadingIntent(session, playing = session.logicalPlayIntent) {
+  if (session.readyCommitted || !usesIosApplicationTransport()) return;
+  if (!session.ownershipClaimed) {
+    session.ownershipClaimRequest?.then(() => {
+      if (session.ownershipClaimed && !networkOutputOwnsPlayback()
+        && isCurrentHostPlaybackSession(session, session.video, session.audio)) {
+        reportLoadingIntent(session);
+      }
+    });
+    return;
+  }
+  const sequence = nextHostPlayerStatusSequence(session);
+  if (sequence === null) return;
+  sendHostPlayerStatus(session, {
+    item_id: session.video.dataset.playerItemId,
+    playback_generation: session.playbackGeneration,
+    status_sequence: sequence,
+    intent_only: true,
+    play_intent: playing,
+    play_intent_control_seq: playIntentControlSeq(),
+  }, null);
+}
+
 function requestSplitPlaybackStart(
   video,
   audio,
@@ -15360,6 +15422,11 @@ function requestSplitPlaybackStart(
   }
 
   const heldSession = state.hostPlaybackSession;
+  const replacesHandback = replaceHandbackIntent(userGesture);
+  // A toggle can also confirm an unresolved start: tell the Host its result.
+  if (!heldSession.logicalPlayIntent || replacesHandback || state.applyingPlayerControlSeq) {
+    reportLoadingIntent(heldSession, true);
+  }
   if (!userGesture && heldSession?.heldForReturn && !heldSession.readyCommitted
     && heldSession.phase === "failed" && heldSession.failureStage === "media-readiness") {
     // A returning Host whose readiness failed while held paused: a Remote play
@@ -15477,6 +15544,7 @@ function setSplitPlaybackIntent(
   const nextIntent = Boolean(shouldPlay);
   const changedIntent = session.logicalPlayIntent !== nextIntent;
   session.logicalPlayIntent = nextIntent;
+  const newChoice = replaceHandbackIntent(isDeliberateIntent(nextIntent, source, userGesture)) || changedIntent;
   if (nextIntent && video.paused) video.bilikaraOwnedPause = true;
   if (!nextIntent) {
     session.presentationFeedbackPlayPending = false;
@@ -15484,6 +15552,7 @@ function setSplitPlaybackIntent(
     clearSplitAudioClockRecovery(session);
   }
   if (!session.readyCommitted) {
+    if (newChoice || state.applyingPlayerControlSeq) reportLoadingIntent(session);
     state.localShouldBePlaying = shouldHoldCurrentItemForTransition(itemId)
       ? false
       : nextIntent;
@@ -18688,6 +18757,8 @@ function setNativePlaybackIntent(session, shouldPlay, { source = "", userGesture
   const nextIntent = Boolean(shouldPlay);
   const changedIntent = session.logicalPlayIntent !== nextIntent;
   session.logicalPlayIntent = nextIntent;
+  const newChoice = replaceHandbackIntent(isDeliberateIntent(nextIntent, source, userGesture)) || changedIntent;
+  if (!session.readyCommitted && (newChoice || state.applyingPlayerControlSeq)) reportLoadingIntent(session);
   if (source) recordPlaybackTrace("native-intent", `${source}:${nextIntent ? "play" : "pause"}`);
   void userGesture;
   if (!nextIntent) session.presentationFeedbackPlayPending = false;
@@ -19649,6 +19720,18 @@ function renderPlayer(currentItem, playbackMode) {
 
 
 function applyRemotePlayerControl(command, currentItem, playbackMode) {
+  // A report can leave while the command runs. It names this command, or the
+  // Host would apply it once more to the result.
+  const outer = state.applyingPlayerControlSeq || 0;
+  state.applyingPlayerControlSeq = Number(command?.seq || 0);
+  try {
+    runRemotePlayerControl(command, currentItem, playbackMode);
+  } finally {
+    state.applyingPlayerControlSeq = outer;
+  }
+}
+
+function runRemotePlayerControl(command, currentItem, playbackMode) {
   if(networkOutputOwnsPlayback() || state.iosRemoteSuspended || state.data?.remote_mode?.active)return;
   const seq = Number(command?.seq || 0);
   if (!Number.isSafeInteger(seq) || seq < 1) {
@@ -19717,7 +19800,11 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
         ) {
           setSplitPlaybackStartState("established", video, audio);
         }
-        if (action === "toggle-play" || action === "play" || action === "pause") {
+        // The user chose after this handback arrived: keep only its position.
+        const replacedHandback = seq <= Number(state.handbackIntentThrough || 0);
+        if (replacedHandback && action !== "seek-absolute") {
+          // The play or pause that repeats the play state of its seek.
+        } else if (action === "toggle-play" || action === "play" || action === "pause") {
           const shouldPlay = action === "play"
             ? true
             : action === "pause"
@@ -19762,7 +19849,7 @@ function applyRemotePlayerControl(command, currentItem, playbackMode) {
             // A handback restore names its resulting intent; apply seek and
             // intent as one transition instead of inferring it from a hold.
             const restoreIntent = action === "seek-absolute" && typeof command?.play_intent === "boolean"
-              ? command.play_intent : null;
+              ? (replacedHandback ? playbackSession.logicalPlayIntent === true : command.play_intent) : null;
             const resumeAfterSeek = restoreIntent !== null
               ? restoreIntent
               : audio && isTauriWebKitRuntime()
@@ -19838,8 +19925,11 @@ async function ackRemotePlayerControl(seq) {
     // this ACK, and a paused player sends no further one, so report the current
     // settled state again (an unchanged state would otherwise be deduplicated).
     const session = state.hostPlaybackSession;
-    if (state.data?.cast?.resume_pending === true && session?.readyCommitted && !session.seekSettling) {
-      session.lastReportedStatusSignature = null;
+    const castReturn = state.data?.cast?.resume_pending === true;
+    if (session?.readyCommitted && !session.seekSettling && (castReturn || usesIosApplicationTransport())) {
+      // An iOS unlock can end in pause, with no playing heartbeat. The
+      // applied sequence alone makes that settled sample distinct.
+      if (castReturn) session.lastReportedStatusSignature = null;
       reportPlayerStatus(session.video?.dataset?.playerItemId || currentItemIdFromData(state.data), session.video, session);
     }
   } catch {
@@ -20025,6 +20115,11 @@ function reportPlayerStatus(itemId, video, session) {
       observed.duration,
     );
   }
+  // Snapshot the command progress with the observation, before HTTP queuing.
+  // Null marks an unsettled seek. An absent field denotes a legacy report.
+  const intentControlSeq = usesIosApplicationTransport() ? playIntentControlSeq() : undefined;
+  const appliedControlSeq = intentControlSeq === undefined ? undefined
+    : session.seekSettling ? null : appliedPlayerControlSeq();
   const signature = [
     normalizedItemId,
     observed.observed_phase,
@@ -20035,6 +20130,8 @@ function reportPlayerStatus(itemId, video, session) {
     observed.play_intent ? "intent" : "no-intent",
     Math.round(observed.current_time),
     Math.round(observed.duration),
+    appliedControlSeq,
+    intentControlSeq,
   ].join("|");
   if (signature === session.lastReportedStatusSignature) {
     return false;
@@ -20050,6 +20147,9 @@ function reportPlayerStatus(itemId, video, session) {
     status_sequence: statusSequence,
     item_id: normalizedItemId,
     ...observed,
+    ...(intentControlSeq !== undefined ? {
+      last_applied_control_seq: appliedControlSeq, play_intent_control_seq: intentControlSeq,
+    } : {}),
     client_info: {
       user_agent: String(window.navigator?.userAgent || ""),
       platform: String(window.navigator?.platform || ""),
@@ -20058,6 +20158,15 @@ function reportPlayerStatus(itemId, video, session) {
     },
   }, signature);
   return true;
+}
+
+function appliedPlayerControlSeq() {
+  return Math.max(state.lastAppliedPlayerControlSeq, state.applyingPlayerControlSeq || 0);
+}
+
+// The last control that the reported play intent contains.
+function playIntentControlSeq() {
+  return Math.max(appliedPlayerControlSeq(), state.handbackIntentThrough || 0);
 }
 
 function reportPlayerStatusHeartbeat(itemId, video, session) {
@@ -24680,11 +24789,11 @@ elements.presentationIdentifyButton?.addEventListener("click", () => {
   showPresentationDisplayIdentifiers({ announceError: true }).catch(() => {});
 });
 
-elements.bbdownLoginButton?.addEventListener("click", async () => {
+elements.bbdownLoginButton?.addEventListener("click", async (event) => {
   if (elements.bbdownLoginButton.disabled) return;
   const loggedIn = Boolean(state.data?.bbdown?.login?.logged_in || state.data?.bbdown?.logged_in);
   if (!loggedIn) {
-    await startBBDownLogin({ force: true });
+    await startBBDownLogin({ force: true, event });
     return;
   }
   if (["android", "ios"].includes(document.documentElement.dataset.hostPlatform)
@@ -24693,9 +24802,8 @@ elements.bbdownLoginButton?.addEventListener("click", async () => {
     syncAndroidLoginLabel();
     return;
   }
-  const button = elements.bbdownLoginButton;
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
+  state.bbdownLogoutRequesting = true;
+  syncBBDownLoginControls();
   try {
     await apiPostStateSnapshot("/api/bbdown/logout");
     setAppMessage(t("service.bbdownLoggedOut"));
@@ -24703,8 +24811,8 @@ elements.bbdownLoginButton?.addEventListener("click", async () => {
   } catch (error) {
     setAppMessage(error.message, true);
   } finally {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
+    state.bbdownLogoutRequesting = false;
+    syncBBDownLoginControls();
     syncAndroidLoginLabel();
   }
 });
@@ -24716,10 +24824,8 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
   const url = link.href;
   link.setAttribute("aria-busy", "true");
   const desktop = document.documentElement.dataset.hostPlatform === "desktop";
-  const controls = desktop ? [elements.bbdownLoginButton, elements.bbdownLoginRefresh]
-    .filter(Boolean).map(button => ({button, disabled: button.disabled})) : [];
   if (desktop) state.bbdownWebLoginRequesting = true;
-  for (const {button} of controls) { button.disabled = true; button.setAttribute("aria-busy", "true"); }
+  syncBBDownLoginControls();
   try {
     if (document.documentElement.dataset.hostPlatform === "android") {
       if (!window.BilikaraAndroidPlatform?.openLoginLink) throw new Error(t("service.loginLinkUnavailable"));
@@ -24730,10 +24836,10 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
     } else if (desktop) {
       await window.BilikaraDesktopPlatform.openBilibiliLogin();
     } else window.open(url, "_blank", "noopener,noreferrer");
-  } catch (error) { setAppMessage(desktop && typeof error === "string" ? error : t("service.loginLinkUnavailable"), true); }
+  } catch (error) { setAppMessage(desktop && typeof error === "string" ? localizedBBDownLoginMessage(error) : t("service.loginLinkUnavailable"), true); }
   finally {
     if (desktop) state.bbdownWebLoginRequesting = false;
-    for (const {button, disabled} of controls) { button.disabled = disabled; button.removeAttribute("aria-busy"); }
+    syncBBDownLoginControls();
     link.removeAttribute("aria-busy");
     if (desktop) {
       try { await fetchState(); }
@@ -24762,9 +24868,7 @@ window.addEventListener("bilikara:ios-fullscreen-reset", () => {
   handleFullscreenChange();
 });
 
-elements.bbdownLoginRefresh?.addEventListener("click", async () => {
-  await startBBDownLogin({ force: true });
-});
+elements.bbdownLoginRefresh?.addEventListener("click", event => startBBDownLogin({ force: true, event }));
 
 elements.cacheLimitSlider.addEventListener("input", (event) => {
   const currentValue = Number(event.target.value || "1");

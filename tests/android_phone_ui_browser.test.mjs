@@ -762,7 +762,8 @@ for(const engine of [chromium,webkit])test(`${engine.name()} touch Host gates ho
   const {page}=await open(t,engine);await go(page,'my');
   await page.evaluate(()=>{
     fetchState=async()=>{};state.eventSource?.close();
-    state.data.bbdown.login={state:'waiting',logged_in:false,message:'请扫码登录'};renderBBDownLogin(state.data.bbdown.login);
+    state.data.bbdown.login={state:'waiting',logged_in:false,message:'请扫码登录',
+      qr_image:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'};renderBBDownLogin(state.data.bbdown.login);
   });
   const audit=await page.evaluate(()=>{
     const missing=[];let count=0;

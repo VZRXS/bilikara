@@ -317,6 +317,48 @@ fn normalized_names_reuse_stable_profiles_even_at_capacity() {
 }
 
 #[test]
+fn login_pending_keeps_attributed_performances_without_guessing_new_owners() {
+    for known in [true, false] {
+        let mut store = Store {
+            root: "https://example.invalid".into(),
+            ..Default::default()
+        };
+        store.login(Some("42".into()), "pending");
+        store.request("current", "member", "歌手", 1);
+        store.request("next", "member", "歌手", 2);
+        store.account_mut().unwrap().allow_remote_names = true;
+        if !known {
+            store.login(None, "pending");
+        }
+        store.login_expired = true;
+        assert!(!store.enabled() && store.shared_account().is_none());
+        store.request("new", "member", "歌手", 3);
+        assert_eq!(store.items.contains_key("new"), known);
+        for item in ["current", "next", "next", "new"] {
+            let entry = serde_json::from_value(json!({
+                "key":"k","item_id":item,"display_title":"","title":"","part_title":"",
+                "original_url":"","resolved_url":"","bvid":"BV1xx411c7mD","aid":1,"cid":2,
+                "page":1,"played_at":1.0,"threshold_reached":true
+            }))
+            .unwrap();
+            store.ended(&entry, 4);
+        }
+        let checkpoint = json!(store.checkpoint());
+        assert!(checkpoint.get("login_expired").is_none());
+        let mut store: Store = serde_json::from_value(checkpoint).unwrap();
+        store.root = "https://example.invalid".into();
+        store.login(Some("77".into()), "pending");
+        let count = if known { 3 } else { 2 };
+        assert_eq!(store.accounts["42"].draft.songs.len(), count);
+        assert!(store.account_mut().unwrap().draft.songs.is_empty());
+        store.login(Some("42".into()), "pending");
+        assert!(store.shared_account().is_some());
+        store.account_mut().unwrap().seal();
+        assert_eq!(store.accounts["42"].sealed[0].songs.len(), count);
+    }
+}
+
+#[test]
 fn nav_resolution_keeps_only_the_confirmed_accounts_request_attribution() {
     let mut store = Store {
         root: "https://example.invalid".into(),

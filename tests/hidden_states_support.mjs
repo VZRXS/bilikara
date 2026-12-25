@@ -35,6 +35,12 @@ const HOST = {
       BilikaraUserSync.sync(); ${press('#user-sync-manage')}`, '#user-sync-dialog[open] .user-sync-row button'],
     [press('.user-sync-row button'), '.user-sync-row input'],
   ],
+  'login without a code': [
+    [`state.data.bbdown = {...state.data.bbdown, logged_in: true, login: {state: 'logged_in', logged_in: true, message: ''}};
+      document.querySelector(window.BilikaraHostLayout?.isPortrait() ? '[data-android-page="my"]' : '#cache-settings-toggle').click();`, 'body'],
+    [`state.data.bbdown = {...state.data.bbdown, logged_in: false, login: {state: 'failed', logged_in: false, message: '登录已过期，请重新扫码'}};
+      renderBBDownLogin(state.data.bbdown.login);`, '#bbdown-login-panel:not(.hidden) #bbdown-login-refresh.toolbar-button'],
+  ],
   'switch to Remote': [["document.getElementById('android-remote-status').textContent = t('remoteMode.failed');" + modal('android-remote-dialog'), '#android-remote-dialog[open]']],
   parts: [[`openBindingModal({}, ${parts});`, '#binding-modal:not(.hidden) .selection-option-meta']],
   folders: [[`openGatchaFavlistModal('1', ${folders});`, '#gatcha-favlist-modal:not(.hidden) .selection-option-meta']],

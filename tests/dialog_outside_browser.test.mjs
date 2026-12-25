@@ -40,7 +40,9 @@ const HOST = {
 };
 const REMOTE = {
   'top menu': [press('#remote-menu-toggle'), '#remote-menu-panel'],
-  'history-export-dialog': [modal('history-export-dialog'), '#history-export-dialog'],
+  // The page's own opening draws the range check at once. A bare showModal() leaves it to the next
+  // snapshot, which makes the dialog higher after the place beside it was measured.
+  'history-export-dialog': ['openHistoryExportDialog()', '#history-export-dialog'],
   'binding-sheet': [`openBindingSheet({}, ${parts})`, '#binding-sheet .binding-sheet-panel'],
   'gatcha-favlist-sheet': [`openGatchaFavlistSheet('1', {folders: [{media_id: 1, title: 'Folder', media_count: 1}]})`, '#gatcha-favlist-sheet .binding-sheet-panel'],
   'gatcha-pool-config-sheet': [press('#gatcha-pool-config-toggle'), '#gatcha-pool-config-sheet .binding-sheet-panel'],

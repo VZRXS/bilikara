@@ -601,6 +601,9 @@ for (const role of ['host', 'remote']) {
       const swipe = async (x,y,dx) => {
         await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
         for(let step=1;step<=6;step++) await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+dx*step/6,y}]});
+        // Rest before lifting: on a slow runner the moves arrive bunched up, and their speed
+        // would carry the deck past the next card.
+        await page.waitForTimeout(120);
         await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
       };
       const chip=await hint.boundingBox();

@@ -12562,7 +12562,9 @@ html .volume-adjust-popover::backdrop {
 #gatcha-favlist-modal .selection-modal-card { grid-template-rows: auto minmax(0, 1fr) auto; width: min(560px, calc(100vw - 48px)); max-width: 100%; padding: 20px; }
 
 /* QR on the left; guidance and the browser action share the right column. */
-.bbdown-login-qr-code { display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: var(--qr-frame-padding); border: 0; border-radius: 0; background: white; color: var(--ink); box-shadow: none; cursor: pointer; }
+.bbdown-login-qr-code:not(.toolbar-button) { display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: var(--qr-frame-padding); border: 0; border-radius: 0; background: white; color: var(--ink); box-shadow: none; cursor: pointer; }
+/* Without a code its place holds an ordinary button that asks for one. */
+.bbdown-login-qr-code.toolbar-button { justify-self: start; max-width: 100%; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 14px; font-size: var(--text-body); font-weight: 400; white-space: nowrap; }
 .bbdown-login-qr-code:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 .bbdown-login-qr-code:active:not(:disabled) { opacity: .8; }
@@ -12576,6 +12578,7 @@ html .volume-adjust-popover::backdrop {
 .bbdown-login-link svg { flex-shrink: 0; }
 @media (max-width: 340px) {
   .bbdown-login-qr { gap: 8px; }
+  .bbdown-login-qr-code.toolbar-button { padding: 0 10px; }
   .bbdown-login-options { gap: 0; }
   .bbdown-login-qr-details .bbdown-login-link { font-size: var(--text-caption); line-height: var(--text-caption-line); }
 }

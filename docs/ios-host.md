@@ -267,12 +267,37 @@ When the phone is locked while a lost cast is being recovered or handed back:
   playback generation, a pause stays paused. A playing handback starts at the published
   seek position, without time from the old display clock. A later command from the user
   takes precedence, even if its ACK arrives before the page reports the result.
-- On unlock the Host remembers the place of the song and whether it was playing or
-  paused, including a pause, seek or song change from a Remote. Locking again before the
-  page reports back uses both for the same song and playback generation, also while the
-  song is still on its way back to the page.
-- A command of a Remote that the page has not carried out when the Host takes over
-  ordinary local playback is carried out by the Host.
+
+On unlock the Host remembers the place of the song and whether it was playing or
+paused, including a pause, seek or song change from a Remote. On the next lock it
+applies outstanding controls in order before starting sound. A later play can undo
+a pause. Changing the playback generation clears these controls.
+
+The iOS page reports the last control it applied with each settled observation, and
+separately the last one that its play intent contains: the control it is carrying out
+counts, also while a seek settles. The Host applies each control once, whether the ACK
+or the report arrives first, so a toggle is never turned round twice.
+An ACK alone retires the command from the queue, but a playing observation sampled
+before the pause cannot undo the pause. Conversely, a relative seek already reflected
+in a report is not applied again while its ACK is in flight. A seek still settling
+has no confirmed sequence. With an older page that omits this field, the Host waits
+for a matching intent and seek position (within one second). If the page skips that
+report, the next lock can retain the last requested pause or position.
+
+On a quick relock the new worker waits up to two seconds for the previous speaker
+and the controller to return the song. This wait runs off the main thread and an
+unlock cancels it. On timeout the worker stays silent and records `return_timeout`.
+
+While the next song loads, the claimed iOS page can report a pause or play intent
+before its first media observation. This does not set a position, record listening
+time or advance the song. As with any page update, the Host must receive the choice
+before the page is suspended.
+
+A cast or lock return queues a seek that names the play state and a matching play or
+pause. Once the page has received that seek, a pause or play that the user presses
+there replaces the returned play state: the page keeps only the position when the song
+is ready, and its report names both controls as contained, so the next lock follows the
+user as well. A report from before the return names neither and changes nothing.
 
 The page keeps both choices in its `localStorage` and repeats the first one to the
 Host after every load.

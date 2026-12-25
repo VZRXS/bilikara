@@ -611,6 +611,7 @@ pub(crate) struct NativeSession {
     pub host_token: String,
     pub state_epoch: String,
     pub cookie: String,
+    pub login_checks: crate::native_host::login::LoginChecks,
     pub login: RuntimeStatusService,
     pub login_generation: Option<u64>,
     pub remote_access: Value,
@@ -2039,6 +2040,17 @@ impl AppState {
             .as_ref()
             .is_some_and(|c| c.generation == generation && c.client != identity.client);
         if matches && !occupied {
+            #[cfg(any(target_os = "ios", test))]
+            if self.native_session.claim.is_none() && self.player_controls.head().is_none() {
+                // A replacement page starts counting at zero. Until it actually
+                // reports, a pause must still prevent a lock from starting sound.
+                let page = &mut self.player_controls.page;
+                let paused = page.acked.playing == Some(false);
+                *page = Default::default();
+                if paused {
+                    page.acked.playing = Some(false);
+                }
+            }
             if self.native_session.desktop && self.native_session.media_client != identity.client {
                 self.native_session.player_media = Default::default();
                 self.native_session.media_client = identity.client.clone();
@@ -2052,6 +2064,101 @@ impl AppState {
             });
         }
         Ok(json!({"claimed":matches && !occupied}))
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn page_transport(&self, generation: u64) -> bilikara_rust::output_controller::Transport {
+        let session = &self.native_session;
+        let last = session
+            .observation
+            .as_ref()
+            .filter(|s| s["playback_generation"] == generation)
+            .unwrap_or(&Value::Null);
+        bilikara_rust::output_controller::Transport {
+            // An unresolved toggle must not start a song.
+            playing: session
+                .cast
+                .local_play_intent
+                .as_ref()
+                .filter(|(g, _, _)| *g == generation)
+                .map_or(last["is_paused"] != true, |(_, _, playing)| *playing),
+            position: last["current_time"].as_f64().unwrap_or_default(),
+            duration: last["duration"].as_f64().unwrap_or_default(),
+        }
+    }
+
+    /// The play intent of a report already contains the commands up to
+    /// `play_intent_control_seq`, even while a seek still settles.
+    #[cfg(any(target_os = "ios", test))]
+    fn observe_page_intent(&mut self, body: &Value, generation: u64) {
+        let last = self.last_player_control_sequence();
+        if let Some(through) = body["play_intent_control_seq"]
+            .as_u64()
+            .or(body["last_applied_control_seq"].as_u64())
+            .filter(|seq| *seq <= last)
+        {
+            self.begin_page_commands(through, self.page_transport(generation));
+            let acked = &mut self.player_controls.page.acked;
+            if through >= acked.through {
+                acked.playing = None;
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn observe_page_commands(&mut self, body: &Value, generation: u64, playing: bool) -> bool {
+        self.observe_page_intent(body, generation);
+        let last = self.last_player_control_sequence();
+        let through = match body.get("last_applied_control_seq") {
+            Some(value) => {
+                let Some(seq) = value.as_u64().filter(|seq| *seq <= last) else {
+                    return false; // unsettled seek or unknown command
+                };
+                seq
+            }
+            None if self.native_session.cast.resume_status_pending => return true,
+            None => {
+                // A legacy page can only confirm by matching the requested
+                // result. Keep that match even if the ACK arrives much later.
+                let wanted = self.lock_commands(self.page_transport(generation));
+                if wanted.playing.is_some_and(|p| p != playing)
+                    || wanted.position.is_some_and(|at| {
+                        body["current_time"]
+                            .as_f64()
+                            .is_none_or(|actual| (actual - at).abs() > 1.0)
+                    })
+                {
+                    return false;
+                }
+                last
+            }
+        };
+        self.begin_page_commands(through, self.page_transport(generation));
+        let page = &mut self.player_controls.page;
+        if through >= page.acked.through {
+            page.acked = Default::default();
+        }
+        through == last
+    }
+
+    fn claimed_player(
+        &self,
+        identity: &Identity,
+        generation: u64,
+        item: &str,
+    ) -> Result<AppSnapshot, ApiError> {
+        let snapshot = self.native_core_snapshot()?;
+        if generation != snapshot.playback_generation
+            || snapshot.current_item.as_ref().map(|i| i.id.as_str()) != Some(item)
+            || !self
+                .native_session
+                .claim
+                .as_ref()
+                .is_some_and(|c| c.client == identity.client && c.generation == generation)
+        {
+            return Err(ApiError::new(409, "stale_player", "此播放器已失效"));
+        }
+        Ok(snapshot)
     }
 
     pub(crate) fn native_player_status(
@@ -2075,6 +2182,37 @@ impl AppState {
         }
         let sequence = positive(body, "status_sequence")?;
         let item_id = text(body, "item_id")?;
+        #[cfg(any(target_os = "ios", test))]
+        {
+            if sequence <= self.player_controls.page.loading_sequence {
+                return Err(ApiError::new(409, "stale_status", "旧的播放观测已忽略"));
+            }
+            if body["intent_only"] == true {
+                self.claimed_player(identity, generation, &item_id)?;
+                let playing = body["play_intent"]
+                    .as_bool()
+                    .ok_or_else(|| ApiError::invalid("无效的播放意图"))?;
+                if self
+                    .native_session
+                    .observation
+                    .as_ref()
+                    .is_some_and(|last| {
+                        last["playback_generation"] == generation
+                            && last["status_sequence"]
+                                .as_u64()
+                                .is_some_and(|old| old >= sequence)
+                    })
+                {
+                    return Err(ApiError::new(409, "stale_status", "旧的播放观测已忽略"));
+                }
+                // No position, media phase, playback time or handback confirmation.
+                self.player_controls.page.loading_sequence = sequence;
+                self.observe_page_intent(body, generation);
+                self.native_session.cast.local_play_intent = Some((generation, item_id, playing));
+                self.native_session.revision += 1;
+                return Ok(json!({"accepted":true}));
+            }
+        }
         let reported_item = item_id.clone();
         let current_time = number(body, "current_time")?;
         let duration = if body.get("duration").is_none_or(Value::is_null) {
@@ -2115,17 +2253,7 @@ impl AppState {
         if paused == (phase == "playing") {
             return Err(ApiError::invalid("播放状态不一致"));
         }
-        let snapshot = self.native_core_snapshot()?;
-        if generation != snapshot.playback_generation
-            || snapshot.current_item.as_ref().map(|i| i.id.as_str()) != Some(&item_id)
-            || !self
-                .native_session
-                .claim
-                .as_ref()
-                .is_some_and(|c| c.client == identity.client && c.generation == generation)
-        {
-            return Err(ApiError::new(409, "stale_player", "此播放器已失效"));
-        }
+        let snapshot = self.claimed_player(identity, generation, &item_id)?;
         let mut observation = json!({"item_id":item_id,"playback_generation":generation,"status_sequence":sequence,"observed_phase":phase,"is_paused":paused,"current_time":current_time,"duration":duration});
         if let Some(hold) = transition_hold {
             observation["transition_hold"] = json!(hold);
@@ -2183,10 +2311,16 @@ impl AppState {
         // Clients without play_intent only report the media observation; for
         // them a report must agree with the handback, since an observed pause
         // can still be that hold or the handback's own seek.
+        #[cfg(any(target_os = "ios", test))]
+        let settled = self.observe_page_commands(body, generation, play_intent.unwrap_or(!paused))
+            || !self.native_session.cast.resume_status_pending;
+        #[cfg(not(any(target_os = "ios", test)))]
+        let settled = true;
         let head = self.player_controls.head();
-        let drained = head.is_none();
+        let drained = head.is_none() && settled;
         let cast = &mut self.native_session.cast;
         if cast.resume_status_pending
+            && settled
             && let Some(command) = head
         {
             cast.observe_queued_handback(command, &observation, play_intent);
@@ -2417,6 +2551,14 @@ impl AppState {
             ));
         }
         let seq = positive(body, "seq")?;
+        #[cfg(any(target_os = "ios", test))]
+        if !self.native_session.cast.resume_status_pending
+            && let Some(cmd) = self.player_control_head()
+            && cmd["seq"] == seq
+        {
+            let base = self.page_transport(cmd["playback_generation"].as_u64().unwrap_or_default());
+            self.begin_page_commands(seq, base);
+        }
         self.native_execute(AppStateRequest::AckPlayerControl {
             schema_version: 1,
             seq,
