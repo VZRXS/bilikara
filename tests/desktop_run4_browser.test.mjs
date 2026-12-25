@@ -290,16 +290,16 @@ test('phone-access headings and song detail actions carry small icons; compact c
   {skip, timeout: 120000}, async t => {
     const {page} = await open(t, 'desktop', {theme: 'dark'});
     await page.locator('#remote-mini-trigger').click();
-    const titles = await page.evaluate(() => [...document.querySelectorAll('#remote-mini-popover .remote-access-title')].map(node => {
-      const before = getComputedStyle(node, '::before');
-      return {mask: before.webkitMaskImage || before.maskImage, width: parseFloat(before.width), font: parseFloat(getComputedStyle(node).fontSize),
+    const titles = await page.evaluate(() => [...document.querySelectorAll('#remote-mini-popover .remote-access-heading .presentation-device-icon')].map(node => {
+      const before = getComputedStyle(node, '::before'), box = node.getBoundingClientRect();
+      return {mask: before.webkitMaskImage || before.maskImage, width: parseFloat(before.width), box: [box.width, box.height],
       color: before.backgroundColor, text: getComputedStyle(node).color};
     }));
     assert.equal(titles.length, 2);
     for (const title of titles) {
       assert.match(title.mask, /svg/);
-      assert.ok(Math.abs(title.width - title.font * 1.125) < 0.5, 'icons scale with the heading text');
-      assert.equal(title.color, title.text, 'the glyph takes the heading color');
+      assert.deepEqual([title.width, title.box], [20, [36, 36]], 'the picture of the menu rows');
+      assert.equal(title.color, title.text, 'the glyph takes the color of its picture');
     }
     const compact = await page.evaluate(() => [...document.querySelectorAll('.remote-access-title')]
       .filter(node => !node.closest('#remote-mini-popover'))

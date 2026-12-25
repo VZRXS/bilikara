@@ -10,6 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {chromium} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
+import {readAudience} from './hidden_states_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 
@@ -37,8 +38,15 @@ const syncActions = `${show('#user-sync-actions', '#user-sync-toggle')} document
 
 const CARDS = 'html[data-host-layout="portrait"] .settings-section, html:not([data-host-layout="portrait"]) .settings-section-card';
 const PHONE_ACCESS = '#remote-mini-popover .remote-access-card';
+// `ui_control_roles_browser` reads the inset of the pictures in its title rows.
+const ACCESS = {
+  'phone access': ['setRemoteQrPinned(true);', PHONE_ACCESS],
+  'phone access, public room': ['setRemoteQrPinned(true);' + press('#internet-remote-disclosure'), PHONE_ACCESS],
+};
 // [what opens it, the cards, options]. `inner` reads only what stands between
 // two dividers: a dialog has its 20px inset (§5.3) and less around its lines.
+// `insets` compares the room at the top, the bottom and the side of the panel;
+// `title` adds the distance under that title and the largest blank below it.
 const HOST = {
   settings: [settings, CARDS],
   'settings, all casting rows': [settings + castRows, CARDS],
@@ -49,15 +57,13 @@ const HOST = {
   'cast menu, connected': [casting + press('#presentation-settings-toggle'), '#presentation-settings-panel'],
   'volume editor': [press('#volume-value'), '.volume-adjust-popover[open]', {inner: true}],
   'volume editor, status': [press('#volume-value') + automaticStatus, '.volume-adjust-popover[open]', {inner: true}],
+  ...ACCESS,
   'device dialog': [`BilikaraCast.show('devices');`, '#cast-modal .selection-modal-card'],
   'prompt for earlier names': [`document.getElementById('remote-names-prompt').showModal();`, '#remote-names-prompt'],
 };
 const PHONE = {
   playback: ['0;', '.stage-extended-controls'],
   'My page': [press('[data-android-page="my"]'), '.android-my-card'],
-  // Both headings stand in the row of their help button at one distance, and the
-  // open public section ends with a button (§5.6).
-  'phone access': ['setRemoteQrPinned(true);', PHONE_ACCESS, {within: 14}],
 };
 const WIDE = {
   playback: [`document.querySelector('#stage-controls-toggle').getClientRects().length && document.querySelector('#stage-controls-toggle').click();`, '.stage-extended-controls'],
@@ -91,21 +97,21 @@ const REMOTE = {
   'casting dialog, scan again': [`document.getElementById('ktv-remote-modal').showModal();`, '#ktv-remote-modal', {now: `document.querySelector('#ktv-remote-modal > .ktv-actions').hidden = false;
     document.getElementById('ktv-session-status').textContent = '';
     for (const button of document.querySelectorAll('#ktv-remote-modal > .ktv-actions > button')) button.hidden = button.id !== 'ktv-rescan';`}],
-  'export dialog': [`document.getElementById('history-export-dialog').showModal();`, '#history-export-dialog'],
+  // The text ends the section; the line below it stays away from it.
+  'menu, casting can resume': [press('#remote-menu-toggle') + press('#ktv-menu-toggle'), '#remote-menu-panel', {now: `document.getElementById('ktv-menu-recovery').hidden = false; document.getElementById('ktv-menu-resume').hidden = true;`}],
 };
 
 const CLIENTS = [
   {name: 'desktop', platform: 'desktop', viewport: {width: 1280, height: 900}, places: {...HOST, ...DESKTOP,
-    // With a mouse the text above the QR code stands in the row of its help
-    // button, and the line for the App keeps one distance on both sides (§5.6).
-    'phone access': ['setRemoteQrPinned(true);', PHONE_ACCESS, {within: 7}]}},
+    // What the pointer over the button shows.
+    'phone access, preview': [`document.getElementById('remote-mini-popover').style.cssText = 'visibility: visible; opacity: 1; transform: none';`, PHONE_ACCESS]}},
   {name: 'narrow desktop', platform: 'desktop', viewport: {width: 720, height: 1050}, places: WIDE},
-  {name: 'touch desktop', platform: 'desktop', touch: true, viewport: {width: 1280, height: 900}, places: {...HOST, ...DESKTOP, 'phone access': PHONE['phone access']}},
+  {name: 'touch desktop', platform: 'desktop', touch: true, viewport: {width: 1280, height: 900}, places: {...HOST, ...DESKTOP}},
   {name: 'iPad', platform: 'ios', touch: true, viewport: {width: 820, height: 1180}, places: {...WIDE, ...IOS}},
   {name: 'iPhone', platform: 'ios', touch: true, viewport: {width: 390, height: 844}, places: {...HOST, ...PHONE, ...IOS}},
   {name: 'Android', platform: 'android', touch: true, viewport: {width: 390, height: 844}, places: {...HOST, ...PHONE}},
   // Long names wrap their row on a small phone.
-  {name: 'small Android', platform: 'android', touch: true, language: 'en', viewport: {width: 360, height: 740}, places: {settings: HOST.settings, ...PHONE}},
+  {name: 'small Android', platform: 'android', touch: true, language: 'en', viewport: {width: 360, height: 740}, places: {settings: HOST.settings, ...ACCESS, ...PHONE}},
 ];
 const REMOTES = [
   {name: 'phone', touch: true, viewport: {width: 390, height: 844}, places: REMOTE},
@@ -113,9 +119,70 @@ const REMOTES = [
   {name: 'computer', viewport: {width: 1100, height: 800}, places: REMOTE},
 ];
 
+// Dialogs have no dividers to measure from. Their text and controls stand 20px
+// from every edge, 12px below the 32px row of the title, and nowhere further
+// apart than 24px. `apart` names what must not touch the part above it, `level`
+// what stands in the middle of its row.
+const modal = id => `document.getElementById('${id}').showModal();`;
+const words = (id, text = 'Text') => `document.getElementById('${id}').textContent = '${text}';`;
+const parts = '{preferred_page: 1, pages: [{page: 1, part: "First", duration: 30}, {page: 2, part: "Second", duration: 40}]}';
+const folders = "{folders: [{media_id: 1, title: 'Folder', media_count: 1}]}";
+const song = '{id: "s", play_id: "s", bvid: "BV1xx411c7mD", title: "Song", display_title: "Song", requester_name: "Singer", owner_name: "Uploader", cache_status: "ready", cache_message: ""}';
+const recovery = `state.data.media_output = {...state.data.media_output, recovery: {id: 1, phase: 'recovering', remaining_ms: 9000}};
+  BilikaraCastRecovery.open(state.data.media_output.recovery);`;
+const rating = [`openRatingPrompt(${song}, {manual: true}); document.querySelector('.rating-message').textContent = 'Text';`, '.rating-body', {title: '.rating-title', apart: '.rating-message'}];
+const detail = [`initSearchDetailController(); searchDetailController.open({url: 'https://www.bilibili.com/video/BV1xx411c7mD', title: 'Song', owner_name: 'Uploader'});`, '.song-detail-card', {title: '.song-detail-title'}];
+const confirm = intent => `openConfirm({message: 'Text', primaryLabel: 'OK', x: 100, y: 100, ${intent}});`;
+const HOST_DIALOGS = {
+  confirmation: [confirm(`type: 'clear-playlist'`), '#confirm-popover', {insets: true}],
+  update: [confirm(`type: 'install-app-update'`), '#confirm-popover', {title: '#confirm-title'}],
+  export: [confirm(`type: 'export-history', source: 'played', pageSize: 200, sourceSelect: true, pageSizeSelect: true, hideMessage: true, secondaryLabel: 'CSV'`), '#confirm-popover', {title: '#confirm-title'}],
+  parts: [`openBindingModal({}, ${parts});`, '#binding-modal .selection-modal-card', {title: 'h2'}],
+  folders: [`openGatchaFavlistModal('1', ${folders});`, '#gatcha-favlist-modal .selection-modal-card', {title: 'h2'}],
+  'song detail': detail,
+  rating,
+  // Its article stands 12px below the line (§5.12) and 20px above the edge.
+  announcements: [`document.getElementById('announcements-modal').classList.remove('hidden');
+    document.getElementById('announcements-content').innerHTML = '<article class="announcement-item"><div class="announcement-heading"><h3>Title</h3></div><div class="announcement-markdown"><p>Text</p></div></article>';`,
+  '#announcements-modal .selection-modal-card', {title: 'h2', within: 8}],
+  'reset of a tag': [`document.getElementById('developer-tag-reset-modal').classList.remove('hidden');` + words('developer-tag-reset-text') + words('developer-tag-reset-fields'),
+    '#developer-tag-reset-modal .selection-modal-card', {title: 'h2', apart: '#developer-tag-reset-fields'}],
+  'receiver reconnects': [recovery, '#cast-recovery-dialog', {title: 'h2'}],
+  // The scanner itself needs the App.
+  'switch to Remote': [`document.getElementById('android-remote-scanner').className = 'ktv-scan-view';` + words('android-remote-status') + modal('android-remote-dialog'),
+    '#android-remote-dialog', {title: 'h2', apart: '#android-remote-status'}],
+  // The list between the category and the answer is empty here.
+  'account records': [show('#user-sync-member-label') + words('user-sync-feedback') + modal('user-sync-dialog'), '#user-sync-dialog', {title: 'h2', apart: '#user-sync-clear', blank: 28}],
+  'prompt for earlier names': [modal('remote-names-prompt'), '#remote-names-prompt', {title: 'h2'}],
+  // Painted and measured in one step: the dialog reads the Host again.
+  'options of a device': [`BilikaraCast.show('devices');`, '#cast-modal .cast-device-options', {level: '.cast-compatibility > button, .cast-notice > button', now: `${casting}
+    state.data.cast = {...state.data.cast, selected: 'one', renderers: [{device_key: 'one', label: 'TV'}], devices: {one: {}}, self_test: {}};
+    BilikaraCast.sync(state.data.purek);
+    for (const node of document.querySelectorAll('.cast-notice, [data-cast-notice], .cast-compatibility, [data-cast-compatibility-test]')) node.hidden = false;
+    document.querySelector('.cast-notice > p').textContent = 'Text'; document.querySelector('[data-cast-notice]').textContent = 'Retry';`}],
+  'full screen, phone access': [`document.querySelector('.player-panel').classList.add('is-tauri-fullscreen'); document.querySelector('.fullscreen-action-control').classList.add('is-qr-pinned');`,
+    '#player-fullscreen-remote-popover .remote-access-card', {insets: true}],
+};
+const REMOTE_DIALOGS = {
+  export: [modal('history-export-dialog'), '#history-export-dialog', {title: 'h2'}],
+  parts: [`openBindingSheet({}, ${parts});`, '#binding-sheet .binding-sheet-panel', {title: 'h2'}],
+  folders: [`openGatchaFavlistSheet('1', ${folders});`, '#gatcha-favlist-sheet .binding-sheet-panel', {title: 'h2'}],
+  'new order': [`openReorderConfirmSheet({itemId: 'a', targetIndex: 0, title: 'Song'});`, '#reorder-confirm-sheet .binding-sheet-panel', {title: 'h2'}],
+  'song detail': detail,
+  rating,
+  'request made twice': [words('duplicate-request-message') + modal('duplicate-request-dialog'), '#duplicate-request-dialog', {title: 'h2'}],
+  'receiver reconnects': [recovery, '#cast-recovery-dialog', {title: 'h2'}],
+  // The target of the help button is taller than the title's row on touch.
+  'casting dialog': [modal('ktv-remote-modal'), '#ktv-remote-modal', {title: 'h2', now: `document.querySelector('#ktv-remote-modal > .ktv-actions').hidden = true; ${words('ktv-session-status')}`}],
+  'scan the Host again': [`document.getElementById('remote-rescan-view').className = 'ktv-scan-view';` + show('#remote-rescan-info-wrap') + words('remote-rescan-status') + modal('remote-rescan-dialog'),
+    '#remote-rescan-dialog', {title: 'h2'}],
+};
+const DIALOG_CLIENTS = [...CLIENTS.filter(({name}) => ['desktop', 'touch desktop', 'Android'].includes(name)).map(client => ({...client, url: '/', places: HOST_DIALOGS})),
+  ...REMOTES.filter(({name}) => ['phone', 'computer'].includes(name)).map(client => ({...client, url: '/remote', places: REMOTE_DIALOGS}))];
+
 // Per card, the distance from every edge or divider to the nearest text and the
 // nearest control, above and below. Text in a control belongs to the control.
-const measure = ([selector, {inner = false}]) => [...document.querySelectorAll(selector)].filter(card => card.getClientRects().length).flatMap(card => {
+const measure = ([selector, {inner = false, title, insets = Boolean(title), apart, level}]) => [...document.querySelectorAll(selector)].filter(card => card.getClientRects().length).flatMap(card => {
   card.scrollTop = 0;
   const box = card.getBoundingClientRect(), top = box.top + card.clientTop, wide = box.width / 2;
   const lines = [], marks = [];
@@ -130,7 +197,7 @@ const measure = ([selector, {inner = false}]) => [...document.querySelectorAll(s
         // The line of the text table, not the font's own height.
         for (const rect of range.getClientRects()) if (rect.width > 1) {
           const middle = rect.top + rect.height / 2, half = (height || rect.height) / 2;
-          marks.push({top: middle - half, bottom: middle + half, text: true});
+          marks.push({top: middle - half, bottom: middle + half, left: rect.left, text: true, of: node});
         }
         continue;
       }
@@ -155,8 +222,8 @@ const measure = ([selector, {inner = false}]) => [...document.querySelectorAll(s
         if (above && solid(style.borderTopColor)) line(rect.top, above);
         if (below && solid(style.borderBottomColor)) line(rect.bottom - below, below);
       }
-      if (child.matches('input[type="range"]')) marks.push({top: rect.top + rect.height / 2 - 9, bottom: rect.top + rect.height / 2 + 9});
-      else if (painted || framed || child.matches('img')) marks.push({top: rect.top, bottom: rect.bottom});
+      if (child.matches('input[type="range"]')) marks.push({top: rect.top + rect.height / 2 - 9, bottom: rect.top + rect.height / 2 + 9, left: rect.left, of: child});
+      else if (painted || framed || child.matches('img')) marks.push({top: rect.top, bottom: rect.bottom, left: rect.left, of: child});
       else walk(child);
     }
   };
@@ -169,14 +236,36 @@ const measure = ([selector, {inner = false}]) => [...document.querySelectorAll(s
     const control = Math.min(...distances.map(([distance]) => distance)), text = Math.min(...distances.filter(([distance, words]) => words && distance <= control + 20).map(([distance]) => distance));
     return {nearest: Math.round(control * 10) / 10, text: Number.isFinite(text) ? Math.round(text * 10) / 10 : null};
   };
-  return bounds.slice(1).map((end, index) => {
+  const panel = {card: name, panel: true}, least = Math.min, most = Math.max;
+  if (insets) Object.assign(panel, {top: least(...marks.filter(mark => mark.text).map(mark => mark.top)) - top, side: least(...marks.map(mark => mark.left)) - box.left - card.clientLeft,
+    bottom: bounds[bounds.length - 1].top - most(...marks.map(mark => mark.bottom))});
+  if (title) {
+    const heading = card.querySelector(title), own = marks.filter(mark => heading.contains(mark.of)), all = [...marks, ...lines].sort((a, b) => a.top - b.top);
+    const from = least(...own.map(mark => mark.top)), to = most(...own.map(mark => mark.bottom));
+    // Below the 32px row of a title of one line, or the last line of a longer one.
+    panel.title = least(...all.map(mark => mark.top).filter(value => value >= to - 1)) - most(to, from + 32);
+    let reach = all[0].bottom;
+    panel.blank = 0;
+    for (const mark of all) { panel.blank = most(panel.blank, mark.top - reach); reach = most(reach, mark.bottom); }
+  }
+  if (apart) {
+    const node = card.querySelector(apart), from = node.getBoundingClientRect().top;
+    panel.apart = from - most(...marks.filter(mark => !node.contains(mark.of) && mark.top < from).map(mark => mark.bottom));
+  }
+  if (level) panel.level = most(...[...card.querySelectorAll(level)].map(node => {
+    const own = node.getBoundingClientRect(), row = node.parentElement.getBoundingClientRect(), style = getComputedStyle(node.parentElement);
+    return Math.abs(own.top + own.bottom - row.top - row.bottom - parseFloat(style.borderTopWidth) - parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)) / 2;
+  }));
+  return [...insets || apart || level ? [panel] : [], ...bounds.slice(1).map((end, index) => {
     const start = bounds[index].bottom, row = marks.filter(mark => (mark.top + mark.bottom) / 2 > start && (mark.top + mark.bottom) / 2 < end.top);
     if (inner && (index === 0 || index === bounds.length - 2)) return null;
     // Two dividers, or one with nothing beside it.
     if (!row.length) return {card: name, row: index, empty: end.top - start};
     return {card: name, row: index, last: index === bounds.length - 2, above: side(row.map(mark => [mark.top - start, mark.text])), below: side(row.map(mark => [end.top - mark.bottom, mark.text]))};
-  }).filter(Boolean);
+  }).filter(Boolean)];
 });
+const stands = ({top, bottom, side, title = 12, blank = 0, apart = 8, level = 0}, widest = 24) => (top === undefined || [top, bottom].every(room => Math.abs(room - side) <= 4.5))
+  && Math.abs(title - 12) <= 4.5 && blank <= widest + 0.5 && apart >= 8 && level <= 1;
 
 // Text is compared with text and control with control. Where only one side has
 // text, that side may answer with either.
@@ -226,7 +315,7 @@ async function measureClient({host, browser}, url, {name, platform, touch = fals
     const rows = await page.evaluate(([now, measure, input]) => { (0, eval)(now); return (0, eval)(`(${measure})`)(input); }, [options.now ?? '', String(measure), [selector, options]]);
     assert.ok(rows.length, `${name}, ${place}: nothing to measure at ${selector}`);
     for (const row of rows) {
-      const fits = row.last && options.end ? Math.abs(row.below.nearest - options.end) <= 1 : even(row, options.within ?? 4);
+      const fits = row.panel ? stands(row, options.blank) : row.last && options.end ? Math.abs(row.below.nearest - options.end) <= 1 : even(row, options.within ?? 4);
       if (!fits) odd.push({where: `${name}, ${place}`, ...row});
     }
   }
@@ -262,6 +351,23 @@ test('Remote cards have as much room above their rows as below', {skip, timeout:
     return measured.odd;
   }))).flat();
   assert.deepEqual(odd, [], 'take the room of a 44px row out of the padding of its card, or name the reason in this test');
+});
+
+test('dialogs keep one inset on every side and one distance under their title', {skip, timeout: 360000}, async t => {
+  const running = await start(t);
+  const odd = (await Promise.all(DIALOG_CLIENTS.map(async client => {
+    const measured = await measureClient(running, client.url, client);
+    await measured.close();
+    return measured.odd;
+  }))).flat();
+  assert.deepEqual(odd, [], 'a removed line, a hidden row or a touch target left its room in this dialog');
+  // The Audience shows the same card for phone access.
+  for (const [where, rows] of await readAudience(running.browser, running.host, ([measure, input]) => {
+    document.getElementById('controller-output-control').classList.add('is-qr-pinned');
+    return (0, eval)(`(${measure})`)(input);
+  }, [String(measure), ['#controller-remote-popover .remote-access-card', {insets: true}]])) {
+    assert.ok(rows.length && rows.every(row => row.panel ? stands(row) : even(row, 4)), `${where}: ${JSON.stringify(rows)}`);
+  }
 });
 
 // The rows of a song list meet at their divider. Above it stands the last line

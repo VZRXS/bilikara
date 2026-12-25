@@ -844,6 +844,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root [data-gatcha-personal-pool][hidden],
 :root #gatcha-pool-config-message:empty { display: none; }
+:root #gatcha-pool-config-message { margin-top: 12px; }
 
 /* Mobile Host uses Remote's unframed pool sections. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-weight-row { margin-top: 18px; }
@@ -896,7 +897,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin-top: 18px;
-  padding-top: 14px;
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card .selection-modal-actions > button {
   height: 44px;

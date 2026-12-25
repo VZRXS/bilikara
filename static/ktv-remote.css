@@ -10,6 +10,7 @@
 /* Output status and its delay mode belong to this casting group, not the drawer. */
 .ktv-menu-content > [data-media-output] {padding-top:12px;padding-bottom:8px;border-top:1px solid var(--line);}
 /* The 44px device row brings the room below it itself; what may follow does not. */
+.ktv-menu-content > #ktv-menu-recovery {padding-bottom:7px;}
 .ktv-menu-content > #ktv-menu-resume {margin-bottom:12px;}
 .ktv-menu-content .media-output-mode {margin-bottom:4px;}
 .ktv-menu-content .media-output-error {margin-bottom:8px;}
@@ -30,7 +31,8 @@
 .ktv-dialog-head {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-height:32px;}
 .ktv-dialog-head h2 {margin:0;font-size:var(--text-title);line-height:var(--text-title-line);min-width:0;overflow-wrap:anywhere;}
 .ktv-dialog-heading {display:flex;align-items:flex-start;gap:8px;min-width:0;}
-.ktv-dialog-heading .info-trigger-wrap {align-self:flex-start;transform:translateY(calc(12px - 50%));}
+/* As high as the close control: a larger touch target adds no room below. */
+.ktv-dialog-heading .info-trigger-wrap {align-self:flex-start;height:32px;transform:translateY(calc(12px - 50%));}
 #ktv-transport-info > span {display:block;}
 #ktv-transport-info > span + span {margin-top:8px;}
 :root .ktv-dialog .ktv-close {box-sizing:border-box;display:grid;place-items:center;flex:0 0 32px;width:32px;min-width:32px;max-width:32px;height:32px;min-height:32px;max-height:32px;margin-top:-4px;margin-right:-4px;padding:0;border-radius:50%;}

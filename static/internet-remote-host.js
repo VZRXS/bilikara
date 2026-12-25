@@ -210,6 +210,7 @@
             ? tr("internetRemote.createFailedShort", "创建失败")
             : tr("internetRemote.notCreated", "未创建");
     elements.publicMeta.classList.toggle("is-active", roomActive && !state.busy);
+    elements.disclosure.classList.toggle("is-active", roomActive && !state.busy);
     elements.publicConnectionCount.textContent = String(roomActive ? connectedCount : 0);
     elements.publicMeta.classList.toggle(
       "is-error",

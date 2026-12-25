@@ -526,8 +526,8 @@ test('desktop phone-access menu explains the mobile Remote switch in all three l
         const box = selector => document.querySelector(selector).getBoundingClientRect();
         const line = el.getBoundingClientRect(), icon = box('#app-remote-hint svg');
         const above = line.top - box('.internet-remote-primary-actions').bottom;
-        const below = box('#remote-mini-popover .remote-access-entry--local').bottom - line.bottom;
-        return Math.abs(above - below) <= 1 && above >= 8 &&
+        // One line after the actions, in the column beside the QR code or in a row of its own.
+        return above >= 6 && line.height <= 19 && line.bottom < box('#remote-mini-popover .remote-access-entry--local').bottom - 8 &&
           ['#internet-remote-local-content', '#internet-remote-local-content .remote-access-copy-title']
             .some(selector => Math.abs(box(selector).x - icon.x) <= 1);
       }));

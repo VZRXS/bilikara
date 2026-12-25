@@ -2060,6 +2060,7 @@ button[data-control-action="next-track"] {
   display: grid;
   gap: 10px;
 }
+.binding-sheet-head + :is(.binding-sheet-section, #gatcha-favlist-sheet-text) { margin-top: var(--panel-header-content-gap); }
 
 #gatcha-favlist-sheet .binding-sheet-section,
 .pool-config-sheet .binding-sheet-section {
@@ -2207,15 +2208,13 @@ button[data-control-action="next-track"] {
   color: var(--muted);
 }
 
+/* One gap between body and footer, as large as the panel's inset below it. */
 .binding-sheet-actions {
   flex: 0 0 auto;
-  margin-top: 18px;
+  margin-top: 20px;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
-  padding-top: 14px;
-  padding-bottom: 2px;
-  border-top: 1px solid rgba(67, 53, 41, 0.08);
   background: transparent;
 }
 
@@ -2598,7 +2597,10 @@ select:disabled {
   background: var(--modal-backdrop-bg);
   backdrop-filter: blur(var(--modal-backdrop-blur));
 }
-.history-export-dialog .history-export-field { display: grid; min-width: 0; gap: 8px; }
+/* The help target reaches beyond the line of its label and ends at the fields
+   above and below, 12px away. */
+.history-export-dialog .history-export-field { display: grid; min-width: 0; gap: 12px; }
+.history-export-dialog .history-export-field .info-trigger-wrap { height: var(--text-help-line); }
 .history-export-dialog .history-export-field label { color: var(--ink); font-size: var(--text-help); font-weight: 700; }
 .history-export-dialog .history-export-row { margin-top: 12px; gap: 12px; }
 /* The range check spans the row; dense flow keeps side-by-side fields together. */

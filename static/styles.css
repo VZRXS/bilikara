@@ -410,6 +410,7 @@ p {
 }
 
 .selection-modal-grid.pool-config-source-list {
+  margin-top: 18px;
   align-items: start;
   overflow-x: hidden;
   overflow-y: auto;
@@ -441,7 +442,7 @@ p {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   min-height: 0;
-  margin-top: 18px;
+  margin-top: var(--panel-header-content-gap);
   overflow: hidden;
 }
 
@@ -558,12 +559,10 @@ p {
   font-size: var(--text-caption);
 }
 
+/* One gap between body and footer, as large as the panel's inset below it. */
 .selection-modal-actions {
-  margin-top: 18px;
+  margin-top: 20px;
   justify-content: flex-end;
-  padding-top: 14px;
-  padding-bottom: 2px;
-  border-top: 1px solid rgba(87, 63, 43, 0.08);
   background: transparent;
 }
 
@@ -610,7 +609,10 @@ p {
   margin-top: 12px;
 }
 
-.export-field { min-width: 0; display: grid; gap: 8px; }
+/* The help target reaches beyond the line of its label and ends at the fields
+   above and below, 12px away. */
+.export-field { min-width: 0; display: grid; gap: 12px; }
+.export-field .cache-advanced-info { height: var(--text-help-line); }
 .export-field.hidden { display: none; }
 .export-field label { font-size: var(--text-help); font-weight: 700; }
 .cache-advanced-tooltip[popover] {
@@ -992,29 +994,13 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-disclosure-chevron { width: 18px; height: 18px; color: var(--muted); transition: transform 180ms ease; }
 .internet-remote-disclosure[aria-expanded="true"] ~ .internet-remote-disclosure-chevron { transform: rotate(180deg); }
 .internet-remote-entry-title { color: var(--ink); font-family: var(--font-sans); font-size: var(--remote-access-title-font-size, var(--host-control-font-size, 14px)); font-weight: 700; line-height: 1.2; letter-spacing: normal; }
-/* The duration target ends at the input track. Use the lower portion
-   of the disclosure row for its visible title and icon, so the two
-   help targets stay on separate rows with the original 8px visual gap. */
 .internet-remote-config-row {
-  --field-gap: 7px;
-  --label-half: 8px; /* half the 16px label line */
-  --help-bottom: calc(var(--label-half) + var(--field-gap));
   display: grid;
   grid-template-columns: minmax(0, 1fr) 116px;
   align-items: center;
-  gap: var(--field-gap) 10px;
-  padding-top: max(8px, calc(var(--info-target) - 2 * var(--label-half) - var(--field-gap) + 0.1px));
+  gap: 7px 10px;
 }
-.internet-remote-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: var(--text-caption); line-height: var(--text-caption-line); letter-spacing: 0.16em; text-transform: uppercase; overflow-wrap: anywhere; }
-.internet-remote-field-heading { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
-:root:lang(en) .internet-remote-field-heading label { letter-spacing: normal; }
-.internet-remote-field-heading .cache-advanced-info { width: var(--info-target); flex: none; height: 0; }
-.internet-remote-field-heading .cache-advanced-info-button {
-  position: absolute;
-  bottom: calc(0px - var(--help-bottom));
-  box-sizing: border-box;
-  padding-top: calc(var(--info-target) - 2 * var(--help-bottom));
-}
+.internet-remote-field-label { min-width: 0; margin: 0; color: var(--muted); font-size: var(--text-caption); line-height: var(--text-caption-line); overflow-wrap: anywhere; }
 .internet-remote-password-row { grid-area: 2 / 1; display: grid; grid-template-columns: minmax(0, 1fr) var(--host-control-height, 44px); gap: 8px; }
 #remote-mini-popover .internet-remote-password-row input,
 .internet-remote-duration-input { min-width: 0; height: var(--host-control-height, 44px); box-sizing: border-box; padding: 0 13px; border: 1px solid var(--line); border-radius: var(--host-control-radius, 14px); color: var(--ink); background: var(--input-bg, rgba(255, 255, 255, 0.7)); font-family: var(--font-sans); font-size: var(--host-control-font-size, 14px); line-height: 1; }
@@ -1037,7 +1023,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-summary-info,
 .internet-remote-public-info { flex: 0 0 auto; }
 #internet-remote-local-address-detail:not(:empty) { display: block; margin-top: 6px; overflow-wrap: anywhere; }
-.internet-remote-share-layout { display: grid; width: 100%; min-width: 0; grid-template-columns: 160px minmax(0, 1fr); align-items: center; gap: 14px; }
+.internet-remote-share-layout { display: grid; width: 100%; min-width: 0; grid-template-columns: var(--qr-size, 160px) minmax(0, 1fr); align-items: center; gap: 14px; }
 .internet-remote-share-details { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 7px; }
 .internet-remote-share-title { margin: 0; color: var(--ink); font-size: var(--remote-access-title-font-size, 14px); font-weight: 700; line-height: 1.35; }
 .internet-remote-share-meta,
@@ -1049,35 +1035,45 @@ html:not([data-host-layout="portrait"]) .current-title-text {
 .internet-remote-primary-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .internet-remote-primary-actions > [hidden] { display: none; }
 :root[data-host-platform="desktop"] #host-network-tools { max-width: 100%; }
+/* Its 44px target takes the room below the line, up to the row of the next title. */
 #app-remote-hint {
-  grid-column: 1 / -1;
+  --hint-line: 18px;
+  --hint-below: calc((var(--info-target) - var(--hint-line)) / 2);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-self: start;
   gap: 6px;
   min-width: 0;
+  line-height: var(--hint-line);
   overflow-wrap: anywhere;
 }
+@media (hover: none), (pointer: coarse) { #app-remote-hint { --hint-below: 26px; } }
 #app-remote-hint > :is(svg, .cache-advanced-info) { flex: none; }
-/* The gap after the actions matches the 7px details gap plus 2px
-   before actions. Keep the real help target below its visible first line. */
-#remote-mini-control.is-qr-pinned .remote-access-entry--local { --entry-gap: 9px; }
-#app-remote-hint { align-items: flex-start; line-height: 18px; }
-#app-remote-hint .cache-advanced-info-button { align-items: start; }
-#app-remote-hint > .cache-advanced-info { align-items: start; height: calc(var(--info-target) - var(--entry-gap)); }
-#remote-mini-control.is-qr-pinned #internet-remote-local-content { row-gap: var(--entry-gap); }
-#remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-qr { align-self: start; }
-#remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-details { align-self: end; }
-/* Only the shorter name fits beside a full QR in the standard card. */
-@media (min-width: 390px) {
-  :root:lang(zh) #remote-mini-control.is-qr-pinned #internet-remote-local-content { grid-template-rows: 1fr auto; }
-  :root:lang(zh) #remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-qr { grid-row: 1 / 3; }
-  :root:lang(zh) #app-remote-hint { grid-column: 2; }
-}
+#app-remote-hint > .cache-advanced-info { position: relative; width: var(--info-target); height: var(--hint-line); }
+#app-remote-hint .cache-advanced-info-button { position: absolute; bottom: calc(0px - var(--hint-below)); box-sizing: border-box; align-items: end; padding-bottom: var(--hint-below); }
+/* Beside the QR code, first line at its top and last at its foot. On a narrow
+   phone the code gives up to 32px of its width to the column, so that the two
+   actions and the line for the App keep one line each. Only what does not fit
+   then takes a row of its own below (syncRemoteAccessRows). */
+#remote-mini-control.is-qr-pinned #internet-remote-local-content { row-gap: 7px; --beside: 5; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content.is-hint-below { --beside: 4; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content.is-actions-below { --beside: 3; grid-template-rows: auto auto 1fr; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-details { display: contents; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-qr { grid-row: 1 / span var(--beside); align-self: start; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-details > *,
+#remote-mini-control.is-qr-pinned #internet-remote-local-content #app-remote-hint { grid-column: 2; margin: 0; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content .remote-access-copy-title,
+#remote-mini-control.is-qr-pinned #internet-remote-local-content.is-actions-below .remote-access-details > * { align-self: start; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content:not(.is-hint-below) #app-remote-hint,
+#remote-mini-control.is-qr-pinned #internet-remote-local-content.is-hint-below:not(.is-actions-below) .internet-remote-share-actions { align-self: end; }
+#remote-mini-control.is-qr-pinned #internet-remote-local-content.is-hint-below #app-remote-hint,
+#remote-mini-control.is-qr-pinned #internet-remote-local-content.is-actions-below .remote-access-details > .internet-remote-share-actions { grid-column: 1 / -1; margin-top: 7px; }
+#internet-remote-local-content.is-measuring :is(.internet-remote-primary-actions, #app-remote-hint) { width: max-content; max-width: none; flex-wrap: nowrap; white-space: nowrap; }
+#internet-remote-local-content.is-measuring .internet-remote-primary-actions button { max-width: none; white-space: nowrap; }
 .internet-remote-share-actions .toolbar-button { font-family: var(--font-sans); }
 .internet-remote-local-link { display: block; min-width: 0; max-width: 100%; color: var(--accent-text); font-size: var(--remote-access-meta-font-size, 12px); line-height: var(--text-caption-line); overflow-wrap: anywhere; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .internet-remote-link-target { display: none; }
-.internet-remote-public-qr-wrap { width: 160px; height: 160px; }
+.internet-remote-public-qr-wrap { width: var(--qr-size, 160px); height: var(--qr-size, 160px); }
 .internet-remote-public-qr-wrap .remote-qr-image { width: 100%; height: 100%; background: white; object-fit: contain; }
 .internet-remote-divider { width: 100%; height: 0; margin: 4px 0 2px; border-top: 1px solid var(--line); }
 .internet-remote-internet-content { display: grid; width: 100%; gap: 2px; padding-top: 2px; }
@@ -1207,14 +1203,9 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   display: none !important;
 }
 
-.remote-mini-control:not(.is-qr-pinned) .internet-remote-status-summary {
-  /* Reserve the same heading track when the full menu reveals its help target. */
-  min-height: var(--info-target);
-  padding-right: 0;
-}
+.remote-mini-control:not(.is-qr-pinned) .internet-remote-status-summary { padding-right: 0; }
 
 .remote-mini-control:not(.is-qr-pinned) .internet-remote-public-row {
-  min-height: var(--info-target);
   grid-template-columns: auto minmax(0, 1fr);
   cursor: default;
 }
@@ -1236,46 +1227,40 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   margin-top: 0;
 }
 
+/* The rows of the Remote's menu for the same thing: a 36px picture, a 16px bold
+   title, its state and a chevron. The picture has one inset on all sides, as in
+   the cast menu, and 12px to what follows. A touch target makes the row
+   --row-extra higher above and below. The preview takes the same row, so that
+   its QR code stays where the menu shows it. */
+#remote-mini-popover .remote-access-card {
+  --panel-inset: 20px;
+  --row-height: max(36px, var(--info-target));
+  --row-extra: calc((var(--row-height) - 36px) / 2);
+  padding: calc(var(--panel-inset) - var(--row-extra)) var(--panel-inset) var(--panel-inset);
+}
+html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini-popover .remote-access-card { --panel-inset: 14px; }
+#remote-mini-popover .remote-access-entry { gap: calc(12px - var(--row-extra)); }
+#remote-mini-popover .remote-access-heading { min-height: var(--row-height); padding-block: 0; }
+#remote-mini-popover .remote-access-heading .presentation-device-icon { flex: none; }
+#remote-mini-popover .remote-access-heading > .presentation-device-icon { margin-inline-end: 6px; }
+#remote-mini-popover .remote-access-heading .presentation-device-icon::before { width: 20px; height: 20px; margin: 0; }
+#remote-mini-popover .is-active > .presentation-device-icon { background: var(--accent-soft); color: var(--accent-text); }
+#remote-mini-popover .internet-remote-disclosure { display: flex; align-items: center; gap: 12px; }
+#remote-mini-control.is-qr-pinned .remote-access-title { line-height: var(--text-body-line); }
+#remote-mini-control.is-qr-pinned .remote-access-card { padding-bottom: 0; }
 #remote-mini-control.is-qr-pinned .remote-access-entry--local {
   padding-right: 0;
-  padding-bottom: var(--entry-gap);
+  padding-bottom: calc(var(--panel-inset) + 1px);
 }
-
 #remote-mini-control.is-qr-pinned .remote-access-entry--public {
-  padding-top: 12px;
+  padding-block: calc(var(--panel-inset) - var(--row-extra));
   padding-left: 0;
   border-top: 1px solid var(--line);
   border-left: 0;
   gap: 0;
 }
-#remote-mini-control.is-qr-pinned .internet-remote-internet-content { padding-top: 0; }
-#remote-mini-control.is-qr-pinned .internet-remote-public-row {
-  padding-block: 0;
-  /* Match the LAN title-to-content gap. Keep the duration target clear
-     of the disclosure, placing both icons on the last visible line. */
-  --heading-slack: max(0px, calc(var(--info-target) - 29.4px));
-}
-#remote-mini-control.is-qr-pinned .internet-remote-public-row > :not(.internet-remote-public-info) {
-  align-self: center;
-  margin-block-start: min(calc(2 * var(--heading-slack)), calc(var(--info-target) - 18px));
-}
-#remote-mini-control.is-qr-pinned .internet-remote-disclosure {
-  display: flex;
-  align-items: center;
-}
-@media (pointer: coarse) {
-  #remote-mini-control.is-qr-pinned .internet-remote-public-row > .internet-remote-disclosure { align-self: end; }
-  /* Both headings keep one distance to what follows them. */
-  #remote-mini-control.is-qr-pinned .internet-remote-disclosure .remote-access-title { position: relative; top: 1px; line-height: 1; }
-  /* The title stands at the lower end of its 44px row: that row is the room
-     above it, and while the section is closed as much room ends the card. */
-  #remote-mini-control.is-qr-pinned .remote-access-entry--public { padding-top: 0; padding-bottom: 12px; }
-  #remote-mini-control.is-qr-pinned .internet-remote-internet-content { margin-bottom: -12px; }
-}
-#remote-mini-control.is-qr-pinned .internet-remote-public-info .cache-advanced-info-button {
-  padding-top: min(calc(var(--info-target) - 18px), calc(2 * var(--heading-slack)));
-
-}
+/* The labels' line holds 2px above their letters. */
+#remote-mini-control.is-qr-pinned .internet-remote-internet-content { padding-block: calc(10px - var(--row-extra)) var(--row-extra); }
 
 #remote-mini-control.is-qr-pinned .remote-access-expand-hint {
   display: none;
@@ -1289,6 +1274,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   padding-right: 0;
 }
 
+/* Color is for what needs attention; the usual states stay quiet. */
 #remote-mini-control.is-qr-pinned .remote-access-public-status {
   position: static;
   width: auto;
@@ -1296,7 +1282,11 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   margin: 0;
   overflow: hidden;
   clip: auto;
+  font-size: var(--text-help);
+  font-weight: 400;
+  line-height: var(--text-help-line);
 }
+#remote-mini-control.is-qr-pinned .remote-access-public-status:not(.is-error) { color: var(--muted); }
 
 #remote-mini-control.is-qr-pinned .remote-access-public-connection-indicator {
   display: none;
@@ -6226,7 +6216,9 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 .developer-tag-reset-card {
   max-width: 520px;
+  gap: 12px;
 }
+.developer-tag-reset-card .selection-modal-actions { margin-top: 0; }
 
 .bilikara-secret-card {
   max-width: 360px;
@@ -6307,7 +6299,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 }
 
 .developer-tag-reset-note {
-  margin-top: 10px;
   color: var(--muted);
   font-size: var(--text-help);
   line-height: var(--text-help-line);
@@ -7152,10 +7143,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   line-height: 1.4;
 }
 
-.rating-message {
-  min-height: 20px;
-  margin-top: 10px;
-}
+/* The shared message box below has no margin of its own. */
+.rating-body > .rating-message { margin-top: 12px; }
 
 
 /* --- THEME SWITCH PILL STYLES --- */
@@ -10214,6 +10203,12 @@ body.is-presentation-stage-only .left-column {
   justify-self: end;
 }
 
+/* A title without an eyebrow has one row, and no gap before a second. */
+.selection-modal-head:not(.host-peer-head) {
+  grid-template-rows: auto;
+  row-gap: 0;
+}
+
 /* Dialogs without an eyebrow align their title and actions on one row. */
 .selection-modal-head.host-peer-head:not(:is(:has(.section-tag), :where([data-legacy-has~="r8"]))) {
   grid-template-rows: auto;
@@ -11741,7 +11736,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini
 /* Pills one above the other leave room for their 44px targets. A long name
    takes a second line beside the QR code of a narrow phone instead of leaving
    the card. */
-html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions) {
+html:is([data-host-platform="ios"], [data-host-platform="android"]) .remote-mini-popover-card :is(#host-network-tools, .internet-remote-share-actions, .internet-remote-primary-actions) {
   max-width: 100%;
   min-width: 0;
   row-gap: 12px;
@@ -11779,8 +11774,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .topbar .pre
     max-width: calc(100vw - 24px);
   }
 
+  /* Two QR codes side by side need the full width of the menu. */
   .topbar .remote-mini-popover {
-    width: min(360px, calc(100vw - 24px));
+    width: min(390px, calc(100vw - 24px));
   }
 
   .topbar .cache-panel {
@@ -12563,9 +12559,7 @@ html .volume-adjust-popover::backdrop {
   .session-user-rename-panel, .session-user-rename-panel.closing { animation-duration: 1ms; }
 }
 
-/* One body/footer gap, matching the enclosing panel inset. */
 #gatcha-favlist-modal .selection-modal-card { grid-template-rows: auto minmax(0, 1fr) auto; width: min(560px, calc(100vw - 48px)); max-width: 100%; padding: 20px; }
-#gatcha-favlist-modal .selection-modal-actions { margin-top: 20px; padding: 0; }
 
 /* QR on the left; guidance and the browser action share the right column. */
 .bbdown-login-qr-code { display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: var(--qr-frame-padding); border: 0; border-radius: 0; background: white; color: var(--ink); box-shadow: none; cursor: pointer; }

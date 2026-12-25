@@ -137,9 +137,9 @@ async test_public_and_local_qr_use_complete_images_with_one_shared_quiet_zone() 
 let local_qr_rule, qr_rule, rule;
 assert.ok(contains("rust_runtime.generate_qr_image(remote_url, border=0)", this.server_source));
 assert.ok(!contains("import qrcode", this.server_source));
-qr_rule = splitOnce(firstMatch(Array.from(Array.from(iterableValues(this.remote_access_css.split(".remote-access-qr {").slice(1, undefined))) .filter((rule) => (contains("width: 160px", splitOnce(rule, "}")[0])))).map((rule) => rule)), "}")[0];
-assert.ok(contains("width: 160px", qr_rule));
-assert.ok(contains("height: 160px", qr_rule));
+qr_rule = splitOnce(firstMatch(Array.from(Array.from(iterableValues(this.remote_access_css.split(".remote-access-qr {").slice(1, undefined))) .filter((rule) => (contains("width: var(--qr-size, 160px)", splitOnce(rule, "}")[0])))).map((rule) => rule)), "}")[0];
+assert.ok(contains("width: var(--qr-size, 160px)", qr_rule));
+assert.ok(contains("height: var(--qr-size, 160px)", qr_rule));
 assert.ok(contains("padding: var(--qr-frame-padding)", qr_rule));
 assert.ok(!contains(".remote-access-entry--public .remote-access-qr img", this.remote_access_css));
 local_qr_rule = this.remote_access_css.match(new RegExp("\\.remote-access-entry--local \\.remote-access-qr\\s*\\{([^}]*)\\}",""))[1];
@@ -174,7 +174,7 @@ assert.ok(!contains("?join=", this.host_js));
 async test_current_access_entry_labels_exist_in_every_language() {
 let language, languages, messages, required;
 languages = JSON.parse(readFileSync(path.join(path.join(ROOT, "static"), "i18n.json"), "utf8"))["languages"];
-required = new Set(["remote.openInBrowser", "internetRemote.localEntry", "internetRemote.localHint", "internetRemote.localScanTitle", "internetRemote.localSameNetwork", "internetRemote.localNoLanAddress", "internetRemote.openOnThisDevice", "internetRemote.localEntryDescription", "internetRemote.internetEntry", "internetRemote.description", "internetRemote.password", "internetRemote.duration", "internetRemote.durationUnit", "internetRemote.durationHint", "internetRemote.durationInvalid", "internetRemote.regenerate", "internetRemote.create", "internetRemote.stop", "internetRemote.createdStatus", "internetRemote.publicScanTitle", "internetRemote.expiryCompact", "internetRemote.currentPassword", "internetRemote.openFullMenu", "internetRemote.rebuildApply", "internetRemote.capacityReached"]);
+required = new Set(["remote.openInBrowser", "internetRemote.localEntry", "internetRemote.localHint", "internetRemote.localScanTitle", "internetRemote.localSameNetwork", "internetRemote.localNoLanAddress", "internetRemote.openOnThisDevice", "internetRemote.localEntryDescription", "internetRemote.internetEntry", "internetRemote.description", "internetRemote.password", "internetRemote.duration", "internetRemote.durationUnit", "internetRemote.durationInvalid", "internetRemote.regenerate", "internetRemote.create", "internetRemote.stop", "internetRemote.createdStatus", "internetRemote.publicScanTitle", "internetRemote.expiryCompact", "internetRemote.currentPassword", "internetRemote.openFullMenu", "internetRemote.rebuildApply", "internetRemote.capacityReached"]);
 for (const [language, messages] of iterableValues(Object.entries(languages))) {
 {
 assert.ok(hasContent(Array.from(required).every(value => contains(value, messages))));
@@ -184,7 +184,12 @@ assert.ok(hasContent(Array.from(required).every(value => contains(value, message
 async test_host_remote_explanations_use_contextual_info_bubbles() {
 assert.ok(contains("id=\"internet-remote-mode-description\" role=\"tooltip\"", this.host_html));
 assert.ok(contains("id=\"internet-remote-public-description\" role=\"tooltip\"", this.host_html));
-assert.ok(contains("id=\"internet-remote-duration-hint\" class=\"cache-advanced-tooltip\"", this.host_html));
+// The section's help names the lifetime; a second button beside the field would
+// have to share its touch target with the heading above it.
+assert.ok(!contains("internet-remote-duration-hint", this.host_html));
+assert.equal(this.host_html.split("aria-describedby=\"internet-remote-public-description\"").length - 1, 2);
+for (const [language, name] of [["zh", "\n有效期："], ["en", "\nLifetime: "], ["ja", "\n有効時間："]])
+  assert.ok(contains(name, JSON.parse(readFileSync(path.join(ROOT, "static", "i18n.json"), "utf8")).languages[language]["internetRemote.description"]));
 assert.ok(!contains("internet-remote-mode-copy", this.host_html));
 assert.ok(!contains("id=\"internet-remote-meta\"", this.host_html));
 assert.ok(contains("data-i18n=\"internetRemote.localEntryDescription\"", this.host_html));
@@ -354,7 +359,7 @@ styles = readFileSync(path.join(path.join(ROOT, "static"), "styles.css"), "utf8"
 assert.ok(contains(".internet-remote-local-link { display: block;", styles));
 assert.ok(contains(".internet-remote-link-target { display: none; }", styles));
 assert.ok(contains("background: var(--settings-panel-bg);", styles));
-assert.ok(contains("grid-template-columns: 160px minmax(0, 1fr)", styles));
+assert.ok(contains("grid-template-columns: var(--qr-size, 160px) minmax(0, 1fr)", styles));
 assert.ok(contains(".internet-remote-divider", styles));
 },
 async test_host_remote_lifecycle_uses_accepted_room_state() {
