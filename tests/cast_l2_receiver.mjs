@@ -1,4 +1,4 @@
-// The continuous composited cast (L2) over the actual R1 T4 endpoint: one
+// The continuous composited cast (L2) over the actual HTTP endpoint: one
 // SetAVTransportURI for the whole show, while the Host pauses, seeks, edits
 // pitch and moves to the next song. The receiver only captures bytes; the
 // outer test decodes them (video and audio) with FFmpeg.

@@ -19,25 +19,19 @@ MIT. The complete permission and warranty notice is in `third_party/bilikara-MIT
 
 ## ABI
 
-Negotiate `bm_cast_info_v1(sizeof(BmCastInfo), &info)` before use. Rust requires schema 2
-and the exact request, result and start sizes. Missing exports or different sizes make the
-capability `ProbeError::Unavailable`; the other operations of the library stay usable. The
-capability needs matching pinned libav and swresample builds, the TS and MP4 muxers,
-`h264_mp4toannexb` and the built-in AAC encoder.
+Negotiate `bm_cast_info_v1` before use. Rust requires schema 2 and the exact struct sizes. Missing
+exports or different sizes make the capability `ProbeError::Unavailable`; the other operations of the
+library stay usable.
 
-`bm_cast_preflight_v1(BmRequest*, BmCastResult*)` reads all video packets without decoding.
-It reports the H.264 `profile_idc` and `level_idc` from avcC (-1 if unknown), dimensions,
-B-frame evidence, source start, duration and `gop_us`, the longest decode-time span since a
-keyframe including the last GOP. Zero means that no packet followed a keyframe; Rust reports
-`None`. B-frame evidence uses the codec delay and reordered PTS/DTS. This does not certify
-that a TV can decode the file.
+`bm_cast_preflight_v1` reads all video packets without decoding. It reports profile, level,
+dimensions, B-frame evidence, source start, duration and `gop_us`, the longest decode-time span since a
+keyframe including the last GOP. This does not certify that a TV can decode the file.
 
-`bm_cast_mux_v1(BmCastRequest*, BmCastResult*)` is synchronous. The caller owns the
-fixed-size result, so there is no release export. A nonzero return value means that the call
-itself failed; otherwise inspect `result.status`. Success also requires `complete=1`.
-Descriptors, paths, callbacks, result memory and the library must live until it returns. C
-frees every libav object, and no libav type crosses the ABI. Rust validates the result and
-catches a panicking callback instead of unwinding into C.
+`bm_cast_mux_v1` is synchronous. The caller owns the fixed-size result, so there is no release export.
+A nonzero return value means that the call itself failed; otherwise inspect `result.status`. Success
+also requires `complete=1`. Descriptors, paths, callbacks, result memory and the library must live
+until it returns. C frees every libav object, and no libav type crosses the ABI. Rust validates the
+result and catches a panicking callback instead of unwinding into C.
 
 ## Inputs
 
@@ -75,28 +69,19 @@ bytes. Each chunk is TS aligned and carries a monotonic decode-time watermark in
 relative to `timestamp_origin_us`. `key=1` marks the first chunk of an IDR group, with PAT and
 PMT before the video PES. Other chunk boundaries are not places to join.
 
-- Stream types are H.264 `0x1B` and AAC ADTS `0x0F`. PCR is on the video PID with a requested
-  period of 20 ms; PAT and PMT follow every 50 ms and at video frames.
-- `ts_cbr=1` (live) pads to twice the known input bitrates plus 1 Mbps, which allows PCR
-  between video frames. An input above 256 Mbps is refused. CBR does not turn a copied
-  high-profile or long-GOP input into an evenly encoded one.
-- `ts_cbr=0` (file) has no null packets, so PCR appears only at video frames.
-- Audio PES are not aggregated, which keeps the duration of unequal tracks readable.
+- `ts_cbr=1` (live) pads with null packets, which allows PCR between video frames. CBR does not turn
+  a copied high-profile or long-GOP input into an evenly encoded one. `ts_cbr=0` (file) has no null
+  packets, so PCR appears only at video frames.
 
 **MP4 (`output_kind=1`)** is written to an empty private staging file as faststart MP4 with
 unsigned composition offsets and edit lists. Only that exact path may be reopened, read-only,
 for the faststart pass. MP4 is file-only; there is no fragmented live MP4. Write, seek,
 trailer, flush and close errors are reported.
 
-`cast_ts_with_events` reports `CastEvent::Start` once before any data: source start, common
-timestamp origin, AVC profile and level, dimensions, B-frame evidence and whether audio was
-converted. Consumers map positions with it instead of waiting for the end. `cast_ts` is the
-variant with data only. Returning false or panicking in either callback cancels the whole
+`cast_ts_with_events` reports `CastEvent::Start` once before any data. Consumers map positions with it
+instead of waiting for the end. Returning false or panicking in a callback cancels the whole
 generation, so do not return false because one HTTP reader left. `max_bytes` limits the whole
 generation.
-
-Rust paces with `FullSpeed` or `Realtime { burst }`, five seconds by default, and checks
-cancellation at least every 10 ms. Pacing and mux rate are independent.
 
 ## Storage
 
@@ -122,8 +107,7 @@ Each directory holds an exclusive OS lock on `.lease` until its last lease ends.
 Starting the Host and creating a session both recover the root: only direct 32-hex directories
 without a live lock are removed, including those of a crash before `.lease` existed. Linked roots, locks and
 directories are refused, and links inside are not followed. Recovery is best effort per entry:
-a busy or unreadable orphan stays while others are removed. `CastRecovery` counts collected,
-live and skipped entries by fixed reasons without paths. A damaged root never fails Host
+a busy or unreadable orphan stays while others are removed. A damaged root never fails Host
 startup or the cache, but a new session needs a safe root and its lock.
 
 ## Tests
@@ -136,8 +120,6 @@ set `BILIKARA_TEST_CAST_COMPANION` to a **test** companion and filter
 `experimental_libav::cast_mux::tests::` with `-- --ignored --test-threads=1`; its fault
 injection is process-wide.
 
-The ordinary test `incompatible_project_abi_is_rejected_before_cast_negotiation` compiles
-`tests/fixtures/libav_incompatible.c` with the native C compiler. HTTP delivery has its own
-tests. Conversion of real AAC Main or HE-AAC files is not covered, because no fixture or
-encoder for these profiles is available. Results on one platform do not qualify another one or
-a real receiver.
+HTTP delivery has its own tests. Conversion of real AAC Main or HE-AAC files is not covered,
+because no fixture or encoder for these profiles is available. Results on one platform do not
+qualify another one or a real receiver.

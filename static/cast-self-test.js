@@ -1,4 +1,4 @@
-/* R1 T8 (45a2e8dc, retained through b49e1ae). Rust owns timing, generations and conclusions. */
+/* The compatibility test. Rust owns timing, generations and conclusions. */
 (() => {
   "use strict";
   /** What a test found out about a receiver, in the names of the options:

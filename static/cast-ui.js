@@ -7,7 +7,7 @@
   const discoverButton=byId("cast-discover");
   let snapshot=null, assistance={devices:[],session:null},pending=false,opened=false,previousFocus=null,inert=[],menuWaits=false;
   const retiredEpochs=new Set();
-  // R1 T6 (695e9917, retained through b49e1ae): keyed receiver rows,
+  // Keyed receiver rows,
   // authoritative operation completion and one bounded preference retry.
   const rows=new Map(),waiters=new Set(),actions=new Set();
   // Receivers that refused their description to this unpaired Host. Scanning

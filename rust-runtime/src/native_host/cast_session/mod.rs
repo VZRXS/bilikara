@@ -1676,7 +1676,7 @@ pub(super) fn route(
                 }
                 // The compatibility test disconnects the ordinary session first
                 // (its registration is still revoked by replace below) but needs
-                // the prepared Pure K credential afterwards (R1 T8 S2/S3).
+                // the prepared Pure K credential afterwards.
                 let retain_room = match body.get("retain_room") {
                     None | Some(Value::Null) => false,
                     Some(Value::Bool(retain)) => *retain,

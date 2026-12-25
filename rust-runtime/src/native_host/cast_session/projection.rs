@@ -71,7 +71,7 @@ fn legacy_protocol_error(code: &str) -> &str {
 }
 
 impl State {
-    /// R1 T8 holds local playback while it probes the receiver; it is neither
+    /// The compatibility test holds local playback while it probes the receiver; it is neither
     /// an output being stopped nor an ordinary requested network output.
     fn self_test_owns_output(&self) -> bool {
         self.self_test.running && self.owns_playback && !self.self_test_handoff_active

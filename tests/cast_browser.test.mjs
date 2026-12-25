@@ -1,5 +1,5 @@
 import {assertFocusBoundary} from './browser/focus_boundary.mjs';
-// R1 T6 scenarios remounted in next's Manage dialog (decision 1).
+// The device dialog with its receiver rows.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';

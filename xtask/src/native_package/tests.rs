@@ -299,7 +299,7 @@ fn missing_resources_notices_updater_and_top_level_fail() {
     }
 }
 
-// R1 T8: desktop samples are package resources outside the frontend dist.
+// Desktop samples are package resources outside the frontend dist.
 #[test]
 fn desktop_sample_staging_keeps_payload_outside_frontend_dist() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

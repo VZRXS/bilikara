@@ -1,4 +1,4 @@
-// P8: the retained L1 edit/TS contract over the actual R1 T4 HTTP endpoint.
+// The L1 edit/TS contract over the actual HTTP endpoint.
 // No product parser or DSP is imported by this receiver.
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';

@@ -13,8 +13,7 @@ operations, and Rust reports `ProbeError::Unavailable`. The Rust wrapper support
 Linux, macOS and Android; on iOS it is always unavailable.
 
 The synchronous call takes one read-only regular-file descriptor, a cancellation callback, an
-absolute private staging path and a positive byte limit (at most `INT64_MAX`). On Windows the
-companion duplicates the read-only HANDLE into its own `/MD` CRT.
+absolute private staging path and a positive byte limit.
 
 **Input** is native FLAC or a MOV/MP4 file with exactly one audio stream. The shared cast
 decoder accepts FLAC, AAC, E-AC-3, AC-3, MP3 and Opus, as far as the installed decoders and
@@ -25,16 +24,13 @@ service's decision.
 There is no copy path, video, mixing, pitch change or network access. Input opens refuse
 external references; output opens allow only the staging file, including the faststart pass.
 Corrupt or encrypted packets, invalid sample layouts, discontinuities and more than six hours
-of decoded samples fail. The container duration is advisory: audio is never invented or cut to
+fail. The container duration is advisory: audio is never invented or cut to
 match it. Cancellation is checked during input, decoding, encoding, writing and finalization.
 
 **Timing.** Negative AAC priming timestamps are preserved, and `use_editlist=1` maps the first
 audible source sample to time zero without shifting the origin. The movie timescale is also
 48 kHz, which avoids millisecond rounding in the edit list. Packet durations cut the last
 encoder padding. `frames` counts audible 48 kHz frames without priming and padding.
-
-A successful result has nonzero packets, bytes and frames, `complete=1`, 48 kHz stereo, at most
-six hours of frames, and a byte count equal to the closed staging file and within the limit.
 
 **Ownership.** The caller creates an empty regular staging file in an exclusive private
 directory. The companion never publishes or deletes it, and after an error the caller discards
@@ -52,8 +48,7 @@ cancellation. Setting the owner's flag still cancels all operations that borrow 
 receives only a callback and an opaque context, never a writable flag.
 
 A conversion that is stopped, for example because the song left the window, therefore leaves the
-Host serving. The tests of ear audio, probing, scanning, remux, cast mux, live TS, L1 and the
-self-test check that the borrowed flag stays false.
+Host serving. The tests of every operation check that the borrowed flag stays false.
 
 ## Checks
 
@@ -71,13 +66,10 @@ npm run test:ear-companion
 On Windows use the native MSVC environment, absolute native DLL paths, the matching private
 libav DLLs and PowerShell assignments instead of `export`.
 
-`test:ear-companion` writes synthetic FLAC files with Node alone (verbatim subframes with CRCs:
-24-bit/96 kHz stereo, 16-bit/44.1 kHz stereo, 5.1, a tail that is not a whole millisecond, and
-damaged files), exports their directory as `BILIKARA_TEST_EAR_FIXTURES` and runs its ignored
-native tests by exact name. Each must report one passed test; a missing or invalid companion
-fails, and nothing is skipped. Linux CI runs it in the companion suite. For single manual runs
-create the files with `node media-libav/fixture_audio.mjs ABSOLUTE_DIRECTORY` and set the variable
-yourself.
+`test:ear-companion` writes synthetic FLAC files with Node alone and runs its ignored native tests
+by exact name. A missing or invalid companion fails, and nothing is skipped. For single manual runs
+create the files with `node media-libav/fixture_audio.mjs ABSOLUTE_DIRECTORY` and set
+`BILIKARA_TEST_EAR_FIXTURES` to that directory.
 
 The alignment test decodes the source independently with Claxon, resamples its band-limited
 markers and correlates them with the decoded AAC after edit-list handling. The offset must be at

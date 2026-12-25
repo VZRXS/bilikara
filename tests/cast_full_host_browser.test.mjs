@@ -1,4 +1,4 @@
-// P9: R1 T6 real-media scenarios use next media_output + ordered player_control_command ACKs.
+// Real-media scenarios with media_output and ordered player_control_command ACKs.
 // Whole production Host page: only HTTP responses are simulated. Media uses
 // real decoding, Range requests, renderPlayer, Web Audio and split-player seek.
 import assert from 'node:assert/strict';

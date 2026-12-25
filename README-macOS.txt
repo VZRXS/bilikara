@@ -11,12 +11,13 @@ bilikara-desktop.app
 许可证、第三方源码和说明集中在内嵌 bilikara-backend.app 的 Contents/Resources/license/ 中；
 压缩包外层的 license/ 是指向该目录的相对链接，方便直接阅读。
 
-从 Preview 2 升级时，替换完整 App，保留 ~/Library/Application Support/bilikara/。
-这个文件夹包含歌单和设置，不只是 WebView 缓存。
-从 Preview 1 及更早版本升级时，先关闭旧软件并保留备份。
-首次打开新版，检测到旧数据后会询问是否导入；核对来源后点击“导入”。
-没有检测到时可正常启动，也可选择其他路径。
-已经打开过新版，或旧安装位于其他目录时，关闭软件后，
+从 v0.8.0-preview.2 及之后的版本升级时，替换完整 App，
+保留 ~/Library/Application Support/bilikara/。
+这个文件夹包含歌单和设置，不只是 WebView 缓存。替换前请先备份。
+从 v0.8.0-preview.1 及更早版本升级时，先关闭旧软件并保留备份。
+首次打开新版，检测到旧数据后会询问是否导入；核对来源后点击“导入”，
+来源不正确时点击“选择其他路径”。没有检测到时不会询问，直接启动。
+没有检测到、已经打开过新版，或旧安装位于其他目录时，关闭软件后，
 在完整解压目录中双击“导入旧数据.command”（与 bilikara-desktop.app 放在一起）。
 在窗口中确认来源，或选择旧版 runtime / data 文件夹；无需编辑脚本或输入命令。
 若新版已有数据，工具会另行确认，完整备份后替换，两份记录不会合并。

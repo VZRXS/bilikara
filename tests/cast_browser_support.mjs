@@ -1,4 +1,4 @@
-// P9: R1 T6/T8 scenarios run against next's production Manage DOM and modules.
+// Scenarios for the production DOM and modules of the device dialog.
 // HTTP and native-window boundaries are fixtures; no receiver qualification.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';

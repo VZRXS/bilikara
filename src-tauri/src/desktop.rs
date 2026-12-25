@@ -11,7 +11,7 @@ fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
-// R1 T8: cast samples ship as package resources, never in the embedded frontend.
+// Cast samples ship as package resources, never in the embedded frontend.
 #[test]
 #[cfg(feature = "custom-protocol")]
 fn desktop_shell_embedded_assets_exclude_native_cast_samples() {

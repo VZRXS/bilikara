@@ -103,12 +103,9 @@ BILIKARA_TEST_ANDROID_NDK=/absolute/sdk/ndk/27.0.12077973 BILIKARA_TEST_ANDROID_
   BILIKARA_TEST_ANDROID_SOURCE_KIT=/absolute/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip npm run test:android-apk
 ```
 
-The verifier reads the final ZIP and refuses path traversal, links, duplicates, excessive content,
-other ABIs or native libraries, and an embedded or mismatched kit. With the pinned NDK it checks the
-architecture, 16 KiB LOAD alignment and dependencies of the seven libraries, that the Rust shell does not
-link libav, and that the companion keeps its exports. It compares the packaged licenses and build facts,
-and in the kit the FFmpeg digest and the DSP source inventory. The APK signature and ZIP alignment are
-checked separately with the Android build-tools. None of this shows that the app runs on a phone.
+The verifier checks the libraries with their dependencies and alignment, the licenses and build facts, and
+the sources in the kit. The APK signature and ZIP alignment are checked separately with the Android
+build-tools. None of this shows that the app runs on a phone.
 
 The repository's `docs/android-libav.md` describes the output, the Gradle integration and the runtime
 behavior in detail.

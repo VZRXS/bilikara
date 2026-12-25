@@ -47,7 +47,7 @@ test('P1 real native pipeline and isolated Node MediaRenderer',{timeout:180000},
   assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/1 passed/);
 });
 
- test('R1 T4 Range, peer aliases, concurrent GETs, keyframe joins and 15-second write-stall contract',{timeout:300000},async()=>{
+ test('Range, peer aliases, concurrent GETs, keyframe joins and 15-second write-stall contract',{timeout:300000},async()=>{
    // The existing --test build produces both libraries. Local invocations may
    // export only the product path, but T4 must load the sibling fixture exports.
    const product=process.env.BILIKARA_TEST_LIBAV_COMPANION;

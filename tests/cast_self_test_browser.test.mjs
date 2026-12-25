@@ -1,4 +1,4 @@
-// P9: R1 T8 checks mapped to a Manage device-row opener; production row integration is in cast_browser.
+// The compatibility test behind the opener of a device row; the row itself is covered in cast_browser.
 import assert from 'node:assert/strict';
 import { readFileSync, mkdirSync } from 'node:fs';
 import test from 'node:test';
