@@ -7,6 +7,7 @@ import {chromium,webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment,waitFor} from './native_host_support.mjs';
+import {atRest,inputSeen,watchInput} from './browser/input.mjs';
 
 let binary;
 before(async()=>{if(process.platform==='linux')binary=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
@@ -180,7 +181,7 @@ for(const engine of [chromium,webkit])for(const client of ['android','ios','remo
         // Restore alphabet navigation when repeating at another size.
         const back=page.locator('[data-d1-browse-back]:visible');
         for(let i=0;i<2&&await back.count();i++)await back.click();
-        await page.locator('[data-letter="A"]:visible').click();samples.push(await capture(`${kind}-tags`));
+        await atRest(page);await page.locator('[data-letter="A"]:visible').click();samples.push(await capture(`${kind}-tags`));
         await page.locator('[data-d1-browse-tags]:visible .tag-browser-tag').first().click();samples.push(await capture(`${kind}-results`));
       }
       await request('sources');
@@ -455,7 +456,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} iOS source pages an
   await page.context().route('**/api/d1/**',route=>route.fulfill({json:{ok:true,data:{tags:Array.from({length:100},(_,i)=>({tag:`A 标题 ${i+1}`,count:1})),items:[],has_more:false}}}));
   await page.locator('[data-request-back]:visible').click();
   await page.locator('[data-request-view="discover"]').click();await page.locator('[data-discover-mode="name"]').click();
-  await page.locator('[data-letter="A"]').click();
+  await atRest(page);await page.locator('[data-letter="A"]').click();
   await page.waitForFunction(()=>document.querySelectorAll('.tag-browser-tags .tag-browser-tag').length>12);
   const geometry=await page.locator('.tag-browser-tags:visible').evaluate(n=>{
     const frame=n.closest('.android-result-frame'),port=n.closest('.result-page-viewport');
@@ -527,7 +528,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote catalog load
 
   await page.locator('[data-remote-discover-mode="artist"]').click();
   const artist=page.locator('#remote-discover-artist-panel');
-  await artist.locator('[data-letter="Y"]').click();
+  await atRest(page);await artist.locator('[data-letter="Y"]').click();
   await page.waitForFunction(()=>state.d1BrowseModes.artist.loading);
   assert.match(await artist.locator('[data-d1-browse-tags]').innerText(),/正在读取浏览索引/);
   assert.equal(await artist.locator('[data-d1-browse-back]').isEnabled(),true);
@@ -602,7 +603,7 @@ for(const client of ['desktop','android','remote'])test(`${client} Back from a n
     if(remote){activateRemoteRequestView('discover');activateRemoteDiscoverMode('name');}
     else{activateHostWorkspace('request');activateRequestSubview('discover');activateDiscoverMode('name');}
   },remote);
-  await panel.locator('[data-letter="A"]').click();
+  await atRest(page);await panel.locator('[data-letter="A"]').click();
   await panel.locator('.tag-browser-tag').first().waitFor();
   const shown=()=>panel.evaluate(n=>[...n.querySelectorAll('.tag-browser-tag')].filter(b=>b.getClientRects().length).map(b=>b.dataset.tag));
   if(client!=='desktop'){
@@ -630,7 +631,8 @@ for(const client of ['desktop','android','remote'])test(`${client} Back from a n
     await panel.locator('[data-d1-browse-query]').press('Enter');
   };
   await search('7');
-  await page.waitForFunction(()=>[...document.querySelectorAll('.tag-browser-tag')].filter(n=>n.getClientRects().length).every(n=>n.dataset.tag.endsWith('7')));
+  // The answer, not the moment before it in which no name stands there.
+  await page.waitForFunction(()=>{const names=[...document.querySelectorAll('.tag-browser-tag')].filter(n=>n.getClientRects().length);return names.length>0&&names.every(n=>n.dataset.tag.endsWith('7'));});
   const filtered=await shown(),label=(await bar()).label;
   await panel.locator(`[data-tag="${filtered[0]}"]`).click();
   await panel.locator('[data-d1-browse-results] .search-result-item').first().waitFor();
@@ -649,7 +651,8 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Host browsing drops
     async reply(value=data){await route.fulfill({json:{ok:true,data:value}});resolve();},
     async fail(){await route.fulfill({status:503,json:{ok:false,error:'Fixture catalog failed'}});resolve();},
   }));
-  const read=index=>waitFor(()=>pending[index],`browse read ${index}`);
+  await watchInput(page);
+  const read=index=>waitFor(()=>pending[index],`browse read ${index}`).catch(async error=>{throw Error(`${error.message}: ${await inputSeen(page)}`);});
   await page.context().route('**/api/d1/**',route=>hold(route));
   const empty={items:[],tags:[],has_more:false,next_offset:0,matched_count:0};
   await page.locator('[data-host-workspace="request"]').click();
@@ -664,7 +667,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Host browsing drops
   await page.locator('[data-discover-mode="name"]').click();
   const names=page.locator('#request-discover-name'),songs=names.locator('[data-d1-browse-results]');
   const letter=value=>names.locator(`[data-letter="${value}"]`),tag=value=>names.locator(`[data-tag="${value}"]`);
-  await letter('A').click();await read(1);
+  await atRest(page);await letter('A').click();await read(1);
   await pending[1].reply({...empty,tags:[{tag:'Alpha',count:1}]});await tag('Alpha').waitFor();
   await letter('B').click();await read(2);await pending[2].fail();
   await page.waitForFunction(()=>!state.d1BrowseLoading);
@@ -1269,11 +1272,13 @@ for(const client of ['desktop','remote'])test(`${client} categories and names sa
   await page.locator(client==='desktop'?'[data-request-view="discover"]':'[data-remote-request-view="discover"]').click();
   const text=await page.evaluate(()=>({failed:t('search.loadFailed')+t('search.retry'),songs:t('search.sharedNoResults'),names:t('search.browseNoTags')}));
   const results=page.locator('[data-category-browse-results]:visible'),names=page.locator('[data-d1-browse-tags]:visible');
-  const says=(place,expected)=>waitFor(async()=>(await place.textContent()).trim()===expected,expected);
+  await watchInput(page);
+  const says=(place,expected)=>waitFor(async()=>(await place.textContent()).trim()===expected,expected)
+    .catch(async error=>{throw Error(`${error.message}, not ${await place.textContent()}: ${await inputSeen(page)}`);});
   await page.locator('[data-category-id]:visible').first().click();await says(results,text.failed);
   failing=false;await page.locator('[data-category-id]:visible').nth(1).click();await says(results,text.songs);
   failing=true;await page.locator(client==='desktop'?'[data-discover-mode="name"]':'[data-remote-discover-mode="name"]').click();
-  await page.locator('[data-letter="B"]:visible').click();await says(names,text.failed);
+  await atRest(page);await page.locator('[data-letter="B"]:visible').click();await says(names,text.failed);
   // The Remote shows the letters again after Back.
   failing=false;if(client==='remote')await page.locator('[data-d1-browse-back]:visible').click();
   await page.locator('[data-letter="C"]:visible').click();await says(names,text.names);

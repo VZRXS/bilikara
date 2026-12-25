@@ -50,6 +50,7 @@ import {chromium, webkit} from 'playwright';
 import {root, runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {HttpClient, RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {historySettled} from './remote_history_support.mjs';
 
 const linux = process.platform === 'linux';
 const START_DELAY_MS = 300;
@@ -674,6 +675,7 @@ for (const engine of [chromium, webkit]) {
       await remote.locator('#ear-monitor-track').selectOption('p2_instrumental');
       await remote.waitForFunction(() => remoteEarMonitorModel.selectedTrackId === 'p2_instrumental', null, {timeout: 5000});
       const saved = await model(remote);
+      await historySettled(remote);
       await remote.reload();
       await remote.waitForFunction(() => typeof state !== 'undefined' && state.data && !state.remoteIdentityChecking);
       await remote.locator('#remote-identity-modal').waitFor({state: 'hidden'});

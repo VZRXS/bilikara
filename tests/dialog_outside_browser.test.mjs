@@ -9,6 +9,7 @@ import {chromium} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {historySettled} from './remote_history_support.mjs';
 
 const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
 const skip = process.platform !== 'linux' && !alphaBinary && 'Set BILIKARA_TEST_NATIVE_ALPHA_BINARY outside Linux';
@@ -65,6 +66,7 @@ async function check(t, host, browser, url, platform, viewport, list) {
   });
   const page = await context.newPage(), open = [];
   const load = async () => {
+    if (platform === 'remote' && page.url() !== 'about:blank') await historySettled(page);
     await page.goto(host.base + url);
     await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
     const name = page.locator('#remote-identity-input');

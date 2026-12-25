@@ -260,11 +260,11 @@ mod cast_sample_tests {
         stage_cast_samples(root, destination.path()).unwrap();
         let samples = destination.path().join("cast-samples");
         let bytes = fs::read(samples.join("sample-b.ts")).unwrap();
-        assert_eq!(bytes.len(), 12_079_564);
+        assert_eq!(bytes.len(), 12_830_436);
         let hash = format!("{:x}", Sha256::digest(&bytes));
         assert_eq!(
             hash,
-            "8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3"
+            "52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b"
         );
         assert!(
             fs::read_to_string(samples.join("SOURCE.md"))

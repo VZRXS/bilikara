@@ -13,6 +13,7 @@ import {root} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha,buildNativeHost} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment, waitFor} from './native_host_support.mjs';
+import {atRest} from './browser/input.mjs';
 
 let alpha,desktopHost;
 const nativePhoneAvailable = process.platform === 'linux' || Boolean(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
@@ -755,7 +756,7 @@ async function openRequestMode(page,remote,view,mode) {
     if(!await primary.isVisible())await page.locator(remote?'#remote-request-secondary-back':'#android-request-tabs [data-request-back]').click();
     await primary.click();
   }
-  await modeButton.click();
+  await modeButton.click();await atRest(page);
 }
 
 for(const engine of [chromium,webkit])test(`${engine.name()} touch Host gates hover and keeps the QR action accessible`, {timeout:90000,skip:process.platform!=='linux'}, async t=>{
@@ -842,7 +843,7 @@ for (const engine of [chromium,webkit]) test(`${engine.name()} Android phone kee
   }
   await go(page,'request');await page.locator('[data-request-view="discover"]').click();
   for(const mode of ['name','artist']) {
-    await page.locator(`[data-discover-mode="${mode}"]`).click();
+    await page.locator(`[data-discover-mode="${mode}"]`).click();await atRest(page);
     const view=page.locator(`#request-discover-${mode}`);
     await view.locator('[data-letter="A"]').click();
     assert.equal(await view.locator('[data-d1-browse-alphabet]').isVisible(),false);
@@ -1324,7 +1325,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} Request search f
   await page.locator('#android-request-tabs [data-request-back]').click();
   await page.locator('[data-request-view="discover"]').click();
   for(const kind of ['name','artist']) {
-    await page.locator(`[data-discover-mode="${kind}"]`).click();
+    await page.locator(`[data-discover-mode="${kind}"]`).click();await atRest(page);
     await page.locator(`#request-discover-${kind} [data-letter="A"]`).click();
     for(const [width,height] of [[393,844],[844,393],[1024,768],[1180,820]]) {
       await page.setViewportSize({width,height});
@@ -1371,7 +1372,7 @@ test('Android search and discovery use Remote result pages, swipe, exact jumps a
     const q=new URL(route.request().url()),tag=q.searchParams.get('tag'),offset=Number(q.searchParams.get('offset')||0),limit=Number(q.searchParams.get('limit')||100);
     return route.fulfill({json:{ok:true,data:{tags:tag?[]:tags,items:tag?items.slice(offset,offset+limit):[],matched_count:tag?120:25,has_more:tag&&offset+limit<120,next_offset:Math.min(120,offset+limit)}}});
   });
-  await page.locator('[data-discover-mode="artist"]').click();await page.locator('#request-discover-artist [data-letter="A"]').click();
+  await page.locator('[data-discover-mode="artist"]').click();await atRest(page);await page.locator('#request-discover-artist [data-letter="A"]').click();
   const tagGrid=page.locator('#request-discover-artist [data-d1-browse-tags]');await tagGrid.locator('button').first().waitFor();
   const tagsFrame=tagGrid.locator('..').locator('..'),tagPageSize=await assertFittedBrowsePage(tagGrid,tagsFrame.locator('.result-page-viewport'),'button');
   await tagsFrame.locator('[data-page-action="next"]').click();assert.equal(await tagGrid.locator('button').first().getAttribute('data-tag'),`Artist ${tagPageSize+1}`);

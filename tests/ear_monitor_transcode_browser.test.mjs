@@ -170,13 +170,15 @@ async function openRemote(t, browser, host, engineName) {
 // worklet loads from a blob: URL. The Remote page itself keeps the product CSP and its page-error checks.
 // Serve the PCM reference over HTTP. WebKit's media process can read the
 // byte ranges directly, without retaining a page-owned Blob URL across captures.
-async function serveReference(t) {
+// The page that plays it comes from the same server: WebKit silences a foreign
+// source for good when the graph asks before the CORS answer has been read.
+async function openReference(t, browser) {
   const server = http.createServer((req, res) => {
+    if (req.url === '/') return res.writeHead(200, {'Content-Type': 'text/html'}).end('<!doctype html><title>W2 reference</title><p>reference</p>');
     const total = referenceWav.length;
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     const start = range ? Number(range[1]) : 0;
     const end = range?.[2] ? Math.min(Number(range[2]), total - 1) : total - 1;
-    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Accept-Ranges', 'bytes');
     if (start > end) {
       res.writeHead(416, {'Content-Range': `bytes */${total}`});
@@ -191,7 +193,12 @@ async function serveReference(t) {
     server.close(resolve);
     server.closeAllConnections();
   }));
-  return `http://127.0.0.1:${server.address().port}/reference.wav`;
+  const context = await browser.newContext({viewport: {width: 390, height: 844}});
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.locator('p').click(); // user activation for media playback in every engine
+  return page;
 }
 
 async function openMeter(t, browser, remote, host) {
@@ -314,17 +321,17 @@ registerProcessor('w2-capture', W2Capture);`;
 // element loads (Playwright WebKit never advances an element routed after loading). Every 15 ms the main thread pairs
 // the element's currentTime with the render clock (context.currentTime): in headless Chromium they track at slope 1.0000
 // with ~0.2 ms residual, while getOutputTimestamp drifts by several percent. The capture latency is common to all sources.
-async function capture(page, source, referenceUrl) {
-  return page.evaluate(async ({source, referenceUrl, seconds, worklet}) => {
+async function capture(page, source, served = false) {
+  return page.evaluate(async ({source, served, seconds, worklet}) => {
     // Every asynchronous stage has its own deadline, so a stalled engine names the stage instead of the test timeout.
     const within = (promise, limit, stage) => Promise.race([promise, new Promise((_, reject) =>
       setTimeout(() => reject(Error(`${stage} timed out after ${limit} ms (${source})`)), limit))]);
     // Chromium can play a same-origin reference Blob directly. WebKit uses
     // real HTTP byte ranges to keep the independent media process supplied.
-    const blobUrl = source === 'reference' && !referenceUrl
+    const blobUrl = source === 'reference' && !served
       ? URL.createObjectURL(await (await fetch('/__w2/reference.wav')).blob())
       : null;
-    const url = source === 'reference' ? (blobUrl ?? referenceUrl) : source;
+    const url = source === 'reference' ? (blobUrl ?? '/reference.wav') : source;
     const context = new AudioContext({sampleRate: 48000});
     const module = URL.createObjectURL(new Blob([worklet], {type: 'text/javascript'}));
     await within(context.audioWorklet.addModule(module), 10000, 'worklet load');
@@ -332,7 +339,6 @@ async function capture(page, source, referenceUrl) {
     await within(context.resume(), 5000, 'context resume');
     const element = new Audio();
     element.preload = 'auto';
-    if (source === 'reference' && referenceUrl) element.crossOrigin = 'anonymous';
     const input = context.createMediaElementSource(element);
     element.src = url;
     await within(new Promise((resolve, reject) => {
@@ -353,7 +359,7 @@ async function capture(page, source, referenceUrl) {
     const captured = await within(new Promise(resolve => { node.port.onmessage = event => resolve(event.data); node.port.postMessage('flush'); }), 5000, 'capture flush');
     input.disconnect(); node.disconnect();
     // What a silent capture needs for an explanation: did the graph get a source at all, and how far did the element play.
-    const state = {frames: captured.samples.length, absent: captured.absent, sound: captured.sound, time: element.currentTime, ready: element.readyState, network: element.networkState, error: element.error?.code ?? null, crossOrigin: element.crossOrigin};
+    const state = {frames: captured.samples.length, absent: captured.absent, sound: captured.sound, time: element.currentTime, ready: element.readyState, network: element.networkState, error: element.error?.code ?? null};
     const duration = element.duration, sampleRate = context.sampleRate;
     await within(context.close(), 5000, 'context close');
     if (blobUrl) URL.revokeObjectURL(blobUrl);
@@ -361,7 +367,7 @@ async function capture(page, source, referenceUrl) {
     let text = '';
     for (let i = 0; i < view.length; i += 0x8000) text += String.fromCharCode(...view.subarray(i, i + 0x8000));
     return {pcm: btoa(text), start: captured.start, marks, duration, sampleRate, state};
-  }, {source, referenceUrl, seconds: PLAY_SECONDS, worklet: CAPTURE_WORKLET});
+  }, {source, served, seconds: PLAY_SECONDS, worklet: CAPTURE_WORKLET});
 }
 
 const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor(sorted.length / 2)]; };
@@ -636,9 +642,9 @@ for (const engine of [chromium, webkit]) {
         `AAC control decoded duration ${decodedAac.duration} s`);
 
       // 5b. Media-element playback (the Remote engine's path) through MediaElementAudioSourceNode.
-      const referenceUrl = engineName === 'webkit' ? await serveReference(t) : null;
-      const played = [await capture(flacMeter, 'reference', referenceUrl), await capture(flacMeter, ready.track.url),
-        await capture(aacMeter, 'reference', referenceUrl), await capture(aacMeter, plain.track.url)];
+      const served = engineName === 'webkit', reference = served ? await openReference(t, browser) : null;
+      const played = [await capture(reference ?? flacMeter, 'reference', served), await capture(flacMeter, ready.track.url),
+        await capture(reference ?? aacMeter, 'reference', served), await capture(aacMeter, plain.track.url)];
       const playedLabels = ['reference (FLAC Host)', 'transcoded', 'reference (AAC Host)', 'ordinary AAC'].map(label => `${engineName} played ${label}`);
       if (engineName === 'chromium') {
         // Every marker, relative to the same page's PCM reference: transcoded within 5 ms of the reference (untrimmed

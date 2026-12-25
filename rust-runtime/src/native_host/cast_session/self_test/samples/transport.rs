@@ -87,7 +87,7 @@ pub(super) fn index(bytes: &[u8]) -> Result<Vec<Unit>, ()> {
     // Exact asset contract prevents a partial final frame, missing keyframe,
     // altered topology or truncated stream from entering the producer.
     if units.len() != 600
-        || units.iter().filter(|u| u.key).count() != 40
+        || units.iter().filter(|u| u.key).count() != 20
         || !units[0].key
         || !verified(bytes)
     {
@@ -105,7 +105,7 @@ pub(super) async fn produce(
         .start(CastStart {
             source_start_us: 0,
             timestamp_origin_us: 0,
-            profile: 77,
+            profile: 100,
             level: 40,
             width: 1920,
             height: 1080,
@@ -135,7 +135,7 @@ mod tests {
     fn pinned_ts_index_covers_every_byte_and_all_keyframes() {
         let units = index(BYTES).unwrap();
         assert_eq!(units.len(), 600);
-        assert_eq!(units.iter().filter(|u| u.key).count(), 40);
+        assert_eq!(units.iter().filter(|u| u.key).count(), 20);
         assert_eq!(units[0].offset, 0);
         assert_eq!(units[599].time_us, 19_966_666);
         let mut total = 0;

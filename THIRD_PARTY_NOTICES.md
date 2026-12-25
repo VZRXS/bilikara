@@ -483,23 +483,20 @@ and bounded retention from bilikara-next `7750dca`, `native_host/purek/trace.rs`
 including `0870f2b` (MIT, Copyright (c) 2026 bilikara contributors).
 See that directory's `NOTICE.md` and the repository's `LICENSE`.
 
-## DLNA self-test sample B
+## Cast test clip (sample B)
 
-The bundled `cast-samples/sample-b.ts` is a synthetic test pattern and generated
-tones, with no third-party footage, music or artwork. It is encoded with the
-parameters of Kirakara-Show's cast profile (1080p30 H.264 CBR without B-frames,
-AAC 48 kHz stereo); only those numeric parameters were taken from
-`Kirakara-Show/apps/show_host/cast/`, not its code or media. Its adjacent
+The bundled `cast-samples/sample-b.ts` is a synthetic test pattern with generated tones, in the coding of this
+project's own composited casts, without third-party footage, music or artwork. Its adjacent
 `SOURCE.md` (`resources/cast-samples/SOURCE.md` in the repository) records the
 inputs, generation command, tool versions and pinned checksum. These files
 reside in `_internal/cast-samples/` on Windows/Linux, in the backend app's
-`Contents/Resources/cast-samples/` on macOS, and, unless a build sets
+`Contents/Resources/cast-samples/` on macOS, in `cast-samples/` of the iOS app and, unless a build sets
 `bilikara.includeCastSamples=false`, as uncompressed `cast-samples/` assets in
 the Android APK.
 
-FFmpeg 7.1.1 with libx264 (GPL-2.0-or-later) was used only for offline asset
+FFmpeg 4.4.2 with libx264 (GPL-2.0-or-later) was used only for offline asset
 generation; those encoder binaries are not bundled or invoked by the product.
-Source Code Pro Bold (SIL OFL 1.1) supplied the rendered text; only glyph pixels,
+Liberation Mono Bold (SIL OFL 1.1) supplied the rendered text; only glyph pixels,
 not the font software, are included in the clip. The shipped libav libraries
 retain their separately documented LGPL build and compliance materials below.
 

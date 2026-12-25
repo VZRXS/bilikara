@@ -10,6 +10,7 @@ import { root, runNative } from './desktop_construction_support.mjs';
 import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
 import { RunningHost, isolatedEnvironment, removeAfterHosts } from './native_host_support.mjs';
 import { watchStateReload } from './browser_state_reload.mjs';
+import { atRest, inputSeen, watchInput } from './browser/input.mjs';
 
 const require = createRequire(import.meta.url);
 const ratingDialog = require('./browser/remote_rating_dialog.cjs');
@@ -1685,8 +1686,10 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await page.evaluate(() => {
         globalThis.firstMarkerPainted = false;
         if (globalThis.observeFirstMarker) document.removeEventListener('dragover', observeFirstMarker);
-        globalThis.observeFirstMarker = () => {
+        globalThis.dragSteps = [];
+        globalThis.observeFirstMarker = event => {
           const node = document.querySelector('#session-user-list .session-user-badge');
+          dragSteps.push([event.clientX, event.clientY, node.className, document.getAnimations().map(animation => animation.effect?.target?.id || animation.effect?.target?.className)]);
           if (!node.classList.contains('drop-before')) return;
           const box = node.getBoundingClientRect(), marker = getComputedStyle(node, '::before');
           const x = box.left + Number.parseFloat(marker.left) + 2, y = box.top + box.height / 2;
@@ -1707,8 +1710,11 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       }
       // Selection reserves the numbered/checkbox region for clicks. Start the
       // actual HTML drag on the name, retaining the first-edge marker check.
+      // The browser reports the pointer over the target only once or twice, so the
+      // roster has to be in its place by then.
+      await page.evaluate(async () => { await Promise.allSettled(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished)); });
       await source.locator('.session-user-name').dragTo(first, { targetPosition: { x: 2, y: 18 } });
-      assert.equal(await page.evaluate(() => firstMarkerPainted), true, `${mode || 'normal'} first marker is actually painted during HTML dragging`);
+      assert.equal(await page.evaluate(() => firstMarkerPainted), true, `${mode || 'normal'} first marker is actually painted during HTML dragging ${JSON.stringify(await page.evaluate(() => dragSteps))}`);
       await page.waitForFunction(id => state.sessionUserEditor.entries[0].id === id && !state.sessionUserEditor.busy, sourceId);
       assert.equal((await host.api('/api/state')).session_user_entries[0].id, sourceId, 'Actual HTML drop reaches the native atomic reorder');
     }
@@ -2491,9 +2497,12 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       return { enabled, highlighted, staysHighlighted, clearsOutside, released: editor.trash.disabled };
     });
     assert.deepEqual(drag, { enabled: true, highlighted: true, staysHighlighted: true, clearsOutside: true, released: true });
+    // The list still moves up by half a tag while the page opens: a press on its way can end beside the tag.
+    await atRest(page);
+    await watchInput(page);
     await page.locator('.session-user-badge').dragTo(page.locator('.session-user-trash-slot'));
     await page.waitForFunction(() => !state.sessionUserEditor.busy);
-    assert.deepEqual((await host.api('/api/state')).session_users, [], 'Actual native drag/drop deletes only on drop');
+    assert.deepEqual((await host.api('/api/state')).session_users, [], `Actual native drag/drop deletes only on drop: ${await inputSeen(page)}`);
     assert.equal(await page.evaluate(() => Boolean(state.sessionUserEditor.drag)), false);
   });
 }

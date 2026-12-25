@@ -147,7 +147,7 @@ test('APK sample B is required by default; the exact A4 Gradle property permits 
   assert.throws(() => verifySample(zipReader(zip({ 'assets/cast/sample-b.ts': 'corrupt' })), false), /SHA-256 mismatch/);
   assert.throws(() => verifySample(zipReader(zip({ 'assets/a/sample-b.ts': 'a', 'assets/b/sample-b.ts': 'b' }))), /Duplicate/);
   const runtime = readFileSync(path.join(root, 'rust-runtime/src/native_host/cast_session/self_test/samples.rs'), 'utf8');
-  assert.match(runtime, /8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3/);
+  assert.match(runtime, /52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b/);
 });
 
 test('licenses, pinned source notices and rebuild materials reject missing or corrupt corresponding source', t => {

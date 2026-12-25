@@ -667,8 +667,14 @@ fn fault_http500_timeout_and_deep_xml_are_distinct_and_all_attempt_cleanup() {
             None,
         ),
     ] {
+        // Only a reply that comes too late needs a short limit. A slow machine would miss
+        // it with the others as well.
+        let mut client = client();
+        if cause == ErrorCode::Timeout {
+            client.timeout = Duration::from_millis(250);
+        }
         let fixture = Fixture::start(vec![device("uuid:fixture", false), reply, authorized()]);
-        let operation = connect(&client(), &fixture);
+        let operation = connect(&client, &fixture);
         let error = operation.result.unwrap_err();
         assert_eq!(error.code, expected);
         assert_eq!(error.cause.code, cause);

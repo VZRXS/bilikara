@@ -10,6 +10,7 @@ import visibleBounds from './browser/playback_visible_bounds.cjs';
 import {root,runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
+import {historySettled} from './remote_history_support.mjs';
 
 for (const variant of ['morph','slide']) test(`real Remote first-use and ${variant} sheet gestures`,{timeout:100000},async()=>{
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-sheet-'));
@@ -410,6 +411,7 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     await cdp.detach();
     assert.deepEqual(commands,[],'Hints and gestures never invoke playback commands');
     // Receipt survives a document reload; landscape does not redisplay it.
+    await historySettled(remote);
     await remote.reload();await dock.waitFor({state:'visible'});
     await remote.locator('#remote-identity-modal').waitFor({state:'hidden'});
     await openByClick();await delay(950);assert.equal(await menu.isVisible(),false);await closeByClick();

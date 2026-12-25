@@ -7,6 +7,7 @@ const {createInterface} = require('node:readline');
 const {createServer} = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {atRest} = require('./input.mjs');
 // Offline UI regression against the release backend, including installed assets.
 // NODE_PATH=<Playwright modules> node tests/browser/native_catalog_ui.cjs EXE OUTPUT [STATIC]
 // BILIKARA_TEST_LIBAV_COMPANION is needed only for a build-tree EXE.
@@ -581,7 +582,7 @@ const notes=path.resolve(output);
     const panel=remote.locator(`#remote-discover-${kind}-panel`);
     const back=panel.locator('[data-d1-browse-back]');
     if(await back.isVisible())await back.click();
-    await panel.locator('[data-letter="A"]').click();
+    await atRest(remote);await panel.locator('[data-letter="A"]').click();
     await panel.locator('[data-tag="Artist 0"]').click();
     const selector=`#remote-discover-${kind}-panel [data-d1-browse-results]`;
     const results=remote.locator(selector),pager=results.locator('..').locator('+ .result-pager');
@@ -1042,7 +1043,7 @@ const notes=path.resolve(output);
     await host.locator(`[data-discover-mode="${kind}"]`).click();
     const panel=host.locator(`#request-discover-${kind}`);
     assert.equal(await panel.locator('.browse-search-form:visible').count(),0,'Letter root has no nonfunctional search button');
-    await panel.locator('[data-letter="A"]').click();await panel.locator('[data-tag="Artist 0"]').waitFor();
+    await atRest(host);await panel.locator('[data-letter="A"]').click();await panel.locator('[data-tag="Artist 0"]').waitFor();
     const form=panel.locator('.browse-search-form');
     await draft(form,()=>renderD1BrowseView());
     await form.locator('..').locator('.browse-search-cancel').click();await form.locator('input').fill('Artist 39');

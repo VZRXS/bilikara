@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 mod transport;
 
 pub(super) const SAMPLE_HASH: &str =
-    "8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3";
-const SAMPLE_BYTES: usize = 12_079_564;
+    "52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b";
+const SAMPLE_BYTES: usize = 12_830_436;
 pub(in crate::native_host::cast_session) fn read_uniform(
     context: &HostContext,
     lease: &Result<Option<crate::cast_samples::SampleLease>, SkipReason>,
@@ -267,9 +267,9 @@ pub(in crate::native_host::cast_session) async fn prepare(
             (
                 Source::Uniform(bytes.into()),
                 CastSummary {
-                    packets: 64253,
+                    packets: 68247,
                     bytes: SAMPLE_BYTES as u64,
-                    profile: 77,
+                    profile: 100,
                     level: 40,
                     width: 1920,
                     height: 1080,
@@ -277,7 +277,7 @@ pub(in crate::native_host::cast_session) async fn prepare(
                     audio_transcoded: false,
                     source_start_us: 0,
                     duration_us: 20_021_000,
-                    gop_us: Some(500_000),
+                    gop_us: Some(1_000_000),
                 },
                 Some(30_000),
             )

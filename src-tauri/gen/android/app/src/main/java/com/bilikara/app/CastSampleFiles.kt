@@ -12,7 +12,7 @@ internal class CastSampleFiles(
   private val openOutput: (File) -> java.io.OutputStream = { it.outputStream() }
 ) {
   companion object {
-    const val BYTES = 12079564L
+    const val BYTES = 12830436L
     const val READY = 0
     const val NOT_INTEGRATED = 1
     const val NO_SPACE = 2

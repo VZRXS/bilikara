@@ -10,6 +10,7 @@ import {chromium} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {historySettled} from './remote_history_support.mjs';
 
 const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY;
 const skip = process.platform !== 'linux' && !alphaBinary && 'Set BILIKARA_TEST_NATIVE_ALPHA_BINARY outside Linux';
@@ -134,6 +135,7 @@ test('Remote volume offers a slider or four 44px buttons, and keeps the choice o
   assert.ok(slider.steps.every(b => b.w === undefined), 'the slider display has no buttons beside the slider');
   assert.ok(slider.slider.w >= 180 && inOrder([slider.mute, slider.slider, slider.value]), JSON.stringify(slider));
   assert.equal(slider.help, await page.evaluate(() => t('player.volumeBoostHelp')));
+  await historySettled(page);
   await page.reload();
   await page.waitForFunction(() => document.querySelector('#remote-volume-panel .volume-control'));
   assert.equal(await display(page), 'slider', 'the choice survives a reload');

@@ -12,7 +12,7 @@ const iconDirectory = 'src-tauri/icons/ios';
 const assetDirectory = 'src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset';
 const sourceFile = 'static/pic/icon.png';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const sampleHash = '8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3';
+const sampleHash = '52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b';
 const castSampleFiles = ['sample-b.ts', 'SOURCE.md'];
 // The same texts that the desktop packages carry in their license folder.
 const licenseFiles = ['LICENSE', 'NOTICE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md',
@@ -88,7 +88,7 @@ export function prepareIosBranding(root = repository) {
 
 export function verifyIosCastSamples(directory = path.join(repository, 'resources/cast-samples')) {
   const sample = regular(path.join(directory, 'sample-b.ts'));
-  requireBrand(sample.length === 12_079_564 && hash(sample) === sampleHash, 'ios_cast_sample_integrity');
+  requireBrand(sample.length === 12_830_436 && hash(sample) === sampleHash, 'ios_cast_sample_integrity');
   const provenance = regular(path.join(directory, 'SOURCE.md'));
   requireBrand(provenance.length > 0 && provenance.length <= 65536
     && provenance.toString('utf8').includes(sampleHash), 'ios_cast_sample_source');

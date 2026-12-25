@@ -8,6 +8,7 @@ import {root} from './desktop_construction_support.mjs';
 import {buildNativeHost} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
 import {writeR7Seed} from './queue_r7_support.mjs';
+import {historySettled} from './remote_history_support.mjs';
 let executable;
 before(async()=>{executable=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY||await buildNativeHost();},{timeout:300000});
 for(const engine of [chromium,webkit])test(engine.name()+' R7 Host/Remote preserve queue order and refresh rejected snapshots',{timeout:150000},async t=>{
@@ -45,6 +46,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' R7 Host/Remote preser
   await remote.evaluate(async()=>applyStateSnapshot(await apiPost('/api/playlist/move-next',{item_id:'C2'})));
   assert.equal(typeof remoteSent[0].expected_queue_version,'string');
   const after=await host.api('/api/state');assert.deepEqual(after.playlist.map(i=>i.id),['C2','B2','C1','B1','A1','A2']);
+  await historySettled(remote);
   await remote.reload();await remote.waitForFunction(()=>typeof state!=='undefined'&&state.data?.playlist?.[0]?.id==='C2');
   assert.deepEqual((await host.api('/api/state')).playlist.map(i=>i.id),after.playlist.map(i=>i.id));
   // A nonblocking Host confirmation must retain the version shown when opened.

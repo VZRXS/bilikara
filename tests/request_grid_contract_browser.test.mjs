@@ -738,12 +738,13 @@ function g9Probe(card) {
   owner.scrollTop = 0;
   return result;
 }
+// Only the iPhone has this layout. A window of the Android Host without room for two columns keeps the phone layout.
 const g9Pages = ['source-list', 'uid-detail', 'favorites-list', 'favorites-detail', 'search-results', 'name-tags', 'name-results', 'artist-tags', 'artist-results'];
 for (const engine of engines) {
   test(`${engine.name()} 844x393 request pages scroll through one whole-panel owner [B2 G9]`, {skip: !linux, timeout: 360000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
     for (const name of g9Pages) {
-      const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [844, 393], touch: true});
+      const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [844, 393], touch: true, platform: 'ios'});
       await visit(page, pages[name].host);
       const g = await page.evaluate(g9Probe, pages[name].card), label = `${name}: ` + JSON.stringify(g);
       assert.equal(g.owners?.length, 1, `${name}: exactly one overflowing vertical owner, no nesting: ${JSON.stringify(g.owners)}`);
@@ -853,7 +854,7 @@ for (const engine of engines) for (const name of ['uid-detail', 'source-list']) 
 for (const engine of engines) for (const name of ['source-list', 'uid-detail']) {
   test(`${engine.name()} ${name} whole-panel admission is stable across the one-row boundary [B2 G9 R1]`, {skip: !linux, timeout: 360000}, async t => {
     const browser = await engine.launch({headless: true}); t.after(() => browser.close());
-    const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [844, 393], touch: true});
+    const {page, errors} = await openSession(t, browser, {kind: 'alpha', viewport: [844, 393], touch: true, platform: 'ios'});
     await visit(page, pages[name].host);
     const card = name === 'source-list' ? '#follow-up-grid > *' : pages[name].card;
     // 300..804px: at 844 wide the compact overlay sheet stays capped (360px) until about 680px, so the bounded side

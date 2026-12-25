@@ -50,10 +50,11 @@ const control = async (host, action, extra = {}) => {
 // The receiver fixture reports the position it was last told to seek to, so a
 // handback position is only meaningful after an explicit seek Rust observed.
 // A receiver session briefly leaves Active while it starts or re-delivers
-// (a seek); a control sent then is refused and is sent again.
+// (a seek), and has commands of its own after a song change; a control sent
+// then is refused and is sent again.
 const castControl = (host, action, extra) => waitFor(async () => {
   try { await control(host, action, extra); return true; }
-  catch (error) { if (/cast_not_active/.test(String(error?.message))) return false; throw error; }
+  catch (error) { if (/cast_not_active|cast_busy/.test(String(error?.message))) return false; throw error; }
 }, `the receiver session accepts ${action}`, 15000);
 async function seekCast(host, seconds) {
   await castControl(host, 'seek-absolute', {target_seconds: seconds});

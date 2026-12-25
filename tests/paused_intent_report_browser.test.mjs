@@ -67,7 +67,8 @@ async function playingHost(t, host) {
 async function earlyPausedSample(page) {
   await page.waitForFunction(() => {
     const session = state.hostPlaybackSession, {video, audio} = session;
-    if (session.playerStatusInFlight) return false;
+    // A slow machine lets the picture wait for the sound. Pausing it then changes nothing.
+    if (session.playerStatusInFlight || video.paused || session.phase !== 'playing') return false;
     video.pause();
     audio.pause();
     audio.bilikaraAudioClock?.stop();

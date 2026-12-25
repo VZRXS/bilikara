@@ -14,7 +14,7 @@ export const ndkRuntimeSha256 = {
   x86_64: '936e1150309bdae86216f14e493f478d39e588095f1577105856da6d0f24f149',
 };
 const ndkVersion = '27.0.12077973';
-export const sampleHash = '8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3';
+export const sampleHash = '52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b';
 const sourceKit = abi => `bilikara-android-libav-9.0.1-${abi}-source-kit.zip`;
 const sourceHash = 'cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635';
 const signingFingerprint = 'FCF986EA15E6E293A5644F10B4322F04D67658D8';
@@ -164,7 +164,7 @@ export function verifySample(reader, required = true) {
   }
   if (samples.length !== 1) fail('Duplicate sample B assets');
   const bytes = reader.read(samples[0]);
-  if (bytes.length !== 12_079_564 || createHash('sha256').update(bytes).digest('hex') !== sampleHash) fail('Sample B size/SHA-256 mismatch');
+  if (bytes.length !== 12_830_436 || createHash('sha256').update(bytes).digest('hex') !== sampleHash) fail('Sample B size/SHA-256 mismatch');
   return `${samples[0]} SHA-256 ${sampleHash}`;
 }
 

@@ -75,7 +75,7 @@ fn client() -> PureKClient {
     PureKClient {
         policy: NetworkPolicy::LoopbackFixture,
         interfaces: Some(vec![Ipv4Addr::LOCALHOST, Ipv4Addr::new(127, 0, 0, 2)]),
-        timeout: Duration::from_millis(250),
+        timeout: HTTP_TIMEOUT,
         retry_interval: Duration::from_millis(1),
         route_lookup: |_| Ok(Ipv4Addr::LOCALHOST),
         notify_destination: (Ipv4Addr::LOCALHOST, 9).into(),

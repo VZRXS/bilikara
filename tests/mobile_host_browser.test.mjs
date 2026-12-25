@@ -14,6 +14,7 @@ import {chromium, webkit} from 'playwright';
 import {root,runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha, buildNativeHost} from './native_runtime_artifacts.mjs';
 import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {atRest} from './browser/input.mjs';
 
 const unavailable = process.platform !== 'linux' && 'Linux browser presentation; iOS device/Simulator evidence is separate';
 let alpha, desktop;
@@ -177,8 +178,6 @@ test('phone favorites picker keeps its close and footer controls fully reachable
 });
 
 
-// What a tab has just opened comes in from the side: measure it in its place.
-const atRest=page=>page.evaluate(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await Promise.allSettled(document.getAnimations().filter(a=>a.effect?.getComputedTiming().endTime!==Infinity).map(a=>a.finished));});
 
 test('phone queue headings keep the complete count beside or below a single-line title', {
   skip: unavailable, timeout: 60000,

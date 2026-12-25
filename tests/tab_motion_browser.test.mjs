@@ -25,9 +25,15 @@ const press = (page, selector, content) => page.evaluate(async ([selector, conte
     && /auto|scroll/.test(getComputedStyle(node).overflow) && (node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1)).map(node => node.id || node.className);
   await Promise.all(row.getAnimations({subtree: true}).map(animation => animation.finished));
   const old = chosen(), out = {from: box(old), look: getComputedStyle(old).backgroundColor, at: [], before: bars()}, videos = [...document.querySelectorAll('video, audio')];
-  tab.click(); await frame();
-  const moving = document.getAnimations().filter(animation => animation.effect.target.isConnected);
-  moving.forEach(animation => animation.pause());
+  // Content and block can begin a frame apart: hold each as it starts.
+  const moving = new Set(), comes = animation => animation.effect.target.matches?.(content);
+  // The desktop ends the change of its page by a timer. It waits as well, or a busy machine ends the motion before it is read.
+  const {setTimeout: later, clearTimeout: never} = window, timers = new Map();
+  window.setTimeout = (done, ms = 0, ...rest) => { if (ms < 100 || ms > 1000) return later(done, ms, ...rest); const id = later(() => {}, 0); timers.set(id, () => done(...rest)); return id; };
+  window.clearTimeout = id => { timers.delete(id); never(id); };
+  const hold = () => { for (const animation of document.getAnimations()) if (animation.effect.target.isConnected) { animation.pause(); moving.add(animation); } };
+  tab.click(); hold();
+  for (let n = 0; n < 10 && !([...moving].some(comes) && row.querySelector('.tab-motion-block')); n++) { await frame(); hold(); }
   for (const time of [0, 120, 239]) {
     moving.forEach(animation => { animation.currentTime = time; });
     const block = row.querySelector('.tab-motion-block'), node = shown(content), style = node && getComputedStyle(node);
@@ -35,7 +41,8 @@ const press = (page, selector, content) => page.evaluate(async ([selector, conte
     out.at.push({block: block && box(block), paint: block && getComputedStyle(block).backgroundColor, tab: getComputedStyle(tab).backgroundColor,
       x: matrix[4], y: matrix[5], opacity: style && Number(style.opacity), bars: bars()});
   }
-  moving.forEach(animation => animation.finish());
+  Object.assign(window, {setTimeout: later, clearTimeout: never});
+  moving.forEach(animation => animation.finish()); timers.forEach(done => done());
   for (let n = 0; n < 60 && (document.querySelector('[data-tab-motion]') || typeof state.hostWorkspaceTransition === 'object' && state.hostWorkspaceTransition); n++) await frame();
   out.to = box(tab); out.selected = chosen() === tab; out.rest = getComputedStyle(tab).backgroundColor; out.bars = bars();
   out.left = document.querySelectorAll('.tab-motion-block, [data-tab-motion], .is-tool-transition-in, .is-tool-transition-out').length;

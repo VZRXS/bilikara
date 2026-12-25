@@ -7,8 +7,8 @@ const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 test('Android cast sample asset matches independent CI pins and source notice', () => {
   const bytes = readFileSync(new URL('../resources/cast-samples/sample-b.ts', import.meta.url));
   const hash = createHash('sha256').update(bytes).digest('hex');
-  assert.equal(bytes.length, 12079564);
-  assert.equal(hash, '8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3');
+  assert.equal(bytes.length, 12830436);
+  assert.equal(hash, '52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b');
   assert.ok(source('resources/cast-samples/SOURCE.md').includes(hash));
   assert.ok(source('rust-runtime/src/native_host/cast_session/self_test/samples.rs').includes(hash));
 });

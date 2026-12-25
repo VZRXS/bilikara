@@ -133,7 +133,7 @@ test('offline cast samples retain the recorded hash and fail for missing, linked
   const packaged = path.join(root, 'bilikara.app/cast-samples');
   cpSync(resources, packaged, {recursive: true});
   assert.deepEqual(verifyIosCastSamples(packaged), {
-    sample_sha256: '8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3', files: 2,
+    sample_sha256: '52d1298bb8c8421a49f0fc5e9186460a45e214319fb7d0ecd385b45b9b71b87b', files: 2,
   });
   const sample = path.join(packaged, 'sample-b.ts'), bytes = readFileSync(sample);
   const changed = Buffer.from(bytes); changed[188] ^= 1;

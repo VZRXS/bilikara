@@ -346,9 +346,23 @@ async fn shared_link() {
         policy.kbps as usize
     };
     let mut ordinary = advance(&mut controller, 0);
+    // What arrives at the downloader is what its budget let through. The sender only
+    // knows what the socket buffers took, and those grow while it writes.
+    let arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = arrivals.clone();
     let task = tokio::task::spawn_blocking(move || {
-        download_to_path_cancellable(&request, &AtomicBool::new(false), Some(track), |_, _| true)
-            .unwrap()
+        download_to_path_cancellable(
+            &request,
+            &AtomicBool::new(false),
+            Some(track),
+            move |now, _| {
+                log.lock()
+                    .unwrap()
+                    .push((Instant::now(), now.downloaded_bytes));
+                true
+            },
+        )
+        .unwrap()
     });
     let (mut cdn, _) = listener.accept().await.unwrap();
     socket2::SockRef::from(&cdn)
@@ -374,7 +388,9 @@ async fn shared_link() {
     let mut ticks = tokio::time::interval(TICK);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
     let mut at_due = 0;
-    let mut after_due = 0;
+    // The budget runs on the real clock, which a late wake moves away from the ticks.
+    let mut priority_from = started;
+    let mut priority_to = started;
     let mut units = 0;
     for tick in 1..=600 {
         ticks.tick().await;
@@ -407,9 +423,10 @@ async fn shared_link() {
         }
         if tick == 400 {
             at_due = sent;
+            priority_from = Instant::now();
         }
         if tick == 550 {
-            after_due = sent;
+            priority_to = Instant::now();
         }
         // Downloads win contested airtime. Only unused quota reaches the TV.
         let mut free = QUOTA;
@@ -461,10 +478,18 @@ async fn shared_link() {
     );
     assert_eq!(received, 750 * unit.len());
     assert!(at_due < SIZE / 2, "background transfer took the whole link");
-    let target = (150 * unit.len() * 2).max(ordinary * 3000 / 8);
-    let priority = after_due - at_due;
+    let bytes_per_second = (50 * unit.len() * 2).max(ordinary * 1000 / 8);
+    let arrivals: Vec<_> = std::mem::take(&mut *arrivals.lock().unwrap())
+        .into_iter()
+        .filter(|(at, _)| (priority_from..=priority_to).contains(at))
+        .collect();
+    let ((from, before), (to, after)) = (arrivals[0], arrivals[arrivals.len() - 1]);
+    let priority_time = to - from;
+    assert!(priority_time > Duration::from_secs(2), "{priority_time:?}");
+    let target = bytes_per_second * priority_time.as_millis() as usize / 1000;
+    let priority = (after - before) as usize;
     eprintln!(
-        "before priority: {at_due} bytes, priority: {priority} bytes in 3 s, target {target}"
+        "before priority: {at_due} bytes, priority: {priority} bytes in {priority_time:?}, target {target}"
     );
     assert!(
         (target * 9 / 10..=target * 11 / 10).contains(&priority),

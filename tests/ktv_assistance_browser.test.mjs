@@ -11,6 +11,7 @@ import {chromium,webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {buildNativeAlpha,buildNativeHost} from './native_runtime_artifacts.mjs';
 import {startHost,HttpClient,waitFor,roomQr,receiver,stream} from './ktv_assistance_support.mjs';
+import {historySettled} from './remote_history_support.mjs';
 const qrcode=createRequire(import.meta.url)('../static/qrcode-generator.js');
 const read=name=>readFileSync(path.join(root,'static',name),'utf8');
 let desktop=process.env.BILIKARA_TEST_NATIVE_HOST_BINARY,alpha;
@@ -603,6 +604,7 @@ test('actual authenticated encrypted DataChannels carry local QR results, never 
   const actionsBeforeNavigation=[...tv.state.actions];
   async function replaceDocument(){
     const previous=await remote.evaluate(()=>__ktvPeer.peerId);
+    await historySettled(remote);
     await remote.reload({waitUntil:'domcontentloaded'});await remote.waitForFunction(()=>window.__ktvPeer&&window.BilikaraKtvRemote);
     assert.notEqual(await connect(remote),previous,'a restored username cannot reuse the previous document endpoint');
     await remote.locator('#remote-menu-toggle').click();await remote.locator('#ktv-menu-toggle').click();

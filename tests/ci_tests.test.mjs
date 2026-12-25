@@ -1,7 +1,7 @@
 import {desktopChecks, desktopWorkflow, mobileChecks, mobilePackages, workflowJob} from './ci_workflow_support.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync} from 'node:fs';
+import {readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import path from 'node:path';
@@ -594,4 +594,36 @@ test('teardown runs every step even when evidence capture or a close fails, then
   assert.deepEqual(closes.calls, all);
   assert.ok(closes.error instanceof AggregateError);
   assert.deepEqual(closes.error.errors.map(error => error.message), ['evidence failed', 'browser failed']);
+});
+
+// A test that nothing starts goes stale without anybody noticing. Each file runs in
+// some job of ci.yml or bundle.yml, or stands here with what the runners lack.
+const localOnly = {
+  'automatic_volume.test.mjs': 'analyses whole songs with the real companion for minutes',
+  'desktop_launcher.test.mjs': 'needs a built desktop package and a window manager',
+  'desktop_web_login_window.test.mjs': 'builds and opens the native login window',
+  'media_fixture_contract.test.mjs': 'needs a media prefix built as a test oracle',
+  'media_round_a_browser.test.mjs': 'measures an experimental renderer of research/',
+  'native_gstreamer_desktop.test.mjs': 'needs live GStreamer and PulseAudio output',
+  'playback_restart_browser.test.mjs': 'compares compositor frames, which a loaded machine drops',
+  'user_sync_e2e.test.mjs': 'needs the local Worker fixture of the private repository',
+};
+test('every test file is started by a CI job or says why it is not', () => {
+  const all = readdirSync(new URL('.', import.meta.url)).filter(name => name.endsWith('.test.mjs'));
+  const read = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const workflows = ['ci.yml', 'bundle.yml'].map(name => read(`.github/workflows/${name}`)).join('\n')
+    + readdirSync(new URL('../.github/actions/', import.meta.url)).map(name => read(`.github/actions/${name}/action.yml`)).join('\n');
+  const started = new Set(), seen = new Set();
+  const follow = text => {
+    for (const [, name] of text.matchAll(/\b([\w]+\.test\.mjs)\b/g)) started.add(name);
+    for (const [, name] of text.matchAll(/npm run (?:-s |--silent )?([\w:-]+)/g)) if (scripts[name] && !seen.has(name)) { seen.add(name); follow(scripts[name]); }
+    for (const [, file] of text.matchAll(/\b((?:tests|scripts)\/[\w]+\.(?:mjs|sh))\b/g)) if (!/\.test\.mjs$/.test(file) && !seen.has(file)) { seen.add(file); follow(read(file)); }
+  };
+  follow(workflows);
+  for (const [, group] of workflows.matchAll(/ci_tests\.mjs ([\w-]+)/g)) {
+    const plan = selectTests(groups[group], scripts);
+    for (const file of [...plan.entries, ...plan.files]) started.add(path.basename(file));
+  }
+  const missing = all.filter(name => !started.has(name));
+  assert.deepEqual(missing.sort(), Object.keys(localOnly).sort());
 });
