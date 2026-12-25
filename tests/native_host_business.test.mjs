@@ -19,6 +19,43 @@ const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function home(t) { const result = mkdtempSync(path.join(tmpdir(), 'native business 中文 $() & ')); t.after(() => rmSync(result, { recursive: true, force: true })); return result; }
 const start = (directory, env = isolatedEnvironment(directory), assets = path.join(root, 'static')) => RunningHost.start(executable, directory, ['--headless', '--port', '0', '--data-dir', path.join(directory, 'data'), '--static-dir', assets], env);
 
+for (const [firstBind, secondBind] of [['127.0.0.1', '0.0.0.0'], ['0.0.0.0', '127.0.0.1']]) {
+  test(`Windows desktop Hosts cannot share a port (${firstBind} then ${secondBind})`, {
+    skip: process.platform !== 'win32', timeout: 120000,
+  }, async t => {
+    const firstHome = home(t), secondHome = home(t);
+    const secondEnv = { ...isolatedEnvironment(secondHome), BILIKARA_HOST: secondBind };
+    // Give the returning Host a real saved port before the other Host takes it.
+    const prior = await start(secondHome, secondEnv);
+    const port = new URL(prior.base).port;
+    await prior.close();
+
+    const first = await start(firstHome, {
+      ...isolatedEnvironment(firstHome), BILIKARA_HOST: firstBind, BILIKARA_PORT: port,
+    });
+    try {
+      assert.equal(new URL(first.base).port, port);
+      await assert.rejects(
+        start(secondHome, { ...secondEnv, BILIKARA_PORT: port }).then(host => host.close()),
+        /startup failed: listen:/,
+      );
+      // A busy saved port makes the Host choose and remember a new port.
+      // Phones need to scan the new QR code because the old URL still uses the busy port.
+      const second = await start(secondHome, secondEnv);
+      try {
+        const replacement = Number(new URL(second.base).port);
+        assert.notEqual(replacement, Number(port));
+        assert.deepEqual((await second.api('/api/state')).network.port, {
+          status: 'fallback', previous: Number(port), value: replacement,
+        });
+        const saved = JSON.parse(readFileSync(path.join(secondHome, 'data', 'host-network.json'), 'utf8'));
+        assert.equal(saved.port, replacement);
+        assert.equal((await first.api('/api/state')).network.port.value, Number(port));
+      } finally { await second.close(); }
+    } finally { await first.close(); }
+  });
+}
+
 test('manual Next persists A before B starts, even if the Host restarts during the hold', {timeout:300000}, async t => {
   const directory = home(t);
   const fixtures = path.join(root, 'tests/fixtures/bbdown');
