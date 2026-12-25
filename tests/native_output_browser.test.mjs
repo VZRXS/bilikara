@@ -20,7 +20,7 @@ test('local TS decoder stays pinned with its upstream license',()=>{
   for(const [file,hash]of Object.entries(source.files))assert.equal(createHash('sha256').update(readFileSync(path.join(directory,file))).digest('hex'),hash);
   assert.match(readFileSync(path.join(directory,'LICENSE'),'utf8'),/Apache License/);
 });
-for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 admission and supported single/dual decoder lifetime`,{skip:process.platform!=='linux',timeout:120000},async t=>{
+async function openHost(t,engine){
  const companion=process.env.BILIKARA_TEST_LIBAV_COMPANION;assert.ok(companion&&existsSync(companion),'actual native L1 companion is required');
  const home=mkdtempSync(path.join(tmpdir(),'bilikara-native-output-'));let host,browser;
  t.after(async()=>{try{await browser?.close();}finally{try{await host?.close();}finally{rmSync(home,{recursive:true,force:true});}}});
@@ -52,6 +52,10 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  await page.goto(host.base);assert.equal(await page.title(),'bilikara host');
  await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing');
  await page.evaluate(()=>{window.webPair={video:state.hostPlaybackSession.video,audio:state.hostPlaybackSession.audio};});
+ return {host,browser,files,errors,requests,startup,page};
+}
+for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 admission and supported single/dual decoder lifetime`,{skip:process.platform!=='linux',timeout:120000},async t=>{
+ const {host,browser,files,errors,requests,startup,page}=await openHost(t,engine);
  const remote=new HttpClient(host.base);await remote.request('/remote');
  assert.equal((await remote.request('/api/player/output',{target:'native',experimental:true})).status,403);
  assert.equal((await host.request('/api/player/output',{target:'native'})).status,400);
@@ -174,4 +178,30 @@ for(const engine of [chromium,webkit])test(`${engine.name()} real standalone L1 
  await playing();
  assert.equal((await host.api('/api/state')).current_item.id,beforeTail.playlist[0].id,'only the immediate next track is selected');
  assert.ok(!requests.includes('/api/purek/connect'));assert.deepEqual(errors,[]);
+});
+// The page of an iPhone runs this handoff; only UIKit's own view is a fixture here.
+for(const playing of [true,false])test(`the switch to a Remote ends a check of this device by itself (${playing?'playing':'paused'})`,{skip:process.platform!=='linux',timeout:120000},async t=>{
+ const {host,page,errors}=await openHost(t,chromium);
+ await page.evaluate(`(()=>{const module={exports:{}};${readFileSync(path.join(root,'static/ios-remote-mode.js'),'utf8')};window.iosRemote=module.exports;})()`);
+ const streaming=()=>page.waitForFunction(()=>{const v=state.nativeOutputPreview?.video();return state.data?.media_output?.status==='streaming'&&v?.currentTime>.05&&!v.paused;});
+ await host.api('/api/player/output',{target:'native',experimental:true});await streaming();
+ if(!playing){
+  const s=await host.api('/api/state');await host.api('/api/player/control',{action:'pause',item_id:s.current_item.id,playback_generation:s.playback_generation});
+  await page.waitForFunction(()=>state.data.media_output.status==='paused');
+ }
+ const before=await host.api('/api/state');assert.equal(before.media_output.target,'native');
+ const seen=await page.evaluate(async()=>{
+  const posts=[],read=async()=>{const r=await fetchHostApi('/api/state',{cache:'no-store',headers:clientHeaders()});return (await r.json()).data;};
+  const post=async(path,body)=>{posts.push([path,body.action??body.target]);return apiPost(path,body);};
+  let held=null;
+  await iosRemote.pauseAndEnter('target',{read,post,documentId:'d'.repeat(32),attemptId:'a'.repeat(32),clientId:state.clientId,stopRoom:async()=>{},
+   localPlaying:()=>Boolean(state.hostPlaybackSession?.logicalPlayIntent&&state.hostPlaybackSession?.readyCommitted||[...document.querySelectorAll('#player-frame [data-player-role]')].some(media=>!media.paused)),
+   suspend:async()=>{},restore:async()=>{},
+   open:async(_target,lease)=>{held=await read();const end=await post('/api/host/remote-mode',{action:'end',document_id:'d'.repeat(32),lease_id:lease});return {...end,status:'returned'};}});
+  return {posts,held:{active:held.remote_mode.active,target:held.media_output.target,paused:held.player_status.is_paused,time:held.player_status.current_time}};
+ });
+ assert.deepEqual([seen.held.active,seen.held.target,seen.held.paused],[true,'local',true],JSON.stringify(seen));
+ assert.deepEqual(seen.posts.filter(([path])=>path==='/api/player/output'),[['/api/player/output','local']],'the check is stopped once');
+ assert.ok(Math.abs(seen.held.time-before.media_output.position)<3,JSON.stringify({seen,position:before.media_output.position}));
+ assert.deepEqual(errors,[]);
 });

@@ -488,21 +488,26 @@ pub(crate) fn initialization_script(policy: &HostFramePolicy) -> String {
         .replace("\"__BILIKARA_IOS_HTTP__\"", "\"enabled\"")
 }
 
+/// iOS 26 adds a system scroll-edge shadow behind transparent content. Hide only
+/// the top one of an owned view, through public API; older systems keep theirs.
+pub(crate) fn hide_top_edge_effect(scroll: &AnyObject) {
+    unsafe {
+        let available: Bool = msg_send![scroll, respondsToSelector: sel!(topEdgeEffect)];
+        if available.as_bool() {
+            let effect: Option<Retained<AnyObject>> = msg_send![scroll, topEdgeEffect];
+            if let Some(effect) = effect {
+                let _: () = msg_send![&*effect, setHidden: Bool::YES];
+            }
+        }
+    }
+}
+
 // Live scroll-view policy applies to this owned main/audience view only.
 // It preserves scrolling, system accessibility zoom and every other recognizer.
 pub(crate) fn constrain_owned_view(view: &HostWebView) {
     unsafe {
         let scroll: Retained<AnyObject> = msg_send![view, scrollView];
-        // iOS 26 adds a system scroll-edge shadow behind transparent content.
-        // Hide only this owned view's top edge effect through public API;
-        // older systems retain their existing behavior and native tab material.
-        let available: Bool = msg_send![&*scroll, respondsToSelector: sel!(topEdgeEffect)];
-        if available.as_bool() {
-            let effect: Option<Retained<AnyObject>> = msg_send![&*scroll, topEdgeEffect];
-            if let Some(effect) = effect {
-                let _: () = msg_send![&*effect, setHidden: Bool::YES];
-            }
-        }
+        hide_top_edge_effect(&scroll);
         let pinch: Option<Retained<AnyObject>> = msg_send![&*scroll, pinchGestureRecognizer];
         if let Some(pinch) = pinch {
             let _: () = msg_send![&*pinch, setEnabled: Bool::NO];

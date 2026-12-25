@@ -31,6 +31,14 @@
   const castIdle = value => !value || value.phase === "idle" && value.busy === false
     && value.connected === false && value.owns_playback === false
     && !value.self_test?.running && !value.pipeline_running;
+  const outputIdle = value => castIdle(value.cast) && value.media_output?.busy !== true
+    && !["purek","native"].includes(value.media_output?.target);
+  // A check of this phone or of a receiver is no cast: nothing is there to
+  // disconnect, so the switch ends it by itself.
+  const checking = value => value.cast?.self_test?.running === true || value.cast?.pipeline_running === true
+    || value.media_output?.target === "native";
+  const casting = value => !checking(value) && (value.media_output?.target === "purek"
+    || value.cast && (value.cast.phase !== "idle" || value.cast.connected === true || value.cast.owns_playback === true));
 
   // A BFCache restoration keeps this JS object but receives a new native
   // document. Old async work must not clear its presentation-close fence.
@@ -66,27 +74,52 @@
     if (typeof initial?.state_epoch !== "string" || !Number.isSafeInteger(initial.playback_generation)) throw Error("state");
     const same = value => value.state_epoch === initial.state_epoch && value.playback_generation === initial.playback_generation
       && (value.current_item?.id || "") === (initial.current_item?.id || "");
-    if (!castIdle(initial.cast) || initial.media_output?.busy === true || ["purek","native"].includes(initial.media_output?.target)) throw Error("cast");
+    if (!outputIdle(initial) && !checking(initial)) throw Error("cast");
     if (initial.remote_mode?.active) throw Error("state");
     let value = initial;
-    const paused = value => !value.current_item || !localPlaying() && value.player_status?.is_paused !== false;
-    if (value.current_item && !paused(value)) {
-      await post("/api/player/control",{action:"pause",item_id:value.current_item.id,playback_generation:value.playback_generation});
-    }
-    const deadline = now() + 20000;
-    while (!paused(value) || value.player_control_command) {
-      if (now() >= deadline) throw Error("pause");
+    // While a check plays the song, this page keeps its own intent to play.
+    const paused = value => !value.current_item || value.player_status?.is_paused !== false
+      && (value.media_output?.target === "native" || !localPlaying());
+    const next = async () => {
       await abortable(wait(120),signal);
       value = await read();
       check();
       if (!same(value)) throw Error("changed");
-    }
-    check();
+    };
+    const pause = async () => {
+      const deadline = now() + 20000;
+      // Commands on their way come first: a song that is handed back brings its own pause.
+      for (let asked = false; !paused(value) || value.player_control_command; await next()) {
+        if (now() >= deadline) throw Error("pause");
+        if (asked || value.player_control_command) continue;
+        asked = true;
+        await post("/api/player/control",{action:"pause",item_id:value.current_item.id,playback_generation:value.playback_generation});
+      }
+      check();
+    };
+    const endCheck = async () => {
+      const deadline = now() + 20000;
+      while (!outputIdle(value)) {
+        if (casting(value)) throw Error("cast");
+        if (now() >= deadline) throw Error("check");
+        const test = value.cast?.self_test, output = value.media_output;
+        try {
+          if (test?.running) await post("/api/cast/self-test/cancel",{generation:test.generation});
+          else if (output?.target === "native" && output.requested_target !== "local" && output.busy !== true) await post("/api/player/output",{target:"local"});
+        } catch(error) { if (error?.status !== 409) throw error; }
+        check();
+        await next();
+      }
+    };
+    // A receiver test holds the song itself; it goes before the pause.
+    if (value.cast?.self_test?.running) await endCheck();
+    await pause();
+    if (!outputIdle(value)) { await endCheck(); await pause(); }
     await stopRoom();
     check();
     value = await read();
     check();
-    if (!same(value) || !paused(value) || !castIdle(value.cast) || value.media_output?.busy === true) throw Error("changed");
+    if (!same(value) || !paused(value) || !outputIdle(value)) throw Error("changed");
     check();
     try {
       beginAttempted = true;
@@ -271,7 +304,7 @@
         if(!isCurrent() || error.name==="AbortError")return;
         const name=error.message;
         const key=name==="cast"?"remoteMode.ios.castActive":["self","expired"].includes(name)?"remoteMode."+name
-          :["state","pause","room","changed"].includes(name)?"remoteMode.fail."+name:"remoteMode.ios.failed";
+          :["state","pause","check","room","changed"].includes(name)?"remoteMode.fail."+name:"remoteMode.ios.failed";
         if(dialog.open)message(key);else setAppMessage(t(key),true);
       }finally{if(isCurrent()){active=false;attempt=null;presented=false;confirm.dataset.i18n="remoteMode.enter";confirm.textContent=t("remoteMode.enter");}}
     });

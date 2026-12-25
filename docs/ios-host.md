@@ -242,8 +242,9 @@ schemes and redirects to other origins are refused. iOS always loads the page fr
 there is no bundled Remote as in the Android app.
 
 **Entering.** The page pauses through the normal player command and waits for the matching
-observation and an empty command queue. The user must disconnect an active cast or managed output
-first; a remembered room or an old error does not count. The local Internet room is closed. Rust
+observation and an empty command queue. The user must disconnect an active cast first; a remembered
+room or an old error does not count. A check of this phone or of a receiver is no cast: the page ends
+it by itself and waits, up to 20 seconds, until the song is back and paused. The local Internet room is closed. Rust
 then grants a Host-only lease tied to client, document and a fresh attempt ID, which records epoch,
 generation, item, track and position. While it lasts, player commands, play-now and output changes
 fail with `409 host_remote_mode` under the AppState lock; they are neither dropped nor falsely
@@ -259,8 +260,11 @@ receipt, even when Rust already reports `active=false`. A late reply of an old d
 cannot end a newer lease or restore old media. A lost reply is recovered from the authoritative
 snapshot; if that fails, the same toolbar action retries it.
 
-**The shell around the view.** Return and Reload are native buttons in the safe area and work while
-the page loads or fails. The shell reads only the theme of a visible page and accepts only `light`,
+**The shell around the view.** The page has the whole screen, as in a browser without bars: its
+background reaches every edge, and what must stay clear follows the safe area. Return and Reload are
+native buttons above it. They count into the safe area of the page (`additionalSafeAreaInsets`), so
+its content starts below them; a blurred bar appears behind them once the page is scrolled. They work
+while the page loads or fails. The shell reads only the theme of a visible page and accepts only `light`,
 `dark` or `blue`. `confirm()` questions appear as system dialogs that get exactly one answer, Cancel
 when the view closes, reloads or fails. A tapped HTTPS link opens in the system browser. The view
 cannot save files, so its user agent carries the mark `bilikaraRemoteMode/1`, which hides the export

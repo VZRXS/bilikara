@@ -264,7 +264,8 @@ The [table of queue actions](docs/native-desktop.md#queue-ordering-rules) is the
   retirement and the rejection of late replies. Never expose Tauri IPC to HTTP, Remote, login or
   Audience pages.
 - **iOS in-app Remote:** A separate, nonpersistent WKWebView without Host scripts or bridge; the shell
-  reads only the theme from it. Native Return and Reload stay outside the page, and every navigation
+  reads only the theme from it. The page has the whole screen, without filled strips; native Return
+  and Reload lie above it as part of its safe area, outside its document, and every navigation
   is checked natively. Rust owns the suspension lease: pause, queue drain and the real renderer stop
   come before the view opens, conflicting commands fail with ordinary errors under the mutation lock
   and are never swallowed or falsely acknowledged. The native close and the end of the lease are two

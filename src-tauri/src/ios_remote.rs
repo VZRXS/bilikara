@@ -3,7 +3,7 @@
 //! bootstrap token, native HTTP client, Tauri IPC, or persistent cookie store.
 use crate::{
     ios_bridge_policy::{HostFramePolicy, RemoteOptions, RemoteTheme, qr_web_url},
-    ios_platform::{HostWebView, reply_data},
+    ios_platform::{HostWebView, hide_top_edge_effect, reply_data},
     ios_remote_policy::RemoteTarget,
 };
 use bilikara_runtime::native_host::{NativeJsonClient, NativeJsonRequest};
@@ -21,10 +21,11 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle, UIApplication,
-    UIButton, UIButtonType, UIColor, UIContentSizeCategoryAdjusting, UIControlEvents,
-    UIControlState, UIFont, UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage, UILabel,
-    UIModalPresentationStyle, UIResponder, UISceneActivationState, UIScrollView,
-    UIScrollViewContentInsetAdjustmentBehavior, UIStatusBarStyle, UIView, UIViewController,
+    UIBlurEffect, UIBlurEffectStyle, UIButton, UIButtonType, UIColor,
+    UIContentSizeCategoryAdjusting, UIControlEvents, UIControlState, UIEdgeInsets, UIFont,
+    UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage, UILabel, UIModalPresentationStyle,
+    UIResponder, UISceneActivationState, UIScrollView, UIScrollViewContentInsetAdjustmentBehavior,
+    UIScrollViewDelegate, UIStatusBarStyle, UIView, UIViewController, UIVisualEffectView,
 };
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
@@ -186,7 +187,9 @@ struct RemoteIvars {
     reload: Retained<UIButton>,
     status: Retained<UILabel>,
     notice: Retained<UIScrollView>,
-    bottom: Retained<UIView>,
+    // Behind the buttons and the status bar once the page scrolls under them.
+    bar: Retained<UIVisualEffectView>,
+    scrolled: Cell<bool>,
     theme: Cell<RemoteTheme>,
     sampler: RefCell<Option<Retained<NSTimer>>>,
     visible: Cell<bool>,
@@ -210,17 +213,32 @@ define_class!(
     unsafe impl NSObjectProtocol for RemoteController {}
     unsafe impl WKNavigationDelegate for RemoteController {}
     unsafe impl WKUIDelegate for RemoteController {}
+    unsafe impl UIScrollViewDelegate for RemoteController {
+        #[unsafe(method(scrollViewDidScroll:))]
+        fn page_scrolled(&self, scroll: &UIScrollView) {
+            let ui = self.ivars();
+            let scrolled = scroll.contentOffset().y + scroll.adjustedContentInset().top > 1.0;
+            if ui.scrolled.replace(scrolled) == scrolled { return; }
+            let weak = Weak::new(self);
+            let change = RcBlock::new(move || if let Some(controller) = weak.load() { controller.paint_bar(); });
+            UIView::animateWithDuration_animations(0.15, &change, self.mtm());
+        }
+    }
     impl RemoteController {
         #[unsafe(method(viewDidLayoutSubviews))]
         fn layout(&self) {
             unsafe { let _: () = msg_send![super(self), viewDidLayoutSubviews]; }
             let Some(root) = self.view() else { return; };
             let bounds = root.bounds();
+            // The page has the whole screen. What the shell covers reaches it as part
+            // of the safe area, which UIKit counts into the insets of this view too.
             let safe = root.safeAreaInsets();
+            let own = self.additionalSafeAreaInsets().top;
+            let device_top = (safe.top - own).max(0.0);
             let left = safe.left.max(8.0);
             let right = safe.right.max(8.0);
             let width = (bounds.size.width - left - right).max(0.0);
-            let top = safe.top;
+            let top = device_top.max(8.0);
             let ui = self.ivars();
             let gap = 8.0;
             let room = (width - 44.0 - gap).max(44.0);
@@ -238,8 +256,14 @@ define_class!(
             ui.notice.setFrame(rect(left, content_top, width, notice));
             ui.status.setFrame(rect(6.0, 0.0, text_width, text.height.ceil()));
             ui.notice.setContentSize(NSSize::new(width, text.height.ceil() + gap));
-            ui.page.setFrame(rect(0.0, content_top + notice, bounds.size.width, available - notice));
-            ui.bottom.setFrame(rect(0.0, bounds.size.height - safe.bottom, bounds.size.width, safe.bottom));
+            let covered = content_top + notice;
+            ui.bar.setFrame(rect(0.0, 0.0, bounds.size.width, covered));
+            ui.page.setFrame(rect(0.0, 0.0, bounds.size.width, bounds.size.height));
+            if (own - (covered - device_top)).abs() > 0.5 {
+                self.setAdditionalSafeAreaInsets(UIEdgeInsets {
+                    top: covered - device_top, left: 0.0, bottom: 0.0, right: 0.0,
+                });
+            }
         }
         #[unsafe(method(preferredStatusBarStyle))]
         fn status_style(&self) -> UIStatusBarStyle {
@@ -413,7 +437,6 @@ impl RemoteController {
         if let Some(root) = self.view() {
             root.setBackgroundColor(Some(&top));
         }
-        ui.bottom.setBackgroundColor(Some(&bottom));
         unsafe {
             ui.status.setTextColor(Some(&ink));
         }
@@ -434,7 +457,26 @@ impl RemoteController {
             let border = unsafe { color(p.border, p.opacity).CGColor() };
             button.layer().setBorderColor(Some(&border));
         }
+        self.paint_bar();
         self.setNeedsStatusBarAppearanceUpdate();
+    }
+    /// Nothing at the top of the page, so that no edge shows there.
+    fn paint_bar(&self) {
+        let ui = self.ivars();
+        let theme = ui.theme.get();
+        let style = match theme {
+            RemoteTheme::Light => UIBlurEffectStyle::SystemUltraThinMaterialLight,
+            _ => UIBlurEffectStyle::SystemUltraThinMaterialDark,
+        };
+        let (effect, tint) = if ui.scrolled.get() {
+            (Some(UIBlurEffect::effectWithStyle(style, self.mtm())), 0.5)
+        } else {
+            (None, 0.0)
+        };
+        ui.bar.setEffect(effect.as_deref().map(|effect| &**effect));
+        ui.bar
+            .contentView()
+            .setBackgroundColor(Some(&color(palette(theme).top, tint)));
     }
     fn stop_sampling(&self) {
         let ui = self.ivars();
@@ -586,7 +628,8 @@ impl RemoteController {
                 UIScrollViewContentInsetAdjustmentBehavior::Never,
             );
             notice.addSubview(&status);
-            let bottom = UIView::new(mtm);
+            let bar = UIVisualEffectView::new(mtm);
+            bar.setUserInteractionEnabled(false);
             page.setOpaque(false);
             let value = Self::alloc(mtm).set_ivars(RemoteIvars {
                 question: RefCell::new(None),
@@ -595,7 +638,8 @@ impl RemoteController {
                 reload,
                 status,
                 notice,
-                bottom,
+                bar,
+                scrolled: Cell::new(false),
                 theme: Cell::new(theme),
                 visible: Cell::new(false),
                 ready: Cell::new(false),
@@ -611,8 +655,8 @@ impl RemoteController {
             });
             let controller: Retained<Self> = msg_send![super(value), init];
             let root = UIView::new(mtm);
-            root.addSubview(&controller.ivars().bottom);
             root.addSubview(&controller.ivars().page);
+            root.addSubview(&controller.ivars().bar);
             root.addSubview(&controller.ivars().close);
             root.addSubview(&controller.ivars().reload);
             root.addSubview(&controller.ivars().notice);
@@ -634,6 +678,9 @@ impl RemoteController {
             let _: () = msg_send![&controller.ivars().page, setNavigationDelegate: delegate];
             let delegate = ProtocolObject::<dyn WKUIDelegate>::from_ref(&*controller);
             let _: () = msg_send![&controller.ivars().page, setUIDelegate: delegate];
+            let scroll: Retained<UIScrollView> = msg_send![&controller.ivars().page, scrollView];
+            hide_top_edge_effect(&scroll);
+            scroll.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
             controller
         }
     }

@@ -192,3 +192,30 @@ test('retired-document continuations cannot restore or end a new document lease 
     assert.deepEqual(read().remote_mode,newMode);assert.equal(scope.current(replacement),true);
   }
 });
+
+test('a check of this phone or of a receiver ends by itself, a cast stays the user\'s',async()=>{
+  const run=async({start,settle,refuse})=>{
+    const f=fixture(),{ports,calls}=f,post=ports.post;let asked=0;
+    start(f.read());
+    ports.post=async(path,body)=>{
+      if(!['/api/player/output','/api/cast/self-test/cancel'].includes(path))return post(path,body);
+      calls.push([path,body.target??body.generation]);
+      if(refuse&&!asked++)throw Object.assign(Error('busy'),{status:409});
+      settle(f.read());return {};
+    };
+    await pauseAndEnter('target',ports);return calls.map(([name,what])=>what===undefined?name:`${name} ${what}`);
+  };
+  const entered=['room stop','/api/host/remote-mode begin','renderer retired','native open','renderer restore'];
+  const local={start:s=>{s.media_output={target:'native',requested_target:'native',busy:false};s.cast.pipeline_running=true;s.cast.busy=true;},
+    settle:s=>{s.media_output={target:'local',requested_target:'local',busy:false};s.cast.pipeline_running=false;s.cast.busy=false;}};
+  assert.deepEqual(await run(local),['/api/player/control pause','/api/player/output local',...entered]);
+  assert.deepEqual(await run({...local,refuse:true}),['/api/player/control pause','/api/player/output local','/api/player/output local',...entered],'an output that is just starting is asked again');
+  const test={start:s=>{Object.assign(s.cast,{phase:'playing',busy:true,connected:true,owns_playback:true,self_test:{running:true,generation:4}});},
+    settle:s=>{Object.assign(s.cast,{phase:'idle',busy:false,connected:false,owns_playback:false,self_test:{running:false,generation:4}});}};
+  assert.deepEqual(await run(test),['/api/cast/self-test/cancel 4','/api/player/control pause',...entered]);
+  await assert.rejects(run({...test,settle:s=>{s.cast.self_test.running=false;}}),/^Error: cast$/,'what goes on after the test is a cast');
+  const f=fixture();Object.assign(f.read().cast,{phase:'connected',connected:true});
+  await assert.rejects(pauseAndEnter('target',f.ports),/^Error: cast$/);assert.deepEqual(f.calls,[],'a cast is left alone');
+  const stuck=fixture();stuck.read().media_output={target:'native',requested_target:'local',busy:true};let time=0;
+  await assert.rejects(pauseAndEnter('target',{...stuck.ports,now:()=>time+=5000}),/^Error: check$/);
+});
