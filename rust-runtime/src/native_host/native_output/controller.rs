@@ -943,7 +943,10 @@ pub(crate) fn test_background_switch(app: &mut AppState, manual: bool) {
         .active = false;
     background_sound(app, &old, BackgroundSound::Started(30.));
     let c = &app.native().local_output.controller;
-    assert!(c.clock.is_none(), "the previous speaker must not start the clock");
+    assert!(
+        c.clock.is_none(),
+        "the previous speaker must not start the clock"
+    );
     assert_eq!(c.duration, 0.);
     let wait = plan(app, Instant::now() + Duration::from_secs(1), true)
         .unwrap()
