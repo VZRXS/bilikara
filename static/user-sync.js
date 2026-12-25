@@ -137,10 +137,15 @@
     });
   }
   async function command(action, fields) {
-    const stamp = marker;
-    const result = await apiPost("/api/user-sync", Object.assign({
-      action, generation: state.data.user_sync.generation
-    }, fields || {}));
+    const stamp = marker, removes = action === "delete" || action === "clear";
+    let result;
+    // The statistics drop their old numbers now, not when a snapshot says so.
+    if (removes) window.BilikaraPlayStats?.deleting(true);
+    try {
+      result = await apiPost("/api/user-sync", Object.assign({
+        action, generation: state.data.user_sync.generation
+      }, fields || {}));
+    } finally { if (removes) window.BilikaraPlayStats?.deleting(false); }
     if (stamp !== marker && result.generation !== state.data.user_sync.generation) throw Error();
     info = result;
     return result;

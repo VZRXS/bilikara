@@ -7706,9 +7706,12 @@ function renderSignatureForData(data) {
     state_revision: _stateRevision,
     revision: _revision,
     updated_at: _updatedAt,
+    capabilities,
     ...renderedData
   } = data;
-  return JSON.stringify(renderedData);
+  // Only the statistics sheet follows the account, through its own sync.
+  const { account_history: _accountHistory, ...renderedCapabilities } = capabilities || {};
+  return JSON.stringify([renderedData, renderedCapabilities]);
 }
 
 function hasDownloadingItems(data) {
@@ -25022,7 +25025,10 @@ window.BilikaraCastRecovery?.install({
 });
 
 window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-workspace-history"),
-  request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }) });
+  request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }),
+  refresh: () => fetchState(),
+  bindInfo: region => bindHostContextualInfo(region),
+  closeInfo: () => closeCacheAdvancedInfo() });
 
 elements.historyExportButton?.addEventListener("click", (event) => {
   const point = anchorPointForEvent(event, elements.historyExportButton);
@@ -27392,6 +27398,7 @@ window.addEventListener("pagehide", () => {
   disposeSharedAudioContext();
   teardownLocalPresentationListeners();
   disconnectClient();
+  window.BilikaraPlayStats?.dispose();
 });
 window.addEventListener("beforeunload", disconnectClient);
 // The shell requests this before waiting for backend cleanup. Keep the UI

@@ -671,8 +671,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   align-items: start;
 }
 /* A help button reaches beyond the title's first line without moving it. */
-:root :is(.binding-modal-title-row, .binding-sheet-head .binding-sheet-title-row) { align-items: flex-start; }
-:root :is(.binding-modal-title-row, .binding-sheet-head .binding-sheet-title-row) > :is(.cache-advanced-info, .info-trigger-wrap) {
+:root :is(.binding-modal-title-row, .stats-title-line, .binding-sheet-head .binding-sheet-title-row) { align-items: flex-start; }
+:root :is(.binding-modal-title-row, .stats-title-line, .binding-sheet-head .binding-sheet-title-row) > :is(.cache-advanced-info, .info-trigger-wrap) {
   display: inline-flex;
   align-items: center;
   height: var(--panel-title-line-height);
@@ -688,7 +688,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    text. */
 :root { --info-gap: 6px; }
 :root :is(.cache-advanced-info-button, .remote-info-button) > .contextual-info-glyph { justify-self: start; margin-inline-start: 7px; }
-:root :is(.binding-modal-title-row, .binding-sheet-title-row, .cast-dialog-heading, .ktv-dialog-heading, .remote-setting-header, .media-output-title,
+:root :is(.binding-modal-title-row, .stats-title-line, .binding-sheet-title-row, .cast-dialog-heading, .ktv-dialog-heading, .remote-setting-header, .media-output-title,
   .internet-remote-status-summary, .internet-remote-public-row) { column-gap: var(--info-gap); }
 :root .media-output-mode > :is(.cache-advanced-info, .info-trigger-wrap) { margin-inline-start: var(--info-gap); }
 /* Rating uses the same stable title/close row before its shared scope tabs. */
