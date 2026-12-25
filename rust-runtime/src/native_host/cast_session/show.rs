@@ -129,6 +129,8 @@ impl Plan {
 /// For tests of waiting and order: a picture that no machine is too slow for.
 #[cfg(test)]
 pub(super) static SMALL_SHOW: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_NO_ENCODER: AtomicBool = AtomicBool::new(false);
 
 /// Expected codec before the encoder is started. Windows Media Foundation and
 /// Apple VideoToolbox prefer H.264; the shared L2 planner can still fall back
@@ -555,6 +557,12 @@ pub(super) async fn start(
                     return Err(ApiError::new(409, "cast_prepare_failed", "l1_unavailable"));
                 }
                 let kinds = probe.composite_kinds();
+                #[cfg(test)]
+                let kinds = if TEST_NO_ENCODER.load(Ordering::Acquire) {
+                    0
+                } else {
+                    kinds
+                };
                 // Exercise the registered-but-unusable H.264 path against
                 // the real software companion on the Linux receiver fixture.
                 #[cfg(all(test, target_os = "linux"))]

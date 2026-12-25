@@ -9,7 +9,7 @@ pub(crate) use evidence::RoomEvidence;
 use evidence::SessionEvidence;
 pub(crate) use evidence::{EndCheck, EndDurationSource, EndGrace, EndMechanism, TransportPoll};
 mod playback;
-pub(crate) use playback::{EndAttempt, EndedBy, EnteredBy, EofGap};
+pub(crate) use playback::{EndAttempt, EndedBy, EnteredBy, EofGap, HandbackSource};
 mod history;
 use history::{ArchiveState, SessionEnd, StageSummary};
 pub(crate) use history::{StageFacts, TraceReplacement, vocabulary};

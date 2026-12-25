@@ -85,6 +85,69 @@ impl LibavMetadataProbe {
 ))]
 mod tests {
     use super::*;
+
+    // The fixture has one video stream. Identify its PID from the video PES
+    // start, then join its elementary payload across TS packet boundaries.
+    fn video_payload(ts: &[u8]) -> Vec<u8> {
+        let mut video_pid = None;
+        let mut video = Vec::new();
+        assert_eq!(ts.len() % 188, 0);
+        for p in ts.chunks_exact(188) {
+            assert_eq!(p[0], 0x47);
+            if p[3] & 0x10 == 0 {
+                continue;
+            }
+            let pid = (u16::from(p[1] & 0x1f) << 8) | u16::from(p[2]);
+            let mut at = if p[3] & 0x20 == 0 {
+                4
+            } else {
+                5 + usize::from(p[4])
+            };
+            if p[1] & 0x40 != 0 {
+                let pes = &p[at..];
+                if !matches!(pes, [0, 0, 1, 0xe0..=0xef, ..]) {
+                    continue;
+                }
+                assert_eq!(*video_pid.get_or_insert(pid), pid, "multiple video streams");
+                at += 9 + usize::from(pes[8]);
+            }
+            if video_pid == Some(pid) {
+                video.extend_from_slice(&p[at..]);
+            }
+        }
+        assert!(!video.is_empty(), "missing video PES");
+        video
+    }
+
+    #[test]
+    fn video_payload_joins_split_start_codes_without_audio_or_headers() {
+        fn packet(pid: u8, start: bool, payload: &[u8]) -> [u8; 188] {
+            let mut p = [0xff; 188];
+            let at = p.len() - payload.len();
+            p[..6].copy_from_slice(&[
+                0x47,
+                if start { 0x41 } else { 1 },
+                pid,
+                0x30,
+                (at - 5) as u8,
+                0,
+            ]);
+            p[at..].copy_from_slice(payload);
+            p
+        }
+        let first = packet(
+            0,
+            true,
+            &[0, 0, 1, 0xe0, 0, 0, 0x80, 0, 2, 0xff, 0xff, 0, 0],
+        );
+        let audio = packet(1, true, &[0, 0, 1, 0xc0, 0, 0, 0x80, 0, 0, 0, 0, 1, 0x68]);
+        let last = packet(0, false, &[1, 0x67]);
+        assert_eq!(
+            video_payload(&[first, audio, last].concat()),
+            [0, 0, 1, 0x67]
+        );
+    }
+
     #[test]
     #[ignore = "requires the actual P1 companion; npm run test:cast-output supplies it"]
     fn real_pipeline_copy_and_native_ts_inspection() {
@@ -132,8 +195,9 @@ mod tests {
             (inspected.max_pts[0] - inspected.max_pts[1]).abs() < 100_000,
             "{inspected:?}"
         );
-        assert!(bytes.windows(4).any(|v| v == [0, 0, 1, 0x67]));
-        assert!(bytes.windows(4).any(|v| v == [0, 0, 1, 0x68]));
+        let video = video_payload(&bytes);
+        assert!(video.windows(4).any(|v| v == [0, 0, 1, 0x67]));
+        assert!(video.windows(4).any(|v| v == [0, 0, 1, 0x68]));
         let cancelled = probe.copy_live_ts(
             &root.join("video-reordered-start.mp4"),
             &root.join("audio.m4a"),
@@ -195,7 +259,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let sets = |kind: u8| bytes.windows(4).filter(|v| **v == [0, 0, 1, kind]).count();
+            let video = video_payload(&bytes);
+            let sets = |kind: u8| video.windows(4).filter(|v| **v == [0, 0, 1, kind]).count();
             assert_eq!((sets(0x67), sets(0x68)), (1, 1), "from {start_us}");
             let output = given("BILIKARA_TEST_CAST_TS").with_extension(format!("{start_us}.ts"));
             std::fs::write(output, &bytes).unwrap();

@@ -289,9 +289,12 @@ pub(crate) struct State {
     /// Cleared by a new explicit connection; an automatic reconnect to the
     /// same receiver keeps it.
     pub seek_unreliable: bool,
-    /// The local handback point while a started file's Seek is checked: the
-    /// cast clock shows the file origin meanwhile (see worker::begin_seek_check).
+    /// One-shot local position independent of the display clock during a
+    /// file Seek check or after a pure-media receiver is lost.
     pub handback_position: Option<f64>,
+    /// Last positive live RelTime and its receipt, consumed by the next
+    /// output only to identify stale readings (including across reconnect).
+    pub(super) last_live_relative: Option<(f64, std::time::Instant)>,
     /// How long the last T3 copy on this connection took to prepare: the
     /// lead for a keyframe start (cleared with seek_unreliable).
     pub t3_prep: Option<std::time::Duration>,

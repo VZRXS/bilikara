@@ -866,6 +866,9 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
             assert_eq!(receiver.state.lock().unwrap().uri, uri);
         }
         receiver.state.lock().unwrap().no_position = false;
+    } else if !file && level == "L1" {
+        receiver.state.lock().unwrap().position = 2;
+        host.wait(|s| s["cast"]["position"] == 2.0);
     } else if file {
         let first_second = if incident { 16 } else { 1 };
         receiver.state.lock().unwrap().position = first_second;
@@ -879,7 +882,11 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
     let playing = host.wait(|s| {
         s["cast"]["position"]
             .as_f64()
-            .is_some_and(|p| if incident { p == 18.0 } else { p >= 2.0 })
+            .is_some_and(|p| match (incident, file, level) {
+                (true, _, _) => p == 18.0,
+                (_, false, "L1") => p == 4.0,
+                _ => p >= 2.0,
+            })
     });
     let position = playing["cast"]["position"].as_f64().unwrap();
     if !file {
@@ -905,11 +912,16 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
     });
     let detected = cut.elapsed();
     let target = lost["cast"]["resume"]["position"].as_f64().unwrap();
-    assert!(
-        (last_host.get() - 0.1..=last_host.get() + 2.5).contains(&target),
-        "resume {target} did not follow Host {}",
-        last_host.get()
-    );
+    if !file && level == "L1" {
+        // The reader closed at 4s. PLAYING and the display can outlive it.
+        assert_eq!(target, 4.0);
+    } else {
+        assert!(
+            (last_host.get() - 0.1..=last_host.get() + 2.5).contains(&target),
+            "resume {target} did not follow Host {}",
+            last_host.get()
+        );
+    }
     assert_eq!(lost["cast"]["error_code"], "cast_receiver_stalled");
     assert_eq!(lost["media_output"]["recovery"]["phase"], "recovering");
     assert_eq!(lost["cast"]["auto_reconnect"]["attempt"], 1);
@@ -2672,10 +2684,14 @@ fn output_attempt_captures_logical_play_intent_over_a_transient_hold() {
     report(false, true, 3.5);
     // A transient hold: observed paused while playback is intended.
     report(true, true, 4.0);
-    for (expected_paused, last) in [(false, false), (true, true)] {
+    for expected_paused in [false, true] {
         let before = host.snapshot()["player_control_command"]["seq"].as_u64();
         host.post("/api/cast/output", json!({"enabled":true}))
             .unwrap();
+        if expected_paused {
+            assert_silent_reopen(&host, &receiver, 4.5);
+            continue;
+        }
         let after = host.wait(|s| {
             s["cast"]["error_code"] == "cast_backend_unavailable"
                 && s["cast"]["busy"] == false
@@ -2685,18 +2701,28 @@ fn output_attempt_captures_logical_play_intent_over_a_transient_hold() {
             after["cast"]["resume"]["is_paused"], expected_paused,
             "handback must follow the reported intent"
         );
-        if !last {
-            while let Some(seq) = host.snapshot()["player_control_command"]["seq"].as_u64() {
-                host.post("/api/player/control-ack", json!({"seq":seq}))
-                    .unwrap();
-            }
-            report(false, true, 4.2);
-            // A real user pause: both observation and intent say paused.
-            report(true, false, 4.5);
+        while let Some(seq) = host.snapshot()["player_control_command"]["seq"].as_u64() {
+            host.post("/api/player/control-ack", json!({"seq":seq}))
+                .unwrap();
         }
+        report(false, true, 4.2);
+        // A real user pause: both observation and intent say paused.
+        report(true, false, 4.5);
     }
     host.post("/api/cast/disconnect", json!({})).unwrap();
     host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
+}
+
+// A real pause claims playback without starting a backend or handing the
+// song back again. Even a Host without the companion can hold this state.
+fn assert_silent_reopen(host: &Host, receiver: &Receiver, at: f64) {
+    let held = host.wait(|s| s["cast"]["owns_playback"] == true && s["cast"]["busy"] == false);
+    assert_eq!(held["cast"]["is_paused"], true);
+    assert_eq!(held["cast"]["position"], at);
+    assert!(held["cast"]["error_code"].is_null());
+    assert_eq!(held["cast"]["resume_pending"], false);
+    assert!(held["player_control_command"].is_null());
+    assert_eq!(endpoint::count(receiver, "Play"), 0);
 }
 
 // P10-stab review F1: the handback (seek + play) is applied and acknowledged,
@@ -2765,11 +2791,20 @@ fn user_pause_right_after_an_applied_handback_is_captured() {
         let before = host.snapshot()["player_control_command"]["seq"].as_u64();
         host.post("/api/cast/output", json!({"enabled":true}))
             .unwrap();
+        if with_intent {
+            assert_silent_reopen(&host, &receiver, 3.2);
+            host.post("/api/cast/output", json!({"enabled":false}))
+                .unwrap();
+        }
         let second = host.wait(|s| {
-            s["cast"]["error_code"] == "cast_backend_unavailable"
+            (with_intent || s["cast"]["error_code"] == "cast_backend_unavailable")
                 && s["cast"]["busy"] == false
                 && s["player_control_command"]["seq"].as_u64() > before
         });
+        if with_intent {
+            assert_eq!(second["cast"]["resume"]["position"], 3.2);
+            assert_eq!(second["player_control_command"]["play_intent"], false);
+        }
         assert_eq!(
             second["cast"]["resume"]["is_paused"], with_intent,
             "intent-bearing user pause after the handback must be kept (with_intent={with_intent})"

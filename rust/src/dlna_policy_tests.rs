@@ -660,6 +660,52 @@ fn soap_status_position_and_faults_remain_structured() {
 }
 
 #[test]
+fn dpsplayer_live_position_survives_invalid_track_duration() {
+    // Live GetPositionInfo reply of DpsPlayer 5.2.0.2.
+    // Original field order and values, with an anonymized TrackURI.
+    let info = parse_position_info(&response(
+        "GetPositionInfo",
+        "<Track>1</Track>
+<TrackDuration>-577014:-32:-22</TrackDuration>
+<TrackMetaData></TrackMetaData>
+<TrackURI>http://192.0.2.1/cast/x/1.ts</TrackURI>
+<RelTime>00:00:13</RelTime>
+<AbsTime>NOT_IMPLEMENTED</AbsTime>
+<RelCount>2147483647</RelCount>
+<AbsCount>2147483647</AbsCount>",
+    ))
+    .unwrap();
+    assert_eq!(info.position, Some(Duration::from_secs(13)));
+    assert_eq!(info.duration, None);
+    assert!(info.invalid_duration);
+    let unavailable = parse_position_info(&response(
+        "GetPositionInfo",
+        "<TrackDuration>NOT_IMPLEMENTED</TrackDuration><RelTime>0</RelTime>",
+    ))
+    .unwrap();
+    assert_eq!(unavailable.position, Some(Duration::ZERO));
+    assert!(!unavailable.invalid_duration);
+}
+
+#[test]
+fn invalid_relative_time_never_becomes_zero_or_unknown() {
+    assert_eq!(
+        parse_position_info(&response(
+            "GetPositionInfo",
+            "<TrackDuration>-577014:-32:-22</TrackDuration><RelTime>NOT_IMPLEMENTED</RelTime>",
+        )),
+        Err(PolicyError::InvalidTime)
+    );
+    for duration in ["00:03:30", "-577014:-32:-22", "NOT_IMPLEMENTED"] {
+        let body = format!("<TrackDuration>{duration}</TrackDuration><RelTime>broken</RelTime>");
+        assert_eq!(
+            parse_position_info(&response("GetPositionInfo", &body)),
+            Err(PolicyError::InvalidTime)
+        );
+    }
+}
+
+#[test]
 fn times_handle_fraction_unavailable_and_overflow() {
     for (raw, millis) in [
         ("0:00:00", 0),

@@ -1,14 +1,21 @@
 //! Windows x64 preview loader. No process-global DLL search mutations.
 use crate::MediaErrorKind;
-use crate::experimental_libav::{ProbeError, input_error, media_error};
+use crate::experimental_libav::{
+    ProbeError, input_error,
+    load_cache::{LoadError, Step},
+    media_error,
+};
 use std::ffi::{CStr, OsString, c_void};
 use std::os::windows::{
     ffi::{OsStrExt, OsStringExt},
     io::AsRawHandle,
 };
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::Mutex;
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, FreeLibrary, HMODULE, INVALID_HANDLE_VALUE},
+    Foundation::{
+        CloseHandle, ERROR_NO_MORE_FILES, FreeLibrary, GetLastError, HMODULE, INVALID_HANDLE_VALUE,
+    },
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
@@ -28,10 +35,12 @@ pub(in crate::experimental_libav) struct Library {
     handle: HMODULE,
 }
 
-fn unavailable() -> ProbeError {
-    ProbeError::Unavailable(
-        "optional Windows companion/dependency unavailable or outside vendor directory".into(),
-    )
+// A snapshot does not pin its module handles. Serialize our loader mutations
+// through both origin checks. Drop must never acquire the negotiation cache.
+static MODULES: Mutex<()> = Mutex::new(());
+
+fn last_error(step: Step) -> LoadError {
+    LoadError::windows(step, unsafe { GetLastError() })
 }
 
 impl Library {
@@ -56,29 +65,42 @@ impl Library {
         Ok(())
     }
 
-    pub(in crate::experimental_libav) unsafe fn open(path: &Path) -> Result<Self, ProbeError> {
-        Self::check_local_path(path).map_err(|_| unavailable())?;
+    pub(in crate::experimental_libav) unsafe fn open(path: &Path) -> Result<Self, LoadError> {
+        unsafe { Self::open_checked(path, verify_modules) }
+    }
+
+    unsafe fn open_checked(
+        path: &Path,
+        verify_after: impl FnOnce(&Path) -> Result<(), LoadError>,
+    ) -> Result<Self, LoadError> {
+        Self::check_local_path(path).map_err(|_| LoadError::windows(Step::LocalPath, 0))?;
         let directory = path
             .parent()
-            .ok_or_else(unavailable)?
+            .ok_or_else(|| LoadError::windows(Step::LocalPath, 0))?
             .canonicalize()
-            .map_err(|_| unavailable())?;
+            .map_err(|error| LoadError::io(Step::VendorDirectory, error))?;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // Refuse already-loaded foreign FFmpeg modules. Windows checks the loaded
         // module list before directories even with restricted search flags.
-        verify_modules(&directory)?;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let handle = unsafe {
-            LoadLibraryExW(
-                wide.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if handle.is_null() {
-            return Err(unavailable());
+        // Declare the owner outside the guard's scope: even on verification
+        // failure or unwind, the guard drops before Library::drop re-locks.
+        let library;
+        {
+            let _guard = MODULES.lock().unwrap_or_else(|p| p.into_inner());
+            verify_modules(&directory)?;
+            let handle = unsafe {
+                LoadLibraryExW(
+                    wide.as_ptr(),
+                    std::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
+            if handle.is_null() {
+                return Err(last_error(Step::LoadLibraryExW));
+            }
+            library = Self { handle };
+            verify_after(&directory)?;
         }
-        let library = Self { handle };
-        verify_modules(&directory)?;
         library.symbol(c"bm_fd_from_handle_v1")?;
         library.symbol(c"bm_fd_close_v1")?;
         Ok(library)
@@ -87,10 +109,10 @@ impl Library {
     pub(in crate::experimental_libav) fn symbol(
         &self,
         name: &CStr,
-    ) -> Result<*mut c_void, ProbeError> {
+    ) -> Result<*mut c_void, LoadError> {
         unsafe { GetProcAddress(self.handle, name.as_ptr().cast()) }
             .map(|f| f as *mut c_void)
-            .ok_or_else(unavailable)
+            .ok_or_else(|| last_error(Step::GetProcAddress))
     }
 
     pub(in crate::experimental_libav) fn descriptor<'a>(
@@ -151,38 +173,39 @@ impl Drop for Descriptor<'_> {
 }
 impl Drop for Library {
     fn drop(&mut self) {
+        let _guard = MODULES.lock().unwrap_or_else(|p| p.into_inner());
         unsafe { FreeLibrary(self.handle) };
     }
 }
 
-fn loaded_module_path(handle: HMODULE) -> Result<PathBuf, ProbeError> {
+fn loaded_module_path(handle: HMODULE) -> Result<PathBuf, LoadError> {
     // Query the loaded module directly. The snapshot's filename field can lose
     // non-ASCII path characters and cannot represent full-length Win32 paths.
     let mut filename = vec![0_u16; 32768];
     let length =
         unsafe { GetModuleFileNameW(handle, filename.as_mut_ptr(), filename.len() as u32) };
     if length == 0 || length as usize >= filename.len() {
-        return Err(unavailable());
+        return Err(last_error(Step::GetModuleFileNameW));
     }
     Ok(PathBuf::from(OsString::from_wide(
         &filename[..length as usize],
     )))
 }
 
-fn verify_modules(directory: &Path) -> Result<(), ProbeError> {
+fn verify_modules(directory: &Path) -> Result<(), LoadError> {
     // A per-load snapshot, not a registry. FFmpeg and companion modules must
     // originate in the selected vendor directory. The shared Microsoft CRT can
     // already be loaded by the embedding application; package smoke records it.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId()) };
     if snapshot == INVALID_HANDLE_VALUE {
-        return Err(unavailable());
+        return Err(last_error(Step::CreateToolhelp32Snapshot));
     }
     let result = (|| {
         let mut entry: MODULEENTRY32W = unsafe { std::mem::zeroed() };
         entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
         let mut more = unsafe { Module32FirstW(snapshot, &mut entry) };
         if more == 0 {
-            return Err(unavailable());
+            return Err(last_error(Step::Module32FirstW));
         }
         while more != 0 {
             let name = String::from_utf16_lossy(
@@ -190,7 +213,7 @@ fn verify_modules(directory: &Path) -> Result<(), ProbeError> {
                     .szModule
                     .iter()
                     .position(|v| *v == 0)
-                    .ok_or_else(unavailable)?],
+                    .ok_or_else(|| LoadError::windows(Step::ModuleName, 0))?],
             )
             .to_lowercase();
             let ffmpeg = [
@@ -207,12 +230,18 @@ fn verify_modules(directory: &Path) -> Result<(), ProbeError> {
                 && name.ends_with(".dll");
             if ffmpeg || name.starts_with("bilikara_media_libav") {
                 let path = loaded_module_path(entry.hModule)?;
-                let actual = path.canonicalize().map_err(|_| unavailable())?;
+                let actual = path
+                    .canonicalize()
+                    .map_err(|error| LoadError::io(Step::ModulePath, error))?;
                 if actual.parent() != Some(directory) {
-                    return Err(unavailable());
+                    return Err(LoadError::windows(Step::ForeignModule, 0));
                 }
             }
             more = unsafe { Module32NextW(snapshot, &mut entry) };
+        }
+        let error = unsafe { GetLastError() };
+        if error != ERROR_NO_MORE_FILES {
+            return Err(LoadError::windows(Step::Module32NextW, error));
         }
         Ok(())
     })();
@@ -223,6 +252,89 @@ fn verify_modules(directory: &Path) -> Result<(), ProbeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The Unicode fixture temporarily installs a foreign avcodec module.
+    static FIXTURES: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn failed_post_load_check_releases_before_drop_and_allows_the_next_load() {
+        let _fixture = FIXTURES.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let path =
+                PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/version.dll");
+            let result = unsafe {
+                Library::open_checked(&path, |_| {
+                    Err(LoadError::windows(Step::GetModuleFileNameW, 126))
+                })
+            };
+            assert!(matches!(
+                result,
+                Err(LoadError::Windows {
+                    step: Step::GetModuleFileNameW,
+                    win32_error: 126
+                })
+            ));
+            // Unwinding through the same check poisons the process lock.
+            // Both the cleanup and the next open must still be usable.
+            assert!(
+                std::panic::catch_unwind(|| unsafe {
+                    Library::open_checked(&path, |_| panic!("post-load check panicked"))
+                })
+                .is_err()
+            );
+            assert!(MODULES.is_poisoned());
+            // This DLL loads, but lacks the required companion ABI symbols.
+            assert!(matches!(
+                unsafe { Library::open(&path) },
+                Err(LoadError::Windows {
+                    step: Step::GetProcAddress,
+                    ..
+                })
+            ));
+            MODULES.clear_poison();
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("failed load deadlocked during cleanup");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; run alone"]
+    fn concurrent_companion_load_and_release() {
+        let path = PathBuf::from(std::env::var_os("BILIKARA_TEST_CAST_COMPANION").unwrap());
+        // Mirror load_cache serialization without allowing one cached error
+        // to hide how many individual loads raced a previous handle's drop.
+        let loads = std::sync::Mutex::new(());
+        let failures = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for thread in 0..2 {
+                let (path, loads, failures) = (&path, &loads, &failures);
+                scope.spawn(move || {
+                    for i in 0..1500 {
+                        let result = {
+                            let _guard = loads.lock().unwrap();
+                            unsafe { Library::open(path) }
+                        };
+                        std::thread::sleep(std::time::Duration::from_micros(
+                            (i * 37 + thread * 911) % 3000,
+                        ));
+                        if let Err(error) = result {
+                            failures.lock().unwrap().push(error);
+                        }
+                    }
+                });
+            }
+        });
+        let failures = failures.into_inner().unwrap();
+        assert!(
+            failures.is_empty(),
+            "{}/3000 failed: {:?}",
+            failures.len(),
+            failures.first()
+        );
+    }
 
     #[test]
     fn canonical_local_drives_are_allowed_but_other_namespaces_and_ads_are_not() {
@@ -256,6 +368,7 @@ mod tests {
 
     #[test]
     fn unicode_module_path_preserves_vendor_boundary() {
+        let _fixture = FIXTURES.lock().unwrap();
         struct Cleanup(PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -296,7 +409,10 @@ mod tests {
         std::fs::create_dir(&foreign).unwrap();
         assert!(matches!(
             verify_modules(&foreign.canonicalize().unwrap()),
-            Err(ProbeError::Unavailable(_))
+            Err(LoadError::Windows {
+                step: Step::ForeignModule,
+                ..
+            })
         ));
     }
 }

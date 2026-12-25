@@ -84,6 +84,8 @@ pub(crate) struct TransportPoll {
     pub elapsed_ms: u64,
     pub transport_error: Option<&'static str>,
     pub position_error: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_error: Option<&'static str>,
     pub seen_playing: bool,
     pub intentional_stop: bool,
 }

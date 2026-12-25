@@ -756,6 +756,7 @@ impl ControlClient {
         published: &str,
         start: &StartResult,
         cancel: &CancellationToken,
+        observed: impl FnOnce(Instant, Option<TransportState>),
     ) -> Option<dlna_policy::TrackAlias> {
         let now = tokio::time::Instant::now();
         let deadline =
@@ -764,7 +765,9 @@ impl ControlClient {
             return None;
         }
         tokio::time::timeout_at(deadline, async {
-            if self.get_transport_info(cancel).await.result.ok()? != TransportState::Playing {
+            let state = self.get_transport_info(cancel).await.result.ok();
+            observed(Instant::now(), state);
+            if state? != TransportState::Playing {
                 return None;
             }
             let body = self
@@ -787,7 +790,11 @@ impl ControlClient {
         published: &str,
         alias: Option<&dlna_policy::TrackAlias>,
         cancel: &CancellationToken,
-    ) -> (Operation<PositionInfo>, dlna_policy::TrackRelation) {
+    ) -> (
+        Operation<PositionInfo>,
+        dlna_policy::TrackRelation,
+        Option<Duration>,
+    ) {
         let response = self
             .transport(SoapAction::GetPositionInfo, &[("InstanceID", "0")], cancel)
             .await;
@@ -799,7 +806,19 @@ impl ControlClient {
             .filter(|_| !published.is_empty())
             .map(|body| dlna_policy::track_relation_with_alias(body, published, alias))
             .unwrap_or_default();
-        (parsed(response, parse_position_info), relation)
+        // A malformed duration still fails the ordinary position operation,
+        // including its stage and all playback decisions. Only handback can
+        // use the recovered RelTime. Never parse the SOAP response twice.
+        let mut handback = None;
+        let operation = parsed(response, |body| {
+            let info = parse_position_info(body)?;
+            if info.invalid_duration {
+                handback = info.position;
+                return Err(PolicyError::InvalidTime);
+            }
+            Ok(info)
+        });
+        (operation, relation, handback)
     }
 
     pub async fn get_volume(&self, cancel: &CancellationToken) -> Operation<u8> {
@@ -842,7 +861,7 @@ fn unit(operation: Operation<String>) -> Operation<()> {
 
 fn parsed<T>(
     mut operation: Operation<String>,
-    parse: fn(&str) -> Result<T, PolicyError>,
+    parse: impl FnOnce(&str) -> Result<T, PolicyError>,
 ) -> Operation<T> {
     let result = operation.result.and_then(|body| {
         parse(&body).map_err(|error| {

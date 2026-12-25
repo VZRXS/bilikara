@@ -128,12 +128,20 @@ fn android_media_startup_child() {
         .join("../.tmp")
         .join(format!("a2-startup-{}", token().unwrap()));
     fs::create_dir_all(&root).unwrap();
-    let invalid = root.join("invalid-library");
+    // LoadLibraryExW appends .dll to extensionless names. Exercise a real
+    // malformed image, not a retryable module-not-found error on another path.
+    let library = |name: &str| {
+        let path = root.join(name);
+        #[cfg(windows)]
+        let path = path.with_extension("dll");
+        path
+    };
+    let invalid = library("invalid-library");
     fs::write(&invalid, b"not a library").unwrap();
     let path = match case.as_str() {
         "available" => PathBuf::from(std::env::var_os("BILIKARA_A2_VALID").unwrap()),
         "abi" => PathBuf::from(std::env::var_os("BILIKARA_A2_INCOMPATIBLE").unwrap()),
-        "missing" => root.join("missing-library"),
+        "missing" => library("missing-library"),
         _ => invalid,
     };
     if case == "jni" {
@@ -173,7 +181,10 @@ fn android_media_startup_child() {
     } else {
         assert_eq!(cast.err().unwrap().code, "cast_backend_unavailable");
     }
-    let failure_loads = crate::experimental_libav::TEST_LOADS.load(Ordering::Acquire);
+    // A missing file fails the startup precheck before load(). The scanner
+    // makes the first cached attempt asynchronously, so sampling here can
+    // race it. After the wakes expect exactly one load per configured path.
+    let failure_loads = u32::from(case != "jni");
     let wake_scanner = || {
         use crate::native_host::automatic_volume::TEST_SCANNER_WAKES;
         let before = TEST_SCANNER_WAKES.load(Ordering::Acquire);

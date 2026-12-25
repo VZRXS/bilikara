@@ -104,6 +104,7 @@ struct Window {
     states: VecDeque<Sample>,
     dropped_states: u64,
     first_get_since_stop_ms: Option<u64>,
+    starting_alias: Option<Sample>,
     uri_check: Option<UriCheck>,
 }
 
@@ -168,6 +169,16 @@ impl TransitionTrace {
             .first_get_since_stop_ms
             .is_none()
     }
+    // This paired read happens after the first GET. It must not reopen
+    // the pre-delivery sample window or change its cutoff.
+    pub(crate) fn starting_alias(&self, at: Instant, state: Option<TransportState>) {
+        let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        w.starting_alias = w.stop.map(|stop| Sample {
+            since_stop_ms: super::ms(at.saturating_duration_since(stop)),
+            state: state.map(Transport::from),
+        });
+    }
+
     pub(crate) fn readback(&self, facts: UriCheck) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).uri_check = Some(facts);
     }

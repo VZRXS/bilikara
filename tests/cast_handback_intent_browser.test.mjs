@@ -389,8 +389,8 @@ test('a receiver lost while playing hands back a remounted native player that ke
   const before = await castFromLocal(host, tv, page);
   const {cast} = await seekCast(host, 18);
   const at = cast.position;
-  // Active already exposes the new URI's start. Refusing SOAP before the
-  // first poll leaves the Host estimating playback from the ongoing GET.
+  // Active already exposes the new URI's start. Wait for a real poll here
+  // to distinguish this case from loss during the first GET below.
   assert.notEqual(cast.generation, before.cast.generation);
   await waitFor(async () => {
     const output = (await host.api('/api/cast/report')).diagnostics.cast.output;
@@ -416,6 +416,32 @@ test('a receiver lost while playing hands back a remounted native player that ke
   assert.equal(after.player_status.anchor.play_intent, true);
   assert.ok(after.cast.auto_reconnect || after.cast.phase === 'recovering' || after.cast.phase === 'waiting_network',
     `the reconnect continues (phase ${after.cast.phase})`);
+});
+
+test('a live receiver lost before its first poll hands back the seek origin despite HTTP progress', {skip, timeout: 180000}, async t => {
+  const host = await startHost(t, alpha, media);
+  const tv = await receiver(t);
+  const page = await androidHostPage(t, host);
+  const before = await castFromLocal(host, tv, page);
+  const mark = await engineMark(page);
+  const uri = tv.uri, pulls = tv.pulls.size;
+  await castControl(host, 'seek-absolute', {target_seconds: 18});
+  await waitFor(() => tv.uri !== uri && tv.pulls.size > pulls, 'the receiver requests the new stream');
+  tv.refuse = true; // Leave the existing HTTP request open, refuse subsequent SOAP.
+  const advanced = await waitFor(async () => {
+    const {cast} = await host.api('/api/state');
+    return cast.owns_playback && cast.generation !== before.cast.generation && cast.position > 20 && cast;
+  }, 'delivery advances the displayed clock past the seek');
+  const {output} = (await host.api('/api/cast/report')).diagnostics.cast;
+  assert.equal(output.generation, advanced.generation);
+  assert.ok(!output.last_polls.some(p => p.state === 'playing' || Number.isFinite(p.receiver_position_s)));
+  const {cast} = await remountedAfterHandback(host, page, 'loss during first GET');
+  assert.equal(cast.resume.position, 18);
+  assert.equal(cast.resume.is_paused, false);
+  const load = (await engineSince(page, mark)).find(entry => entry.command === 'load');
+  assert.equal(load?.play, true);
+  assert.equal(load.seconds, 18);
+  tv.verify();
 });
 
 test('an unconfirmed handback the local pipeline takes over is not replayed when it returns', {skip, timeout: 180000}, async t => {

@@ -533,6 +533,8 @@ struct ReceiverState {
     no_pull: bool,
     skip_pulls: usize,
     next_pull_delay: Duration,
+    stop_reply_delay: Duration,
+    set_reply_delay: Duration,
     // Keep answering PLAYING even after the first body reader leaves.
     cut_pull: bool,
     fixed_rel_time: Option<u64>,
@@ -565,6 +567,8 @@ struct ReceiverState {
     response_delay: Duration,
     completed: Vec<String>,
     no_position: bool,
+    invalid_live_duration: bool,
+    invalid_rel_time: bool,
     unsupported: bool,
     actions: Vec<String>,
     set_uris: Vec<String>,
@@ -624,6 +628,8 @@ impl Receiver {
             no_pull: false,
             skip_pulls: 0,
             next_pull_delay: Duration::ZERO,
+            stop_reply_delay: Duration::ZERO,
+            set_reply_delay: Duration::ZERO,
             cut_pull: false,
             fixed_rel_time: None,
             clients: 1,
@@ -650,6 +656,8 @@ impl Receiver {
             response_delay: Duration::ZERO,
             completed: Vec::new(),
             no_position: false,
+            invalid_live_duration: false,
+            invalid_rel_time: false,
             unsupported: false,
             actions: Vec::new(),
             set_uris: Vec::new(),
@@ -718,11 +726,18 @@ impl Receiver {
                     .and_then(|l| l.rsplit_once('#'))
                     .map(|(_, a)| a.trim_matches(['"', '\r', ' ']).to_owned());
                 let mut state = shared.lock().unwrap();
-                let delay = if action.is_some() {
-                    state.response_delay
-                } else {
-                    Duration::ZERO
-                };
+                let delay =
+                    if action.as_deref() == Some("Stop") && !state.stop_reply_delay.is_zero() {
+                        state.stop_reply_delay
+                    } else if action.as_deref() == Some("SetAVTransportURI")
+                        && !state.set_reply_delay.is_zero()
+                    {
+                        state.set_reply_delay
+                    } else if action.is_some() {
+                        state.response_delay
+                    } else {
+                        Duration::ZERO
+                    };
                 let completed_action = action.clone();
                 let (status, body) = if let Some(action) = action {
                     state.actions.push(action.clone());
@@ -1077,10 +1092,15 @@ impl Receiver {
                                 .unwrap_or_default(),
                                 if state.no_position {
                                     "NOT_IMPLEMENTED".into()
+                                } else if state.invalid_live_duration && !state.file_uri {
+                                    // As reported by DpsPlayer for a live URI.
+                                    "-577014:-32:-22".into()
                                 } else {
                                     time(state.duration)
                                 },
-                                if state.no_position {
+                                if state.invalid_rel_time {
+                                    "broken".into()
+                                } else if state.no_position {
                                     "NOT_IMPLEMENTED".into()
                                 } else {
                                     if state.millisecond_rel_time {
@@ -2178,6 +2198,9 @@ impl Host {
         }
     }
     fn connect_file(&self, renderer: Renderer) {
+        self.connect_mode(renderer, "file");
+    }
+    fn connect_mode(&self, renderer: Renderer, mode: &str) {
         let key = renderer_key(&renderer);
         with_app(|app| {
             app.native().cast.renderers = vec![renderer.clone()];
@@ -2187,7 +2210,7 @@ impl Host {
         self.post(
             "/api/cast/command",
             json!({"command":"cast.set_device_mode",
-            "device_key":key,"revision":self.snapshot()["revision"],"mode":"file"}),
+            "device_key":key,"revision":self.snapshot()["revision"],"mode":mode}),
         )
         .unwrap();
         self.connect(renderer);
