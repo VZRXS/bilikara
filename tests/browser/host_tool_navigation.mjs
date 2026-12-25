@@ -9,9 +9,15 @@ export async function openCastMenu(page) {
     return !action.closest('[hidden], [inert], .hidden') && action.getClientRects().length && action.tabIndex >= 0;
   });
   await page.locator('#cast-settings').waitFor({ state: 'visible' });
-  await page.evaluate(() => Promise.allSettled(document.getAnimations()
-    .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
-    .map(animation => animation.finished)));
+  // The menu gets its place in the frame that first shows it. Without motion
+  // nothing else waits for that frame, and after a change of the window's size
+  // a reading before it still finds the previous place.
+  await page.evaluate(async () => {
+    await Promise.allSettled(document.getAnimations()
+      .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
+      .map(animation => animation.finished));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
 }
 
 // Low-frequency engine/downloader preferences now belong to Settings; quality

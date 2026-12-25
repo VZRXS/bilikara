@@ -1737,6 +1737,7 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
       window.RTCPeerConnection=class extends LocalPeer {
         constructor(config){
           super({iceServers:[]});
+          window.remotePeer=this;
           if (window.BilikaraRemoteMode && signals.length===5 && config.iceServers.length) throw Error('premature ICE configuration');
         }
         setConfiguration(config){
@@ -1771,7 +1772,7 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
             if(this.androidAttempt===5) this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',payload:config})}));
             this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',from:'a-peer',
               payload:{...config,ice_servers:[{...config.ice_servers[0],urls:['turns:foreign.example.org:443']}]}})}));
-            const peer=this.peer=new LocalPeer({iceServers:[]});
+            const peer=this.peer=window.hostPeer=new LocalPeer({iceServers:[]});
             window.closeHostPeer=()=>peer.close();
             const wire=window.BilikaraInternetTransport;
             for (const label of ['bilikara-control','bilikara-bulk']) {
@@ -1816,6 +1817,24 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
     }, browserOnly);
     const page=await context.newPage();
     return {page,entry,origin,room,requests,redirect};
+}
+
+// How far the two peers of a hosted room came. No addresses: only the kinds and
+// numbers of candidates, the states of the pairs and what the page shows.
+async function roomConnection(page) {
+  return page.evaluate(async()=>{
+    const describe=async peer=>{
+      if(!peer) return null;
+      const stats=[...(await peer.getStats()).values()];
+      const count=type=>stats.filter(entry=>entry.type===type).length;
+      return {connection:peer.connectionState,ice:peer.iceConnectionState,gathering:peer.iceGatheringState,signaling:peer.signalingState,
+        local:count('local-candidate'),remote:count('remote-candidate'),
+        pairs:stats.filter(entry=>entry.type==='candidate-pair').map(({state,requestsSent,responsesReceived})=>({state,requestsSent,responsesReceived})),
+        channels:stats.filter(entry=>entry.type==='data-channel').map(entry=>entry.state)};
+    };
+    return {signals:signals.length,turn:turnRequests.length,presences:presences.length,transport:document.documentElement.dataset.remoteTransport??null,
+      error:document.querySelector('[data-room-error]')?.textContent??null,host:await describe(window.hostPeer),remote:await describe(window.remotePeer)};
+  });
 }
 
 test('public Remote restores one role-specific focus owner after touch in each theme', {timeout:45000}, async t=>{
@@ -2926,7 +2945,8 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
     const grant=await page.evaluate(()=>turnRequests[0]);
     assert.deepEqual(grant,{room,id:1,urls:['turns:relay.example.org:443']});
     await page.evaluate(()=>{const apply=window.applyTurn; delete window.applyTurn; apply();});
-    await page.waitForFunction(()=>document.documentElement.dataset.remoteTransport==='internet' && presences.length===1);
+    await page.waitForFunction(()=>document.documentElement.dataset.remoteTransport==='internet' && presences.length===1)
+      .catch(async error=>assert.fail(`${error.message} ${JSON.stringify(await roomConnection(page))}`));
     assert.deepEqual(await page.evaluate(()=>appliedUrls),['turn:relay.example.org:3478?transport=udp','turns:relay.example.org:443']);
     assert.deepEqual(await page.evaluate(()=>[...new Set(signals)]),['wss://rtc.kevinx96.icu/v1/rooms/'+room+'/socket']);
     await page.locator('#remote-mode-exit').click();

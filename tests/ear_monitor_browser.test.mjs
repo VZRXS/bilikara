@@ -112,7 +112,7 @@ async function openHost(t, browser, host, engineName = '') {
       const video = typeof state === 'undefined' ? null : state.hostPlaybackSession?.video;
       const queued = video && !video.paused && Number.isFinite(body.current_time) ? Math.max(0, (video.currentTime - body.current_time) * 1000) : 0;
       const timing = body.observation_timing ? {status: body.observation_timing.status, at: body.observation_timing.sampled_host_mono_ms,
-        epoch: body.observation_timing.clock_epoch} : null;
+        rtt: body.observation_timing.rtt_ms, span: body.observation_timing.sample_span_ms, epoch: body.observation_timing.clock_epoch} : null;
       const entry = {seq: body.status_sequence, t: body.current_time, phase: body.observed_phase, intent: body.play_intent, queued, timing, sent: (performance.now() + (window.__monoOffset ?? NaN))};
       window.__statusPosts.push(entry); if (window.__statusPosts.length > 40) window.__statusPosts.shift();
       return originalFetch.apply(this, arguments).then(response => { entry.done = (performance.now() + (window.__monoOffset ?? NaN)); entry.status = response.status; return response; });
@@ -349,7 +349,10 @@ async function alignment(host, remote) {
     const value = post ? mono - post.sent + post.queued : NaN;
     // B2: a sampled anchor carries the Host page's calibrated sampling instant from its own POST; anything else is a
     // receipt-time (degraded) anchor.
-    const sampled = post?.timing?.status === 'calibrated' && Number.isFinite(post.timing.at) && Math.abs(mono - post.timing.at) < 0.5;
+    // An estimate slightly later than its receipt is stamped with the receipt, within the Host's own budget for the
+    // error of the calibration (MAX_FUTURE_MS and MIN_FUTURE_TOLERANCE_MS in native_host/ear_monitor.rs).
+    const timing = post?.timing, ahead = timing?.at - mono, budget = Math.min(15, Math.max(5, timing?.rtt / 2 + (timing?.span || 0) / 2 + 1));
+    const sampled = timing?.status === 'calibrated' && Number.isFinite(timing.at) && (Math.abs(ahead) < 0.5 || ahead > 0 && ahead <= budget);
     return {transport: Number.isFinite(value) ? value : null, source: post ? (sampled ? 'sampled' : 'receipt') : null};
   }, {seq: r.anchor.seq, mono: r.anchorMono});
   const v = h1.v + (h2.v - h1.v) * (r.at - h1.at) / Math.max(1e-6, h2.at - h1.at);

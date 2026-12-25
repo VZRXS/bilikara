@@ -297,12 +297,13 @@ function mp4Timing(buffer) {
 // Audio-thread capture (no main-thread buffer drops): channel 0 of everything the graph renders, stamped by the first
 // render frame. Loaded from a blob: URL on the meter page.
 const CAPTURE_WORKLET = `class W2Capture extends AudioWorkletProcessor {
-  constructor(options) { super(); this.samples = new Float32Array(options.processorOptions.frames); this.n = 0; this.start = null;
-    this.port.onmessage = () => this.port.postMessage({start: this.start, samples: this.samples.subarray(0, this.n)}); }
+  constructor(options) { super(); this.samples = new Float32Array(options.processorOptions.frames); this.n = 0; this.start = null; this.absent = 0; this.sound = 0;
+    this.port.onmessage = () => this.port.postMessage({start: this.start, absent: this.absent, sound: this.sound, samples: this.samples.subarray(0, this.n)}); }
   process(inputs) {
     if (this.start === null) this.start = currentFrame;
     const channel = inputs[0] && inputs[0][0], count = Math.min(128, this.samples.length - this.n);
-    for (let i = 0; i < count; i++) this.samples[this.n + i] = channel ? channel[i] : 0;
+    if (!channel) this.absent += count;
+    for (let i = 0; i < count; i++) { const value = channel ? channel[i] : 0; if (value) this.sound++; this.samples[this.n + i] = value; }
     this.n += count;
     return true;
   }
@@ -351,13 +352,15 @@ async function capture(page, source, referenceUrl) {
     element.pause();
     const captured = await within(new Promise(resolve => { node.port.onmessage = event => resolve(event.data); node.port.postMessage('flush'); }), 5000, 'capture flush');
     input.disconnect(); node.disconnect();
+    // What a silent capture needs for an explanation: did the graph get a source at all, and how far did the element play.
+    const state = {frames: captured.samples.length, absent: captured.absent, sound: captured.sound, time: element.currentTime, ready: element.readyState, network: element.networkState, error: element.error?.code ?? null, crossOrigin: element.crossOrigin};
     const duration = element.duration, sampleRate = context.sampleRate;
     await within(context.close(), 5000, 'context close');
     if (blobUrl) URL.revokeObjectURL(blobUrl);
     const view = new Uint8Array(captured.samples.buffer, captured.samples.byteOffset, captured.samples.byteLength);
     let text = '';
     for (let i = 0; i < view.length; i += 0x8000) text += String.fromCharCode(...view.subarray(i, i + 0x8000));
-    return {pcm: btoa(text), start: captured.start, marks, duration, sampleRate};
+    return {pcm: btoa(text), start: captured.start, marks, duration, sampleRate, state};
   }, {source, referenceUrl, seconds: PLAY_SECONDS, worklet: CAPTURE_WORKLET});
 }
 
@@ -667,7 +670,7 @@ for (const engine of [chromium, webkit]) {
           interval: s.each.map(p => ms(p.offset)), drift: s.each.map(p => ms(p.drift)), correlation: +s.correlation.toFixed(3), peak: +s.peak.toFixed(3), duration: s.duration, rate: s.rate && +s.rate.toFixed(4)}))));
         for (const s of stats) {
           assert.equal(s.pulses, PULSES.filter(time => time <= PLAY_SECONDS - 0.5).length, `${s.label}: every marker is measured`);
-          assert.ok(s.correlation >= MIN_CORRELATION, `${s.label}: a played marker does not match its content (correlation ${s.correlation.toFixed(3)})`);
+          assert.ok(s.correlation >= MIN_CORRELATION, `${s.label}: a played marker does not match its content (correlation ${s.correlation.toFixed(3)}): ${JSON.stringify(played[stats.indexOf(s)].state)}`);
           assert.ok(s.each.every((p, i) => i === 0 || p.position > s.each[i - 1].position),
             `${s.label}: markers play in content order (${JSON.stringify(s.each.map(p => +p.position.toFixed(4)))} s)`);
         }
