@@ -6809,26 +6809,7 @@ function clientHeaders(extraHeaders = {}) {
 }
 
 function localizedBBDownLoginMessage(message) {
-  const raw = String(message || "").trim();
-  if (!raw) {
-    return "";
-  }
-  if (raw === "请使用哔哩哔哩 App 扫码登录" || raw.includes("扫码登录") || raw.startsWith("请使用哔哩哔哩 App 扫码")) {
-    return t("service.scanWithBilibiliApp");
-  }
-  if (raw === "正在启动 BBDown 登录" || raw.includes("启动 BBDown 登录")) {
-    return t("service.startingBBDownLogin");
-  }
-  if (raw === "BBDown 已登录" || raw === "已登录") {
-    return t("service.bbdownLoggedIn");
-  }
-  if (raw === "BBDown 登录失败，请重试" || raw.includes("登录失败")) {
-    return t("service.bbdownLoginFailed");
-  }
-  if (raw === "未登录") {
-    return t("service.notLoggedIn");
-  }
-  return raw;
+  return globalThis.BilikaraLoginMessages?.loginMessage(message) ?? String(message || "").trim();
 }
 
 function localizedApiMessage(message) {
@@ -12376,7 +12357,8 @@ function renderCacheSettings(bbdown, ffmpeg, cachePolicy) {
   const playbackModeText = formatQualityLabel(currentQuality);
   const cacheChipMeta = formatCacheChipMeta(cachePolicy);
   const cacheUsageDetail = formatCacheUsage(cachePolicy);
-  const bbdownTitle = `Bilibili ${localizedBBDownLoginMessage(login.message) || t(login.logged_in ? "service.loggedIn" : "service.notLoggedIn")}`;
+  const bbdownState = login.message || t(login.logged_in ? "service.loggedIn" : "service.notLoggedIn");
+  const bbdownTitle = globalThis.BilikaraLoginMessages?.loginTitle(bbdownState) ?? bbdownState;
   const signature = JSON.stringify({
     serviceState,
     playbackModeText,
@@ -13275,7 +13257,7 @@ function acceptHostStateSnapshot(snapshot) {
   state.performanceRecording?.controlsChanged();
   if (snapshot.startup_warning && state.startupWarningSeen !== snapshot.startup_warning) {
     state.startupWarningSeen = snapshot.startup_warning;
-    setAppMessage(snapshot.startup_warning, true);
+    setAppMessage(globalThis.BilikaraLoginMessages?.startupMessage(snapshot.startup_warning) ?? snapshot.startup_warning, true);
   }
   if (previousSnapshot?.current_item?.item_incarnation_id !== snapshot.current_item?.item_incarnation_id) {
     state.playerSettingsEchoSuppressUntil = 0;
@@ -24730,7 +24712,7 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
     } else if (desktop) {
       await window.BilikaraDesktopPlatform.openBilibiliLogin();
     } else window.open(url, "_blank", "noopener,noreferrer");
-  } catch (error) { setAppMessage(desktop && typeof error === "string" ? error : t("service.loginLinkUnavailable"), true); }
+  } catch (error) { setAppMessage(desktop && typeof error === "string" ? localizedBBDownLoginMessage(error) : t("service.loginLinkUnavailable"), true); }
   finally {
     if (desktop) state.bbdownWebLoginRequesting = false;
     for (const {button, disabled} of controls) { button.disabled = disabled; button.removeAttribute("aria-busy"); }

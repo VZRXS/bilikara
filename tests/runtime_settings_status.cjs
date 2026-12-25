@@ -49,6 +49,8 @@ for (const [app, text] of [
 }
 assert.equal(context.aggregateToolStatusState({state:"checking"}),"loading");
 assert.equal(context.aggregateToolStatusState({state:"error"}),"failed");
+context.window = context;
+vm.runInContext(fs.readFileSync("static/login-messages.js", "utf8"), context);
 vm.runInContext(functionSource("localizedBBDownLoginMessage", "localizedApiMessage"), context);
 assert.equal(context.localizedBBDownLoginMessage("请使用哔哩哔哩 App 扫码，或截图后从扫一扫相册中选择"),"service.scanWithBilibiliApp");
 console.log("PASS runtime account state, removed FFmpeg lamp and concise QR copy");
