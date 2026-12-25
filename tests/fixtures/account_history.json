@@ -1,0 +1,532 @@
+{
+  "states": {
+    "signed_out": {
+      "account": false,
+      "status": "signedOut",
+      "access_revision": "71"
+    },
+    "sync_off": {
+      "account": false,
+      "status": "disabled",
+      "access_revision": "71"
+    },
+    "unconfigured": {
+      "account": false,
+      "status": "unconfigured",
+      "access_revision": "71"
+    },
+    "conflict": {
+      "account": false,
+      "status": "conflict",
+      "access_revision": "71"
+    },
+    "restoring": {
+      "account": false,
+      "status": "pending",
+      "access_revision": "71"
+    },
+    "refreshing": {
+      "account": true,
+      "status": "pending",
+      "access_revision": "71",
+      "account_revision": "11111111111111111111111111111111"
+    },
+    "retry_first": {
+      "account": false,
+      "status": "retry",
+      "access_revision": "71"
+    },
+    "offline": {
+      "account": true,
+      "status": "retry",
+      "access_revision": "71",
+      "account_revision": "22222222222222222222222222222222"
+    },
+    "ready": {
+      "account": true,
+      "status": "ready",
+      "access_revision": "71",
+      "account_revision": "33333333333333333333333333333333"
+    },
+    "deleting_one": {
+      "account": true,
+      "status": "deleting",
+      "access_revision": "71",
+      "account_revision": "44444444444444444444444444444444",
+      "delete_pending": true
+    },
+    "deleting_one_unrestored": {
+      "account": false,
+      "status": "deleting",
+      "access_revision": "71",
+      "delete_pending": true
+    },
+    "clearing": {
+      "account": false,
+      "status": "deleting",
+      "access_revision": "71"
+    }
+  },
+  "queries": {
+    "all": "scope=account&range=all&access_revision=71",
+    "month": "scope=account&range=30d&access_revision=71",
+    "filtered": "scope=account&range=all&access_revision=71&singer=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "empty_month": "scope=account&range=30d&access_revision=71&singer=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "summaries": {
+    "all": {
+      "scope": "account",
+      "range": "all",
+      "access_revision": "71",
+      "account_revision": "33333333333333333333333333333333",
+      "from": 1790812800,
+      "to": 1793491200,
+      "generated_at": 1793491200,
+      "timezone": "Asia/Tokyo",
+      "utc_offset_minutes": 540,
+      "counting": {
+        "threshold_only": true,
+        "merge_pages": true,
+        "day_boundary_local": "05:00"
+      },
+      "totals": {
+        "plays": 3,
+        "distinct_songs": 2,
+        "distinct_singers": 2,
+        "unnamed_plays": 0,
+        "sessions": null,
+        "nights": 0
+      },
+      "top_songs": [
+        {
+          "rank": 1,
+          "bvid": "BV0000000001",
+          "title": "Song",
+          "cover_url": "",
+          "owner_name": "Uploader",
+          "count": 2,
+          "last_played_at": 1793491200,
+          "top_singer": "A"
+        },
+        {
+          "rank": 2,
+          "bvid": "BV0000000002",
+          "title": "",
+          "cover_url": "",
+          "owner_name": "",
+          "count": 1,
+          "last_played_at": 1790812800,
+          "top_singer": "B"
+        }
+      ],
+      "karaoke_king": [
+        {
+          "rank": 1,
+          "singer": "A",
+          "count": 2,
+          "distinct_songs": 1,
+          "favorite_song": {
+            "bvid": "BV0000000001",
+            "title": "Song",
+            "cover_url": "",
+            "count": 2
+          },
+          "share": 0.6666666666666666
+        },
+        {
+          "rank": 2,
+          "singer": "B",
+          "count": 1,
+          "distinct_songs": 1,
+          "favorite_song": {
+            "bvid": "BV0000000002",
+            "title": "",
+            "cover_url": "",
+            "count": 1
+          },
+          "share": 0.3333333333333333
+        }
+      ],
+      "night_owl": {
+        "singer": "A",
+        "latest_local_time": "09:00",
+        "latest_at": 1793491200,
+        "night_minutes": 240,
+        "song": {
+          "bvid": "BV0000000001",
+          "title": "Song",
+          "cover_url": ""
+        },
+        "late_night_count": 0
+      },
+      "top_tags": [],
+      "tag_coverage": 0.0,
+      "tag_unavailable": true,
+      "profiles": [
+        {
+          "label": "A",
+          "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "label": "B",
+          "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "records": {
+        "plays": 3,
+        "capped": false,
+        "delete_pending": false
+      },
+      "sync": {
+        "offline": false,
+        "pending": 1,
+        "as_of": 1793491190
+      }
+    },
+    "month": {
+      "scope": "account",
+      "range": "30d",
+      "access_revision": "71",
+      "account_revision": "33333333333333333333333333333333",
+      "from": 1790899200,
+      "to": 1793491200,
+      "generated_at": 1793491200,
+      "timezone": "Asia/Tokyo",
+      "utc_offset_minutes": 540,
+      "counting": {
+        "threshold_only": true,
+        "merge_pages": true,
+        "day_boundary_local": "05:00"
+      },
+      "totals": {
+        "plays": 2,
+        "distinct_songs": 1,
+        "distinct_singers": 1,
+        "unnamed_plays": 0,
+        "sessions": null,
+        "nights": 0
+      },
+      "top_songs": [
+        {
+          "rank": 1,
+          "bvid": "BV0000000001",
+          "title": "Song",
+          "cover_url": "",
+          "owner_name": "Uploader",
+          "count": 2,
+          "last_played_at": 1793491200,
+          "top_singer": "A"
+        }
+      ],
+      "karaoke_king": [
+        {
+          "rank": 1,
+          "singer": "A",
+          "count": 2,
+          "distinct_songs": 1,
+          "favorite_song": {
+            "bvid": "BV0000000001",
+            "title": "Song",
+            "cover_url": "",
+            "count": 2
+          },
+          "share": 1.0
+        }
+      ],
+      "night_owl": {
+        "singer": "A",
+        "latest_local_time": "09:00",
+        "latest_at": 1793491200,
+        "night_minutes": 240,
+        "song": {
+          "bvid": "BV0000000001",
+          "title": "Song",
+          "cover_url": ""
+        },
+        "late_night_count": 0
+      },
+      "top_tags": [],
+      "tag_coverage": 0.0,
+      "tag_unavailable": true,
+      "profiles": [
+        {
+          "label": "A",
+          "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "label": "B",
+          "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "records": {
+        "plays": 3,
+        "capped": false,
+        "delete_pending": false
+      },
+      "sync": {
+        "offline": false,
+        "pending": 1,
+        "as_of": 1793491190
+      }
+    },
+    "filtered": {
+      "scope": "account",
+      "range": "all",
+      "access_revision": "71",
+      "account_revision": "33333333333333333333333333333333",
+      "from": 1790812800,
+      "to": 1793491200,
+      "generated_at": 1793491200,
+      "timezone": "Asia/Tokyo",
+      "utc_offset_minutes": 540,
+      "counting": {
+        "threshold_only": true,
+        "merge_pages": true,
+        "day_boundary_local": "05:00"
+      },
+      "totals": {
+        "plays": 1,
+        "distinct_songs": 1,
+        "distinct_singers": 1,
+        "unnamed_plays": 0,
+        "sessions": null,
+        "nights": 0
+      },
+      "top_songs": [
+        {
+          "rank": 1,
+          "bvid": "BV0000000002",
+          "title": "",
+          "cover_url": "",
+          "owner_name": "",
+          "count": 1,
+          "last_played_at": 1790812800,
+          "top_singer": "B"
+        }
+      ],
+      "karaoke_king": [
+        {
+          "rank": 1,
+          "singer": "B",
+          "count": 1,
+          "distinct_songs": 1,
+          "favorite_song": {
+            "bvid": "BV0000000002",
+            "title": "",
+            "cover_url": "",
+            "count": 1
+          },
+          "share": 1.0
+        }
+      ],
+      "night_owl": {
+        "singer": "B",
+        "latest_local_time": "09:00",
+        "latest_at": 1790812800,
+        "night_minutes": 240,
+        "song": {
+          "bvid": "BV0000000002",
+          "title": "",
+          "cover_url": ""
+        },
+        "late_night_count": 0
+      },
+      "top_tags": [],
+      "tag_coverage": 0.0,
+      "tag_unavailable": true,
+      "profiles": [
+        {
+          "label": "A",
+          "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "label": "B",
+          "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "records": {
+        "plays": 1,
+        "capped": false,
+        "delete_pending": false
+      },
+      "sync": {
+        "offline": false,
+        "pending": 0,
+        "as_of": 1793491190
+      }
+    },
+    "empty_month": {
+      "scope": "account",
+      "range": "30d",
+      "access_revision": "71",
+      "account_revision": "33333333333333333333333333333333",
+      "from": 1790899200,
+      "to": 1793491200,
+      "generated_at": 1793491200,
+      "timezone": "Asia/Tokyo",
+      "utc_offset_minutes": 540,
+      "counting": {
+        "threshold_only": true,
+        "merge_pages": true,
+        "day_boundary_local": "05:00"
+      },
+      "totals": {
+        "plays": 0,
+        "distinct_songs": 0,
+        "distinct_singers": 0,
+        "unnamed_plays": 0,
+        "sessions": null,
+        "nights": 0
+      },
+      "top_songs": [],
+      "karaoke_king": [],
+      "night_owl": null,
+      "top_tags": [],
+      "tag_coverage": 0.0,
+      "tag_unavailable": true,
+      "profiles": [
+        {
+          "label": "A",
+          "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "label": "B",
+          "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "records": {
+        "plays": 1,
+        "capped": false,
+        "delete_pending": false
+      },
+      "sync": {
+        "offline": false,
+        "pending": 0,
+        "as_of": 1793491190
+      }
+    },
+    "capped": {
+      "scope": "account",
+      "range": "all",
+      "access_revision": "71",
+      "account_revision": "33333333333333333333333333333333",
+      "from": 1790812800,
+      "to": 1793491200,
+      "generated_at": 1793491200,
+      "timezone": "Asia/Tokyo",
+      "utc_offset_minutes": 540,
+      "counting": {
+        "threshold_only": true,
+        "merge_pages": true,
+        "day_boundary_local": "05:00"
+      },
+      "totals": {
+        "plays": 10000,
+        "distinct_songs": 2,
+        "distinct_singers": 2,
+        "unnamed_plays": 0,
+        "sessions": null,
+        "nights": 0
+      },
+      "top_songs": [
+        {
+          "rank": 1,
+          "bvid": "BV0000000001",
+          "title": "Song",
+          "cover_url": "",
+          "owner_name": "Uploader",
+          "count": 9999,
+          "last_played_at": 1793491200,
+          "top_singer": "A"
+        },
+        {
+          "rank": 2,
+          "bvid": "BV0000000002",
+          "title": "",
+          "cover_url": "",
+          "owner_name": "",
+          "count": 1,
+          "last_played_at": 1790812800,
+          "top_singer": "B"
+        }
+      ],
+      "karaoke_king": [
+        {
+          "rank": 1,
+          "singer": "A",
+          "count": 9999,
+          "distinct_songs": 1,
+          "favorite_song": {
+            "bvid": "BV0000000001",
+            "title": "Song",
+            "cover_url": "",
+            "count": 9999
+          },
+          "share": 0.9999
+        },
+        {
+          "rank": 2,
+          "singer": "B",
+          "count": 1,
+          "distinct_songs": 1,
+          "favorite_song": {
+            "bvid": "BV0000000002",
+            "title": "",
+            "cover_url": "",
+            "count": 1
+          },
+          "share": 0.0001
+        }
+      ],
+      "night_owl": {
+        "singer": "A",
+        "latest_local_time": "09:00",
+        "latest_at": 1793491200,
+        "night_minutes": 240,
+        "song": {
+          "bvid": "BV0000000001",
+          "title": "Song",
+          "cover_url": ""
+        },
+        "late_night_count": 0
+      },
+      "top_tags": [],
+      "tag_coverage": 0.0,
+      "tag_unavailable": true,
+      "profiles": [
+        {
+          "label": "A",
+          "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "label": "B",
+          "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "records": {
+        "plays": 10000,
+        "capped": true,
+        "delete_pending": false
+      },
+      "sync": {
+        "offline": false,
+        "pending": 1,
+        "as_of": 1793491190
+      }
+    }
+  },
+  "errors": {
+    "changed": {
+      "status": 409,
+      "code": "access_changed"
+    },
+    "unavailable": {
+      "status": 503,
+      "code": "account_unavailable"
+    },
+    "malformed_or_singer_gone": {
+      "status": 400,
+      "code": "invalid_stats_query"
+    }
+  }
+}

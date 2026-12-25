@@ -181,7 +181,7 @@ pub(super) fn dispatch(
             return exports::snapshot(identity, query);
         }
         if path == "/api/stats/summary" {
-            return stats::read(context, query);
+            return stats::http(context, identity, query);
         }
         if path == "/api/played-sessions" {
             return exports::sessions(identity);

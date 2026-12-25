@@ -35,6 +35,25 @@ Host 从登录凭据读取 `DedeUserID`，取得 nav 结果时同时检查 `data
 
 删除点歌者会同时移除该账号下关联的演唱记录，房间历史和导出保留原名。删除和上传依次执行；删除结果不明时，先读取云端核对，不重复删除。其他设备尚未发送的旧数据仍可能在之后写回。
 
+## 在 Host 的统计里看本账号
+
+Host 的 K 歌统计可以选“本账号”：从云端恢复的演唱，加上这台设备还没上传的。未登录时不显示“本账号”，只有本机统计，原因在标题旁的帮助里。它只读 Host 已保存的同步记录，不发送新请求，断网和重启后仍可看。“本机”照旧统计这台设备的历史，两个范围会重叠，不相加。Remote 只有“本机”的统计。
+
+- 快照的 `capabilities.account_history` 只给 Host。`status` 是 `signedOut`、`disabled`、`unconfigured`、`conflict`、`pending`、`retry`、`deleting` 或 `ready`；`account: true` 才能读取。从未恢复过的账号不可读，不显示为 0。
+- `GET /api/stats/summary?scope=account&range=all|30d&access_revision=…`，可加 `singer`。`singer` 用应答里 `profiles` 的 `handle`；应答不含 UID 和同步用的点歌者 ID。
+- `access_revision` 随登录、同步开关和 Host 重启变化；`account_revision` 随显示的记录变化。两者只比较是否相同，与快照不同的应答要丢弃。
+- 计算规则与“本机”相同。记录只有结束时间，所以按结束时间统计，`totals.sessions` 为 `null`。`records.capped` 表示已达 10,000 条，只含最近的演唱。
+- 正在删除的点歌者立即隐藏，清空时整个账号不可读，直到结果核对完。
+- 同步记录没有歌名。Host 用自己的历史和队列补上，仍不知道的 `title` 为空，页面显示 BV 号。
+
+| 状态码和 `code` | 含义 |
+| --- | --- |
+| 400 `invalid_stats_query` | 参数不对，或所选点歌者已不存在 |
+| 409 `access_changed` | 账号或记录刚变，按新快照重读 |
+| 503 `account_unavailable` | 现在不可读，原因见 `status` |
+
+页面和 Host 共用的样例在 `tests/fixtures/account_history.json`。
+
 ## 本地验证
 
 - `cargo test --manifest-path rust-runtime/Cargo.toml --features native-host --locked --lib user_sync` 运行模型和边界测试。

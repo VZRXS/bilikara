@@ -276,7 +276,7 @@ pub(crate) struct Account {
     pub failures: u32,
     pub pending_delete: Option<String>,
     pub needs_pull: bool,
-    confirmed_singers: std::collections::BTreeSet<String>,
+    pub(super) confirmed_singers: std::collections::BTreeSet<String>,
 }
 impl Account {
     pub fn seal(&mut self) {
@@ -330,6 +330,14 @@ impl Account {
         self.sealed.pop_front();
         self.retry_at = 0;
         self.failures = 0;
+    }
+    /// Songs that this Host has not delivered yet.
+    #[cfg(feature = "native-host")]
+    pub fn pending_songs(&self) -> impl Iterator<Item = &Song> {
+        self.sealed
+            .iter()
+            .chain([&self.draft])
+            .flat_map(|rows| &rows.songs)
     }
     pub fn record(&mut self, rows: Rows) {
         if self.pending_delete.as_deref() == Some("") {
@@ -426,6 +434,9 @@ pub(crate) struct Store {
     pub(super) items: BTreeMap<String, Attribution>,
     #[serde(skip)]
     pub active: Option<String>,
+    /// Milliseconds of the last successful sync per account, in this process only.
+    #[serde(skip)]
+    pub synced: BTreeMap<String, u64>,
     #[serde(skip)]
     pub generation: u64,
     #[serde(skip)]
@@ -483,6 +494,12 @@ impl Store {
             "disabled"
         } else {
             &self.status
+        }
+    }
+    #[cfg(feature = "native-host")]
+    pub fn note_synced(&mut self, now: u64) {
+        if let Some(uid) = &self.active {
+            self.synced.insert(uid.clone(), now);
         }
     }
     pub fn account_mut(&mut self) -> Option<&mut Account> {

@@ -21,6 +21,8 @@ use std::sync::{Mutex, OnceLock};
 pub(crate) mod automatic_volume;
 mod native_persistence;
 pub use automatic_volume::{AutomaticVolumePreference, AutomaticVolumeSnapshot};
+#[cfg(feature = "native-host")]
+mod account_history;
 mod queue_diagnostics;
 #[cfg(test)]
 mod session_user_tests;
@@ -6310,6 +6312,8 @@ impl AppState {
                     if let Err(error) = self.persist_native(&next) {
                         return storage_error_response(error);
                     }
+                    #[cfg(feature = "native-host")]
+                    self.note_account_records(&next);
                     // Revoke retired LAN singer bindings at the shared commit
                     // boundary, after persistence succeeds. A later same-name
                     // user must not restore an old device's registration.

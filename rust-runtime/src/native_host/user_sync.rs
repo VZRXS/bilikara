@@ -270,6 +270,7 @@ fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
                 a.failures = 0;
             }
             s.status = "ready".into();
+            s.note_synced(ms());
             Ok(())
         })?;
     }
@@ -298,6 +299,7 @@ fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
             }
             a.acknowledge(&batch);
             s.status = "ready".into();
+            s.note_synced(ms());
             Ok(())
         })?;
     }
