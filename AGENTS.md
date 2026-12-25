@@ -764,6 +764,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Main searches have the shared magnifier, busy spinner and translated name. In a contextual search the
   toggle stays in its place (magnifier closed, X open) and a second magnifier inside the field submits.
   Clear edits the draft; X leaves the search and restores the list. Back restores tab, page and filter.
+- The Back of a browser or phone closes the top layer of the Remote first, then goes up one level, and only
+  then leaves the page. `remote-back.js` keeps one history entry per open level.
 - Category covers keep their height (Host 74px, 64px in a narrow window; Remote 64px) and their scroll cue.
   Do not shrink them to the height of other bars; only the phone Host has text buttons there. Entering a
   category scrolls the strip once to the selected cover; after that the reader's own position counts. The

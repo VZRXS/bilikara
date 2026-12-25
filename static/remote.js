@@ -10391,31 +10391,49 @@ elements.themeSwitch?.addEventListener("click", (event) => {
 
 // Android scopes this bridge to the scanned origin. The server platform
 // marker describes the machine hosting the page, not this Remote device.
+// Back, in the App and in a browser: the top layer first, then one level up.
+function closeTopRemoteLayer() {
+  const focused = document.activeElement || document.body;
+  const dialog = focused.closest("dialog[open]") || document.querySelector("dialog[open]");
+  // A modal owns Back even if a sheet behind it also handles Escape.
+  if (dialog) {
+    if (dialog.querySelector(".info-trigger-wrap.is-visible") && closeRemoteContextualInfo()) return true;
+    if (dialog === elements.historyExportDialog) closeHistoryExportDialog();
+    else if (dialog.dispatchEvent(new Event("cancel", {cancelable:true}))) dialog.close();
+    return true;
+  }
+  // Registration has no dismiss action. Offer the native exit confirmation
+  // instead of trapping Back or abandoning an identity draft immediately.
+  if (remoteIdentityModalIsOpen() && !state.remoteIdentity.registered ||
+    document.querySelector(".internet-remote-join-overlay:not(.hidden)")) return "confirm-exit";
+  const escape = new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true});
+  if (!focused.dispatchEvent(escape)) return true;
+  if (state.openQueueMenuId || state.openHistoryMenuId) { closeOpenMenus(); return true; }
+  const up = remoteLevelsUp()[0];
+  up?.click();
+  return Boolean(up);
+}
+// The page's own Back controls that are shown, the deepest first.
+function remoteLevelsUp() {
+  return ['.request-panel :is([data-category-browse-back], [data-d1-browse-back])', "#sources-follow-back", "#favlist-browse-back", "#remote-request-secondary-back"]
+    .flatMap(selector => [...document.querySelectorAll(selector)]).filter(button => button.getClientRects().length);
+}
+function openRemoteLevels() {
+  if (remoteIdentityModalIsOpen() && !state.remoteIdentity.registered
+    || document.querySelector(".internet-remote-join-overlay:not(.hidden)")) return 0;
+  const names = state.remoteRequestView === "discover" && state.remoteDiscoverMode !== "categories" ? d1BrowseModeState(state.remoteDiscoverMode) : null;
+  return openRemoteModalLayers().filter(layer => !layer.closing?.()).length
+    + Number(Boolean(state.remoteMenuOpen)) + Number(Boolean(state.openQueueMenuId || state.openHistoryMenuId))
+    + remoteLevelsUp().length + Number(Boolean(names?.letter && names.tag));
+}
+
 const modeExit = document.getElementById("remote-mode-exit");
 const modeBridge = window.BilikaraRemoteMode;
 if (modeExit && typeof modeBridge?.postMessage === "function" &&
     document.documentElement.dataset.webviewMode !== "legacy" &&
     !/(?:Chrome|Chromium)\/83\./.test(navigator.userAgent)) {
   const notifyMode = action => modeBridge.postMessage(JSON.stringify({action}));
-  window.bilikaraRemoteBack = () => {
-    const focused = document.activeElement || document.body;
-    const dialog = focused.closest("dialog[open]") || document.querySelector("dialog[open]");
-    // A modal owns Back even if a sheet behind it also handles Escape.
-    if (dialog) {
-      if (dialog.querySelector(".info-trigger-wrap.is-visible") && closeRemoteContextualInfo()) return true;
-      if (dialog === elements.historyExportDialog) closeHistoryExportDialog();
-      else if (dialog.dispatchEvent(new Event("cancel", {cancelable:true}))) dialog.close();
-      return true;
-    }
-    // Registration has no dismiss action. Offer the native exit confirmation
-    // instead of trapping Back or abandoning an identity draft immediately.
-    if (remoteIdentityModalIsOpen() && !state.remoteIdentity.registered ||
-      document.querySelector(".internet-remote-join-overlay:not(.hidden)")) return "confirm-exit";
-    const escape = new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true});
-    if (!focused.dispatchEvent(escape)) return true;
-    if (state.openQueueMenuId || state.openHistoryMenuId) { closeOpenMenus(); return true; }
-    return false;
-  };
+  window.bilikaraRemoteBack = closeTopRemoteLayer;
   modeExit.addEventListener("click", () => notifyMode("exit-remote-mode"));
   document.getElementById("remote-identity-mode-exit")
     ?.addEventListener("click", () => notifyMode("exit-remote-mode"));
@@ -10522,6 +10540,7 @@ function enterScannedRoom(raw, round) {
   closeRescan();
   // A new invitation on the same public path must start a new document.
   if (new URL(result.target).pathname === location.pathname && new URL(result.target).origin === location.origin) {
+    remoteBack?.stop();
     history.replaceState(null, "", result.target);
     location.reload();
   } else location.assign(result.target);
@@ -12206,6 +12225,10 @@ async function startRemoteSession() {
   });
   sync();
 })();
+
+// Before the gestures: a step back that only removes an entry must not end them.
+const remoteBack = window.bilikaraRemoteBack || /\bbilikaraRemoteMode\/1\b/.test(navigator.userAgent) ? null
+  : window.BilikaraRemoteBack?.install({depth: openRemoteLevels, close: () => closeTopRemoteLayer() === true});
 
 // Remote's Request card is an isolated genuine sub-tab scope. Its standalone
 // Gatcha card and Queue are not adjacent leaves of that scope.

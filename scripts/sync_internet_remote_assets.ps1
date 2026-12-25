@@ -39,6 +39,7 @@ $files = @(
     "request-input.js",
     "qrcode-generator.LICENSE",
     "remote-access.css",
+    "remote-back.js",
     "remote-queue.css",
     "remote-queue.js",
     "remote-transport-client.js",

@@ -112,6 +112,7 @@
     "tests/presentation_timing_browser.test.mjs": 101.4,
     "tests/purek_room.test.mjs": 1.5,
     "tests/rapid_seek_browser.test.mjs": 14.4,
+    "tests/remote_back_browser.test.mjs": 14,
     "tests/remote_ear_monitor_ui_browser.test.mjs": 55.8,
     "tests/remote_empty_playback_browser.test.mjs": 7,
     "tests/remote_header_refinement_contract.test.mjs": 0.2,
