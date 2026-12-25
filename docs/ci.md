@@ -18,7 +18,7 @@ Plan compares the complete change list of the pull request or push:
 | Plan | Changed files | Jobs |
 | --- | --- | --- |
 | Docs | Only `docs/**/*.md`, `README*.md`, `AGENTS.md` or `LICENSE` | Docs |
-| Frontend | The above, plus top-level `static/*.css` or `index.html`, `remote.html`, `presentation.html`, `controller.html` | Frontend, Checks |
+| Frontend | The above, plus top-level `static/*.css` or `index.html`, `remote.html`, `controller.html` | Frontend, Checks |
 | Full | Everything else, including JavaScript, `static/compat83/`, Markdown in other directories, build, dependency, platform and workflow files | Platform matrix, Checks |
 
 Missing, truncated, forced or failed comparisons also use Full. Manual CI has no

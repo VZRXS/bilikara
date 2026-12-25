@@ -207,7 +207,7 @@ audio/video delay may have to adjust it. `media_routing_android_tests.rs` pins t
 starts, so that a change is deliberate.
 
 The foreground service, locks and stop reasons of a running cast are described in
-[Android Host](android-host-beta.md#投屏期间的-android-资源).
+[Android Host](android-host.md#投屏期间的-android-资源).
 
 ## Verification
 

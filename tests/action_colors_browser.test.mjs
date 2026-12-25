@@ -1,4 +1,4 @@
-// Danger has one meaning (docs/v0.9-ui-design-audit.md, "Action roles and
+// Danger has one meaning (docs/ui/design-decisions.md, "Action roles and
 // appearance"): the press loses data or settings, ends a cast connection or
 // closes the public room.
 // This reads every button of both clients in every state and theme, so a new

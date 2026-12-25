@@ -80,8 +80,7 @@ allocation credentials，经 HTTPS / WSS 传送，不写入静态资源、安装
 
 信令 Worker 在独立的私有仓库，部署与归属见
 [公网资源发布](internet-remote-deployment.md)。它还没有 TURN 支持；以下是待实现
-的合同，可直接复制的开发任务见
-[Worker TURN 接入 prompt](internet-remote-worker-turn-prompt.md)。
+的合同。
 
 信令服务在已经鉴别的 WebSocket 上发送一个可忽略的服务消息：
 
@@ -112,7 +111,7 @@ allocation credentials，经 HTTPS / WSS 传送，不写入静态资源、安装
 - 客户端只接受没有 `from` 的服务消息，服务不得转发 peer 发来的同名消息。服务只
   发送管理员白名单地址，不允许请求体指定 TURN URL 或 TTL。
 - Android App 内的公网 Remote 只使用 443、3478、5349 端口的 TCP / TLS 中继，见
-  [Android Host](android-host-beta.md)。
+  [Android Host](android-host.md)。
 
 配置必须在 Host 的 `peer.join` 及 Remote 的 `offer` 之前送达。客户端每次新建信令
 socket 都清除旧配置，下一次连接需重新下发仍有效的配置或重新签发。未启用的

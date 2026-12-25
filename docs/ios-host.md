@@ -419,7 +419,7 @@ performance](playback-performance.md).
 ## iOS presentation
 
 Layout, cards, lists, paging and swipes are shared; see [shared Host
-UI](shared-host-ui.md) and the [UI decisions](v0.9-ui-design-audit.md). Windows
+UI](shared-host-ui.md) and the [UI decisions](ui/design-decisions.md). Windows
 narrower than 700 CSS pixels use the phone shell, wider iPad windows the shared
 desktop shell. The `android-*` names in the DOM belong to both mobile platforms. On
 both, the first tap on the signed-in Bilibili account only arms sign-out; any other

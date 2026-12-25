@@ -201,7 +201,7 @@ pub(crate) fn has_platform_state() -> bool {
 }
 
 /// Android platform stop reasons reported through `HostMediaPlayback.nativeStopped`.
-/// Same table as Kotlin `HostMediaPlayback.STOP_*` and docs/android-host-beta.md.
+/// Same table as Kotlin `HostMediaPlayback.STOP_*` and docs/android-host.md.
 pub mod stop_reason {
     /// The notification's stop action.
     pub const NOTIFICATION: i32 = 1;

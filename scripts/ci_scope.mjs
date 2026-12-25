@@ -11,7 +11,7 @@ export function changeKind(files) {
     if (typeof file !== 'string' || !file || file.includes('..') || file.startsWith('/') || file.includes('\\')) return 'full';
     if (/^(?:docs\/[\w./-]+\.md|README(?:\.[a-z-]+)?\.md|AGENTS\.md|LICENSE)$/.test(file)) continue;
     // Script, generated-asset, build, platform and security edits remain Full.
-    if (/^static\/(?:[\w-]+\.css|(?:index|remote|presentation|controller)\.html)$/.test(file)) {frontend = true; continue;}
+    if (/^static\/(?:[\w-]+\.css|(?:index|remote|controller)\.html)$/.test(file)) {frontend = true; continue;}
     return 'full';
   }
   return frontend ? 'frontend' : 'docs';

@@ -29,7 +29,7 @@ object HostMediaPlayback {
     private set
 
   // Stop reasons passed to nativeStopped. Same table as Rust
-  // cast_platform::stop_reason and docs/android-host-beta.md.
+  // cast_platform::stop_reason and docs/android-host.md.
   const val STOP_NOTIFICATION = 1
   const val STOP_TASK_REMOVED = 2
   const val STOP_SERVICE_FAILURE = 3

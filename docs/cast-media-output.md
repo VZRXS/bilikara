@@ -2,7 +2,7 @@
 
 原生 Host 把歌曲投到局域网里的电视、盒子或 KTV 房台（DLNA 和纯 K）。本文是投屏的开发合同：状态、接口、交付方式、音画处理、测试、诊断和安全边界。
 
-使用步骤见[投屏到电视](casting.md)。相关文档：[Android Host](android-host-beta.md)、[Android libav](android-libav.md)、[iOS Host](ios-host.md)、
+使用步骤见[投屏到电视](casting.md)。相关文档：[Android Host](android-host.md)、[Android libav](android-libav.md)、[iOS Host](ios-host.md)、
 [桌面 Host 与存储](native-desktop.md)、[耳机原唱垫音](ear-monitor.md)、[媒体执行](media-backend.md)、[CI](ci.md)。
 
 协议声明、模拟接收端、软件检查和安装包构建都不能证明某台电视能播放。授权、协议探测、实际发送和实机结果是不同的事。
@@ -256,7 +256,7 @@ Android 的权限流程：
 - 可再问时提示允许或改用图片；不能再问时提供“打开设置”（`open-app-settings`）；没有相机时提示改用图片；上一次申请未结束时提示稍后再试。
 - 等待权限结果期间页面短暂隐藏不取消请求，恢复可见后再开相机，最多等 15 秒。结果回来时仍在后台则立即停止新轨道。
 - 没有 `getUserMedia` 而改用系统拍照时同样先申请。桥接不可用时退回 WebView 自身的权限请求。
-- 两个动作只对 Host 主文档开放。App 内置公网 Remote 的扫码经 Remote 自己的模式桥接走同一流程，见 [Android Host](android-host-beta.md)。
+- 两个动作只对 Host 主文档开放。App 内置公网 Remote 的扫码经 Remote 自己的模式桥接走同一流程，见 [Android Host](android-host.md)。
 
 ### Remote 协助
 
@@ -948,7 +948,7 @@ S6 的顺序。歌曲一旦有画面也有声音，后面的都记为 `not_neede
 ## 平台说明
 
 - **companion**：Android、iOS 和桌面使用同一套 libav／Signalsmith 源码、ABI 准入和能力报告。缺失、加载失败或协商失败只让投屏与 libav 媒体能力不可用（`cast_backend_unavailable`），Host 照常启动。
-- **Android**：只从系统提供的 `nativeLibraryDir` 加载。构建、16 KB 对齐、源码包和样片开关见 [Android libav](android-libav.md)，前台服务、Wi-Fi／多播锁和热状态见 [Android Host](android-host-beta.md)。
+- **Android**：只从系统提供的 `nativeLibraryDir` 加载。构建、16 KB 对齐、源码包和样片开关见 [Android libav](android-libav.md)，前台服务、Wi-Fi／多播锁和热状态见 [Android Host](android-host.md)。
 - **iOS**：标准 ARM64 设备构建嵌入投屏 framework，Host 只从 app 内的可信路径加载，见[构建检查](../media-libav/REBUILD.md#ios-cast-companion-artifact-check)。检测本机使用同一 framework。标准签名没有组播权限，SSDP 可能发现不到设备，此时可手动输入描述地址或扫描纯 K 二维码，仍需局域网权限。系统挂起 App 时直播数据的生产也会中断。发现权限、锁屏和设备验收见 [iOS Host](ios-host.md)。
 - 软件编码与 DSP 的 CPU、发热、耗电和后台行为需要真机对照，不能由桌面或交叉编译结果推断。
 

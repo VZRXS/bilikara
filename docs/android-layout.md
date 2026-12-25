@@ -3,7 +3,7 @@
 Android uses the same `static/index.html`, `app.js`, workspace components and
 media elements as the desktop. There is one APK and no separate tablet page,
 second player or separate application state. [Shared Host UI](shared-host-ui.md)
-describes the common structure and the [design audit](v0.9-ui-design-audit.md)
+describes the common structure and the [design audit](ui/design-decisions.md)
 the visual rules; this page covers what is specific to Android.
 
 ## Choosing the layout

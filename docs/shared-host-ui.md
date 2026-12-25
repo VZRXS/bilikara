@@ -7,7 +7,7 @@ audience page is a presentation surface.
 
 This document describes how those shared surfaces are mounted and moved.
 [AGENTS.md §5](../AGENTS.md#5-ui-rules) holds the binding sizes, control roles
-and gestures, the [design decisions](v0.9-ui-design-audit.md) the reasons and
+and gestures, the [design decisions](ui/design-decisions.md) the reasons and
 exceptions, and [component ownership](ui/component-ownership.md) the files.
 
 ## Choosing the layout

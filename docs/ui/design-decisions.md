@@ -1,13 +1,13 @@
-# v0.9 UI design decisions and exceptions
+# UI design decisions and exceptions
 
 bilikara's interface is warm and quiet: a clear type hierarchy, themed surfaces,
 rounded controls, and one obvious next action.
 
-[AGENTS.md §5](../AGENTS.md#5-ui-rules) holds the binding rules: sizes, control
+[AGENTS.md §5](../../AGENTS.md#5-ui-rules) holds the binding rules: sizes, control
 roles, layout and gestures. This document adds what those rules do not say: how a
 role is chosen, why some decisions differ from the platform guides, and what is
-still open. [Component ownership](ui/component-ownership.md) names the files and
-[shared Host UI](shared-host-ui.md) describes how the surfaces are mounted.
+still open. [Component ownership](component-ownership.md) names the files and
+[shared Host UI](../shared-host-ui.md) describes how the surfaces are mounted.
 
 ## References
 
@@ -160,7 +160,7 @@ unavailable.
 
 ## In-app Remote on iOS
 
-The [iOS Host guide](ios-host.md#in-app-remote-and-the-local-host-suspension-contract)
+The [iOS Host guide](../ios-host.md#in-app-remote-and-the-local-host-suspension-contract)
 owns the contract. The interface follows from it:
 
 - The Playback toolbar action, its scanner and its confirmation are the ones
@@ -188,7 +188,7 @@ cover keeps its place before it loads. Row spacing belongs to the row's padding,
 metadata spacing to its inner gap. History shares titles and requester names but has
 no covers or numbers: there, time and count matter.
 
-A requester's color [follows the session member](shared-host-ui.md#desktop-refinements-and-appearance).
+A requester's color [follows the session member](../shared-host-ui.md#desktop-refinements-and-appearance).
 There are eight tones, so two people can share one: the name is always visible, and
 status colors stay reserved for status. A tag hides the word "requester" visually and keeps it for assistive
 technology; an empty name shows nothing. Color and style are choices of this
@@ -217,7 +217,7 @@ its own state; the other parts use the unavailable look until it settles.
 | UI-E06 | Quality and downloader on iOS are the original HTML selects with the system picker, whose material belongs to the system. | Opening, choosing, cancelling, VoiceOver and text scaling on a device. |
 
 The iOS deployment floor and the compatibility adapters are described in the
-[iOS Host guide](ios-host.md). A build floor or a screenshot is no claim of device
+[iOS Host guide](../ios-host.md). A build floor or a screenshot is no claim of device
 support.
 
 ## Checking visual changes

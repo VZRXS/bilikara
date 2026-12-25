@@ -3,7 +3,7 @@
 Which file owns a shared piece of the interface, and the variants that are
 allowed. Sizes, colors and behavior are in
 [AGENTS.md §5](../../AGENTS.md#5-ui-rules); the reasons are in the
-[design decisions](../v0.9-ui-design-audit.md). Change a shared piece at its
+[design decisions](design-decisions.md). Change a shared piece at its
 owner. Client sheets add only the variants listed here.
 
 ## Tokens, text and controls
@@ -11,7 +11,7 @@ owner. Client sheets add only the variants listed here.
 | Piece | Owner | Variants and limits |
 | --- | --- | --- |
 | Text styles, `--font-sans`, `--font-display` | `static/ui-surfaces.css` | One system stack for Host, Remote and audience; clients never declare the font tokens. Rules name a text style (`--text-help`, `--text-help-line`) instead of its numbers. |
-| Theme palettes | `static/accent-palette.css`, client token sheets, `static/ui-surfaces.css` | One foreground/background pair per theme for primary actions and solid language selection. The Light pair has a [recorded contrast limit](../v0.9-ui-design-audit.md#action-roles-and-appearance). |
+| Theme palettes | `static/accent-palette.css`, client token sheets, `static/ui-surfaces.css` | One foreground/background pair per theme for primary actions and solid language selection. The Light pair has a [recorded contrast limit](design-decisions.md#action-roles-and-appearance). |
 | Pill actions | `static/ui-surfaces.css` | One rule sizes every pill. Client sheets add color and place only; long names beside the phone QR code may take a second line. `tests/button_shapes_browser.test.mjs` checks both clients. |
 | Top-bar triggers | `static/styles.css` | The chip around a trigger is its surface; one without a chip takes `.top-control-button`, which owns size, corners and feedback. `static/network-diagnostics.css` and `static/host-layout.css` add only padding, text and icon size. |
 | Compact touch targets | `static/ui-surfaces.css` | One coarse-pointer layer extends compact controls to 44px. The control needs a positioned box; never add a second extension or enlarge the shape. |
@@ -31,7 +31,7 @@ owner. Client sheets add only the variants listed here.
 | Grid gaps | `static/ui-surfaces.css` | Song and compact gaps with scoped desktop values. Client sheets only read the tokens. |
 | Song-grid columns | `static/styles.css` | The measured two-column admission alone allows the narrower minimum. |
 | Song-card rows | `static/ui-surfaces.css` | Equal cover, title and metadata rows, also without an owner name. |
-| Page capacity, pager and scroll inset | `static/result-pagination.js`, `static/styles.css` | Native panels fit measured rows; Remote uses fixed document budgets. The 4px scroll inset is decided at the uninset width and cannot feed back into the decision. The pager's parts look the same on the phone Host and the Remote; from 375 to 460px the Remote's pager reaches 14px into the panel gutters. `tests/source_pagination_browser.test.mjs` compares them. |
+| Page capacity, pager and scroll inset | `static/result-pagination.js`, `static/styles.css` | Native panels fit measured rows; Remote uses fixed document budgets. The 4px scroll inset is decided at the uninset width and cannot feed back into the decision. The pager's parts look the same on the phone Host and the Remote, and its counts end where the cards end. The Remote's panel has its own inset, so its two outer arrows go below 390px, the Host's below 375px. `tests/source_pagination_browser.test.mjs` compares them. |
 | Gesture ownership | `static/result-pagination.js`, `static/subtab-swipe.js` | The pager owns its whole viewport; the resolver handles the rest of the active leaf. Host and Remote adapters commit the route. |
 | Short landscape scrolling | `static/host-layout.css`, `static/result-pagination.js`, `static/source-removal.js` | See [whole-panel scrolling](../shared-host-ui.md#short-landscape-request). |
 | Category strip position | `static/catalog-categories.js` (`revealStrip`) | Entering or switching a category scrolls the strip once; other renders restore the reader's own position, and reader input ends a reveal where it stopped. |

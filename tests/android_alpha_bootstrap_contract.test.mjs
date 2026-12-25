@@ -287,7 +287,7 @@ test("Android cast stop reasons share one table with Rust and the Host documenta
   const expected = Object.fromEntries(names.map((name, index) => [name, index + 1]));
   assert.deepEqual(kotlin, expected);
   assert.deepEqual(native, expected);
-  const docs = readFileSync(path.join(ROOT, "docs/android-host-beta.md"), "utf8");
+  const docs = readFileSync(path.join(ROOT, "docs/android-host.md"), "utf8");
   assert.ok(docs.includes("通知停止、移除任务、服务失败、热状态 CRITICAL 依次上报停止原因 1–4"));
   for (const source of [service, platform]) {
     assert.doesNotMatch(source, /stopOutput\(\d|stopFromPlatform\([^,]+,\s*\d/);

@@ -10,7 +10,7 @@ This guide covers the desktop listener, build, package layout, data, updates,
 the queue and cache contracts of the native Host. Other topics have their own
 guides: [playback engines](media-backend.md), [casting](cast-media-output.md),
 [LAN ear monitoring](ear-monitor.md), [CI and Bundle](ci.md),
-[shared Host UI](shared-host-ui.md) and [UI decisions](v0.9-ui-design-audit.md),
+[shared Host UI](shared-host-ui.md) and [UI decisions](ui/design-decisions.md),
 [automatic volume](automatic-volume.md), [local sources](source-management.md),
 [shared catalog](shared-catalog.md), [account sync](user-sync.md). User
 instructions are in [quick start](quick-start.md) and [upgrading](upgrading.md).
@@ -79,9 +79,9 @@ Host snapshots and SSE carry `network.generation`, `lan_available`, `last_reason
 `switch`. Port status is `new`, `persisted`, `fallback` or `explicit`; only
 `fallback` fills `port.previous`. Reasons are `startup`, `poll`, `manual`,
 `android_callback`, `windows_notify`, `switch` and `resume` (back from the
-background). Only Android and Windows have a Wi-Fi adapter; other platforms report
-`unsupported` and a null `switch`. Rust cast code subscribes through
-`HostContext::subscribe_network()`.
+background). Only Android and Windows have a Wi-Fi adapter, and only the one of Windows can
+switch; every other platform reports `unsupported` as `switch_capability` and a null
+`switch`. Rust cast code subscribes through `HostContext::subscribe_network()`.
 
 | Host-only route | Result |
 | --- | --- |
@@ -249,7 +249,8 @@ carries the GStreamer engine; its system requirements are in
 targets and has no installer or in-app update.
 
 `vendor/` is the only third-party directory: Signalsmith, libav and its dependency
-inventory. macOS keeps signed code in `Frameworks/` and exposes it through relative
+inventory, and on Windows and macOS the [text for the updater of v0.8](#desktop-updates).
+macOS keeps signed code in `Frameworks/` and exposes it through relative
 links in that `vendor/`. The Host serves only Signalsmith's frontend files from
 `/vendor/`; native tools and libraries are not HTTP assets. Windows uses the system
 API sets and UCRT and ships its private DLL closure in `vendor/`. macOS carries the
