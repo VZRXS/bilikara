@@ -407,6 +407,11 @@ pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
     if !c.selected || !c.playing || c.completed || !c.background.as_ref()?.active {
         return None;
     }
+    // The queue can advance before the worker retires the previous speaker.
+    let program = c.started.clone()?;
+    if program != output::signature(app, true).ok()? {
+        return None;
+    }
     let facts = app.native_output_audio_facts().ok()?;
     let item = app.native_cast_input().ok()?.current_item?;
     let track = item
@@ -414,7 +419,7 @@ pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
         .iter()
         .find(|v| v.get("id").and_then(Value::as_str) == Some(&facts.track))?;
     Some(BackgroundSong {
-        program: c.started.clone()?,
+        program,
         route: track.get("audio_url")?.as_str()?.to_owned(),
         seconds: c.position_at(Instant::now()),
         running: c.clock.is_some(),
@@ -429,6 +434,9 @@ pub(crate) fn background_song(app: &mut AppState) -> Option<BackgroundSong> {
 /// The clock runs only while the speaker does.
 #[cfg(any(target_os = "ios", test))]
 pub(crate) fn background_sound(app: &mut AppState, program: &str, sound: BackgroundSound) {
+    if output::signature(app, true).ok().as_deref() != Some(program) {
+        return;
+    }
     let c = &mut app.native().local_output.controller;
     if c.background.is_none() || c.started.as_deref() != Some(program) {
         return;
@@ -555,7 +563,10 @@ fn advance(
         now: now(),
     })?;
     c.completed = false;
-    c.freeze(instant);
+    c.clock = None;
+    c.position = 0.0;
+    c.anchor = 0.0;
+    c.duration = 0.0;
     c.playing = true;
     c.pending = true;
     c.transition = Some(instant + Duration::from_secs(delay));
@@ -875,6 +886,94 @@ fn resume_pending_stays_retired_after_native_output_returns_to_web() {
     assert_eq!(web["cast"]["resume"], resume);
     assert_eq!(web["cast"]["resume_pending"], false);
     assert_eq!(native["cast"]["resume_pending"], false);
+}
+
+#[cfg(test)]
+pub(crate) fn test_background_switch(app: &mut AppState, manual: bool) {
+    assert!(enter_background(app));
+    let first = plan(app, Instant::now(), true).unwrap().unwrap();
+    assert_eq!(first.action, Action::Start);
+    let old = first.program.unwrap();
+    let c = &mut app.native().local_output.controller;
+    c.background.as_mut().unwrap().active = true;
+    c.started = Some(old.clone());
+    let mut between = None;
+    if manual {
+        let f = app.native_output_audio_facts().unwrap();
+        app.native_execute(AppStateRequest::IssuePlayerControl {
+            schema_version: 1,
+            control: crate::app_state::PlayerControlInput {
+                expected_queue_version: None,
+                action: "next-track".into(),
+                playback_generation: f.source.3,
+                item_id: f.source.0,
+                delta_seconds: 0.,
+                target_seconds: None,
+                play_intent: None,
+            },
+            now: now(),
+        })
+        .unwrap();
+    } else {
+        background_sound(app, &old, BackgroundSound::Started(30.));
+        background_sound(app, &old, BackgroundSound::Ended);
+        assert_eq!(
+            plan(app, Instant::now(), true).unwrap().unwrap().action,
+            Action::Advance
+        );
+        let mut c = app.native().local_output.controller.clone();
+        advance(app, &mut c, None, Instant::now()).unwrap();
+        app.native().local_output.controller = c;
+        between = Some((
+            app.native_snapshot(true).unwrap(),
+            background_song(app).is_none(),
+        ));
+    }
+    let at = Instant::now();
+    let stop = plan(app, at, true).unwrap().unwrap();
+    assert_eq!(stop.action, Action::Stop);
+    let new = stop.program.unwrap();
+    assert_ne!(new, old);
+    app.native()
+        .local_output
+        .controller
+        .background
+        .as_mut()
+        .unwrap()
+        .active = false;
+    background_sound(app, &old, BackgroundSound::Started(30.));
+    let c = &app.native().local_output.controller;
+    assert!(c.clock.is_none(), "the previous speaker must not start the clock");
+    assert_eq!(c.duration, 0.);
+    let wait = plan(app, Instant::now() + Duration::from_secs(1), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait.action, Action::Wait);
+    let s = app.native_snapshot(true).unwrap();
+    assert_eq!(s["current_item_started"], false);
+    assert_eq!(s["media_output"]["position"], 0.);
+    assert_eq!(s["media_output"]["duration"], 0.);
+    assert_eq!(stop.position, 0.);
+    if let Some((snapshot, silent)) = between {
+        assert_eq!(snapshot["current_item"]["id"], "song-two");
+        assert!(silent);
+        assert_eq!(snapshot["media_output"]["position"], 0.);
+        assert_eq!(snapshot["media_output"]["duration"], 0.);
+    }
+
+    let start = plan(app, at + Duration::from_secs(4), true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(start.action, Action::Start);
+    let c = &mut app.native().local_output.controller;
+    c.background.as_mut().unwrap().active = true;
+    c.started = Some(new.clone());
+    background_sound(app, &new, BackgroundSound::Started(120.));
+    plan(app, Instant::now() + Duration::from_secs(1), true).unwrap();
+    assert_eq!(
+        app.native_snapshot(true).unwrap()["current_item_started"],
+        true
+    );
 }
 
 #[cfg(test)]
