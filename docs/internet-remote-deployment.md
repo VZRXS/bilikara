@@ -8,13 +8,12 @@ validates the Worker and deploys to `rtc.kevinx96.icu`. Worker source, Cloudflar
 credentials and deployment configuration stay there; this repository never
 deploys the Worker itself.
 
-The workflow runs on pushes to the branches in its `push` filter (`dev` and
-`work/v0.8.0`), and only when a file changed that
-`scripts/sync_internet_remote_assets.ps1` copies, or that script itself. Its
-`dispatch` job accepts the same two branches; a new release branch must be added
-in both places. Changes only to tests, workflows or Host-only assets request no
-deployment. Use **Run workflow** on one of these branches when a configuration
-change alone needs a redeployment. The workflow has no pull-request trigger; CI
+Only `dev` deploys. The workflow runs on a push to it, and only when a file changed
+that `scripts/sync_internet_remote_assets.ps1` copies, or that script itself; its
+`dispatch` job accepts no other branch either. A work or release branch reaches
+production through `dev`. Changes only to tests, workflows or Host-only assets
+request no deployment. Use **Run workflow** on `dev` when a configuration change
+alone needs a redeployment. The workflow has no pull-request trigger; CI
 runs the same tests for pull requests (`npm run test:remote-sync`), without the
 deployment token.
 

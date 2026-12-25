@@ -2,7 +2,7 @@ name: Sync Internet Remote Production
 
 on:
   push:
-    branches: [dev, work/v0.8.0]
+    branches: [dev]
     # Keep in sync with the asset-copy allowlist. Tests and workflow edits are
     # validated on PRs; workflow_dispatch is the explicit redeployment path.
     paths:
@@ -131,7 +131,7 @@ jobs:
     needs: validate
     if: >-
       github.event_name != 'pull_request' &&
-      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/work/v0.8.0') &&
+      github.ref == 'refs/heads/dev' &&
       vars.INTERNET_REMOTE_WORKER_REPOSITORY != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5

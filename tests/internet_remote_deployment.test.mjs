@@ -72,6 +72,9 @@ test('test/workflow/Host-only edits do not deploy; PR validation/manual redeploy
     assert.equal(selected.filter(item => item === `tests/${file}.test.mjs`).length, 1, file);
   }
   assert.ok(workflow.includes('\n  workflow_dispatch:'));
+  // Production has one way in, for a push and for a manual run.
+  assert.ok(workflow.includes('\n    branches: [dev]\n'));
+  assert.deepEqual([...workflow.matchAll(/github\.ref == '([^']+)'/g)].map(match => match[1]), ['refs/heads/dev']);
   assert.ok(workflow.includes("github.event_name != 'pull_request'"));
   const validate = workflow.split('\n  validate:\n')[1].split('\n  dispatch:\n')[0];
   assert.ok(validate.indexOf('uses: actions/setup-node') < validate.indexOf('node --test'));
