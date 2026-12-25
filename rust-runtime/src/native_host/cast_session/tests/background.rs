@@ -128,6 +128,31 @@ fn a_locked_phone_with_nothing_playing_stays_silent() {
 }
 
 #[test]
+fn lock_screen_advance_rejects_the_previous_song_before_and_after_stop() {
+    switch_song(false);
+}
+
+#[test]
+fn lock_screen_next_before_first_sound_rejects_a_late_start() {
+    switch_song(true);
+}
+
+fn switch_song(manual: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.post("/api/player/advance-delay", json!({"delay_seconds":3}))
+        .unwrap();
+    page_plays(&host, 18., false);
+    with_app(|app| {
+        crate::native_host::native_output::controller::test_background_switch(app, manual);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn lock_screen_relocks_before_the_page_reports_a_playing_handback() {
     relock_before_page_report(LockStart::Handback, false);
 }
