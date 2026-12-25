@@ -267,6 +267,7 @@ const state = {
   backupBannerDeadline: 0,
   backupBannerRemainingMs: bannerAutoHideMs,
   backupBannerPaused: false,
+  backupBannerHover: false,
   backupDismissHover: false,
   backupBannerMotionFrame: null,
   backupBannerMotionTimer: null,
@@ -20476,6 +20477,16 @@ function renderBackupBanner(
     mode = "previous_session";
   }
 
+  // The question belongs to this banner: it goes with it and names what the
+  // list holds now.
+  if (state.confirmIntent?.type === "clear-backup") {
+    if (mode === "auto_restored") {
+      state.confirmIntent.message = backupClearMessage(backup, hasCurrentItem || queueLength > 0);
+    } else {
+      closeConfirm({ restoreFocus: false });
+    }
+  }
+
   if (!mode) {
     clearBackupBannerTimer();
     state.backupBannerMode = "";
@@ -20517,6 +20528,11 @@ function renderBackupBanner(
   } else {
     showBackupBanner();
   }
+}
+
+// Discarding the backup deletes the current song and the waiting list too.
+function backupClearMessage(backup, hasSongs) {
+  return hasSongs ? t("backup.clearRestoredConfirm") : t("backup.clearConfirm", { count: backup?.playlist_count || 0 });
 }
 
 function clearBackupBannerMotionFrame(motion = state) {
@@ -20621,7 +20637,8 @@ function pauseBackupBannerTimer() {
 }
 
 function resumeBackupBannerTimer() {
-  if (state.backupBannerDismissed || !state.backupBannerPaused) {
+  if (state.backupBannerDismissed || !state.backupBannerPaused
+    || state.backupBannerHover || state.confirmIntent?.type === "clear-backup") {
     return;
   }
   state.backupBannerPaused = false;
@@ -20639,6 +20656,7 @@ function clearBackupBannerTimer() {
   state.backupBannerDeadline = 0;
   state.backupBannerRemainingMs = bannerAutoHideMs;
   state.backupBannerPaused = false;
+  state.backupBannerHover = false;
 }
 
 function clearBackupBannerCountdown() {
@@ -20664,6 +20682,9 @@ function updateBackupDismissButton() {
 
 function dismissBackupBanner() {
   state.backupBannerDismissed = true;
+  if (state.confirmIntent?.type === "clear-backup") {
+    closeConfirm({ restoreFocus: false });
+  }
   hideBackupBanner();
   clearBackupBannerTimer();
   updateBackupDismissButton();
@@ -20709,6 +20730,7 @@ function openConfirm(intent) {
     focusElement: intent?.focusElement || document.activeElement,
   };
   renderConfirmPopover();
+  resumeBackupBannerTimer();
 }
 
 function closeConfirm({ restoreFocus = true } = {}) {
@@ -20721,6 +20743,7 @@ function closeConfirm({ restoreFocus = true } = {}) {
   if (sourceEditor) sourceEditor.confirmation = null;
   state.confirmPopoverRenderSignature = "";
   renderConfirmPopover();
+  resumeBackupBannerTimer();
   if (!modal && restoreFocus && focusElement?.isConnected && typeof focusElement.focus === "function") {
     focusElement.focus({ preventScroll: true });
   }
@@ -20964,7 +20987,7 @@ function renderConfirmPopover() {
   // A confirmation has the role of the action that opened it. Resetting the
   // player belongs here too: it discards custom playback settings and unmutes
   // at full volume.
-  const destructive = ["clear-playlist", "clear-history", "clear-cache", "reset-data", "reset-player",
+  const destructive = ["clear-playlist", "clear-backup", "clear-history", "clear-cache", "reset-data", "reset-player",
     "remove-item", "remove-history", "remove-sources"].includes(intent.type);
   elements.confirmOk.classList.toggle("next-button", !isExport && !destructive);
   elements.confirmOk.classList.toggle("toolbar-button", isExport || destructive);
@@ -23968,16 +23991,27 @@ elements.backupActionButton.addEventListener("click", async () => {
   if (elements.backupActionButton.disabled) {
     return;
   }
+  if (state.backupBannerMode !== "previous_session") {
+    if (state.backupBannerDismissed) return;
+    pauseBackupBannerTimer();
+    const data = state.data;
+    openConfirm({
+      type: "clear-backup",
+      message: backupClearMessage(data?.backup, Boolean(data?.current_item || data?.playlist?.length)),
+      focusElement: elements.backupActionButton,
+      anchorElementId: "backup-action-button",
+      // Below the whole banner, which lies above the question.
+      anchorGap: 10 + elements.backupBanner.getBoundingClientRect().bottom
+        - elements.backupActionButton.getBoundingClientRect().bottom,
+    });
+    return;
+  }
   const previousText = elements.backupActionButton.textContent;
   elements.backupActionButton.disabled = true;
   elements.backupActionButton.setAttribute("aria-busy", "true");
   elements.backupActionButton.textContent = t("gatcha.adding");
   try {
-    if (state.backupBannerMode === "previous_session") {
-      await continuePreviousSession();
-    } else {
-      await discardBackup();
-    }
+    await continuePreviousSession();
   } finally {
     elements.backupActionButton.disabled = false;
     elements.backupActionButton.removeAttribute("aria-busy");
@@ -23991,11 +24025,13 @@ elements.dismissBackupButton.addEventListener("click", () => {
 
 elements.backupBanner.addEventListener("pointerenter", (event) => {
   if (!cacheAdvancedInfoSupportsHover(event)) return;
+  state.backupBannerHover = true;
   pauseBackupBannerTimer();
 });
 
 elements.backupBanner.addEventListener("pointerleave", (event) => {
   if (!cacheAdvancedInfoSupportsHover(event)) return;
+  state.backupBannerHover = false;
   resumeBackupBannerTimer();
 });
 
@@ -25614,6 +25650,10 @@ elements.confirmOk.addEventListener("click", async () => {
     }
     if (intent.type === "clear-playlist") {
       await clearPlaylist(intent.queueVersion);
+      return;
+    }
+    if (intent.type === "clear-backup") {
+      await discardBackup();
       return;
     }
     if (intent.type === "clear-history") {
