@@ -22,6 +22,50 @@ use tokio::{
 const RESETS: u32 = 16;
 const RETRY: Duration = Duration::from_secs(1);
 
+pub(super) fn bind(address: SocketAddr) -> io::Result<std::net::TcpListener> {
+    #[cfg(not(windows))]
+    let socket = std::net::TcpListener::bind(address)?;
+    #[cfg(windows)]
+    let socket = bind_exclusive(address)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+// Without exclusivity Windows can accept a wildcard bind while another
+// listener receives the shell's private requests to 127.0.0.1 on that port.
+#[cfg(windows)]
+fn bind_exclusive(address: SocketAddr) -> io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        SO_EXCLUSIVEADDRUSE, SOCKET_ERROR, SOL_SOCKET, WSAGetLastError, setsockopt,
+    };
+
+    let socket = Socket::new(
+        Domain::for_address(address),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
+    let enabled = 1i32;
+    // SAFETY: the socket is live and the option points to a WinSock BOOL
+    // for the duration of this synchronous call.
+    unsafe {
+        if setsockopt(
+            socket.as_raw_socket() as _,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&raw const enabled).cast(),
+            size_of_val(&enabled) as i32,
+        ) == SOCKET_ERROR
+        {
+            return Err(io::Error::from_raw_os_error(WSAGetLastError()));
+        }
+    }
+    socket.bind(&address.into())?;
+    socket.listen(128)?;
+    Ok(socket.into())
+}
+
 pub(super) struct Health {
     checks: watch::Sender<u64>,
     reopened: AtomicU64,
@@ -63,9 +107,7 @@ impl Listener {
         })
     }
     fn open(&self) -> io::Result<TcpListener> {
-        let socket = std::net::TcpListener::bind(self.address)?;
-        socket.set_nonblocking(true)?;
-        TcpListener::from_std(socket)
+        TcpListener::from_std(bind(self.address)?)
     }
     async fn failed(&mut self, error: io::Error) {
         if matches!(
@@ -144,6 +186,30 @@ impl axum::serve::Listener for Listener {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(self.address)
     }
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn wildcard_reopens_with_a_live_client_but_not_a_loopback_listener() {
+    use axum::serve::Listener as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let socket = bind((Ipv4Addr::UNSPECIFIED, 0).into()).unwrap();
+    let mut listener = Listener::new(socket, Arc::default()).unwrap();
+    let address = (Ipv4Addr::LOCALHOST, listener.address.port());
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let (mut accepted, _) = timeout(RETRY, listener.accept()).await.unwrap();
+    listener.socket = None;
+    listener.socket = Some(listener.open().unwrap());
+    client.write_all(b"x").await.unwrap();
+    assert_eq!(
+        timeout(RETRY, accepted.read_u8()).await.unwrap().unwrap(),
+        b'x'
+    );
+    drop((client, accepted));
+    listener.socket = None;
+    let _held = std::net::TcpListener::bind(address).unwrap();
+    assert!(listener.open().is_err());
 }
 
 #[cfg(all(test, unix))]

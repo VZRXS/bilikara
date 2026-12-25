@@ -137,26 +137,30 @@ fn select_port(
     explicit: u16,
     saved: Option<u16>,
 ) -> Result<(Vec<TcpListener>, Port), ApiError> {
-    let saved = saved.filter(|p| *p != 0);
     if explicit != 0 {
         return Ok((
             bind_listeners(bind, explicit)?,
             Port::new(explicit, PortStatus::Explicit, None),
         ));
     }
+    let candidates = std::iter::from_fn(|| getrandom::u32().ok())
+        .take(8)
+        .map(|random| 20_000 + (random % 10_000) as u16);
+    automatic_port(bind, saved, candidates)
+}
+
+fn automatic_port(
+    bind: std::net::Ipv4Addr,
+    saved: Option<u16>,
+    mut candidates: impl Iterator<Item = u16>,
+) -> Result<(Vec<TcpListener>, Port), ApiError> {
+    let saved = saved.filter(|p| *p != 0);
     if let Some(port) = saved
         && let Ok(listeners) = bind_listeners(bind, port)
     {
         return Ok((listeners, Port::new(port, PortStatus::Persisted, None)));
     }
-    let mut chosen = None;
-    for _ in 0..8 {
-        let Ok(random) = getrandom::u32() else { break };
-        if let Ok(listeners) = bind_listeners(bind, 20_000 + (random % 10_000) as u16) {
-            chosen = Some(listeners);
-            break;
-        }
-    }
+    let chosen = candidates.find_map(|port| bind_listeners(bind, port).ok());
     let listeners = match chosen {
         Some(listeners) => listeners,
         None => bind_listeners(bind, 0)?,
@@ -175,16 +179,14 @@ fn select_port(
 
 fn bind_listeners(bind: std::net::Ipv4Addr, port: u16) -> Result<Vec<TcpListener>, ApiError> {
     let error = |e| ApiError::io("listen", "无法开启 BILIKARA_HOST 指定的本地服务", e);
-    let listener = TcpListener::bind((bind, port)).map_err(error)?;
+    let listener = listener::bind((bind, port).into()).map_err(error)?;
     let port = listener.local_addr().map_err(error)?.port();
     let mut listeners = vec![listener];
     // The shell always bootstraps through 127.0.0.1. A LAN-only listener must
     // retain a separate loopback listener on the same port for trusted Host I/O.
     if !bind.is_unspecified() && bind != std::net::Ipv4Addr::LOCALHOST {
-        listeners.push(TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(error)?);
-    }
-    for listener in &listeners {
-        listener.set_nonblocking(true).map_err(error)?;
+        listeners
+            .push(listener::bind((std::net::Ipv4Addr::LOCALHOST, port).into()).map_err(error)?);
     }
     Ok(listeners)
 }
@@ -192,6 +194,28 @@ fn bind_listeners(bind: std::net::Ipv4Addr, port: u16) -> Result<Vec<TcpListener
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn wildcard_rejects_an_occupied_loopback_port() {
+        use std::net::Ipv4Addr;
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let busy = held.local_addr().unwrap().port();
+        let any = Ipv4Addr::UNSPECIFIED;
+
+        assert_eq!(select_port(any, busy, None).unwrap_err().code, "listen");
+        let (listeners, fallback) = select_port(any, 0, Some(busy)).unwrap();
+        assert_eq!(fallback.status, PortStatus::Fallback);
+        assert_eq!(fallback.previous, Some(busy));
+        assert_ne!(fallback.value, busy);
+        assert_eq!(listeners[0].local_addr().unwrap().port(), fallback.value);
+
+        let (listeners, new) = automatic_port(any, None, std::iter::once(busy)).unwrap();
+        assert_eq!(new.status, PortStatus::New);
+        assert_ne!(new.value, busy);
+        assert_eq!(listeners[0].local_addr().unwrap().port(), new.value);
+    }
+
     #[test]
     fn listener_preferences_survive_restart_contention_and_an_explicit_override() {
         use super::super::host_network_store::HostNetworkFile;
