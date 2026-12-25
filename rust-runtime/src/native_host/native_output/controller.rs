@@ -326,7 +326,9 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     let seconds = |name: &str| status[name].as_f64().filter(|_| known).unwrap_or(0.0);
     let last_control = app.last_player_control_sequence();
     let cast = &app.native().cast;
-    let position = if let Some(resume) = cast_session::pending_local_resume(cast, &snapshot) {
+    let pending = cast_session::pending_local_resume(cast, &snapshot);
+    let handback = pending.is_some();
+    let position = if let Some(resume) = pending {
         // A later command belongs to the page, even between its ACK and
         // status report. Never discard it or play through a pending pause.
         if cast.resume_control_seq != last_control || resume["is_paused"] != false {
@@ -377,7 +379,13 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
         // publishing the receiver's old seek over the local position.
         app.native().cast.prefer_local_playback();
     }
-    app.native_clear_output_controls();
+    if handback {
+        app.native_clear_output_controls();
+    } else {
+        // What a Remote asked for and the page did not carry out yet is the
+        // controller's now, as is the seek of a return that it did not begin.
+        app.native().cast.resume_status_pending = false;
+    }
     app.native().revision += 1;
     true
 }
@@ -387,18 +395,20 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
 pub(crate) fn leave_background(app: &mut AppState) {
     let c = &app.native().local_output.controller;
     if c.background.is_some() {
-        // A Remote can pause or advance the song while locked. Remember the
-        // state we return in case the phone locks again before the page reports.
-        let playing = c.playing;
-        if let Ok(input) = app.native_cast_input()
-            && let Some(item) = input.current_item
-        {
-            app.native().cast.local_play_intent =
-                Some((input.playback_generation, item.id, playing));
-        }
+        // A Remote can pause or advance the song while locked. Remember what
+        // we return in case the phone locks again before the page reports.
+        let (playing, position, duration) = (c.playing, c.position_at(Instant::now()), c.duration);
+        app.native_returned_from_background(playing, position, duration);
         request_local(app);
         app.native().revision += 1;
     }
+}
+
+/// A song given back a moment ago is still on its way to the page.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn returning(app: &mut AppState) -> bool {
+    let c = &app.native().local_output.controller;
+    c.background.is_some() && !c.selected
 }
 
 #[cfg(any(target_os = "ios", test))]

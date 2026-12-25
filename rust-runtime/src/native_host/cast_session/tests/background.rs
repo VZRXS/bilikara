@@ -207,22 +207,16 @@ fn relock_before_page_report(start: LockStart, pause: bool) {
     })
     .unwrap();
     start_native_controller(&host);
-    let control = |action: &str| {
-        let s = host.snapshot();
-        host.post(
-            "/api/player/control",
-            json!({"action":action,"playback_generation":s["playback_generation"],
-                "item_id":s["current_item"]["id"]}),
-        )
-        .unwrap();
-    };
     if matches!(start, LockStart::NextTrack) {
-        control("next-track");
+        remote_control(&host, "next-track", None);
         let next = host.wait(|s| s["current_item"]["id"] == "song-two");
         assert_ne!(next["playback_generation"], s["playback_generation"]);
     }
+    // Far from the last report of the page.
+    remote_control(&host, "seek-absolute", Some(24.0));
+    host.wait(|s| position(s) == 24.0);
     if pause {
-        control("pause");
+        remote_control(&host, "pause", None);
         host.wait(|s| {
             s["media_output"]["target"] == "native" && s["media_output"]["desired_playing"] == false
         });
@@ -240,6 +234,13 @@ fn relock_before_page_report(start: LockStart, pause: bool) {
         returned["playback_generation"]
     );
     assert_eq!(command["play_intent"], !pause);
+    assert_eq!(command["target_seconds"], 24.0);
+    assert_eq!(returned["player_status"]["current_time"], 24.0);
+    assert_eq!(returned["player_status"]["is_paused"], pause);
+    if !pause {
+        // The page has begun the seek, but reported nothing from there.
+        ack_commands(&host);
+    }
     assert_eq!(with_app(|app| Ok(enter_background(app))).unwrap(), !pause);
     let intent = with_app(|app| Ok(app.native().cast.local_play_intent.clone())).unwrap();
     let (generation, item, playing) = intent.unwrap();
@@ -249,8 +250,63 @@ fn relock_before_page_report(start: LockStart, pause: bool) {
     if pause {
         assert_eq!(&host.snapshot()["player_control_command"], command);
     } else {
-        assert_eq!(host.snapshot()["media_output"]["desired_playing"], true);
+        let locked = host.snapshot();
+        assert_eq!(locked["media_output"]["desired_playing"], true);
+        assert_eq!(position(&locked), 24.0);
     }
+}
+
+#[test]
+fn a_phone_locked_again_at_once_takes_its_song_back() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let background = &host.context.network.background;
+    let heard = install(&host);
+    start_native_controller(&host);
+    page_plays(&host, 18.0, false);
+    background.away(&host.context);
+    host.wait(|s| s["media_output"]["target"] == "native");
+    // The first run has not looked at its end yet, and the page has nothing.
+    background.back();
+    background.away(&host.context);
+    host.wait(|_| background.report()["runs"] == 2);
+    let s = host.snapshot();
+    assert_eq!(s["media_output"]["target"], "native");
+    assert_eq!(s["media_output"]["desired_playing"], true);
+    assert_eq!(heard.lock().unwrap().held, [true, false, true]);
+    background.back();
+    host.wait(|s| s["media_output"]["target"] == "local");
+    background.join();
+    assert_eq!(heard.lock().unwrap().held, [true, false, true, false]);
+}
+
+#[test]
+fn a_locked_phone_carries_out_what_its_page_did_not() {
+    use crate::native_host::native_output::controller::enter_background;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    page_plays(&host, 18.0, false);
+    remote_control(&host, "seek-absolute", Some(24.0));
+    remote_control(&host, "pause", None);
+    assert!(with_app(|app| Ok(enter_background(app))).unwrap());
+    start_native_controller(&host);
+    let s = host.wait(|s| s["media_output"]["desired_playing"] == false);
+    assert_eq!(s["media_output"]["target"], "native");
+    assert_eq!(position(&s), 24.0);
+}
+
+fn remote_control(host: &Host, action: &str, seconds: Option<f64>) {
+    let s = host.snapshot();
+    host.post(
+        "/api/player/control",
+        json!({"action":action,"playback_generation":s["playback_generation"],
+            "item_id":s["current_item"]["id"],"target_seconds":seconds}),
+    )
+    .unwrap();
 }
 
 #[test]

@@ -2268,6 +2268,35 @@ impl AppState {
         Ok(())
     }
 
+    /// What a locked phone gives back to its page. The last report of the page
+    /// is from before the lock; its next one replaces this.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn native_returned_from_background(
+        &mut self,
+        playing: bool,
+        position: f64,
+        duration: f64,
+    ) {
+        let Ok(input) = self.native_cast_input() else {
+            return;
+        };
+        let Some(item) = input.current_item else {
+            return;
+        };
+        let generation = input.playback_generation;
+        let session = &mut self.native_session;
+        // Reports that the page sent earlier stay outdated.
+        let sequence = session
+            .observation
+            .as_ref()
+            .filter(|last| last["playback_generation"] == generation)
+            .map_or(Value::Null, |last| last["status_sequence"].clone());
+        session.observation = Some(
+            json!({"item_id":item.id,"playback_generation":generation,"status_sequence":sequence,"observed_phase":if playing {"playing"} else {"paused"},"is_paused":!playing,"current_time":position,"duration":duration}),
+        );
+        session.cast.local_play_intent = Some((generation, item.id, playing));
+    }
+
     /// Called only when committing a playback observation under the AppState lock.
     /// Positive AV delay holds audio behind video, as in syncSplitPlayer.
     pub(crate) fn native_record_observation_anchor(

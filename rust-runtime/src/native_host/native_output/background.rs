@@ -100,11 +100,17 @@ impl Background {
         let stop = Arc::new(AtomicBool::new(false));
         *locked(&self.run) = Some(stop.clone());
         let context = context.clone();
+        // It was told to stop. First it gives the song back.
+        let earlier = locked(&self.thread).take();
         let started = thread::Builder::new()
             .name("cast-background".into())
-            .spawn(move || run(&context, &stop));
+            .spawn(move || {
+                if let Some(earlier) = earlier {
+                    let _ = earlier.join();
+                }
+                run(&context, &stop);
+            });
         match started {
-            // An earlier one was told to stop and ends by itself.
             Ok(thread) => *locked(&self.thread) = Some(thread),
             Err(_) => locked(&self.counts).failure = Some("thread"),
         }
@@ -136,8 +142,23 @@ impl Background {
 /// speaker's buffers last: looking and feeding are two threads.
 fn run(context: &Arc<HostContext>, stop: &Arc<AtomicBool>) {
     let background = &context.network.background;
-    if !with_app(|app| Ok(controller::enter_background(app))).unwrap_or(false) {
-        return;
+    // After a quick unlock and lock the page has yet to get the song back, and
+    // it may not play it any more: wait for that and take it over again.
+    loop {
+        let (taken, returning) = with_app(|app| {
+            Ok((
+                controller::enter_background(app),
+                controller::returning(app),
+            ))
+        })
+        .unwrap_or_default();
+        if taken {
+            break;
+        }
+        if !returning || stop.load(Ordering::Acquire) {
+            return;
+        }
+        thread::sleep(FEED);
     }
     // Only now: what the page reports of a silenced player no longer counts.
     let hold = |on| {

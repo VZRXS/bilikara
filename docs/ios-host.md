@@ -267,9 +267,12 @@ When the phone is locked while a lost cast is being recovered or handed back:
   playback generation, a pause stays paused. A playing handback starts at the published
   seek position, without time from the old display clock. A later command from the user
   takes precedence, even if its ACK arrives before the page reports the result.
-- On unlock the Host remembers whether the song was playing or paused, including a
-  pause or song change from a Remote. Locking again before the page reports back uses
-  that state for the same song and playback generation.
+- On unlock the Host remembers the place of the song and whether it was playing or
+  paused, including a pause, seek or song change from a Remote. Locking again before the
+  page reports back uses both for the same song and playback generation, also while the
+  song is still on its way back to the page.
+- A command of a Remote that the page has not carried out when the Host takes over
+  ordinary local playback is carried out by the Host.
 
 The page keeps both choices in its `localStorage` and repeats the first one to the
 Host after every load.
