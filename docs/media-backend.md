@@ -73,6 +73,23 @@ unavailable/manual-start states still apply. `ready`, observed `playing`, generi
 playback `error`, phase changes and drained `eos` are distinct observations.
 EOS is not acknowledged by the facade; the Host remains responsible for
 generation validation, history and exactly-once advancement.
+
+## Start without a press
+
+The Legacy split player starts by itself. Its start button is the last resort:
+
+| What happens | What the Host does |
+| --- | --- |
+| Media are not ready when the 3 s startup watchdog ends | The page shows its loading panel, with dual-screen output on the audience's screen. The mounted listeners bind the same claimed program again when the media arrive, restore its position and start it. A paused song stays paused and shows the button |
+| `play()` fails or stays pending without a policy refusal | At most `splitPlaybackAutomaticRetryLimit` further attempts, each only with data to go on. Waiting for data uses up no attempt |
+| The audio output resumes slowly after the return to the foreground | The button appears after `foregroundAudioResumePatienceMs`; the resume goes on |
+| The browser refuses `play()` (`NotAllowedError`) | The button, and any press or key on the page |
+| A media error, a suspended audio output or the last attempt | The button |
+
+This holds on every platform and with dual-screen output. In the background the
+Android Host starts nothing; the wait goes on when it returns. Only a Host that returned
+from the Remote mode and was asked to play before its media arrived keeps the press.
+
 ## Playback engine selection
 
 Settings → *Playback & downloads* → *Playback engine* offers **Compatibility mode

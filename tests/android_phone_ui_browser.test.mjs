@@ -18,7 +18,7 @@ let alpha,desktopHost;
 const nativePhoneAvailable = process.platform === 'linux' || Boolean(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
 before(async () => { if (nativePhoneAvailable) alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout:300000});
 async function open(t, engine, {sessionUser = true,platform = 'android',platformBridge = false,previousSession,pausedItem = '',
-  liveFixture = false,restartFixture = false,resumeTime,resumeVariant,startupReplies,slowMediaMs = 0,deferPublish = false,viewport = {width:393,height:736}} = {}) {
+  liveFixture = false,restartFixture = false,resumeTime,resumeVariant,startupReplies,slowMediaMs = 0,mediaGate = null,deferPublish = false,viewport = {width:393,height:736}} = {}) {
   const home = ownedDirectory('Android phone UI');
   const desktop=platform==='desktop';
   if(desktop)desktopHost ||= process.env.BILIKARA_TEST_NATIVE_HOST_BINARY || await buildNativeHost();
@@ -122,8 +122,8 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
   });
   const quiet = settledRequests(page);
   page.on('pageerror', error => errors.push(error.message));
-  if (slowMediaMs) await page.route('**/media/artifacts/**', async route => {
-    await new Promise(resolve => setTimeout(resolve, slowMediaMs));
+  if (slowMediaMs || mediaGate) await page.route('**/media/artifacts/**', async route => {
+    await (mediaGate || new Promise(resolve => setTimeout(resolve, slowMediaMs)));
     await route.continue();
   });
   await page.goto(host.base);
@@ -3107,19 +3107,23 @@ test('Android return whose play intent changed before its late readiness keeps t
     assert.equal(await page.locator('.split-playback-start-overlay').isVisible(),true);
   });
 
-test('Android cold start whose media is ready only after the startup watchdog still waits for a gesture',
+test('Android cold start whose media is ready only after the startup watchdog starts by itself',
   {timeout:90000,skip:!nativePhoneAvailable}, async t => {
-    const {page,host} = await open(t,chromium,{platformBridge:true,sessionUser:false,liveFixture:true,slowMediaMs:5000});
+    let release;const mediaGate = new Promise(resolve=>{release=resolve;});
+    const {page,host} = await open(t,chromium,{platformBridge:true,sessionUser:false,liveFixture:true,mediaGate});
     await page.waitForFunction(()=>state.hostPlaybackSession?.failureStage==='media-readiness',null,{timeout:15000});
-    await page.waitForTimeout(8000);
-    const view = await playerView(page);
-    assert.equal(view.phase,'failed');
-    assert.equal(await page.locator('.split-playback-start-overlay').isVisible(),true);
+    // The up-next screen or the loading panel stands where the button was, and the same pair starts.
+    assert.equal(await page.locator('.split-playback-start-overlay').isVisible(),false);
+    assert.equal(await page.evaluate(()=>shouldHoldCurrentItemForTransition()
+      ? !playerDelayOverlay().classList.contains('hidden') : !document.querySelector('.presentation-download-status').hidden),true);
     assert.equal((await host.api('/api/state')).player_status,null);
+    await page.evaluate(()=>{const {video,audio}=state.hostPlaybackSession;window.latePair={session:state.hostPlaybackSession,video,audio};});
     await recordPlayAttempts(page);
-    await page.locator('.split-playback-start-button').click();
+    release();
     await startsPlaying(page);
     await assertFirstPlayAt(page,0);
+    assert.deepEqual(await page.evaluate(()=>{const s=state.hostPlaybackSession;return [s===latePair.session&&s.video===latePair.video&&s.audio===latePair.audio,s.readyCommitCount];}),[true,1]);
+    assert.equal(await page.locator('.split-playback-start-overlay').isVisible(),false);
   });
 
 test('Android return switched away while its restarted cache is still pending carries the original position',

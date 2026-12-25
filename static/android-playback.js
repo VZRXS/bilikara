@@ -15,9 +15,13 @@
   function capture() {
     const session = state.hostPlaybackSession;
     const {video, audio} = activeLocalPlayerElements();
+    // A failed start that still waits for late media goes on by itself, so a
+    // stay in the background must not turn it into one that needs a press.
+    const stopped = ["needs-user-gesture", "retiring", "retired"].includes(session?.phase)
+      || (session?.phase === "failed" && !splitPlaybackStartRecoversItself(session));
     return {session, video, audio, generation:state.data?.playback_generation,
       resume:Boolean(session && video && audio && session.logicalPlayIntent
-        && !audio.ended && !["failed", "needs-user-gesture", "retiring", "retired"].includes(session.phase))};
+        && !audio.ended && !stopped)};
   }
 
   function blockStart() {
