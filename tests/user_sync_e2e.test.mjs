@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { isolatedEnvironment } from './native_host_support.mjs';
+import { localCertificate } from './local_tls_certificate.mjs';
 import { localServer, videoFixture } from './video_service_fixture.mjs';
 import { buildNativeHostTests } from './native_runtime_artifacts.mjs';
 
@@ -17,6 +18,85 @@ before(async () => {
   assert.ok(fixture, 'Set BILIKARA_TEST_USER_SYNC_WORKER to the local Worker fixture with its locked dependencies installed');
   binary = process.env.BILIKARA_TEST_USER_SYNC_LIB || await buildNativeHostTests();
 }, {timeout: 300000});
+test('login expiry pauses sync until a verified replacement', {timeout: 90000}, async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'login-expiry-'));
+  t.after(() => rm(home, {recursive:true,force:true}));
+  const certs = await localCertificate(path.join(home,'certs'), ['api.bilibili.com','passport.bilibili.com']);
+  let scans = 0, checks = 0, confirmations = 0, rejected = false, probe = null, downloads = 0;
+  const probes = [];
+  const writes = [];
+  const worker = await localServer((req, body) => {
+    assert.ok(!req.headers.cookie);
+    if (req.method === 'POST') {
+      writes.push([req.url,body.songs.length]);
+      return {data:{ok:true}};
+    }
+    return {data:{singers:[],songs:[],sources:[],favlists:[]}};
+  });
+  t.after(() => worker.close());
+  const provider = await videoFixture(async (raw, headers) => {
+    const u = new URL(raw,'https://api.bilibili.com');
+    if (u.pathname.endsWith('/nav')) {
+      if (headers.cookie?.includes('SESSDATA=candidate')) {
+        await writeFile(path.join(home,'validating'),'');
+        for (let i = 0; i < 240 && !existsSync(path.join(home,'resume')); ++i)
+          await new Promise(resolve => setTimeout(resolve,20));
+        return {code:0,data:{isLogin:true,mid:42}};
+      }
+      if (headers.cookie?.includes('SESSDATA=expired')) {
+        checks++;
+        return {code:0,data:{isLogin:false}};
+      }
+      if (probe !== null) {
+        probes.push(probe);
+        if (probe === '1') return {fixtureResponse:{status:503,data:{code:-101}}};
+        if (probe === '2') return {code:-412,data:{isLogin:false}};
+        if (probe === '3') await new Promise(resolve => setTimeout(resolve,5500));
+      } else if (rejected) {
+        confirmations++;
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return {code:-101};
+      }
+      return {code:0,data:{isLogin:true,mid:42,wbi_img:{img_url:'https://i0.hdslb.com/'+ 'a'.repeat(32)+'.png',sub_url:'https://i0.hdslb.com/'+'b'.repeat(32)+'.png'}}};
+    }
+    if (u.pathname.endsWith('/view')) return {code:0,data:{aid:123,bvid:u.searchParams.get('bvid'),title:'fixture',owner:{mid:42,name:'fixture'},pages:[{page:1,cid:456,duration:90,part:'on vocal'}]}};
+    if (u.pathname.endsWith('/generate')) return {code:0,data:{url:'https://account.bilibili.com/scan',qrcode_key:String(++scans)}};
+    if (u.pathname.endsWith('/poll')) {
+      const key = u.searchParams.get('qrcode_key');
+      if (key === '1') return {code:0,data:{code:86101}};
+      const uid = key === '2' ? 42 : 77;
+      rejected = false;
+      const values = ['SESSDATA=fixture'+key,'bili_jct=test','DedeUserID='+uid];
+      return {fixtureResponse:{data:{code:0,data:{code:0}},headers:{'Set-Cookie':values.map(v=>v+'; Domain=.bilibili.com; Path=/; Secure')}}};
+    }
+    if (u.searchParams.has('bad')) {
+      const i = Number(u.searchParams.get('bad'));
+      if (i < 4) return {fixtureResponse:{status:[401,403,429,503][i],data:{code:-101}}};
+      if (i === 4) return {fixtureResponse:{rawBody:Buffer.from('not json')}};
+      return {code:i === 5 ? '-101' : -412,data:{isLogin:false}};
+    }
+    if (u.pathname.endsWith('/folder/info') || (u.pathname.endsWith('/playurl') && u.searchParams.get('cid') === '987')) {
+      if (u.pathname.endsWith('/playurl')) downloads++;
+      probe = u.searchParams.get('probe');
+      rejected = !u.searchParams.has('late');
+      return {code:-101};
+    }
+    return {code:-404};
+  }, certs);
+  t.after(() => provider.close());
+  const env = {...isolatedEnvironment(home), ...provider.environment, NO_PROXY:'127.0.0.1', no_proxy:'127.0.0.1',
+    BILIKARA_TEST_SYNC_HOME:home,BILIKARA_USER_SYNC_URL:worker.base};
+  const {stdout} = await promisify(execFile)(path.resolve(binary),
+    ['--ignored','--nocapture','--exact','native_host::user_sync::tests::login_expiry'],{env,cwd:home,timeout:80000,windowsHide:true});
+  assert.match(stdout,/1 passed/);
+  assert.equal(checks,1);
+  assert.deepEqual(probes,['0','1','2','3']);
+  assert.equal(downloads,1);
+  assert.equal(confirmations,2);
+  assert.equal(scans,3);
+  assert.deepEqual(writes,[['/v1/users/42/merge',1]]);
+});
+
 test('two isolated native Hosts restore one archived batch from local D1', {
   timeout: 120000
 }, async t => {

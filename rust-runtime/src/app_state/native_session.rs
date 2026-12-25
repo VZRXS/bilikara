@@ -611,6 +611,7 @@ pub(crate) struct NativeSession {
     pub host_token: String,
     pub state_epoch: String,
     pub cookie: String,
+    pub login_checks: crate::native_host::login::LoginChecks,
     pub login: RuntimeStatusService,
     pub login_generation: Option<u64>,
     pub remote_access: Value,

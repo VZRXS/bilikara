@@ -427,6 +427,8 @@ pub(crate) struct Store {
     #[serde(skip)]
     pub active: Option<String>,
     #[serde(skip)]
+    pub login_expired: bool,
+    #[serde(skip)]
     pub generation: u64,
     #[serde(skip)]
     pub root: String,
@@ -474,6 +476,8 @@ impl Store {
     pub fn label(&self) -> &str {
         if self.root.is_empty() {
             "unconfigured"
+        } else if self.login_expired {
+            "signedOut"
         } else if self
             .active
             .as_ref()
@@ -502,6 +506,9 @@ impl Store {
         self.qr_prompt = qr_completed && self.enabled() && !self.suppress_remote_names_prompt;
     }
     pub fn enabled(&self) -> bool {
+        !self.login_expired && self.records_locally()
+    }
+    pub(crate) fn records_locally(&self) -> bool {
         !self.root.is_empty()
             && self
                 .active
@@ -520,6 +527,7 @@ impl Store {
     #[cfg(any(feature = "native-host", test))]
     pub fn login(&mut self, uid: Option<String>, status: &str) {
         self.generation += 1;
+        self.login_expired = false;
         self.qr_prompt = false;
         if uid.is_none() && status == "pending" {
             // A legacy cookie may identify the owner only after nav resolves.
@@ -542,7 +550,7 @@ impl Store {
         });
     }
     pub(super) fn request(&mut self, item: &str, member: &str, name: &str, now: u64) {
-        if !self.enabled() {
+        if !self.records_locally() {
             return;
         }
         let uid = self.active.clone().unwrap();
@@ -593,24 +601,28 @@ impl Store {
         let Some(who) = self.items.remove(&entry.item_id) else {
             return;
         };
-        if !self.enabled()
-            || Some(&who.uid) != self.active.as_ref()
+        // While a legacy login awaits nav, only an existing request knows its owner.
+        if self.root.is_empty()
+            || self.active.as_ref().is_some_and(|uid| uid != &who.uid)
             || !entry.threshold_reached
             || !bv(&entry.bvid)
             || !(1..=10000).contains(&entry.page)
         {
             return;
         }
-        let account = self.account_mut().unwrap();
-        if !account
-            .view
-            .singers
-            .iter()
-            .any(|s| s.singer_id == who.singer_id)
+        let Some(account) = self.accounts.get_mut(&who.uid) else {
+            return;
+        };
+        if account.disabled
+            || !account
+                .view
+                .singers
+                .iter()
+                .any(|s| s.singer_id == who.singer_id)
         {
             return;
         }
-        account.record(Rows {
+        Arc::make_mut(account).record(Rows {
             songs: vec![Song {
                 event_id: who.event_id,
                 singer_id: who.singer_id,

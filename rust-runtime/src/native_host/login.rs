@@ -12,8 +12,172 @@ const COOKIE_FILE: &str = "bilibili-login.json";
 const MAX_LOGIN_BYTES: u64 = 16 * 1024;
 const ENV_COOKIE: &str = "BILIKARA_BILIBILI_COOKIE";
 const ENV_DISMISSED: &str = "bilibili-env-dismissed.json";
+use crate::app_state::{AppState, native_session::NativeSession};
 pub(crate) use crate::login_service::LoginDiagnostic;
 use crate::login_service::{self, canonical_cookie};
+use std::sync::{OnceLock, Weak};
+use std::time::Instant;
+
+#[derive(Default)]
+pub(crate) struct LoginChecks {
+    pub(super) context: Weak<HostContext>,
+    version: Arc<()>,
+    pending: Option<Arc<Confirmation>>,
+    pub(super) retry_at: Option<Instant>,
+}
+
+pub(super) struct Confirmation {
+    cookie: String,
+    result: OnceLock<Nav>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Nav {
+    Valid(Option<String>),
+    Expired,
+    Unknown,
+}
+
+impl Nav {
+    pub(crate) fn parse(value: &Value) -> Self {
+        match (value["code"].as_i64(), value["data"]["isLogin"].as_bool()) {
+            (Some(-101), _) | (Some(0), Some(false)) => Self::Expired,
+            (Some(0), Some(true)) => Self::Valid(user_sync::mid(value)),
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl LoginChecks {
+    fn replaced(&mut self) {
+        self.version = Arc::new(());
+        self.pending = None;
+        self.retry_at = None;
+    }
+
+    fn reserve(
+        &mut self,
+        cookie: &str,
+        resolve_uid: bool,
+        now: Instant,
+    ) -> Option<Arc<Confirmation>> {
+        if cookie.is_empty()
+            || !resolve_uid && (self.pending.is_some() || self.retry_at.is_some_and(|t| now < t))
+        {
+            return None;
+        }
+        Some(
+            self.pending
+                .get_or_insert_with(|| {
+                    Arc::new(Confirmation {
+                        cookie: cookie.to_owned(),
+                        result: OnceLock::new(),
+                    })
+                })
+                .clone(),
+        )
+    }
+}
+
+// A request can outlive a login, even if the next login supplies identical bytes.
+pub(crate) fn version(cookie: &str) -> Option<Arc<()>> {
+    if cookie.is_empty() {
+        return None;
+    }
+    with_app(|app| {
+        let session = app.native();
+        Ok((session.cookie == cookie).then(|| session.login_checks.version.clone()))
+    })
+    .ok()
+    .flatten()
+}
+
+fn expire(app: &mut AppState) -> Result<(), ApiError> {
+    user_sync::expire(app)?;
+    let session = app.native();
+    library::invalidate_credentials(session);
+    session.cookie.clear();
+    session.login_checks.pending = None;
+    if session.login_generation.is_none() {
+        session.login.set_bilibili_login(
+            None,
+            BilibiliLoginUpdate {
+                state: BilibiliLoginStatus::Failed,
+                message: "登录已过期，请重新扫码".into(),
+                qr_image: String::new(),
+                login_url: String::new(),
+            },
+        );
+    }
+    session.revision += 1;
+    Ok(())
+}
+
+impl Confirmation {
+    pub(super) fn run(&self) -> Nav {
+        let result = self.result.get_or_init(|| {
+            crate::bilibili_service::BilibiliHttpClient::for_video(
+                &self.cookie,
+                crate::native_video::USER_AGENT,
+                "https://www.bilibili.com/",
+                5000,
+            )
+            .and_then(|client| client.get_json(crate::bilibili_service::NAV_URL))
+            .map_or(Nav::Unknown, |value| Nav::parse(&value))
+        });
+        let _ = with_app(|app| self.commit(app, result, Instant::now()));
+        result.clone()
+    }
+
+    fn commit(&self, app: &mut AppState, result: &Nav, now: Instant) -> Result<(), ApiError> {
+        let session = app.native();
+        let checks = &mut session.login_checks;
+        if !checks
+            .pending
+            .as_deref()
+            .is_some_and(|p| std::ptr::eq(p, self))
+            || session.cookie != self.cookie
+        {
+            return Ok(());
+        }
+        checks.pending = None;
+        if *result == Nav::Expired {
+            return expire(app);
+        }
+        let seconds = if *result == Nav::Unknown { 60 } else { 600 };
+        checks.retry_at = Some(now + Duration::from_secs(seconds));
+        Ok(())
+    }
+}
+
+pub(crate) fn rejected(version: &Arc<()>, nav: bool) {
+    let _ = with_app(|app| {
+        let session = app.native();
+        let checks = &mut session.login_checks;
+        if !Arc::ptr_eq(&checks.version, version) || session.cookie.is_empty() {
+            return Ok(());
+        }
+        if nav {
+            return expire(app);
+        }
+        if let Some(context) = checks.context.upgrade()
+            && let Some(check) = checks.reserve(&session.cookie, false, Instant::now())
+            && context
+                .spawn("login-confirm", move || {
+                    check.run();
+                })
+                .is_err()
+        {
+            checks.pending = None;
+        }
+        Ok(())
+    });
+}
+pub(super) fn confirmation(session: &mut NativeSession) -> Option<Arc<Confirmation>> {
+    session
+        .login_checks
+        .reserve(&session.cookie, true, Instant::now())
+}
 
 impl From<login_service::LoginError> for ApiError {
     fn from(error: login_service::LoginError) -> Self {
@@ -316,7 +480,7 @@ pub(super) fn configure(
 ) -> Result<Value, ApiError> {
     with_app(|app| app.native_authorize(identity, true))?;
     let mut nav_mid = None;
-    let expected_generation = with_app(|app| Ok(app.sync_store()?.generation))?;
+    let expected_generation = with_app(|app| Ok(app.native().login_checks.version.clone()))?;
     let sessdata = body["sessdata"].as_str().unwrap_or_default().trim();
     let jct = body["bili_jct"].as_str().unwrap_or_default().trim();
     if !sessdata.is_empty() || !jct.is_empty() {
@@ -351,7 +515,7 @@ pub(super) fn configure(
         app.native_authorize(identity, true)?;
         let sessdata = body["sessdata"].as_str().unwrap_or_default().trim();
         let jct = body["bili_jct"].as_str().unwrap_or_default().trim();
-        if app.sync_store()?.generation != expected_generation {
+        if !Arc::ptr_eq(&app.native().login_checks.version, &expected_generation) {
             return Err(ApiError::invalid("Login changed"));
         }
         let session = app.native();
@@ -366,6 +530,7 @@ pub(super) fn configure(
                 library::invalidate_credentials(session);
             }
             session.cookie = cookie;
+            session.login_checks.replaced();
             session.login_generation = None;
             session.login.reset_bilibili_login();
             session.login.set_bilibili_login(
@@ -405,6 +570,7 @@ pub(super) fn logout(context: &HostContext, identity: &Identity) -> Result<Value
         session.login.reset_bilibili_login();
         library::invalidate_credentials(session);
         session.cookie.clear();
+        session.login_checks.replaced();
         session.revision += 1;
         user_sync::login(context, app, None, false)?;
         app.native_snapshot(true)
@@ -482,6 +648,7 @@ fn finish_with_mid(
                     library::invalidate_credentials(session);
                 }
                 session.cookie = cookie;
+                session.login_checks.replaced();
                 session.pending_library_refresh = Some("login_success");
                 BilibiliLoginUpdate {
                     state: BilibiliLoginStatus::LoggedIn,
@@ -597,6 +764,84 @@ pub(super) fn web_login(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn nav_expiry_requires_explicit_evidence() {
+        assert_eq!(Nav::parse(&json!({"code":-101})), Nav::Expired);
+        assert_eq!(
+            Nav::parse(&json!({"code":0,"data":{"isLogin":false}})),
+            Nav::Expired
+        );
+        for value in [
+            json!(null),
+            json!({"code":0}),
+            json!({"code":"-101"}),
+            json!({"data":{"isLogin":false}}),
+            json!({"code":-412,"data":{"isLogin":false}}),
+            json!({"code":0,"data":{"isLogin":"false"}}),
+        ] {
+            assert_eq!(Nav::parse(&value), Nav::Unknown);
+        }
+    }
+
+    #[test]
+    fn expiry_preserves_a_pending_delete_and_a_newer_scan() {
+        use crate::app_state::AppStateRequest;
+        let mut app = AppState::default();
+        app.native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: serde_json::from_value(
+                json!({"session_started_at":1,"updated_at":1,"session_played_file":"native.json"}),
+            )
+            .unwrap(),
+        })
+        .unwrap();
+        let s = app.sync_runtime().unwrap();
+        s.root = "https://example.invalid".into();
+        s.login(Some("42".into()), "ready");
+        s.account_mut().unwrap().prepare_delete("");
+        let generation = reserve_generation(app.native(), false).unwrap();
+        app.native().cookie = "fixture".into();
+        let version = app.native().login_checks.version.clone();
+        expire(&mut app).unwrap();
+        assert_eq!(app.native().login_generation, Some(generation));
+        assert!(Arc::ptr_eq(&app.native().login_checks.version, &version));
+        let s = app.sync_runtime().unwrap();
+        assert!(!s.enabled());
+        assert_eq!(s.label(), "signedOut");
+        s.root.clear();
+        assert_eq!(s.label(), "unconfigured");
+        s.root = "https://example.invalid".into();
+        assert_eq!(s.accounts["42"].pending_delete.as_deref(), Some(""));
+        s.login(Some("42".into()), "pending");
+        assert_eq!(s.accounts["42"].pending_delete.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn confirmation_coalesces_and_ignores_replaced_logins() {
+        let mut app = AppState::default();
+        let now = Instant::now();
+        for (result, seconds) in [(Nav::Unknown, 60), (Nav::Valid(None), 600)] {
+            let s = app.native();
+            s.cookie = "fixture".into();
+            let checks = &mut s.login_checks;
+            let check = checks.reserve(&s.cookie, false, now).unwrap();
+            assert!(checks.reserve(&s.cookie, false, now).is_none());
+            assert!(Arc::ptr_eq(&check, &confirmation(s).unwrap()));
+            check.commit(&mut app, &result, now).unwrap();
+            let checks = &mut app.native().login_checks;
+            let end = now + Duration::from_secs(seconds);
+            assert!(
+                checks
+                    .reserve("fixture", false, end - Duration::from_secs(1))
+                    .is_none()
+            );
+            let late = checks.reserve("fixture", false, end).unwrap();
+            checks.replaced();
+            late.commit(&mut app, &Nav::Expired, end).unwrap();
+            assert!(!app.native().cookie.is_empty());
+        }
+    }
 
     #[test]
     fn dismissed_environment_cannot_restore_itself_after_logout_or_qr_login() {
