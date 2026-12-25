@@ -23,8 +23,7 @@
     const active = moving.get(row);
     if (!active) return;
     moving.delete(row);
-    active.animation.onfinish = null;
-    active.animation.cancel();
+    if (active.animation) { active.animation.onfinish = null; active.animation.cancel(); }
     row.dataset.tabMotion = "still";
     active.block.remove();
     row.style.position = active.position;
@@ -32,8 +31,8 @@
     void getComputedStyle(active.tab).backgroundColor;
     delete row.dataset.tabMotion;
   }
-  function slide(row, from, tab) {
-    settle(row);
+  // The block in the look of the selected tab, which paints no background from now on.
+  function draw(row, tab) {
     row.dataset.tabMotion = "still";
     const look = getComputedStyle(tab), block = document.createElement("span"), position = row.style.position;
     block.className = "tab-motion-block";
@@ -44,12 +43,51 @@
     Object.assign(block.style, {left: `${to.left}px`, top: `${to.top}px`, width: `${to.width}px`, height: `${to.height}px`});
     row.append(block);
     row.dataset.tabMotion = "sliding";
+    return {block, position, to};
+  }
+  function slide(row, from, tab) {
+    settle(row);
+    const {block, position, to} = draw(row, tab);
     const animation = block.animate([
       {transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, width: `${from.width}px`, height: `${from.height}px`},
       {transform: "none", width: `${to.width}px`, height: `${to.height}px`}], timing);
     moving.set(row, {animation, block, position, tab});
     animation.onfinish = () => settle(row);
   }
+  /** The block between two tabs of one row while a finger holds the page. */
+  function follow(from, to) {
+    const row = from?.closest(ROWS);
+    if (!row || row !== to?.closest(ROWS) || from === to || still() || !from.getClientRects().length || !to.getClientRects().length) return null;
+    settle(row);
+    const start = place(row, from), target = place(row, to), drawn = draw(row, from);
+    const at = share => ({left: start.left + (target.left - start.left) * share, top: start.top + (target.top - start.top) * share,
+      width: start.width + (target.width - start.width) * share, height: start.height + (target.height - start.height) * share});
+    const put = box => Object.assign(drawn.block.style, {left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`});
+    // Known from now on, so that a press on a tab can end it.
+    moving.set(row, {animation: null, block: drawn.block, position: drawn.position, tab: from});
+    let share = 0;
+    const over = () => moving.get(row)?.block !== drawn.block;
+    return {
+      move(value) { if (!over()) { share = Math.max(0, Math.min(1, value)); put(at(share)); } },
+      end(arrived, duration = 0) {
+        if (over()) return;
+        if (!duration) { settle(row); return; }
+        const now = at(share), last = arrived ? target : start;
+        put(last);
+        const animation = drawn.block.animate([{transform: `translate(${now.left - last.left}px, ${now.top - last.top}px)`, width: `${now.width}px`, height: `${now.height}px`},
+          {transform: "none", width: `${last.width}px`, height: `${last.height}px`}], {duration, easing: timing.easing});
+        moving.set(row, {animation, block: drawn.block, position: drawn.position, tab: arrived ? to : from});
+        animation.onfinish = () => { if (!over()) settle(row); };
+      },
+    };
+  }
+  /** A press or a swipe that opened another row of tabs: its tabs come in too. */
+  function level(direction, known = null) {
+    const shown = [...document.querySelectorAll(ROWS)].find(row => !row.closest("[data-subtab-picture]") && !row.matches(".work-rail") && !known?.has(row) && row.getClientRects().length);
+    if (shown && !still()) for (const tab of shown.children) enter(tab, direction);
+    return shown;
+  }
+  const visibleRows = () => new Set([...document.querySelectorAll(ROWS)].filter(row => row.getClientRects().length));
   /** Content that comes in from the side of the chosen tab. */
   function enter(node, direction) {
     return node.animate([{transform: `translateX(${direction * 24}px)`, opacity: 0}, {transform: "none", opacity: 1}], timing);
@@ -71,10 +109,10 @@
     if (first) requestAnimationFrame(() => { const known = before; before = null; if (known) compare(known); });
   }
   function compare({pressed, rows}) {
-    const level = pressed && !pressed.getClientRects().length ? pressed.matches(BACK) ? -1 : 1 : 0;
-    if (level) {
-      const shown = [...document.querySelectorAll(ROWS)].find(row => !rows.has(row) && row.getClientRects().length);
-      if (shown && window.BilikaraSubTabSwipe?.enter(shown, level)) for (const tab of shown.children) enter(tab, level);
+    const way = pressed && !pressed.getClientRects().length ? pressed.matches(BACK) ? -1 : 1 : 0;
+    if (way) {
+      const shown = level(way, rows);
+      if (shown) window.BilikaraSubTabSwipe?.enter(shown, way);
       return;
     }
     for (const [row, old] of rows) {
@@ -93,5 +131,5 @@
   };
   document.addEventListener("click", input, true);
   document.addEventListener("keydown", input, true);
-  window.BilikaraTabMotion = {remember, enter};
+  window.BilikaraTabMotion = {remember, enter, follow, level, visibleRows};
 })();

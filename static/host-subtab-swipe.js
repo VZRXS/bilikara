@@ -77,26 +77,43 @@
   // Navigation owns its complete hit area. Resource headings/counts and
   // unoccupied space inside the active panel follow its leaf route.
   const fixedZones = () => [...document.querySelectorAll(
-    '#android-page-tools,.request-workspace-navigation,.request-mode-head,[role="tablist"]')];
-  function motion(node) {
-    if (!window.BilikaraHostLayout?.isPortrait()) return null;
-    const frame = document.querySelector('.shell-body').getBoundingClientRect(), bounds = node.getBoundingClientRect();
-    const properties = ['position','top','left','width','height','padding-left','padding-right','box-sizing'];
-    const saved = properties.map(key=>[key,node.style.getPropertyValue(key)]);
-    const root = document.documentElement;
-    root.dataset.hostSubtabMotion = 'true';
-    node.style.position = 'absolute';
-    const parent = node.offsetParent, parentBounds = parent.getBoundingClientRect();
-    Object.assign(node.style,{boxSizing:'border-box',top:`${bounds.top-parentBounds.top-parent.clientTop+parent.scrollTop}px`,
-      left:`${frame.left-parentBounds.left-parent.clientLeft+parent.scrollLeft}px`,width:`${frame.width}px`,height:`${bounds.height}px`,
-      paddingLeft:`${bounds.left-frame.left}px`,paddingRight:`${frame.right-bounds.right}px`});
-    return () => {
-      saved.forEach(([key,value])=>value?node.style.setProperty(key,value):node.style.removeProperty(key));
-      delete root.dataset.hostSubtabMotion;
+    '#android-page-tools,.request-workspace-navigation,.request-mode-head,.host-peer-head,.queue-card-head,[role="tablist"]')];
+  // The two pages of a swipe. A phone moves whole workspaces from edge to edge of
+  // the screen; beside the rail only the content below the common tabs moves.
+  function stage(from, to) {
+    const portrait = Boolean(window.BilikaraHostLayout?.isPortrait());
+    const workspace = path => path[0] === 'queue' || path[1] === 'random' ? path[1] : 'request';
+    const fragment = name => [...elements.hostWorkspacePanels].find(node => node.dataset.hostWorkspacePanel === name);
+    const inside = selector => elements.requestWorkspace?.querySelector(selector), button = selector => document.querySelector(selector);
+    const here = workspace(from), there = workspace(to), sameView = here === 'request' && from[1] === to[1];
+    const shows = node => {
+      const {requestPanel} = node.dataset;
+      // On a phone the row of a view stands above all pages, not in one of them.
+      if (portrait && node.classList.contains('request-mode-head')) return false;
+      if (requestPanel) return there === 'request' ? requestPanel === to[1] : null;
+      for (const view of ['search', 'discover', 'sources']) {
+        const mode = node.dataset[`${view}Panel`];
+        if (mode && view === to[1]) return mode === to[2];
+      }
+      return null;
     };
+    const tabs = from[0] === 'queue' ? [from, to].map(path => portrait ? button(`[data-android-workspace="${path[1]}"]`) : hostWorkspaceButton(path[1]))
+      : sameView ? [from, to].map(path => button(`[data-${path[1]}-mode="${path[2]}"]`))
+      : here !== there && !portrait ? [here, there].map(hostWorkspaceButton)
+      : [from, to].map(path => button(path[1] === 'random' ? '#android-request-random' : `[data-request-view="${path[1]}"]`));
+    if (portrait || here !== there) return {from: fragment(here), to: fragment(there), parent: elements.hostWorkspaceRegion, stride: portrait ? innerWidth : 0, shows, tabs,
+      open() {
+        if (!portrait) return null;
+        document.documentElement.dataset.hostSubtabMotion = 'true';
+        return () => { delete document.documentElement.dataset.hostSubtabMotion; };
+      }};
+    const page = path => sameView ? inside(`[data-${path[1]}-panel="${path[2]}"]`) : inside(`[data-request-panel="${path[1]}"]`);
+    return {from: page(from), to: page(to), shows, tabs};
   }
-  const binding = api.bind(elements.appShell,{scope,tree,current,commit,panel,content,fixedZones,motion,
+  const binding = api.bind(elements.appShell,{scope,tree,current,commit,panel,content,stage,fixedZones,
     allowed:() => ['queue','request'].includes(scope()) && !state.catalogAdvancedTool
       && ![...sourceRemovalEditors.values()].some(editor => editor.interacting || editor.editing || editor.pending)});
+  // A picture may show the search page before anybody opened it: with its icons.
+  for (const form of [elements.searchForm, elements.sharedSearchForm]) window.BilikaraBrowseSearch?.primary(form, {translate: t});
   window.BilikaraHostSubTabs = {tree,current,restore,cancel:binding.cancel};
 })();

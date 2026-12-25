@@ -5043,3 +5043,55 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
     padding-inline-end: 0;
   }
 }
+
+[data-tab-motion] {
+  isolation: isolate;
+}
+
+[data-tab-motion="still"] button {
+  transition: none !important;
+}
+
+[data-tab-motion="sliding"] button {
+  transition: color .18s !important;
+}
+
+[data-tab-motion="sliding"] button:-webkit-any([aria-selected="true"], [aria-pressed="true"], .active) {
+  box-shadow: none !important;
+  background-color: #0000 !important;
+}
+
+[data-tab-motion="sliding"] button:is([aria-selected="true"], [aria-pressed="true"], .active) {
+  box-shadow: none !important;
+  background-color: #0000 !important;
+}
+
+.tab-motion-block {
+  z-index: -1;
+  box-sizing: border-box;
+  pointer-events: none;
+  will-change: transform;
+  margin: 0;
+  padding: 0;
+  position: absolute;
+}
+
+:root[data-theme] .search-empty.is-failed {
+  color: var(--muted);
+  font-size: var(--text-help);
+  line-height: var(--text-help-line);
+  text-align: center;
+  background: none;
+  border: 0;
+  grid-column: 1 / -1;
+  align-self: start;
+  justify-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 0;
+  display: grid;
+}
+
+.request-panel[data-subtab-motion] {
+  overflow: hidden !important;
+}

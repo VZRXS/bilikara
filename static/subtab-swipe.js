@@ -17,17 +17,22 @@
     const leaves = flatten(tree).filter(leaf => leaf.key === parent || leaf.key.startsWith(`${parent}.`));
     return leaves.find(leaf => leaf.key === remembered) || leaves[0] || null;
   }
-  function intent(dx, dy, locked = "") {
+  // From a control the finger has to go further and straighter than any tap: the
+  // systems still count 10 to 15px as one.
+  function intent(dx, dy, locked = "", control = false) {
     if (locked) return locked;
     if (Math.abs(dy) >= 10 && Math.abs(dy) > 1.15 * Math.abs(dx)) return "y";
-    if (Math.abs(dx) >= 12 && Math.abs(dx) >= 1.5 * Math.abs(dy)) return "x";
+    if (Math.abs(dx) >= (control ? 18 : 12) && Math.abs(dx) >= (control ? 2 : 1.5) * Math.abs(dy)) return "x";
     return "";
   }
-  function completed(dx, width, elapsed, locked) {
+  function completed(dx, width, elapsed, locked, control = false) {
     return locked === "x" && (Math.abs(dx) >= Math.max(64, Math.min(96, width * .22))
-      || (Math.abs(dx) >= 32 && Math.abs(dx) / Math.max(1, elapsed) >= .55));
+      || (Math.abs(dx) >= (control ? 48 : 32) && Math.abs(dx) / Math.max(1, elapsed) >= .55));
   }
-  const owners = 'button,input,textarea,select,label,a,summary,audio,video,[role="button"],[role="tab"],[role="tablist"],'
+  // A tap belongs to these, a swipe across them to the page.
+  const controls = 'button,input,textarea,select,label,a,[role="button"]';
+  const fields = 'input,textarea,select';
+  const owners = 'input[type="range"],input[type="checkbox"],input[type="radio"],summary,audio,video,[role="tab"],[role="tablist"],'
     + '[contenteditable="true"],[draggable="true"],[role="slider"],[role="combobox"],[role="textbox"],'
     + '[hidden],[inert],.result-pager,.source-frame-footer,'
     + '.android-host-dock,.work-rail,[data-subtab-swipe-owner]';
@@ -46,6 +51,38 @@
     return [...node.querySelectorAll('.result-page-viewport[data-has-cards], .search-wait-card')].some(card => card.getClientRects().length > 0);
   }
   const bindings = new Set();
+  // A picture of a page: what it shows, without what is hidden in it. It answers
+  // nothing, asks nothing and is gone when the finger's motion has ended.
+  function picture(node, shows = () => null) {
+    const copy = (source, top = false) => {
+      if (source.nodeType !== 1) return source.cloneNode(false);
+      const shown = top || shows(source);
+      // What cannot be seen is left out, and so is what would play or load.
+      if (shown === false || !shown && (source.hidden || source.classList.contains('hidden')) || /^(VIDEO|AUDIO|IFRAME|SCRIPT)$/.test(source.tagName)) return document.createComment('');
+      const twin = source.cloneNode(false);
+      if (shown) { twin.hidden = false; twin.removeAttribute('aria-hidden'); }
+      // Without a name: a radio button of the picture must not take the choice from its original.
+      twin.removeAttribute('name');
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(source.tagName)) { for (const child of source.childNodes) twin.append(child.cloneNode(true)); twin.value = source.value; }
+      else for (const child of source.childNodes) twin.append(copy(child));
+      return twin;
+    };
+    const twin = copy(node, true);
+    twin.inert = true;
+    twin.setAttribute('aria-hidden', 'true');
+    twin.dataset.subtabPicture = '';
+    return twin;
+  }
+  function lay(twin, parent, rect) {
+    Object.assign(twin.style, {position: 'absolute', boxSizing: 'border-box', margin: '0', inset: 'auto', left: '0px', top: '0px',
+      width: `${rect.width}px`, minHeight: `${rect.height}px`, transform: 'none', transition: 'none', animation: 'none', opacity: '1', pointerEvents: 'none', willChange: 'transform'});
+    // Last in its parent: the page itself stays the first one that an id finds.
+    parent.append(twin);
+    const at = twin.getBoundingClientRect();
+    twin.style.left = `${rect.left - at.left}px`;
+    twin.style.top = `${rect.top - at.top}px`;
+    return twin;
+  }
   let composingDocument = false;
   if (typeof document !== "undefined" && document.addEventListener) {
     document.addEventListener("compositionstart", () => { composingDocument = true; }, true);
@@ -61,16 +98,23 @@
   function blocked(root) {
     return blockedByOverlay(root) || Boolean(document.querySelector('[data-source-editing="true"],.source-editor.is-editing'));
   }
-  function bind(root, {scope, tree, current, commit, panel = () => root, content = panel, fixedZones = () => [], motion = () => null, allowed = () => true}) {
+  function bind(root, {scope, tree, current, commit, panel = () => root, content = panel, stage = () => null, fixedZones = () => [], allowed = () => true}) {
     if (!root) return {cancel() {}, destroy() {}};
-    let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null;
+    let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null, landing = null, committing = false;
     const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const signature = () => JSON.stringify([scope(), current(), flatten(tree()).map(leaf => leaf.key)]);
     function stopAnimation() { animation?.cancel(); animation = null; }
+    function clear(active) {
+      if (!active) return;
+      active.node.style.transform = active.transform;
+      for (const side of Object.values(active.sides)) { side.twin?.remove(); side.tabs?.end(false); side.release?.(); }
+      active.sides = {};
+    }
     function cancel() {
+      if (committing) return;
       ticket++;
-      if (gesture?.node) gesture.node.style.transform = gesture.transform;
-      gesture?.release?.();
+      landing?.();
+      clear(gesture);
       gesture = null; stopAnimation(); suppressUntil = 0; suppressTarget = null;
     }
     function valid() { return gesture && !blocked(root) && allowed() && gesture.signature === signature(); }
@@ -82,50 +126,118 @@
       // Reject it before creating a candidate, preview or click guard.
       if (fixedZones().some(node => node?.contains(target)) || x < 24 || x > innerWidth - 24
         || blocked(root) || !allowed() || owned(target, root)) return;
+      // Where somebody is typing, the finger moves the cursor.
+      const control = target.closest(controls), field = target.closest(fields);
+      if (field && field === document.activeElement) return;
       const leaves = flatten(tree()), key = current();
       if (leaves.length < 2 || !leaves.some(leaf => leaf.key === key)) return;
       const node = panel();
       if (!node || !node.contains(target) || showsCards(node)) return;
-      gesture = {x, y, id, lastX: x, lastY: y, started: time(event), axis: "", node,
-        clickTarget: target.closest('button,input,textarea,a') || target,
+      gesture = {x, y, id, lastX: x, lastY: y, lastAt: time(event), speed: 0, started: time(event), axis: "", node, sides: {},
+        control: Boolean(control), field: Boolean(field), clickTarget: control || target,
         transform: node.style.transform, signature: signature(), width: node.getBoundingClientRect().width};
+    }
+    // The neighbor on one side: its picture beside the page, and the selected
+    // block between both tabs. Nothing is chosen, read or focused for it.
+    function side(active, direction) {
+      if (active.sides[direction]) return active.sides[direction];
+      const next = neighbor(tree(), current(), direction), scene = next && stage(current().split('.'), next.path);
+      const made = active.sides[direction] = {next, stride: active.width};
+      if (!scene) return made;
+      const release = scene.open?.(), rect = scene.from.getBoundingClientRect();
+      if (scene.from !== active.node && active.node.style.transform === active.transform) { active.node = scene.from; active.transform = scene.from.style.transform; }
+      const parent = scene.parent || scene.to.parentElement;
+      made.release = () => release?.();
+      made.stride = scene.stride || rect.width;
+      made.twin = lay(picture(scene.to, scene.shows), parent, {left: rect.left, top: rect.top, width: rect.width, height: rect.height});
+      made.parent = parent; made.from = scene.from; made.to = scene.to;
+      made.tabs = scene.tabs && window.BilikaraTabMotion?.follow(...scene.tabs);
+      return made;
     }
     function move(x, y, event) {
       if (!gesture) return;
       if (!valid()) { cancel(); return; }
-      const dx = x - gesture.x, dy = y - gesture.y;
-      gesture.lastX = x; gesture.lastY = y;
-      gesture.axis = intent(dx, dy, gesture.axis);
+      const dx = x - gesture.x, dy = y - gesture.y, now = time(event);
+      if (now > gesture.lastAt) gesture.speed = .6 * (x - gesture.lastX) / (now - gesture.lastAt) + .4 * gesture.speed;
+      gesture.lastX = x; gesture.lastY = y; gesture.lastAt = now;
+      const claimed = Boolean(gesture.axis);
+      gesture.axis = intent(dx, dy, gesture.axis, gesture.control);
+      // A finger that rests on a field selects its text.
+      if (!claimed && gesture.field && now - gesture.started > 400) { cancel(); return; }
       if (gesture.axis === "y") { cancel(); return; }
       if (gesture.axis !== "x") return;
       event.preventDefault();
-      if (!gesture.motionStarted) {gesture.motionStarted = true;gesture.release = motion(gesture.node);}
-      const next = neighbor(tree(), current(), dx < 0 ? 1 : -1);
-      // Only present the current panel. No cloned media/cards, background
-      // requests, route changes or selected-pill changes during preview.
-      if (!reduced()) gesture.node.style.transform = `translateX(${Math.max(-28, Math.min(28, dx * (next ? .12 : .035)))}px)`;
+      if (reduced()) return;
+      const direction = dx < 0 ? 1 : -1, beside = side(gesture, direction);
+      // The finger holds the page. At the first and last page it only gives way a little.
+      const at = beside.next && beside.twin ? Math.max(-beside.stride, Math.min(beside.stride, dx)) : Math.max(-36, Math.min(36, dx * .2));
+      gesture.at = at;
+      gesture.node.style.transform = `translateX(${at}px)`;
+      for (const [way, other] of Object.entries(gesture.sides)) {
+        if (other.twin) other.twin.style.transform = `translateX(${at + way * other.stride}px)`;
+        other.tabs?.move(+way === direction ? Math.abs(at) / other.stride : 0);
+      }
     }
+    const glide = (node, from, to, duration) => node.animate([{transform: `translateX(${from}px)`}, {transform: `translateX(${to}px)`}], {duration, easing: 'cubic-bezier(.2, .7, .2, 1)', fill: 'forwards'});
     function finish(event) {
       if (!gesture) return;
       if (!valid()) { cancel(); return; }
-      const active = gesture, dx = active.lastX - active.x;
-      const next = completed(dx, active.width, time(event) - active.started, active.axis)
-        ? neighbor(tree(), current(), dx < 0 ? 1 : -1) : null;
-      active.node.style.transform = active.transform;
-      active.release?.();
+      const active = gesture, dx = active.lastX - active.x, direction = dx < 0 ? 1 : -1, at = active.at || 0;
+      // A finger that turned back before it let go keeps the page.
+      const back = active.speed * dx < 0 && Math.abs(active.speed) > .25;
+      const next = !back && completed(dx, active.width, time(event) - active.started, active.axis, active.control) ? neighbor(tree(), current(), direction) : null;
       gesture = null;
       // A content drag must not also activate its original target, even at
       // a leaf boundary or below the navigation distance. Fixed chrome and
       // controls never create this guard; new taps and keyboard input work.
       if (active.axis === 'x') {suppressUntil = performance.now()+400;suppressTarget = active.clickTarget;}
-      if (!next) return;
+      const beside = active.sides[direction], pending = ++ticket;
+      const rest = distance => Math.max(140, Math.min(260, distance / Math.max(.9, Math.abs(active.speed))));
+      if (!next) {
+        if (!at || !active.node.animate) { clear(active); return; }
+        // Back to where it was, the neighbor with it.
+        const duration = rest(Math.abs(at)), moving = [glide(active.node, at, 0, duration)];
+        for (const [way, other] of Object.entries(active.sides)) { if (other.twin) moving.push(glide(other.twin, at + way * other.stride, way * other.stride, duration)); other.tabs?.end(false, duration); }
+        const settle = () => { landing = null; moving.forEach(animation => animation.cancel()); clear(active); };
+        landing = settle;
+        moving[0].finished.then(() => { if (landing === settle) settle(); }, () => {});
+        return;
+      }
+      if (!beside?.twin) {
+        clear(active);
+        choose(next, active);
+        present(direction, pending);
+        return;
+      }
+      // The page is chosen at once. What leaves is a picture of it; what comes is
+      // the page itself, which can load and answer while it is still moving.
+      const rect = beside.from.getBoundingClientRect(), leaving = lay(picture(beside.from), beside.parent, {left: rect.left - at, top: rect.top, width: rect.width, height: rect.height});
+      const other = active.sides[-direction];
+      if (other) { other.twin?.remove(); other.tabs?.end(false); }
+      active.node.style.transform = active.transform;
+      const rows = window.BilikaraTabMotion?.visibleRows();
+      choose(next, active);
+      const seen = beside.to.getClientRects().length > 0, duration = rest(beside.stride - Math.abs(at));
+      if (seen) beside.twin.style.display = 'none';
+      const moving = [glide(leaving, at, -direction * beside.stride, duration), glide(seen ? beside.to : beside.twin, at + direction * beside.stride, 0, duration)];
+      if (beside.tabs) beside.tabs.end(true, duration);
+      else window.BilikaraTabMotion?.level(direction, rows);
+      const settle = () => {
+        landing = null;
+        moving.forEach(animation => animation.cancel());
+        leaving.remove(); beside.twin.remove(); beside.release?.();
+      };
+      landing = settle;
+      moving[0].finished.then(() => { if (landing === settle) settle(); }, () => {});
+    }
+    function choose(next, active) {
       const focused = active.node.contains(document.activeElement) ? document.activeElement : null;
-      const unchanged = signature(), pending = ++ticket;
       // The entire canonical route commits in one synchronous turn. No first
       // frame of an intermediate remembered parent/child is presented.
-      if (blocked(root) || !allowed() || unchanged !== active.signature) { cancel(); return; }
-      window.BilikaraTabMotion?.remember();
-      commit(next.path);
+      if (blocked(root) || !allowed() || signature() !== active.signature) return;
+      if (!Object.keys(active.sides).length) window.BilikaraTabMotion?.remember();
+      committing = true;
+      try { commit(next.path); } finally { committing = false; }
       if (focused && !focused.getClientRects().length) {
         const heading = panel()?.querySelector('h2,h3,[role="heading"]') || panel();
         if (heading) {
@@ -133,10 +245,9 @@
           if (old === null) heading.removeAttribute('tabindex'); else heading.setAttribute('tabindex', old);
         }
       }
-      present(dx < 0 ? 1 : -1, pending);
     }
-    // The chosen leaf comes in from its side, after a swipe as after a press.
-    // The rows of tabs stay: `content` is what stands below them.
+    // The chosen leaf comes in from its side after a press, and after a swipe
+    // that had no picture to follow the finger. The rows of tabs stay.
     function present(direction, pending) {
       const incoming = content();
       if (!incoming?.animate || !window.BilikaraTabMotion || reduced()) return;
@@ -156,14 +267,24 @@
     on(root,'compositionstart',cancel);
     // Pick one input family. Never process both Touch and Pointer for a drag.
     if ('ontouchstart' in window) {
-      on(root, 'touchstart', event => {
-        if (event.touches.length !== 1) { cancel(); return; }
-        const touch = event.touches[0];start(touch.clientX, touch.clientY, event.target, touch.identifier, event);
-      }, {passive: true});
-      on(root, 'touchmove', event => {
+      const follow = event => {
         if (event.touches.length !== 1) {cancel();return;}
         const touch = event.touches[0];if(gesture?.id === touch.identifier) move(touch.clientX, touch.clientY, event);
-      }, {passive: false});
+      };
+      // A list that is drawn again under the finger takes the touched node out of
+      // the page. Its events stay with the node then and no longer reach the root.
+      let lost = () => {};
+      on(root, 'touchstart', event => {
+        lost();
+        if (event.touches.length !== 1) { cancel(); return; }
+        const touch = event.touches[0], node = event.target;start(touch.clientX, touch.clientY, node, touch.identifier, event);
+        if (!gesture || !node.addEventListener) return;
+        const orphan = handler => event => { if (!root.contains(node)) handler(event); };
+        const pairs = [['touchmove', orphan(follow)], ['touchend', orphan(finish)], ['touchcancel', orphan(cancel)]];
+        for (const [type, handler] of pairs) node.addEventListener(type, handler, {passive: false});
+        lost = () => { for (const [type, handler] of pairs) node.removeEventListener(type, handler); lost = () => {}; };
+      }, {passive: true});
+      on(root, 'touchmove', follow, {passive: false});
       on(root, 'touchend', finish);on(root, 'touchcancel', cancel);
       on(document, 'touchstart', event => {if(event.touches.length > 1) cancel();}, {passive:true});
     } else {
@@ -193,7 +314,7 @@
   }
   // A press on a tab of `row`: true when a section of ours moved its content.
   const enter = (row, direction) => [...bindings].some(binding => binding.enter(row, direction));
-  const api = {flatten, neighbor, descendant, intent, completed, blockedByOverlay, bind, enter};
+  const api = {flatten, neighbor, descendant, intent, completed, blockedByOverlay, picture, bind, enter};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.BilikaraSubTabSwipe = api;
 })();

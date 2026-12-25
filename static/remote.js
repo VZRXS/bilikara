@@ -12251,7 +12251,18 @@ if (window.BilikaraSubTabSwipe) {
     return `request.${view}${child ? `.${child}` : ''}`;
   };
   const panel = () => [...elements.remoteRequestViewPanels].find(node => !node.hidden);
-  window.BilikaraSubTabSwipe.bind(document.querySelector('.request-panel'),{scope:()=>'request',tree,current,panel,
+  // Pages move inside the Request card, from edge to edge of it.
+  const stage = (from, to) => {
+    const card = document.querySelector('.request-panel'), same = from[1] === to[1];
+    const id = path => same ? `remote-${path[1]}-${path[2]}-panel` : `remote-request-${path[1]}-panel`;
+    const views = new Set(['quick', 'search', 'discover', 'sources'].map(view => `remote-request-${view}-panel`));
+    const modes = new Set({search: ['shared', 'local'], discover: ['categories', 'name', 'artist'], sources: ['uids', 'favorites']}[to[1]]?.map(mode => `remote-${to[1]}-${mode}-panel`));
+    return {from: document.getElementById(id(from)), to: document.getElementById(id(to)), stride: card.getBoundingClientRect().width,
+      shows: node => views.has(node.id) ? node.id === `remote-request-${to[1]}-panel` : modes.has(node.id) ? node.id === `remote-${to[1]}-${to[2]}-panel` : null,
+      tabs: [from, to].map(path => document.querySelector(same ? `[data-remote-${path[1]}-mode="${path[2]}"]` : `[data-remote-request-view="${path[1]}"]`)),
+      open() { card.dataset.subtabMotion = ''; return () => { delete card.dataset.subtabMotion; }; }};
+  };
+  window.BilikaraSubTabSwipe.bind(document.querySelector('.request-panel'),{scope:()=>'request',tree,current,panel,stage,
     fixedZones:()=>[...document.querySelectorAll('.remote-request-tabs-viewport,.remote-request-secondary-home,[role="tablist"]')],
     commit:([,view,child])=>{
       if(view==='search') state.remoteSearchMode=child;

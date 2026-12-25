@@ -637,15 +637,21 @@ Choose a component by its role and reuse the shared definition. How to choose em
   last page. It never changes the tab, also at the first and last page.
 - A view without cards has nothing to turn, so the same swipe changes the tab: Quick Request, Random, a
   search not made yet, no result, an error.
-- The page title, the tab bar and the pager row do not answer swipes.
-- Buttons, fields, media, editing tools, Back, tabs and the pager's footer keep their own hit areas. A card
-  takes a tap and a horizontal swipe; an action inside it takes its own input.
+- The page title with its buttons, Back, the tab bar and the pager row do not answer swipes.
+- **A tap belongs to the control, a swipe across it to the page.** On a button or a field the finger has to go
+  further and straighter than any tap (18px), and then nothing is pressed or focused. A field that is being
+  edited keeps the finger for its text, and so does one on which the finger rested.
+- Sliders, switches, media, drag handles, editing tools and strips that scroll keep their own input. A card
+  takes a tap and a horizontal swipe; an action inside it takes its own.
 - The start of a gesture decides its owner until release, also when data arrives. After a horizontal drag
   the click is dropped. The edge gestures of the system, fullscreen, open dialogs, text composition and
   strips that really scroll come first. Rotation, a second finger, Back and lost focus cancel it.
-- The preview moves the page, commits nothing and moves at most one tab. The whole route changes at once,
-  and switches within a section replace the history entry. A press on a tab may reopen the sub-tab used
-  last.
+- The page follows the finger, with its neighbor beside it and the selected block between both tabs. Until
+  release nothing is chosen, loaded or focused, and a finger on its way back keeps the page. The first and
+  the last page only give way a little. Release chooses the whole route at once, one tab at most, and both
+  pages go on from where the finger left them. Switches within a section replace the history entry. A press
+  on a tab may reopen the sub-tab used last.
+- What is not the page itself in this motion is a picture of it: inert, without media, gone at the end.
 - Mouse drags keep selecting. One resolver reads either touch or pointer events, never both.
 - While sources are selected a short swipe still turns the page; a long press drags.
 

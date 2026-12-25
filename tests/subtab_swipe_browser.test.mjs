@@ -12,15 +12,18 @@ import {HttpClient,RunningHost,isolatedEnvironment} from './native_host_support.
 let alpha;
 before(async()=>{if(process.platform==='linux')alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 
+// The pictures of the pages have the ids of their originals until the motion ends.
+const landed=page=>page.waitForFunction(()=>!document.querySelector('[data-subtab-picture]'));
 async function swipe(page,{direction=1,target='',dx,dy=2,cancel=false,multi=false,edge=false,preview=false,remote=false}={}) {
-  return page.evaluate(({direction,target,dx,dy,cancel,multi,edge,preview,remote})=>{
+  const result=await page.evaluate(({direction,target,dx,dy,cancel,multi,edge,preview,remote})=>{
     const current=()=>remote?`request.${state.remoteRequestView}${({search:state.remoteSearchMode,discover:state.remoteDiscoverMode,sources:state.remoteSourcesMode}[state.remoteRequestView])?'.'+({search:state.remoteSearchMode,discover:state.remoteDiscoverMode,sources:state.remoteSourcesMode}[state.remoteRequestView]):''}`:BilikaraHostSubTabs.current();
     const key=current(),[scope,view,child]=key.split('.');
     const content=remote?[...elements.remoteRequestViewPanels].find(node=>!node.hidden):scope==='queue'?document.querySelector(`[data-host-workspace-panel="${view}"]`)
       :view==='random'?document.getElementById('gatcha-panel'):document.querySelector(child?`[data-${view}-panel="${child}"]`:`[data-request-panel="${view}"]`);
     const element=target?document.querySelector(target):content;
     if(!element)throw Error('No gesture target for '+key);
-    const frame=!remote&&BilikaraHostLayout.isPortrait()?elements.hostWorkspaceRegion:content;
+    // What follows the finger: the whole workspace on a phone, the page of the leaf elsewhere.
+    const frame=!remote&&BilikaraHostLayout.isPortrait()?content.closest('[data-host-workspace-panel]'):content;
     const sample=()=>{
       const rect=node=>{const b=node.getBoundingClientRect();return [b.x,b.y,b.width,b.height];};
       return {transform:getComputedStyle(frame).transform,inline:frame.style.transform,rect:rect(frame),originRect:rect(element),
@@ -41,6 +44,8 @@ async function swipe(page,{direction=1,target='',dx,dy=2,cancel=false,multi=fals
     if(!preview)emit(cancel?'touchcancel':'touchend',x+(dx??-direction*120),y+dy);
     return {before:key,after:current(),transform:frame.style.transform,initial,during,finished:sample(),prevented};
   },{direction,target,dx,dy,cancel,multi,edge,preview,remote});
+  if(!preview)await landed(page);
+  return result;
 }
 
 for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps the tab while cards or their outlines are shown and changes it without them`, {
@@ -71,7 +76,7 @@ for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps th
     await page.locator('[data-request-view="search"]').click();
   }
   // A swipe over every free place of the view, down to the pager, the dock or the end; it ends when one changes the tab.
-  const sweep = formId => page.evaluate(({formId, remote}) => {
+  const sweep = async formId => { const result = await page.evaluate(({formId, remote}) => {
     const current = () => remote ? [state.remoteRequestView, state.remoteSearchMode].join('.') : BilikaraHostSubTabs.current();
     const form = document.getElementById(formId), panel = form.closest('[role="tabpanel"]'), before = current(), places = [];
     const end = Math.min(panel.getBoundingClientRect().bottom, innerHeight) - 4;
@@ -85,7 +90,7 @@ for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps th
       }
     }
     return {places: places.length, stays: current() === before};
-  }, {formId, remote});
+  }, {formId, remote}); await landed(page); return result; };
   const song = index => ({bvid: `BV1${'0'.repeat(8)}${index}`, title: `Song ${index}`, url: `https://www.bilibili.com/video/BV1${'0'.repeat(8)}${index}`, owner_name: 'UP'});
   const answer = {
     empty: [false, route => route.fulfill({json: {ok: true, data: {items: [], matched_count: 0, has_more: false}}})],
@@ -104,7 +109,8 @@ for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps th
     for (const [name, [stays, reply]] of Object.entries(answer)) {
       await open();
       await page.locator(input).fill(`${mode} ${name}`);
-      await page.locator(`#${formId} button[type="submit"]`).click();
+      // With a finger: its touch ends the guard against a click right after a swipe.
+      await page.locator(`#${formId} button[type="submit"]`).tap();
       while (!held.length) await page.waitForTimeout(20);
       if (mode === 'shared') {
         await page.locator('.search-wait-card').first().waitFor();
@@ -280,15 +286,20 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
     const unchanged=await swipe(page,options);assert.equal(unchanged.after,unchanged.before);
     assert.equal(unchanged.transform,'');
   }
-  const held=await swipe(page,{preview:true});assert.equal(held.before,held.after);assert.ok(held.transform);
+  const held=await swipe(page,{preview:true});assert.equal(held.before,held.after);
+  assert.equal(held.transform,'translateX(-120px)','the page follows the finger');
   const motion=await page.evaluate(()=>{
-    const n=elements.hostWorkspaceRegion, b=n.getBoundingClientRect(),frame=document.querySelector('.shell-body').getBoundingClientRect();
-    return {width:b.width,expected:frame.width,overflow:getComputedStyle(n.parentElement).overflowX,padding:getComputedStyle(n).paddingLeft};
+    const page=document.querySelector('#host-workspace-request'),pictures=[...document.querySelectorAll('[data-subtab-picture]')],beside=pictures[0],row=document.querySelector('#android-request-tabs');
+    const [here,there]=['shared','local'].map(mode=>row.querySelector(`[data-search-mode="${mode}"]`).getBoundingClientRect()),block=row.querySelector('.tab-motion-block').getBoundingClientRect();
+    return {pictures:pictures.length,apart:Math.round(beside.getBoundingClientRect().left-page.getBoundingClientRect().left),screen:innerWidth,
+      shown:[...beside.querySelectorAll('[data-search-panel]')].map(node=>node.dataset.searchPanel),media:beside.querySelectorAll('video,audio').length,inert:beside.inert,
+      clipped:[...document.querySelectorAll('.shell-body,.layout,.host-content-region,.host-workspace-region')].filter(node=>getComputedStyle(node).overflowX!=='visible').length,
+      share:(block.left-here.left)/(there.left-here.left),expected:120/innerWidth};
   });
-  assert.equal(motion.width,motion.expected,'the complete page frame moves, including both content gutters');
-  assert.equal(motion.overflow,'visible');assert.equal(motion.padding,'14px');
+  assert.deepEqual([motion.pictures,motion.apart,motion.shown,motion.media,motion.inert,motion.clipped],[1,motion.screen,['local'],0,true,0],JSON.stringify(motion));
+  assert.ok(Math.abs(motion.share-motion.expected)<.02,'the selected block keeps step with the page '+JSON.stringify(motion));
   await page.evaluate(()=>dispatchEvent(new Event('blur')));
-  assert.equal(await page.locator('.host-workspace-region').evaluate(n=>n.style.transform),'');
+  assert.deepEqual(await page.evaluate(()=>[document.querySelector('#host-workspace-request').style.transform,document.querySelectorAll('[data-subtab-picture],.tab-motion-block,[data-host-subtab-motion]').length]),['',0]);
   // Pager ownership is captured even at its last page. Never hand the gesture
   // to the outer leaf resolver or use an input/slider as the scope owner.
   await page.evaluate(()=>{
@@ -296,7 +307,9 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
     const pager=document.createElement('div');pager.className='result-page-viewport';pager.id='last-page-owner';pager.style.height='60px';pager.dataset.hasCards='';area.append(pager);
   });
   assert.equal((await swipe(page,{target:'#last-page-owner'})).after,'request.search.shared');
+  await page.locator('#shared-search-query').focus();
   await fixedSwipe(page,{target:'#shared-search-query'});
+  await page.evaluate(()=>document.activeElement.blur());
   await page.locator('#shared-search-query').tap();
   assert.equal(await page.locator('#shared-search-query').evaluate(node=>node===document.activeElement),true,
     'a fixed field still accepts focus for editing');
@@ -329,13 +342,22 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
     for(const child of gestureBar.children){child.setAttribute('style',child.dataset.oldStyle);delete child.dataset.oldStyle;}
     if(gestureBarStyle===null)gestureBar.removeAttribute('style');else gestureBar.setAttribute('style',gestureBarStyle);
   });
-  await fixedSwipe(page,{target:'#shared-search-button'});
+  // Without the cards of the steps above the search has nothing to turn.
+  await page.evaluate(()=>{for(const id of ['last-page-owner','gesture-result-cards'])document.getElementById(id).closest('.result-page-viewport').remove();});
+  // A swipe may begin on a control: the page moves, and the control is not pressed.
+  await page.evaluate(()=>{window.presses=0;for(const id of ['shared-search-button','search-button'])document.getElementById(id).addEventListener('click',()=>presses++);document.activeElement.blur();});
+  assert.equal((await swipe(page,{target:'#shared-search-button',dx:-16})).after,'request.search.shared','a tap that slips is no swipe');
+  assert.equal((await swipe(page,{target:'#shared-search-button'})).after,'request.search.local');
+  assert.equal((await swipe(page,{target:'#search-query',direction:-1})).after,'request.search.shared');
+  assert.equal(await page.evaluate(()=>presses),0);
   // The screenshot's Sources/Favorites fixed layer includes both blank space
   // and nested navigation/query controls. None may even preview a new leaf.
   await page.evaluate(()=>{activateRequestSubview('sources');activateSourcesMode('favorites');});
   for(const target of ['#android-page-heading','#android-page-tools','#android-request-tabs > .request-mode-head',
-    '#android-request-tabs [data-request-back]','[data-sources-mode="uids"]','[data-sources-mode="favorites"]',
-    '#modal-favlist-uid-input']) await fixedSwipe(page,{target});
+    '#android-request-tabs [data-request-back]','[data-sources-mode="uids"]','[data-sources-mode="favorites"]']) await fixedSwipe(page,{target});
+  await page.locator('#modal-favlist-uid-input').focus();
+  await fixedSwipe(page,{target:'#modal-favlist-uid-input'});
+  await page.evaluate(()=>document.activeElement.blur());
   await page.locator('[data-sources-mode="uids"]').tap();
   assert.equal(await page.evaluate(()=>BilikaraHostSubTabs.current()),'request.sources.uids');
   await page.evaluate(()=>activateRequestSubview('search'));
@@ -344,8 +366,6 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   await page.goBack();
   assert.equal(await page.locator('#android-host-dock [aria-current="page"]').getAttribute('data-android-page'),'request');
   assert.equal(await page.evaluate(()=>BilikaraHostSubTabs.current()),'request.search.shared','Back restores the complete ancestor/child route');
-  // Without the cards of the steps above the search has nothing to turn.
-  await page.evaluate(()=>{for(const id of ['last-page-owner','gesture-result-cards'])document.getElementById(id).closest('.result-page-viewport').remove();});
   await page.emulateMedia({reducedMotion:'reduce'});
   const reduced=await swipe(page,{preview:true});assert.equal(reduced.transform,'');
   await page.evaluate(()=>dispatchEvent(new Event('orientationchange')));
@@ -400,7 +420,10 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   assert.equal(await remote.evaluate(()=>state.remoteRequestView),'quick','a stationary Back tap retains its action');
   await remote.evaluate(()=>{activateRemoteRequestView('sources');activateRemoteSourcesMode('favorites');});
   for(const target of ['.remote-request-head','.remote-request-tabs-viewport','#remote-request-secondary-back',
-    '#remote-sources-uids-tab','#sources-favlist-uid-input']) await fixedSwipe(remote,{remote:true,target});
+    '#remote-sources-uids-tab']) await fixedSwipe(remote,{remote:true,target});
+  await remote.locator('#sources-favlist-uid-input').focus();
+  await fixedSwipe(remote,{remote:true,target:'#sources-favlist-uid-input'});
+  await remote.evaluate(()=>document.activeElement.blur());
   await remote.evaluate(()=>activateRemoteRequestView('quick'));
   const remoteSequence=sequence.slice(0,-1);
   for(const expected of remoteSequence.slice(1)) assert.equal((await pass(1,expected,remote)).after,expected);
@@ -444,6 +467,7 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(`${name}: 
   await page.evaluate(() => activateRequestSubview('quick'));
   await fixedSwipe(page, {target: '#workspace-request-heading'});
   assert.equal((await swipe(page)).after, 'request.search.shared');
+  await page.locator('#shared-search-query').focus();
   await fixedSwipe(page, {target: '#shared-search-query'});
   assert.equal((await swipe(page)).after, 'request.search.local');
   await page.evaluate(() => {
@@ -470,8 +494,10 @@ for (const [name, engine] of Object.entries({chromium, webkit})) test(`${name}: 
   await page.locator('#gatcha-pool-config-modal-close').click();
   await page.locator('#gatcha-pool-config-modal').waitFor({state: 'hidden'});
   await page.locator('[data-host-workspace="queue"]').click();
-  assert.equal((await swipe(page, {target: '#workspace-queue-heading'})).after, 'queue.history');
-  assert.equal((await swipe(page, {target: '#workspace-history-heading',direction:-1})).after, 'queue.queue');
+  await fixedSwipe(page, {target: '#workspace-queue-heading'});
+  assert.equal((await swipe(page)).after, 'queue.history');
+  await fixedSwipe(page, {target: '#workspace-history-heading', direction: -1});
+  assert.equal((await swipe(page, {direction: -1})).after, 'queue.queue');
   assert.deepEqual(errors, []);
 
   // Touch-capable layouts do not turn mouse text selection into navigation.
@@ -568,4 +594,45 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pager holds gesture
   });
   assert.deepEqual(result,{clicks:1,dragClick:false,controlMoves:[false,false,false],
     busyOwned:true,clean:[true,true,true,true],vertical:false,pageBefore:'1',tabs:[0,1]});
+});
+
+test('real touches on the Remote\'s first page: a tap presses, a swipe across the same control changes the tab', {
+  skip: process.platform !== 'linux', timeout: 60000,
+}, async t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-tap-swipe-'));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); } }
+  });
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  browser = await chromium.launch();
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true});
+  await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  const page = await context.newPage();
+  await page.goto(host.base + '/remote');
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
+  await page.locator('#remote-identity-input').fill('Phone'); await page.locator('#remote-identity-submit').click();
+  await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+  const cdp = await context.newCDPSession(page), submit = '#request-form button[type="submit"]';
+  await page.evaluate(selector => { window.presses = 0; document.querySelector(selector).addEventListener('click', () => presses++); }, submit);
+  // One finger, moved in small steps like a real one.
+  const finger = async (selector, dx, dy = 0) => {
+    await landed(page);
+    const box = await page.locator(selector).boundingBox(), x = box.x + box.width * .7, y = box.y + box.height / 2;
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+    for (let step = 1; dx && step <= 8; step++) await cdp.send('Input.dispatchTouchEvent', {type: 'touchMove', touchPoints: [{x: x + dx * step / 8, y: y + dy * step / 8}]});
+    await cdp.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+    await landed(page);
+    await page.waitForTimeout(80);
+    return page.evaluate(() => [state.remoteRequestView, presses, document.activeElement.id === 'url-input']);
+  };
+  assert.deepEqual(await finger(submit, 0), ['quick', 1, false], 'a tap presses the button');
+  assert.deepEqual(await finger(submit, -9, 3), ['quick', 2, false], 'also one that slips a little');
+  assert.deepEqual(await finger(submit, -190, 6), ['search', 2, false], 'a swipe changes the tab and presses nothing');
+  await page.evaluate(() => activateRemoteRequestView('quick'));
+  assert.deepEqual(await finger('#url-input', -190, 6), ['search', 2, false], 'and neither opens the keyboard');
+  await page.evaluate(() => activateRemoteRequestView('quick'));
+  assert.deepEqual(await finger('#url-input', 0), ['quick', 2, true], 'a tap starts typing');
+  assert.deepEqual(await finger('#url-input', -190, 6), ['quick', 2, true], 'there the finger belongs to the text');
 });

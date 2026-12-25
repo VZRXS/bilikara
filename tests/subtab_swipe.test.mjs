@@ -30,11 +30,14 @@ test('axis ownership and calibrated distance/flick decisions reject vertical and
   assert.equal(completed(96,800,500,'x'),true);assert.equal(completed(-40,800,60,'x'),true);
   assert.equal(completed(31,800,10,'x'),false);assert.equal(completed(120,800,50,'y'),false);
   assert.equal(completed(120,800,50,''),false);
+  // A tap that slips is no swipe: a control needs a longer and straighter way.
+  assert.equal(intent(17,0,'',true),'');assert.equal(intent(18,9,'',true),'x');assert.equal(intent(30,20,'',true),'');
+  assert.equal(completed(40,800,60,'x',true),false);assert.equal(completed(50,800,60,'x',true),true);
 });
 
 // Exercise the shipped event binding without a browser. This small DOM fixture
 // supplies ancestry and event delivery, not gesture policy or rendered geometry.
-function gestureFixture(family) {
+function gestureFixture(family, followed = true) {
   class Surface {
     listeners = new Map();
     addEventListener(type, handler) { this.listeners.set(type, [...(this.listeners.get(type) || []), handler]); }
@@ -62,18 +65,31 @@ function gestureFixture(family) {
     getClientRects() { return [{}]; }
     // Points are at clientY 100; result grids extend below it unless a case
     // gives them an earlier bottom (a partly filled page).
-    getBoundingClientRect() { return {width: 300, bottom: this.bottom ?? 1000}; }
-    animate() { animations++; return {cancel() {}, finished: new Promise(() => {})}; }
+    getBoundingClientRect() { return {left: 0, top: 0, width: 300, height: 600, bottom: this.bottom ?? 1000}; }
+    animate(frames) {
+      animations.push([this.twin ? 'picture' : this === panel ? 'page' : this === beside ? 'neighbor' : 'other', frames?.map(frame => frame.transform).join(' > ')]);
+      return {cancel() {}, finished: new Promise(resolve => { landed.push(resolve); })};
+    }
+    nodeType = 1; tagName = 'DIV'; childNodes = []; attributes = {}; dataset = {};
+    classList = {contains: () => false};
+    cloneNode() { const node = new Element(this.selectors); node.twin = true; return node; }
+    append(node) { pictures.add(node); }
+    remove() { pictures.delete(this); }
+    removeAttribute(name) { delete this.attributes[name]; }
+    setAttribute(name, value) { this.attributes[name] = value; }
   }
-  const root = new Element(), panel = new Element([], root), fixed = new Element([], root);
+  const animations = [], pictures = new Set(), landed = [];
+  const root = new Element(), panel = new Element([], root), beside = new Element([], root), fixed = new Element([], root);
   const nestedFixed = new Element([], panel), content = new Element([], panel);
   const window = new Surface(), document = new Surface();
   if (family === 'touch') window.ontouchstart = null;
   window.matchMedia = () => ({matches: false});
-  Object.assign(document, {body: root, hidden: false, querySelector: () => null, querySelectorAll: () => []});
+  Object.assign(document, {body: root, hidden: false, createComment: () => ({nodeType: 8}), querySelector: () => null, querySelectorAll: () => []});
   const clock = {now: 1000};
-  let key = 'request.quick', motions = 0, releases = 0, animations = 0, remembered = '';
-  window.BilikaraTabMotion = {remember() { remembered = key; }, enter: node => node.animate()};
+  let key = 'request.quick', motions = 0, releases = 0, remembered = '';
+  window.BilikaraTabMotion = {remember() { remembered = key; }, enter: node => node.animate(), visibleRows: () => new Set(), level() {},
+    follow: () => ({move(share) { block.push(share); }, end(arrived) { block.push(arrived); }})};
+  const block = [];
   vm.runInNewContext(readFileSync(new URL('../static/subtab-swipe.js', import.meta.url), 'utf8'), {
     window, document, Element, innerWidth: 800, performance: {now: () => clock.now},
     MutationObserver: class { observe() {} disconnect() {} },
@@ -82,19 +98,21 @@ function gestureFixture(family) {
   const binding = window.BilikaraSubTabSwipe.bind(root, {
     scope: () => 'request', tree: () => [{id: 'request', children: [{id: 'quick'}, {id: 'search'}]}],
     current: () => key, commit: path => { key = path.join('.'); }, panel: () => panel,
-    fixedZones: () => [fixed, nestedFixed], motion: () => { motions++; return () => { releases++; }; },
+    fixedZones: () => [fixed, nestedFixed],
+    stage: () => followed ? {from: panel, to: beside, tabs: [], open() { motions++; return () => { releases++; }; }} : null,
   });
   const point = (target, x) => ({identifier: 1, target, clientX: x, clientY: 100});
   const start = (target, timeStamp) => family === 'touch'
     ? root.emit('touchstart', {target, timeStamp, touches: [point(target, 200)]})
     : root.emit('pointerdown', {target, timeStamp, pointerId: 1, pointerType: 'pen', isPrimary: true, button: 0, ...point(target, 200)});
-  const move = (target, x = 80) => family === 'touch'
-    ? root.emit('touchmove', {target, touches: [point(target, x)]})
-    : window.emit('pointermove', {target, pointerId: 1, ...point(target, x)});
+  const move = (target, x = 80, timeStamp) => family === 'touch'
+    ? root.emit('touchmove', {target, timeStamp, touches: [point(target, x)]})
+    : window.emit('pointermove', {target, timeStamp, pointerId: 1, ...point(target, x)});
   const finish = timeStamp => family === 'touch' ? root.emit('touchend', {timeStamp}) : window.emit('pointerup', {timeStamp, pointerId: 1});
   const cancel = () => family === 'touch' ? root.emit('touchcancel') : window.emit('pointercancel', {pointerId: 1});
-  const snapshot = () => ({key, transform: panel.style.transform, motions, releases, animations});
-  return {root, panel, fixed, nestedFixed, content, window, binding, clock, start, move, finish, cancel, snapshot, remembered: () => remembered,
+  const snapshot = () => ({key, transform: panel.style.transform || '', motions, releases, animations: animations.length, pictures: pictures.size});
+  return {root, panel, fixed, nestedFixed, content, window, document, binding, clock, start, move, finish, cancel, snapshot, remembered: () => remembered, animations, block,
+    settle: async () => { for (const done of landed.splice(0)) done(); await new Promise(setImmediate); },
     child: (selectors, parent = panel) => new Element(selectors, parent)};
 }
 
@@ -102,9 +120,9 @@ for (const family of ['touch', 'pointer']) {
   test(`${family}: fixed chrome, controls, pagers and outside-panel space never create a candidate or click guard`, () => {
     const origins = [
       ['navigation bar', f => f.fixed], ['segmented navigation gap', f => f.nestedFixed],
-      ['fixed text', f => f.child([], f.fixed)], ['fixed Back', f => f.child(['button'], f.fixed)],
+      ['fixed text', f => f.child([], f.fixed)], ['fixed Back', f => f.child(['button'], f.fixed)], ['title button', f => f.child(['button'], f.nestedFixed)],
       ['fixed tab', f => f.child(['[role="tab"]'], f.nestedFixed)],
-      ...['button', 'input', 'textarea', 'select', 'a', 'summary', 'audio', 'video', '[role="button"]',
+      ...['input[type="range"]', 'input[type="checkbox"]', 'input[type="radio"]', 'summary', 'audio', 'video',
         '[role="tablist"]', '[role="slider"]', '[contenteditable="true"]', '[draggable="true"]',
         '.result-pager', '.source-frame-footer'].map(selector => [selector, f => f.child([], f.child([selector]))]),
       ['overflow strip', f => { const node = f.child([]); node.scrollWidth = 600; node.overflowX = 'auto'; return f.child([], node); }],
@@ -144,19 +162,46 @@ for (const family of ['touch', 'pointer']) {
     assert.equal(hidden.snapshot().key, 'request.search', 'the cards of a hidden view do not count');
     hidden.binding.destroy();
   });
-  test(`${family}: a content-origin drag keeps ownership when crossing fixed chrome and commits one adjacent leaf`, () => {
+  test(`${family}: a content-origin drag keeps ownership when crossing fixed chrome and commits one adjacent leaf`, async () => {
     const f = gestureFixture(family);
     f.start(f.content);
     assert.equal(f.move(f.fixed).defaultPrevented, true);
-    assert.equal(f.snapshot().key, 'request.quick', 'preview does not commit');
-    assert.ok(f.snapshot().transform, 'content still has its ordinary preview');
-    assert.equal(f.snapshot().motions, 1);
+    assert.deepEqual(f.snapshot(), {key: 'request.quick', transform: 'translateX(-120px)', motions: 1, releases: 0, animations: 0, pictures: 1}, 'the page follows, nothing is chosen');
+    assert.deepEqual(f.block, [.4], 'the selected block has gone as far as the page');
     f.finish();
-    assert.equal(f.snapshot().key, 'request.search');
+    assert.equal(f.snapshot().key, 'request.search', 'letting go chooses at once');
     assert.equal(f.snapshot().transform, '');
-    assert.equal(f.snapshot().animations, 1);
+    assert.deepEqual(f.animations, [['picture', 'translateX(-120px) > translateX(-300px)'], ['neighbor', 'translateX(180px) > translateX(0px)']], 'both go on from where the finger left them');
+    assert.deepEqual(f.block, [.4, true]);
+    await f.settle();
+    assert.deepEqual([f.snapshot().pictures, f.snapshot().releases], [0, 1], 'no picture is left');
+    f.binding.destroy();
+  });
+  test(`${family}: the page goes back when the finger does, and only gives way where nothing follows`, async () => {
+    const back = gestureFixture(family);
+    back.start(back.content, 1000); back.move(back.content, 60, 1100); back.move(back.content, 110, 1130); back.finish(1140);
+    assert.equal(back.snapshot().key, 'request.quick', 'a finger on its way back keeps the page');
+    assert.deepEqual(back.animations.map(([node]) => node), ['page', 'picture']);
+    assert.equal(back.block.at(-1), false);
+    await back.settle();
+    assert.deepEqual([back.snapshot().transform, back.snapshot().pictures, back.snapshot().releases], ['', 0, 1]);
+    back.binding.destroy();
+    const first = gestureFixture(family);
+    first.start(first.content); first.move(first.content, 320);
+    assert.deepEqual([first.snapshot().transform, first.snapshot().pictures], ['translateX(24px)', 0], 'nothing lies before the first page');
+    first.binding.destroy();
+    const again = gestureFixture(family);
+    again.start(again.content); again.move(again.content); again.finish();
+    again.start(again.content);
+    assert.deepEqual([again.snapshot().pictures, again.snapshot().releases], [0, 1], 'a new touch ends the motion');
+    again.binding.destroy();
+  });
+  test(`${family}: a leaf without a picture comes in from its side`, () => {
+    const f = gestureFixture(family, false);
+    f.start(f.content); f.move(f.content); f.finish();
+    assert.equal(f.snapshot().key, 'request.search');
     assert.equal(f.remembered(), 'request.quick', 'the selected block slides from the tab that was chosen');
-    assert.equal(f.snapshot().releases, 1, 'the preview frame is released before the new leaf comes in');
+    assert.equal(f.snapshot().animations, 1);
     f.binding.destroy();
   });
   test(`${family}: a short swipe is as quick as the finger was, not as the page that handled it`, () => {
@@ -171,11 +216,37 @@ for (const family of ['touch', 'pointer']) {
       f.binding.destroy();
     }
   });
+  test(`${family}: a control keeps its taps and gives the page its swipes`, async () => {
+    for (const selector of ['button', 'input', 'select', 'textarea', 'label', 'a', '[role="button"]']) {
+      for (const [label, x, key] of [['still', 200, 'quick'], ['slipped tap', 184, 'quick'], ['swipe', 80, 'search'], ['short drag', 150, 'quick']]) {
+        const f = gestureFixture(family), node = f.child([selector]), swiped = x < 180;
+        let taps = 0;
+        f.root.addEventListener('click', () => { taps++; });
+        f.start(node, 1000);
+        if (x < 200) assert.equal(f.move(node, x, 1200).defaultPrevented, swiped, `${selector} ${label}`);
+        f.finish(1300);
+        assert.equal(f.snapshot().key, 'request.' + key, `${selector} ${label}`);
+        await f.settle();
+        f.root.emit('click', {target: f.child([], node), detail: 1});
+        assert.equal(taps, swiped ? 0 : 1, `${selector} ${label}: ${swiped ? 'no press after a swipe' : 'the tap arrives'}`);
+        f.binding.destroy();
+      }
+    }
+    const typing = gestureFixture(family), field = typing.child(['input']);
+    typing.document.activeElement = field;
+    typing.start(field); typing.move(field); typing.finish();
+    assert.equal(typing.snapshot().key, 'request.quick', 'where somebody types, the finger moves the cursor');
+    typing.binding.destroy();
+    const holding = gestureFixture(family), text = holding.child(['input']);
+    holding.start(text, 1000); holding.move(text, 80, 1600); holding.finish(1700);
+    assert.equal(holding.snapshot().key, 'request.quick', 'a finger that rested selects text');
+    holding.binding.destroy();
+  });
   test(`${family}: interrupted content gestures restore presentation without changing the route`, () => {
     const f = gestureFixture(family);
     f.start(f.content); f.move(f.content);
     f.window.emit('blur'); f.finish();
-    assert.deepEqual(f.snapshot(), {key: 'request.quick', transform: '', motions: 1, releases: 1, animations: 0});
+    assert.deepEqual(f.snapshot(), {key: 'request.quick', transform: '', motions: 1, releases: 1, animations: 0, pictures: 0});
     f.binding.destroy();
   });
   test(`${family}: content drags suppress the following click after navigation, below navigation distance and at a leaf boundary`, () => {
@@ -224,7 +295,7 @@ for (const family of ['touch', 'pointer']) {
     let clicks = 0;
     f.root.addEventListener('click', () => { clicks++; });
     f.start(f.content); f.move(f.content); f.cancel(); f.finish();
-    assert.deepEqual(f.snapshot(), {key: 'request.quick', transform: '', motions: 1, releases: 1, animations: 0});
+    assert.deepEqual(f.snapshot(), {key: 'request.quick', transform: '', motions: 1, releases: 1, animations: 0, pictures: 0});
     assert.equal(f.root.emit('click', {target: f.content, detail: 1}).defaultPrevented, false);
     assert.equal(clicks, 1, 'cancelled touch/pointer does not leave a stale activation guard');
     f.binding.destroy();

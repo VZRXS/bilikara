@@ -1455,7 +1455,7 @@ html[data-host-layout="portrait"][data-host-page="request"] .shell-body {
 /* Only the active sub-tab frame escapes the former content-column clip while
    moving. The outer app viewport still owns clipping; media nodes stay put. */
 html[data-host-layout="portrait"][data-host-subtab-motion="true"] :is(.shell-body, .layout, .host-content-region, .host-workspace-region) {
-  overflow: visible;
+  overflow: visible !important;
 }
 
 
