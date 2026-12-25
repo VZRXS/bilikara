@@ -121,7 +121,9 @@ for (const platform of ['android','desktop']) test(platform+' idle QR opens its 
 for (const [engine, platform] of [[chromium,'android'], [webkit,'ios']]) {
   test(`${platform} idle stage reuses its QR and phone menu without hiding cache preparation`, {skip,timeout:90000}, async t => {
     const page = await open(t, engine, platform);
-    for (const viewport of [{width:320,height:568},{width:393,height:844},{width:768,height:1024},{width:1366,height:900}]) {
+    // Low windows leave the phone layout a narrower picture; the QR follows it.
+    const low = platform === 'android' ? [{width:600,height:700},{width:844,height:390}] : [];
+    for (const viewport of [{width:320,height:568},{width:393,height:844},...low,{width:768,height:1024},{width:1366,height:900}]) {
       await page.setViewportSize(viewport);
       await settled(page);
       for (const language of ['zh','en','ja']) {

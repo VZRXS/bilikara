@@ -383,5 +383,44 @@ test('iOS native stage taps toggle the overlay and playback; swipe commits only 
     await controls.waitFor({state:'hidden',timeout:5000});
     assert.equal((await commands('pause')).length,pausesBefore+1);
     assert.equal((await commands('seek')).length,1);
+
+    await page.evaluate(()=>{
+      document.body.classList.remove('is-tauri-fullscreen-active');
+      elements.playerPanel.classList.remove('is-tauri-fullscreen');
+      renderPresentationHostSurface();
+    });
+    // The transport lies inside the picture in every arrangement, not beside it.
+    for(const [width,height] of [[393,844],[844,390],[1024,768]]) {
+      await page.setViewportSize({width,height});
+      await page.waitForFunction(([width,height])=>innerWidth===width&&innerHeight===height,[width,height]);
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      box=await page.locator('#player-frame').boundingBox();({x,y}=point());
+      await page.touchscreen.tap(x,y);
+      await controls.waitFor({state:'visible'});
+      await page.waitForFunction(()=>{
+        const row=elements.presentationHostControls,r=row.getBoundingClientRect(),f=elements.playerFrame.getBoundingClientRect(),p=elements.playerPanel.getBoundingClientRect();
+        // A picture too narrow for the buttons and the progress bar lets it reach past its sides.
+        const across=f.width>=376||p.width<=376?Math.abs(r.left-f.left-8)<=1&&Math.abs(f.right-r.right-8)<=1:Math.abs(r.width-360)<=1&&r.left>=p.left+7&&r.right<=p.right-7;
+        return across&&Math.abs(f.bottom-r.bottom-8)<=1&&r.top>=f.top
+          &&row.scrollWidth<=row.clientWidth+1&&elements.presentationHostProgress.getBoundingClientRect().width>50;
+      },null,{timeout:4000}).catch(async error=>{throw new Error(`${width}x${height}: ${error.message} ${JSON.stringify(await page.evaluate(()=>{
+        const rect=n=>{const r=n.getBoundingClientRect();return [r.left,r.top,r.right,r.bottom].map(Math.round);},row=elements.presentationHostControls;
+        return {row:rect(row),frame:rect(elements.playerFrame),panel:rect(elements.playerPanel),wide:[row.scrollWidth,row.clientWidth],progress:rect(elements.presentationHostProgress),
+          columns:document.documentElement.dataset.hostColumns,style:elements.playerPanel.getAttribute('style')};}))}`);});
+      await page.touchscreen.tap(x,y);
+      await controls.waitFor({state:'hidden'});
+    }
+    // A low phone page scrolls as a whole: the hole ends with the page and does
+    // not show the native picture behind the toolbar.
+    await page.setViewportSize({width:667,height:375});
+    await page.waitForFunction(()=>elements.playerPanel.classList.contains('is-whole-stage-scrollable'));
+    const holeAt=owner=>page.waitForFunction(owner=>{
+      const top=Number(document.documentElement.style.getPropertyValue('--native-video-hole').match(/Z M[\d.]+ ([\d.]+)H/)?.[1]);
+      const frame=elements.playerFrame.getBoundingClientRect().top,panel=elements.playerPanel.getBoundingClientRect().top;
+      return owner==='panel'?frame<panel-1&&Math.abs(top-panel)<1:Math.abs(top-frame)<1;
+    },owner);
+    await holeAt('frame');
+    await page.evaluate(()=>{elements.playerPanel.scrollTop=100;});
+    await holeAt('panel');
   } finally {await browser.close();await host.close();}
 });

@@ -1582,13 +1582,17 @@ html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-pres
 }
 html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-panel:not(.is-tauri-fullscreen) .presentation-host-controls:not([hidden]) {
   position: absolute;
-  inset: auto 8px var(--ios-native-transport-bottom, 8px);
+  inset: auto var(--ios-native-transport-right, 8px) var(--ios-native-transport-bottom, 8px) var(--ios-native-transport-left, 8px);
   z-index: 20;
   width: auto;
   padding: 6px 8px;
   background: var(--modal-card-bg);
   border: var(--modal-card-border);
   border-radius: 14px;
+}
+html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-panel:not(.is-tauri-fullscreen) .presentation-host-transport-row {
+  grid-template-columns: auto minmax(0, 1fr) var(--playback-song-actions-width, 44px);
+  gap: 8px;
 }
 html[data-host-platform="ios"][data-native-video-engine="ios"] .player-panel.is-tauri-fullscreen .presentation-host-controls:not([hidden]) {
   opacity: 1;

@@ -214,7 +214,10 @@
       "#host-workspace-queue .list-stage:not(.is-whole-list-scrollable) > .playlist",
       "#host-workspace-history .history-list",
     ].join(",");
-    else if (root.dataset.hostPage === "playback") selector = '.app-shell[data-stage-controls-layout="inline"] #stage-control-tray';
+    else if (root.dataset.hostPage === "playback") selector = [
+      ".left-column > .player-panel.is-whole-stage-scrollable",
+      '.app-shell[data-stage-controls-layout="inline"] .player-panel:not(.is-whole-stage-scrollable) > #stage-control-tray',
+    ].join(",");
     else return null; // Resident pagers and editing footers retain bounded owners.
     return [...scope.document.querySelectorAll(selector)].find(node => !node.closest("[hidden], [inert]")
       && node.getClientRects().length && scope.getComputedStyle(node).visibility !== "hidden") || null;

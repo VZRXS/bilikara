@@ -194,7 +194,7 @@
   --accent-glow-shadow: 0 0 12px rgba(208, 90, 63, 0.28);
   --player-panel-glow-bg: radial-gradient(circle, rgba(208, 90, 63, 0.22), transparent 70%);
   --player-frame-bg: linear-gradient(145deg, rgba(29, 26, 24, 0.97), rgba(67, 41, 28, 0.9));
-  --player-frame-border: 1px solid rgba(255, 255, 255, 0.12);
+  --player-frame-line: rgba(255, 255, 255, 0.12);
   --player-fullscreen-bg: #000;
   --fullscreen-toast-bg: rgba(255, 239, 222, 0.82);
   --fullscreen-toast-border: 1px solid rgba(208, 90, 63, 0.2);
@@ -894,7 +894,9 @@ h2 {
 }
 
 html:not([data-host-layout="portrait"]) .current-title-text {
-  padding-block: 0.15em;
+  /* Room for the letters' ink, in whole pixels: the picture below keeps
+     its edge on a pixel. */
+  padding-block: 4px;
 }
 
 #current-title.is-two-line {
@@ -2597,12 +2599,20 @@ body.is-tauri-fullscreen-active {
   border-radius: 22px;
   overflow: hidden;
   background: var(--player-frame-bg);
-  border: var(--player-frame-border);
+  /* The line lies outside: inside, it would take the picture's 16:9 away and
+     leave dark edges beside it. */
+  box-shadow: 0 0 0 1px var(--player-frame-line);
   display: flex;
   align-items: center;
   justify-content: center;
   transform: translateZ(0);
   /* 强制开启硬件加速以修复圆角剪裁 bug */
+}
+
+/* A forced palette paints no shadows. */
+@media (forced-colors: active) {
+  .player-frame { outline: 1px solid CanvasText; }
+  .player-panel:is(:fullscreen, .is-tauri-fullscreen) .player-frame { outline: none; }
 }
 
 .player-panel:fullscreen .player-frame,
@@ -2613,7 +2623,7 @@ body.is-tauri-fullscreen-active {
   width: 100%;
   margin-top: 0;
   aspect-ratio: auto;
-  border: none;
+  box-shadow: none;
   border-radius: 0;
   background: #000;
 }
@@ -2691,10 +2701,9 @@ body.is-tauri-fullscreen-active {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  /* A blurred backdrop is not cut by the round frame around it. */
-  border-radius: inherit;
+  /* The round frame cuts it together with the picture. A corner or a blur of
+     its own would leave a light rim there. */
   background: rgba(0, 0, 0, 0.48);
-  backdrop-filter: blur(3px);
 }
 
 .split-playback-start-overlay.hidden {
@@ -2816,6 +2825,15 @@ body.is-tauri-fullscreen-active {
 
 .player-delay-overlay.is-compact.is-leaving .player-delay-card {
   animation-name: player-delay-card-compact-out;
+}
+
+/* Reduced motion keeps the fade; the card neither slides nor scales. */
+@media (prefers-reduced-motion: reduce) {
+  .player-delay-overlay .player-delay-card {
+    animation: none !important;
+    transform: none !important;
+    transition: none !important;
+  }
 }
 
 @keyframes player-delay-overlay-in {
@@ -7366,7 +7384,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --backup-text-color: var(--accent);
   --player-panel-glow-bg: radial-gradient(circle, rgba(224, 108, 83, 0.2), transparent 70%);
   --player-frame-bg: linear-gradient(145deg, rgba(19, 17, 15, 0.98), rgba(45, 36, 31, 0.94));
-  --player-frame-border: 1px solid rgba(246, 241, 235, 0.12);
+  --player-frame-line: rgba(246, 241, 235, 0.12);
   --session-user-badge-bg: rgba(224, 108, 83, 0.16);
   --session-user-badge-color: var(--accent);
   --scrollbar-track-bg: rgba(246, 241, 235, 0.05);
@@ -7534,7 +7552,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --status-failed-bg: rgba(251, 113, 133, 0.14);
   --player-panel-glow-bg: radial-gradient(circle, rgba(56, 189, 248, 0.2), transparent 70%);
   --player-frame-bg: linear-gradient(145deg, rgba(2, 6, 23, 0.98), rgba(8, 18, 32, 0.94));
-  --player-frame-border: 1px solid rgba(125, 211, 252, 0.2);
+  --player-frame-line: rgba(125, 211, 252, 0.2);
   --fullscreen-toast-bg: rgba(8, 18, 32, 0.86);
   --fullscreen-toast-border: 1px solid rgba(56, 189, 248, 0.24);
   --fullscreen-toast-label-bg: rgba(56, 189, 248, 0.18);
@@ -7672,7 +7690,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --dark-option-bg: rgba(5, 8, 16, 0.98);
   --player-panel-glow-bg: radial-gradient(circle, rgba(0, 210, 255, 0.2), transparent 70%);
   --player-frame-bg: linear-gradient(145deg, rgba(5, 8, 16, 0.98), rgba(17, 25, 40, 0.94));
-  --player-frame-border: 1px solid rgba(255, 255, 255, 0.12);
+  --player-frame-line: rgba(255, 255, 255, 0.12);
   --session-user-badge-bg: rgba(0, 210, 255, 0.16);
   --session-user-badge-color: var(--accent);
   --scrollbar-track-bg: rgba(255, 255, 255, 0.05);
@@ -11800,7 +11818,7 @@ body.is-presentation-control-host #player-frame {
   width: 100%;
   height: var(--stage-frame-block-size, auto);
   aspect-ratio: auto;
-  border: 0;
+  box-shadow: none;
   background: var(--delay-overlay-bg);
   justify-self: stretch;
 }

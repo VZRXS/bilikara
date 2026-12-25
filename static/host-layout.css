@@ -913,12 +913,14 @@ html[data-host-layout="portrait"] .player-panel:not(:fullscreen):not(.is-tauri-f
 html[data-host-layout="portrait"] .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > .panel-head {
   flex: none;
 }
+/* app.js measures the width that 16:9 leaves in a low window (fitPhoneStageFrame). */
 html[data-host-layout="portrait"] .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > .player-frame {
   flex: 0 1 auto;
+  align-self: center;
+  width: min(100%, var(--stage-frame-inline-size, 100%));
   min-height: 0;
   height: auto;
   aspect-ratio: 16 / 9;
-  max-height: 45%;
 }
 html[data-host-layout="portrait"] .app-shell[data-stage-controls-layout="inline"] .stage-control-tray {
   flex: 1 1 0;
@@ -933,6 +935,26 @@ html[data-host-layout="portrait"][data-host-page="playback"] .app-shell[data-sta
   max-width: none;
   margin-inline: -14px;
   padding-inline: 14px;
+}
+/* A window too low for a usable picture above one control group scrolls title,
+   picture, track strip and controls together. Like the control tray, the
+   scrollport reaches the page edge and ends above the Web dock. */
+html[data-host-layout="portrait"] .left-column > .player-panel.is-whole-stage-scrollable:not(:fullscreen):not(.is-tauri-fullscreen) {
+  width: calc(100% + 28px);
+  height: calc(100% - var(--mobile-content-trailing-inset));
+  margin-inline: -14px;
+  padding-inline: 14px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-bottom: 14px;
+}
+html[data-host-layout="portrait"] .player-panel.is-whole-stage-scrollable:not(:fullscreen):not(.is-tauri-fullscreen) > .player-frame { flex: none; }
+html[data-host-layout="portrait"] .player-panel.is-whole-stage-scrollable:not(:fullscreen):not(.is-tauri-fullscreen) > #stage-control-tray {
+  flex: none;
+  min-height: 0;
+  margin-bottom: 0;
+  overflow: visible;
 }
 html[data-host-layout="portrait"] .player-panel > :is(.audio-variant-anchor, .presentation-host-controls) { flex: none; }
 html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
@@ -1432,6 +1454,10 @@ html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock
   margin-bottom: 0;
   padding-bottom: 0;
   min-height: calc(var(--stage-controls-min-block-size, 0px) + var(--mobile-content-trailing-inset) + 14px);
+}
+html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock="true"] .left-column > .player-panel.is-whole-stage-scrollable:not(:fullscreen):not(.is-tauri-fullscreen) {
+  height: 100%;
+  scroll-padding-bottom: calc(var(--mobile-content-trailing-inset) + 14px);
 }
 html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock="true"] :is(
   .android-my-scroll, #host-workspace-settings .settings-workspace-body,
