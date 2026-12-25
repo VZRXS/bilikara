@@ -76,7 +76,7 @@
     "test:remote-load": "node --test tests/remote_sse_load.test.mjs",
     "test:frontend": "node --test tests/frontend_tests.test.mjs tests/requester_join_tones.test.mjs",
     "test:network-diagnostics": "node --test tests/network_diagnostics.test.mjs tests/network_diagnostics_browser.test.mjs",
-    "test:user-sync": "node --test tests/user_sync_frontend.test.mjs tests/user_sync_browser.test.mjs",
+    "test:user-sync": "node --test tests/user_sync_frontend.test.mjs tests/user_sync_browser.test.mjs tests/account_history_browser.test.mjs",
     "test:user-sync-d1": "node --test tests/user_sync_e2e.test.mjs",
     "test:android-webview": "node --test tests/android_webview_admission.test.mjs tests/android_webview_diagnostics.test.mjs tests/android_webview_timeout.test.mjs tests/android_webview_browser.test.mjs tests/android_webview_legacy.test.mjs tests/android_webview_modes.test.mjs tests/android_webview83.test.mjs",
     "test:auxiliary": "node --test tests/signalsmith_vendor.test.mjs tests/tool_asset_metadata.test.mjs tests/tool_asset_workflows.test.mjs tests/ci_summary.test.mjs tests/ci_targets.test.mjs tests/ci_plan.test.mjs tests/ci_tests.test.mjs tests/ci_diagnostics.test.mjs tests/ci_release.test.mjs tests/android_ndk_selection.test.mjs tests/ci_sdk_space.test.mjs tests/ui_toast_ownership.test.mjs",

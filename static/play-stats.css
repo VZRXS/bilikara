@@ -71,6 +71,7 @@
 #play-stats .stats-note { margin: 4px 0 0; font-size: 12px; line-height: 16px; color: var(--muted); }
 #play-stats .stats-title-row { display: flex; align-items: flex-start; gap: 12px; min-height: 32px; }
 #play-stats .stats-title-row .t { flex: 1; min-width: 0; }
+#play-stats .stats-title-line { display: flex; }
 #play-stats .stats-title { margin: 0; font-size: var(--panel-title-font-size); line-height: var(--panel-title-line-height); font-weight: 700; }
 #play-stats .stats-sub { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
 #play-stats .icon-close { display: grid; place-items: center; }
@@ -165,6 +166,7 @@
 #play-stats .sc-deco { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
 #play-stats .sc-deco svg { position: absolute; }
 #play-stats .sc-eb { margin: 0; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--stats-on-poster-muted); }
+#play-stats .sc-when { white-space: nowrap; }
 #play-stats .sc--king .sc-eb { color: var(--stats-on-gold-muted); }
 #play-stats .sc--summary .sc-eb, #play-stats .sc--empty .sc-eb { color: var(--accent-text); }
 :root:is([data-theme="dark"],[data-theme="blue"]) #play-stats :is(.sc--summary,.sc--empty) .sc-eb { color: var(--accent); }
@@ -205,7 +207,7 @@
 #play-stats .cover svg { width: 100%; height: 100%; display: block; }
 #play-stats .rank-ribbon { position: absolute; left: -6px; top: -8px; font-size: 12px; font-weight: 800; padding: 4px 8px; border-radius: 999px; background: var(--stats-poster-highlight); color: #2b1903; box-shadow: 0 4px 10px rgba(0,0,0,.25); }
 #play-stats .song-title { margin: 0; color: inherit; font-size: 18px; line-height: 24px; font-weight: 800; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-#play-stats .owner { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--stats-on-poster-muted); min-width: 0; }
+#play-stats .owner { max-width: 100%; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--stats-on-poster-muted); min-width: 0; }
 #play-stats .owner b { font-size: 10px; line-height: 14px; padding: 0 4px; border-radius: 4px; border: 1px solid currentColor; font-weight: 700; }
 #play-stats .owner span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #play-stats .runners { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -337,3 +339,73 @@ html.stats-modal-open, html.stats-modal-open body { overflow: hidden; }
 #play-stats .metric { display: block; }
 #play-stats .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .stats-header-tools { display:flex; gap:6px; align-items:center; }
+
+/* The Host's account beside its device: scope, period and singer, notes and the
+   states without cards. */
+#play-stats .stats-controls {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 8px; align-items: center; min-width: 0;
+}
+#play-stats .stats-controls > * { min-width: 0; }
+#play-stats :is(.stats-when, .stats-profile-shell):not([hidden]) { display: contents; }
+#play-stats .stats-controls .seg button { padding-inline: 4px; overflow: hidden; text-overflow: ellipsis; }
+#play-stats .stats-profile {
+  width: 100%; height: 44px; min-height: 44px; margin: 0; padding: 0 36px 0 12px; border: 1px solid var(--line); border-radius: 14px;
+  background-color: var(--input-bg); color: var(--ink); font: inherit; font-size: 16px; font-weight: 400; text-overflow: ellipsis;
+}
+#play-stats .stats-profile:focus-visible {
+  outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); box-shadow: var(--field-focus-shadow);
+}
+/* The line of the period stays while there is none, so that nothing jumps. */
+#play-stats[data-scoped] .stats-sub { min-height: 16px; line-height: 16px; }
+#play-stats .stats-notes { display: grid; gap: 4px; min-width: 0; }
+#play-stats .stats-notes:empty { display: none; }
+#play-stats .stats-notes .stats-note { margin: 0; overflow-wrap: anywhere; text-wrap: balance; }
+/* What stands instead of the cards begins right below the controls. */
+#play-stats .stats-state { display: grid; align-content: start; justify-items: start; gap: 12px; padding: 8px 0; }
+#play-stats .stats-skeleton.stats-state { padding: 16px; }
+#play-stats .stats-state p { margin: 0; text-wrap: balance; font-size: 14px; line-height: 20px; color: var(--muted); }
+:root #play-stats .sum-stats b.none { font-size: 14px; line-height: 24px; font-weight: 700; color: var(--muted); }
+/* On a phone the controls take height from the posters: the scope in one row,
+   the period and the singer in another, whether or not there are singers. The help behind the title says what the
+   desktop writes under the controls, and the first card names the period. */
+#play-stats.phone-mode[data-scoped] .stats-meta { display: none; }
+#play-stats.phone-mode[data-scoped] .stats-head { gap: 8px; padding-bottom: 0; }
+#play-stats.phone-mode[data-scoped] .stats-controls { grid-template-columns: minmax(0, 1fr); margin-top: 4px; }
+#play-stats.phone-mode[data-scoped] .stats-state { margin-top: 12px; }
+#play-stats.phone-mode[data-scoped] .stats-when:not([hidden]) { display: flex; align-items: center; gap: 8px; }
+#play-stats.phone-mode[data-scoped] .stats-when > .seg { flex: 1 1 auto; grid-auto-columns: auto; min-width: 0; }
+/* A pill of 34px in a target of 44px. It gives way so that the period stays whole. */
+#play-stats.phone-mode[data-scoped] .stats-profile-shell:not([hidden]) { position: relative; display: block; flex: 0 9999 auto; min-width: 64px; }
+#play-stats.phone-mode[data-scoped] .stats-profile-shell::before {
+  content: ""; position: absolute; inset: 5px 0; border: 1px solid var(--line); border-radius: 999px; background: var(--input-bg);
+}
+#play-stats.phone-mode[data-scoped] .stats-profile {
+  position: relative; display: block; border-color: transparent; background-color: transparent; padding: 0 24px 0 10px; background-position: right 6px center; font-size: 12px; font-weight: 700;
+}
+#play-stats.phone-mode[data-scoped] .stats-profile:focus-visible { outline: none; box-shadow: none; }
+#play-stats.phone-mode[data-scoped] .stats-profile-shell:focus-within::before {
+  outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); box-shadow: var(--field-focus-shadow);
+}
+#play-stats.phone-mode[data-scoped] .deck { padding-top: 0; }
+#play-stats.phone-mode[data-scoped] .deck-hint { margin-top: 0; }
+/* A readable poster stays: a very short sheet scrolls as a whole instead. A card
+   is centred only while it fits. */
+#play-stats.phone-mode[data-scoped] { grid-template-rows: auto minmax(304px, 1fr); overflow-y: auto; }
+#play-stats.phone-mode[data-scoped] .sc-inner { grid-auto-rows: max-content; }
+#play-stats.phone-mode[data-scoped] :is(.sc--intro, .sc--empty) .sc-inner { align-content: safe center !important; }
+@media (max-width: 359px) {
+  #play-stats.phone-mode[data-scoped] .stats-when > .seg button { font-size: var(--text-help); }
+}
+/* The room the second row takes comes from between the parts of a card. */
+@media (max-height: 800px) {
+  #play-stats.phone-mode[data-scoped] .sc-inner { padding-block: 12px; gap: 8px; }
+  #play-stats.phone-mode[data-scoped] .deck-wrap { padding-bottom: 12px; }
+  #play-stats.phone-mode[data-scoped] .chip-few { padding-block: 2px; }
+  #play-stats.phone-mode[data-scoped] .night-clock { width: 124px; height: 124px; }
+  #play-stats.phone-mode[data-scoped] .big .n { font-size: 56px; }
+  #play-stats.phone-mode[data-scoped] .sc--summary .sc-inner, #play-stats.phone-mode[data-scoped] :is(.sum-grid, .sum-stats) { gap: 6px; }
+  #play-stats.phone-mode[data-scoped] .sum-tile { padding: 6px 8px; }
+  #play-stats.phone-mode[data-scoped] .sum-stats div { padding-block: 3px; }
+  #play-stats.phone-mode[data-scoped] .sum-stats b { line-height: 24px; }
+  #play-stats.phone-mode[data-scoped] :is(.sum-stats span, .sum-tile .m) { line-height: 16px; }
+}

@@ -36,11 +36,22 @@ test('device summary counts current and archived pages and shares public history
     assert.equal(month.totals.plays,1);
     assert.equal(month.tag_unavailable,true);
     assert.equal((await host.request('/api/stats/summary?range=year')).status,400);
+    // Nobody can sign in to a test build, so its account is unknown, not empty.
+    const account=(await host.api('/api/state')).capabilities.account_history;
+    assert.deepEqual([account.account,account.status,'account_revision' in account],[false,'unconfigured',false]);
+    const accountQuery=`/api/stats/summary?scope=account&range=all&access_revision=${account.access_revision}`;
+    const code=async(client,route)=>{const reply=await client.request(route);return [reply.status,JSON.parse(reply.body).code];};
+    assert.deepEqual(await code(host,accountQuery),[503,'account_unavailable']);
+    assert.deepEqual(await code(host,accountQuery+'0'),[409,'access_changed']);
+    assert.deepEqual(await code(host,'/api/stats/summary?scope=account'),[400,'invalid_stats_query']);
 
     const remote = new HttpClient(host.base);
     assert.equal((await remote.request('/api/stats/summary')).status,403);
     await remote.request('/remote');
-    assert.equal((await remote.api('/api/state')).capabilities.stats,true);
+    const capabilities=(await remote.api('/api/state')).capabilities;
+    assert.equal(capabilities.stats,true);
+    assert.equal('account_history' in capabilities,false);
+    assert.deepEqual(await code(remote,accountQuery),await code(remote,'/api/stats/summary?unknown=1'));
     assert.equal((await remote.api('/api/stats/summary')).totals.plays,2);
 
     const epoch='abcdefghijklmnopqrstuv', peer_id='stats-viewer';

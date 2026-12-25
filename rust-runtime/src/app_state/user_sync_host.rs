@@ -34,6 +34,7 @@ impl AppState {
             self.persist_native(&next)
                 .map_err(|e| ApiError::new(503, e.kind, e.message))?;
         }
+        self.note_account_records(&next);
         self.data = Some(next);
         self.native_session.revision += 1;
         Ok(result)
@@ -107,6 +108,7 @@ impl AppState {
         next.revision += 1;
         self.persist_native(&next)
             .map_err(|e| ApiError::new(503, e.kind, e.message))?;
+        self.note_account_records(&next);
         self.data = Some(next);
         self.native_session.revision += 1;
         Ok(())

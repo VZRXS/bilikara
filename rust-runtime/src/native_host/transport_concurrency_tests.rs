@@ -48,7 +48,7 @@ fn request(port: u16, path: &str) -> TcpStream {
     socket
 }
 
-fn http_context(port: u16, assets: AssetSource) -> Arc<HostContext> {
+pub(super) fn http_context(port: u16, assets: AssetSource) -> Arc<HostContext> {
     Arc::new(HostContext {
         sample_root: None,
         directory: PathBuf::new(),

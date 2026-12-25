@@ -610,6 +610,8 @@ pub(crate) struct NativeSession {
     pub ktv: crate::native_host::purek::assistance::Assistance,
     pub host_token: String,
     pub state_epoch: String,
+    /// Counts changes of the account records that the statistics show.
+    pub(super) account_records: u64,
     pub cookie: String,
     pub login_checks: crate::native_host::login::LoginChecks,
     pub login: RuntimeStatusService,
@@ -1814,6 +1816,9 @@ impl AppState {
             value["capabilities"]["past_names"] = json!(format!("{:016x}", marker.finish()));
         }
         value["capabilities"]["stats"] = json!(true);
+        if host {
+            value["capabilities"]["account_history"] = self.account_history()?.capability();
+        }
         value["capabilities"]["ear_monitor"] = json!(snapshot.player_settings.ear_monitor_enabled);
         if host {
             value["ear_monitor"] = session
