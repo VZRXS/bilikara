@@ -304,7 +304,7 @@
       nodes.toggle.disabled=pending||output.busy||nativePreview||held||(!network&&noDevice);
       nodes.targets.title=t(nodes.toggle.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineStop":network?"mediaOutput.local":noDevice?"mediaOutput.status.notConnected":!output.available?"mediaOutput.backendUnavailable":"mediaOutput.dlna");
       const trackError = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed",
-        "cast_media_unsupported_codec"].includes(output.last_error)
+        "cast_media_unsupported_codec", "cast_retry_live"].includes(output.last_error)
         ? `cast.error.${output.last_error}` : null;
       nodes.retry.hidden=!host||!network||!output.last_error||Boolean(trackError && phase!=="error");
       text(nodes.retry,t(nodes.retry.hasAttribute("aria-busy")?"mediaOutput.working":nativePreview?"mediaOutput.pipelineRetry":"mediaOutput.retry"));

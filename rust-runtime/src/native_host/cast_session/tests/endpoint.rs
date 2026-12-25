@@ -3422,6 +3422,31 @@ fn output_reenabled_after_listener_closed_rebinds() {
 }
 
 #[test]
+#[ignore = "real cast companion and loopback receiver"]
+fn a_receiver_that_refuses_files_keeps_its_connection() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().reject_files = true;
+    host.connect(receiver.renderer());
+    streaming(&host, &receiver, 0.0);
+    preference(&host, "mode", "file");
+    let refused = host.wait(|s| s["cast"]["error_code"] == "cast_retry_live");
+    assert_eq!(refused["cast"]["connected"], true);
+    assert_eq!(refused["media_output"]["last_error"], "cast_retry_live");
+    assert_eq!(refused["media_output"]["target"], "local");
+    // As the message says: choose live and try again, without a new connection.
+    preference(&host, "mode", "live");
+    host.post("/api/cast/output", json!({"enabled":true}))
+        .unwrap();
+    host.wait(|s| s["media_output"]["status"] == "streaming");
+    assert!(host.snapshot()["cast"]["error_code"].is_null());
+}
+
+#[test]
 #[ignore = "real cast companion and loopback listener"]
 fn manual_next_loses_endpoint_before_live_preparation() {
     let _serial = GLOBAL_APP_TEST_LOCK

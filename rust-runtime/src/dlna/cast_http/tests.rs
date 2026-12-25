@@ -1844,16 +1844,17 @@ fn windows_accepted_socket_full_send_buffer_waits_for_slow_reader() {
 
 #[test]
 fn continuity_handles_adaptation_only_wrap_all_pids_and_null_packets() {
-    let mut continuity = continuity::Continuity::new();
-    let mut bytes = Vec::new();
+    let mut numbering = continuity::Numbering::default();
+    let mut original = Vec::new();
     for i in 0..20 {
-        bytes.extend(packet(256, i, false));
+        original.extend(packet(256, i, false));
     }
-    bytes.extend(packet(0, 0, false));
-    bytes.extend(packet(4096, 0, false));
-    bytes.extend(packet(8191, 0, false));
-    let original = bytes.clone();
-    continuity.rewrite(&mut bytes);
+    original.extend(packet(0, 0, false));
+    original.extend(packet(4096, 0, false));
+    original.extend(packet(8191, 0, false));
+    let mut bytes = Vec::new();
+    numbering.forward(&original, &mut bytes);
+    assert_eq!(bytes.len(), original.len());
     for (index, (actual, expected)) in bytes
         .chunks_exact(188)
         .zip(original.chunks_exact(188))
@@ -1872,17 +1873,35 @@ fn continuity_handles_adaptation_only_wrap_all_pids_and_null_packets() {
             }
         );
     }
-    let markers: Vec<_> = continuity.discontinuities().collect();
+    let mut only = packet(256, 0, false);
+    only[1] &= !0x40;
+    only[3] = 0x2d;
+    only[4] = 183;
+    only[5..].fill(0xff);
+    only[5] = 0;
+    let mut adaptation = Vec::new();
+    numbering.forward(&only, &mut adaptation);
+    assert_eq!(adaptation.len(), 188);
+    assert_eq!(adaptation[3], 0x23);
+    numbering.jump();
+    let mut moved = Vec::new();
+    for pid in [256, 0, 4096, 8191] {
+        numbering.forward(&packet(pid, 20, false), &mut moved);
+    }
+    let moved: Vec<_> = moved.chunks_exact(188).collect();
+    assert_eq!(moved.len(), 7);
+    let markers: Vec<_> = moved.iter().filter(|p| p[3] & 0x30 == 0x20).collect();
     assert_eq!(markers.len(), 3);
-    assert!(markers.iter().all(|p| p[3] & 0x30 == 0x20 && p[5] == 0x80));
+    assert!(markers.iter().all(|p| p[5] == 0x80));
     let marker = markers.iter().find(|p| p[2] == 0 && p[1] == 1).unwrap();
     assert_eq!(marker[3] & 15, 3);
-    let mut adaptation = *marker;
-    continuity.rewrite(&mut adaptation);
-    assert_eq!(adaptation[3] & 15, 3);
-    let mut next = packet(256, 20, false);
-    continuity.rewrite(&mut next);
+    let next = moved
+        .iter()
+        .find(|p| p[1] == 0x41 && p[2] == 0 && p[3] & 0x10 != 0)
+        .unwrap();
     assert_eq!(next[3] & 15, 4);
+    assert_eq!(next[5] & 0x80, 0x80);
+    assert_eq!(moved[6], packet(8191, 20, false));
     assert!(continuity::valid(&bytes));
     assert!(!continuity::valid(&[0; 188]));
     assert!(!continuity::valid(&bytes[..bytes.len() - 1]));

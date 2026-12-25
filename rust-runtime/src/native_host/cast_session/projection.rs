@@ -16,7 +16,9 @@ pub(super) fn legacy_error(code: &str) -> &str {
         | "cast_track_no_delivery"
         | "cast_track_restore_failed"
         | "cast_live_rejected"
-        | "cast_live_unsupported" => code,
+        | "cast_live_unsupported"
+        | "cast_retry_live"
+        | "cast_media_unsupported_codec" => code,
         "cast_purek_qr_invalid" | "cast_purek_address_not_allowed" => "purek_qr_invalid",
         "cast_purek_authorization_rejected" | "cast_purek_authorization_required" => {
             "purek_authorization"

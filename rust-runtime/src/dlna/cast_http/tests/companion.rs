@@ -477,7 +477,9 @@ fn real_companion_default_burst_join_after_one_point_five_seconds_keeps_all_byte
         .unwrap()
         .unwrap();
         let summary = task.await.unwrap();
-        let mut expected = std::mem::take(&mut *produced.lock().unwrap());
+        let produced = std::mem::take(&mut *produced.lock().unwrap());
+        let mut expected = Vec::new();
+        continuity::Numbering::default().forward(&produced, &mut expected);
         assert_eq!(expected.len() as u64, summary.bytes);
         assert!(expected.len() > 45 * 1024 * 1024);
         assert_eq!(
@@ -485,7 +487,6 @@ fn real_companion_default_burst_join_after_one_point_five_seconds_keeps_all_byte
             first_video_pts(&expected),
             "1.5s join must select the 0s GOP, never the generated 6s GOP"
         );
-        continuity::Continuity::new().rewrite(&mut expected);
         assert_eq!(
             received.len(),
             expected.len(),

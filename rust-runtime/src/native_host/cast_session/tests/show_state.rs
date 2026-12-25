@@ -292,7 +292,25 @@ fn l2_names_an_unsupported_codec_as_pure_media_does() {
         hevc(&host, "song-one");
         let receiver = Receiver::new();
         host.ask_to_connect(receiver.renderer());
-        host.wait(|s| s["cast"]["error_code"].is_string())["cast"]["error_code"].clone()
+        let refused = host
+            .wait(|s| s["cast"]["error_code"].is_string() && s["cast"]["output_enabled"] == false);
+        // Only this song cannot be cast. The connection stays for the next one.
+        assert_eq!(refused["cast"]["connected"], true);
+        assert_eq!(refused["media_output"]["target"], "local");
+        assert_eq!(
+            refused["media_output"]["last_error"],
+            refused["cast"]["error_code"]
+        );
+        host.post(
+            "/api/player/next",
+            json!({"playback_generation":refused["playback_generation"]}),
+        )
+        .unwrap();
+        host.wait(|s| s["current_item"]["id"] == "song-two");
+        host.post("/api/cast/output", json!({"enabled":true}))
+            .unwrap();
+        host.wait(|s| s["media_output"]["status"] == "streaming");
+        refused["cast"]["error_code"].clone()
     };
     assert_eq!(pure, "cast_media_unsupported_codec");
     let host = Host::with_duration(30);

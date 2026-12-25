@@ -394,8 +394,9 @@ fn lag_jump_pins_all_continuations_of_large_pes_before_discontinuity() {
         .await
         .unwrap()
         .unwrap();
-        let mut counters = continuity::Continuity::new();
-        counters.rewrite(&mut frame);
+        let mut numbered = Vec::new();
+        continuity::Numbering::default().forward(&frame, &mut numbered);
+        let frame = numbered;
         assert_eq!(
             &received[..frame.len()],
             frame,

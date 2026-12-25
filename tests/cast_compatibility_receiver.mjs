@@ -27,9 +27,12 @@ for(const c of cases){
   try{
     await f.client.api('/api/player/restart-program',{});await f.connect();
     if(c.rejectUri){
-      const s=await waitFor(async()=>{const s=await f.state();return s.cast.phase==='idle'&&s.cast.error_code&&s;},'SetURI rejection cleanup');
+      // The receiver refuses whole files, not the connection: playback goes on here, the
+      // registration stays for live delivery, and only Disconnect releases it.
+      const s=await waitFor(async()=>{const s=await f.state();return s.cast.error_code&&s.cast.output_enabled===false&&!s.cast.busy&&s;},'SetURI rejection cleanup');
+      assert.equal(s.cast.error_code,'cast_retry_live');assert.equal(s.cast.connected,true);
       assert.equal(s.media_output.target,'local');assert.equal(s.media_output.qualified,false);assert.ok(!f.actions.includes('Play'));
-      assert.ok(f.releases>0);report.rejected_uri_recovered=true;
+      assert.equal(f.releases,0);report.rejected_uri_recovered=true;
     }else{
       await waitFor(()=>f.actions.includes('Play'),'advisory query reaches real Play');
       let s=await f.state();assert.equal(s.media_output.status,'starting','SOAP success alone is not delivery');

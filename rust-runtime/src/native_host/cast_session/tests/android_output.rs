@@ -210,7 +210,7 @@ fn assert_stop_failure(failure: &str) {
 
 #[test]
 #[ignore = "requires trusted BILIKARA_TEST_CAST_COMPANION; simulated Pure K room"]
-fn android_output_restart_set_and_play_faults_release_failed_session() {
+fn android_output_restart_set_and_play_faults_keep_the_room_until_disconnect() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -227,12 +227,25 @@ fn android_output_restart_set_and_play_faults_release_failed_session() {
         receiver.state.lock().unwrap().fault_on = Some(action);
         host.post("/api/cast/output", json!({"enabled":true}))
             .unwrap();
-        let local = host.wait(|s| s["cast"]["phase"] == "idle");
-        assert_eq!(local["cast"]["connected"], false);
+        // The receiver answered and refused the file. Playback goes on here, and the
+        // room stays for the other delivery or another try.
+        let local = host.wait(|s| {
+            s["cast"]["error_code"].is_string()
+                && s["cast"]["output_enabled"] == false
+                && s["cast"]["busy"] == false
+        });
+        assert_eq!(local["cast"]["error_code"], "cast_retry_live", "{action}");
+        assert_eq!(local["cast"]["connected"], true);
         assert_eq!(local["cast"]["owns_playback"], false);
         assert_eq!(local["cast"]["local_media"], "host");
-        assert!(local["cast"]["resume"].is_object());
-        assert!(local["cast"]["error_code"].is_string());
+        assert_eq!(receiver.state.lock().unwrap().releases, 0);
+        receiver.state.lock().unwrap().fault_on = None;
+        host.post("/api/cast/output", json!({"enabled":true}))
+            .unwrap();
+        host.wait(|s| s["cast"]["owns_playback"] == true && s["cast"]["error_code"].is_null());
+        assert_eq!(receiver.state.lock().unwrap().releases, 0);
+        host.post("/api/cast/disconnect", json!({})).unwrap();
+        host.wait(|s| s["cast"]["connected"] == false && s["cast"]["busy"] == false);
         assert_eq!(receiver.state.lock().unwrap().releases, 1);
     }
 }

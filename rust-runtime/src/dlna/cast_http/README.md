@@ -112,12 +112,19 @@ its own continuity counters.
 
 A reader may fall `max_client_lag` (three seconds by default) behind playback, plus
 its initial keyframe seek; this does not depend on bitrate. When it falls further
-behind, or its position was evicted, it finishes the current PES unit, gets
-adaptation-only discontinuity markers for the PIDs seen so far and resumes at a
-playback keyframe. A video PES of length zero ends at the next packet watermark or
+behind, or its position was evicted, it finishes the current PES unit and resumes at
+a playback keyframe. A video PES of length zero ends at the next packet watermark or
 at EOF, so a chunk boundary alone never triggers a jump. PCR, PTS and DTS stay
-unchanged. Long GOPs are accepted within the memory limit. The per-reader algorithm
-follows Kirakara-Show; see [NOTICE.md](NOTICE.md).
+unchanged. Long GOPs are accepted within the memory limit.
+
+After a jump the counters go on without a gap, so only the time base is discontinuous.
+The first packet with a PCR gets the `discontinuity_indicator`, and an adaptation-only
+packet with the same mark goes directly before it. Each other elementary stream is
+marked once, where its first new PES packet starts: in that packet if its adaptation
+field has flags, otherwise in an adaptation-only packet before it. PAT, PMT and SDT are
+whole and unchanged, so they get no mark. Every packet with payload gets the next
+number, also when it equals the one before: where the parts of two multiplexers meet,
+their tables can be the same in every byte.
 
 **Stalls and pause.** Writes wait on socket readiness on every platform. Each
 successful write resets the deadline; 15 seconds without progress end the read with

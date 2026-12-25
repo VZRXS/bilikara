@@ -12,7 +12,7 @@ native_host::cast_session::show::tests::overlay_colours_follow_the_matrix_the_st
 native_host::cast_session::show::tests::pipeline_facts_describe_a_real_transcode_without_changing_it
 native_host::cast_session::tests::a_failed_keyframe_cut_keeps_the_checked_seek
 native_host::cast_session::tests::a_keyframe_start_past_a_fast_receiver_is_prepared_again_and_sought
-native_host::cast_session::tests::android_output::android_output_restart_set_and_play_faults_release_failed_session
+native_host::cast_session::tests::android_output::android_output_restart_set_and_play_faults_keep_the_room_until_disconnect
 native_host::cast_session::tests::android_output::android_output_roundtrips_keep_connection_until_explicit_disconnect
 native_host::cast_session::tests::android_output::android_output_stop_http_error_preserves_room_and_local_resume
 native_host::cast_session::tests::android_output::android_output_stop_soap_fault_preserves_room_and_local_resume
@@ -21,6 +21,7 @@ native_host::cast_session::tests::android_output::android_purek_output_retains_r
 native_host::cast_session::tests::background::a_locked_phone_sings_on_and_hands_the_song_back
 native_host::cast_session::tests::background::lock_screen_relocked_during_the_return_goes_on_playing
 native_host::cast_session::tests::background::lock_screen_relocked_during_the_return_stays_paused
+native_host::cast_session::tests::endpoint::a_receiver_that_refuses_files_keeps_its_connection
 native_host::cast_session::tests::endpoint::bind_failures_exhaust_retries_and_wait_for_network
 native_host::cast_session::tests::endpoint::clockless_file_loss_keeps_playing_progress
 native_host::cast_session::tests::endpoint::clockless_live_loss_keeps_playing_progress

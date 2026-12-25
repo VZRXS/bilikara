@@ -286,77 +286,6 @@ fn unresponsive_stop_confirmation_releases_set_uri_at_1500_ms() {
 }
 
 #[test]
-fn actual_http_soap_retries_metadata_and_preserves_xml_arguments() {
-    for (status, body) in [
-        (500, fault(714)),
-        (200, fault(714)),
-        (400, "bad metadata".to_owned()),
-        (503, "unavailable".to_owned()),
-    ] {
-        let fixture = Fixture::start(vec![
-            Reply::ok(SoapAction::Stop),
-            stopped_reply(),
-            Reply::raw(Some(SoapAction::SetAVTransportURI), status, body),
-            Reply::ok(SoapAction::SetAVTransportURI),
-            Reply::ok(SoapAction::Play),
-        ]);
-        let client = fixture_client(&fixture, HTTP_TIMEOUT);
-        let uri = format!("http://{}/cast/stage.ts?a=1&b=2", fixture.address);
-        let result = run(client.start(
-            request(&uri, CapabilityQuery::Skip),
-            &CancellationToken::new(),
-        ));
-        result.result.unwrap();
-        assert_eq!(result.stages[2].disposition, Disposition::Retrying);
-        assert_eq!(result.stages[2].http_status, Some(status));
-        assert_eq!(result.stages[3].attempt, 2);
-        let requests = fixture.join();
-        for request in &requests {
-            assert_eq!(
-                request.header("content-type"),
-                Some("text/xml; charset=\"utf-8\"")
-            );
-            assert_eq!(request.header("connection"), Some("close"));
-            assert_eq!(
-                request
-                    .header("content-length")
-                    .unwrap()
-                    .parse::<usize>()
-                    .unwrap(),
-                request.body.len()
-            );
-            assert!(request.header("transfer-encoding").is_none());
-            assert!(
-                request
-                    .body
-                    .starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
-            );
-            assert!(
-                request
-                    .body
-                    .contains(" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"")
-            );
-            assert_eq!(request.peer.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-        }
-        assert_eq!(text(&requests[2].body, "CurrentURI"), uri);
-        assert_eq!(text(&requests[3].body, "CurrentURIMetaData"), "");
-        let metadata = text(&requests[2].body, "CurrentURIMetaData");
-        assert_eq!(text(&metadata, "title"), "歌曲 <一> & \"二\"");
-        assert!(metadata.contains("parentID=\"0\""));
-        // Literal expected wire bytes, independent of the production builder.
-        let escaped_uri = uri.replace('&', "&amp;");
-        let expected = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><CurrentURI>{escaped_uri}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData></u:SetAVTransportURI></s:Body></s:Envelope>"
-        );
-        assert_eq!(requests[3].body.as_bytes(), expected.as_bytes());
-        assert_eq!(
-            requests[3].header("soapaction"),
-            Some("\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"")
-        );
-    }
-}
-
-#[test]
 fn metadata_retry_is_bounded_and_does_not_retry_transport_errors() {
     {
         let reply = Reply::reset(SoapAction::SetAVTransportURI);
@@ -966,5 +895,477 @@ fn rejected_control_endpoint_reports_only_address_class_and_port_match() {
                 .contains(Url::parse(url).unwrap().host_str().unwrap())
         );
     }
+    fixture.join();
+}
+
+const SET: SoapAction = SoapAction::SetAVTransportURI;
+const PLAY: SoapAction = SoapAction::Play;
+const ASK: SoapAction = SoapAction::GetTransportInfo;
+const METADATA: &str = "<DIDL-Lite><item><title>Paper Lanterns</title></item></DIDL-Lite>";
+
+/// Only the exchange that gives a receiver its address and starts it. The port
+/// closes after the last reply, so a request too many shows as a failed stage.
+fn set_and_play(
+    replies: Vec<Reply>,
+    metadata: &str,
+    timeout: Duration,
+) -> (
+    Result<tokio::time::Instant, DlnaError>,
+    Vec<StageResult>,
+    Vec<Request>,
+) {
+    let fixture = Fixture::start(replies);
+    let client = fixture_client(&fixture, timeout);
+    let uri = format!("http://{}/songs/paper-lanterns.ts", fixture.address);
+    let mut stages = Vec::new();
+    let result = run(client.set_and_play(&uri, metadata, &CancellationToken::new(), &mut stages));
+    (result, stages, fixture.join())
+}
+
+/// Action, attempt, disposition and success of each stage.
+fn course(stages: &[StageResult]) -> Vec<(SoapAction, u8, Disposition, bool)> {
+    let line = |stage: &StageResult| {
+        assert!(stage.context.is_some());
+        let Stage::Action(action) = stage.stage else {
+            panic!("{:?}", stage.stage)
+        };
+        let ok = stage.result.is_ok();
+        (action, stage.attempt, stage.disposition, ok)
+    };
+    stages.iter().map(line).collect()
+}
+
+#[test]
+fn an_address_refused_with_metadata_is_offered_without_them() {
+    for refusal in [
+        Reply::raw(Some(SET), 500, fault(402)),
+        // Some receivers send a fault with the status of a success.
+        Reply::raw(Some(SET), 200, fault(714)),
+        Reply::raw(Some(SET), 501, "no such thing"),
+        Reply::raw(Some(SET), 500, "x".repeat(dlna_policy::MAX_SOAP_BYTES + 1)),
+    ] {
+        let replies = vec![refusal, Reply::ok(SET), Reply::ok(PLAY)];
+        let (result, stages, requests) = set_and_play(replies, METADATA, HTTP_TIMEOUT);
+        result.unwrap();
+        assert_eq!(
+            course(&stages),
+            [
+                (SET, 1, Disposition::Retrying, false),
+                (SET, 2, Disposition::Applied, true),
+                (PLAY, 1, Disposition::Applied, true),
+            ]
+        );
+        let [with, without] = [&requests[0].body, &requests[1].body];
+        assert_eq!(text(with, "CurrentURIMetaData"), METADATA);
+        assert_eq!(text(without, "CurrentURIMetaData"), "");
+        assert_eq!(text(with, "CurrentURI"), text(without, "CurrentURI"));
+    }
+}
+
+#[test]
+fn an_address_refused_twice_is_not_played_and_the_last_reason_counts() {
+    let replies = vec![
+        Reply::raw(Some(SET), 500, fault(714)),
+        Reply::raw(Some(SET), 500, fault(716)),
+    ];
+    let (result, stages, _) = set_and_play(replies, METADATA, HTTP_TIMEOUT);
+    assert_eq!(result.unwrap_err().upnp_code, Some(716));
+    assert_eq!(
+        course(&stages),
+        [
+            (SET, 1, Disposition::Retrying, false),
+            (SET, 2, Disposition::Applied, false),
+        ]
+    );
+
+    // Without metadata there is nothing left to leave out.
+    let replies = vec![Reply::raw(Some(SET), 500, fault(714))];
+    let (result, stages, _) = set_and_play(replies, "", HTTP_TIMEOUT);
+    assert_eq!(result.unwrap_err().upnp_code, Some(714));
+    assert_eq!(course(&stages), [(SET, 1, Disposition::Applied, false)]);
+}
+
+#[test]
+fn an_address_lost_in_the_network_is_not_offered_again() {
+    let late = Reply::ok(SET).delayed(Duration::from_millis(600));
+    for (reply, code) in [
+        (Reply::reset(SET), ErrorCode::Io),
+        (late, ErrorCode::Timeout),
+    ] {
+        let (result, stages, _) = set_and_play(vec![reply], METADATA, Duration::from_millis(200));
+        assert_eq!(result.unwrap_err().code, code);
+        assert_eq!(course(&stages), [(SET, 1, Disposition::Applied, false)]);
+    }
+}
+
+#[test]
+fn play_is_repeated_once_a_second_after_any_failure() {
+    for failure in [
+        Reply::raw(Some(PLAY), 500, fault(701)),
+        Reply::raw(Some(PLAY), 503, "still loading"),
+        Reply::reset(PLAY),
+    ] {
+        let replies = vec![
+            Reply::ok(SET),
+            failure,
+            Reply::ok(PLAY).delayed(Duration::from_millis(300)),
+        ];
+        let (result, stages, requests) = set_and_play(replies, METADATA, HTTP_TIMEOUT);
+        assert_eq!(
+            course(&stages),
+            [
+                (SET, 1, Disposition::Applied, true),
+                (PLAY, 1, Disposition::Retrying, false),
+                (PLAY, 2, Disposition::Applied, true),
+            ]
+        );
+        // When the second one was sent, not when it was answered.
+        let sent = result.unwrap().into_std();
+        assert!(sent >= requests[1].at + Duration::from_secs(1));
+        assert!(sent <= requests[2].at);
+    }
+}
+
+#[test]
+fn a_slow_answer_to_play_does_not_move_its_moment() {
+    let slow = Reply::ok(PLAY).delayed(Duration::from_millis(300));
+    let (result, _, requests) = set_and_play(vec![Reply::ok(SET), slow], METADATA, HTTP_TIMEOUT);
+    let sent = result.unwrap().into_std();
+    assert!(requests[0].at <= sent && sent <= requests[1].at);
+}
+
+#[test]
+fn play_refused_twice_fails_with_the_last_reason() {
+    let replies = vec![
+        Reply::ok(SET),
+        Reply::raw(Some(PLAY), 500, fault(701)),
+        Reply::raw(Some(PLAY), 500, fault(704)),
+    ];
+    let (result, stages, _) = set_and_play(replies, METADATA, HTTP_TIMEOUT);
+    assert_eq!(result.unwrap_err().upnp_code, Some(704));
+    assert_eq!(
+        course(&stages),
+        [
+            (SET, 1, Disposition::Applied, true),
+            (PLAY, 1, Disposition::Retrying, false),
+            (PLAY, 2, Disposition::Applied, false),
+        ]
+    );
+}
+
+#[test]
+fn a_start_given_up_before_the_second_play_ends_at_once_and_keeps_its_stages() {
+    for dropped in [false, true] {
+        let (asked, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let fixture = Fixture::start_with_request_hook(
+            vec![Reply::ok(SET), Reply::raw(Some(PLAY), 500, fault(701))],
+            move |index, _| asked.send(index).unwrap(),
+        );
+        let client = fixture_client(&fixture, HTTP_TIMEOUT);
+        let uri = format!("http://{}/songs/paper-lanterns.ts", fixture.address);
+        let cancel = CancellationToken::new();
+        let mut stages = Vec::new();
+        run(async {
+            let start = client.set_and_play(&uri, METADATA, &cancel, &mut stages);
+            let in_the_pause = async {
+                while requests.recv().await.is_some_and(|index| index != 1) {}
+                // Enough for the refusal to arrive, and less than the pause.
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            };
+            if dropped {
+                tokio::select! {
+                    _ = start => panic!("no second Play is due yet"),
+                    () = in_the_pause => {}
+                }
+            } else {
+                let (result, cancelled) = tokio::join!(start, async {
+                    in_the_pause.await;
+                    cancel.cancel();
+                    Instant::now()
+                });
+                assert!(result.unwrap_err().is_cancelled());
+                assert!(cancelled.elapsed() < Duration::from_millis(300));
+            }
+        });
+        assert_eq!(
+            course(&stages),
+            [
+                (SET, 1, Disposition::Applied, true),
+                (PLAY, 1, Disposition::Retrying, false),
+            ]
+        );
+        fixture.join();
+    }
+}
+
+fn state(value: &str) -> Reply {
+    Reply::fields(
+        ASK,
+        &format!("<CurrentTransportState>{value}</CurrentTransportState>"),
+    )
+}
+
+fn refusal() -> Reply {
+    Reply::raw(Some(ASK), 500, fault(501))
+}
+
+/// Ends the pause that was just begun, after a look at its length.
+fn skip_pause(monitor: &mut TransportMonitor, seconds: u64) {
+    let now = Instant::now();
+    let pause = monitor.retry_at.replace(now).unwrap() - now;
+    let expected = Duration::from_secs(seconds);
+    assert!(
+        pause <= expected && pause + Duration::from_millis(500) > expected,
+        "{pause:?} instead of {expected:?}"
+    );
+}
+
+/// The next poll says so without a question.
+async fn assert_pausing(monitor: &mut TransportMonitor, client: &ControlClient) {
+    let sample = monitor.poll(client, &CancellationToken::new()).await;
+    assert_eq!(sample.decision, MonitorDecision::Disabled);
+    assert!(sample.state.is_none() && sample.operation.is_none());
+}
+
+#[test]
+fn every_state_of_the_standard_is_observed() {
+    let states = [
+        ("PLAYING", TransportState::Playing),
+        ("TRANSITIONING", TransportState::Transitioning),
+        ("PAUSED_PLAYBACK", TransportState::Paused),
+        ("STOPPED", TransportState::Stopped),
+        ("NO_MEDIA_PRESENT", TransportState::NoMedia),
+    ];
+    let fixture = Fixture::start(states.map(|(name, _)| state(name)).to_vec());
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        for (name, state) in states {
+            let sample = monitor.poll(&client, &CancellationToken::new()).await;
+            assert_eq!(sample.decision, MonitorDecision::Observed, "{name}");
+            assert_eq!(sample.state, Some(state));
+            assert!(sample.operation.unwrap().result.is_ok());
+        }
+    });
+    fixture.join();
+}
+
+#[test]
+fn only_silence_in_a_row_disconnects() {
+    use MonitorDecision::{Disconnected, Observed, ProtocolFailure, TransientFailure};
+    let course = [
+        (Reply::reset(ASK), TransientFailure),
+        (Reply::reset(ASK), TransientFailure),
+        // A refusal comes from a receiver that is there.
+        (refusal(), ProtocolFailure),
+        (Reply::reset(ASK), TransientFailure),
+        (Reply::reset(ASK), TransientFailure),
+        (Reply::reset(ASK), Disconnected),
+        (Reply::reset(ASK), Disconnected),
+        (state("TRANSITIONING"), Observed),
+        (Reply::reset(ASK), TransientFailure),
+    ];
+    let fixture = Fixture::start(course.iter().map(|(reply, _)| reply.clone()).collect());
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let cancel = CancellationToken::new();
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        for (poll, (_, decision)) in course.iter().enumerate() {
+            let sample = monitor.poll(&client, &cancel).await;
+            assert_eq!(sample.decision, *decision, "poll {poll}");
+            assert!(sample.operation.is_some());
+        }
+        fixture.join();
+        // A poll that the caller gave up was a silent one too.
+        let sample = monitor.timed_out();
+        assert_eq!(sample.decision, TransientFailure);
+        assert!(sample.state.is_none() && sample.operation.is_none());
+        // Now nobody listens at the port any more.
+        assert_eq!(monitor.poll(&client, &cancel).await.decision, Disconnected);
+    });
+}
+
+#[test]
+fn an_answer_that_breaks_off_is_a_bad_answer_and_no_silence() {
+    use MonitorDecision::{Disabled, ProtocolFailure};
+    let cut = "HTTP/1.1 200 OK\r\nContent-Length: 900\r\nConnection: close\r\n\r\n<s:Envelope";
+    let fixture = Fixture::start(vec![Reply::verbatim(200, cut); 3]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        for decision in [ProtocolFailure, ProtocolFailure, Disabled] {
+            let sample = monitor.poll(&client, &CancellationToken::new()).await;
+            assert_eq!(sample.decision, decision);
+            assert!(sample.operation.unwrap().result.unwrap_err().is_network());
+        }
+    });
+    fixture.join();
+}
+
+#[test]
+fn an_unknown_state_begins_pauses_that_only_a_good_answer_ends() {
+    use MonitorDecision::{Disabled, Observed};
+    let fixture = Fixture::start(vec![
+        state("X_WAITING_FOR_SINGER"),
+        state("X_WAITING_FOR_SINGER"),
+        refusal(),
+        state("PLAYING"),
+        state("PLAYING"),
+        refusal(),
+    ]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let cancel = CancellationToken::new();
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        for (pause, state) in [
+            (2, Some(TransportState::Unknown)),
+            (4, Some(TransportState::Unknown)),
+            // One refusal is enough here: it is no way out of the pauses.
+            (8, None),
+        ] {
+            let sample = monitor.poll(&client, &cancel).await;
+            assert_eq!((sample.decision, sample.state), (Disabled, state));
+            assert!(sample.operation.is_some());
+            assert_pausing(&mut monitor, &client).await;
+            skip_pause(&mut monitor, pause);
+        }
+        for _ in 0..2 {
+            assert_eq!(monitor.poll(&client, &cancel).await.decision, Observed);
+        }
+        // The refusals of before are forgotten.
+        assert_eq!(
+            monitor.poll(&client, &cancel).await.decision,
+            MonitorDecision::ProtocolFailure
+        );
+    });
+    fixture.join();
+}
+
+#[test]
+fn a_receiver_that_falls_silent_during_the_pauses_is_noticed() {
+    use MonitorDecision::{Disabled, Disconnected, Observed, TransientFailure};
+    let fixture = Fixture::start(vec![
+        state("X_WAITING_FOR_SINGER"),
+        Reply::reset(ASK),
+        Reply::reset(ASK),
+        Reply::reset(ASK),
+        refusal(),
+        state("STOPPED"),
+    ]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let cancel = CancellationToken::new();
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        for (decision, pause) in [
+            (Disabled, 2),
+            (TransientFailure, 4),
+            (TransientFailure, 8),
+            (Disconnected, 8),
+            (Disabled, 8),
+        ] {
+            let sample = monitor.poll(&client, &cancel).await;
+            assert_eq!(sample.decision, decision);
+            assert!(sample.operation.is_some());
+            assert_pausing(&mut monitor, &client).await;
+            skip_pause(&mut monitor, pause);
+        }
+        let sample = monitor.poll(&client, &cancel).await;
+        assert_eq!(sample.decision, Observed);
+        assert_eq!(sample.state, Some(TransportState::Stopped));
+        assert!(monitor.retry_at.is_none());
+    });
+    fixture.join();
+}
+
+#[test]
+fn a_question_that_is_given_up_still_begins_the_next_pause() {
+    let slow = || state("PLAYING").delayed(Duration::from_millis(500));
+    let (asked, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let fixture = Fixture::start_with_request_hook(
+        vec![state("X_WAITING_FOR_SINGER"), slow(), slow(), slow()],
+        move |index, _| asked.send(index).unwrap(),
+    );
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        let cancel = CancellationToken::new();
+        monitor.poll(&client, &cancel).await;
+        assert_eq!(requests.recv().await, Some(0));
+        skip_pause(&mut monitor, 2);
+
+        // The caller has something more important to do.
+        tokio::select! {
+            _ = monitor.poll(&client, &cancel) => panic!("the answer is held back"),
+            request = requests.recv() => assert_eq!(request, Some(1)),
+        }
+        assert_pausing(&mut monitor, &client).await;
+        skip_pause(&mut monitor, 4);
+
+        // The caller waited as long as the pause that began with the question.
+        tokio::select! {
+            _ = monitor.poll(&client, &cancel) => panic!("the answer is held back"),
+            request = requests.recv() => assert_eq!(request, Some(2)),
+        }
+        skip_pause(&mut monitor, 8);
+        assert_eq!(
+            monitor.timed_out().decision,
+            MonitorDecision::TransientFailure
+        );
+        assert_pausing(&mut monitor, &client).await;
+        skip_pause(&mut monitor, 8);
+
+        let (sample, ()) = tokio::join!(monitor.poll(&client, &cancel), async {
+            assert_eq!(requests.recv().await, Some(3));
+            cancel.cancel();
+        });
+        assert_eq!(sample.decision, MonitorDecision::Cancelled);
+        assert!(sample.state.is_none());
+        assert_pausing(&mut monitor, &client).await;
+    });
+    fixture.join();
+}
+
+#[test]
+fn a_cancelled_poll_asks_nothing_and_changes_nothing() {
+    let fixture = Fixture::start(vec![refusal(), refusal(), refusal()]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let [active, cancelled] = [CancellationToken::new(), CancellationToken::new()];
+    cancelled.cancel();
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        for decision in [
+            MonitorDecision::ProtocolFailure,
+            MonitorDecision::ProtocolFailure,
+            MonitorDecision::Disabled,
+        ] {
+            assert_eq!(monitor.poll(&client, &active).await.decision, decision);
+            let sample = monitor.poll(&client, &cancelled).await;
+            assert_eq!(sample.decision, MonitorDecision::Cancelled);
+            assert!(sample.state.is_none() && sample.operation.is_none());
+        }
+        assert_pausing(&mut monitor, &client).await;
+        skip_pause(&mut monitor, 2);
+    });
+    fixture.join();
+}
+
+/// The worker counts its two seconds from the question, the monitor from the
+/// answer. The poll after the first pause must ask all the same.
+#[test]
+fn the_first_pause_lets_a_poll_two_seconds_after_the_question_through() {
+    let slow = state("X_WAITING_FOR_SINGER").delayed(Duration::from_millis(100));
+    let fixture = Fixture::start(vec![slow, state("PLAYING")]);
+    let client = fixture_client(&fixture, HTTP_TIMEOUT);
+    let cancel = CancellationToken::new();
+    let mut monitor = TransportMonitor::default();
+    run(async {
+        let question = tokio::time::Instant::now();
+        monitor.poll(&client, &cancel).await;
+        tokio::time::sleep_until(question + Duration::from_secs(1)).await;
+        assert_pausing(&mut monitor, &client).await;
+        tokio::time::sleep_until(question + Duration::from_secs(2)).await;
+        let sample = monitor.poll(&client, &cancel).await;
+        assert_eq!(sample.state, Some(TransportState::Playing));
+    });
     fixture.join();
 }

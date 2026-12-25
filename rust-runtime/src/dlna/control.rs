@@ -51,6 +51,17 @@ pub enum DeliveryPolicy {
 
 const CANDIDATE_DELIVERY_LIMIT: Duration = Duration::from_secs(7);
 const RETRY_SET_PLAY_AND_BODY: Duration = Duration::from_secs(2);
+/// The standard has no number for this. A second lets a receiver read the
+/// beginning of a song and is short for people who wait for it.
+const PLAY_AGAIN_AFTER: Duration = Duration::from_secs(1);
+/// Polls of one kind in a row before they count: one lost packet or one odd
+/// answer happens on a good link too, and three polls take only some seconds.
+const POLLS_IN_A_ROW: u8 = 3;
+/// The pause doubles with each step, so this is the one of eight seconds.
+const LONGEST_PAUSE: u8 = 3;
+/// The pause counts from an answer, but the polls count from the question. A
+/// poll that is early by the travel of an answer must not wait for the next.
+const EARLY_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartResult {
@@ -497,6 +508,51 @@ impl ControlClient {
         })
     }
 
+    /// Gives the receiver the address and starts it. Returns when the Play that
+    /// worked was sent, because the receiver's time to fetch counts from there.
+    ///
+    /// Each stage is kept before anything else happens: a caller with a time
+    /// limit drops this future and still wants to know how far it came.
+    async fn set_and_play(
+        &self,
+        uri: &str,
+        metadata: &str,
+        cancel: &CancellationToken,
+        stages: &mut Vec<StageResult>,
+    ) -> Result<tokio::time::Instant, DlnaError> {
+        let offer = self.set_uri(uri, metadata, cancel).await;
+        // Metadata are optional, and some receivers stumble only over them.
+        let refused = offer
+            .result
+            .as_ref()
+            .is_err_and(|error| !metadata.is_empty() && error.metadata_retry());
+        let mut set = keep_stages(stages, offer, 1, refused);
+        if refused {
+            set = keep_stages(stages, self.set_uri(uri, "", cancel).await, 2, false);
+        }
+        set?;
+
+        let mut sent = tokio::time::Instant::now();
+        let play = self.play(cancel).await;
+        // A receiver that is still loading refuses with many codes, or does not
+        // answer at all. If it plays already, a second Play changes nothing.
+        let early = play
+            .result
+            .as_ref()
+            .is_err_and(|error| !error.is_cancelled());
+        let mut played = keep_stages(stages, play, 1, early);
+        if early {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
+                _ = tokio::time::sleep(PLAY_AGAIN_AFTER) => {}
+            }
+            sent = tokio::time::Instant::now();
+            played = keep_stages(stages, self.play(cancel).await, 2, false);
+        }
+        played.map(|()| sent)
+    }
+
     fn sample_until_get(&self, trace: diagnostics::TransitionTrace) -> tokio_util::sync::DropGuard {
         let client = self.clone();
         let cancel = CancellationToken::new();
@@ -593,59 +649,6 @@ impl ControlClient {
                 Ok(result.is_ok())
             }
         }
-    }
-
-    async fn set_and_play(
-        &self,
-        uri: &str,
-        metadata: &str,
-        cancel: &CancellationToken,
-        stages: &mut Vec<StageResult>,
-    ) -> Result<tokio::time::Instant, DlnaError> {
-        let mut setting = self.set_uri(uri, metadata, cancel).await;
-        let retry = setting
-            .result
-            .as_ref()
-            .is_err_and(DlnaError::metadata_retry);
-        if retry {
-            setting.stages[0].disposition = Disposition::Retrying;
-        }
-        let set_result = setting.result;
-        stages.extend(setting.stages);
-        if retry {
-            let mut fallback = self.set_uri(uri, "", cancel).await;
-            fallback.stages[0].attempt = 2;
-            stages.extend(fallback.stages);
-            fallback.result?;
-        } else {
-            set_result?;
-        }
-        let mut play_sent = tokio::time::Instant::now();
-        let mut playing = self.play(cancel).await;
-        let retry = playing
-            .result
-            .as_ref()
-            .is_err_and(|error| !error.is_cancelled());
-        if retry {
-            playing.stages[0].disposition = Disposition::Retrying;
-        }
-        let play_result = playing.result;
-        stages.extend(playing.stages);
-        if retry {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(DlnaError::new(ErrorCode::Cancelled)),
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-            }
-            play_sent = tokio::time::Instant::now();
-            let mut playing = self.play(cancel).await;
-            playing.stages[0].attempt = 2;
-            stages.extend(playing.stages);
-            playing.result?;
-        } else {
-            play_result?;
-        }
-        Ok(play_sent)
     }
 
     pub async fn set_uri(
@@ -851,6 +854,171 @@ impl ControlClient {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitorDecision {
+    /// The receiver said what it does. Doing nothing is an answer too.
+    Observed,
+    /// It answered, but not what was asked.
+    ProtocolFailure,
+    /// This time it did not answer.
+    TransientFailure,
+    /// It has no useful answer to this question, so it is asked only now and then.
+    Disabled,
+    /// It has not answered for several polls.
+    Disconnected,
+    Cancelled,
+}
+
+#[derive(Debug)]
+pub struct MonitorSample {
+    pub decision: MonitorDecision,
+    pub state: Option<TransportState>,
+    /// None if nothing was asked or the caller did not wait for the answer.
+    pub operation: Option<Operation<TransportState>>,
+}
+
+impl MonitorSample {
+    fn without_answer(decision: MonitorDecision) -> Self {
+        Self {
+            decision,
+            state: None,
+            operation: None,
+        }
+    }
+}
+
+/// What the last polls showed about the link to the receiver, and how many of
+/// them in a row. A poll of another kind begins a new row.
+#[derive(Clone, Copy, Debug, Default)]
+enum Link {
+    #[default]
+    Good,
+    Refusing(u8),
+    Silent(u8),
+}
+
+/// Asks a receiver what it does, and learns how well it can be asked. Whether
+/// a song or the casting is over is not decided here.
+#[derive(Clone, Debug, Default)]
+pub struct TransportMonitor {
+    link: Link,
+    /// The end of the pause, as long as the receiver is asked only now and then.
+    retry_at: Option<Instant>,
+    /// The pauses since the last good answer, counted up to the longest one.
+    retry_step: u8,
+}
+
+impl TransportMonitor {
+    pub async fn poll(
+        &mut self,
+        client: &ControlClient,
+        cancel: &CancellationToken,
+    ) -> MonitorSample {
+        if cancel.is_cancelled() {
+            return MonitorSample::without_answer(MonitorDecision::Cancelled);
+        }
+        if let Some(at) = self.retry_at {
+            if at.saturating_duration_since(Instant::now()) > EARLY_POLL {
+                return MonitorSample::without_answer(MonitorDecision::Disabled);
+            }
+            // Before the question, because the caller may drop it on its way.
+            self.pause_longer();
+        }
+        let operation = client.get_transport_info(cancel).await;
+        MonitorSample {
+            decision: self.judge(&operation.result),
+            state: operation.result.as_ref().ok().copied(),
+            operation: Some(operation),
+        }
+    }
+
+    /// The caller gave the last poll up before it returned.
+    pub(crate) fn timed_out(&mut self) -> MonitorSample {
+        self.note_silence();
+        MonitorSample::without_answer(MonitorDecision::TransientFailure)
+    }
+
+    fn judge(&mut self, answer: &Result<TransportState, DlnaError>) -> MonitorDecision {
+        match answer {
+            // A receiver with a word of its own for this state will use it again,
+            // so one such answer weighs as much as a whole row.
+            Ok(TransportState::Unknown) => self.note_refusal(POLLS_IN_A_ROW),
+            Ok(_) => {
+                *self = Self::default();
+                MonitorDecision::Observed
+            }
+            Err(error) if error.is_cancelled() => MonitorDecision::Cancelled,
+            // With a status, the head of an answer came: the receiver is there.
+            Err(error) if error.is_network() && error.http_status.is_none() => {
+                if self.note_silence() < POLLS_IN_A_ROW {
+                    MonitorDecision::TransientFailure
+                } else {
+                    MonitorDecision::Disconnected
+                }
+            }
+            Err(_) => self.note_refusal(1),
+        }
+    }
+
+    fn note_refusal(&mut self, weight: u8) -> MonitorDecision {
+        let before = match self.link {
+            Link::Refusing(polls) => polls,
+            Link::Good | Link::Silent(_) => 0,
+        };
+        let polls = before.saturating_add(weight);
+        self.link = Link::Refusing(polls);
+        if self.retry_at.is_some() {
+            self.pause();
+        } else if polls >= POLLS_IN_A_ROW {
+            self.pause_longer();
+        } else {
+            return MonitorDecision::ProtocolFailure;
+        }
+        MonitorDecision::Disabled
+    }
+
+    /// Returns for how many polls the receiver has been silent.
+    fn note_silence(&mut self) -> u8 {
+        let before = match self.link {
+            Link::Silent(polls) => polls,
+            Link::Good | Link::Refusing(_) => 0,
+        };
+        let polls = before.saturating_add(1);
+        self.link = Link::Silent(polls);
+        if self.retry_at.is_some() {
+            self.pause();
+        }
+        polls
+    }
+
+    fn pause_longer(&mut self) {
+        self.retry_step = self.retry_step.saturating_add(1).min(LONGEST_PAUSE);
+        self.pause();
+    }
+
+    /// Counts from now: a slow question must not use its own pause up.
+    fn pause(&mut self) {
+        self.retry_at = Some(Instant::now() + Duration::from_secs(1 << self.retry_step));
+    }
+}
+
+/// Adds the stages of one exchange. `again`: another attempt follows it.
+fn keep_stages<T>(
+    stages: &mut Vec<StageResult>,
+    operation: Operation<T>,
+    attempt: u8,
+    again: bool,
+) -> Result<T, DlnaError> {
+    stages.extend(operation.stages.into_iter().map(|mut stage| {
+        stage.attempt = attempt;
+        if again {
+            stage.disposition = Disposition::Retrying;
+        }
+        stage
+    }));
+    operation.result
+}
+
 fn unit(operation: Operation<String>) -> Operation<()> {
     Operation {
         result: operation.result.map(|_| ()),
@@ -877,126 +1045,6 @@ fn parsed<T>(
         result,
         stages: operation.stages,
         dropped_stages: operation.dropped_stages,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MonitorDecision {
-    Observed,
-    ProtocolFailure,
-    TransientFailure,
-    Disabled,
-    Disconnected,
-    Cancelled,
-}
-
-/// Per-worker observation bookkeeping, never playback or playlist authority.
-/// Call every two seconds; stopped/no-media observations are returned to AppState
-/// for duration-aware end-of-song handling, never treated as transport failures.
-#[derive(Clone, Debug, Default)]
-pub struct TransportMonitor {
-    retry_at: Option<Instant>,
-    retry_step: usize,
-    network_failures: u8,
-    protocol_failures: u8,
-}
-
-#[derive(Debug)]
-pub struct MonitorSample {
-    pub decision: MonitorDecision,
-    pub state: Option<TransportState>,
-    pub operation: Option<Operation<TransportState>>,
-}
-
-impl TransportMonitor {
-    const RETRY_DELAYS: [Duration; 3] = [
-        Duration::from_secs(2),
-        Duration::from_secs(4),
-        Duration::from_secs(8),
-    ];
-
-    fn schedule_probe(&mut self) {
-        self.retry_at = Some(Instant::now() + Self::RETRY_DELAYS[self.retry_step]);
-        self.retry_step = (self.retry_step + 1).min(Self::RETRY_DELAYS.len() - 1);
-    }
-
-    /// The worker's shorter RPC deadline can expire before T2 returns a sample.
-    pub(crate) fn timed_out(&mut self) -> MonitorSample {
-        self.protocol_failures = 0;
-        MonitorSample {
-            decision: MonitorDecision::TransientFailure,
-            state: None,
-            operation: None,
-        }
-    }
-
-    pub async fn poll(
-        &mut self,
-        client: &ControlClient,
-        cancel: &CancellationToken,
-    ) -> MonitorSample {
-        if let Some(retry_at) = self.retry_at {
-            if Instant::now() < retry_at {
-                return MonitorSample {
-                    decision: MonitorDecision::Disabled,
-                    state: None,
-                    operation: None,
-                };
-            }
-            // Schedule before awaiting so a timeout or an interrupted probe
-            // never bypasses the backoff.
-            self.schedule_probe();
-        }
-        let operation = client.get_transport_info(cancel).await;
-        let (state, decision) = match &operation.result {
-            Ok(TransportState::Unknown) => {
-                self.network_failures = 0;
-                if self.retry_at.is_none() {
-                    self.schedule_probe();
-                }
-                (Some(TransportState::Unknown), MonitorDecision::Disabled)
-            }
-            Ok(state) => {
-                self.retry_at = None;
-                self.retry_step = 0;
-                self.protocol_failures = 0;
-                self.network_failures = 0;
-                (Some(*state), MonitorDecision::Observed)
-            }
-            Err(error) if error.is_cancelled() => (None, MonitorDecision::Cancelled),
-            Err(error) if error.is_network() => {
-                self.protocol_failures = 0;
-                self.network_failures = self.network_failures.saturating_add(1);
-                (
-                    None,
-                    if self.network_failures >= 3 {
-                        MonitorDecision::Disconnected
-                    } else {
-                        MonitorDecision::TransientFailure
-                    },
-                )
-            }
-            Err(_) => {
-                self.network_failures = 0;
-                self.protocol_failures = self.protocol_failures.saturating_add(1);
-                if self.protocol_failures >= 3 && self.retry_at.is_none() {
-                    self.schedule_probe();
-                }
-                (
-                    None,
-                    if self.retry_at.is_some() {
-                        MonitorDecision::Disabled
-                    } else {
-                        MonitorDecision::ProtocolFailure
-                    },
-                )
-            }
-        };
-        MonitorSample {
-            decision,
-            state,
-            operation: Some(operation),
-        }
     }
 }
 

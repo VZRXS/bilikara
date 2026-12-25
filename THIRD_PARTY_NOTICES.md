@@ -456,16 +456,6 @@ Use of these services may be subject to their own terms, rate limits, access res
 - Native discovery uses `socket2` 0.6.5 (MIT OR Apache-2.0). The Windows
   self-test network profile uses `windows` 0.61.3 (MIT OR Apache-2.0).
 
-## DLNA cast HTTP transport
-
-The per-reader MPEG-TS continuity rewrite and keyframe join in
-`rust-runtime/src/dlna/cast_http/` follow Kirakara-Show (MIT, Copyright (c)
-2026 键盘Office), `apps/show_host/cast/mpeg_ts_muxer.cpp` and
-`cast_http_server.cpp`. The complete permission notice is in
-`rust-runtime/src/dlna/cast_http/NOTICE.md`. HTTP parsing, retention, file
-delivery and lifecycle are independent implementations; no Kirakara-Show
-binary is used.
-
 ## Pure K / DolphinStar authorization adaptation
 
 - Sources: bilikara-next (MIT), commit `7750dca707286e74616a7e08ed5df506b9809b6f`,

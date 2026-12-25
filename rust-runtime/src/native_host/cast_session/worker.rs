@@ -1256,7 +1256,10 @@ fn publish_error(cause: EndpointError) -> ApiError {
 fn is_local_pipeline_failure(error: &ApiError) -> bool {
     matches!(
         error.code.as_str(),
-        "cast_backend_unavailable" | "cast_prepare_failed" | "cast_publish_failed"
+        "cast_backend_unavailable"
+            | "cast_prepare_failed"
+            | "cast_publish_failed"
+            | media::UNSUPPORTED_CODEC
     )
 }
 
@@ -3679,9 +3682,9 @@ async fn play_session(
             .as_ref()
             .is_err_and(|e| e.code == "cast_live_unsupported");
         let rejected_delivery = unsupported_delivery
-            || result
-                .as_ref()
-                .is_err_and(|e| e.code == "cast_live_rejected");
+            || result.as_ref().is_err_and(|e| {
+                matches!(e.code.as_str(), "cast_live_rejected" | "cast_retry_live")
+            });
         if !cancel.is_cancelled()
             && (rejected_delivery || result.as_ref().is_err_and(is_local_pipeline_failure))
         {

@@ -3,8 +3,7 @@
 //! selection belong to T5/T6. No existing Host /media route is involved.
 //!
 //! Contract: design dlna-lessons-and-fix-plan.md §5.2/5.2b/5.5, T4 and §8.3;
-//! media-libav/CAST_MUX.md schema 2. Live joins / jumps follow Kirakara-Show,
-//! avoiding next's source-IP gate, single-consumer gate and short write timeout.
+//! media-libav/CAST_MUX.md schema 2.
 mod continuity;
 #[cfg(test)]
 #[path = "../diagnostics/loopback_http.rs"]
@@ -1271,7 +1270,8 @@ async fn serve_live(
     #[cfg(test)]
     diagnostic_fixture::limit_test_writer(writer);
     let mut cursor = live::Cursor::new();
-    let mut continuity = continuity::Continuity::new();
+    let mut numbering = continuity::Numbering::default();
+    let mut output = Vec::new();
     let mut origin = None;
     let mut clock = Duration::ZERO;
     loop {
@@ -1301,9 +1301,7 @@ async fn serve_live(
                         lag_ms,
                     );
                     writer.event(HttpStage::LiveJump, Ok(()));
-                    for packet in continuity.discontinuities() {
-                        writer.send(&packet, true).await?;
-                    }
+                    numbering.jump();
                     origin = None;
                 }
                 let start = *origin.get_or_insert_with(|| {
@@ -1316,9 +1314,9 @@ async fn serve_live(
                 // All continuations of this PES unit are pinned. Eviction or
                 // lag can only change the cursor after this complete unit.
                 for bytes in chunks {
-                    let mut bytes = bytes.to_vec();
-                    continuity.rewrite(&mut bytes);
-                    writer.send(&bytes, true).await?;
+                    output.clear();
+                    numbering.forward(&bytes, &mut output);
+                    writer.send(&output, true).await?;
                 }
                 if let Some(reader) = &writer.reader {
                     reader.complete(cursor.watermark(), jump.is_some());
