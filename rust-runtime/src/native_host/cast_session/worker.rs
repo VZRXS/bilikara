@@ -2708,7 +2708,9 @@ async fn play_session(
                 // producer. Publish it once, in the same lock that drops ownership.
                 with_app(|app| {
                     let s = &mut app.native().cast;
-                    if s.operation != id || cancel.is_cancelled() || s.handoff.retiring() || s.output_enabled {
+                    // An output retired above hands back even if the user turned
+                    // it on again meanwhile. The next start takes its position.
+                    if s.operation != id || cancel.is_cancelled() || s.handoff.retiring() || (s.output_enabled && !had_output) {
                         return Ok(());
                     }
                     let held = s.owns_playback && s.paused && !had_output;
@@ -2721,7 +2723,7 @@ async fn play_session(
                     if had_output || held {
                         s.control = None;
                     }
-                    s.control_busy = matches!(s.control, Some(Control::Probe));
+                    s.control_busy = s.output_enabled || matches!(s.control, Some(Control::Probe));
                     s.volume_host_gain = false;
                     s.observation_sequence = s.observation_sequence.saturating_add(1);
                     if had_output || (held && app.native_cast_program_matches(generation)) {
@@ -3269,10 +3271,12 @@ async fn play_session(
                             trace.record_operation(Some(connection), Some(out.id), &op);
                             if let Some(relative) = handback {
                                 poll.duration_error = Some("invalid_time");
-                                let position = out.receiver_origin + relative.as_secs_f64();
-                                poll.receiver_position_s = Some(position);
+                                let relative = relative.as_secs_f64();
+                                poll.receiver_position_s = Some(out.receiver_origin + relative);
                                 if !terminal {
-                                    handback_only = Some(position);
+                                    // The limit of an intact reply. A time past the end
+                                    // would hand the song back as finished.
+                                    handback_only = measured_position(Some(relative), out.receiver_origin, end_duration.position_limit, false, None);
                                 }
                             } else {
                                 poll.position_error = op.result.as_ref().err().map(|e| e.code.as_str());

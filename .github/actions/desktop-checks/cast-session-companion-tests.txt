@@ -67,6 +67,7 @@ native_host::cast_session::tests::endpoint::live_dps_paused_loss
 native_host::cast_session::tests::endpoint::live_dps_paused_seek_supersedes_receiver_position
 native_host::cast_session::tests::endpoint::live_dps_pending_first_reading_at_pause_keeps_host_position
 native_host::cast_session::tests::endpoint::live_dps_playing_loss
+native_host::cast_session::tests::endpoint::live_dps_position_past_the_song_end_is_not_handed_back
 native_host::cast_session::tests::endpoint::live_dps_reconnect_ignores_previous_stream_time
 native_host::cast_session::tests::endpoint::live_dps_rejoin_missing_position_keeps_advancing
 native_host::cast_session::tests::endpoint::live_dps_rejoin_zero_position_keeps_advancing
@@ -97,6 +98,7 @@ native_host::cast_session::tests::endpoint::live_silent_receiver_after_seek_hand
 native_host::cast_session::tests::endpoint::manual_connect_paused_waits_for_play
 native_host::cast_session::tests::endpoint::manual_connect_playing_starts_immediately
 native_host::cast_session::tests::endpoint::manual_next_loses_endpoint_before_live_preparation
+native_host::cast_session::tests::endpoint::output_on_again_while_the_receiver_stops_keeps_the_position
 native_host::cast_session::tests::endpoint::output_reenabled_after_listener_closed_rebinds
 native_host::cast_session::tests::endpoint::paused_auto_picture_no_encoder_holds_until_play
 native_host::cast_session::tests::endpoint::paused_auto_picture_refusal_allows_next_as_l0

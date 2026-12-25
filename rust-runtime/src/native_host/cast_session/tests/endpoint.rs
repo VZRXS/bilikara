@@ -1063,6 +1063,41 @@ fn paused_output_off_hands_back_the_seek_once_and_reopens_silently() {
 
 #[test]
 #[ignore = "real cast companion and loopback receiver"]
+fn output_on_again_while_the_receiver_stops_keeps_the_position() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    host.use_long_media();
+    let receiver = Receiver::new();
+    receiver.state.lock().unwrap().pull_timeout = Some(Duration::from_secs(60));
+    host.connect(receiver.renderer());
+    host.wait(|s| s["media_output"]["status"] == "streaming" && s["cast"]["busy"] == false);
+    receiver.state.lock().unwrap().position = 12;
+    host.wait(|s| s["cast"]["position"] == 12.0);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.actions.clear();
+        r.stop_reply_delay = Duration::from_secs(3);
+    }
+    host.post("/api/cast/output", json!({"enabled":false}))
+        .unwrap();
+    host.wait(|_| count(&receiver, "Stop") == 1);
+    receiver.state.lock().unwrap().stop_reply_delay = Duration::ZERO;
+    // A restart that was still running when the output went off ends by
+    // releasing the controls, so the switch works during this Stop.
+    with_app(|app| {
+        app.native().cast.control_busy = false;
+        Ok(())
+    })
+    .unwrap();
+    host.post("/api/cast/output", json!({"enabled":true}))
+        .unwrap();
+    streaming(&host, &receiver, 12.0);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback receiver"]
 fn paused_output_reopen_does_not_apply_an_old_seek_to_the_next_song() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()
@@ -1971,6 +2006,23 @@ fn live_dps_playing_loss() {
         r.cut_pull = true;
     }
     assert_playing_loss(&host, 13.0..=13.0);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_position_past_the_song_end_is_not_handed_back() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // A player with a broken duration can report a broken position as well.
+    let (host, receiver) = dps_start(60, false);
+    for second in [500, 502] {
+        dps_reading(&host, &receiver, second);
+    }
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    // Neither the reported time nor the end of the song at 60s.
+    assert_playing_loss(&host, 0.0..=50.0);
 }
 
 #[test]
