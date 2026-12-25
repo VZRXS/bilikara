@@ -20,7 +20,7 @@ before(async()=>{
   }
 },{timeout:300000});
 after(()=>{if(media)rmSync(media,{recursive:true,force:true});});
-async function open(t,platform,playable){
+async function open(t,platform,playable,{refusePlay=false}={}){
   const home=mkdtempSync(path.join(tmpdir(),'bilikara-output-recovery-'));let browser,host;
   t.after(async()=>{try{await browser?.close();}finally{try{await host?.close();}finally{rmSync(home,{recursive:true,force:true});}}});
   host=await RunningHost.start(alpha,home,[home,path.join(root,'static'),...(playable?[path.join(media,'video.mp4'),path.join(media,'audio.m4a'),'3']:[])],isolatedEnvironment(home),true);
@@ -44,12 +44,18 @@ async function open(t,platform,playable){
         throw Error('Unexpected display command '+command);
       },
       listen:async(name,callback)=>{if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(callback);return()=>listeners.get(name).delete(callback);},
-      postMaster:envelope=>{if(envelope.payload.scene.generation!==session.generation)throw Error('stale generation');lastMaster=Date.now();outputProbe.messages.push({generation:session.generation,at:lastMaster,paused:envelope.payload.clock.paused});},
+      postMaster:envelope=>{if(envelope.payload.scene.generation!==session.generation)throw Error('stale generation');lastMaster=Date.now();outputProbe.messages.push({generation:session.generation,at:lastMaster,paused:envelope.payload.clock.paused,cache:envelope.payload.scene.displayMetadata?.cacheStatus});},
     };
     // Exercise the desktop WebKit branch as well as the iOS Host marker.
     if(platform==='desktop')window.__TAURI__={};
     setInterval(()=>{if(session.phase==='active'&&Date.now()-lastMaster>5000){outputProbe.failures.push('outputHeartbeatLost');session={...initial(session.generation),recoveryReason:'outputHeartbeatLost'};emit();}},50);
   },platform);
+  // A browser tab that refuses sound until a real press or key reached the page.
+  if(refusePlay)await context.addInitScript(()=>{
+    let pressed=false;const play=HTMLMediaElement.prototype.play;
+    for(const name of ['click','keydown'])window.addEventListener(name,event=>{pressed=pressed||event.isTrusted;},true);
+    HTMLMediaElement.prototype.play=function(){return pressed?play.call(this):Promise.reject(new DOMException('Press the page first','NotAllowedError'));};
+  });
   await context.route('**/*',async route=>{const url=new URL(route.request().url());if(url.origin!==host.base)return route.abort();if(['/', '/index.html'].includes(url.pathname)){const response=await route.fetch();return route.fulfill({response,body:(await response.text()).replace('data-host-platform="android"',`data-host-platform="${platform}"`)});}return route.continue();});
   const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(15000);
   t.after(()=>assert.deepEqual(errors,[]));
@@ -73,7 +79,7 @@ for(const platform of ['desktop','ios']){
       assert.equal(await page.evaluate(()=>outputProbe.messages.length),stopped,'inactive output releases its timer');
     }
   });
-  test(`${platform} WebKit delayed track metadata keeps output alive and a real gesture recovers the same pair`,{skip:unavailable,timeout:60000},async t=>{
+  test(`${platform} WebKit delayed track metadata keeps output alive and the same pair starts by itself`,{skip:unavailable,timeout:60000},async t=>{
     const {page,host}=await open(t,platform,true);
     await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing');
     await page.evaluate(()=>activateLocalPresentation());
@@ -85,17 +91,16 @@ for(const platform of ['desktop','ios']){
     await requested;await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='failed');
     const before=await page.evaluate(()=>{window.failedPair={session:state.hostPlaybackSession,video:state.hostPlaybackSession.video,audio:state.hostPlaybackSession.audio};return {ready:state.hostPlaybackSession.readyCommitted,failure:state.hostPlaybackSession.failureStage};});
     assert.deepEqual(before,{ready:false,failure:'media-readiness'});
+    await page.waitForFunction(()=>outputProbe.messages.at(-1).cache==='pending',null,{timeout:5000}); // the audience shows its loading panel
     await page.waitForTimeout(3200);assert.equal(await page.evaluate(()=>state.presentationSession.phase),'active');
     assert.deepEqual(await page.evaluate(()=>outputProbe.failures),[]);
-    block=false;release();
-    await page.waitForFunction(()=>state.hostPlaybackSession.audio.readyState>=1&&state.hostPlaybackSession.video.readyState>=1&&!state.hostPlaybackSession.audio.seeking&&!state.hostPlaybackSession.video.seeking);
-    // Keep the failure visible until an actual user control requests recovery.
     assert.equal(await page.evaluate(()=>state.hostPlaybackSession.phase),'failed');
     assert.equal(await page.evaluate(()=>requestSplitPlaybackStartFromUserGesture(retiredPair.video,retiredPair.audio,'retired-gesture')),false);
     assert.equal(await page.evaluate(()=>state.hostPlaybackSession.phase),'failed','a retired control cannot admit the current program');
     assert.equal(await page.evaluate(()=>state.hostPlaybackSession.readyCommitCount),0);
-    await page.locator('#presentation-host-play').click();
+    block=false;release();
     await page.waitForFunction(()=>state.hostPlaybackSession.phase==='playing'&&state.hostPlaybackSession.audio.currentTime>.3);
+    await page.waitForFunction(()=>outputProbe.messages.at(-1).cache!=='pending',null,{timeout:5000});
     assert.equal(await page.evaluate(()=>state.hostPlaybackSession===failedPair.session&&state.hostPlaybackSession.video===failedPair.video&&state.hostPlaybackSession.audio===failedPair.audio),true);
     assert.equal(await page.evaluate(()=>state.hostPlaybackSession.readyCommitCount),1);
     assert.equal(await page.evaluate(()=>state.hostPlaybackSession.syncTimer!==null),true);
@@ -123,5 +128,55 @@ for(const platform of ['desktop','ios']){
     await page.locator('.split-playback-start-button').click();
     await page.waitForFunction(()=>state.hostPlaybackSession.phase==='playing');
     assert.deepEqual(await page.evaluate(()=>outputProbe.failures),[]);
+  });
+  test(`${platform} WebKit single screen starts a late track by itself at its position`,{skip:unavailable,timeout:60000},async t=>{
+    const {page,host}=await open(t,platform,true);
+    await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing'&&state.hostPlaybackSession.video.currentTime>1);
+    let release,held;const gate=new Promise(r=>{release=r;}),requested=new Promise(r=>{held=r;});let block=true;
+    await page.route('**/media/**/instrumental.m4a',async route=>{if(block){held();await gate;}return route.continue();});
+    const item=(await host.api('/api/state')).current_item;
+    await host.api('/api/player/audio-variant',{item_id:item.id,variant_id:'p2_instrumental',expected_item_incarnation_id:item.item_incarnation_id});
+    await requested;await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='failed');
+    await page.evaluate(()=>{const {video,audio,playbackRestore}=state.hostPlaybackSession;window.latePair={session:state.hostPlaybackSession,video,audio,at:playbackRestore.currentTime};});
+    const button=page.locator('.split-playback-start-button'),loading=page.locator('#player-frame .presentation-download-status');
+    await loading.waitFor({state:'visible'});
+    assert.equal(await button.isVisible(),false,'late media need no press');
+    assert.equal(await loading.locator('[data-download-detail]').textContent(),await page.evaluate(()=>t('player.preparingTracks')));
+    block=false;release();
+    await page.waitForFunction(()=>state.hostPlaybackSession.phase==='playing'&&state.hostPlaybackSession.video.currentTime>latePair.at+.3);
+    assert.equal(await button.isVisible(),false);
+    await loading.waitFor({state:'hidden'});
+    assert.deepEqual(await page.evaluate(()=>{const s=state.hostPlaybackSession;return {same:s===latePair.session&&s.video===latePair.video&&s.audio===latePair.audio,commits:s.readyCommitCount,synchronizing:s.syncTimer!==null};}),
+      {same:true,commits:1,synchronizing:true});
+  });
+  test(`${platform} WebKit starts a late song that was paused at its position when it is pressed`,{skip:unavailable,timeout:60000},async t=>{
+    const {page,host}=await open(t,platform,true);
+    await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing'&&state.hostPlaybackSession.video.currentTime>1);
+    let release,held;const gate=new Promise(r=>{release=r;}),requested=new Promise(r=>{held=r;});let block=true;
+    await page.route('**/media/**/instrumental.m4a',async route=>{if(block){held();await gate;}return route.continue();});
+    const item=(await host.api('/api/state')).current_item;
+    await host.api('/api/player/audio-variant',{item_id:item.id,variant_id:'p2_instrumental',expected_item_incarnation_id:item.item_incarnation_id});
+    await requested;await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='failed');
+    await page.evaluate(()=>{const s=state.hostPlaybackSession;window.kept=s.playbackRestore.currentTime;setSplitPlaybackIntent(s.video,s.audio,false,{source:'remote-pause'});
+      window.firstPlay={};const play=HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play=function(){firstPlay[this.tagName]??=this.currentTime;return play.call(this);};});
+    block=false;release();
+    await page.waitForFunction(()=>state.hostPlaybackSession.audio.readyState>=2&&state.hostPlaybackSession.video.readyState>=2);
+    assert.equal(await page.evaluate(()=>state.hostPlaybackSession.phase),'failed','a paused song waits');
+    await page.locator('.split-playback-start-button').click();
+    await page.waitForFunction(()=>state.hostPlaybackSession.phase==='playing');
+    const {kept,firstPlay}=await page.evaluate(()=>({kept,firstPlay}));
+    assert.ok(kept>1&&Object.values(firstPlay).length===2&&Object.values(firstPlay).every(at=>Math.abs(at-kept)<.3),JSON.stringify({kept,firstPlay}));
+  });
+  test(`${platform} WebKit starts a refused song on any press of the page`,{skip:unavailable,timeout:60000},async t=>{
+    const {page}=await open(t,platform,true,{refusePlay:true});
+    await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='needs-user-gesture');
+    const button=page.locator('.split-playback-start-button');
+    await button.waitFor({state:'visible'});
+    if(platform==='desktop')await page.keyboard.press('k');
+    else await page.locator('.host-brand h1').click();
+    await page.waitForFunction(()=>state.hostPlaybackSession.phase==='playing'&&state.hostPlaybackSession.video.currentTime>.3);
+    assert.equal(await button.isVisible(),false);
+    assert.equal(await page.evaluate(()=>state.hostPlaybackSession.releaseStartPress),null,'the page listeners are gone');
   });
 }

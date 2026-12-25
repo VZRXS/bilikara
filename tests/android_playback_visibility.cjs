@@ -110,6 +110,21 @@ for(const invalidate of [f=>f.state.data.playback_generation++, f=>f.state.hostP
   f.hide(true);f.hide(false);
   assert.equal(f.video.paused,true,"Foregrounding is not a browser user gesture");
 }
+for(const recovers of [true,false]) {
+  // Media are later than the startup watchdog: the start goes on by itself
+  // while app.js says so, and a stay in the background must not end that.
+  const f=fixture();
+  f.context.splitPlaybackStartRecoversItself=session=>recovers && session===f.session && session.logicalPlayIntent;
+  f.session.phase="failed";f.session.readyCommitted=false;
+  f.state.localShouldBePlaying=false;f.video.paused=f.audio.paused=true;
+  f.hide(true);
+  assert.equal(f.session.logicalPlayIntent,false,"Nothing starts in the background");
+  assert.equal(f.api.diagnostics().resume_pending,recovers);
+  f.hide(false);
+  assert.equal(f.calls.filter(c=>c[0]==="android-foreground-resume").length,recovers?1:0,
+    "Only a start that recovers by itself goes on in the foreground");
+  assert.equal(f.session.logicalPlayIntent,recovers);
+}
 {
   const f=fixture();f.hide(true);f.listeners.pagehide();f.hide(false);
   assert.equal(f.video.paused,true,"A destroyed page cannot carry an auto-resume lease");

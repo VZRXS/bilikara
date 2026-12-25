@@ -17,6 +17,11 @@ const localPlayerSyncDiagnosticThrottleMs = 2000;
 const localPlayerSeekSettlePollMs = 50;
 const localPlayerSeekSettleMaxMs = 1400;
 const splitPlaybackStartupWatchdogMs = 3000;
+// Repeated play() calls after a start that failed without a policy refusal.
+const splitPlaybackAutomaticRetryLimit = 2;
+// An audio resume that settles takes well under a second. After this time
+// people look for a control, so the button appears while the resume goes on.
+const foregroundAudioResumePatienceMs = 1500;
 const tauriMediaSessionPositionUpdateMs = 1000;
 const playerStatusMaxSeconds = 7 * 24 * 60 * 60;
 const mediaPlayPromisesInFlight = new WeakMap();
@@ -1975,8 +1980,15 @@ function presentationOverlayModel() {
   };
 }
 
+// Late media of a mounted song use the panel of a song that is still prepared.
+// The wait ends with the failed start, also when a network output pauses the song.
+function mountedSongWaitsForMedia() {
+  return Boolean(state.hostPlaybackSession?.startWaiting) && state.localPlaybackStartState === "startup-failed";
+}
+
 function currentPresentationScene() {
   const currentItem = state.data?.current_item || null;
+  const waiting = mountedSongWaitsForMedia();
   const mountedVideo = activePrimaryVideoElement();
   const nativeOutput=state.data?.media_output?.target === "native";
   const videoUrl = nativeOutput ? state.nativeOutputPreview?.url() || "" : selectedVideoUrlForItem(currentItem)
@@ -2008,9 +2020,9 @@ function currentPresentationScene() {
       requester: String(currentItem?.requester_name || ""),
       duration: formatDurationSeconds(durationSecondsForItem(currentItem)),
       detail: String(currentItem?.owner_name || ""),
-      cacheStatus: String(currentItem?.cache_status || ""),
-      cacheDetail: hostCacheDetailTextForItem(currentItem),
-      cacheProgress: cacheProgressPercentForItem(currentItem),
+      cacheStatus: waiting ? "pending" : String(currentItem?.cache_status || ""),
+      cacheDetail: waiting ? t("player.preparingTracks") : hostCacheDetailTextForItem(currentItem),
+      cacheProgress: waiting ? null : cacheProgressPercentForItem(currentItem),
     },
     theme: state.theme,
     language: state.language,
@@ -2027,7 +2039,8 @@ function renderCurrentPresentationScene() {
   }
   renderer.renderScene(elements.playerFrame, currentPresentationScene(), {
     compact: !isPlayerPanelFullscreen(),
-    showDownloadProgress: isPlayerPanelFullscreen(),
+    // The console of dual-screen output covers the frame; the audience shows it.
+    showDownloadProgress: isPlayerPanelFullscreen() || (mountedSongWaitsForMedia() && !presentationCompositionActive()),
     manageVisibility: false,
     now: Date.now(),
   });
@@ -13970,6 +13983,10 @@ function resumeMountedPlayerAfterOverlay(itemId, generation, session) {
   session.logicalPlayIntent = true;
   state.localShouldBePlaying = true;
   if (!session.readyCommitted) {
+    // Media that became ready during a pause in the countdown send no further event.
+    if (session.phase === "failed" && !session.synchronizeStartup?.()) {
+      updateSplitPlaybackStartOverlay(video, audio);
+    }
     return true;
   }
   if (!session.initialIntentApplied) {
@@ -15085,8 +15102,8 @@ function failHostPlaybackCandidate(session, video, audio, diagnosticAction) {
     return false;
   }
   session.failureStage = "media-readiness";
-  // A Remote return keeps its position for the late readiness that resumes it.
-  if (!session.heldForReturn) session.playbackRestore = null;
+  // The late readiness that resumes this program restores its position first.
+  if (!session.heldForReturn && !splitPlaybackStartRecoversItself(session)) session.playbackRestore = null;
   clearLocalPlayerSeekState(session);
   clearLocalPlayerSyncTimer(session);
   return failSplitPlaybackStartup(video, audio, "media-readiness", {
@@ -15112,16 +15129,95 @@ function splitPlaybackPairNeedsStart(video, audio) {
   );
 }
 
+function capturedAudioSuspended(audio) {
+  return Boolean(audio?.bilikaraPitchSource
+    && ["suspended", "interrupted"].includes(state.audioContext?.state));
+}
+
+// Whether a failed start of the mounted pair goes on without a press: late media
+// start the same claimed program, a failed play() is repeated a few times.
+function splitPlaybackStartRecoversItself(session) {
+  if (!session?.synchronizeStartup || !session.logicalPlayIntent
+    || session.video?.error || session.audio?.error) {
+    return false;
+  }
+  if (session.readyCommitted) {
+    return !session.playbackRestore && !capturedAudioSuspended(session.audio)
+      && Number(session.automaticStartRetries || 0) < splitPlaybackAutomaticRetryLimit;
+  }
+  // A Host that returned from the Remote mode and was asked to play before its
+  // media arrived keeps the press.
+  return !session.heldForReturn;
+}
+
+function retryFailedSplitPlaybackStart(session, video, audio, prefix, diagnosticAction = "") {
+  // Waiting for data is not an attempt. WebKit may keep reporting only the
+  // current frame although it has buffered on.
+  const hasData = (media) => media.readyState >= 3
+    || (media.readyState >= 2 && bufferedMediaEnd(media) > Number(media.currentTime) + .1);
+  if (!session.readyCommitted || !splitPlaybackStartRecoversItself(session)
+    || !hasData(video) || !hasData(audio)) {
+    return false;
+  }
+  session.automaticStartRetries = Number(session.automaticStartRetries || 0) + 1;
+  state.localShouldBePlaying = true;
+  if (diagnosticAction) {
+    reportSplitStartupDiagnostic(video.dataset.playerItemId || "", video, audio, diagnosticAction);
+  }
+  return scheduleWebKitSplitPlaybackRetry(video, audio, { userGesture: false, prefix });
+}
+
+// A browser tab may refuse play() until the page was pressed. While it does, any
+// press or key starts playback. The pressed control runs first and keeps its effect.
+function syncPlaybackStartPress(session, video, audio, needed) {
+  if (!needed || !session?.synchronizeStartup) {
+    session?.releaseStartPress?.();
+    return;
+  }
+  if (session.releaseStartPress) return;
+  const start = (event) => {
+    const activated = navigator.userActivation
+      ? navigator.userActivation.isActive
+      : event.key !== "Escape";
+    // Enter and Space press the focused control; its own click follows.
+    const pressesControl = ["Enter", " "].includes(event.key)
+      && event.target.closest?.("a, button, input, select, summary, video");
+    if (!event.isTrusted || !activated || pressesControl
+      || !session.logicalPlayIntent || state.localAdvanceInFlight) return;
+    requestSplitPlaybackStartFromUserGesture(video, audio, "page-press-start-intent");
+  };
+  const release = () => {
+    document.removeEventListener("click", start);
+    document.removeEventListener("keydown", start);
+    if (session.releaseStartPress === release) session.releaseStartPress = null;
+  };
+  document.addEventListener("click", start);
+  document.addEventListener("keydown", start);
+  session.releaseStartPress = release;
+  session.eventCleanups.push(release);
+}
+
 function updateSplitPlaybackStartOverlay(video, audio) {
+  const session = state.hostPlaybackSession;
+  const failed = state.localPlaybackStartState === "startup-failed";
+  const recovers = failed && splitPlaybackStartRecoversItself(session);
+  // The countdown between two songs keeps the picture until it ends.
+  const waiting = recovers && !shouldHoldCurrentItemForTransition();
+  const needsPress = state.localPlaybackStartState === "needs-user-gesture"
+    || Boolean(session?.foregroundRecovery && session.foregroundRecoveryOverdue
+      && session.logicalPlayIntent && capturedAudioSuspended(audio));
+  syncPlaybackStartPress(session, video, audio, needsPress);
+  if (session && Boolean(session.startWaiting) !== waiting) {
+    session.startWaiting = waiting;
+    renderCurrentPresentationScene();
+    if (presentationCompositionActive()) publishPresentationOutputState();
+  }
   const overlay = splitPlaybackStartOverlay();
   if (!overlay) {
     return;
   }
   const button = overlay.querySelector(".split-playback-start-button");
-  const needsManualRecovery = state.localPlaybackStartState === "needs-user-gesture"
-    || state.localPlaybackStartState === "startup-failed"
-    || (state.hostPlaybackSession?.foregroundRecovery && audio?.bilikaraPitchSource
-      && ["suspended", "interrupted"].includes(state.audioContext?.state));
+  const needsManualRecovery = needsPress || (failed && !recovers);
   overlay.classList.toggle("hidden", !needsManualRecovery);
   overlay.setAttribute("aria-hidden", String(!needsManualRecovery));
   if (button) {
@@ -15198,6 +15294,7 @@ function setSplitPlaybackStartState(nextState, video, audio) {
   } else if (nextState === "starting") {
     setHostPlaybackSessionPhase(session, "starting");
   } else if (nextState === "established") {
+    session.automaticStartRetries = 0;
     const capturedOutputPlaying = audio.bilikaraAudioClock?.isOutputRunning?.()
       && (audio.ended || state.localVideoHeldForAudio);
     setHostPlaybackSessionPhase(
@@ -15291,7 +15388,13 @@ function requestSplitPlaybackStart(
   }
 
   state.localWebKitStartRetryDone = false;
+  // Late media of a song that was paused are ready already: no event follows.
+  if (!heldSession.readyCommitted && heldSession.phase === "failed" && heldSession.synchronizeStartup?.()) {
+    syncTauriMediaSessionState(video, { forcePosition: true });
+    return true;
+  }
   setSplitPlaybackStartState("pending", video, audio);
+  heldSession.startSyncTimer?.();
   startSplitPlaybackPair(video, audio, { userGesture });
   syncTauriMediaSessionState(video, { forcePosition: true });
   return true;
@@ -15397,6 +15500,8 @@ function setSplitPlaybackIntent(
     if (source) {
       reportSplitStartupDiagnostic(itemId, video, audio, source);
     }
+    updateSplitPlaybackStartOverlay(video, audio);
+    if (nextIntent && session.phase === "failed") session.synchronizeStartup?.();
     return true;
   }
   if (shouldHoldCurrentItemForTransition(itemId)) {
@@ -15438,6 +15543,7 @@ function setSplitPlaybackIntent(
     }
     setHostPlaybackSessionPhase(session, "paused");
     clearSplitPlaybackStartupWatchdog(session);
+    updateSplitPlaybackStartOverlay(video, audio);
     syncTauriMediaSessionState(video, { forcePosition: true });
     if (changedIntent) showPresentationOperationFeedback({ kind: "pause", value: "" });
     // Report the explicit pause intent now (in-flight coalescing and signature
@@ -15696,6 +15802,11 @@ function failSplitPlaybackStartup(
   if (!isActiveSplitPlayer(video, audio)) {
     return false;
   }
+  const session = state.hostPlaybackSession;
+  if (["starting", "start-retry-wait"].includes(session.phase)
+    && retryFailedSplitPlaybackStart(session, video, audio, prefix, diagnosticAction)) {
+    return true;
+  }
   pauseSplitPlaybackForStartupRecovery(video, audio);
   state.localWebKitStartRetryDone = false;
   state.localShouldBePlaying = false;
@@ -15829,10 +15940,10 @@ function startSplitPlaybackPair(video, audio, { userGesture = false } = {}) {
   // waiting for seeked does not spend the Host's user activation.
   const restore = session.playbackRestore;
   let returnSeekPending = false;
-  if (userGesture && session.heldForReturn && restore?.remoteReturn) {
+  if (userGesture && restore) {
     const program = session.playbackProgram;
-    if (restore.itemId === program.item_id && restore.itemIncarnationId === program.item_incarnation_id
-      && restore.variantId === program.selected_audio_variant_id) {
+    if (restore.itemId === program.item_id && restore.variantId === program.selected_audio_variant_id
+      && (!restore.remoteReturn || restore.itemIncarnationId === program.item_incarnation_id)) {
       const target = clampMediaTime(video, restore.currentTime);
       positionSplitPlayerForSeek(video, audio, target);
       if (Math.abs(video.currentTime - target) > localPlayerForceSyncEpsilonSeconds) {
@@ -16318,9 +16429,9 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
   const isWebKit = isWebKitPlaybackRuntime();
 
   const isAndroid = isAndroidNativePlaybackRuntime();
-  const releaseBufferedVideoHold = () => {
+  const releaseBufferedVideoHold = (owned = state.localVideoHeldForAudio) => {
     if (!isWebKit || !session.readyCommitted || !state.localShouldBePlaying
-      || !state.localVideoHeldForAudio || !video.paused || video.readyState < 2
+      || !owned || !video.paused || video.readyState < 2
       || video.seeking || audio.seeking || video.error || audio.error) return false;
     const outputRunning = audio.bilikaraAudioClock
       ? audio.bilikaraAudioClock.isOutputRunning()
@@ -16393,6 +16504,8 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     return reportAction("user-start-required");
   }
   if (state.localPlaybackStartState === "startup-failed") {
+    if (retryFailedSplitPlaybackStart(session, video, audio, "late-media")) return reportAction("startup-pending");
+    if (session.startWaiting) updateSplitPlaybackStartOverlay(video, audio);
     return reportAction("startup-failed");
   }
   if (isWebKit && state.localPlaybackStartState === "pending"
@@ -16484,7 +16597,9 @@ function syncSplitPlayer(video, audio, offsetSeconds, forceCorrection = false) {
     // that exact position has future buffered frames and output is running,
     // one generation-scoped play attempt lets the decoder resume. Keep the
     // waiting flag until readiness/actual progress independently clears it.
-    releaseBufferedVideoHold();
+    // The hold may have ended while the play() it had aborted was still pending:
+    // the pause itself remembers whose it is until the video really plays.
+    releaseBufferedVideoHold(state.localVideoHeldForAudio || video.bilikaraOwnedPause === true);
     state.localVideoDeferredRecovery = true;
     if (!isWebKit && !audio.paused) {
       audio.pause();
@@ -17675,17 +17790,20 @@ function createSplitPlayerStartupSynchronizer(video, audio, maybeRestorePlayback
       settleSplitPlayerSeek(video, audio);
       return true;
     }
-    if (!session.readyCommitted && session.heldForReturn && session.logicalPlayIntent === false
-      && !state.localShouldBePlaying && canRetryHostPlaybackReadiness(session)) {
-      // A Remote return still holds this song paused, so its late readiness
-      // needs no gesture: bind the same claimed program again, restore its
-      // position and commit it paused, which reports that position to Rust.
-      // A play intent keeps the existing gesture path instead.
+    const heldPaused = Boolean(session.heldForReturn && session.logicalPlayIntent === false
+      && !state.localShouldBePlaying);
+    if (!session.readyCommitted && session.phase === "failed"
+      && (heldPaused || splitPlaybackStartRecoversItself(session)) && canRetryHostPlaybackReadiness(session)) {
+      // Late readiness needs no gesture: bind the same claimed program again,
+      // restore its position and commit it. A Remote return that still holds
+      // this song paused commits it paused, which reports that position to
+      // Rust; its play intent keeps the existing gesture path instead.
       session.failureStage = "";
-      session.pausedReadinessRecovery = true;
+      session.pausedReadinessRecovery = heldPaused;
       setHostPlaybackSessionPhase(session, "binding");
       // The watchdog failure cleared the periodic sync; resume it as the manual retry does.
       session.startSyncTimer?.();
+      if (!heldPaused) scheduleSplitPlaybackStartupWatchdog(video, audio);
     }
     if (session.readyCommitted || session.phase !== "binding") {
       if (canRetryHostPlaybackReadiness(session)) renderPresentationHostSurface(session);
@@ -19115,6 +19233,10 @@ function renderPlayer(currentItem, playbackMode) {
       if(retained.ownershipClaimed)retained.mediaBackend.load(retained.mediaBackend.program);
       else beginHostPlaybackSessionOwnershipClaim(retained);
     }
+    // Media can have become ready while another output owned playback.
+    if (retained?.phase === "failed" && retained.synchronizeStartup && !retained.synchronizeStartup()) {
+      updateSplitPlaybackStartOverlay(retained.video, retained.audio);
+    }
     return;
   }
   const { session, video, audio } = reconciliation;
@@ -19185,6 +19307,7 @@ function renderPlayer(currentItem, playbackMode) {
     audio,
     maybeRestorePlayback,
   );
+  session.synchronizeStartup = synchronizeStartupPlayer;
   session.retryReadiness = () => {
     if (!canRetryHostPlaybackReadiness(session)) return false;
     // Late metadata must be admitted by the same claimed program. Commit its
@@ -19209,11 +19332,15 @@ function renderPlayer(currentItem, playbackMode) {
   });
 
   addMountedPlayerListener(video, "error", () => {
-    failHostPlaybackCandidate(session, video, audio, "video-error-before-readiness");
+    if (!failHostPlaybackCandidate(session, video, audio, "video-error-before-readiness")) {
+      updateSplitPlaybackStartOverlay(video, audio);
+    }
   });
 
   addMountedPlayerListener(audio, "error", () => {
-    failHostPlaybackCandidate(session, video, audio, "audio-error-before-readiness");
+    if (!failHostPlaybackCandidate(session, video, audio, "audio-error-before-readiness")) {
+      updateSplitPlaybackStartOverlay(video, audio);
+    }
   });
 
   addMountedPlayerListener(video, "play", () => {
@@ -19359,6 +19486,8 @@ function renderPlayer(currentItem, playbackMode) {
   const confirmPlayingPair = () => {
     if (session.readyCommitted && !video.paused && !audio.paused) {
       setHostPlaybackSessionPhase(session, "playing");
+      // `playing` comes before play() resolves, which then finds the start settled.
+      session.automaticStartRetries = 0;
       confirmPresentationPlaybackFeedback(session);
       if (session.heldForReturn) reportCurrentVideoStatus();
     }
@@ -26046,6 +26175,12 @@ function resumeForegroundAudioOutput(video, audio, {renew = false} = {}) {
   // A user gesture supersedes an indefinitely pending automatic resume. Its
   // old callback cannot own this newer lease, intent, or mounted media pair.
   session.foregroundRecovery = recovery;
+  session.foregroundRecoveryOverdue = false;
+  window.setTimeout(() => {
+    if (session.foregroundRecovery !== recovery || !isActiveSplitPlayer(video, audio)) return;
+    session.foregroundRecoveryOverdue = true;
+    updateSplitPlaybackStartOverlay(video, audio);
+  }, foregroundAudioResumePatienceMs);
   updateSplitPlaybackStartOverlay(video, audio);
   return true;
 }

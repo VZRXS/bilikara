@@ -53,6 +53,7 @@ test('Edge/Chromium fullscreen keeps entry quiet and restores real pointer, keyb
     const activeLocalPlayerElements=()=>({video,audio:null});
     const addMountedPlayerListener=(target,name,fn,options)=>target.addEventListener(name,fn,options);
     function setPlayerFullscreenRemotePinned(){} function renderPlayerFullscreenButton(){}
+    ${section('function mountedSongWaitsForMedia()', 'function currentPresentationScene()')}
     ${section('function renderCurrentPresentationScene()', 'function presentationSyncApi()')}
     function hideFullscreenRequestToast(){} function hidePlayerDelayOverlay(){}
     function hasLocalAdvanceDelayOverlay(){return false;} function t(key){return key;}

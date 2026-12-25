@@ -5437,6 +5437,30 @@ console.log(JSON.stringify({action, paused: video.paused, calls: video.playCalls
   assert.equal(result.blocked, true, 'a play attempt alone is not observed recovery');
 });
 
+test('WebKit video that synchronization paused resumes although its hold was dropped before play() could be asked again', async () => {
+  const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
+  // The recorded order: hold, sound catches up while the aborted play() is still
+  // pending, so the hold ends without a new attempt; then the video reports waiting.
+  for (const owned of [true, false]) {
+    const result = await fixture.run_node(`
+Object.defineProperty(globalThis, 'navigator', {value: {userAgent: 'AppleWebKit/605.1.15 Safari/605.1.15'}, configurable: true});
+const video = new FakeMedia(20.9), audio = new FakeMedia(21.9);
+mountedVideo = video; mountedAudio = audio;
+video.readyState = 2; audio.paused = false;
+video.buffered = {length: 1, start: () => 0, end: () => 60};
+state.localShouldBePlaying = true;
+if (${owned}) { video.paused = false; holdVideoForAudio(video); } else video.paused = true;
+state.localVideoHeldForAudio = false; state.localVideoPlaybackBlocked = true;
+const action = syncSplitPlayer(video, audio, 0);
+await new Promise(resolve => setTimeout(resolve, 0));
+console.log(JSON.stringify({action, paused: video.paused, calls: video.playCalls, blocked: state.localVideoPlaybackBlocked}));
+`, fixture.sync_source, fixture.startup_source);
+    assert.equal(result.action, owned ? 'wait-for-video' : 'await-native-pause-intent');
+    assert.deepEqual([result.paused, result.calls], owned ? [false, 1] : [true, 0], 'only its own pause');
+    assert.equal(result.blocked, true, 'a play attempt alone is not observed recovery');
+  }
+});
+
 test('V7 pending WebKit resume releases its owned video hold before requiring decoded startup progress', async () => {
   const fixture=Object.create(SplitPlayerSyncTest);await fixture.setUpClass();
   for(const running of [true,false]) {
@@ -5536,4 +5560,352 @@ console.log(JSON.stringify({stoppedOutput,advanced:state.localPlaybackStartState
   assert.equal(result.advanced,'established','audible captured tail and advancing frames qualify even after native source EOS');
   assert.equal(result.audioCalls,1,'completion evidence must not rewind the input');
   assert.equal(result.sourceTime,90);
+});
+
+// Start-up of a mounted pair: the production listeners of renderPlayer() on
+// fake media, a page that can be pressed, and timers the test releases itself.
+async function mountedStart() {
+  const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
+  const constant = name => Number(fixture.source.match(new RegExp(`const ${name} = (\\d+);`))[1]);
+  const support = `
+const splitPlaybackAutomaticRetryLimit = ${constant('splitPlaybackAutomaticRetryLimit')};
+const foregroundAudioResumePatienceMs = ${constant('foregroundAudioResumePatienceMs')};
+const pageListeners = new Map();
+const document = {
+  visibilityState: 'visible', documentElement: {dataset: {hostPlatform: 'desktop'}},
+  addEventListener: (name, listener) => pageListeners.set(name, listener),
+  removeEventListener: (name, listener) => { if (pageListeners.get(name) === listener) pageListeners.delete(name); },
+};
+function press(name, event = {}) {
+  pageListeners.get(name)?.({isTrusted: true, target: {closest: () => null}, ...event});
+}
+let dualScreen = false;
+function presentationCompositionActive() { return dualScreen; }
+function renderPresentationHostSurface() {}
+const waits = [];
+function renderCurrentPresentationScene() { waits.push(state.hostPlaybackSession.startWaiting); }
+const published = [];
+function publishPresentationOutputState() { published.push(state.hostPlaybackSession.startWaiting); }
+function bufferedMediaEnd() { return null; }
+const held = new Map(), nativeSetTimeout = setTimeout, nativeClearTimeout = clearTimeout;
+window.setTimeout = (callback, delay) => {
+  if (![splitPlaybackStartupWatchdogMs, foregroundAudioResumePatienceMs].includes(delay)) return nativeSetTimeout(callback, delay);
+  const token = {}; held.set(token, {callback, delay}); return token;
+};
+window.clearTimeout = token => { if (!held.delete(token)) nativeClearTimeout(token); };
+function fire(delay) {
+  const [token, {callback}] = [...held].find(([, timer]) => timer.delay === delay);
+  held.delete(token); callback();
+}
+const settled = () => new Promise(resolve => nativeSetTimeout(resolve, 0));
+async function until(ready) {
+  for (let turn = 0; turn < 300 && !ready(); turn += 1) await new Promise(resolve => nativeSetTimeout(resolve, 10));
+}
+function mount(readyState, properties = {}) {
+  effectiveOffsetSeconds = 0;
+  const video = new FakeMedia(0), audio = new FakeMedia(0), session = state.hostPlaybackSession;
+  video.readyState = audio.readyState = readyState;
+  mountedVideo = video; mountedAudio = audio;
+  mountedOverlay = {
+    hidden: true, setAttribute() {}, querySelector: () => ({removeAttribute() {}}),
+    classList: {toggle(name, force) { if (name === 'hidden') mountedOverlay.hidden = Boolean(force); }},
+  };
+  state.data.playback_program = {item_id: 'item', item_incarnation_id: 'i', selected_audio_variant_id: 'v', artifact_set_id: 'a'};
+  Object.assign(session, {video, audio, playbackProgram: state.data.playback_program, phase: 'binding', readyCommitted: false,
+    readyCommitCount: 0, initialIntentApplied: false, logicalPlayIntent: true}, properties);
+  state.localShouldBePlaying = session.logicalPlayIntent;
+  const synchronizeStartupPlayer = createSplitPlayerStartupSynchronizer(video, audio, () => false);
+  session.synchronizeStartup = synchronizeStartupPlayer;
+  const reportCurrentVideoStatus = () => {};
+${await fixture._slice('  addMountedPlayerListener(video, "error",', '  addMountedPlayerListener(video, "play",')}
+${fixture.video_recovery_event_source}
+  scheduleSplitPlaybackStartupWatchdog(video, audio);
+  return {video, audio, session};
+}
+function arrive(...media) {
+  for (const element of media) { element.readyState = 4; element.dispatchMediaEvent('canplay'); }
+}
+function view({video, audio, session}) {
+  return {phase: session.phase, commits: session.readyCommitCount, plays: [video.playCalls, audio.playCalls],
+    button: !mountedOverlay.hidden, waiting: Boolean(session.startWaiting)};
+}
+`;
+  return body => fixture.run_node(body, fixture.program_equality_source, fixture.sync_source, fixture.startup_source, support);
+}
+
+test('media that are ready only after the startup watchdog start the claimed program by themselves', async () => {
+  const run = await mountedStart();
+  const result = await run(`
+const pair = mount(0);
+fire(splitPlaybackStartupWatchdogMs);
+const late = view(pair);
+arrive(pair.video);
+const half = view(pair);
+arrive(pair.audio, pair.audio);
+await settled();
+console.log(JSON.stringify({late, half, started: view(pair), waits,
+  same: state.hostPlaybackSession.video === pair.video && state.hostPlaybackSession.audio === pair.audio}));
+`);
+  assert.deepEqual(result.late, {phase: 'failed', commits: 0, plays: [0, 0], button: false, waiting: true});
+  assert.deepEqual(result.half, result.late, 'one stream alone starts nothing');
+  assert.deepEqual(result.started, {phase: 'playing', commits: 1, plays: [1, 1], button: false, waiting: false});
+  assert.deepEqual(result.waits, [true, false], 'the loading panel comes and goes once');
+  assert.equal(result.same, true);
+});
+
+test('late media start nothing for a paused song and a returned Host', async () => {
+  const run = await mountedStart();
+  for (const [label, setup] of Object.entries({
+    paused: `mount(0, {logicalPlayIntent: false})`,
+    returned: `mount(0, {heldForReturn: true})`,
+  })) {
+    const result = await run(`
+const pair = ${setup};
+fire(splitPlaybackStartupWatchdogMs);
+arrive(pair.video, pair.audio);
+await settled();
+console.log(JSON.stringify(view(pair)));
+`);
+    assert.deepEqual(result, {phase: 'failed', commits: 0, plays: [0, 0], button: true, waiting: false}, label);
+  }
+});
+
+test('late media start by themselves on the Android Host and with dual-screen output', async () => {
+  const run = await mountedStart();
+  for (const [label, setup] of Object.entries({
+    android: `(document.documentElement.dataset.hostPlatform = 'android', mount(0))`,
+    dual: `(dualScreen = true, mount(0))`,
+  })) {
+    const result = await run(`
+const pair = ${setup};
+fire(splitPlaybackStartupWatchdogMs);
+const late = view(pair);
+arrive(pair.video, pair.audio);
+await settled();
+console.log(JSON.stringify([late, view(pair), published]));
+`);
+    assert.deepEqual([result[0].phase, result[0].button, result[0].plays], ['failed', false, [0, 0]], label);
+    assert.deepEqual(result[2], label === 'dual' ? [true, false] : [], `${label}: the audience learns when the wait begins and ends`);
+    assert.deepEqual([result[1].phase, result[1].button, result[1].plays, result[1].commits], ['playing', false, [1, 1], 1], label);
+  }
+});
+
+test('a returned Host that is still held commits late media paused', async () => {
+  const run = await mountedStart();
+  const result = await run(`
+const pair = mount(0, {heldForReturn: true, logicalPlayIntent: false});
+fire(splitPlaybackStartupWatchdogMs);
+arrive(pair.video, pair.audio);
+await settled();
+console.log(JSON.stringify(view(pair)));
+`);
+  assert.equal(result.phase, 'paused');
+  assert.deepEqual([result.commits, result.plays], [1, [0, 0]]);
+});
+
+test('a Remote play starts a paused song whose media became ready after the watchdog', async () => {
+  const run = await mountedStart();
+  const result = await run(`
+const pair = mount(0, {logicalPlayIntent: false});
+fire(splitPlaybackStartupWatchdogMs);
+arrive(pair.video, pair.audio);
+requestSplitPlaybackStart(pair.video, pair.audio, {source: 'remote-play-intent'});
+await settled();
+console.log(JSON.stringify(view(pair)));
+`);
+  assert.deepEqual(result, {phase: 'playing', commits: 1, plays: [1, 1], button: false, waiting: false});
+});
+
+test('a media error shows the start button and is not tried again', async () => {
+  const run = await mountedStart();
+  for (const whileWaiting of [false, true]) {
+    const result = await run(`
+const pair = mount(0);
+if (${whileWaiting}) fire(splitPlaybackStartupWatchdogMs);
+pair.audio.error = {code: 3};
+pair.audio.dispatchMediaEvent('error');
+const failed = view(pair);
+arrive(pair.video, pair.audio);
+await settled();
+console.log(JSON.stringify({failed, later: view(pair)}));
+`);
+    assert.deepEqual(result.failed, {phase: 'failed', commits: 0, plays: [0, 0], button: true, waiting: false});
+    assert.deepEqual(result.later, result.failed);
+  }
+});
+
+test('a start that keeps failing without a policy refusal is repeated a bounded number of times', async () => {
+  const run = await mountedStart();
+  const result = await run(`
+const pair = mount(4);
+pair.audio.play = function () { this.playCalls += 1; return Promise.reject(Object.assign(new Error('interrupted'), {name: 'AbortError'})); };
+pair.session.synchronizeStartup();
+await until(() => pair.session.phase === 'failed');
+const exhausted = view(pair);
+for (let tick = 0; tick < 5; tick += 1) syncSplitPlayer(pair.video, pair.audio, 0);
+arrive(pair.video, pair.audio);
+await new Promise(resolve => nativeSetTimeout(resolve, 120));
+console.log(JSON.stringify({exhausted, later: view(pair), limit: splitPlaybackAutomaticRetryLimit}));
+`);
+  const attempts = 1 + result.limit;
+  assert.ok(result.limit >= 1 && result.limit <= 3, 'a small number');
+  assert.deepEqual(result.exhausted, {phase: 'failed', commits: 1, plays: [attempts, attempts], button: true, waiting: false});
+  assert.deepEqual(result.later, result.exhausted, 'neither a tick nor canplay goes on after the last attempt');
+});
+
+test('a play() that still waits for data at the watchdog goes on when the data arrive', async () => {
+  const run = await mountedStart();
+  const result = await run(`
+const pair = mount(2);
+let data = false;
+for (const media of [pair.video, pair.audio]) media.play = function () {
+  this.playCalls += 1; this.paused = false;
+  return data ? Promise.resolve() : new Promise(() => {});
+};
+pair.session.synchronizeStartup();
+fire(splitPlaybackStartupWatchdogMs);
+for (let tick = 0; tick < 5; tick += 1) syncSplitPlayer(pair.video, pair.audio, 0);
+const waiting = view(pair), used = pair.session.automaticStartRetries || 0;
+data = true;
+arrive(pair.video, pair.audio);
+await until(() => pair.session.phase === 'playing');
+console.log(JSON.stringify({waiting, used, started: view(pair), left: pair.session.automaticStartRetries}));
+`);
+  assert.deepEqual(result.waiting, {phase: 'failed', commits: 1, plays: [1, 1], button: false, waiting: true});
+  assert.equal(result.used, 0, 'waiting for data uses up no attempt');
+  assert.deepEqual(result.started, {phase: 'playing', commits: 1, plays: [2, 2], button: false, waiting: false});
+  assert.equal(result.left, 0, 'a successful start restores the attempts');
+});
+
+test('a start that the playing event confirms before play() resolves restores the attempts too', async () => {
+  const run = await mountedStart();
+  const result = await run(`
+const pair = mount(4);
+for (const media of [pair.video, pair.audio]) media.play = function () {
+  this.playCalls += 1;
+  if (pair.video.playCalls === 1) return Promise.reject(Object.assign(new Error('interrupted'), {name: 'AbortError'}));
+  this.paused = false;
+  // The order of a browser: first the event, then the promise.
+  return new Promise(resolve => nativeSetTimeout(() => { this.dispatchMediaEvent('playing'); resolve(); }, 0));
+};
+pair.session.synchronizeStartup();
+await until(() => pair.session.automaticStartRetries === 1);
+const used = pair.session.automaticStartRetries;
+await until(() => pair.session.phase === 'playing');
+await settled();
+console.log(JSON.stringify({used, started: view(pair), left: pair.session.automaticStartRetries}));
+`);
+  assert.equal(result.used, 1, 'the first start failed and was repeated');
+  assert.deepEqual(result.started, {phase: 'playing', commits: 1, plays: [2, 2], button: false, waiting: false});
+  assert.equal(result.left, 0, 'a later failure has all its attempts again');
+});
+
+test('late media that arrived while the countdown was paused start at its end', async () => {
+  const run = await mountedStart();
+  const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
+  const resume = await fixture._slice('function resumeMountedPlayerAfterOverlay', 'function shouldHoldCurrentItemForTransition');
+  const result = await run(`
+const pair = mount(0);
+state.data.current_item = {id: 'item'};
+heldItemId = state.manualTransitionHoldItemId = 'item'; state.manualTransitionHoldGeneration = 1;
+function clearLocalAdvanceDelay() { heldItemId = ''; }
+${resume}
+fire(splitPlaybackStartupWatchdogMs);
+setSplitPlaybackIntent(pair.video, pair.audio, false);
+arrive(pair.video, pair.audio);
+const held = view(pair);
+// No further media event follows, and the failed start has no timer.
+resumeMountedPlayerAfterOverlay('item', 1, pair.session);
+await settled();
+console.log(JSON.stringify({held: [held.phase, held.commits, held.plays], started: view(pair)}));
+`);
+  assert.deepEqual(result.held, ['failed', 0, [0, 0]], 'the pause keeps the song from starting');
+  assert.deepEqual(result.started, {phase: 'playing', commits: 1, plays: [1, 1], button: false, waiting: false});
+});
+
+test('the loading panel ends with the failed start, also when a network output takes over', async () => {
+  const fixture = Object.create(SplitPlayerSyncTest); await fixture.setUpClass();
+  const scene = await fixture._slice('function mountedSongWaitsForMedia()', 'function currentPresentationScene()')
+    + await fixture._slice('function renderCurrentPresentationScene()', 'function presentationSyncApi()');
+  const support = `
+const drawn = [];
+function presentationRendererApi() {
+  return {renderScene: (frame, scene, options) => drawn.push([scene.displayMetadata.cacheStatus, options.showDownloadProgress])};
+}
+function currentPresentationScene() { return {displayMetadata: {cacheStatus: mountedSongWaitsForMedia() ? 'pending' : 'ready'}}; }
+function presentationCompositionActive() { return false; }
+function fullscreenElement() { return null; }
+`;
+  const result = await fixture.run_node(`
+elements.playerFrame.querySelectorAll = () => [];
+Object.assign(state.hostPlaybackSession, {phase: 'failed', startWaiting: true});
+renderCurrentPresentationScene();
+state.data.media_output = {target: 'purek'};
+holdLocalPlaybackForNetworkOutput();
+renderCurrentPresentationScene();
+console.log(JSON.stringify({drawn, phase: state.hostPlaybackSession.phase}));
+`, scene, support);
+  assert.equal(result.phase, 'paused');
+  assert.deepEqual(result.drawn, [['pending', true], ['ready', false]], 'no panel over the picture that the output left paused');
+});
+
+test('any real press of the page starts a refused song once and removes the page listeners', async () => {
+  const run = await mountedStart();
+  const result = await run(`
+const pair = mount(4);
+let allowed = false;
+for (const media of [pair.video, pair.audio]) media.play = function () {
+  this.playCalls += 1;
+  if (!allowed) return Promise.reject(Object.assign(new Error('press first'), {name: 'NotAllowedError'}));
+  this.paused = false; return Promise.resolve();
+};
+pair.session.synchronizeStartup();
+await settled();
+const refused = {...view(pair), listeners: [...pageListeners.keys()]};
+allowed = true;
+press('click', {isTrusted: false});
+press('keydown', {key: 'Escape'});
+press('keydown', {key: 'Enter', target: {closest: () => ({})}});
+state.localAdvanceInFlight = true; press('click'); state.localAdvanceInFlight = false;
+await settled();
+const ignored = view(pair);
+const second = pageListeners.get('click');
+press('click');
+second({isTrusted: true, target: {closest: () => null}});
+await settled();
+const started = {...view(pair), listeners: [...pageListeners.keys()]};
+requireSplitPlaybackUserGesture(pair.video, pair.audio, 'video-playback-blocked');
+const armed = pageListeners.size;
+setSplitPlaybackIntent(pair.video, pair.audio, false);
+const paused = {button: !mountedOverlay.hidden, listeners: pageListeners.size};
+requireSplitPlaybackUserGesture(pair.video, pair.audio, 'video-playback-blocked');
+pair.session.eventCleanups.splice(0).forEach(cleanup => cleanup());
+console.log(JSON.stringify({refused, ignored, started, armed, paused, retired: pageListeners.size}));
+`);
+  assert.deepEqual(result.refused, {phase: 'needs-user-gesture', commits: 1, plays: [1, 1], button: true, waiting: false,
+    listeners: ['click', 'keydown']});
+  assert.deepEqual(result.ignored.plays, [1, 1], 'no script, Escape, control key or Next press starts it');
+  assert.deepEqual(result.started, {phase: 'playing', commits: 1, plays: [2, 2], button: false, waiting: false, listeners: []});
+  assert.equal(result.armed, 2);
+  assert.deepEqual(result.paused, {button: false, listeners: 0}, 'an explicit pause leaves no dead button');
+  assert.equal(result.retired, 0);
+});
+
+test('a pending foreground resume shows the button only after the time a person waits', async () => {
+  const run = await mountedStart();
+  for (const settles of [true, false]) {
+    const result = await run(`
+const pair = mount(4, {readyCommitted: true, phase: 'playing'});
+for (const media of [pair.video, pair.audio]) media.paused = false;
+pair.audio.bilikaraPitchSource = {};
+let finish;
+state.audioContext = {state: 'suspended', resume: () => new Promise(resolve => { finish = resolve; })};
+resumeForegroundAudioOutput(pair.video, pair.audio);
+const pending = !mountedOverlay.hidden;
+if (${settles}) { state.audioContext.state = 'running'; finish(); await settled(); }
+fire(foregroundAudioResumePatienceMs);
+console.log(JSON.stringify({pending, overdue: !mountedOverlay.hidden, listeners: pageListeners.size}));
+`);
+    assert.deepEqual(result, {pending: false, overdue: !settles, listeners: settles ? 0 : 2});
+  }
 });
