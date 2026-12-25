@@ -25028,7 +25028,9 @@ window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-
   request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }),
   refresh: () => fetchState(),
   bindInfo: region => bindHostContextualInfo(region),
-  closeInfo: () => closeCacheAdvancedInfo() });
+  closeInfo: () => closeCacheAdvancedInfo(),
+  songDisplay: (payload, signal) => fetchHostApi("/api/stats/song-display", {
+    method: "POST", headers: clientHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(payload), signal }) });
 
 elements.historyExportButton?.addEventListener("click", (event) => {
   const point = anchorPointForEvent(event, elements.historyExportButton);

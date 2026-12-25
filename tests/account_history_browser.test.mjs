@@ -33,15 +33,22 @@ const base = {generated_at: 1793491200, from: 1790899200, to: 1793491200, timezo
 const device = range => ({...base, scope: 'device', range, totals: {plays: 15, distinct_songs: 12, sessions: 3, distinct_singers: 2, unnamed_plays: 0},
   top_songs: [{rank: 1, bvid: 'BV1234567890', title: 'Device song', cover_url: '', owner_name: 'Owner', count: 2, last_played_at: 1793300000, top_singer: 'Singer'}],
   karaoke_king: [{rank: 1, singer: 'King', count: 7, distinct_songs: 5, favorite_song: null, share: 0.6}]});
+// The refusals are those of the summary; a Remote is not told that the route exists.
+const display = {...contract.song_names, method: 'POST', path: '/api/stats/song-display',
+  errors: {stale: {status: 409, code: 'access_changed'}, invalid: {status: 400, code: 'invalid_stats_query'}, unavailable: {status: 503, code: 'account_unavailable'}}};
 const [profileA, profileB] = contract.summaries.all.profiles.map(p => p.handle);
 
 async function open(t, role, viewport, {phone = false} = {}) {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/account history '));
-  let host, browser;
+  let host, browser; const asked = [];
   t.after(async () => {
     try { await browser?.close(); }
     finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true}); } }
+    // Whatever was answered, closed or changed: no two questions within a second.
+    // They are timed where they arrive, hence the tenth.
+    const gaps = asked.slice(1).map((a, i) => a.at - asked[i].at);
+    assert.ok(gaps.every(gap => gap >= 900), `questions too close: ${gaps}`);
   });
   host = await RunningHost.start(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(), home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
   await host.api('/api/session-users/add', {name: 'Alice'});
@@ -50,10 +57,18 @@ async function open(t, role, viewport, {phone = false} = {}) {
   if (role === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
   // reply names the contract summary; gate holds it, status refuses it, patch changes it.
-  const requests = [], hold = {reply: null, gate: null, status: null, patch: null, device: null};
+  // names answers the questions for song names; without it none is known.
+  const requests = [], hold = {reply: null, gate: null, status: null, patch: null, names: null, device: null};
   await context.route('**/*', async route => {
     const url = new URL(route.request().url()), q = url.searchParams;
-    if (url.origin !== host.base || url.pathname === '/api/events') return route.abort();
+    if (url.origin !== host.base || url.pathname === '/api/events') return hold.image?.(url) ? route.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"/>'}) : route.abort();
+    if (url.pathname === display.path) {
+      const body = route.request().postDataJSON(), {access_revision, account_revision} = body;
+      asked.push({...body, at: Date.now(), method: route.request().method()});
+      const reply = await hold.names?.(body, asked.length) ?? {};
+      if (reply.status) return route.fulfill({status: reply.status, json: {ok: false, error: 'fixture', code: reply.code}}).catch(() => {});
+      return route.fulfill({json: {ok: true, data: {access_revision, account_revision, songs: [], pending: [], retry_after_ms: 0, ...reply}}}).catch(() => {});
+    }
     if (url.pathname === '/api/stats/summary') {
       requests.push(url.search);
       if (!q.get('scope')) return route.fulfill({json: {ok: true, data: {...device(q.get('range')), ...hold.device}}}).catch(() => {});
@@ -86,7 +101,7 @@ async function open(t, role, viewport, {phone = false} = {}) {
     await page.locator('[data-android-workspace="history"]').click();
   } else await page.locator(role === 'host' ? '#work-rail-history' : '#history-view-button').click();
   t.after(() => assert.deepEqual(errors, []));
-  return {page, requests, hold, panel: page.locator('#play-stats'), entry: page.locator('#history-stats-button')};
+  return {page, requests, asked, hold, panel: page.locator('#play-stats'), entry: page.locator('#history-stats-button')};
 }
 // Commit a snapshot the way both clients do: report it, then store it.
 const commit = (page, history) => page.evaluate(history => {
@@ -726,6 +741,257 @@ test('one of a kind is singular in English, and the period stays in one piece', 
     }
     hold.patch = null;
   }
+});
+
+const [SONG, OTHER] = display.request.bvids, COVER = display.replies.partial.songs[0].cover_url;
+const named = (bvid, title, more = {}) => ({bvid, title, owner_name: '', cover_url: '', ...more});
+// The most sung song has no name, the runner-up neither; a favourite and the late song repeat them.
+const nameless = data => {
+  for (const song of [...data.top_songs, ...data.karaoke_king.map(row => row.favorite_song)]) { song.title = ''; if (song.owner_name) song.owner_name = ''; }
+  data.night_owl = {singer: 'A', latest_at: 1793491200, latest_local_time: '02:10', night_minutes: 1570, late_night_count: 1, song: {bvid: OTHER, title: ''}};
+};
+const texts = panel => panel.evaluate(el => [...el.querySelectorAll('.song-title, .runners .tt, .t-song .v, .king-fav, .night-song')].map(n => n.textContent));
+
+test('names and a cover replace BV ids in place, asked for as the Host says', {skip, timeout: 90000}, async t => {
+  // WebKit has no scroll anchoring of its own.
+  for (const [viewport, options, anchored = true] of [[DESKTOP, {}], [DESKTOP, {}, false], [PHONE, {phone: true}, false]]) {
+    const {page, panel, entry, hold, asked, requests} = await open(t, 'host', viewport, options), phone = Boolean(options.phone);
+    if (!anchored) await page.addStyleTag({content: '#play-stats * { overflow-anchor: none; }'});
+    hold.patch = nameless; hold.image = url => url.href === COVER;
+    let first; const held = new Promise(resolve => { first = resolve; });
+    hold.names = async (body, n) => n === 1 ? (await held, {songs: [named(SONG, 'A long first name that takes the second line of its card <b>&', {owner_name: 'Uploader', cover_url: COVER})], pending: [OTHER], retry_after_ms: 1500})
+      : n === 2 ? {pending: [OTHER], retry_after_ms: 1} : {songs: [named(OTHER, 'Second')]};
+    await commit(page, state('ready')); await entry.click(); await plays(page, 3);
+    await waitFor(() => asked.length === 1, 'the first question');
+    // The cards are complete before any name, and the covered song is asked for first.
+    assert.ok((await texts(panel)).every(text => text.includes(SONG) || text.includes(OTHER)), String(await texts(panel)));
+    const {at, method, ...body} = asked[0];
+    assert.deepEqual([method, body], [display.method, display.request]);
+    // The reader stands in a later card; nothing there moves and no node is replaced.
+    await panel.evaluate((el, phone) => {
+      window.kept = [...el.querySelectorAll('.sc, .song-title, .cover svg, [data-to]')];
+      const card = el.querySelector('.sc--king');
+      if (phone) { el.querySelector(`[data-go="${[...card.parentElement.children].indexOf(card)}"]`).click(); card.querySelector('.sc-inner').scrollTop = 40; }
+      else el.querySelector('.stats-body').scrollTop = card.offsetTop - el.querySelector('.sc').offsetTop + 60;
+    }, phone);
+    await page.waitForTimeout(400);
+    const mark = phone ? '.sc--king .sc-inner' : '.sc--king .king-name';
+    const where = () => panel.evaluate((el, [mark, phone]) => phone ? [el.querySelector(mark).scrollTop, el.querySelector('.is-active').dataset.card] : [Math.round(el.querySelector(mark).getBoundingClientRect().top)], [mark, phone]);
+    const before = await where();
+    first(); await panel.locator('.cover img').waitFor({state: 'attached'}); await page.waitForTimeout(100);
+    assert.deepEqual(await where(), before);
+    assert.ok((await panel.locator('.song-title').textContent()).endsWith('<b>&'), 'a name is text');
+    assert.equal(await panel.locator('.owner').textContent(), 'UPUploader');
+    assert.equal(await panel.locator('.cover img').getAttribute('referrerpolicy'), 'no-referrer');
+    assert.ok((await panel.locator('.night-song').textContent()).includes(OTHER), 'the open one waits');
+    await panel.locator('.night-song').getByText('Second').waitFor({state: 'attached'});
+    assert.deepEqual(asked.map(a => a.bvids), [[SONG, OTHER], [OTHER], [OTHER]]);
+    assert.ok(asked[1].at - asked[0].at >= 1500 && asked[2].at - asked[1].at >= 1000, 'never sooner than told, nor than a second');
+    assert.ok((await texts(panel)).every(text => !/BV0/.test(text)), String(await texts(panel)));
+    assert.deepEqual(await panel.evaluate(el => { const now = [...el.querySelectorAll('.sc, .song-title, .cover svg, [data-to]')]; return [now.length === kept.length, now.every((n, i) => n === kept[i])]; }), [true, true]);
+    await page.waitForTimeout(1300);
+    assert.deepEqual([asked.length, requests.length], [3, 1], 'and then it is over');
+    // Another language keeps the names that were found.
+    await page.evaluate(() => setLanguage('en')); await page.waitForTimeout(100);
+    assert.ok((await texts(panel)).every(text => !/BV0/.test(text)));
+  }
+});
+
+test('a name nobody has is asked for once, and a broken cover gives its place back', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked} = await open(t, 'host', DESKTOP);
+  hold.patch = nameless;
+  hold.names = () => ({songs: [named(SONG, '', {owner_name: 'Nobody'}), named('BV1234567890', 'Not asked for')], pending: ['BV1234567890'], retry_after_ms: 1});
+  await commit(page, state('ready')); await entry.click(); await plays(page, 3);
+  await waitFor(() => asked.length === 1, 'one question'); await page.waitForTimeout(1300);
+  assert.ok((await texts(panel)).every(text => /BV000000000[12]/.test(text)));
+  // Not for another period either, but a sheet that is opened again may ask.
+  await panel.locator('[data-range="30d"]').click(); await plays(page, 2); await page.waitForTimeout(300);
+  assert.equal(asked.length, 1);
+  await shut(panel);
+  hold.names = () => ({songs: [named(SONG, 'Name', {cover_url: COVER})]});
+  await entry.click(); await plays(page, 3);
+  await panel.locator('.song-title').getByText('Name').waitFor();
+  await panel.locator('.cover img').waitFor({state: 'detached'});
+  assert.equal(await panel.locator('.cover svg').count(), 1);
+  assert.equal(await panel.locator('.owner').count(), 0, 'no empty uploader');
+});
+
+test('a title that reads like its BV id is a name, and only the open song is asked about again', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked} = await open(t, 'host', DESKTOP);
+  hold.patch = nameless;
+  hold.names = (body, n) => n === 1 ? {songs: [named(SONG, SONG, {owner_name: 'Uploader'})], pending: [OTHER], retry_after_ms: 1200} : {songs: [named(OTHER, OTHER)]};
+  await commit(page, state('ready')); await entry.click(); await plays(page, 3);
+  await panel.locator('.owner').getByText('Uploader').waitFor();
+  await waitFor(() => asked.length === 2, 'the open song'); await page.waitForTimeout(1500);
+  assert.deepEqual(asked.map(a => a.bvids), [[SONG, OTHER], [OTHER]]);
+  assert.ok(asked[1].at - asked[0].at >= 1200, String(asked[1].at - asked[0].at));
+  // Neither does the same title in the records themselves raise a question.
+  await shut(panel); hold.patch = data => { for (const song of [data.top_songs[0], data.karaoke_king[0].favorite_song]) song.title = song.bvid; for (const song of [data.top_songs[1], data.karaoke_king[1]?.favorite_song]) if (song) song.title = song.bvid; };
+  await entry.click(); await plays(page, 3); await page.waitForTimeout(500);
+  assert.equal(asked.length, 2);
+});
+
+test('late names reach no other account, filter or sheet, and refusals end the questions', {skip, timeout: 90000}, async t => {
+  const {page, panel, entry, hold, asked, requests} = await open(t, 'host', DESKTOP);
+  hold.patch = nameless;
+  let release;
+  const late = () => { hold.names = () => new Promise(resolve => { release = () => resolve({songs: [named(SONG, 'LATE'), named(OTHER, 'LATE')]}); }); };
+  const begin = async () => { const n = asked.length; late(); await entry.click(); await plays(page, 3); await waitFor(() => asked.length === n + 1, 'a question'); };
+  await page.evaluate(() => { window.late = 0; new MutationObserver(() => { if (document.querySelector('#play-stats')?.textContent.includes('LATE')) window.late++; }).observe(document.body, {childList: true, subtree: true, characterData: true}); });
+  await commit(page, state('ready'));
+  // A closed sheet, and the same sheet opened again.
+  await begin(); await shut(panel); hold.names = null; await entry.click(); await plays(page, 3); release(); await page.waitForTimeout(200); await shut(panel);
+  // Another filter: its question names the filter.
+  await begin(); hold.names = null; await panel.locator('.stats-profile').selectOption(profileB); await plays(page, 1); release(); await waitFor(() => asked.at(-1).singer === profileB, 'a question for the filter'); await page.waitForTimeout(200);
+  await shut(panel);
+  // Another account.
+  await begin(); hold.names = null;
+  hold.patch = data => { nameless(data); data.access_revision = '72'; data.account_revision = 'e'.repeat(32); };
+  await commit(page, state('ready', {access_revision: '72', account_revision: 'e'.repeat(32)})); await plays(page, 3); release(); await waitFor(() => asked.at(-1).access_revision === '72', 'a question for the account'); await page.waitForTimeout(200);
+  assert.deepEqual([asked.at(-1).access_revision, asked.at(-1).account_revision], ['72', 'e'.repeat(32)]);
+  // An answer for other marks than were asked for.
+  await shut(panel); hold.patch = nameless; await commit(page, state('ready'));
+  hold.names = () => ({account_revision: 'f'.repeat(32), songs: [named(SONG, 'LATE')], pending: [OTHER], retry_after_ms: 1});
+  let n = asked.length; await entry.click(); await plays(page, 3); await page.waitForTimeout(1300);
+  assert.deepEqual([asked.length, await page.evaluate(() => late)], [n + 1, 0]);
+  await shut(panel);
+  // Outdated: the snapshot is fetched once. Broken or unknown: the BV ids stay.
+  await page.evaluate(() => { state.statePollInFlight = true; window.fetched = 0; fetchState = async () => { fetched++; return false; }; });
+  for (const [reply, fetched] of [[display.errors.stale, 1], [{status: 404, code: 'not_found'}, 1], [{pending: null}, 1]]) {
+    n = asked.length; const read = requests.length;
+    hold.names = () => reply;
+    await entry.click(); await plays(page, 3); await page.waitForTimeout(1200);
+    assert.deepEqual([asked.length, requests.length, await page.evaluate(() => window.fetched), (await view(panel)).plays], [n + 1, read + 1, fetched, '3'], JSON.stringify(reply));
+    await shut(panel);
+  }
+  // An account that is gone leaves no card. It is read again, but not asked about.
+  n = asked.length; hold.names = () => display.errors.unavailable;
+  await entry.click(); await panel.getByText(say('zh', 'stats.account.unavailable'), {exact: true}).waitFor();
+  assert.equal(await panel.locator('.sc').count(), 0);
+  await plays(page, 3); await page.waitForTimeout(300);
+  assert.equal(asked.length, n + 1);
+  // Another account in the same sheet may be asked about.
+  hold.names = null; hold.patch = data => { nameless(data); data.access_revision = '72'; data.account_revision = 'e'.repeat(32); };
+  await commit(page, state('ready', {access_revision: '72', account_revision: 'e'.repeat(32)}));
+  await waitFor(() => asked.length === n + 2, 'the next account'); assert.equal(asked.at(-1).access_revision, '72');
+  await shut(panel); hold.patch = data => { nameless(data); }; await commit(page, state('ready'));
+});
+
+test('a refused list is never sent again: the records are read once more, and only another ranking is asked about', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked, requests} = await open(t, 'host', DESKTOP);
+  const NEXT = 'BV0000000003', LATER = '6'.repeat(32);
+  await page.evaluate(() => { window.gaps = 0; new MutationObserver(() => { const el = document.querySelector('#play-stats .stats-body'); if (el?.dataset.seen && !el.querySelector('.sc')) window.gaps++; if (el?.querySelector('.sc')) el.dataset.seen = '1'; }).observe(document.body, {childList: true, subtree: true}); });
+  // The most sung song leaves the ranking; the marks stay the same.
+  hold.patch = data => { nameless(data); if (requests.length > 1) for (const song of [data.top_songs[0], data.karaoke_king[0].favorite_song]) song.bvid = NEXT; };
+  hold.names = (body, n) => n === 1 ? display.errors.invalid : {songs: [named(NEXT, 'Present')]};
+  await commit(page, state('ready')); await entry.click(); await panel.locator('.song-title').getByText('Present').waitFor(); await page.waitForTimeout(1300);
+  assert.deepEqual([requests.length, asked.map(a => a.bvids), await page.evaluate(() => gaps)], [2, [[SONG, OTHER], [NEXT, OTHER]], 0]);
+  await shut(panel);
+  // The ranking is the same: the BV ids stay and nothing is sent again.
+  const read = requests.length, n = asked.length;
+  hold.patch = data => { nameless(data); data.account_revision = LATER; }; hold.names = () => display.errors.invalid;
+  await commit(page, state('ready', {account_revision: LATER})); await entry.click();
+  await waitFor(() => requests.length === read + 2, 'one more read'); await plays(page, 3); await page.waitForTimeout(1500);
+  assert.deepEqual([requests.length - read, asked.length - n, (await view(panel)).plays], [2, 1, '3']);
+  // Another list may be asked about. Its refusal is the second: nothing is read for it.
+  await panel.locator('[data-range="30d"]').click(); await plays(page, 2); await waitFor(() => asked.length === n + 2, 'the other list'); await page.waitForTimeout(1300);
+  assert.deepEqual([requests.length - read, asked.at(-1).range], [3, '30d']);
+  // Neither list is sent again by another opening.
+  await shut(panel); await entry.click(); await plays(page, 3); await page.waitForTimeout(1300);
+  await panel.locator('[data-range="30d"]').click(); await plays(page, 2); await page.waitForTimeout(1300);
+  assert.equal(asked.length, n + 2);
+  // Under new marks it is a new list.
+  const NEWER = '7'.repeat(32); hold.names = null; hold.patch = data => { nameless(data); data.account_revision = NEWER; };
+  await commit(page, state('ready', {account_revision: NEWER})); await waitFor(() => asked.length === n + 3, 'new records');
+});
+
+test('no answer makes the sheet repeat a settled song or hurry', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked} = await open(t, 'host', DESKTOP);
+  hold.patch = nameless; await commit(page, state('ready'));
+  const more = {songs: [named(OTHER, 'Second')]};
+  for (const [first, again] of [
+    [{songs: [named(SONG, SONG)], pending: [OTHER]}, [OTHER]],
+    [{songs: [named(SONG, 'First')], pending: [SONG, OTHER], retry_after_ms: -5}, [OTHER]],
+    [{songs: [named(SONG, 'First'), named(SONG, SONG)], pending: [OTHER, OTHER], retry_after_ms: 'soon'}, [OTHER]],
+    [{songs: [], pending: [OTHER], retry_after_ms: 1}, [OTHER]],
+    [{songs: [named(SONG, SONG), named(OTHER, OTHER)], pending: [SONG, OTHER], retry_after_ms: 1}, null],
+    [{songs: [], pending: [], retry_after_ms: 1}, null],
+  ]) {
+    const from = asked.length; hold.names = (body, n) => n === from + 1 ? first : more;
+    await entry.click(); await plays(page, 3); await waitFor(() => asked.length === from + 1, 'a question'); await page.waitForTimeout(2400);
+    assert.deepEqual(asked.slice(from).map(a => a.bvids), [[SONG, OTHER], ...(again ? [again] : [])], JSON.stringify(first));
+    await shut(panel);
+  }
+});
+
+test('a page in the background asks for no names until it is seen again', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked} = await open(t, 'host', DESKTOP);
+  await page.evaluate(() => { window.away = true; Object.defineProperty(document, 'hidden', {configurable: true, get: () => window.away}); });
+  hold.patch = nameless;
+  hold.names = (body, n) => n === 1 ? {songs: [named(SONG, 'First')], pending: [OTHER], retry_after_ms: 1} : {songs: [named(OTHER, 'Second')]};
+  await commit(page, state('ready')); await entry.click(); await plays(page, 3);
+  await page.waitForTimeout(2300); assert.equal(asked.length, 0);
+  await page.evaluate(() => { window.away = false; });
+  await panel.locator('.song-title').getByText('First').waitFor(); assert.equal(asked.length, 1);
+  await page.evaluate(() => { window.away = true; });
+  await page.waitForTimeout(2300); assert.equal(asked.length, 1);
+  await page.evaluate(() => { window.away = false; });
+  await panel.locator('.night-song').getByText('Second').waitFor(); assert.equal(asked.length, 2);
+  // Closed meanwhile: it does not wake up.
+  await shut(panel); hold.names = null; await page.evaluate(() => { window.away = true; });
+  await entry.click(); await plays(page, 3); await shut(panel); await page.evaluate(() => { window.away = false; });
+  await page.waitForTimeout(1300); assert.equal(asked.length, 2);
+});
+
+test('a refusal of earlier marks says nothing about the present ones', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked, requests} = await open(t, 'host', DESKTOP), LATER = '6'.repeat(32);
+  await page.evaluate(() => { state.statePollInFlight = true; window.fetched = 0; window.gaps = 0; fetchState = async () => { fetched++; return false; };
+    new MutationObserver(() => { if (document.querySelector('#play-stats .stats-state')) window.gaps++; }).observe(document.body, {childList: true, subtree: true}); });
+  for (const error of [display.errors.unavailable, display.errors.invalid, display.errors.stale]) {
+    let refuse; const from = asked.length, read = requests.length;
+    hold.patch = nameless;
+    hold.names = (body, n) => n === from + 1 ? new Promise(resolve => { refuse = () => resolve(error); }) : {songs: [named(SONG, 'Present')]};
+    await commit(page, state('ready')); await entry.click(); await plays(page, 3); await waitFor(() => asked.length === from + 1, 'a question');
+    await page.evaluate(() => { gaps = 0; });
+    // The song that has just ended moves the mark; its records are read a moment later.
+    hold.patch = data => { nameless(data); data.account_revision = LATER; };
+    await commit(page, state('ready', {account_revision: LATER})); refuse();
+    await panel.locator('.song-title').getByText('Present').waitFor();
+    assert.deepEqual([asked.length - from, asked.at(-1).account_revision, asked.at(-1).bvids, requests.length - read, await page.evaluate(() => [gaps, fetched])],
+      [2, LATER, [SONG, OTHER], 2, [0, 0]], error.code);
+    await shut(panel);
+  }
+});
+
+test('reading the records again shortens no waiting time', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked, requests} = await open(t, 'host', DESKTOP), NEXT = 'BV0000000003', LATER = '6'.repeat(32);
+  hold.patch = nameless;
+  hold.names = (body, n) => n === 1 ? {pending: [SONG, OTHER], retry_after_ms: 4000} : n === 2 ? {songs: [named(NEXT, 'New')]} : {songs: [named(SONG, 'First'), named(OTHER, 'Second')]};
+  const told = page.waitForResponse(/song-display/).then(response => response.finished());
+  await commit(page, state('ready')); await entry.click(); await plays(page, 3); await told; await page.waitForTimeout(150);
+  // The same songs under a new mark, and one that is new: only that one is asked about.
+  hold.patch = data => { nameless(data); data.account_revision = LATER; data.top_songs.push({...data.top_songs[1], rank: 3, bvid: NEXT, title: requests.length > 2 ? 'New' : ''}); };
+  await commit(page, state('ready', {account_revision: LATER}));
+  await panel.locator('.runners').getByText('New').waitFor(); assert.equal(requests.length, 2);
+  // Nor does opening the sheet again.
+  await shut(panel); await entry.click(); await plays(page, 3);
+  await panel.locator('.song-title').getByText('First').waitFor();
+  assert.deepEqual(asked.map(a => [a.account_revision === LATER, a.bvids]), [[false, [SONG, OTHER]], [true, [NEXT]], [true, [SONG, OTHER]]]);
+  assert.ok(asked[2].at - asked[0].at >= 4000 && asked[1].at - asked[0].at < 2000, String(asked.map(a => a.at - asked[0].at)));
+});
+
+test('a card that is nearly past grows out of sight, not into the next one', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry, hold, asked} = await open(t, 'host', DESKTOP);
+  await page.addStyleTag({content: '#play-stats * { overflow-anchor: none; }'});
+  let answer; hold.patch = nameless;
+  hold.names = () => new Promise(resolve => { answer = () => resolve({songs: [named(SONG, 'A long first name that takes the second line of its card', {owner_name: 'Uploader'})]}); });
+  await commit(page, state('ready')); await entry.click(); await plays(page, 3); await waitFor(() => asked.length === 1, 'a question');
+  // Only the lowest edge of the song's card is left.
+  const next = () => panel.evaluate(el => Math.round(el.querySelector('.sc--night').getBoundingClientRect().top - el.querySelector('.stats-body').getBoundingClientRect().top));
+  await panel.evaluate(el => { el.querySelector('.stats-body').scrollTop = el.querySelector('.sc--night').offsetTop - el.querySelector('.sc').offsetTop - 28; });
+  await page.waitForTimeout(300); const before = await next(); assert.ok(before > 12 && before < 40, String(before));
+  answer(); await panel.locator('.owner').waitFor({state: 'attached'});
+  assert.equal(await next(), before);
 });
 
 test('a Remote keeps its device report', {skip, timeout: 60000}, async t => {

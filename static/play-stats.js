@@ -94,7 +94,7 @@ function card(type, i, n, d, range, allHasPlays) {
           ${clockSVG(n.latest_local_time)}
           ${R(2, `<p class="night-user">${esc(n.singer)}</p>`)}
           <div class="big night-time rise" style="--i:3"><span class="n">${esc(n.latest_local_time)}</span></div>
-          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr("nightLateCap"))}</b><br>${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}${n.late_night_count > 0 ? "<br>" + esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)})) : ""}</p>`)}
+          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr("nightLateCap"))}</b><br><span class="night-song">${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}${n.late_night_count > 0 ? "<br>" + esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)})) : ""}</span></p>`)}
           ${few}
         </div></article>`;
     }
@@ -149,9 +149,15 @@ function cardTypes(data) {
   return [...types,"summary"];
 }
 
+// Every place of the cards that holds a song's name, alone or in a sentence.
+const NAMES = ".song-title,.runners .tt,.t-song .v,.king-fav,.night-song";
+// The songs whose names the cards show, the one with the cover first.
+const shownSongs = d => [...d.top_songs.slice(0, 3), d.karaoke_king[0]?.favorite_song, d.night_owl?.song].filter(Boolean);
+
+// songDisplay(): Host only, asks for names and covers that a summary did not have.
 // refresh(): Host only, fetches its snapshot after a read that was a step behind.
 // bindInfo(region), closeInfo(): the Host's shared help button.
-function install({t, request, workspace, modal, bindInfo, closeInfo, refresh = async () => {}}) {
+function install({t, request, workspace, modal, songDisplay, bindInfo, closeInfo, refresh = async () => {}}) {
   const entry = document.getElementById("history-stats-button");
   if (!entry) return;
   translate = t;
@@ -185,6 +191,14 @@ function install({t, request, workspace, modal, bindInfo, closeInfo, refresh = a
   // place, once per opening. arrived: it has, and a screen reader is told.
   // press: a pointer that is down on the cards.
   let follow = false, arrived = false, press = null;
+  // naming: the running question for song names. told: songs that the Host has
+  // answered for good, by a name or by none; not asked about again before the
+  // sheet is reopened or its account leaves.
+  // openNames: when a song that the Host still looks up may be asked about again.
+  // refusedNames: lists that the Host has refused; the same one is never sent again.
+  // namesFor: the access mark that these and an end of the questions belong to.
+  // askedAt: when the last question was sent, whoever it was for.
+  let naming = null, told = new Set(), openNames = new Map(), refusedNames = new Set(), namesFor = null, namesOff = false, namesReread = false, askedAt = -Infinity;
   const rangeGroup = panel.querySelector(".seg");
   let controls = null, notes = null, profileSelect = null, arrival = null, info = null;
   if (bindInfo) {
@@ -252,7 +266,7 @@ function install({t, request, workspace, modal, bindInfo, closeInfo, refresh = a
   }
   function settled() { clearTimeout(slowTimer); slowTimer = null; slow = false; }
   function forgetAccount() {
-    settled();
+    settled(); stopNaming(); told.clear();
     profiles = []; singer = "";
     if (profileSelect) { profileSelect.textContent = ""; delete profileSelect.dataset.options; }
     if (scope !== "account") return;
@@ -264,7 +278,7 @@ function install({t, request, workspace, modal, bindInfo, closeInfo, refresh = a
   }
   function resetAccount() {
     forgetAccount();
-    scope = "device"; status = ""; fallback = arrived = false; retries = 0;
+    scope = "device"; status = ""; fallback = arrived = namesOff = namesReread = false; retries = 0;
     if (notes) notes.textContent = "";
   }
   function mountAccount() {
@@ -422,7 +436,8 @@ function install({t, request, workspace, modal, bindInfo, closeInfo, refresh = a
     }
     // Sync keeps no titles. A song without a known one is named by its BV id.
     for (const song of [...next.top_songs, ...next.karaoke_king.map(row => row.favorite_song), next.night_owl?.song]) {
-      if (song && !song.title) song.title = song.bvid;
+      // A title may itself read like a BV id: what is missing is marked, not guessed.
+      if (song && !song.title) { song.title = song.bvid; song.unnamed = true; }
     }
     settled();
     data = next; status = ""; retries = 0; read = next.account_revision; dirty = false;
@@ -431,6 +446,89 @@ function install({t, request, workspace, modal, bindInfo, closeInfo, refresh = a
     // The chosen singer was deleted: the filter goes too.
     if (singer && !profiles.some(p => p.handle === singer)) { forgetAccount(); loadAccount(); return; }
     paint({again});
+    nameSongs();
+  }
+  function stopNaming() {
+    if (!naming) return;
+    clearTimeout(naming.timer); naming.controller.abort();
+    naming = null;
+  }
+  // The cards show BV ids at once; names come later, for these cards alone. One
+  // question at a time, and the Host says what is still open and when to ask.
+  function nameSongs() {
+    stopNaming();
+    const {access_revision, account_revision} = own;
+    if (namesFor !== access_revision) { namesFor = access_revision; namesOff = namesReread = false; told.clear(); openNames.clear(); refusedNames.clear(); }
+    if (namesOff) return;
+    const question = naming = {controller:new AbortController(), timer:null}, shown = data;
+    // Every answer, a refusal too, counts only for the marks it was asked with.
+    const current = () => naming === question && data === shown && panel.open && exitTimer === null && readable()
+      && own.access_revision === access_revision && own.account_revision === account_revision;
+    const ask = async () => {
+      if (!current()) return;
+      const left = [...new Set(shownSongs(shown).filter(s => s.unnamed && !told.has(s.bvid)).map(s => s.bvid))];
+      if (!left.length) return;
+      const now = performance.now(), bvids = left.filter(id => !(openNames.get(id) > now));
+      const list = JSON.stringify([account_revision, range, singer, [...bvids].sort()]);
+      if (refusedNames.has(list)) return;
+      // Nobody reads a hidden page, and no two questions are less than a second apart.
+      const wait = document.hidden ? 1000 : Math.max(askedAt + 1000, bvids.length ? 0 : Math.min(...left.map(id => openNames.get(id)))) - now;
+      if (wait > 0) { question.timer = setTimeout(ask, Math.ceil(wait)); return; }
+      askedAt = now;
+      let response = null, reply = null;
+      try {
+        response = await songDisplay({access_revision, account_revision, range, ...(singer ? {singer} : {}), bvids}, question.controller.signal);
+        reply = await response.json();
+      } catch { /* the BV ids stay */ }
+      if (!current()) return;
+      const next = reply?.data;
+      if (!response?.ok || !reply?.ok || !Array.isArray(next?.songs) || !Array.isArray(next.pending)) {
+        if (response?.status === 409) refresh().catch(() => {});
+        else if (reply?.code === "account_unavailable") { namesOff = true; refuse(response.status, reply.code); }
+        else if (response?.status === 400) {
+          // A song can leave the last 30 days without a new mark: read once more
+          // and ask only if the ranking has changed. A second refusal ends it.
+          refusedNames.add(list);
+          if (namesReread) namesOff = true;
+          else { namesReread = true; loadAccount(true); }
+        }
+        return;
+      }
+      if (next.access_revision !== access_revision || next.account_revision !== account_revision) return;
+      const text = value => typeof value === "string" ? value : "";
+      const songs = new Map(next.songs.filter(s => bvids.includes(s?.bvid) && text(s.title)).map(s => [s.bvid, s]));
+      const again = performance.now() + Math.min(3600000, Math.max(1000, Number(next.retry_after_ms) || 0));
+      for (const id of bvids) {
+        if (!songs.has(id) && next.pending.includes(id)) openNames.set(id, again); else told.add(id);
+      }
+      if (songs.size) {
+        for (const song of shownSongs(shown)) {
+          const found = songs.get(song.bvid);
+          if (found) Object.assign(song, {title:found.title, owner_name:song.owner_name || text(found.owner_name), cover_url:song.cover_url || text(found.cover_url)});
+        }
+        rename();
+      }
+      ask();
+    };
+    ask();
+  }
+  // Names, uploader and cover change where they stand. The cards, their counts,
+  // the focus and what the reader looks at stay.
+  function rename() {
+    const types = cardTypes(data), cards = document.createElement("template");
+    cards.innerHTML = types.map((type,i) => card(type,i,types.length,data,range,allHasPlays)).join("");
+    const el = body.querySelector(`.sc[data-card="${active}"]`), track = phone ? el?.querySelector(".sc-inner") : body;
+    const edge = track?.getBoundingClientRect().top;
+    // The first thing below the edge, in the next card if this one is nearly past.
+    const anchor = track?.scrollTop > 0 && [...track.querySelectorAll(".sc,h3,p,li,.big,.cover-wrap,.sum-tile,button")].find(n => n.getBoundingClientRect().top >= edge);
+    const before = anchor && anchor.getBoundingClientRect().top;
+    const old = body.querySelectorAll(NAMES), now = cards.content.querySelectorAll(NAMES);
+    if (old.length !== now.length) { paint({again:true}); return; }
+    now.forEach((n, i) => { if (old[i].textContent !== n.textContent) old[i].textContent = n.textContent; });
+    const owner = cards.content.querySelector(".owner"), image = cards.content.querySelector(".cover img");
+    if (owner && !body.querySelector(".owner")) body.querySelector(".song-title").after(owner);
+    if (image && !body.querySelector(".cover img")) body.querySelector(".cover").append(image);
+    if (anchor) track.scrollTop += anchor.getBoundingClientRect().top - before;
   }
   // Only the Host's own codes choose a state; anything else is a failed request.
   function refuse(http, code, filtered = false) {
@@ -602,6 +700,7 @@ function install({t, request, workspace, modal, bindInfo, closeInfo, refresh = a
     dirty = false;
     clearTimeout(readTimer);
     readTimer = null;
+    stopNaming();
     ++generation;
     pending?.abort();
     pending = null;
