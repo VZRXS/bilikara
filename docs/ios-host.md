@@ -284,6 +284,10 @@ has no confirmed sequence. With an older page that omits this field, the Host wa
 for a matching intent and seek position (within one second). If the page skips that
 report, the next lock can retain the last requested pause or position.
 
+On a quick relock the new worker waits up to two seconds for the previous speaker
+and the controller to return the song. This wait runs off the main thread and an
+unlock cancels it. On timeout the worker stays silent and records `return_timeout`.
+
 The page keeps both choices in its `localStorage` and repeats the first one to the
 Host after every load.
 

@@ -19,6 +19,8 @@ native_host::cast_session::tests::android_output::android_output_stop_soap_fault
 native_host::cast_session::tests::android_output::android_output_stop_timeout_preserves_room_and_local_resume
 native_host::cast_session::tests::android_output::android_purek_output_retains_registration_and_disconnect_awaits_release
 native_host::cast_session::tests::background::a_locked_phone_sings_on_and_hands_the_song_back
+native_host::cast_session::tests::background::lock_screen_relocked_during_the_return_goes_on_playing
+native_host::cast_session::tests::background::lock_screen_relocked_during_the_return_stays_paused
 native_host::cast_session::tests::endpoint::bind_failures_exhaust_retries_and_wait_for_network
 native_host::cast_session::tests::endpoint::clockless_file_loss_keeps_playing_progress
 native_host::cast_session::tests::endpoint::clockless_live_loss_keeps_playing_progress

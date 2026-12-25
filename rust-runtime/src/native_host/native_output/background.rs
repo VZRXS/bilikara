@@ -27,6 +27,7 @@ pub const BLOCK: usize = 1024;
 const DRIFT_SECONDS: f64 = 1.0;
 const LOOK: Duration = Duration::from_millis(250);
 const FEED: Duration = Duration::from_millis(20);
+const RETURN_WAIT: Duration = Duration::from_secs(2);
 /// A device that takes nothing for this long was interrupted, by a call for
 /// example. It is opened again after as long.
 const STUCK: Duration = Duration::from_secs(2);
@@ -58,7 +59,8 @@ pub(in crate::native_host) struct Background {
     speaker: OnceLock<(OpenSpeaker, HoldPage)>,
     enabled: AtomicBool,
     run: Mutex<Option<Arc<AtomicBool>>>,
-    thread: Mutex<Option<thread::JoinHandle<()>>>,
+    threads: Mutex<Vec<thread::JoinHandle<()>>>,
+    speaker_owner: Mutex<()>,
     counts: Mutex<Counts>,
 }
 impl Default for Background {
@@ -67,7 +69,8 @@ impl Default for Background {
             speaker: OnceLock::new(),
             enabled: AtomicBool::new(true),
             run: Mutex::default(),
-            thread: Mutex::default(),
+            threads: Mutex::default(),
+            speaker_owner: Mutex::default(),
             counts: Mutex::default(),
         }
     }
@@ -100,18 +103,15 @@ impl Background {
         let stop = Arc::new(AtomicBool::new(false));
         *locked(&self.run) = Some(stop.clone());
         let context = context.clone();
-        // It was told to stop. First it gives the song back.
-        let earlier = locked(&self.thread).take();
+        // Keep even a slow predecessor joinable at shutdown. A new lock
+        // must never block UIKit or start a second speaker.
+        let mut threads = locked(&self.threads);
+        threads.retain(|worker| !worker.is_finished());
         let started = thread::Builder::new()
             .name("cast-background".into())
-            .spawn(move || {
-                if let Some(earlier) = earlier {
-                    let _ = earlier.join();
-                }
-                run(&context, &stop);
-            });
+            .spawn(move || run(&context, &stop));
         match started {
-            Ok(thread) => *locked(&self.thread) = Some(thread),
+            Ok(thread) => threads.push(thread),
             Err(_) => locked(&self.counts).failure = Some("thread"),
         }
     }
@@ -121,8 +121,8 @@ impl Background {
         self.join();
     }
     pub(in crate::native_host) fn join(&self) {
-        let thread = locked(&self.thread).take();
-        if let Some(thread) = thread {
+        let threads = std::mem::take(&mut *locked(&self.threads));
+        for thread in threads {
             let _ = thread.join();
         }
     }
@@ -144,22 +144,34 @@ fn run(context: &Arc<HostContext>, stop: &Arc<AtomicBool>) {
     let background = &context.network.background;
     // After a quick unlock and lock the page has yet to get the song back, and
     // it may not play it any more: wait for that and take it over again.
-    loop {
-        let (taken, returning) = with_app(|app| {
-            Ok((
-                controller::enter_background(app),
-                controller::returning(app),
-            ))
-        })
-        .unwrap_or_default();
-        if taken {
-            break;
-        }
-        if !returning || stop.load(Ordering::Acquire) {
+    let deadline = Instant::now() + RETURN_WAIT;
+    let _owner = loop {
+        if stop.load(Ordering::Acquire) {
             return;
         }
+        if Instant::now() >= deadline {
+            background.note(|c| c.failure = Some("return_timeout"));
+            return;
+        }
+        if let Ok(owner) = background.speaker_owner.try_lock()
+            && let Ok(result) = crate::app_state::native_session::try_with_app(|app| {
+                if stop.load(Ordering::Acquire) {
+                    return Ok((false, false));
+                }
+                Ok((
+                    controller::enter_background(app),
+                    controller::returning(app),
+                ))
+            })
+        {
+            match result {
+                Ok((true, _)) => break owner,
+                Ok((false, true)) => {}
+                _ => return,
+            }
+        }
         thread::sleep(FEED);
-    }
+    };
     // Only now: what the page reports of a silenced player no longer counts.
     let hold = |on| {
         if let Some((_, page)) = background.speaker.get() {

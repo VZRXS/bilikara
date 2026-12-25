@@ -993,3 +993,96 @@ fn lock_screen_new_play_or_toggle_can_reverse_an_unreported_pause() {
         assert!(relock(), "{action}");
     }
 }
+
+#[test]
+fn lock_screen_bounds_the_wait_for_a_previous_controller() {
+    use crate::native_host::native_output::controller::leave_background;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let heard = install(&host);
+    page_plays(&host, 3., false);
+    assert!(relock());
+    // With no maintenance worker, the handoff cannot finish.
+    with_app(|app| {
+        leave_background(app);
+        Ok(())
+    })
+    .unwrap();
+    let background = &host.context.network.background;
+    background.away(&host.context);
+    background.back();
+    background.join();
+    assert!(background.report()["failure"].is_null());
+    let started = Instant::now();
+    background.away(&host.context);
+    while background.report()["failure"].is_null() && started.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    background.close();
+    assert_eq!(background.report()["failure"], "return_timeout");
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(heard.lock().unwrap().held.is_empty());
+}
+
+/// `gap`: from the unlock to the next lock. The earlier run needs up to 0.35 s
+/// to hand its song back.
+fn relock_after(gap: u64, paused: bool) {
+    let host = Host::new();
+    host.use_long_media();
+    let heard = install(&host);
+    page_plays(&host, 3.0, false);
+    start_native_controller(&host);
+    let background = &host.context.network.background;
+    background.away(&host.context);
+    until("first sound", &heard, |h| h.playing && h.frames > 0);
+    host.wait(|s| s["media_output"]["status"] == "streaming" && position(s) > 3.5);
+    if paused {
+        web_control(&host, "pause", 0.);
+        host.wait(|s| s["media_output"]["desired_playing"] == false);
+        until("silence", &heard, |h| !h.playing);
+    }
+    let before = position(&host.snapshot());
+    background.back();
+    thread::sleep(Duration::from_millis(gap));
+    background.away(&host.context);
+    if paused {
+        thread::sleep(Duration::from_millis(1200));
+        assert!(!heard.lock().unwrap().playing, "gap={gap}");
+    } else {
+        until(&format!("sound after a relock, gap={gap}"), &heard, |h| {
+            h.playing && h.held == [true, false, true]
+        });
+        host.wait(|s| s["media_output"]["status"] == "streaming");
+        let now = position(&host.snapshot());
+        assert!(
+            (before - 1.0..before + 4.0).contains(&now),
+            "{before} {now}"
+        );
+    }
+    background.close();
+    if paused {
+        assert_eq!(heard.lock().unwrap().held, [true, false], "gap={gap}");
+    }
+}
+#[test]
+#[ignore = "requires the same-build cast companion"]
+fn lock_screen_relocked_during_the_return_goes_on_playing() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for gap in [0, 120, 280, 900] {
+        relock_after(gap, false);
+    }
+}
+#[test]
+#[ignore = "requires the same-build cast companion"]
+fn lock_screen_relocked_during_the_return_stays_paused() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for gap in [0, 120, 280] {
+        relock_after(gap, true);
+    }
+}
