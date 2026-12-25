@@ -211,7 +211,7 @@ pub struct LibavMetadataProbe {
 impl LibavMetadataProbe {
     /// Load one trusted absolute companion path; never scan PATH/CWD.
     /// Missing dependencies report `Unavailable`; ABI/build failures are typed.
-    /// Failed loads are reused until the trusted artifact identity changes.
+    /// Deterministic failures are reused until the trusted artifact identity changes.
     ///
     /// # Safety
     /// The caller must trust the artifact and its dependency location. Loading
@@ -223,7 +223,7 @@ impl LibavMetadataProbe {
         // SAFETY: preserves the caller's trusted artifact precondition.
         load_cache::load(companion, || unsafe { Self::load_uncached(companion) })
     }
-    unsafe fn load_uncached(companion: &Path) -> Result<Self, ProbeError> {
+    unsafe fn load_uncached(companion: &Path) -> Result<Self, load_cache::LoadError> {
         #[cfg(test)]
         TEST_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(any(
@@ -234,17 +234,31 @@ impl LibavMetadataProbe {
             target_os = "windows"
         ))]
         {
+            #[cfg(windows)]
+            if !companion.is_absolute()
+                || !companion
+                    .metadata()
+                    .map_err(|error| load_cache::LoadError::io(load_cache::Step::Metadata, error))?
+                    .is_file()
+            {
+                return Err(load_cache::LoadError::windows(
+                    load_cache::Step::LocalPath,
+                    0,
+                ));
+            }
+            #[cfg(not(windows))]
             if !companion.is_absolute() || !companion.is_file() {
                 return Err(ProbeError::Unavailable(
                     "companion must be an existing absolute regular-file path".into(),
-                ));
+                )
+                .into());
             }
             // SAFETY: propagated trusted-artifact precondition; every symbol is
             // negotiated before probing, and the handle is owned by this value.
             let library = unsafe { wire::Library::open(companion)? };
             let abi: wire::Abi = unsafe { std::mem::transmute(library.symbol(c"bm_abi_version")?) };
             if unsafe { abi() } != wire::ABI {
-                return Err(ProbeError::NegotiationFailed(NegotiationFailure::Abi));
+                return Err(ProbeError::NegotiationFailed(NegotiationFailure::Abi).into());
             }
             let get_info: wire::GetInfo =
                 unsafe { std::mem::transmute(library.symbol(c"bm_get_info")?) };
@@ -254,7 +268,8 @@ impl LibavMetadataProbe {
             if status != 0 {
                 return Err(ProbeError::NegotiationFailed(
                     NegotiationFailure::RuntimeConfiguration,
-                ));
+                )
+                .into());
             }
             let raw = unsafe { raw.assume_init() };
             let info = convert_info(&raw)?;
@@ -292,7 +307,8 @@ impl LibavMetadataProbe {
             let _ = companion;
             Err(ProbeError::Unavailable(
                 "libav metadata loading is requires the optional Linux/Windows companion".into(),
-            ))
+            )
+            .into())
         }
     }
 

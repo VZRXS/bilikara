@@ -2553,6 +2553,10 @@ impl AppState {
             "audio":self.native_session.ear_listeners.diagnostics(self.data.as_ref().map_or(0, |data| data.session_generation)),
             "transcode":self.native_session.ear_transcode.diagnostics(),
         }});
+        #[cfg(windows)]
+        if let Some(failure) = crate::experimental_libav::load_cache::last_windows_failure() {
+            events["last_companion_load_failure"] = failure;
+        }
         // Session ends saved across Host restarts (the trace above is per
         // process); absent when this AppState has no native data directory.
         if let Some(report) = self.cast_session_ends_report() {
