@@ -629,6 +629,236 @@ pub(crate) fn resume_local(app: &mut crate::app_state::AppState) -> Result<(), A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_host::native_output::controller::{enter_background, leave_background};
+
+    fn lock_handback(paused: bool) -> (crate::app_state::AppState, Identity, u64) {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let generation = app.native_cast_input().unwrap().playback_generation;
+        // The receiver's display advanced past the last trustworthy position.
+        // Its pause never replaced the page's pre-cast play intent.
+        let cast = &mut app.native().cast;
+        cast.operation = 1;
+        cast.local_play_intent = Some((generation, "first".into(), true));
+        cast.position = 21.8;
+        cast.duration = 120.0;
+        cast.paused = true;
+        app.native_cast_observation(1, generation).unwrap();
+        app.native().cast.resume = Some(json!({"item_id":"first","playback_generation":generation,
+            "position":18.0,"is_paused":paused,"operation_id":1}));
+        resume_local(&mut app).unwrap();
+        assert_eq!(lock_position(&mut app), 21.8);
+        assert!(app.native().cast.resume_status_pending);
+        (app, host, generation)
+    }
+
+    #[test]
+    fn lock_screen_preserves_paused_handback_despite_old_play_intent() {
+        let (mut app, host, _) = lock_handback(true);
+        let seek = app.native_output_control().unwrap();
+        assert!(!enter_background(&mut app));
+        leave_background(&mut app);
+        assert!(!app.native().local_output.controller.owns_playback);
+        assert!(app.native().cast.resume_status_pending);
+        assert_eq!(app.native_output_control().unwrap(), seek);
+        assert_eq!(seek["target_seconds"], 18.0);
+        assert_eq!(seek["play_intent"], false);
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "pause");
+        paused_status(&mut app, &host, 1, 18.0);
+        assert!(!app.native().cast.resume_status_pending);
+        assert!(!enter_background(&mut app));
+    }
+
+    #[test]
+    fn lock_screen_plays_from_handback_instead_of_display_position() {
+        let (mut app, _, _) = lock_handback(false);
+        assert!(enter_background(&mut app));
+        let view = app.native_snapshot(true).unwrap();
+        assert_eq!(view["player_status"]["current_time"], 18.0);
+        assert_eq!(view["media_output"]["desired_playing"], true);
+        assert_eq!(view["cast"]["resume_pending"], false);
+        assert!(app.native_output_control().is_none());
+        leave_background(&mut app);
+        assert_eq!(lock_position(&mut app), 18.0);
+    }
+
+    fn lock_position(app: &mut crate::app_state::AppState) -> f64 {
+        app.native_snapshot(true).unwrap()["player_status"]["current_time"]
+            .as_f64()
+            .unwrap()
+    }
+
+    fn web_playing(app: &mut crate::app_state::AppState, host: &Identity, generation: u64) {
+        app.native_player_status(
+            host,
+            &json!({"item_id":"first","playback_generation":generation,
+            "status_sequence":1,"observed_phase":"playing","is_paused":false,
+            "current_time":32.0,"duration":120.0,"play_intent":true}),
+            4.0,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn lock_screen_does_not_extrapolate_a_pending_seek_from_the_web_clock() {
+        let (mut app, host, generation) = lock_handback(false);
+        web_playing(&mut app, &host, generation);
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "play");
+        assert!(app.native().cast.resume_status_pending);
+        assert!(enter_background(&mut app));
+        assert_eq!(lock_position(&mut app), 18.0);
+    }
+
+    #[test]
+    fn lock_screen_playing_handback_overrides_stale_local_pause() {
+        let (mut app, host, _) = lock_handback(false);
+        paused_status(&mut app, &host, 1, 21.8);
+        assert!(enter_background(&mut app));
+        assert_eq!(lock_position(&mut app), 18.0);
+    }
+
+    #[test]
+    fn lock_screen_keeps_an_incomplete_handback_silent() {
+        for field in ["is_paused", "position"] {
+            let (mut app, _, _) = lock_handback(false);
+            let cast = &mut app.native().cast;
+            cast.published_resume.as_mut().unwrap()[field] = Value::Null;
+            assert!(!enter_background(&mut app), "{field}");
+            assert!(app.native().cast.resume_status_pending);
+            assert!(app.native_output_control().is_some());
+        }
+    }
+
+    #[test]
+    fn lock_screen_preserves_active_retries_and_unsettled_or_paused_network_waits() {
+        for phase in [Phase::Recovering, Phase::WaitingNetwork] {
+            let (mut app, host, generation) = lock_handback(false);
+            let cast = &mut app.native().cast;
+            let now = std::time::Instant::now();
+            cast.phase = phase;
+            cast.reconnect = Some(Reconnect {
+                failure_context: cast.failure_context(now),
+                id: 1,
+                cause: "cast_receiver_unreachable".into(),
+                generation,
+                room_generation: cast.room_generation,
+                device: "tv".into(),
+                position: 18.0,
+                local_progress: None,
+                handback_position_observed: false,
+                was_paused: false,
+                attempt: 1,
+                deadline: now + WAIT_NETWORK_LIMIT,
+                wait: (phase == Phase::WaitingNetwork).then(|| WaitNetwork {
+                    wake: Arc::default(),
+                    attempts: 0,
+                    last_attempt: now,
+                    network_generation: 0,
+                    route_lan_available: None,
+                }),
+            });
+            let seek = app.native_output_control().unwrap();
+            assert!(!enter_background(&mut app));
+            assert_eq!(app.native_output_control().unwrap(), seek);
+            assert!(!app.native().local_output.controller.owns_playback);
+            let cast = &app.native().cast;
+            assert!(cast.resume_status_pending);
+            assert_eq!(cast.phase, phase);
+            assert_eq!(cast.reconnect.as_ref().unwrap().id, 1);
+            assert!(!cast.cancel.is_cancelled());
+            // A queued command still belongs to the page even without a publication.
+            app.native().cast.clear_published_resume();
+            web_playing(&mut app, &host, generation);
+            assert!(!enter_background(&mut app));
+            assert_eq!(app.native_output_control().unwrap(), seek);
+            ack_head(&mut app, &host, "seek-absolute");
+            ack_head(&mut app, &host, "play");
+            if phase == Phase::Recovering {
+                for attempt in 1..=RECONNECT_BACKOFF.len() {
+                    app.native().cast.reconnect.as_mut().unwrap().attempt = attempt;
+                    assert!(!enter_background(&mut app), "initial retry {attempt}");
+                }
+            }
+            paused_status(&mut app, &host, 2, 18.0);
+            assert!(!enter_background(&mut app));
+            // A logical play intent alone is not evidence that the page is playing.
+            app.native().cast.local_play_intent = Some((generation, "first".into(), true));
+            assert!(!enter_background(&mut app));
+            assert!(app.native().cast.reconnect.is_some());
+            assert!(!app.native().cast.cancel.is_cancelled());
+        }
+    }
+
+    #[test]
+    fn lock_screen_ignores_a_handback_for_another_item_or_generation() {
+        for field in ["item_id", "playback_generation"] {
+            let (mut app, _, generation) = lock_handback(true);
+            let cast = &mut app.native().cast;
+            let resume = cast.resume.as_mut().unwrap();
+            resume[field] = if field == "item_id" {
+                json!("previous")
+            } else {
+                json!(generation + 1)
+            };
+            cast.published_resume = Some(resume.clone());
+            assert!(enter_background(&mut app), "{field}");
+            assert_eq!(lock_position(&mut app), 21.8);
+        }
+    }
+
+    #[test]
+    fn lock_screen_uses_web_status_after_confirmation() {
+        let (mut app, host, generation) = lock_handback(true);
+        ack_head(&mut app, &host, "seek-absolute");
+        ack_head(&mut app, &host, "pause");
+        assert!(!enter_background(&mut app)); // ACK alone is not confirmation.
+        web_playing(&mut app, &host, generation);
+        assert!(!app.native().cast.resume_status_pending);
+        assert!(enter_background(&mut app));
+        assert!(lock_position(&mut app) >= 32.0);
+    }
+
+    #[test]
+    fn lock_screen_waits_for_the_users_later_control_even_after_ack() {
+        for action in ["play", "pause", "seek-absolute", "seek-relative"] {
+            let (mut app, host, generation) = lock_handback(false);
+            app.native_control(
+                &host,
+                &json!({"item_id":"first","playback_generation":generation,
+                "action":action,"target_seconds":32.0,"delta_seconds":14.0}),
+                4.0,
+            )
+            .unwrap();
+            assert!(!enter_background(&mut app), "{action}");
+            ack_head(&mut app, &host, "seek-absolute");
+            ack_head(&mut app, &host, "play");
+            assert!(!enter_background(&mut app));
+            ack_head(&mut app, &host, action);
+            assert!(!enter_background(&mut app));
+            if action == "pause" {
+                paused_status(&mut app, &host, 1, 18.0);
+                assert!(!enter_background(&mut app));
+            } else {
+                web_playing(&mut app, &host, generation);
+                assert!(enter_background(&mut app));
+                assert!(lock_position(&mut app) >= 32.0);
+            }
+        }
+    }
+
+    #[test]
+    fn lock_screen_keeps_ordinary_web_playback_and_transient_hold_behavior() {
+        let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let generation = app.native_cast_input().unwrap().playback_generation;
+        assert!(!enter_background(&mut app));
+        app.native().cast.phase = Phase::Recovering; // Historical error, no retry.
+        paused_status(&mut app, &host, 1, 21.8);
+        assert!(!enter_background(&mut app));
+        app.native().cast.local_play_intent = Some((generation, "first".into(), true));
+        assert!(enter_background(&mut app));
+        assert_eq!(lock_position(&mut app), 21.8);
+    }
 
     fn paused_handback() -> (crate::app_state::AppState, Identity, u64) {
         let (mut app, host) = crate::app_state::native_session::ear_monitor_tests::setup();

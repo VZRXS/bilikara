@@ -813,7 +813,7 @@ async fn waiting_wakes_on_network_manual_or_online_poll_and_keeps_the_original_d
     );
 }
 
-fn prepare_reconnect(
+pub(super) fn prepare_reconnect(
     id: u64,
     retry: &Reconnect,
     renderer: Option<Renderer>,
