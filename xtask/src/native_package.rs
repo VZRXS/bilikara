@@ -155,6 +155,13 @@ pub(super) fn inspect(executable: &Path, expected: &str, platform: Platform) -> 
             &format!("Missing package resource: {name}"),
         )?;
     }
+    if let Some(name) = crate::files::v08_update_mark(platform) {
+        require(
+            fs::read(root.join("vendor").join(name))
+                .is_ok_and(|bytes| bytes == crate::files::V08_UPDATE_MARK.as_bytes()),
+            "Missing the file that the v0.8 updater asks for",
+        )?;
+    }
     require(
         !root.join("static/vendor").exists(),
         "Third-party assets must share one vendor directory",

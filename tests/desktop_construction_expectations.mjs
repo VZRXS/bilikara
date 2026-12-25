@@ -68,6 +68,9 @@ export function assertInventory(expected, actual) {
   for (const [name, value] of expected) assert.deepEqual(actual.get(name), value, `product bytes/metadata/mode/link: ${name}`);
 }
 
+export const v08UpdateMark = 'This is not BBDown and bilikara does not use it. '
+  + 'The updater of bilikara v0.8 only accepts a package that has a file of this name.\n';
+
 export function expectedPackage(fixture, environment, { development, prefix, macosApp = false, compliance = false, shell = false }) {
   const records = new Map();
   const resources = macosApp ? 'Contents/Resources' : '_internal';
@@ -114,6 +117,8 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
   // DEPRECATED (v0.9): BBDown is never staged, even when one is on PATH.
   // const tool = environment.PATH.split(path.delimiter).map(p => path.join(p, `BBDown${suffix}`)).find(p => existsSync(p));
   // if (tool) { copy(tool, `${vendor}/BBDown${suffix}`); if (macosApp) link(`${resources}/vendor/BBDown`, '../../Frameworks/BBDown'); }
+  // The updater of v0.8 only asks whether a file of this name exists.
+  if (process.platform !== 'linux') text(`${resources}/vendor/BBDown${suffix}`, v08UpdateMark);
   if (process.platform === 'darwin') copy(path.join(root, `tools/aria2/macos-${arch}.json`), `${resources}/vendor/aria2-macos.json`);
   if (prefix) {
     const data = JSON.parse(readFileSync(path.join(prefix, 'bin/ffmpeg-runtime.json')));

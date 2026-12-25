@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { ConstructionFixtures, digest, root, runNative } from './desktop_construction_support.mjs';
-import { assertInventory, inventory, nativeTarget, suffix } from './desktop_construction_expectations.mjs';
+import { assertInventory, inventory, nativeTarget, suffix, v08UpdateMark } from './desktop_construction_expectations.mjs';
 
 let fixtures;
 before(async () => { fixtures = await ConstructionFixtures.create(); });
@@ -89,7 +89,9 @@ preparation('prepared inputs work for debug and explicit release; BBDown on PATH
     assert.equal(commands[0].includes('--release'), debug !== 'true');
     assert.equal(json(path.join(output, '_internal/native-desktop.json')).development, debug === 'true');
     assert.ok(existsSync(path.join(output, 'license/THIRD_PARTY_SOURCES/xtask/Cargo.toml')));
-    assert.equal(existsSync(path.join(output, `_internal/vendor/BBDown${suffix}`)), false);
+    const old = path.join(output, `_internal/vendor/BBDown${suffix}`);
+    if (process.platform === 'linux') assert.equal(existsSync(old), false);
+    else assert.equal(readFileSync(old, 'utf8'), v08UpdateMark, 'a mark for old updaters, never the tool');
   }
   // await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: 'false', BILIKARA_BBDOWN_VERSION: 'incorrect' }, [], 'does not match pinned');
   // await c.checkPreparation({ BILIKARA_LIBAV_PREFIX: prefix, TAURI_ENV_DEBUG: 'false', BILIKARA_BBDOWN_VERSION: '1.6.3',

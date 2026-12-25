@@ -1,4 +1,5 @@
 import {readCiPlatformMatrix} from '../scripts/ci_scope.mjs';
+import { v08UpdateMark } from './desktop_construction_expectations.mjs';
 import {desktopWorkflow, mobileWorkflow, desktopChecks, mobileChecks, desktopPackages, mobilePackages} from './ci_workflow_support.mjs';
 import { readSourceText } from './frontend_contract_support.mjs';
 import assert from 'node:assert/strict';
@@ -34,7 +35,8 @@ const runBash = (body, directory, env = process.env) => runNative(bash,
   ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', body], env, 20_000, directory);
 
 // DEPRECATED (v0.9): the macOS gate formerly executed the packaged BBDown
-// through its relative vendor link; it now rejects any packaged BBDown.
+// through its relative vendor link; it now rejects any packaged BBDown and
+// accepts only the text that the updater of v0.8 asks for.
 test('actual macOS backend gate requires the Host/updater and rejects a deprecated packaged BBDown', {skip: process.platform === 'win32'}, async () => {
   assert.ok(bash); const directory = ownedDirectory('macOS backend gate');
   const contents = path.join(directory, 'dist/bilikara.app/Contents');
@@ -44,13 +46,22 @@ test('actual macOS backend gate requires the Host/updater and rejects a deprecat
       const file = path.join(contents, 'MacOS', name); writeFileSync(file, '#!/bin/sh\nexit 0\n'); chmodSync(file, 0o755);
     }
     writeFileSync(path.join(contents, 'Resources/native-desktop.json'), '{}');
-    const invoke = () => runBash(script(bundle, 'Verify native backend and bundled tools on macOS'), directory);
+    const invoke = () => runBash(script(bundle, 'Verify native backend and bundled tools on macOS'), directory,
+      {...process.env, V08_UPDATE_MARK: v08UpdateMark.trimEnd()});
+    const mark = path.join(contents, 'Resources/vendor/BBDown');
+    assert.notEqual((await invoke()).status, 0, 'v0.8 could not update to a package without it');
+    writeFileSync(mark, v08UpdateMark);
     let result = await invoke(); assert.equal(result.status, 0, result.stderr);
+    writeFileSync(mark, '#!/bin/sh\nexit 0\n'); assert.notEqual((await invoke()).status, 0, 'another content');
+    writeFileSync(mark, v08UpdateMark); chmodSync(mark, 0o755); assert.notEqual((await invoke()).status, 0, 'an executable');
+    chmodSync(mark, 0o644);
     const tool = path.join(contents, 'Frameworks/BBDown');
     writeFileSync(tool, '#!/bin/sh\nexit 0\n'); chmodSync(tool, 0o755); assert.notEqual((await invoke()).status, 0);
-    symlinkSync('../../Frameworks/BBDown', path.join(contents, 'Resources/vendor/BBDown')); assert.notEqual((await invoke()).status, 0);
+    rmSync(mark); symlinkSync('../../Frameworks/BBDown', mark); assert.notEqual((await invoke()).status, 0);
     rmSync(tool); assert.notEqual((await invoke()).status, 0, 'a dangling vendor link is rejected too');
-    rmSync(path.join(contents, 'Resources/vendor/BBDown')); result = await invoke(); assert.equal(result.status, 0, result.stderr);
+    writeFileSync(path.join(contents, 'Resources/text'), v08UpdateMark); rmSync(mark); symlinkSync('../text', mark);
+    assert.notEqual((await invoke()).status, 0, 'a link to the text');
+    rmSync(mark); writeFileSync(mark, v08UpdateMark); result = await invoke(); assert.equal(result.status, 0, result.stderr);
     rmSync(path.join(contents, 'MacOS/bilikara-updater')); assert.notEqual((await invoke()).status, 0);
   } finally { rmSync(directory, {recursive: true, force: true}); }
 });
@@ -169,6 +180,9 @@ test('ordinary bundle keeps tool pins/preparation/signature/package gates withou
   includes(bundle, ['Build Windows libav libraries and companion', '--target host-tuple -- verify-native-desktop', 'Build POSIX libav libraries and companion',
     'Verify native backend and bundled tools on Windows', 'Verify native backend and bundled tools on macOS',
     'Locked aria2c metadata-only checks', 'Deprecated BBDown must not be packaged', 'bilikara_media_libav.dll', 'bilikara-desktop-host.exe', 'native-desktop.json']);
+  // Both gates compare with the text that xtask writes.
+  assert.equal(bundle.split(`V08_UPDATE_MARK: "${v08UpdateMark.trimEnd()}"\n`).length, 3);
+  assert.ok(read('xtask/src/files.rs').replace(/ \\\n/g, ' ').includes(`"${v08UpdateMark.trimEnd()}\\n"`));
   // DEPRECATED (v0.9): no active (uncommented) bundle step prepares BBDown.
   assert.ok(!bundle.split('\n').some(line => !line.trim().startsWith('#') && line.includes('prepare-bbdown')), 'BBDown preparation is retired');
   excludes(bundle, ['ilammy/msvc-dev-cmd', 'for ($attempt', 'Start-Sleep', 'scripts/prepare_bbdown_vendor.py', 'Verify clean BBDown runtime restore on Windows',

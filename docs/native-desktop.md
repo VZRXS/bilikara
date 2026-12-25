@@ -130,12 +130,13 @@ libav as unavailable until they are configured.
   requires the complete libav prefix and the macOS portability checks.
 - The Android/iOS development hook returns without staging desktop code.
 
-BBDown is not staged, required, bundled or checked. The native Host never
-discovers or runs it: a saved `bbdown` download source stays visible as
-unavailable until the user selects Rust Native or DownKyi, and selecting it
-returns 501 `bbdown_unavailable`. Its former code remains as commented
-`DEPRECATED (v0.9)` references, and only the Source Host keeps a frozen BBDown
-path. `xtask prepare-bbdown` still exists, but no build or CI job calls it.
+BBDown is not staged, required or bundled; only a text under its name remains for the
+updater of v0.8 (see [Desktop updates](#desktop-updates)). The native Host never
+discovers or runs it: a saved `bbdown` download source stays visible as unavailable
+until the user selects Rust Native or DownKyi, and selecting it returns 501
+`bbdown_unavailable`. Its former code remains as commented `DEPRECATED (v0.9)`
+references, and only the Source Host keeps a frozen BBDown path. `xtask prepare-bbdown`
+still exists, but no build or CI job calls it.
 
 ### Release build
 
@@ -486,8 +487,10 @@ offered a version does not mean its package fits: the archive needs a published
 SHA-256 and at most 1 GiB, and the matching native layout, version and architecture,
 all required resources and libav. macOS also verifies the code signature. Old
 Python/PyInstaller packages and archives containing `runtime/` data are refused.
-Installed v0.8 updaters require BBDown inside the package, so moving from v0.8 to
-v0.9 needs the manual replacement in [the upgrade guide](upgrading.md).
+The updater of v0.8 refuses a package without a file under BBDown's name in `vendor/`,
+although it never reads or runs it. The Windows and macOS packages therefore hold a
+short text under that name (`V08_UPDATE_MARK` in `xtask/src/files.rs`). Keep it as long
+as people update from v0.8 inside the app; later versions do not ask for it.
 
 Download and preparation can be cancelled until the main window commits the
 replacement through its private shell capability. The audience window, a Remote or an

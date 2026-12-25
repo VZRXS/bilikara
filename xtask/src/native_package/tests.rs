@@ -120,6 +120,13 @@ impl Fixture {
             fs::create_dir_all(assets.join(name).parent().unwrap()).unwrap();
             fs::write(assets.join(name), text).unwrap();
         }
+        if let Some(name) = crate::files::v08_update_mark(platform) {
+            fs::write(
+                assets.join("vendor").join(name),
+                crate::files::V08_UPDATE_MARK,
+            )
+            .unwrap();
+        }
         for name in [
             "LICENSE",
             "LEGAL.md",
@@ -401,6 +408,34 @@ fn forbidden_payloads_multiple_vendor_and_user_data_exemption() {
     fs::create_dir_all(&runtime).unwrap();
     fs::write(runtime.join("python.exe"), "mutable user cache").unwrap();
     windows.inspect().unwrap();
+}
+#[test]
+fn windows_and_macos_packages_keep_the_file_that_the_v08_updater_asks_for() {
+    for (os, magic, name) in [
+        ("windows", b"MZxx".as_slice(), Some("vendor/BBDown.exe")),
+        (
+            "macos",
+            b"\xcf\xfa\xed\xfe".as_slice(),
+            Some("vendor/BBDown"),
+        ),
+        ("linux", b"\x7fELF".as_slice(), None),
+    ] {
+        let platform = Platform::new(os, "x86_64").unwrap();
+        let fixture = Fixture::layout(platform, false, magic, "valid");
+        fixture.inspect().unwrap();
+        let Some(name) = name else {
+            assert!(crate::files::v08_update_mark(platform).is_none());
+            continue;
+        };
+        for change in [Some("the tool itself"), None] {
+            match change {
+                Some(bytes) => fs::write(fixture.assets.join(name), bytes).unwrap(),
+                None => fs::remove_file(fixture.assets.join(name)).unwrap(),
+            }
+            let error = fixture.inspect().unwrap_err().to_string();
+            assert!(error.contains("v0.8 updater"), "{os}: {error}");
+        }
+    }
 }
 #[test]
 fn manifest_release_identity_and_native_file_failures() {

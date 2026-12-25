@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    config::{Config, Os},
+    config::{Config, Os, Platform},
     libav, macos, tools,
 };
 use serde_json::json;
@@ -217,6 +217,9 @@ pub fn stage_resources(
     // } else if !config.development {
     //     return Err("Prepare the pinned BBDown vendor before packaging".into());
     // }
+    if let Some(name) = v08_update_mark(config.platform) {
+        fs::write(vendor.join(name), V08_UPDATE_MARK)?;
+    }
     if config.platform.os == Os::Macos {
         tools::aria2_metadata(config, &vendor)?;
     }
@@ -224,6 +227,17 @@ pub fn stage_resources(
         libav::stage(config, prefix, &layout)?;
     }
     Ok(())
+}
+
+/// The updater of v0.8 refuses a package without a file under BBDown's old name.
+/// It never runs or reads that file, so this text is enough. Without it nobody
+/// can update from v0.8 inside the app.
+pub(crate) const V08_UPDATE_MARK: &str = "This is not BBDown and bilikara does not use it. \
+The updater of bilikara v0.8 only accepts a package that has a file of this name.\n";
+
+/// v0.8 had in-app updates on Windows and macOS only.
+pub(crate) fn v08_update_mark(platform: Platform) -> Option<String> {
+    matches!(platform.os, Os::Windows | Os::Macos).then(|| platform.executable("BBDown"))
 }
 
 pub(crate) fn stage_cast_samples(root: &Path, resources: &Path) -> Result<()> {

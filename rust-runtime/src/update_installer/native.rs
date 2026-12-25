@@ -221,7 +221,8 @@ fn validate_package_contents(
         "bilikara_media_libav.dll"
     };
     // DEPRECATED (v0.9): native packages no longer carry BBDown. Installed
-    // v0.8.x installers still require it, so their updates need a manual install.
+    // v0.8.x installers still ask for a file of its name; packages hold a text
+    // there for them (V08_UPDATE_MARK in xtask/src/files.rs).
     // let tool = if platform == "macos" {
     //     "BBDown"
     // } else {

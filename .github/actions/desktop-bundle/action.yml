@@ -194,6 +194,8 @@ runs:
     - name: Verify native backend and bundled tools on Windows
       if: runner.os == 'Windows'
       shell: pwsh
+      env:
+        V08_UPDATE_MARK: "This is not BBDown and bilikara does not use it. The updater of bilikara v0.8 only accepts a package that has a file of this name."
       run: |
         $files = Get-ChildItem -Path dist/bilikara -Recurse -File
         foreach ($library in @('bilikara-desktop-host.exe', 'bilikara-updater.exe', 'native-desktop.json')) {
@@ -201,23 +203,30 @@ runs:
             throw "Packaged Rust library was not found: $library"
           }
         }
-        # DEPRECATED (v0.9): BBDown is no longer a packaged vendor tool.
-        if ($files | Where-Object Name -eq 'BBDown.exe') {
+        # DEPRECATED (v0.9): BBDown is no longer a packaged vendor tool. The one
+        # file of its name is a text for the updater of v0.8 (V08_UPDATE_MARK in xtask).
+        $marks = @($files | Where-Object Name -eq 'BBDown.exe')
+        if ($marks.Count -ne 1 -or [IO.File]::ReadAllText($marks[0].FullName) -cne "$env:V08_UPDATE_MARK`n") {
           throw "Deprecated BBDown must not be packaged"
         }
 
     - name: Verify native backend and bundled tools on macOS
       if: runner.os == 'macOS'
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+      env:
+        V08_UPDATE_MARK: "This is not BBDown and bilikara does not use it. The updater of bilikara v0.8 only accepts a package that has a file of this name."
       run: |
         test -x dist/bilikara.app/Contents/MacOS/bilikara-desktop-host
         test -x dist/bilikara.app/Contents/MacOS/bilikara-updater
         test -f dist/bilikara.app/Contents/Resources/native-desktop.json
         # DEPRECATED (v0.9): BBDown is no longer packaged (formerly a Frameworks
-        # executable behind a relative vendor symlink).
-        test ! -e dist/bilikara.app/Contents/Resources/vendor/BBDown
-        test ! -L dist/bilikara.app/Contents/Resources/vendor/BBDown
+        # executable behind a relative vendor symlink). The one file of its name is
+        # a text for the updater of v0.8 (V08_UPDATE_MARK in xtask).
         test ! -e dist/bilikara.app/Contents/Frameworks/BBDown
+        test ! -L dist/bilikara.app/Contents/Frameworks/BBDown
+        test ! -L dist/bilikara.app/Contents/Resources/vendor/BBDown
+        test ! -x dist/bilikara.app/Contents/Resources/vendor/BBDown
+        printf '%s\n' "$V08_UPDATE_MARK" | cmp - dist/bilikara.app/Contents/Resources/vendor/BBDown
 
     - name: Build Tauri App on Windows
       if: runner.os == 'Windows'
