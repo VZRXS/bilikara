@@ -286,10 +286,7 @@ pub(super) fn rename(
         ));
     }
     if renamed != current && data.session_users.contains(&renamed) {
-        return Err(rejected(
-            "duplicate_session_user",
-            "session user already exists",
-        ));
+        return Err(rejected("duplicate_session_user", "该用户已存在"));
     }
     if renamed == current {
         return Ok(MutationResult::unchanged(json!({"name":renamed})));

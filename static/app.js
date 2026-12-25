@@ -13667,7 +13667,9 @@ function partOptionsForItem(item) {
 
   const cachedVariants = [...audioVariantsForItem(item), ...(window.BilikaraPartSelector?.supplementVariants(state.data, item) || [])];
   const cachedVariantsById = new Map(
-    cachedVariants.map((variant) => [String(variant.id || "").trim(), variant]),
+    // The files of a part that was cached afterwards include new copies of the
+    // tracks the song has already. The song plays from its own files: they win.
+    [...cachedVariants].reverse().map((variant) => [String(variant.id || "").trim(), variant]),
   );
 
   return availableParts.map((entry) => {

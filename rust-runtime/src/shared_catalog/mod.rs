@@ -179,7 +179,7 @@ impl CatalogError {
             && matches!(error.status_code, Some(408 | 429 | 500 | 502 | 503 | 504)));
         Self {
             kind: Self::status_kind(status).into(),
-            message: "Catalog request failed".into(),
+            message: "共享曲库暂时不可用".into(),
             status_code: status,
             fallback_eligible: eligible,
         }

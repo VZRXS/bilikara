@@ -185,6 +185,14 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     finishCache();render();
   },platform);
   await button.waitFor({state:'visible'});await page.waitForFunction(()=>!document.querySelector('#bar [data-page="2"]').disabled);
+  // The files of the new part include copies of the song's own tracks under the same ids. The song keeps its own.
+  if(platform!=='internet')assert.deepEqual(await page.evaluate(()=>{
+    const item=state.data.current_item,task=state.data.audio_supplements.song,ready=task.ready,own={id:variantIdForLabel(1,item.available_parts[0],0),page:1,audio_url:'/media/original/own.m4a'};
+    task.ready={audio_variants:[{...own,audio_url:'/media/candidate/copy.m4a'},...ready.audio_variants.filter(variant=>variant.id==='p2_extra')]};
+    const parts=partOptionsForItem({...item,audio_variants:[own]});
+    task.ready=ready;
+    return parts.slice(0,2).map(part=>part.audio_url);
+  }),['/media/original/own.m4a','/media/candidate/audio2.m4a']);
   assert.equal(await button.textContent(),'P2 伴奏');assert.equal(await button.evaluate(n=>getComputedStyle(n).borderStyle),'solid');
   if(evidence){await page.screenshot({path:path.join(evidence,`${platform}-${engine.name()}-ready.png`)});await page.locator('#bar').screenshot({path:path.join(evidence,`${platform}-${engine.name()}-bar-ready.png`)});}
   assert.equal(await page.evaluate(()=>state.data.current_item.selected_audio_variant_id),'p1_main');

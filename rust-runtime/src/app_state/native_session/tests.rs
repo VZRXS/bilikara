@@ -912,6 +912,45 @@ fn native_played_timestamp_uses_first_accepted_playing_observation() {
 }
 
 #[test]
+fn a_player_reset_does_not_give_back_a_permission() {
+    let (mut app, _) = setup();
+    for request in [
+        AppStateRequest::SetKeyShift {
+            schema_version: 1,
+            key_shift: 2,
+            now: 4.0,
+        },
+        AppStateRequest::SetSongAdvanceDelay {
+            schema_version: 1,
+            delay_seconds: 9,
+            now: 4.0,
+        },
+        AppStateRequest::SetDefaultAudioTrack {
+            schema_version: 1,
+            default_audio_track: DefaultAudioTrack::PreferOffVocal,
+            now: 4.0,
+        },
+        AppStateRequest::SetEarMonitorEnabled {
+            schema_version: 1,
+            enabled: false,
+            now: 4.0,
+        },
+    ] {
+        app.native_execute(request).unwrap();
+    }
+    app.native_execute(AppStateRequest::ResetPlayer {
+        schema_version: 1,
+        now: 5.0,
+    })
+    .unwrap();
+    let after = app.native_core_snapshot().unwrap().player_settings;
+    assert_eq!((after.volume_percent, after.key_shift), (100, 0));
+    assert_eq!(after.song_advance_delay_seconds, 3);
+    assert_eq!(after.default_audio_track, DefaultAudioTrack::Default);
+    assert!(!after.ear_monitor_enabled);
+}
+
+#[test]
 fn missing_duration_accepts_status_and_playback_commands_without_history() {
     let (mut app, host) = setup();
     let (snapshot, claim) = ready(&mut app);

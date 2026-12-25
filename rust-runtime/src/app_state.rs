@@ -4227,8 +4227,14 @@ fn apply_mutation(
             Ok(result)
         }
         AppStateRequest::ResetPlayer { .. } => {
-            let persisted_settings_changed = data.playback_mode != "local"
-                || data.player_settings != PlayerSettingsSeed::default();
+            // A permission is no setting of the player: a reset must not let the
+            // phones listen again.
+            let settings = PlayerSettingsSeed {
+                ear_monitor_enabled: data.player_settings.ear_monitor_enabled,
+                ..PlayerSettingsSeed::default()
+            };
+            let persisted_settings_changed =
+                data.playback_mode != "local" || data.player_settings != settings;
             let force_program_lifetime = data.current_item.is_some();
             let changed =
                 persisted_settings_changed || data.current_item_started || force_program_lifetime;
@@ -4236,7 +4242,7 @@ fn apply_mutation(
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             }
             data.playback_mode = "local".to_owned();
-            data.player_settings = PlayerSettingsSeed::default();
+            data.player_settings = settings;
             data.mark_manual_volume();
             data.current_item_started = false;
             let mut result = MutationResult::changed(mutation_value(true), false);
