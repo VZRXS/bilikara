@@ -2748,6 +2748,12 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   border-color: var(--toast-error-border, rgba(177, 69, 69, 0.22));
 }
 :root .app-toast {box-sizing:border-box;width:max-content;max-width:min(75vw, calc(100vw - 32px));overflow-wrap:anywhere;}
+/* After a request: the song on one line, its singer and place on the next. */
+.app-toast.is-request { border-radius: 18px; }
+.request-toast-title, .request-toast-place { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.request-toast-title { font-weight: 700; }
+.request-toast-place { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 4px; }
+:root .request-toast-place .requester-meta:not(.hidden) { --requester-line-height: 18px; flex: 0 1 auto; }
 
 /* Preserve each part label; progress is an independent paint layer. */
 :root .audio-variant-button {position:relative;isolation:isolate;overflow:hidden;}

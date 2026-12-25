@@ -310,7 +310,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Help buttons and bubbles | `--info-gap`, `help-text.js` | `info_buttons_browser`, `host_experience_browser` |
 | Room in cards, lists and dialogs; edges on phones; Host against Remote | `--panel-header-*`, `--row-divider-*`, `--row-toggle-*`, `--info-heading-*` | `card_room_browser` |
 | Closing by a press beside | `BilikaraExportGuard.bindBackdropDismiss` | `dialog_outside_browser` |
-| Toast and fonts | `.app-toast`, `--font-*` in `ui-surfaces.css` | `ui_toast_ownership` |
+| Toast and fonts | `.app-toast`, `--font-*` in `ui-surfaces.css` | `ui_toast_ownership`, `request_toast_browser` |
 | Columns, stage and phone picture | `data-host-columns`; `fitPersistentStage`, `fitPhoneStageFrame` in `app.js` | `desktop_tablet_layout_browser`, `shared_host_layout_browser` |
 | Phone pages, Web dock, native iOS dock | `host-layout.css`, `host-layout.js`, `ios-host.js` | `mobile_host_browser`, `android_phone_ui_browser` |
 | Scroll owners and gutters | `host-layout.css`, `result-pagination.css` | `scroll_contract_frontend`, `scroll_contract_browser` |
@@ -757,6 +757,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   "Nothing found" is only for an answer without results.
 - Errors a person can act on stay in the toast or message that owns them. A button that already says
   "checking" needs no second message; keep failures and results.
+- After a request the toast names the song on one line, its singer and its place in the list on the next.
+- A failed download has the red mark and the reason in the row, on both clients.
 
 ### 5.8 Request navigation, search and list layout
 

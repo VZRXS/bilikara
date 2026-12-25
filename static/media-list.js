@@ -220,6 +220,27 @@
     event.stopPropagation();
   });
 
+  const songs = data => [data?.current_item, ...(data?.playlist || [])];
+  // The song that a request has just put into the list: new there, and asked for
+  // under this name. Others may have asked for songs in the same moment.
+  function requestedSong(before, data, requester) {
+    const known = new Set(songs(before).map(item => String(item?.id ?? "")));
+    const place = songs(data).findIndex(item => item && !known.has(String(item.id)) && item.requester_name === requester);
+    return place < 0 ? null : { item: songs(data)[place], place };
+  }
+  // The message after a request: the song, who sings it, and when.
+  function showRequested(toast, text, { item, place }, translate) {
+    const title = document.createElement("strong"), line = document.createElement("span"), tag = document.createElement("span");
+    title.className = "request-toast-title";
+    title.textContent = item.display_title;
+    line.className = "request-toast-place";
+    tag.className = "requester-meta";
+    renderRequester(tag, item.requester_name, translate, item.requester_user_id);
+    line.append(tag, " ", place === 0 ? translate("request.placeCurrent") : place === 1 ? translate("request.placeNext") : translate("request.placeNumber", { number: place }));
+    text.replaceChildren(title, " ", line);
+    toast.classList.add("is-request");
+  }
+
   colors?.addEventListener("change", () => {
     const value = colors.checked ? "identity" : "theme";
     apply(value, root.dataset.requesterStyle);
@@ -239,5 +260,5 @@
   for (const template of document.querySelectorAll("#playlist-item-template, #queue-item-template, #history-item-template")) {
     for (const button of template.content.querySelectorAll("[data-trash-icon]")) button.innerHTML = trashIcon;
   }
-  window.BilikaraMediaList = Object.freeze({ renderRequester, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
+  window.BilikaraMediaList = Object.freeze({ renderRequester, requestedSong, showRequested, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
 })();

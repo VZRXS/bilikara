@@ -22,6 +22,7 @@
     "tests/bilibili_video_link.test.mjs": 0.1,
     "tests/blacklist_review_integration_contract.test.mjs": 0.1,
     "tests/browse_retry_browser.test.mjs": 20,
+    "tests/request_toast_browser.test.mjs": 12,
     "tests/cache_retry_browser.test.mjs": 0.4,
     "tests/cast_browser.test.mjs": 34.7,
     "tests/cast_full_host_browser.test.mjs": 1.6,

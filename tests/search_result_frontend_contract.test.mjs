@@ -390,6 +390,7 @@ const elements = {
 function selectedRequesterName() { return "tester"; }
 function setMessageForSource() {}
 function setAppMessage() {}
+function setRequestedMessage() {}
 function t(key) { return key; }
 async function submitAddRequestWithDuplicateConfirm() { return { cancelled: false, data: {} }; }
 function applyStateSnapshot() {}
@@ -432,6 +433,7 @@ const elements = {
 function currentBindingSelection() { return { selectedVideoPage: 1, selectedAudioPages: [2] }; }
 function setMessageForSource() {}
 function setAppMessage() {}
+function setRequestedMessage() {}
 function setRequestActionMessage() {}
 function t(key) { return key; }
 function selectedRequesterName() { return "tester"; }
@@ -482,6 +484,7 @@ const elements = {
 function currentBindingSelection() { return { selectedVideoPage: 1, selectedAudioPages: [2] }; }
 function setMessageForSource() {}
 function setAppMessage() {}
+function setRequestedMessage() {}
 function setRequestActionMessage() {}
 function t(key) { return key; }
 function selectedRequesterName() { return "tester"; }
@@ -548,6 +551,7 @@ function currentBindingSelection() {
 }
 function setMessageForSource() {}
 function setAppMessage() {}
+function setRequestedMessage() {}
 function setRequestActionMessage() {}
 function t(key) { return key; }
 function selectedRequesterName() { return "tester"; }
@@ -665,6 +669,7 @@ const elements = {
 function validatedRequesterNameForAdd() { return "tester"; }
 function setMessageForSource() {}
 function setAppMessage() {}
+function setRequestedMessage() {}
 function setRequestActionMessage() {}
 function t(key) { return key; }
 async function submitAddRequest() { return { playlist: [] }; }

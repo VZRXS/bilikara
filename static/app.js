@@ -1074,6 +1074,7 @@ function setAppMessage(message, isError = false, key = null, code = null) {
     window.clearTimeout(state.appToastTimer);
     state.appToastTimer = null;
   }
+  elements.appToast.classList.toggle("is-request", false);
   elements.appToast.textContent = message || "";
   elements.appToast.classList.toggle("is-error", Boolean(isError));
   elements.appToast.classList.toggle("hidden", !message);
@@ -21501,14 +21502,26 @@ function duplicateConfirmMessage(duplicateItem, sessionEntry, activeItem) {
 }
 
 async function submitAddRequest(url, position, options = {}) {
-  return apiPostStateSnapshot("/api/playlist/add", {
+  const before = state.data, requester = String(options.requesterName || "");
+  state.requestedSong = null;
+  const accepted = await apiPostStateSnapshot("/api/playlist/add", {
     url,
     position,
-    requester_name: String(options.requesterName || ""),
+    requester_name: requester,
     allow_repeat: Boolean(options.allowRepeat),
     selected_video_page: Number.isInteger(options.selectedVideoPage) ? options.selectedVideoPage : undefined,
     selected_audio_pages: Array.isArray(options.selectedAudioPages) ? options.selectedAudioPages : undefined,
   });
+  state.requestedSong = window.BilikaraMediaList?.requestedSong(before, state.data, requester) || null;
+  return accepted;
+}
+
+// What was added, for whom and where it stands. The plain sentence is for a
+// song that has already left the list again.
+function setRequestedMessage(message) {
+  setFormMessage(message);
+  if (state.requestedSong) window.BilikaraMediaList.showRequested(elements.appToast, elements.appToast, state.requestedSong, t);
+  state.requestedSong = null;
 }
 
 function currentBindingSelection() {
@@ -22083,8 +22096,7 @@ async function confirmBindingModal() {
       setGatchaMessage(t("gatcha.nozomi"));
       clearAcceptedGatchaCandidate();
     }
-    const message = intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail");
-    setRequestActionMessage(message);
+    setRequestedMessage(intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail"));
     render();
   } catch (error) {
     if (error.code === "manual_binding_required") {
@@ -22163,7 +22175,7 @@ async function handleAdd(position, anchorPoint) {
     await submitAddRequest(url, position, { requesterName });
     // A link pasted while this one was being read stays in the field.
     if (elements.urlInput.value.trim() === url) elements.urlInput.value = "";
-    setFormMessage(position === "next" ? t("request.addedNext") : t("request.addedTail"));
+    setRequestedMessage(position === "next" ? t("request.addedNext") : t("request.addedTail"));
     render();
   } catch (error) {
     if (error.code === "manual_binding_required") {
@@ -22225,7 +22237,7 @@ async function handleAddByUrl(
     const message = isHistory
       ? (position === "next" ? t("history.addedNext") : t("history.addedTail"))
       : (position === "next" ? t("request.addedNext") : t("request.addedTail"));
-    setRequestActionMessage(message);
+    setRequestedMessage(message);
     if (originatedFromDetail) {
       if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
     }
@@ -26154,8 +26166,7 @@ elements.confirmOk.addEventListener("click", async () => {
       if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
         elements.urlInput.value = "";
       }
-      const message = intent.position === "next" ? t("request.confirmedNext") : t("request.confirmedTail");
-      setRequestActionMessage(message);
+      setRequestedMessage(intent.position === "next" ? t("request.confirmedNext") : t("request.confirmedTail"));
       if (source === "gatcha") {
         clearAcceptedGatchaCandidate();
       }
@@ -27224,7 +27235,7 @@ async function confirmGatchaCandidate(event = null) {
       setAppMessage(t("error.requestFailed"), true);
       return false;
     }
-    setFormMessage(t("gatcha.requestSuccess", { title }));
+    setRequestedMessage(t("gatcha.requestSuccess", { title }));
     clearAcceptedGatchaCandidate();
     render();
     return true;

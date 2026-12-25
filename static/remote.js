@@ -1743,6 +1743,7 @@ function setAppMessage(message, isError = false, offerReconnect = false) {
   }
   const toastParent = document.querySelector("dialog[open]") || document.body;
   if (elements.appToast.parentElement !== toastParent) toastParent.append(elements.appToast);
+  elements.appToast.classList.toggle("is-request", false);
   (elements.toastMessage || elements.appToast).textContent = message || "";
   const transport = window.BilikaraRemoteTransport;
   state.toastOffersReconnect = Boolean(offerReconnect && (transport?.mode !== "internet" || transport.reconnectNow));
@@ -3239,14 +3240,26 @@ async function exportHistory(format) {
 }
 
 async function submitAddRequest(url, position, options = {}) {
-  return apiPost("/api/playlist/add", {
+  const before = state.data, requester = String(options.requesterName || "");
+  state.requestedSong = null;
+  const data = await apiPost("/api/playlist/add", {
     url,
     position,
-    requester_name: String(options.requesterName || ""),
+    requester_name: requester,
     allow_repeat: Boolean(options.allowRepeat),
     selected_video_page: Number.isInteger(options.selectedVideoPage) ? options.selectedVideoPage : undefined,
     selected_audio_pages: Array.isArray(options.selectedAudioPages) ? options.selectedAudioPages : undefined,
   });
+  state.requestedSong = window.BilikaraMediaList?.requestedSong(before, data, requester) || null;
+  return data;
+}
+
+// What was added, for whom and where it stands. The plain sentence is for a
+// song that has already left the list again.
+function setRequestedMessage(message) {
+  setAppMessage(message);
+  if (state.requestedSong && elements.toastMessage) window.BilikaraMediaList.showRequested(elements.appToast, elements.toastMessage, state.requestedSong, t);
+  state.requestedSong = null;
 }
 
 let duplicateRequestPending = false;
@@ -8447,7 +8460,7 @@ async function confirmBindingSheet() {
     if (intent.source === "gatcha") {
       clearGatchaCandidate();
     }
-    setAppMessage(intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail"));
+    setRequestedMessage(intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail"));
   } catch (error) {
     if (error.code === "manual_binding_required") {
       openBindingSheet(intent, error.payload?.binding);
@@ -9546,7 +9559,7 @@ async function submitRequest(position) {
     applyStateSnapshot(result.data, { forceRender: true });
     // A link pasted while this one was being read stays in the field.
     if (elements.urlInput.value.trim() === url) elements.urlInput.value = "";
-    setFormMessage(position === "next" ? t("request.addedNext") : t("request.addedTail"));
+    setRequestedMessage(position === "next" ? t("request.addedNext") : t("request.addedTail"));
   } catch (error) {
     if (error.code === "manual_binding_required") {
       openBindingSheet(
@@ -9593,7 +9606,7 @@ async function handleAddByHistory(url, position) {
       return;
     }
     applyStateSnapshot(result.data, { forceRender: true });
-    setFormMessage(position === "next" ? t("history.addedNext") : t("history.addedTail"));
+    setRequestedMessage(position === "next" ? t("history.addedNext") : t("history.addedTail"));
   } catch (error) {
     if (error.code === "manual_binding_required") {
       openBindingSheet(
@@ -9661,7 +9674,7 @@ async function addByUrl(url, position = "tail", source = "search") {
     if (source === "gatcha") {
       clearGatchaCandidate();
     }
-    setAppMessage(t("request.success"));
+    setRequestedMessage(t("request.success"));
     return true;
   } catch (error) {
     if (error.code === "manual_binding_required") {
