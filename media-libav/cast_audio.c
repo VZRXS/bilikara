@@ -1,5 +1,5 @@
 /* AAC/resampler portions adapted from bilikara-next live_audio.c (MIT).
- * Copyright (c) 2026 bilikara contributors; see ../LICENSE.
+ * Copyright (c) 2026 bilikara contributors; see ../third_party/bilikara-MIT-LICENSE.txt.
  * Single selected track only: no L1 DSP, pitch or offset control. */
 #include <libswresample/swresample.h>
 #define CAST_AUDIO_RATE 48000

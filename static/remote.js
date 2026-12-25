@@ -4979,18 +4979,8 @@ function renderD1BrowseView(kind = state.remoteDiscoverMode) {
     submitButton.toggleAttribute("aria-busy", mode.loading);
   }
   if (alphabet) {
-    alphabet.innerHTML = "";
     alphabet.classList.toggle("hidden", Boolean(mode.letter));
-    d1BrowseLetters.forEach((letter) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "tag-letter-button";
-      button.dataset.letter = letter;
-      button.textContent = letter;
-      button.classList.toggle("active", mode.letter === letter);
-      button.disabled = mode.loading;
-      alphabet.appendChild(button);
-    });
+    window.BilikaraBrowseSearch.letters(alphabet, d1BrowseLetters, { active: mode.letter, disabled: mode.loading });
   }
   view.classList.toggle("has-letter", Boolean(mode.letter));
   view.classList.toggle("has-tag", Boolean(mode.tag));

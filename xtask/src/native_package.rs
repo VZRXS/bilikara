@@ -207,8 +207,10 @@ pub(super) fn inspect(executable: &Path, expected: &str, platform: Platform) -> 
     };
     for name in [
         "LICENSE",
+        "NOTICE",
         "LEGAL.md",
         "THIRD_PARTY_NOTICES.md",
+        "THIRD_PARTY_LICENSES/bilikara-MIT-LICENSE.txt",
         "THIRD_PARTY_LICENSES/libav-source.txt",
         "THIRD_PARTY_LICENSES/libav/COPYING.LGPLv2.1",
         // DEPRECATED (v0.9): BBDown is no longer packaged.

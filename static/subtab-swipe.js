@@ -29,7 +29,7 @@
   }
   const owners = 'button,input,textarea,select,label,a,summary,audio,video,[role="button"],[role="tab"],[role="tablist"],'
     + '[contenteditable="true"],[draggable="true"],[role="slider"],[role="combobox"],[role="textbox"],'
-    + '[hidden],[inert],.result-page-viewport,.result-pager,.source-frame-footer,'
+    + '[hidden],[inert],.result-pager,.source-frame-footer,'
     + '.android-host-dock,.work-rail,[data-subtab-swipe-owner]';
   function owned(target, root) {
     if (!(target instanceof Element) || target.closest(owners)) return true;
@@ -38,6 +38,12 @@
       if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(style.overflowX)) return true;
     }
     return false;
+  }
+  // What a person sees decides what a swipe does. With cards, or their outlines
+  // while they load, the whole page below the controls turns the page of cards
+  // (result-pagination.js). Without any there is nothing to turn: change the tab.
+  function showsCards(node) {
+    return [...node.querySelectorAll('.result-page-viewport[data-has-cards], .search-wait-card')].some(card => card.getClientRects().length > 0);
   }
   let composingDocument = false;
   if (typeof document !== "undefined" && document.addEventListener) {
@@ -78,7 +84,7 @@
       const leaves = flatten(tree()), key = current();
       if (leaves.length < 2 || !leaves.some(leaf => leaf.key === key)) return;
       const node = panel();
-      if (!node || !node.contains(target)) return;
+      if (!node || !node.contains(target) || showsCards(node)) return;
       gesture = {x, y, id, lastX: x, lastY: y, started: time(event), axis: "", node,
         clickTarget: target.closest('button,input,textarea,a') || target,
         transform: node.style.transform, signature: signature(), width: node.getBoundingClientRect().width};

@@ -300,7 +300,7 @@ and the desktop rebuild kit at
 ## GStreamer playback engine (Linux desktop, v0.9 Preview 1)
 
 - The Linux x86_64 desktop shell embeds bilikara's native playback engine
-  (`media-engine/`, MIT, this project) through the gstreamer-rs bindings
+  (`media-engine/`, this project) through the gstreamer-rs bindings
   `gstreamer` 0.23.7, `gstreamer-app` 0.23.5, `gstreamer-video` 0.23.6,
   `gstreamer-base` 0.23.6 and `glib` 0.20.12 (each MIT OR Apache-2.0). Locked
   versions and checksums are in `media-engine/Cargo.lock` and
@@ -322,10 +322,12 @@ and the desktop rebuild kit at
 
 - Project: bilikara
 - Repository: https://github.com/VZRXS/bilikara
-- License: MIT License
-- License file: `LICENSE`
+- License: Apache License, Version 2.0
+- License file: `LICENSE`; attribution: `NOTICE`
 
-The MIT License applies to this project's own source code and documentation unless otherwise stated.
+The license applies to this project's own source code and documentation unless otherwise stated.
+Releases up to v0.8.0, contributions received before 2026-12-26 and the parts named below that were
+taken over under the MIT License keep that license; its notice is in `third_party/bilikara-MIT-LICENSE.txt`.
 
 It does not apply to third-party tools, platform content, downloaded media, cached media, user-provided files, or content obtained from external services.
 
@@ -358,7 +360,7 @@ It does not apply to third-party tools, platform content, downloaded media, cach
   archive in `license/THIRD_PARTY_SOURCES/`; the same directory contains the
   companion source and build scripts.
 - The library license and source obligations remain applicable when the CLI
-  programs are omitted. The project's MIT license does not replace them.
+  programs are omitted. The project's own license does not replace them.
 
 Legacy source-mode CLI helpers are retained for compatibility tests. Their
 presence in this repository does not make them native product dependencies.
@@ -443,7 +445,7 @@ Use of these services may be subject to their own terms, rate limits, access res
   `rust/src/dlna_policy.rs` and native discovery/control in
   `rust-runtime/src/dlna/` (`mod.rs`, `discovery.rs`, `control.rs` and their
   tests), ported from bilikara R1 (T1/T2) at `b49e1ae`. The upstream MIT
-  notice is retained in the repository's `LICENSE`
+  notice is retained in `third_party/bilikara-MIT-LICENSE.txt`
   (Copyright (c) 2026 bilikara contributors).
 - SOAP/DIDL formatting and MPEG-TS MIME preference follow Kirakara-App (MIT),
   commit `e449070`, `lib/services/dlna/dlna_control_point.dart`.

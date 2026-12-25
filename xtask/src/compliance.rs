@@ -87,7 +87,7 @@ pub fn input_files(config: &Config) -> Result<Vec<PathBuf>> {
 
 pub fn write(config: &Config, docs: &Path) -> Result<()> {
     fs::create_dir_all(docs)?;
-    for name in ["LICENSE", "LEGAL.md", "THIRD_PARTY_NOTICES.md"] {
+    for name in ["LICENSE", "NOTICE", "LEGAL.md", "THIRD_PARTY_NOTICES.md"] {
         let source = config.root.join(name);
         if source.exists() {
             files::copy(&source, &docs.join(name))?;
@@ -95,10 +95,12 @@ pub fn write(config: &Config, docs: &Path) -> Result<()> {
     }
     let licenses = docs.join("THIRD_PARTY_LICENSES");
     fs::create_dir_all(&licenses)?;
-    files::copy(
-        &config.root.join("third_party/ebur128-LICENSE.txt"),
-        &licenses.join("ebur128-LICENSE.txt"),
-    )?;
+    for name in ["bilikara-MIT-LICENSE.txt", "ebur128-LICENSE.txt"] {
+        files::copy(
+            &config.root.join("third_party").join(name),
+            &licenses.join(name),
+        )?;
+    }
     let source_archive = config.env.text("BILIKARA_FFMPEG_SOURCE_ARCHIVE");
     let archive_name = if source_archive.is_empty() {
         "not recorded".into()

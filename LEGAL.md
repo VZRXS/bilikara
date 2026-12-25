@@ -8,9 +8,9 @@ This document is not legal advice. If you plan to use this project in a commerci
 
 **bilikara** is a local / LAN karaoke queue and playback management tool.
 
-The source code of this project is licensed under the MIT License. The MIT License applies only to this project's own source code and documentation, unless otherwise stated.
+The source code of this project is licensed under the Apache License, Version 2.0. The license applies only to this project's own source code and documentation, unless otherwise stated.
 
-The MIT License does **not** grant any license or permission to:
+The license does **not** grant any license or permission to:
 
 - videos, music, lyrics, subtitles, cover images, danmaku, metadata, or other media content from Bilibili or any other platform;
 - trademarks, logos, brand names, or visual assets owned by third parties;
@@ -53,13 +53,13 @@ Relevant references:
 
 This project may temporarily cache media files locally for playback purposes.
 
-Cached or downloaded media files are not part of this project's MIT-licensed source code. The rights to such media remain with their respective copyright holders and platforms.
+Cached or downloaded media files are not part of this project's licensed source code. The rights to such media remain with their respective copyright holders and platforms.
 
 Users must not redistribute, sell, publicly provide, or otherwise exploit cached/downloaded media unless they have the necessary rights and permissions.
 
 ## 6. Public Performance and Commercial Use
 
-The MIT License permits commercial use of this project's own source code.
+The license permits commercial use of this project's own source code.
 
 However, commercial use of this software together with third-party media content, platform content, music, videos, lyrics, public playback, venue playback, paid events, livestreams, or customer-facing services may require separate permissions, licenses, or legal review.
 
@@ -100,13 +100,13 @@ This project is provided "as is", without warranty of any kind.
 
 The project authors and contributors are not liable for any claim, damage, copyright dispute, platform penalty, data loss, account issue, legal liability, or other consequence arising from use, modification, distribution, deployment, or redistribution of this software.
 
-See the `LICENSE` file for the full MIT License text.
+See the `LICENSE` file for the full license text.
 
 ## 11. Redistributors and Packagers
 
 If you redistribute this project, publish binary releases, provide installation packages, or bundle third-party tools, you are responsible for:
 
-- preserving the MIT License notice for this project;
+- including the `LICENSE` and `NOTICE` files of this project, and stating which of its files you changed;
 - preserving notices and license texts for third-party components;
 - verifying whether bundled FFmpeg binaries are LGPL, GPL, or otherwise configured;
 - verifying whether bundled BBDown binaries or other tools have additional terms;

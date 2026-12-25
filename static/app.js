@@ -9319,17 +9319,7 @@ function renderD1BrowseView() {
     const collapsed = ["android", "ios"].includes(globalThis.document?.documentElement?.dataset?.hostPlatform) && level !== "alphabet";
     alphabet.classList.toggle("hidden", collapsed);
     view.classList.toggle("is-browsing-tags", collapsed);
-    alphabet.innerHTML = "";
-    D1_BROWSE_LETTERS.forEach((letter) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "tag-letter-button";
-      button.dataset.letter = letter;
-      button.textContent = letter;
-      button.classList.toggle("active", state.d1BrowseLetter === letter);
-      button.disabled = state.d1BrowseLoading;
-      alphabet.appendChild(button);
-    });
+    window.BilikaraBrowseSearch.letters(alphabet, D1_BROWSE_LETTERS, { active: state.d1BrowseLetter, disabled: state.d1BrowseLoading });
   }
   if (backButton) {
     backButton.textContent = t("common.back");

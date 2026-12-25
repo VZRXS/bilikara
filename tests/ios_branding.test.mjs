@@ -9,8 +9,10 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {crc32} from 'node:zlib';
 import {pngRgba} from '../scripts/png-rgba.mjs';
-import {configureIosAssetCompilation, prepareIosBranding, regenerateIosIcons, verifyAppInfo, verifyIosScenes, verifyIconSources, verifyIosCastSamples, verifyPackagedBranding} from '../scripts/ios-branding.mjs';
+import {configureIosAssetCompilation, prepareIosBranding, regenerateIosIcons, verifyAppInfo, verifyIosScenes, verifyIconSources, verifyIosCastSamples, verifyIosLicenses, verifyPackagedBranding} from '../scripts/ios-branding.mjs';
 const repository = fileURLToPath(new URL('../', import.meta.url));
+const licenses = ['LICENSE', 'NOTICE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md',
+  'third_party/bilikara-MIT-LICENSE.txt', 'third_party/ebur128-LICENSE.txt'];
 const icons = 'src-tauri/icons/ios', catalog = 'src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset';
 function fixture(t) {
   const root = mkdtempSync(path.join(tmpdir(), 'bilikara icons 中文 $() & '));
@@ -18,7 +20,8 @@ function fixture(t) {
   for (const relative of [icons, 'static/pic', catalog]) mkdirSync(path.join(root, relative), {recursive: true});
   cpSync(path.join(repository, icons), path.join(root, icons), {recursive: true});
   cpSync(path.join(repository, 'resources/cast-samples'), path.join(root, 'resources/cast-samples'), {recursive: true});
-  for (const relative of ['static/pic/icon.png', 'package.json', 'src-tauri/tauri.conf.json', 'src-tauri/tauri.ios.conf.json']) {
+  mkdirSync(path.join(root, 'third_party'));
+  for (const relative of ['static/pic/icon.png', 'package.json', 'src-tauri/tauri.conf.json', 'src-tauri/tauri.ios.conf.json', ...licenses]) {
     copyFileSync(path.join(repository, relative), path.join(root, relative));
   }
   copyFileSync(new URL('./fixtures/ios/AppIcon-Contents.json', import.meta.url), path.join(root, catalog, 'Contents.json'));
@@ -77,10 +80,11 @@ test('asset compiler flags belong to the generated Xcode project before any buil
   const config = JSON.parse(readFileSync(spec, 'utf8'));
   assert.deepEqual(config.include, ['project.yml']);
   assert.equal(config.settings.base.ASSETCATALOG_OTHER_FLAGS, '$(inherited) --standalone-icon-behavior all');
-  assert.deepEqual(config.targets.bilikara_iOS.sources, ['sample-b.ts', 'SOURCE.md'].map(name => ({
-    path: path.join(root, 'resources/cast-samples', name),
-    buildPhase: {copyFiles: {destination: 'resources', subpath: 'cast-samples'}},
-  })));
+  const copied = (file, subpath) => ({path: path.join(root, file), buildPhase: {copyFiles: {destination: 'resources', subpath}}});
+  assert.deepEqual(config.targets.bilikara_iOS.sources, [
+    ...['sample-b.ts', 'SOURCE.md'].map(name => copied(`resources/cast-samples/${name}`, 'cast-samples')),
+    ...licenses.map(name => copied(name, 'license')),
+  ]);
   assert.deepEqual(calls, [['xcodegen', ['generate', '--spec', spec]]]);
   assert.equal(readFileSync(path.join(project, 'project.yml'), 'utf8'), original);
   rmSync(spec);symlinkSync(path.join(project, 'project.yml'), spec);
@@ -107,7 +111,21 @@ test('iOS cast candidates embed the framework without linking it into startup', 
   assert.equal(readFileSync(path.join(project, 'project.yml'), 'utf8'), original);
   const withoutFramework = JSON.parse(readFileSync(configureIosAssetCompilation(root, () => {}), 'utf8'));
   assert.equal(withoutFramework.targets.bilikara_iOS.dependencies, undefined);
-  assert.equal(withoutFramework.targets.bilikara_iOS.sources.length, 2);
+  assert.equal(withoutFramework.targets.bilikara_iOS.sources.length, 2 + licenses.length);
+});
+
+test('the app carries the license texts of the repository unchanged', t => {
+  const root = fixture(t), packaged = path.join(root, 'bilikara.app/license');
+  mkdirSync(packaged, {recursive: true});
+  for (const name of licenses) copyFileSync(path.join(root, name), path.join(packaged, path.basename(name)));
+  assert.equal(verifyIosLicenses(packaged, root), licenses.length);
+  writeFileSync(path.join(packaged, 'NOTICE'), 'another project');
+  assert.throws(() => verifyIosLicenses(packaged, root), /ios_license_mismatch/);
+  rmSync(path.join(packaged, 'NOTICE'));
+  assert.throws(() => verifyIosLicenses(packaged, root), /file_missing/);
+  rmSync(path.join(root, 'third_party/bilikara-MIT-LICENSE.txt'));
+  writeFileSync(path.join(root, 'src-tauri/gen/apple/project.yml'), 'name: bilikara\n');
+  assert.throws(() => configureIosAssetCompilation(root, () => {}), /file_missing|license_missing/);
 });
 
 test('offline cast samples retain the recorded hash and fail for missing, linked or tampered package files', t => {
@@ -186,6 +204,8 @@ test('native macOS normalizes compiled icons without modifying the app seal',
   {skip: process.platform !== 'darwin' && 'Requires native plutil/sips; real IPA/device qualification is separate'}, t => {
     const root = fixture(t), app = path.join(root, 'bilikara.app'); mkdirSync(app);
     cpSync(path.join(root, 'resources/cast-samples'), path.join(app, 'cast-samples'), {recursive: true});
+    mkdirSync(path.join(app, 'license'));
+    for (const name of licenses) copyFileSync(path.join(root, name), path.join(app, 'license', path.basename(name)));
     const plist = path.join(app, 'Info.plist'); writeFileSync(plist, JSON.stringify(info), 'utf8');
     assert.equal(spawnSync('/usr/bin/plutil', ['-convert', 'xml1', plist], {encoding: 'utf8'}).status, 0);
     writeFileSync(path.join(app, 'Assets.car'), 'test-only catalog marker');

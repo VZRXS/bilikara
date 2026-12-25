@@ -1,5 +1,5 @@
 /* Adapted from bilikara-next media-libav/live_ts.c (MIT).
- * Copyright (c) 2026 bilikara contributors; see ../LICENSE.
+ * Copyright (c) 2026 bilikara contributors; see ../third_party/bilikara-MIT-LICENSE.txt.
  * Synchronous descriptor-only cast pipeline. FFmpeg 9.0.1 public APIs.
  * Rust owns cancellation, pacing, bounded queues, reader leases and HTTP. */
 #include <libavcodec/bsf.h>

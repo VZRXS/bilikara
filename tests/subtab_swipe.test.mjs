@@ -58,7 +58,7 @@ function gestureFixture(family) {
     }
     contains(target) { for (let node = target; node; node = node.parentElement) if (node === this) return true; return false; }
     matches(selector) { return this.selectors.includes(selector); }
-    querySelector(selector) { return selector === ':scope > .has-result-pages' ? this.results ?? null : null; }
+    querySelectorAll() { return this.cards ?? []; }
     getClientRects() { return [{}]; }
     // Points are at clientY 100; result grids extend below it unless a case
     // gives them an earlier bottom (a partly filled page).
@@ -105,7 +105,7 @@ for (const family of ['touch', 'pointer']) {
       ['fixed tab', f => f.child(['[role="tab"]'], f.nestedFixed)],
       ...['button', 'input', 'textarea', 'select', 'a', 'summary', 'audio', 'video', '[role="button"]',
         '[role="tablist"]', '[role="slider"]', '[contenteditable="true"]', '[draggable="true"]',
-        '.result-page-viewport', '.result-pager', '.source-frame-footer'].map(selector => [selector, f => f.child([], f.child([selector]))]),
+        '.result-pager', '.source-frame-footer'].map(selector => [selector, f => f.child([], f.child([selector]))]),
       ['overflow strip', f => { const node = f.child([]); node.scrollWidth = 600; node.overflowX = 'auto'; return f.child([], node); }],
       ['outside active content', f => f.child([], f.root)],
     ];
@@ -120,27 +120,28 @@ for (const family of ['touch', 'pointer']) {
       f.binding.destroy();
     }
   });
-  test(`${family}: result cards keep pager ownership, the remaining viewport below a partly filled page keeps pager ownership`, () => {
-    const results = f => {
-      const viewport = f.child(['.result-page-viewport']);
-      viewport.results = f.child(['.has-result-pages'], viewport);
-      viewport.results.childNodes = [{}];
-      return viewport;
-    };
-    const over = gestureFixture(family), filled = results(over);
-    filled.results.bottom = 300;
-    over.start(filled);
-    assert.equal(over.move(over.content).defaultPrevented, false, 'a start over the rendered cards stays with the pager');
-    over.finish();
-    assert.equal(over.snapshot().key, 'request.quick');
-    over.binding.destroy();
-    const below = gestureFixture(family), partial = results(below);
-    partial.results.bottom = 60;
-    below.start(partial);
-    assert.equal(below.move(below.content).defaultPrevented, false, 'crossing into content cannot transfer pager ownership');
-    below.finish();
-    assert.equal(below.snapshot().key, 'request.quick');
-    below.binding.destroy();
+  test(`${family}: cards on the page keep the tab from every free place, a page without cards changes it`, () => {
+    for (const [label, origin] of [['cards', f => f.child(['.result-page-viewport'])], ['title', f => f.content]]) {
+      const shown = gestureFixture(family), before = shown.snapshot(), target = origin(shown);
+      shown.panel.cards = [shown.child(['.result-page-viewport'])];
+      shown.start(target);
+      assert.equal(shown.move(shown.content).defaultPrevented, false, label);
+      shown.finish();
+      assert.deepEqual(shown.snapshot(), before, label + ': the page of cards turns, not the tab');
+      shown.binding.destroy();
+      const empty = gestureFixture(family), place = origin(empty);
+      empty.start(place);
+      assert.equal(empty.move(empty.content).defaultPrevented, true, label);
+      empty.finish();
+      assert.equal(empty.snapshot().key, 'request.search', label + ': nothing to turn');
+      empty.binding.destroy();
+    }
+    const hidden = gestureFixture(family), viewport = hidden.child(['.result-page-viewport']);
+    viewport.getClientRects = () => [];
+    hidden.panel.cards = [viewport];
+    hidden.start(hidden.content); hidden.move(hidden.content); hidden.finish();
+    assert.equal(hidden.snapshot().key, 'request.search', 'the cards of a hidden view do not count');
+    hidden.binding.destroy();
   });
   test(`${family}: a content-origin drag keeps ownership when crossing fixed chrome and commits one adjacent leaf`, () => {
     const f = gestureFixture(family);

@@ -192,7 +192,9 @@ pub(crate) fn source_kit(
         "xtask/Cargo.lock",
         "rust-toolchain.toml",
         "LICENSE",
+        "NOTICE",
         "THIRD_PARTY_NOTICES.md",
+        "third_party/bilikara-MIT-LICENSE.txt",
     ] {
         add(&mut zip, &root.join(name), Path::new(name), options)?;
     }

@@ -900,10 +900,15 @@ fn companion(root: &Path, o: &Options, tc: &Path, prefix: &Path, key: &str) -> R
         &assets.join("licenses/libav"),
         false,
     )?;
-    files::copy(
-        &root.join("THIRD_PARTY_NOTICES.md"),
-        &assets.join("licenses/THIRD_PARTY_NOTICES.md"),
-    )?;
+    for name in [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md",
+        "third_party/bilikara-MIT-LICENSE.txt",
+    ] {
+        let file = Path::new(name).file_name().ok_or("Invalid license name")?;
+        files::copy(&root.join(name), &assets.join("licenses").join(file))?;
+    }
     if o.signalsmith {
         for (source, name) in [
             (
@@ -1381,7 +1386,9 @@ mod tests {
             "xtask/Cargo.lock",
             "rust-toolchain.toml",
             "LICENSE",
+            "NOTICE",
             "THIRD_PARTY_NOTICES.md",
+            "third_party/bilikara-MIT-LICENSE.txt",
         ] {
             let p = root.join(name);
             fs::create_dir_all(p.parent().unwrap()).unwrap();

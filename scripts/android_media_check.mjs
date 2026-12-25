@@ -184,7 +184,7 @@ function directoryReader(directory) {
 
 export function verifyLicenses(reader, abi, kit) {
   const base = `assets/bilikara-media/${abi}/`;
-  for (const name of ['licenses/libav/COPYING.LGPLv2.1', 'licenses/libav/LICENSE.md', 'licenses/THIRD_PARTY_NOTICES.md', 'licenses/Signalsmith-Stretch.txt', 'licenses/Signalsmith-Linear.txt', 'licenses/Android-NDK-NOTICE.txt']) {
+  for (const name of ['licenses/libav/COPYING.LGPLv2.1', 'licenses/libav/LICENSE.md', 'licenses/LICENSE', 'licenses/NOTICE', 'licenses/THIRD_PARTY_NOTICES.md', 'licenses/bilikara-MIT-LICENSE.txt', 'licenses/Signalsmith-Stretch.txt', 'licenses/Signalsmith-Linear.txt', 'licenses/Android-NDK-NOTICE.txt']) {
     if (!reader.read(base + name).length) fail(`Empty license: ${name}`);
   }
   const info = JSON.parse(reader.read(base + 'build-info.json').toString('utf8'));

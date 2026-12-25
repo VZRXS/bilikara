@@ -259,10 +259,17 @@ pub fn stage(config: &Config, prefix: &Path, layout: &files::Layout) -> Result<(
         &sources.join("xtask/src"),
         false,
     )?;
-    files::copy(&config.root.join("LICENSE"), &sources.join("xtask/LICENSE"))?;
+    for name in ["LICENSE", "NOTICE"] {
+        files::copy(&config.root.join(name), &sources.join("xtask").join(name))?;
+    }
     // The copied xtask source retains the deprecated prepare-bbdown tool, so
-    // its license input stays with the rebuild kit.
-    for name in ["BBDown-LICENSE.txt", "ebur128-LICENSE.txt"] {
+    // its license input stays with the rebuild kit. The companion source has
+    // parts that came under the MIT License.
+    for name in [
+        "BBDown-LICENSE.txt",
+        "bilikara-MIT-LICENSE.txt",
+        "ebur128-LICENSE.txt",
+    ] {
         files::copy(
             &config.root.join("third_party").join(name),
             &sources.join("third_party").join(name),

@@ -12440,6 +12440,15 @@ html .volume-adjust-popover::backdrop {
 
 /* Result viewports use the same bottom/side inset; an empty status adds no row. */
 .request-sources-view .source-browse-scroll.is-detail-view > :is(.follow-browser, .favlist-browser) { grid-template-rows: minmax(0, 1fr); }
+/* The page of sources reaches down to the tools: a swipe over the blank below
+   the last card turns the page there too. */
+.request-sources-view .source-browse-scroll:not(.is-detail-view),
+.request-sources-view .source-browse-scroll:not(.is-detail-view) > :is(.follow-browser, .favlist-browser),
+.request-sources-view .source-browse-scroll:not(.is-detail-view) :is(.follow-up-list-view, #favlist-list-view):not(.hidden) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(min-content, 1fr);
+}
 .cache-update-actions { gap: 8px; }
 
 .confirm-manual-update { margin: 12px 0 0; font-size: var(--text-help); line-height: var(--text-help-line); color: var(--muted); }

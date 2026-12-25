@@ -129,8 +129,10 @@ impl Fixture {
         }
         for name in [
             "LICENSE",
+            "NOTICE",
             "LEGAL.md",
             "THIRD_PARTY_NOTICES.md",
+            "THIRD_PARTY_LICENSES/bilikara-MIT-LICENSE.txt",
             "THIRD_PARTY_LICENSES/libav-source.txt",
             "THIRD_PARTY_LICENSES/libav/COPYING.LGPLv2.1",
             // DEPRECATED (v0.9): BBDown is no longer packaged.
@@ -262,8 +264,10 @@ fn missing_resources_notices_updater_and_top_level_fail() {
     ];
     for name in [
         "LICENSE",
+        "NOTICE",
         "LEGAL.md",
         "THIRD_PARTY_NOTICES.md",
+        "THIRD_PARTY_LICENSES/bilikara-MIT-LICENSE.txt",
         "THIRD_PARTY_LICENSES/libav-source.txt",
         "THIRD_PARTY_LICENSES/libav/COPYING.LGPLv2.1",
         // DEPRECATED (v0.9): BBDown is no longer packaged.

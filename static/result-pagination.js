@@ -434,7 +434,7 @@
       // Song/tag cards can themselves be buttons or links. A source editor
       // wraps its card button beside a separate selection checkbox.
       if (action && action.parentElement !== container && !action.matches('.source-removal-card > .follow-up-button')) return true;
-      for (let node = target; node && node !== viewport; node = node.parentElement) {
+      for (let node = target; node && node !== viewport && node !== area; node = node.parentElement) {
         if (node.scrollWidth > node.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(node).overflowX)) return true;
       }
       return false;
@@ -744,6 +744,9 @@
         else renderItems(model.items, options.emptyText);
       }
       const busy = model.loading || deferPaint;
+      // subtab-swipe.js reads it. A page on its way keeps what the last one said.
+      if (model.items.length) viewport.setAttribute("data-has-cards", "");
+      else if (!busy) viewport.removeAttribute("data-has-cards");
       // Prefetched neighbour data arrives here; prepare its cards too.
       if (!busy) warmNeighbors();
       pager.setAttribute("aria-label", translate("pagination.label"));
@@ -1049,6 +1052,9 @@
     }
 
     const touchEvents = "ontouchstart" in window;
+    // While there are cards, a finger turns their page from every free place of
+    // the view: also beside the title, between the controls and below the last row.
+    const area = viewport.closest('[role="tabpanel"]') || viewport;
     function startDrag(id, point, target, edgeNavigation) {
       suppressClick = false;
       if (drag) { cancelNavigation(); return; }
@@ -1081,18 +1087,19 @@
       startDrag(event.pointerId, event, event.target, event.pointerType !== "mouse");
     }, {passive:true});
     if (touchEvents) {
-      viewport.addEventListener("touchstart", event => {
+      area.addEventListener("touchstart", event => {
+        if (!viewport.contains(event.target) && (!viewport.hasAttribute("data-has-cards") || event.target.closest(".result-pager,.source-frame-footer"))) return;
         if (event.touches.length === 1) startDrag("touch", event.touches[0], event.target, true);
       }, {passive:true});
       // Chromium exposes the first small movement before touchmove's slop
       // threshold. Remember only the initial axis; Touch alone drives paging.
-      viewport.addEventListener("pointermove", event => {
+      area.addEventListener("pointermove", event => {
         if (event.pointerType !== "touch" || drag?.id !== "touch" || drag.axis || drag.horizontal) return;
         const dx = Math.abs(event.clientX - drag.x), dy = Math.abs(event.clientY - drag.y);
         if (dx >= 8 && dx > dy * 1.15) drag.axis = "x";
         else if (dy >= 8 && dy > dx * 1.15) drag.axis = "y";
       }, {passive:true});
-      viewport.addEventListener("touchmove", event => {
+      area.addEventListener("touchmove", event => {
         if (drag?.id !== "touch") return;
         if (!event.cancelable || event.touches.length !== 1 || drag.axis === "y") { cancelNavigation(); return; }
         const point = event.touches[0];
@@ -1105,12 +1112,12 @@
         moveDrag("touch", point.clientX, point.clientY);
         if (drag?.horizontal) event.preventDefault();
       }, {passive:false});
-      viewport.addEventListener("touchend", event => {
+      area.addEventListener("touchend", event => {
         if (drag?.id !== "touch") return;
         const point = [...event.changedTouches].find(point => point.identifier === drag.touchId);
         if (point) finishDrag({pointerId:"touch", clientX:point.clientX, clientY:point.clientY});
       }, {passive:true});
-      viewport.addEventListener("touchcancel", () => { if (drag?.id === "touch") cancelNavigation(); }, {passive:true});
+      area.addEventListener("touchcancel", () => { if (drag?.id === "touch") cancelNavigation(); }, {passive:true});
     }
     viewport.addEventListener("lostpointercapture", event => {
       if (event.target === viewport && drag?.id === event.pointerId) cancelNavigation();

@@ -15,7 +15,7 @@ in [cast media output](../docs/cast-media-output.md).
 project of the same authors: `live_ts.c` (stream selection, backward keyframe seek, DTS
 merge, bitstream filter, CBR), `live_audio.c` (decoder, resampler, bounded sample cache, AAC
 encoder) and `live_ts.rs` (callback boundary). Copyright (c) 2026 bilikara contributors,
-MIT. The complete permission and warranty notice is in the repository `LICENSE`.
+MIT. The complete permission and warranty notice is in `third_party/bilikara-MIT-LICENSE.txt`.
 
 ## ABI
 

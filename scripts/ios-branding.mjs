@@ -14,6 +14,9 @@ const sourceFile = 'static/pic/icon.png';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const sampleHash = '8624fbee0c7f4653e6f1c7c2f7a6de9aca5d2b3a3a729a218d7f740b9417aef3';
 const castSampleFiles = ['sample-b.ts', 'SOURCE.md'];
+// The same texts that the desktop packages carry in their license folder.
+const licenseFiles = ['LICENSE', 'NOTICE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md',
+  'third_party/bilikara-MIT-LICENSE.txt', 'third_party/ebur128-LICENSE.txt'];
 const requireBrand = (condition, code) => {if (!condition) throw Error(code);};
 const json = file => JSON.parse(readFileSync(file, 'utf8'));
 
@@ -92,6 +95,12 @@ export function verifyIosCastSamples(directory = path.join(repository, 'resource
   return {sample_sha256: sampleHash, files: castSampleFiles.length};
 }
 
+export function verifyIosLicenses(directory, root = repository) {
+  for (const name of licenseFiles) requireBrand(regular(path.join(directory, path.basename(name)))
+    .equals(regular(path.join(root, name))), 'ios_license_mismatch');
+  return licenseFiles.length;
+}
+
 export function configureIosAssetCompilation(root = repository, run = command, castFramework = null, signCastFramework = true) {
   const project = path.dirname(path.dirname(generatedDirectory(root)));
   regular(path.join(project, 'project.yml'));
@@ -107,10 +116,12 @@ export function configureIosAssetCompilation(root = repository, run = command, c
   verifyIosCastSamples(samples);
   // Use exact resource files rather than a directory glob. These assets stay
   // outside the embedded Web frontend and are copied before the app is sealed.
-  overrides.targets = {bilikara_iOS: {sources: castSampleFiles.map(name => ({
-    path: path.join(samples, name),
-    buildPhase: {copyFiles: {destination: 'resources', subpath: 'cast-samples'}},
-  }))}};
+  const copied = (file, subpath) => ({path: file, buildPhase: {copyFiles: {destination: 'resources', subpath}}});
+  for (const name of licenseFiles) requireBrand(regular(path.join(root, name)).length > 0, 'ios_license_missing');
+  overrides.targets = {bilikara_iOS: {sources: [
+    ...castSampleFiles.map(name => copied(path.join(samples, name), 'cast-samples')),
+    ...licenseFiles.map(name => copied(path.join(root, name), 'license')),
+  ]}};
   if (castFramework) {
     requireBrand(path.isAbsolute(castFramework) && path.basename(castFramework) === 'BilikaraMedia.framework'
       && lstatSync(castFramework).isDirectory(), 'ios_cast_framework_path');
@@ -188,6 +199,7 @@ export function verifyPackagedBranding(app, root = repository) {
   verifyIosCastSamples(path.join(app, 'cast-samples'));
   requireBrand(regular(path.join(app, 'cast-samples/SOURCE.md')).equals(
     regular(path.join(root, 'resources/cast-samples/SOURCE.md'))), 'ios_cast_sample_source_mismatch');
+  verifyIosLicenses(path.join(app, 'license'), root);
   requireBrand(process.platform === 'darwin', 'ios_branding_requires_macos');
   const images = verifyIconSources(root), config = json(path.join(root, 'src-tauri/tauri.conf.json'));
   const ios = json(path.join(root, 'src-tauri/tauri.ios.conf.json'));

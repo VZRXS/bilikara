@@ -240,6 +240,21 @@
   }
 
   root.BilikaraBrowseSearch = {
+    // The initial letters stay the same buttons whatever else changes: one drawn
+    // again between press and release would swallow the click and lose the focus.
+    letters(box, letters, { active, disabled }) {
+      if (box.children.length !== letters.length) box.replaceChildren(...letters.map(letter => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "tag-letter-button";
+        button.dataset.letter = button.textContent = letter;
+        return button;
+      }));
+      for (const button of box.children) {
+        button.classList.toggle("active", button.dataset.letter === active);
+        button.disabled = Boolean(disabled);
+      }
+    },
     // Shows outlines while the first page is pending. Back, errors and
     // cancellation end it through the same call; appended pages never use it.
     wait(container, active) {

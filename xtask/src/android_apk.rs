@@ -261,7 +261,10 @@ pub(super) fn verify(ndk: &Path, apk: &Path, abi: &str, kit: &Path) -> Result<Va
         "licenses/Signalsmith-Stretch.txt",
         "licenses/Signalsmith-Linear.txt",
         "licenses/Android-NDK-NOTICE.txt",
+        "licenses/LICENSE",
+        "licenses/NOTICE",
         "licenses/THIRD_PARTY_NOTICES.md",
+        "licenses/bilikara-MIT-LICENSE.txt",
     ] {
         if bytes(
             &mut zip,

@@ -155,7 +155,8 @@ test('licenses, pinned source notices and rebuild materials reject missing or co
   const base = 'assets/bilikara-media/arm64-v8a/';
   const files = {
     [base + 'licenses/libav/COPYING.LGPLv2.1']: 'LGPL', [base + 'licenses/libav/LICENSE.md']: 'License',
-    [base + 'licenses/THIRD_PARTY_NOTICES.md']: 'Notices',
+    [base + 'licenses/LICENSE']: 'Apache-2.0', [base + 'licenses/NOTICE']: 'bilikara',
+    [base + 'licenses/THIRD_PARTY_NOTICES.md']: 'Notices', [base + 'licenses/bilikara-MIT-LICENSE.txt']: 'MIT',
     [base + 'licenses/Signalsmith-Stretch.txt']: 'MIT', [base + 'licenses/Signalsmith-Linear.txt']: 'MIT',
     [base + 'licenses/Android-NDK-NOTICE.txt']: 'NDK',
     [base + 'build-info.json']: JSON.stringify({ schema_version: 1, ndk: '27.0.12077973', signalsmith: true, abi: 'arm64-v8a', ffmpeg: '9.0.1', source_kit: 'bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip' }),

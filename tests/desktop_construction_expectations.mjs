@@ -141,17 +141,17 @@ export function expectedPackage(fixture, environment, { development, prefix, mac
     tree(path.join(root, 'media-libav/signalsmith'), `${docs}/THIRD_PARTY_SOURCES/media-libav/signalsmith`);
     for (const name of ['Cargo.toml', 'Cargo.lock']) copy(path.join(root, 'xtask', name), `${docs}/THIRD_PARTY_SOURCES/xtask/${name}`);
     tree(path.join(root, 'xtask/src'), `${docs}/THIRD_PARTY_SOURCES/xtask/src`);
-    copy(path.join(root, 'LICENSE'), `${docs}/THIRD_PARTY_SOURCES/xtask/LICENSE`);
+    for (const name of ['LICENSE', 'NOTICE']) copy(path.join(root, name), `${docs}/THIRD_PARTY_SOURCES/xtask/${name}`);
     copy(path.join(root, 'rust-toolchain.toml'), `${docs}/THIRD_PARTY_SOURCES/rust-toolchain.toml`);
     copy(path.join(root, 'third_party/BBDown-LICENSE.txt'), `${docs}/THIRD_PARTY_SOURCES/third_party/BBDown-LICENSE.txt`);
-    copy(path.join(root, 'third_party/ebur128-LICENSE.txt'), `${docs}/THIRD_PARTY_SOURCES/third_party/ebur128-LICENSE.txt`);
+    for (const name of ['bilikara-MIT-LICENSE.txt', 'ebur128-LICENSE.txt']) copy(path.join(root, 'third_party', name), `${docs}/THIRD_PARTY_SOURCES/third_party/${name}`);
   }
   if (compliance) {
-    for (const name of ['LICENSE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md']) copy(path.join(root, name), `${docs}/${name}`);
+    for (const name of ['LICENSE', 'NOTICE', 'LEGAL.md', 'THIRD_PARTY_NOTICES.md']) copy(path.join(root, name), `${docs}/${name}`);
     const licenses = `${docs}/THIRD_PARTY_LICENSES`;
     // DEPRECATED (v0.9): BBDown license/version/source records are not packaged.
     // copy(path.join(root, 'third_party/BBDown-LICENSE.txt'), `${licenses}/BBDown-LICENSE.txt`);
-    copy(path.join(root, 'third_party/ebur128-LICENSE.txt'), `${licenses}/ebur128-LICENSE.txt`);
+    for (const name of ['bilikara-MIT-LICENSE.txt', 'ebur128-LICENSE.txt']) copy(path.join(root, 'third_party', name), `${licenses}/${name}`);
     copy(environment.BILIKARA_FFMPEG_SOURCE_ARCHIVE, `${docs}/THIRD_PARTY_SOURCES/ffmpeg-9.0.1.tar.xz`);
     // text(`${licenses}/bbdown-version.txt`, `${(environment.XTASK_FIXTURE_TOOL_VERSION || 'BBDown 1.6.3').replace(/\r\n|\r/g, '\n')}\n`);
     text(`${licenses}/libav-source.txt`, 'FFmpeg libraries (libav) redistribution notes\n\n'

@@ -43,6 +43,84 @@ async function swipe(page,{direction=1,target='',dx,dy=2,cancel=false,multi=fals
   },{direction,target,dx,dy,cancel,multi,edge,preview,remote});
 }
 
+for (const client of ['host', 'remote']) test(`on the ${client} a swipe keeps the tab while cards or their outlines are shown and changes it without them`, {
+  skip: process.platform !== 'linux', timeout: 60000,
+}, async t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-search-area-'));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); } }
+  });
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  browser = await chromium.launch();
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true}), remote = client === 'remote';
+  await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  await context.route('**/*', r => new URL(r.request().url()).origin === host.base ? r.continue() : r.abort());
+  const held = [];
+  await context.route(/\/api\/(catalog|gatcha)\/search/, route => { held.push(route); });
+  const page = await context.newPage();
+  await page.goto(host.base + (remote ? '/remote' : ''));
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.data);
+  if (remote) {
+    await page.locator('#remote-identity-input').fill('Phone'); await page.locator('#remote-identity-submit').click();
+    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+    await page.locator('[data-remote-request-view="search"]').click();
+  } else {
+    await page.locator('[data-android-page="request"]').click();
+    await page.locator('[data-request-view="search"]').click();
+  }
+  // A swipe over every free place of the view, down to the pager, the dock or the end; it ends when one changes the tab.
+  const sweep = formId => page.evaluate(({formId, remote}) => {
+    const current = () => remote ? [state.remoteRequestView, state.remoteSearchMode].join('.') : BilikaraHostSubTabs.current();
+    const form = document.getElementById(formId), panel = form.closest('[role="tabpanel"]'), before = current(), places = [];
+    const end = Math.min(panel.getBoundingClientRect().bottom, innerHeight) - 4;
+    for (let y = form.getBoundingClientRect().bottom + 6; y < end && current() === before; y += 18) {
+      const start = document.elementFromPoint(innerWidth / 2, y);
+      if (!panel.contains(start)) continue;
+      places.push(Math.round(y));
+      for (const [type, offset] of [['touchstart', 0], ['touchmove', -20], ['touchmove', -120], ['touchend', -120]]) {
+        const touch = {identifier: 1, target: start, clientX: innerWidth / 2 + offset, clientY: y}, event = new Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperties(event, {touches: {value: type === 'touchend' ? [] : [touch]}, changedTouches: {value: [touch]}}); start.dispatchEvent(event);
+      }
+    }
+    return {places: places.length, stays: current() === before};
+  }, {formId, remote});
+  const song = index => ({bvid: `BV1${'0'.repeat(8)}${index}`, title: `Song ${index}`, url: `https://www.bilibili.com/video/BV1${'0'.repeat(8)}${index}`, owner_name: 'UP'});
+  const answer = {
+    empty: [false, route => route.fulfill({json: {ok: true, data: {items: [], matched_count: 0, has_more: false}}})],
+    failed: [false, route => route.fulfill({status: 502, json: {ok: false, error: 'no answer'}})],
+    songs: [true, route => route.fulfill({json: {ok: true, data: {items: [song(1), song(2)], matched_count: 2, has_more: false}}})],
+  };
+  for (const [mode, formId, input] of [['shared', 'shared-search-form', '#shared-search-query'], ['local', 'search-form', '#search-query']]) {
+    const open = () => page.evaluate(({remote, mode}) => {
+      if (remote) { state.remoteSearchMode = mode; activateRemoteRequestView('search'); } else { activateRequestSubview('search'); activateSearchMode(mode); }
+    }, {remote, mode});
+    await open();
+    // On the Remote the view ends with its form while there is nothing to show.
+    const untouched = await sweep(formId);
+    assert.equal(untouched.stays, untouched.places === 0, `${mode}: nothing was searched yet ${JSON.stringify(untouched)}`);
+    assert.ok(remote || untouched.places);
+    for (const [name, [stays, reply]] of Object.entries(answer)) {
+      await open();
+      await page.locator(input).fill(`${mode} ${name}`);
+      await page.locator(`#${formId} button[type="submit"]`).click();
+      while (!held.length) await page.waitForTimeout(20);
+      if (mode === 'shared') {
+        await page.locator('.search-wait-card').first().waitFor();
+        const loading = await sweep(formId);
+        assert.ok(loading.stays && loading.places > 3, `${mode} outlines ${JSON.stringify(loading)}`);
+      }
+      await reply(held.pop());
+      await page.waitForFunction(id => !document.querySelector(`#${id} button[type="submit"]`).disabled, formId);
+      if (stays) await page.locator(`#${formId} ~ * .search-result-item`).first().waitFor();
+      const after = await sweep(formId);
+      assert.equal(after.stays, stays || after.places === 0, `${mode} ${name} ${JSON.stringify(after)}`);
+      assert.ok(stays ? after.places > 3 : remote || after.places, JSON.stringify(after));
+    }
+  }
+});
+
 test('phone content swipes bring the selected Request tab fully into view', {
   skip: process.platform !== 'linux', timeout: 60000,
 }, async t => {
@@ -163,12 +241,32 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   const length=await page.evaluate(()=>history.length);
   const sequence=['request.quick','request.search.shared','request.search.local','request.discover.categories','request.discover.name','request.discover.artist','request.sources.uids','request.sources.favorites','request.random'];
   assert.deepEqual(await page.evaluate(()=>BilikaraSubTabSwipe.flatten(BilikaraHostSubTabs.tree()).map(n=>n.key)),sequence);
+  // A leaf that shows cards keeps the tab: its neighbors are then reached by their tabs.
+  const kept=new Set();
+  const pass=async(direction,expected,view=page,remote=view!==page)=>{
+    const cards=await view.evaluate(()=>[...document.querySelectorAll('.result-page-viewport[data-has-cards]')].some(node=>node.getClientRects().length>0));
+    if(!cards)return swipe(view,{remote,direction});
+    const stayed=await swipe(view,{remote,direction});assert.equal(stayed.after,stayed.before,JSON.stringify(stayed));kept.add(stayed.before);
+    if(remote)return {after:await view.evaluate(key=>{
+      const [,next,child]=key.split('.'),field={search:'remoteSearchMode',discover:'remoteDiscoverMode',sources:'remoteSourcesMode'}[next];
+      if(field)state[field]=child;
+      activateRemoteRequestView(next);
+      return ['request',state.remoteRequestView,...(field?[state[field]]:[])].join('.');
+    },expected)};
+    return {after:await page.evaluate(key=>{
+      const [,view,child]=key.split('.');
+      if(view==='random')activateHostWorkspace('random');
+      else {activateRequestSubview(view);({search:activateSearchMode,discover:activateDiscoverMode,sources:activateSourcesMode})[view]?.(child);}
+      return BilikaraHostSubTabs.current();
+    },expected)};
+  };
   for(const expected of sequence.slice(1)) {
-    const moved=await swipe(page);assert.equal(moved.after,expected,JSON.stringify(moved));
+    const moved=await pass(1,expected);assert.equal(moved.after,expected,JSON.stringify(moved));
     assert.equal(await page.locator('#android-host-dock [aria-current="page"]').getAttribute('data-android-page'),'request');
   }
   assert.equal((await swipe(page)).after,'request.random');
-  for(const expected of sequence.slice(0,-1).reverse())assert.equal((await swipe(page,{direction:-1})).after,expected);
+  for(const expected of sequence.slice(0,-1).reverse())assert.equal((await pass(-1,expected)).after,expected);
+  assert.ok(kept.has('request.discover.categories')&&kept.size<sequence.length-3,[...kept].join());
   assert.equal((await swipe(page,{direction:-1})).after,'request.quick');
   assert.equal(await page.evaluate(()=>history.length),length,'Flicks replace only the current within-section route');
   assert.equal(await page.evaluate(()=>dockSelections),0);
@@ -195,7 +293,7 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   // to the outer leaf resolver or use an input/slider as the scope owner.
   await page.evaluate(()=>{
     const area=document.querySelector('[data-search-panel="shared"]');
-    const pager=document.createElement('div');pager.className='result-page-viewport';pager.id='last-page-owner';pager.style.height='60px';area.append(pager);
+    const pager=document.createElement('div');pager.className='result-page-viewport';pager.id='last-page-owner';pager.style.height='60px';pager.dataset.hasCards='';area.append(pager);
   });
   assert.equal((await swipe(page,{target:'#last-page-owner'})).after,'request.search.shared');
   await fixedSwipe(page,{target:'#shared-search-query'});
@@ -246,6 +344,8 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
   await page.goBack();
   assert.equal(await page.locator('#android-host-dock [aria-current="page"]').getAttribute('data-android-page'),'request');
   assert.equal(await page.evaluate(()=>BilikaraHostSubTabs.current()),'request.search.shared','Back restores the complete ancestor/child route');
+  // Without the cards of the steps above the search has nothing to turn.
+  await page.evaluate(()=>{for(const id of ['last-page-owner','gesture-result-cards'])document.getElementById(id).closest('.result-page-viewport').remove();});
   await page.emulateMedia({reducedMotion:'reduce'});
   const reduced=await swipe(page,{preview:true});assert.equal(reduced.transform,'');
   await page.evaluate(()=>dispatchEvent(new Event('orientationchange')));
@@ -303,9 +403,9 @@ for(const [name,engine]of Object.entries({chromium,webkit}))test(`${name}: intra
     '#remote-sources-uids-tab','#sources-favlist-uid-input']) await fixedSwipe(remote,{remote:true,target});
   await remote.evaluate(()=>activateRemoteRequestView('quick'));
   const remoteSequence=sequence.slice(0,-1);
-  for(const expected of remoteSequence.slice(1)) assert.equal((await swipe(remote,{remote:true})).after,expected);
+  for(const expected of remoteSequence.slice(1)) assert.equal((await pass(1,expected,remote)).after,expected);
   assert.equal((await swipe(remote,{remote:true})).after,'request.sources.favorites');
-  for(const expected of remoteSequence.slice(0,-1).reverse()) assert.equal((await swipe(remote,{remote:true,direction:-1})).after,expected);
+  for(const expected of remoteSequence.slice(0,-1).reverse()) assert.equal((await pass(-1,expected,remote)).after,expected);
   assert.equal((await swipe(remote,{remote:true,direction:-1})).after,'request.quick');
   await remoteContext.close();
   assert.deepEqual(errors,[]);
@@ -461,9 +561,11 @@ for (const engine of [chromium,webkit]) test(engine.name()+' pager holds gesture
     }
     touch(viewport,'touchstart',180);const vertical=touch(viewport,'touchmove',178,180);touch(viewport,'touchend',178,180);
     const pageBefore=panel.querySelector('.result-pager').dataset.page;
-    touch(title,'touchstart',180);touch(title,'touchmove',80);touch(title,'touchend',80);
-    return {clicks,dragClick,controlMoves,busyOwned,clean,vertical,pageBefore,tabs};
+    const overTitle=()=>{touch(title,'touchstart',180);touch(title,'touchmove',80);touch(title,'touchend',80);return tabs;};
+    const withCards=overTitle();
+    pager.update({key:'none',items:[],pageSize:2,loading:false,hasMore:false});
+    return {clicks,dragClick,controlMoves,busyOwned,clean,vertical,pageBefore,tabs:[withCards,overTitle()]};
   });
   assert.deepEqual(result,{clicks:1,dragClick:false,controlMoves:[false,false,false],
-    busyOwned:true,clean:[true,true,true,true],vertical:false,pageBefore:'1',tabs:1});
+    busyOwned:true,clean:[true,true,true,true],vertical:false,pageBefore:'1',tabs:[0,1]});
 });

@@ -259,6 +259,7 @@ runs:
         ln -s bilikara-desktop.app/Contents/Frameworks/bilikara-backend.app/Contents/Resources/license dist_release/license
         test ! -e dist_release/bilikara.app
         test -s dist_release/license/LICENSE
+        test -s dist_release/license/NOTICE
         cp README-macOS.txt dist_release/README-macOS.txt
         cp 'dist/导入旧数据.command' 'dist_release/导入旧数据.command'
         test -x 'dist_release/导入旧数据.command'
@@ -306,7 +307,7 @@ runs:
         $extracted = Join-Path $env:RUNNER_TEMP 'Bilikara preview 空'
         Expand-Archive -Path $env:BUNDLE_ARCHIVE -DestinationPath $extracted
         $package = Join-Path $extracted 'bilikara'
-        foreach ($required in @('_internal/bilikara-desktop-host.exe', '_internal/bilikara-updater.exe', 'bilikara-desktop.exe', '_internal/vendor/bilikara_media_libav.dll', '_internal/native-desktop.json', 'license/LICENSE')) {
+        foreach ($required in @('_internal/bilikara-desktop-host.exe', '_internal/bilikara-updater.exe', 'bilikara-desktop.exe', '_internal/vendor/bilikara_media_libav.dll', '_internal/native-desktop.json', 'license/LICENSE', 'license/NOTICE')) {
           if (-not (Test-Path (Join-Path $package $required))) {
             throw "Extracted bundle is missing $required"
           }
@@ -337,6 +338,7 @@ runs:
         test -L test_extract/dist_release/license
         test "$(readlink test_extract/dist_release/license)" = bilikara-desktop.app/Contents/Frameworks/bilikara-backend.app/Contents/Resources/license
         test -s test_extract/dist_release/license/LICENSE
+        test -s test_extract/dist_release/license/NOTICE
         cmp README-macOS.txt test_extract/dist_release/README-macOS.txt
         test ! -e test_extract/dist_release/bilikara-desktop.app/Contents/Frameworks/bilikara-backend.app/Contents/Resources/libav-diagnostics
         test ! -e test_extract/dist_release/bilikara-desktop.app/Contents/Frameworks/bilikara-backend.app/Contents/Frameworks/libbilikara_media_libav_test.dylib

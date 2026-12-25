@@ -1073,8 +1073,43 @@ for (const engine of [chromium,webkit]) test(engine.name()+' source detail reser
     await settlePager(page);
   }
   const heading=await gesture('title',-100);
+  // Its songs are on the page: a swipe over the name must not leave them for another tab.
   assert.equal(heading.inside,false);
-  assert.equal(heading.after,'request.sources.favorites',JSON.stringify(heading));
+  assert.ok(heading.owned,JSON.stringify(heading));
+  assert.equal(heading.after,'request.sources.uids',JSON.stringify(heading));
+});
+
+for(const [mode,grid] of [['uids','#follow-up-grid'],['favorites','#favlist-grid']])test(`a swipe below the last card of ${mode} belongs to the page of cards`,{
+  skip:process.platform!=='linux',timeout:60000,
+},async t=>{
+  const {page}=await open(t,'android');
+  const owners=Array.from({length:4},(_,index)=>({uid:String(42+index),name:`Fixture UP ${index}`,count:3}));
+  await page.context().route(/\/api\/gatcha\/(?:favlist\/)?browse(?:\?|$)/,route=>route.fulfill({json:{ok:true,data:{owners,
+    folders:owners.map(owner=>({id:`${owner.uid}:7`,folder_id:'7',uid:owner.uid,title:`Favorites ${owner.uid}`,count:3})),
+    selected_uid:'',selected_folder_id:'',items:[],query:'',has_more:false}}}));
+  await page.locator('[data-android-page="request"]').click();
+  await page.locator('[data-request-view="sources"]').click();
+  await page.locator(`[data-sources-mode="${mode}"]`).click();
+  await page.locator(`${grid} [data-${mode==='uids'?'uid':'folder-id'}]`).first().waitFor();
+  await settlePager(page);
+  for(const height of [844,780]){
+    await page.setViewportSize({width:390,height});await settlePager(page);
+    const blank=await page.evaluate(selector=>{
+      const cards=document.querySelector(selector),viewport=cards.closest('.result-page-viewport'),scroll=cards.closest('.source-browse-scroll');
+      const last=cards.lastElementChild.getBoundingClientRect().bottom,end=scroll.getBoundingClientRect().bottom,x=innerWidth/2;
+      const route=BilikaraHostSubTabs.current(),inside=[];
+      for(let y=Math.ceil(last)+3;y<end-2;y+=6)inside.push(viewport.contains(document.elementFromPoint(x,y)));
+      const y=(last+end)/2,start=document.elementFromPoint(x,y);
+      for(const [type,offset] of [['touchstart',0],['touchmove',-90],['touchend',-90]]){
+        const touch={identifier:1,target:start,clientX:x+offset,clientY:y},event=new Event(type,{bubbles:true,cancelable:true});
+        Object.defineProperties(event,{touches:{value:type==='touchend'?[]:[touch]},changedTouches:{value:[touch]}});start.dispatchEvent(event);
+      }
+      return {room:Math.round(end-last),inside,route,after:BilikaraHostSubTabs.current(),scrolls:scroll.scrollHeight>scroll.clientHeight+1&&last<end};
+    },grid);
+    assert.ok(blank.inside.every(Boolean),JSON.stringify(blank));
+    assert.equal(blank.after,blank.route,JSON.stringify(blank));
+    assert.equal(blank.scrolls,false,JSON.stringify(blank));
+  }
 });
 
 // The phone Host and the Remote draw one pager. Only the frame around it
