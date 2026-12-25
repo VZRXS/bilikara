@@ -3637,13 +3637,7 @@ async fn play_session(
                                 endpoint.clear_generation();
                                 output = None;
                                 attempted_output = false;
-                                if let Some((key, stopping, _)) = &prefetched
-                                    && !with_app(|app| Ok(app.current_program()?.current_item
-                                        .as_ref().is_some_and(|item| item.cache_status == "ready" && media_key(item) == *key)))?
-                                {
-                                    stopping.store(true, Ordering::Release);
-                                    let _ = take_prefetch(&mut prefetched, cancel).await;
-                                }
+                                retire_prefetch(&mut prefetched, cancel).await?;
                                 continue;
                             }
                         }
@@ -4815,6 +4809,25 @@ async fn take_prefetch(
     };
     result.ok()?.ok().map(|file| (key, file))
 }
+/// Drops the prepared file unless it is the song that is current now.
+async fn retire_prefetch(
+    prefetch: &mut Option<Prefetch>,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    if let Some((key, stopping, _)) = &*prefetch
+        && !with_app(|app| {
+            Ok(app
+                .current_program()?
+                .current_item
+                .is_some_and(|item| item.cache_status == "ready" && media_key(&item) == *key))
+        })?
+    {
+        stopping.store(true, Ordering::Release);
+        let _ = take_prefetch(prefetch, cancel).await;
+    }
+    Ok(())
+}
+
 pub(super) fn advance(id: u64, generation: u64) -> Result<(), ApiError> {
     with_app(|app| {
         if app.native().cast.operation != id {
@@ -5216,32 +5229,39 @@ fn measured_position(
 }
 
 pub(super) fn finish_song(id: u64, generation: u64) -> Result<bool, ApiError> {
-    with_app(|app| {
-        let s = &app.native().cast;
-        if s.room_held()
-            || s.operation != id
-            || s.cancel.is_cancelled()
-            || !s.connected
-            || !s.output_enabled
-            || !s.owns_playback
-            || s.playback_generation != generation
-            || s.control.is_some()
-            || !app.is_current_program(generation)
-        {
-            return Ok(false);
-        }
-        advance_locked(app, generation)?;
-        let next = app.current_program()?;
-        // Reserve a ready successor before releasing the lock. An empty or
-        // uncached head uses the same waiting state as an idle connection.
-        let ready = next
-            .current_item
-            .is_some_and(|item| item.cache_status == "ready");
-        let state = &mut app.native().cast;
-        reserve_program(state, next.playback_generation, ready);
-        state.receiver_state = Some("stopped");
-        Ok(true)
-    })
+    with_app(|app| finish_locked(app, id, generation))
+}
+
+/// The one commit that ends a song on the receiver.
+fn finish_locked(
+    app: &mut crate::app_state::AppState,
+    id: u64,
+    generation: u64,
+) -> Result<bool, ApiError> {
+    let s = &app.native().cast;
+    if s.room_held()
+        || s.operation != id
+        || s.cancel.is_cancelled()
+        || !s.connected
+        || !s.output_enabled
+        || !s.owns_playback
+        || s.playback_generation != generation
+        || s.control.is_some()
+        || !app.is_current_program(generation)
+    {
+        return Ok(false);
+    }
+    advance_locked(app, generation)?;
+    let next = app.current_program()?;
+    // Reserve a ready successor before releasing the lock. An empty or
+    // uncached head uses the same waiting state as an idle connection.
+    let ready = next
+        .current_item
+        .is_some_and(|item| item.cache_status == "ready");
+    let state = &mut app.native().cast;
+    reserve_program(state, next.playback_generation, ready);
+    state.receiver_state = Some("stopped");
+    Ok(true)
 }
 
 fn reserve_program(s: &mut State, generation: u64, ready: bool) {
