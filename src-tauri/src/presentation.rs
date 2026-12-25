@@ -2220,6 +2220,11 @@ fn create_controller_window(
     // native stage is shown (controller.css).
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.transparent(true);
+    // Windows draws the title bar of an undecorated window into its own surface,
+    // and the open stage showed it. Without that surface only the page and the
+    // video beneath it are visible. The main window has the same setting.
+    #[cfg(windows)]
+    let builder = builder.no_redirection_bitmap(true);
     builder
         .on_navigation(move |candidate| {
             crate::backend_process::window_origin_authorized(

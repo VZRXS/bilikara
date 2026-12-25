@@ -253,8 +253,16 @@ transport (`desktop_local_input.rs`):
   there. In dual-screen output the same window is placed beneath the Audience window.
   CSS rectangles are converted using WebView zoom and window DPI, and updates that arrive
   out of order are discarded.
+- Both windows over the stage have no redirection surface (`WS_EX_NOREDIRECTIONBITMAP`).
+  Windows paints the title bar of an undecorated window, and its first white, into that
+  surface, and an open stage shows them over the picture.
+- A decoder stores whole blocks: 1080 lines arrive as 1088, and the others are green. Only the
+  aperture of the media type is shown, or the size in the file where the type names none.
+  Pixels that are not square keep their shape.
+- The stage is black while a page keeps it open without a song, because the desktop is behind
+  it. A lost graphics device is replaced once, with the same picture; a second loss within two
+  seconds enters the fallback.
 - Decoding has no explicit DXVA device binding, and presentation uploads from CPU memory.
-  A presentation failure enters the fallback.
 
 Browser tests can verify the CSS alpha hole, overlay hit testing, geometry updates and
 fullscreen layout. WebView2 composition and visible native pixels, monitor

@@ -34,6 +34,8 @@ mod window_chrome;
 mod window_lifecycle;
 #[cfg(all(desktop, any(target_os = "windows", test)))]
 mod windows_fullscreen;
+#[cfg(all(test, target_os = "windows"))]
+mod windows_stage_tests;
 
 #[cfg(target_os = "android")]
 mod android;

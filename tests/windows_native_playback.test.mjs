@@ -179,4 +179,8 @@ test('Windows candidate shares the exact program/PCM boundary and uses native de
   const media = read('src-tauri/src/native_media.rs');
   assert.match(media, /if window\.label\(\) != "controller" \{\s*return Err/);
   assert.match(read('src-tauri/src/presentation.rs'), /#\[cfg\(any\(target_os = "linux", target_os = "windows"\)\)\]\s*let builder = builder\.transparent\(true\);/);
+  // Neither window over the stage keeps a surface of its own, where Windows paints a
+  // title bar. src-tauri/src/windows_stage_tests.rs reads the real screen.
+  assert.match(read('src-tauri/src/presentation.rs'), /#\[cfg\(windows\)\]\s*let builder = builder\.no_redirection_bitmap\(true\);/);
+  assert.equal(JSON.parse(read('src-tauri/tauri.windows.conf.json')).app.windows[0].noRedirectionBitmap, true);
 });

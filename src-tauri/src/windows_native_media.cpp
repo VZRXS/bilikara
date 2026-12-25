@@ -75,6 +75,7 @@ bool media_runtime() {
 // Foundation output samples across threads could starve a pooled allocator.
 struct Frame {
     UINT32 width = 0, height = 0;
+    double pixel_aspect = 1; // width of one pixel in heights of one
     std::vector<uint8_t> bgra;
 };
 // Render in a separate borderless surface window kept directly beneath the
@@ -91,6 +92,7 @@ struct Composition {
     ComPtr<IDCompositionVisual> root, picture, background;
     ComPtr<IDCompositionSurface> surface;
     UINT width = 0, height = 0;
+    double pixel_aspect = 1;
     bool attached = false;
 
     bool write(IDCompositionSurface *dest, UINT w, UINT h, const void *pixels) {
@@ -151,6 +153,7 @@ struct Composition {
         return true;
     }
     bool upload(const Frame &frame) {
+        pixel_aspect = frame.pixel_aspect;
         if (!surface || width != frame.width || height != frame.height) {
             width = frame.width;
             height = frame.height;
@@ -172,11 +175,12 @@ struct Composition {
         transform._22 = h;
         if (FAILED(background->SetTransform(transform))) return false;
         if (surface) {
-            const float scale = std::min(w / width, h / height);
+            const float wide = float(width * pixel_aspect), scale = std::min(w / wide, h / height);
             // DirectComposition applies visual offsets before its transform.
             // Keep the centering translation in output pixels in the matrix.
-            transform._11 = transform._22 = scale;
-            transform._31 = (w-width*scale)/2;
+            transform._11 = float(scale * pixel_aspect);
+            transform._22 = scale;
+            transform._31 = (w-wide*scale)/2;
             transform._32 = (h-height*scale)/2;
             if (FAILED(picture->SetTransform(transform))) return false;
         }
@@ -219,6 +223,7 @@ struct Stage {
     }
     bool audience_paints() const { return audience && audience_visible && IsWindow(audience); }
     std::unique_ptr<Composition> composition;
+    ULONGLONG renewed = 0;
     std::atomic<bool> visible{false}, refresh_queued{false};
     std::atomic<bool> enabled{false}, failed{false};
     std::mutex mutex;
@@ -240,7 +245,9 @@ struct Stage {
         const RECT &area = elsewhere ? audience_rect : rect;
         DWORD cloaked = 0;
         if (FAILED(DwmGetWindowAttribute(top, DWMWA_CLOAKED, &cloaked, sizeof cloaked))) cloaked = 0;
-        const bool shown = enabled.load() && (elsewhere || visible.load()) && composition && IsWindow(top)
+        // Also black without a song: the page may still leave its stage open, and
+        // the desktop would show through it.
+        const bool shown = (elsewhere || visible.load()) && composition && IsWindow(top)
             && IsWindowVisible(top) && !IsIconic(top) && !cloaked;
         if (!shown) {
             if (IsWindowVisible(surface)) ShowWindow(surface, SW_HIDE);
@@ -273,6 +280,7 @@ struct Stage {
         surface = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             surface_class, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, module, nullptr);
         if (!surface) return false;
+        if (following) return true;
         following = SetWindowSubclass(root, follow_proc, follow_id(false), reinterpret_cast<DWORD_PTR>(this));
         if (!following) { DestroyWindow(surface); surface = nullptr; return false; }
         followed.push_back(this);
@@ -291,10 +299,22 @@ struct Stage {
         if (surface) DestroyWindow(surface);
         surface = nullptr;
     }
+    // The graphics device can go away during a song: a new driver, a dock, a
+    // remote session. One new device takes over with the picture that was shown;
+    // a second loss right after it is a failure.
+    bool renew() {
+        const auto now = GetTickCount64();
+        if (!composition || (renewed && now - renewed < 2000)) return false;
+        renewed = now;
+        composition.reset();
+        DestroyWindow(surface);
+        surface = nullptr;
+        return composite();
+    }
     bool composite() {
         const bool active = enabled.load();
         const bool elsewhere = audience_paints();
-        if (!active || !(elsewhere || visible.load())) {
+        if (!(elsewhere || visible.load()) || (!active && !composition)) {
             place();
             return !composition || composition->hide(!active);
         }
@@ -314,7 +334,7 @@ struct Stage {
             f = frame; current = generation; sequence = serial;
             changed = sequence != committed;
         }
-        if (f && changed && !composition->upload(*f)) return false;
+        if (f && (changed || !composition->surface) && !composition->upload(*f)) return false;
         if (!f && !composition->clear()) return false;
         place();
         if (!composition->show(elsewhere ? audience_rect : rect)) return false;
@@ -343,7 +363,7 @@ LRESULT CALLBACK stage_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     case refresh_message:
         s->refresh_queued.store(false);
         try {
-            if (s->composite()) return 0;
+            if (s->composite() || s->renew()) return 0;
         } catch (...) {}
         s->close_surface();
         s->failed.store(true);
@@ -562,7 +582,9 @@ struct Video {
     std::optional<int64_t> pending_seek;
     std::optional<Clock::time_point> read_deadline;
     Clock::time_point flush_deadline;
-    UINT32 width = 0, height = 0;
+    // The picture and where it lies in the decoder's larger one.
+    UINT32 width = 0, height = 0, left = 0, top = 0, stored_height = 0;
+    double pixel_aspect = 1;
     LONG stride = 0;
     bool initial = true, eof = false;
     ~Video() {
@@ -587,19 +609,53 @@ struct Video {
         stream.Reset();
         if (started) MFShutdown();
     }
+    // Decoders store whole blocks: a picture of 1080 lines arrives with 1088, and
+    // the rest is not black but green. Only the part that the type names is shown.
+    void crop(IMFMediaType *type) {
+        const UINT32 stored = width;
+        stored_height = height;
+        left = top = 0;
+        MFVideoArea area{};
+        bool named = SUCCEEDED(type->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE,
+                reinterpret_cast<UINT8 *>(&area), sizeof area, nullptr))
+            || SUCCEEDED(type->GetBlob(MF_MT_GEOMETRIC_APERTURE,
+                reinterpret_cast<UINT8 *>(&area), sizeof area, nullptr));
+        if (!named) {
+            // A converter may drop that note. The file itself still knows its size.
+            ComPtr<IMFMediaType> file;
+            UINT32 w = 0, h = 0;
+            named = SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                    MF_SOURCE_READER_CURRENT_TYPE_INDEX, &file))
+                && SUCCEEDED(MFGetAttributeSize(file.Get(), MF_MT_FRAME_SIZE, &w, &h))
+                && w <= stored && h <= stored_height && stored - w < 64 && stored_height - h < 64;
+            area.Area.cx = LONG(w);
+            area.Area.cy = LONG(h);
+        }
+        const int64_t x = area.OffsetX.value, y = area.OffsetY.value, w = area.Area.cx, h = area.Area.cy;
+        if (!named || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > stored || y + h > stored_height) return;
+        left = UINT32(x); top = UINT32(y); width = UINT32(w); height = UINT32(h);
+    }
     bool format() {
         ComPtr<IMFMediaType> type;
         if (FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &type))
             || FAILED(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &width, &height))
             || !width || !height || width > 8192 || height > 8192
             || uint64_t(width) * height > 16'777'216) return false;
+        const UINT32 stored = width;
         GUID subtype{};
         if (FAILED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) || subtype != MFVideoFormat_RGB32)
             return false;
-        UINT32 raw = 0;
+        UINT32 raw = 0, across = 1, down = 1;
         if (SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &raw))) stride = static_cast<LONG>(raw);
-        else if (FAILED(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, width, &stride))) return false;
-        return stride != 0 && std::abs(int64_t(stride)) >= int64_t(width) * 4;
+        else if (FAILED(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, stored, &stride))) return false;
+        if (stride == 0 || std::abs(int64_t(stride)) < int64_t(stored) * 4) return false;
+        crop(type.Get());
+        // Pixels that are not square, as a browser shows them. Nonsense counts as square.
+        if (FAILED(MFGetAttributeRatio(type.Get(), MF_MT_PIXEL_ASPECT_RATIO, &across, &down)) || !across || !down)
+            across = down = 1;
+        pixel_aspect = double(across) / down;
+        if (pixel_aspect < 0.25 || pixel_aspect > 4) pixel_aspect = 1;
+        return true;
     }
     bool open(HANDLE file) {
         if (FAILED(com.hr) || !media_runtime() || FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) return false;
@@ -680,26 +736,26 @@ struct Video {
         ComPtr<IMFMediaBuffer> buffer;
         if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) return {};
         auto f = std::make_shared<Frame>();
-        f->width = width; f->height = height;
-        const size_t row = size_t(width) * 4;
+        f->width = width; f->height = height; f->pixel_aspect = pixel_aspect;
+        const size_t row = size_t(width) * 4, skip = size_t(left) * 4;
         f->bgra.resize(row * height);
         ComPtr<IMF2DBuffer> two;
         BYTE *data = nullptr;
         LONG pitch = 0;
         if (SUCCEEDED(buffer.As(&two)) && SUCCEEDED(two->Lock2D(&data, &pitch))) {
-            bool valid = data && std::abs(int64_t(pitch)) >= int64_t(row);
+            bool valid = data && std::abs(int64_t(pitch)) >= int64_t(skip + row);
             if (valid) for (UINT32 y = 0; y < height; ++y)
-                std::memcpy(f->bgra.data()+y*row, data+ptrdiff_t(y)*pitch, row);
+                std::memcpy(f->bgra.data()+y*row, data+ptrdiff_t(top+y)*pitch+skip, row);
             two->Unlock2D();
             return valid ? f : std::shared_ptr<const Frame>{};
         }
         DWORD bytes = 0;
         if (FAILED(buffer->Lock(&data, nullptr, &bytes))) return {};
         const size_t step = size_t(std::abs(int64_t(stride)));
-        const bool valid = data && step >= row && step*(height-1)+row <= bytes;
+        const bool valid = data && step >= skip+row && step*(stored_height-1)+skip+row <= bytes;
         if (valid) for (UINT32 y = 0; y < height; ++y) {
-            size_t source_y = stride < 0 ? height-1-y : y;
-            std::memcpy(f->bgra.data()+y*row, data+source_y*step, row);
+            const size_t line = size_t(top) + y, source_y = stride < 0 ? stored_height-1-line : line;
+            std::memcpy(f->bgra.data()+y*row, data+source_y*step+skip, row);
         }
         buffer->Unlock();
         return valid ? f : std::shared_ptr<const Frame>{};

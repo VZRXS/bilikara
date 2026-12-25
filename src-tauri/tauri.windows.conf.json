@@ -16,6 +16,7 @@
         "create": false,
         "decorations": false,
         "transparent": true,
+        "noRedirectionBitmap": true,
         "shadow": true
       }
     ]
