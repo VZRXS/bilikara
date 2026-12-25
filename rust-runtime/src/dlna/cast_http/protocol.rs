@@ -399,6 +399,9 @@ impl Writer<'_> {
                 if let Some(g) = self.generation {
                     self.shared.diag.written(size, g.id);
                     if !g.first.swap(true, Ordering::AcqRel) {
+                        if let Body::Live(stream) = &g.body {
+                            stream.delivered();
+                        }
                         self.event(HttpStage::FirstByte, Ok(()));
                     }
                 }

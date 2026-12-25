@@ -924,6 +924,8 @@ pub fn transport_error(source: &str) -> bool {
 pub struct PositionInfo {
     pub position: Option<Duration>,
     pub duration: Option<Duration>,
+    /// Unlike an omitted or NOT_IMPLEMENTED duration, this was malformed.
+    pub invalid_duration: bool,
 }
 
 /// The receiver's address is comparison-only. It must not be fetched or logged.
@@ -1051,9 +1053,17 @@ pub fn parse_position_info(source: &str) -> Result<PositionInfo, PolicyError> {
             })
             .unwrap_or(Ok(None))
     };
+    // Live receivers can return a broken duration alongside a useful clock.
+    let position = time("RelTime")?;
+    let (duration, invalid_duration) = match time("TrackDuration") {
+        Ok(value) => (value, false),
+        Err(PolicyError::InvalidTime) if position.is_some() => (None, true),
+        Err(error) => return Err(error),
+    };
     Ok(PositionInfo {
-        position: time("RelTime")?,
-        duration: time("TrackDuration")?,
+        position,
+        duration,
+        invalid_duration,
     })
 }
 

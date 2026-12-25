@@ -102,6 +102,7 @@ fn playback_evidence_is_bounded_and_survives_output_rotation_and_reconnect() {
             elapsed_ms: 1,
             transport_error: None,
             position_error: None,
+            duration_error: None,
             seen_playing: true,
             intentional_stop: false,
         };

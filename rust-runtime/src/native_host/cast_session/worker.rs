@@ -13,7 +13,7 @@ use crate::dlna::{
     },
     diagnostics::{
         self, EndCheck, EndDurationSource, EndGrace, EndMechanism, EndedBy, EnteredBy,
-        OutputConfig, TraceReplacement, TransportPoll,
+        HandbackSource, OutputConfig, TraceReplacement, TransportPoll,
     },
     discovery,
     dlna_policy::{FileMetadata, PolicyError, TrackRelation, TransportState},
@@ -77,6 +77,7 @@ fn transport_read(
             .and_then(|op| op.result.as_ref().err().map(|e| e.code.as_str()))
             .or_else(|| timed_out.then_some("timeout")),
         position_error: None,
+        duration_error: None,
         position_advanced: None,
         file_reopen: None,
         position_duration_ratio: None,
@@ -523,11 +524,11 @@ async fn confirm_reconnected_transport(
     connection: u64,
     output: u64,
     cancel: &CancellationToken,
-) -> Result<(), ApiError> {
+) -> Result<Option<Instant>, ApiError> {
     if !with_app(|app| {
         Ok(app.native().cast.operation == id && app.native().cast.reconnect.is_some())
     })? {
-        return Ok(());
+        return Ok(None);
     }
     let mut saw_transport = false;
     let mut pending = None;
@@ -536,6 +537,7 @@ async fn confirm_reconnected_transport(
             let started = Instant::now();
             pending = Some(started);
             let op = client.get_transport_info(cancel).await;
+            let at = Instant::now();
             pending = None;
             let mut poll = transport_read(
                 output,
@@ -556,7 +558,8 @@ async fn confirm_reconnected_transport(
                 ) => saw_transport = true,
                 Err(e) if e.is_network() => return Err(error("cast_receiver_unreachable")),
                 Err(e) if e.is_cancelled() => return Err(error("cancelled")),
-                _ => return Ok(()),
+                Ok(TransportState::Playing) => return Ok(Some(at)),
+                _ => return Ok(None),
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -877,7 +880,7 @@ pub(super) fn begin_seek_check(state: &mut State, origin: f64) {
     state.position = origin;
 }
 
-/// Put back the local handback point kept during a Seek check.
+/// Consume the local position saved during a Seek check or on receiver loss.
 pub(super) fn restore_handback(state: &mut State) {
     if let Some(position) = state.handback_position.take() {
         state.position = position;
@@ -1557,9 +1560,10 @@ impl Track {
         uri: String,
         started: &Result<crate::dlna::control::StartResult, ApiError>,
         cancel: &CancellationToken,
+        observed: impl FnOnce(Instant, Option<TransportState>),
     ) -> Self {
         let alias = match started {
-            Ok(start) => client.starting_alias(&uri, start, cancel).await,
+            Ok(start) => client.starting_alias(&uri, start, cancel, observed).await,
             Err(_) => None,
         };
         Self { uri, alias }
@@ -1575,6 +1579,7 @@ impl Track {
     ) -> (
         Operation<crate::dlna::dlna_policy::PositionInfo>,
         TrackRelation,
+        Option<Duration>,
     ) {
         let reading = client
             .position_for(&self.uri, self.alias.as_ref(), cancel)
@@ -1592,6 +1597,223 @@ impl Track {
 struct ReceiverClockSample {
     source: f64,
     relative: f64,
+}
+
+const CONSUMPTION_IDLE: Duration = Duration::from_secs(10);
+
+// Per published live URI. Never feed the display clock, EOF or the watchdog
+// from this decision. None means keep the previous handback point.
+#[derive(Default)]
+struct LiveHandback {
+    // Snapshot of the stream clock at the reply or Pause. It excludes pauses.
+    body_elapsed: Option<Duration>,
+    had_positive: bool,
+    zero_at_pause: bool,
+    // Initial streams use their existing unrestricted clock. Replacements
+    // need PLAYING for a single reading, or two rising readings without it.
+    waiting_since: Option<Instant>,
+    unconfirmed_relative: Option<f64>,
+    replacement_started: Option<Instant>,
+    paused_at: Option<Instant>,
+    previous: Option<(f64, Instant)>,
+    pending: Option<f64>,
+    sample: Option<LiveReading>,
+    pause_trusted: bool,
+    retired_pause: Option<f64>,
+    write_marker: u64,
+    confirmed: bool,
+    proven: bool,
+}
+
+struct LiveReading {
+    position: f64,
+    changed: Instant,
+    seen: Instant,
+}
+
+impl LiveHandback {
+    fn playing(&mut self, at: Instant) {
+        if self.waiting_since.take().is_some() {
+            self.replacement_started = Some(at);
+            self.unconfirmed_relative = None;
+        }
+    }
+
+    fn pause(&mut self, at: Instant) {
+        self.paused_at.get_or_insert(at);
+    }
+
+    fn paused_position(&self) -> Option<f64> {
+        let sample = self.sample.as_ref()?;
+        if self.pause_trusted {
+            return Some(sample.position);
+        }
+        // An actual zero during startup is evidence of buffering. Missing
+        // replies do not create a sample. Freeze the window at Pause.
+        let playing = self
+            .paused_at?
+            .saturating_duration_since(self.replacement_started?);
+        (self.zero_at_pause
+            && !self.had_positive
+            && playing.min(self.body_elapsed?) <= CONSUMPTION_IDLE)
+            .then_some(sample.position)
+    }
+
+    fn resume(&mut self, now: Instant, marker: Option<u64>) {
+        // Neither time on pause nor keepalive writes demonstrate playback.
+        if let Some(pause) = self.paused_at.take()
+            && let Some(start) = self
+                .replacement_started
+                .as_mut()
+                .or(self.waiting_since.as_mut())
+        {
+            *start += now.saturating_duration_since(pause.max(*start));
+        }
+        if let Some(last) = &mut self.sample {
+            last.changed = now;
+            last.seen = now;
+        }
+        if let Some(marker) = marker {
+            self.write_marker = marker;
+        }
+    }
+
+    fn observe(
+        &mut self,
+        at: Instant,
+        measured: Option<f64>,
+        marker: Option<u64>,
+        origin: f64,
+        estimate: f64,
+    ) -> Option<f64> {
+        let reading = marker.is_some_and(|n| n > self.write_marker);
+        if let Some(n) = marker {
+            self.write_marker = n;
+        }
+        // Replacement URIs may echo a previous stream's clock. Reject a
+        // physically impossible reading, but bound the wait for a reset.
+        let paused = self.paused_at.is_some();
+        // The last retained sample can outlive a missing or rejected result.
+        // Require an explicit zero on the last playing poll or during Pause.
+        self.zero_at_pause = measured == Some(origin) || (paused && self.zero_at_pause);
+        // Some receivers never answer PLAYING (even TRANSITIONING may
+        // persist). Only two increasing positive readings justify using
+        // this generation's original clock as a fallback bound.
+        if let Some(began) = self.waiting_since {
+            let next = measured
+                .filter(|p| !paused && *p > origin)
+                .map(|p| p - origin);
+            if self
+                .unconfirmed_relative
+                .zip(next)
+                .is_some_and(|(old, new)| new > old)
+            {
+                self.playing(began);
+            } else {
+                self.unconfirmed_relative = next;
+            }
+        }
+        // A receiver may decode before SetURI returns. Only the physical
+        // bound uses that head start. Estimates still require PLAYING.
+        let playing = self.replacement_started.map(|start| {
+            self.paused_at
+                .unwrap_or(at)
+                .saturating_duration_since(start)
+        });
+        let physical = playing.map(|age| self.body_elapsed.unwrap_or(age));
+        let elapsed = playing.zip(physical).map(|(a, b)| a.min(b));
+        let estimate = elapsed.map_or(estimate, |age| estimate.min(origin + age.as_secs_f64()));
+        let plausible = measured.filter(|p| {
+            *p >= origin
+                && (self.waiting_since.is_none() || *p == origin)
+                && physical.is_none_or(|age| *p <= origin + age.as_secs_f64() + 1.0)
+        });
+        let Some(p) = plausible else {
+            if paused || (self.waiting_since.is_some() && measured.is_some()) {
+                return None;
+            }
+            if let Some(last) = &self.sample {
+                // A missing reading is not a repeated value. Bridge only to
+                // the actual reply, excluding the paired SOAP timeout and
+                // any lead the Host clock acquired during startup buffering.
+                if reading {
+                    self.pause_trusted = false;
+                }
+                return reading.then(|| {
+                    last.position + at.saturating_duration_since(last.seen).as_secs_f64()
+                });
+            }
+            if let Some(age) = elapsed
+                && (measured.is_some() || self.pending.is_some())
+            {
+                return (reading && age > CONSUMPTION_IDLE).then_some(estimate);
+            }
+            return Some(estimate);
+        };
+        // A small old RelTime can fit even the new clock's physical bound.
+        // Wait for advancement only when the first reading could be that
+        // old clock. A reset to zero retires the suspicion immediately.
+        if p == origin {
+            self.previous = None;
+            self.pending = None;
+            if paused && self.sample.is_some() {
+                return self.paused_position();
+            }
+        } else if let Some(old) = self.pending {
+            if p <= old {
+                return (!paused && reading && elapsed.is_some_and(|age| age > CONSUMPTION_IDLE))
+                    .then_some(estimate);
+            }
+            self.pending = None;
+        } else if let Some((old, seen)) = self.previous.take() {
+            let age = at.saturating_duration_since(seen).as_secs_f64();
+            if old > 0.0 && (old - 1.0..=old + age + 1.0).contains(&(p - origin)) {
+                self.pending = Some(p);
+                return None;
+            }
+        }
+        self.had_positive |= p > origin;
+        let fresh = self.sample.as_ref().is_none_or(|s| s.position != p);
+        let last = self.sample.get_or_insert(LiveReading {
+            position: p,
+            changed: at,
+            seen: at,
+        });
+        if p != last.position && (p > origin || !self.proven) {
+            // Zero followed by a positive reading confirms the new stream.
+            // Only two advancing positives rule out a constant placeholder.
+            self.confirmed |= p > last.position;
+            self.proven |= p > last.position && last.position > origin;
+            last.position = p;
+            last.changed = at;
+        }
+        last.seen = at;
+        if paused {
+            // Never resurrect a constant placeholder just because Pause
+            // succeeded. A fresh positive reading may supersede the display.
+            self.pause_trusted |= p > origin && (fresh || self.proven);
+            return self.pause_trusted.then_some(last.position);
+        }
+        // A proven clock that freezes is authoritative even if its malformed
+        // duration keeps it out of ConsumptionWatch and HTTP keeps draining.
+        if self.proven && p > origin {
+            self.pause_trusted = true;
+            return Some(last.position);
+        }
+        if at.saturating_duration_since(last.changed) > CONSUMPTION_IDLE {
+            if reading {
+                self.pause_trusted = false;
+            }
+            return reading.then_some(estimate);
+        }
+        self.pause_trusted =
+            last.position > origin && (elapsed.is_some() || self.confirmed || reading);
+        Some(if self.pause_trusted {
+            last.position
+        } else {
+            origin
+        })
+    }
 }
 
 // PLAYING can outlive a dead decoder. Start a fresh window for each
@@ -1619,7 +1841,6 @@ impl ConsumptionWatch {
         measured: Option<f64>,
     ) -> bool {
         const STARTUP: Duration = Duration::from_secs(2);
-        const IDLE: Duration = Duration::from_secs(10);
         if self.program != program {
             self.reset();
             self.program = program;
@@ -1639,7 +1860,7 @@ impl ConsumptionWatch {
         // clock. A frozen decoder may still be accepting new HTTP data.
         match (self.clock, measured.filter(|_| self.clock_advanced)) {
             (Some((old, since)), Some(at)) if at == old => {
-                if now.saturating_duration_since(since) >= IDLE {
+                if now.saturating_duration_since(since) >= CONSUMPTION_IDLE {
                     return true;
                 }
             }
@@ -1656,7 +1877,7 @@ impl ConsumptionWatch {
         if let Some(last) = reader.written {
             *since = (*since).max(last);
         }
-        now.saturating_duration_since(*since) >= IDLE
+        now.saturating_duration_since(*since) >= CONSUMPTION_IDLE
     }
 
     fn stalled(
@@ -1779,6 +2000,10 @@ struct Output {
     // Last nonzero RelTime mapped to the source timeline, retained across a reset.
     // Never update from a Seek target, elapsed sender time or HTTP byte watermark.
     receiver_position: Option<f64>,
+    // The committed origin or accepted Seek until the receiver answers.
+    // Unlike the display clock, HTTP delivery alone cannot advance this.
+    loss_anchor: f64,
+    live_handback: LiveHandback,
     end_progress: EndProgress,
     last_poll_start: Option<Instant>,
     receiver_duration: Option<f64>,
@@ -1786,6 +2011,47 @@ struct Output {
     position_usable: bool,
     clock_running: bool,
     intentional_stop: bool,
+}
+
+// A transport reply alone cannot advance the estimate before media delivery.
+fn estimated_elapsed(began: Instant, at: Instant, body: Option<Duration>) -> Duration {
+    let elapsed = at.saturating_duration_since(began);
+    body.map_or(elapsed, |media| elapsed.min(media))
+}
+
+impl Output {
+    fn loss_position(&self, unreachable: bool) -> Option<(f64, HandbackSource)> {
+        if self.paused {
+            // Only the pause fallback may have issued Stop on our behalf.
+            // A seek resets LiveHandback, and a new URI owns a new instance.
+            let position = if self.live.is_some() && !self.intentional_stop {
+                self.live_handback.paused_position()
+            } else if unreachable && self.live.is_none() {
+                self.live_handback.retired_pause
+            } else {
+                None
+            }?;
+            return Some((
+                bounded_position(position, self.duration),
+                HandbackSource::Receiver,
+            ));
+        }
+        if self.intentional_stop {
+            return None;
+        }
+        let source = if self
+            .live_handback
+            .paused_position()
+            .is_some_and(|p| bounded_position(p, self.duration) == self.loss_anchor)
+        {
+            HandbackSource::Receiver
+        } else if self.loss_anchor == self.receiver_origin {
+            HandbackSource::Host
+        } else {
+            HandbackSource::Estimate
+        };
+        Some((self.loss_anchor, source))
+    }
 }
 
 /// Transfer the already admitted receiver/registration from the self-test into
@@ -2041,7 +2307,7 @@ async fn observe_track(
         result=async{
             tokio::time::sleep(Duration::from_millis(300)).await;
             tokio::time::timeout(MONITOR_TIMEOUT,track.position(client,cancel)).await
-        }=>matches!(result,Ok((_,TrackRelation::Same | TrackRelation::Alias)))
+        }=>matches!(result,Ok((_,TrackRelation::Same | TrackRelation::Alias, _)))
     };
     if verified {
         let _ = with_app(|app| {
@@ -2720,6 +2986,10 @@ async fn play_session(
                                 out.end_progress = EndProgress::default();
                                 out.clock_running = !pause;
                                 out.start = with_app(|app| Ok(app.native().cast.position))?;
+                                if !pause {
+                                    // The TV may have sought while paused.
+                                    out.loss_anchor = out.start;
+                                }
                                 out.began = Instant::now();
                                 update(id, |s| {
                                     s.paused = pause;
@@ -2736,6 +3006,7 @@ async fn play_session(
                     // for the normal rebuild on Play.
                     Control::Seek(position) if mode == Mode::Live && out.paused => {
                         pause.rebuild(out, "seek").await?;
+                        out.live_handback = LiveHandback::default();
                         out.start = position;
                         update(id, |s| s.position = position);
                     }
@@ -2755,6 +3026,7 @@ async fn play_session(
                                 out.seek_settles = Instant::now() + Duration::from_secs(4);
                                 out.last_position = None;
                                 out.receiver_position = None;
+                                out.loss_anchor = position;
                                 out.end_progress = EndProgress::default();
                                 out.position_advanced = Instant::now();
                                 out.start = position;
@@ -2891,6 +3163,14 @@ async fn play_session(
                         result.unwrap_or_else(|_| candidate.timed_out()),
                 };
                 let transport_observed_at = Instant::now();
+                if sample.state == Some(TransportState::Playing) {
+                    out.live_handback.playing(transport_observed_at);
+                }
+                // Snapshot at the transport reply. A paired position query
+                // can time out after the live reader is already gone.
+                let live_write = if mode == Mode::Live && !out.paused && !out.intentional_stop {
+                    endpoint.live_write_marker(out.generation)
+                } else { None };
                 let transport_failed = matches!(sample.decision, MonitorDecision::TransientFailure | MonitorDecision::Disconnected);
                 // Back off routine clock reads, never the ownership check
                 // on a possible end of song.
@@ -2905,7 +3185,7 @@ async fn play_session(
                         _ = command_pending(id) => { next_poll = Instant::now(); continue; },
                         result = tokio::time::timeout(poll_limit(), out.track.position(&client, cancel)) => result,
                     };
-                    let relation = result.as_ref().map(|(_, relation)| *relation).unwrap_or_default();
+                    let relation = result.as_ref().map(|(_, relation, _)| *relation).unwrap_or_default();
                     verified = matches!(relation, TrackRelation::Same | TrackRelation::Alias);
                     if !observe_track(id, out.generation, relation, &client, &mut out.track, cancel).await {
                         out.reopen.pending = None;
@@ -2915,7 +3195,7 @@ async fn play_session(
                         out.consumption.reset();
                         continue;
                     }
-                    Some(result.map(|(op, _)| op))
+                    Some(result.map(|(op, _, handback)| (op, handback)))
                 } else {
                     None
                 };
@@ -2926,9 +3206,8 @@ async fn play_session(
                 if let Some(op) = &sample.operation {
                     trace.record_operation(Some(connection), Some(out.id), op);
                 }
-                if !transport_failed && sample.operation.is_some() {
-                    last_response = Since::at(transport_observed_at);
-                }
+                let mut reply = (!transport_failed && sample.operation.is_some()
+                    && sample.decision != MonitorDecision::Cancelled).then(|| Since::at(transport_observed_at));
                 let old_position = with_app(|app| Ok(app.native().cast.position))?;
                 // Do not apply even the transport clock until this poll's
                 // TrackURI has been checked against the published generation.
@@ -2940,6 +3219,7 @@ async fn play_session(
                 let mut end_duration = EndDuration::select(out.duration, out.receiver_duration);
                 let previous = out.receiver_position.map(|p| p - out.receiver_origin);
                 let mut measured_now = None;
+                let mut handback_only = None;
                 let mut terminal_reset = true;
                 if let Some(result) = position_read {
                     if position_retry_at.is_some() {
@@ -2947,15 +3227,24 @@ async fn play_session(
                     }
                     if sample.decision == MonitorDecision::Disabled && sample.operation.is_none() {
                         // Some receivers only implement the position read.
-                        network_diagnostics::observe(id, result.as_ref().ok().and_then(|op| op.stages.first()), result.is_err());
+                        network_diagnostics::observe(id, result.as_ref().ok().and_then(|(op, _)| op.stages.first()), result.is_err());
                     }
                     match result {
-                        Ok(op) => {
+                        Ok((op, handback)) => {
                             if !op.result.as_ref().is_err_and(|e| e.is_network() || e.is_cancelled()) {
-                                last_response = Since::now();
+                                reply = Some(Since::now());
                             }
                             trace.record_operation(Some(connection), Some(out.id), &op);
-                            poll.position_error = op.result.as_ref().err().map(|e| e.code.as_str());
+                            if let Some(relative) = handback {
+                                poll.duration_error = Some("invalid_time");
+                                let position = out.receiver_origin + relative.as_secs_f64();
+                                poll.receiver_position_s = Some(position);
+                                if !terminal {
+                                    handback_only = Some(position);
+                                }
+                            } else {
+                                poll.position_error = op.result.as_ref().err().map(|e| e.code.as_str());
+                            }
                             match op.result {
                                 Ok(info) => {
                                     position_faults = 0;
@@ -3029,6 +3318,21 @@ async fn play_session(
                         Err(_) => { poll.position_error = Some("timeout"); position_failed = true; position_faults = 0; }
                     }
                 }
+                // Silence excludes waits for AppState. Handback uses the
+                // actual reply instant, never the adjusted silence duration.
+                if let Some(response) = reply {
+                    last_response = response;
+                }
+                let replied_at = reply.map(|response| response.at);
+                // Read the same clock that paces the stream, outside AppState.
+                // It is zero until the first body write and freezes on Pause.
+                if !out.paused && let Some(live) = &out.live {
+                    let age = live.stream.clock().0;
+                    // A timed-out position query can finish well after PLAYING.
+                    out.live_handback.body_elapsed = Some(if replied_at == Some(transport_observed_at) {
+                        age.saturating_sub(transport_observed_at.elapsed())
+                    } else { age });
+                }
                 if suppress.load(Ordering::Acquire){continue;}
                 // Freeze on the observation, before reading position or applying
                 // the fallback clock. Keep the last credible position when a TV
@@ -3101,7 +3405,8 @@ async fn play_session(
                 let file_clock = mode == Mode::File && out.consumption.clock_advanced && measured_now.is_some()
                     && out.last_position.is_some_and(|t| t > 0.0);
                 if !transport_failed && out.clock_running && !out.paused && !out.position_usable && !file_clock {
-                    update(id, |s| s.position = bounded_position(out.start + out.began.elapsed().as_secs_f64(), s.duration));
+                    let elapsed = estimated_elapsed(out.began, Instant::now(), out.live_handback.body_elapsed);
+                    update(id, |s| s.position = bounded_position(out.start + elapsed.as_secs_f64(), s.duration));
                 }
                 if transport_failed || (sample.decision == MonitorDecision::Disabled && position_failed) {
                     poll_failures = poll_failures.saturating_add(1);
@@ -3220,6 +3525,36 @@ async fn play_session(
                         if terminal && !out.intentional_stop { stopped = stopped.saturating_add(1); }
                     }
                 }
+                // An unsupported action still proves the TV answered. A skipped
+                // backoff poll and ongoing HTTP delivery prove nothing.
+                let paused_live = out.paused && out.live.is_some() && mode == Mode::Live;
+                if let Some(at) = replied_at
+                    && !out.intentional_stop
+                    && (mode != Mode::Live || out.live_handback.body_elapsed.is_some_and(|age| !age.is_zero()))
+                    && (paused_live || (!out.paused && (out.clock_running || measured_now.is_some()
+                        || (mode == Mode::Live && handback_only.is_some()))))
+                {
+                    // A position timeout must neither discard a PLAYING reply
+                    // nor count the subsequent wait as playback.
+                    let estimate = with_app(|app| {
+                        let s = &app.native().cast;
+                        Ok(if mode == Mode::Live || position_failed && !out.position_usable {
+                            let elapsed = estimated_elapsed(out.began, at, out.live_handback.body_elapsed);
+                            bounded_position(out.start + elapsed.as_secs_f64(), s.duration)
+                        } else {
+                            s.position
+                        })
+                    })?;
+                    if mode == Mode::Live {
+                        if let Some(anchor) = out.live_handback.observe(
+                            at, measured_now.or(handback_only), live_write, out.receiver_origin, estimate,
+                        ) && !paused_live {
+                            out.loss_anchor = bounded_position(anchor, out.duration);
+                        }
+                    } else {
+                        out.loss_anchor = estimate;
+                    }
+                }
                 let silent = receiver_silent(last_response.elapsed(), poll_failures);
                 let failed = silent || stopped >= 3;
                 if failed {
@@ -3244,7 +3579,19 @@ async fn play_session(
                         }
                     });
                 }
-                if let Err(error) = with_app(|app| app.native_cast_observation(id, out.playback_generation))
+                if let Err(error) = with_app(|app| {
+                    if let Some(last) = &out.live_handback.sample
+                        && Some(last.seen) == replied_at
+                        && last.position > out.receiver_origin
+                        && measured_now.or(handback_only) == Some(last.position)
+                        && app.native().cast.operation == id
+                        && app.native().cast.generation == out.generation
+                    {
+                        app.native().cast.last_live_relative =
+                            Some((last.position - out.receiver_origin, last.seen));
+                    }
+                    app.native_cast_observation(id, out.playback_generation)
+                })
                     && error.code != "stale_player" {
                     return Err(error);
                 }
@@ -3350,13 +3697,47 @@ async fn play_session(
     // An automatic attempt keeps its original loss even if this attempt fails.
     if result.is_err() && !cancel.is_cancelled() {
         let now = Instant::now();
-        let _ = with_app(|app| {
+        let unreachable = result
+            .as_ref()
+            .is_err_and(|e| e.code == "cast_receiver_unreachable");
+        let handback = with_app(|app| {
+            let lost = output.as_ref().filter(|out| {
+                (unreachable
+                    || (result
+                        .as_ref()
+                        .is_err_and(|e| e.code == "cast_receiver_stalled")
+                        && (out.live_handback.sample.is_some()
+                            || out.live_handback.replacement_started.is_some())))
+                    && app.native_cast_program_matches(out.playback_generation)
+            });
             let state = &mut app.native().cast;
             if state.operation == id && state.reconnect.is_none() {
                 state.recent.at_failure = Some(state.failure_context(now));
+                if let Some(out) = lost
+                    && state.generation == out.generation
+                    && state.playback_generation == out.playback_generation
+                    && state.owns_playback
+                    && state.output_enabled
+                    && !state.cancel.is_cancelled()
+                    && state.paused == out.paused
+                    && !state.room_held()
+                {
+                    // A pending Seek already owns its handback point.
+                    let mut source = HandbackSource::Host;
+                    if state.handback_position.is_none()
+                        && let Some((position, origin)) = out.loss_position(unreachable)
+                    {
+                        state.handback_position = Some(position);
+                        source = origin;
+                    }
+                    return Ok((state.mode == Mode::Live).then_some((out.id, source)));
+                }
             }
-            Ok(())
+            Ok(None)
         });
+        if let Ok(Some((output, source))) = handback {
+            trace.handback_source(output, source);
+        }
     }
     cancel_volume.cancel();
     if let Some(worker) = volume_worker {
@@ -3942,7 +4323,7 @@ async fn play_show(
                     show,
                     output,
                     generation,
-                    track: Track::after_start(client, published.uri, &started, cancel).await,
+                    track: Track::after_start(client, published.uri, &started, cancel, |_, _| {}).await,
                     began: Since::now(),
                     seen_playing: false,
                     restarted: false,
@@ -4167,7 +4548,7 @@ async fn play_show(
                         _=cancel.cancelled()=>return Err(error("cancelled")),
                         _=command_pending(id)=>{next_poll=Instant::now();continue;},
                         result=tokio::time::timeout(MONITOR_TIMEOUT,r.track.position(client,cancel))=>result
-                            .map(|(info,relation)|(info.result.ok().and_then(|info|info.position),relation))
+                            .map(|(info,relation,_)|(info.result.ok().and_then(|info|info.position),relation))
                             .unwrap_or_default()
                     };
                     if let Some(elapsed)=r.show.shared.elapsed(){
@@ -4282,7 +4663,7 @@ async fn play_show(
                                 .await,
                         );
                         if let Ok(start) = &started {
-                            r.track.alias = client.starting_alias(&r.track.uri, start, cancel).await;
+                            r.track.alias = client.starting_alias(&r.track.uri, start, cancel, |_, _| {}).await;
                         }
                         update(id, |s| s.control_busy = s.control.is_some());
                         if endpoint.is_closed() {
@@ -5161,7 +5542,7 @@ async fn seek_started_file(
         let mut seen = None;
         while Instant::now() < verify_by {
             pause(Duration::from_millis(500)).await?;
-            let Ok((op, relation)) =
+            let Ok((op, relation, _)) =
                 tokio::time::timeout(MONITOR_TIMEOUT, track.position(client, cancel)).await
             else {
                 continue;
@@ -5667,6 +6048,7 @@ async fn start_output_once(
     } else {
         DeliveryPolicy::RetryOnce
     };
+    let transition = trace.begin_transition(output_id);
     let mut started = record(
         trace,
         connection,
@@ -5684,11 +6066,21 @@ async fn start_output_once(
                 },
                 cancel,
                 Some((endpoint, generation, delivery)),
-                trace.begin_transition(output_id),
+                transition.clone(),
             )
             .await,
     );
-    let mut track = Track::after_start(client, published.uri, &started, cancel).await;
+    let replacement = mode == Mode::Live && !matches!(entry, EnteredBy::Initial);
+    let mut live_handback = LiveHandback::default();
+    let mut track = Track::after_start(client, published.uri, &started, cancel, |at, state| {
+        if let Some(trace) = &transition {
+            trace.starting_alias(at, state);
+        }
+        if replacement && state == Some(TransportState::Playing) {
+            live_handback.replacement_started = Some(at);
+        }
+    })
+    .await;
     // A receiver that reads the live URI only as short ranged windows never
     // starts playback. Auto retries with file delivery; a manual choice reports it.
     // The receiver plays during the check: its duration counts toward the
@@ -5805,15 +6197,21 @@ async fn start_output_once(
     } else {
         origin
     };
-    if started.is_ok()
-        && let Err(e) =
-            confirm_reconnected_transport(id, client, trace, connection, output_id, cancel).await
-    {
-        if let Some(producer) = live {
-            producer.stop().await;
+    if started.is_ok() {
+        match confirm_reconnected_transport(id, client, trace, connection, output_id, cancel).await
+        {
+            Ok(Some(at)) if replacement => {
+                live_handback.replacement_started.get_or_insert(at);
+            }
+            Ok(_) => {}
+            Err(e) => {
+                if let Some(producer) = live {
+                    producer.stop().await;
+                }
+                endpoint.clear_generation();
+                return Err(e);
+            }
         }
-        endpoint.clear_generation();
-        return Err(e);
     }
     if let Err(e) = started {
         if let Some(producer) = live {
@@ -5891,6 +6289,10 @@ async fn start_output_once(
         s.file_origin = file_origin;
         s.position = clock_origin;
         s.handback_position = None;
+        let previous = s.last_live_relative.take();
+        if replacement {
+            live_handback.previous = previous;
+        }
         s.file_regenerating = false;
         s.file_settings = file_profile
             .as_ref()
@@ -5923,6 +6325,12 @@ async fn start_output_once(
         endpoint.clear_generation();
         return Err(e);
     }
+    let began = Instant::now()
+        .checked_sub(live_check)
+        .unwrap_or_else(Instant::now);
+    if replacement && live_handback.replacement_started.is_none() {
+        live_handback.waiting_since = Some(began);
+    }
     Ok(Output {
         hold: None,
         track,
@@ -5939,9 +6347,7 @@ async fn start_output_once(
         baked: file_profile.map(|(baked, _)| baked),
         regenerate: None,
         regenerating: false,
-        began: Instant::now()
-            .checked_sub(live_check)
-            .unwrap_or_else(Instant::now),
+        began,
         start: clock_origin,
         // Receiver-relative times map to source time from here: the live
         // stream's or growing file's start, 0 for a T3 file copy.
@@ -5956,6 +6362,8 @@ async fn start_output_once(
         seek_settles: Instant::now(),
         last_position: None,
         receiver_position: None,
+        loss_anchor: clock_origin,
+        live_handback,
         end_progress: EndProgress::default(),
         last_poll_start: None,
         receiver_duration: None,
@@ -6207,7 +6615,7 @@ async fn play_replacement_file(
                 // A paused receiver cannot prove PLAYING in this start window.
                 None
             } else {
-                resources.client.starting_alias(&media.uri, &start, resources.cancel).await
+                resources.client.starting_alias(&media.uri, &start, resources.cancel, |_, _| {}).await
             };
             Ok::<_, ApiError>((resumed, alias))
         } => result?,
@@ -6223,6 +6631,7 @@ async fn play_replacement_file(
     out.began = Instant::now();
     out.last_position = None;
     out.receiver_position = None;
+    out.loss_anchor = position;
     out.end_progress = EndProgress::default();
     out.last_poll_start = None;
     out.receiver_duration = None;
@@ -6445,8 +6854,14 @@ fn drain_http(
                         && let (Some(start), Some(dts)) = (event.live_start, event.media_time_us)
                     {
                         let position = out.receiver_origin
-                            + presentation_elapsed(start, dts)
-                                .min(out.began.elapsed().as_secs_f64());
+                            + presentation_elapsed(start, dts).min(
+                                estimated_elapsed(
+                                    out.began,
+                                    Instant::now(),
+                                    out.live.as_ref().map(|l| l.stream.clock().0),
+                                )
+                                .as_secs_f64(),
+                            );
                         update(id, |s| {
                             s.position = bounded_position(position, out.duration)
                         });
@@ -6484,6 +6899,620 @@ fn presentation_elapsed(start: crate::experimental_libav::cast_mux::CastStart, d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_handback_startup_estimate_requires_body_and_host_clock() {
+        let began = Instant::now();
+        let later = began + Duration::from_secs(6);
+        let now = later + Duration::from_secs(2);
+        assert_eq!(
+            estimated_elapsed(began, now, Some(Duration::ZERO)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            estimated_elapsed(began, now, Some(Duration::from_secs(2))),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            estimated_elapsed(later, now, Some(Duration::from_secs(8))),
+            Duration::from_secs(2)
+        );
+    }
+
+    #[test]
+    fn live_handback_startup_zero_freezes_the_later_clock_at_pause() {
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        for (written, playing) in [(0, 4000), (4000, 0)] {
+            for (when, expected) in [
+                (13_999, Some(85.067)),
+                (14_000, Some(85.067)),
+                (14_001, None),
+            ] {
+                let mut clock = LiveHandback {
+                    body_elapsed: Some(at(when).duration_since(at(written))),
+                    replacement_started: Some(at(playing)),
+                    ..Default::default()
+                };
+                clock.observe(at(5000), Some(85.067), Some(1), 85.067, 90.0);
+                clock.pause(at(when));
+                assert_eq!(clock.paused_position(), expected);
+                clock.observe(at(80_000), Some(85.067), None, 85.067, 95.0);
+                assert_eq!(clock.paused_position(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn live_handback_startup_zero_then_missing_uses_host_pause() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        // Both a missing result and an impossible positive leave the old
+        // sample intact for playback. Neither is a fresh zero for Pause.
+        for next in [None, Some(58.0)] {
+            let mut clock = LiveHandback {
+                body_elapsed: Some(Duration::from_secs(9)),
+                replacement_started: Some(start),
+                ..Default::default()
+            };
+            clock.observe(at(4), Some(18.0), Some(1), 18.0, 22.0);
+            clock.observe(at(8), next, Some(2), 18.0, 26.1);
+            clock.pause(at(9));
+            assert_eq!(clock.paused_position(), None);
+            clock.observe(at(11), None, None, 18.0, 26.1);
+            assert_eq!(clock.paused_position(), None);
+            clock.observe(at(13), Some(18.0), None, 18.0, 26.1);
+            assert_eq!(clock.paused_position(), Some(18.0));
+        }
+    }
+
+    #[test]
+    fn live_handback_startup_zero_after_missing_restores_origin_at_pause() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut clock = LiveHandback {
+            body_elapsed: Some(Duration::from_secs(9)),
+            replacement_started: Some(start),
+            ..Default::default()
+        };
+        // An impossible old clock before the reset is not new-stream progress.
+        clock.observe(at(2), Some(58.0), Some(1), 18.0, 20.0);
+        clock.observe(at(4), Some(18.0), Some(2), 18.0, 22.0);
+        clock.observe(at(6), None, Some(3), 18.0, 24.0);
+        clock.observe(at(8), Some(18.0), Some(4), 18.0, 26.1);
+        clock.pause(at(9));
+        clock.observe(at(11), None, None, 18.0, 26.1);
+        assert_eq!(clock.paused_position(), Some(18.0));
+    }
+
+    #[test]
+    fn live_handback_startup_zero_needs_a_report_and_no_prior_progress() {
+        let start = Instant::now();
+        let mut clock = LiveHandback {
+            body_elapsed: Some(Duration::from_secs(3)),
+            replacement_started: Some(start),
+            ..Default::default()
+        };
+        let at = |s| start + Duration::from_secs(s);
+        clock.observe(at(2), None, Some(1), 18.0, 20.0);
+        clock.pause(at(3));
+        assert_eq!(clock.paused_position(), None);
+        clock.observe(at(5), Some(18.0), None, 18.0, 20.0);
+        assert_eq!(clock.paused_position(), Some(18.0));
+        clock.resume(at(65), None);
+        clock.observe(at(67), Some(20.0), Some(2), 18.0, 23.0);
+        clock.observe(at(68), Some(18.0), Some(3), 18.0, 24.0);
+        clock.pause(at(69));
+        assert_eq!(clock.paused_position(), None);
+    }
+
+    #[test]
+    fn live_handback_startup_body_bounds_only_measurements() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut clock = LiveHandback {
+            body_elapsed: Some(Duration::from_secs(3)),
+            waiting_since: Some(at(3)),
+            previous: Some((2.0, start)),
+            ..Default::default()
+        };
+        clock.playing(at(3));
+        assert_eq!(clock.observe(at(3), None, Some(1), 18.0, 21.0), Some(18.0));
+        // +3 is physically possible but also fits the previous URI.
+        assert_eq!(clock.observe(at(3), Some(21.0), Some(2), 18.0, 21.0), None);
+        assert_eq!(clock.pending, Some(21.0));
+        assert_eq!(
+            clock.observe(at(4), Some(22.0), Some(3), 18.0, 22.0),
+            Some(22.0)
+        );
+        clock.pause(at(4));
+        clock.resume(at(64), None);
+        clock.body_elapsed = Some(Duration::from_secs(5));
+        assert_eq!(clock.observe(at(65), Some(25.0), None, 18.0, 23.0), None);
+        assert_eq!(
+            clock.observe(at(65), Some(23.0), Some(4), 18.0, 23.0),
+            Some(23.0)
+        );
+    }
+
+    #[test]
+    fn live_handback_rejoin_does_not_add_the_key_or_infer_a_new_clock() {
+        // One URI, even when the TV drains the old buffer (3 -> 4 -> 5)
+        // before playing the new key at +6. No read may gain a second +6.
+        let start = Instant::now();
+        for first in [0.3, 1.0, 1.7] {
+            for (key, delay, stale) in [
+                (2.0, 0.5, 0.0),
+                (2.0, 1.6, 0.0),
+                (4.0, 3.0, 3.0),
+                (6.0, 4.5, 5.0),
+            ] {
+                for relative in [false, true] {
+                    let mut clock = LiveHandback {
+                        replacement_started: Some(start),
+                        ..Default::default()
+                    };
+                    clock.observe(
+                        start + Duration::from_secs_f64(key),
+                        Some(stale),
+                        Some(1),
+                        0.0,
+                        key,
+                    );
+                    for poll in 0..=15 {
+                        let t = first + 2.0 * poll as f64;
+                        let age = Duration::from_secs_f64(key + t);
+                        let actual = key + (t - delay).max(0.0);
+                        let rel = if t < delay {
+                            stale
+                        } else if relative {
+                            (t - delay).floor()
+                        } else {
+                            actual.floor()
+                        };
+                        clock.body_elapsed = Some(age);
+                        let pos = clock
+                            .observe(start + age, Some(rel), Some(2 + poll), 0.0, key + t)
+                            .unwrap();
+                        assert_eq!(pos, rel);
+                        assert!(pos <= actual);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_handback_rejoin_zero_after_progress_is_not_startup() {
+        let start = Instant::now();
+        let mut clock = LiveHandback {
+            replacement_started: Some(start),
+            ..Default::default()
+        };
+        for (t, rel) in [(3, 3.0), (4, 4.0), (5, 5.0), (6, 6.0), (7, 0.0)] {
+            clock.body_elapsed = Some(Duration::from_secs(t));
+            let at = start + Duration::from_secs(t);
+            assert_eq!(
+                clock.observe(at, Some(rel), Some(t), 0.0, t as f64),
+                Some(if t == 7 { 6.0 } else { rel })
+            );
+        }
+        clock.pause(start + Duration::from_secs(7));
+        assert_eq!(clock.paused_position(), Some(6.0));
+    }
+
+    #[test]
+    fn live_handback_rejoin_without_progress_matches_the_continuous_uri() {
+        let start = Instant::now();
+        for position in [None, Some(0.0)] {
+            let mut clock = LiveHandback::default();
+            for second in [0, 4, 7, 16, 28, 34] {
+                let age = Duration::from_secs(second);
+                let expected = if position.is_some() && second <= 10 {
+                    0.0
+                } else {
+                    second as f64
+                };
+                assert_eq!(
+                    clock.observe(start + age, position, Some(second + 1), 0.0, second as f64),
+                    Some(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_handback_hang_after_single_reading() {
+        // DpsPlayer 5.2.0.2 hanging while it plays a live stream. The
+        // alias PLAYING was not logged. Assume it arrived 3 ms after
+        // delivery (7597 ms). The sole ordinary poll ended at 9913 ms.
+        let start = Instant::now();
+        let mut clock = LiveHandback {
+            waiting_since: Some(start),
+            previous: Some((0.0, start + Duration::from_millis(2453))),
+            ..Default::default()
+        };
+        clock.playing(start + Duration::from_millis(7600));
+        clock.playing(start + Duration::from_millis(9912));
+        let anchor = clock.observe(
+            start + Duration::from_millis(9913),
+            Some(28.067),
+            Some(1),
+            25.067,
+            27.367,
+        );
+        // The three following transport requests all timed out.
+        assert_eq!(anchor, Some(28.067));
+    }
+
+    #[test]
+    fn live_handback_single_reading_without_alias_or_earlier_body_stays_at_origin() {
+        let start = Instant::now();
+        let mut clock = LiveHandback {
+            body_elapsed: Some(Duration::from_millis(1)),
+            waiting_since: Some(start),
+            ..Default::default()
+        };
+        clock.playing(start + Duration::from_millis(9912));
+        let next = clock.observe(
+            start + Duration::from_millis(9913),
+            Some(28.067),
+            Some(1),
+            25.067,
+            27.367,
+        );
+        assert_eq!(next.unwrap_or(25.067), 25.067);
+    }
+
+    #[test]
+    fn live_handback_hang_during_pause_preserves_receiver_position() {
+        // DpsPlayer 5.2.0.2 hanging while paused. All three paused polls
+        // reported +4. Time and keepalive bytes must not advance them.
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = LiveHandback {
+            waiting_since: Some(start),
+            ..Default::default()
+        };
+        clock.playing(at(5172));
+        for (ms, position) in [(5172, 25.067), (7173, 27.067), (9173, 29.067)] {
+            clock.observe(at(ms), Some(position), Some(ms), 25.067, 31.162);
+        }
+        clock.pause(at(9500));
+        for ms in [9514, 11509, 13522] {
+            clock.observe(at(ms), Some(29.067), Some(ms), 25.067, 31.162);
+        }
+        assert_eq!(clock.paused_position(), Some(29.067));
+    }
+
+    #[test]
+    fn live_handback_unproven_three_resets_on_zero() {
+        let start = Instant::now();
+        let mut clock = LiveHandback {
+            replacement_started: Some(start),
+            ..Default::default()
+        };
+        let at = start + Duration::from_secs(2);
+        assert_eq!(
+            clock.observe(at, Some(13.0), Some(1), 10.0, 12.0),
+            Some(13.0)
+        );
+        assert_eq!(
+            clock.observe(at, Some(10.0), Some(2), 10.0, 12.0),
+            Some(10.0)
+        );
+    }
+
+    #[test]
+    fn live_handback_short_previous_stream_requires_an_advance() {
+        let start = Instant::now();
+        let mut clock = LiveHandback {
+            replacement_started: Some(start),
+            previous: Some((2.0, start)),
+            ..Default::default()
+        };
+        for (second, reading, expected) in [(2, 3.0, None), (3, 3.0, None), (4, 4.0, Some(14.0))] {
+            let at = start + Duration::from_secs(second);
+            assert_eq!(
+                clock.observe(at, Some(10.0 + reading), Some(second), 10.0, 14.0),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn live_handback_long_pause_excludes_keepalive_and_stale_position() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut clock = LiveHandback {
+            replacement_started: Some(start),
+            ..Default::default()
+        };
+        clock.observe(at(2), Some(12.0), Some(2), 10.0, 12.0);
+        clock.pause(at(3));
+        for (second, reading) in [
+            (10, Some(10.0)),
+            (30, None),
+            (50, Some(12.0)),
+            (63, Some(50.0)),
+        ] {
+            let point = clock.observe(at(second), reading, Some(second), 10.0, 70.0);
+            assert_eq!(point.unwrap_or(12.0), 12.0);
+            assert_eq!(clock.paused_position(), Some(12.0));
+        }
+        clock.resume(at(63), Some(63));
+        assert_eq!(
+            clock.observe(at(64), Some(50.0), Some(63), 10.0, 70.0),
+            None
+        );
+        assert_eq!(
+            clock.observe(at(65), Some(14.0), Some(65), 10.0, 70.0),
+            Some(14.0)
+        );
+    }
+
+    #[test]
+    fn live_handback_pause_cannot_revive_a_placeholder_or_bridged_clock() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        for fixed in [0.0, 4.0] {
+            let mut clock = LiveHandback::default();
+            for s in (0..=60).step_by(2) {
+                clock.observe(at(s), Some(fixed), Some(s + 1), 0.0, s as f64);
+            }
+            clock.pause(at(60));
+            assert_eq!(clock.paused_position(), None);
+            clock.observe(at(62), Some(fixed), None, 0.0, 60.0);
+            assert_eq!(clock.paused_position(), None);
+            clock.observe(at(64), Some(59.0), None, 0.0, 60.0);
+            assert_eq!(clock.paused_position(), Some(59.0));
+        }
+        let mut clock = LiveHandback::default();
+        clock.observe(start, Some(10.0), Some(1), 0.0, 10.0);
+        clock.observe(at(2), Some(12.0), Some(2), 0.0, 12.0);
+        assert_eq!(clock.observe(at(60), None, Some(3), 0.0, 70.0), Some(70.0));
+        clock.pause(at(60));
+        assert_eq!(clock.paused_position(), None);
+    }
+
+    #[test]
+    fn live_handback_without_playing_requires_two_advancing_bounded_positions() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        for (first, next, expected) in [(1.0, 3.0, Some(21.0)), (40.0, 42.0, None)] {
+            let mut clock = LiveHandback {
+                waiting_since: Some(start),
+                ..Default::default()
+            };
+            assert_eq!(
+                clock.observe(at(2), Some(18.0 + first), Some(1), 18.0, 20.0),
+                None
+            );
+            assert_eq!(
+                clock.observe(at(4), Some(18.0 + next), Some(2), 18.0, 22.0),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn live_handback_replacement_rejects_a_persistent_offset() {
+        let start = Instant::now();
+        let mut clock = LiveHandback {
+            replacement_started: Some(start),
+            ..Default::default()
+        };
+        // The receiver never resets its relative counter for the new URI.
+        let mut anchor = 60.0;
+        for second in 1..=100 {
+            let at = start + Duration::from_secs(second);
+            let relative = 60.0 + second as f64;
+            let next = clock.observe(
+                at,
+                Some(60.0 + relative),
+                Some(second),
+                60.0,
+                60.0 + second as f64,
+            );
+            anchor = next.unwrap_or(anchor);
+            if second <= 10 {
+                assert_eq!(anchor, 60.0);
+            }
+        }
+        assert_eq!(anchor, 160.0);
+    }
+
+    #[test]
+    fn live_handback_ignores_old_time_until_seek_clock_catches_up() {
+        // DpsPlayer live seek to 90s. The new URI starts at 85.067s.
+        let start = Instant::now();
+        let origin = 85.067;
+        let mut clock = LiveHandback {
+            replacement_started: Some(start),
+            ..Default::default()
+        };
+        let mut anchor = origin;
+        for (second, relative, expected) in [(1, 7.0, 0.0), (2, 0.0, 0.0), (4, 1.0, 1.0)] {
+            let at = start + Duration::from_secs(second);
+            let next = clock.observe(
+                at,
+                Some(origin + relative),
+                Some(second + 1),
+                origin,
+                origin + 7.0 + second as f64,
+            );
+            anchor = next.unwrap_or(anchor);
+            assert_eq!(anchor, origin + expected);
+        }
+    }
+
+    #[test]
+    fn live_handback_clockless_reply_needs_no_reader() {
+        let mut clock = LiveHandback::default();
+        assert_eq!(
+            clock.observe(Instant::now(), None, None, 0.0, 12.0),
+            Some(12.0)
+        );
+    }
+
+    #[test]
+    fn live_handback_resumed_clock_excludes_pause_time() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut clock = LiveHandback::default();
+        clock.observe(start, Some(11.0), Some(1), 0.0, 11.0);
+        clock.observe(at(2), Some(13.0), Some(3), 0.0, 13.0);
+        clock.resume(at(62), Some(63));
+        // After a minute on pause the decoder still buffers at 13s, even
+        // though both PLAYING and writes have resumed.
+        assert_eq!(
+            clock.observe(at(65), Some(13.0), Some(66), 0.0, 16.0),
+            Some(13.0)
+        );
+    }
+
+    #[test]
+    fn live_handback_missing_clock_is_not_a_repeated_position() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut clock = LiveHandback::default();
+        clock.observe(start, Some(11.0), Some(1), 0.0, 11.0);
+        clock.observe(at(2), Some(13.0), Some(3), 0.0, 13.0);
+        // PLAYING replies with unavailable or timed-out position queries.
+        for second in [4, 6, 8] {
+            let estimate = 11.0 + second as f64;
+            assert_eq!(
+                clock.observe(at(second), None, Some(second + 1), 0.0, estimate + 2.0),
+                Some(estimate)
+            );
+        }
+        // A late reply without a new write cannot advance that estimate.
+        assert_eq!(clock.observe(at(10), None, Some(9), 0.0, 21.0), None);
+    }
+
+    #[test]
+    fn live_handback_watched_position_cannot_extrapolate_before_recovery() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut clock = LiveHandback::default();
+        let mut watch = ConsumptionWatch::default();
+        for second in (0..=14).step_by(2) {
+            let p = if second == 0 { 11.0 } else { 13.0 };
+            let observed = clock.observe(
+                at(second),
+                Some(p),
+                Some(second + 1),
+                0.0,
+                11.0 + second as f64,
+            );
+            assert_eq!(observed, Some(p));
+            assert_eq!(watch.stalled_at(1, at(second), None, Some(p)), second >= 12);
+        }
+    }
+
+    #[test]
+    fn live_handback_zero_after_progress_times_out_only_while_reading() {
+        let start = Instant::now();
+        for reading in [false, true] {
+            let mut clock = LiveHandback::default();
+            let mut anchor = 18.0;
+            for second in (2..=124).step_by(2) {
+                let at = start + Duration::from_secs(second);
+                let p = if second <= 4 {
+                    18.0 + second as f64
+                } else {
+                    18.0
+                };
+                let marker = if reading { second } else { second.min(4) };
+                let next = clock.observe(at, Some(p), Some(marker), 18.0, 18.0 + second as f64);
+                anchor = next.unwrap_or(anchor);
+                if (4..=14).contains(&second) {
+                    assert_eq!(anchor, 22.0);
+                }
+            }
+            assert_eq!(anchor, if reading { 142.0 } else { 22.0 });
+        }
+    }
+
+    #[test]
+    fn live_handback_after_two_minutes_of_constant_readings() {
+        let start = Instant::now();
+        for fixed in [0.0, 4.0] {
+            let mut clock = LiveHandback::default();
+            let mut anchor = 0.0;
+            for second in (0..=120).step_by(2) {
+                let at = start + Duration::from_secs(second);
+                let next = clock.observe(at, Some(fixed), Some(second + 1), 0.0, second as f64);
+                anchor = next.unwrap_or(anchor);
+                if second <= 10 {
+                    assert_eq!(anchor, fixed);
+                } else {
+                    assert_eq!(anchor, second as f64);
+                }
+            }
+            // SOAP outlives the last media write. Neither extrapolate nor
+            // jump back to the placeholder when reading stops.
+            for second in [122, 124, 130] {
+                let at = start + Duration::from_secs(second);
+                let next = clock.observe(at, Some(fixed), Some(121), 0.0, second as f64);
+                assert_eq!(next.unwrap_or(anchor), 120.0);
+            }
+        }
+    }
+
+    #[test]
+    fn live_handback_freezes_on_receiver_time_without_media_writes() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut clock = LiveHandback::default();
+        let mut anchor = 0.0;
+        for second in (0..=18).step_by(2) {
+            let written = second.min(2) + 1;
+            let position = if second == 0 { 11.0 } else { 13.0 };
+            let next = clock.observe(
+                at(second),
+                Some(position),
+                Some(written),
+                0.0,
+                13.0 + second as f64,
+            );
+            anchor = next.unwrap_or(anchor);
+            assert_eq!(anchor, position);
+        }
+        let mut just_started = LiveHandback::default();
+        just_started.observe(start, Some(4.0), Some(1), 0.0, 0.0);
+        assert_eq!(
+            just_started.observe(at(2), Some(4.0), Some(1), 0.0, 2.0),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn live_handback_new_output_starts_with_fresh_reader_and_clock() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut old = LiveHandback::default();
+        old.observe(start, Some(0.0), Some(1), 0.0, 0.0);
+        assert_eq!(
+            old.observe(at(12), Some(0.0), Some(13), 0.0, 12.0),
+            Some(12.0)
+        );
+        // A reconnect or live seek publishes a new Output. Its zero
+        // RelTime maps to the new keyframe, even when the reader is active.
+        let mut new = LiveHandback {
+            replacement_started: Some(at(14)),
+            ..Default::default()
+        };
+        assert_eq!(
+            new.observe(at(14), Some(18.0), Some(15), 18.0, 20.0),
+            Some(18.0)
+        );
+        assert_eq!(
+            new.observe(at(22), Some(18.0), Some(23), 18.0, 28.0),
+            Some(18.0)
+        );
+    }
+
     #[test]
     fn file_progress_uses_fresh_matching_receiver_samples_only() {
         let mut s = State {

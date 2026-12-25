@@ -110,7 +110,14 @@ pub(super) async fn wait_for_rebind(
                 // the dead output using those settings, retaining this pause.
                 Some(Control::Restart | Control::Pause) => state.paused = true,
                 Some(Control::Play) => state.paused = false,
-                Some(Control::Seek(target)) => state.position = *target,
+                Some(Control::Seek(target)) => {
+                    state.position = *target;
+                    // This URI is already dead. Preserve the explicit target
+                    // ahead of the retained live clock during handback.
+                    if state.composited.is_none() {
+                        state.handback_position = Some(*target);
+                    }
+                }
                 Some(Control::Next) => {
                     advance_locked(app, generation)?;
                     let next = app.native_cast_input()?;
@@ -119,6 +126,7 @@ pub(super) async fn wait_for_rebind(
                         .is_some_and(|item| item.cache_status == "ready");
                     let state = &mut app.native().cast;
                     reserve_program(state, next.playback_generation, ready);
+                    state.handback_position = None;
                     state.paused = false;
                 }
             }
@@ -342,6 +350,8 @@ impl Session<'_> {
         }
         if result.is_ok() {
             hold.since = Instant::now();
+            out.live_handback.pause(hold.since);
+            out.live_handback.body_elapsed = out.live.as_ref().map(|live| live.stream.clock().0);
         }
         out.hold = Some(hold);
         if let Err(reason) = result {
@@ -422,6 +432,8 @@ impl Session<'_> {
         facts.resume_ms = None;
         self.trace.live_pause(out.id, facts);
         hold.playing = remote;
+        out.live_handback
+            .resume(now, self.endpoint.live_write_marker(out.generation));
         out.start = hold.position;
         out.began = now;
         out.position_advanced = now;
@@ -462,6 +474,12 @@ impl Session<'_> {
         }
         let exited = reason == "receiver_exit";
         let defer = exited || (hold.remote && !hold.resuming());
+        // The reader may disappear before SOAP silence is conclusive.
+        // Retiring the URI must not erase the receiver's paused position.
+        // Keep it only on this output, separate from the resume clock.
+        if !exited && reason != "seek" && hold.confirmed() && out.live.is_some() {
+            out.live_handback.retired_pause = out.live_handback.paused_position();
+        }
         self.trace.live_pause(out.id, hold.facts(Some(reason)));
         if !defer {
             let _ = record(

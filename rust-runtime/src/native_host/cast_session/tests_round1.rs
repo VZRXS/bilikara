@@ -866,6 +866,9 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
             assert_eq!(receiver.state.lock().unwrap().uri, uri);
         }
         receiver.state.lock().unwrap().no_position = false;
+    } else if !file && level == "L1" {
+        receiver.state.lock().unwrap().position = 2;
+        host.wait(|s| s["cast"]["position"] == 2.0);
     } else if file {
         let first_second = if incident { 16 } else { 1 };
         receiver.state.lock().unwrap().position = first_second;
@@ -879,7 +882,11 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
     let playing = host.wait(|s| {
         s["cast"]["position"]
             .as_f64()
-            .is_some_and(|p| if incident { p == 18.0 } else { p >= 2.0 })
+            .is_some_and(|p| match (incident, file, level) {
+                (true, _, _) => p == 18.0,
+                (_, false, "L1") => p == 4.0,
+                _ => p >= 2.0,
+            })
     });
     let position = playing["cast"]["position"].as_f64().unwrap();
     if !file {
@@ -905,11 +912,16 @@ fn playing_without_consumption(level: &str, file: bool, prefix_only: bool) {
     });
     let detected = cut.elapsed();
     let target = lost["cast"]["resume"]["position"].as_f64().unwrap();
-    assert!(
-        (last_host.get() - 0.1..=last_host.get() + 2.5).contains(&target),
-        "resume {target} did not follow Host {}",
-        last_host.get()
-    );
+    if !file && level == "L1" {
+        // The reader closed at 4s. PLAYING and the display can outlive it.
+        assert_eq!(target, 4.0);
+    } else {
+        assert!(
+            (last_host.get() - 0.1..=last_host.get() + 2.5).contains(&target),
+            "resume {target} did not follow Host {}",
+            last_host.get()
+        );
+    }
     assert_eq!(lost["cast"]["error_code"], "cast_receiver_stalled");
     assert_eq!(lost["media_output"]["recovery"]["phase"], "recovering");
     assert_eq!(lost["cast"]["auto_reconnect"]["attempt"], 1);

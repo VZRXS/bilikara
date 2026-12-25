@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_state::PlaylistItem;
-use crate::dlna::cast_http::{Growth, LiveOptions, LiveStream};
+use crate::dlna::cast_http::{Growth, LiveStream};
 use crate::experimental_libav::{
     LibavMetadataProbe, ProbeError,
     cast_mux::{CastFile, CastFormat, CastInputs, CastSession, CastSummary, GrowingTs},
@@ -951,8 +951,8 @@ pub(super) async fn live(
     cancel: &CancellationToken,
 ) -> Result<Live, ApiError> {
     // Fail before publishing a URI when the selected input or companion is absent.
-    let (stream, producer) = LiveStream::external(LiveOptions::default())
-        .map_err(|_| ApiError::invalid("Invalid live options"))?;
+    let (stream, producer) =
+        LiveStream::playback().map_err(|_| ApiError::invalid("Invalid live options"))?;
     let producing = stream.clone();
     let (ready, started) = tokio::sync::oneshot::channel();
     let task = tokio::task::spawn_blocking(move || {

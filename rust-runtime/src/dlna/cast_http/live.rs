@@ -142,6 +142,7 @@ impl Ring {
 /// ```
 pub struct LiveStream {
     pub(super) options: LiveOptions,
+    start_on_delivery: bool,
     ring: Mutex<Ring>,
     producer_wake: std::sync::Condvar,
     pub(super) wake: Notify,
@@ -171,7 +172,7 @@ pub struct LiveProducer {
 
 impl LiveProducer {
     /// Submit the actual timestamp basis immediately before producing data.
-    /// This starts the playback clock; do not synthesize a basis from wall time.
+    /// This starts externally timed streams. Paced playback waits for HTTP.
     pub fn start(&mut self, start: CastStart) -> Result<(), LiveError> {
         self.stream.push_event(CastEvent::Start(start), true)
     }
@@ -326,18 +327,40 @@ impl LiveStream {
     /// }
     /// ```
     pub fn external(options: LiveOptions) -> Result<(Arc<Self>, LiveProducer), LiveError> {
-        let stream = Arc::new(Self::new(options)?);
+        Self::new(options).map(Self::pair)
+    }
+
+    /// Only the paced L0/L1 callbacks can wait for the first consumer.
+    pub(crate) fn playback() -> Result<(Arc<Self>, LiveProducer), LiveError> {
+        let mut stream = Self::new(LiveOptions::default())?;
+        stream.start_on_delivery = true;
+        Ok(stream.pair())
+    }
+
+    fn pair(self) -> (Arc<Self>, LiveProducer) {
+        let stream = Arc::new(self);
         let producer = LiveProducer {
             stream: stream.clone(),
             finished: false,
         };
-        Ok((stream, producer))
+        (stream, producer)
+    }
+
+    pub(super) fn delivered(&self) {
+        if self.start_on_delivery {
+            let mut r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+            r.began.get_or_insert_with(tokio::time::Instant::now);
+            drop(r);
+            self.producer_wake.notify_all();
+            self.wake.notify_waiters();
+        }
     }
 
     pub(super) fn new(options: LiveOptions) -> Result<Self, LiveError> {
         options.validate()?;
         Ok(Self {
             options,
+            start_on_delivery: false,
             ring: Mutex::new(Ring::default()),
             producer_wake: std::sync::Condvar::new(),
             wake: Notify::new(),
@@ -372,7 +395,7 @@ impl LiveStream {
         let mut r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(target) = due {
             while !self.stop.load(Ordering::Acquire) && !r.finished && r.start.is_some() {
-                if r.frozen.is_some() {
+                if r.frozen.is_some() || (r.began.is_none() && !target.is_zero()) {
                     r = self
                         .producer_wake
                         .wait(r)
@@ -401,7 +424,9 @@ impl LiveStream {
             match event {
                 CastEvent::Start(start) if r.start.is_none() && r.chunks.is_empty() => {
                     r.start = Some(start);
-                    r.began = Some(tokio::time::Instant::now());
+                    if !self.start_on_delivery {
+                        r.began = Some(tokio::time::Instant::now());
+                    }
                     Ok(())
                 }
                 CastEvent::Data {
@@ -537,7 +562,7 @@ impl LiveStream {
         self.wake.notify_waiters();
     }
 
-    pub(super) fn clock(&self) -> (Duration, Option<bool>) {
+    pub(crate) fn clock(&self) -> (Duration, Option<bool>) {
         let r = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         (r.elapsed(), r.frozen.map(|(_, keep)| keep))
     }
@@ -574,6 +599,13 @@ impl LiveStream {
         self.ring.lock().unwrap().began = Some(tokio::time::Instant::now() - elapsed);
     }
 
+    #[cfg(test)]
+    pub(super) fn advance_if_running(&self, elapsed: Duration) {
+        if let Some(start) = &mut self.ring.lock().unwrap().began {
+            *start -= elapsed;
+        }
+    }
+
     pub(super) fn read(&self, cursor: &mut Cursor) -> Read {
         if self.stop.load(Ordering::Acquire) {
             return Read::End(Err(LiveError::Cancelled));
@@ -582,18 +614,21 @@ impl LiveStream {
         if let Some(error) = r.error {
             return Read::End(Err(error));
         }
-        // T3 starts its realtime clock at Start, with burst seconds of lead.
+        // Before paced playback delivers a byte, playback_us stays at zero.
         // Its most recently generated key is ahead of playback, not a join.
         if r.frozen.is_some() {
             return Read::Wait;
         }
         let playback_us = r.playback_us();
-        let target = r
-            .keys
-            .iter()
-            .rev()
-            .find(|(_, time, _)| *time <= playback_us)
-            .or_else(|| r.keys.front());
+        let target = if r.began.is_none() {
+            r.keys.front()
+        } else {
+            r.keys
+                .iter()
+                .rev()
+                .find(|(_, time, _)| *time <= playback_us)
+                .or_else(|| r.keys.front())
+        };
         match cursor.sequence {
             None => {
                 if let Some(&(sequence, time, index)) = target {
@@ -663,7 +698,13 @@ impl LiveStream {
                 time_us: chunk.time_us,
                 jump: cursor.pending_jump.take(),
                 start: r.start.expect("validated start"),
-                playback_us,
+                // An evicted prefix cannot be paced against a clock that
+                // still waits for this write. Start at the retained key.
+                playback_us: if r.began.is_none() {
+                    chunk.time_us
+                } else {
+                    playback_us
+                },
             }
         } else if r.finished {
             Read::End(Ok(()))
