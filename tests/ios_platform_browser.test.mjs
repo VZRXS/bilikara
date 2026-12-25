@@ -3,19 +3,19 @@ import {assertFocusBoundary} from './browser/focus_boundary.mjs';
 // is a transport fixture; this cannot qualify iPhone Safari/Universal Links.
 import assert from 'node:assert/strict';
 import {test, before} from 'node:test';
-import {readFileSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
+import {readFileSync, mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
-import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {RunningHost, isolatedEnvironment, removeAfterHosts} from './native_host_support.mjs';
 
 let alpha;
 before(async () => {if (process.platform === 'linux') alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha();}, {timeout: 300000});
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses bounded native bridge and retains Host/QR/media nodes`,
   {skip: process.platform !== 'linux', timeout: 90000}, async t => {
-    const directory = ownedDirectory('ios login bridge'); t.after(() => rmSync(directory, {recursive: true, force: true}));
+    const directory = ownedDirectory('ios login bridge'); removeAfterHosts(t, directory);
     const host = await RunningHost.start(alpha, directory, [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
     t.after(() => host.close());
     const browser = await engine.launch(); t.after(() => browser.close());
@@ -94,7 +94,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
 
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics exposes TXT/ZIP Files and share actions with guarded native results`,
   {skip:process.platform!=='linux',timeout:180000},async t=>{
-    const directory=ownedDirectory('ios diagnostic bridge');t.after(()=>rmSync(directory,{recursive:true,force:true}));
+    const directory=ownedDirectory('ios diagnostic bridge');removeAfterHosts(t, directory);
     const host=await RunningHost.start(alpha,directory,[directory,path.join(root,'static')],isolatedEnvironment(directory),true);t.after(()=>host.close());
     const browser=await engine.launch();t.after(()=>browser.close());
     const context=await browser.newContext({viewport:{width:320,height:568},hasTouch:true});
@@ -223,7 +223,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS diagnostics 
 
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS export dialog keeps guards until Files confirms saved or cancelled`,
   {skip:process.platform!=='linux',timeout:90000},async t=>{
-    const directory=ownedDirectory('ios export bridge');t.after(()=>rmSync(directory,{recursive:true,force:true}));
+    const directory=ownedDirectory('ios export bridge');removeAfterHosts(t, directory);
     const host=await RunningHost.start(alpha,directory,[directory,path.join(root,'static')],isolatedEnvironment(directory),true);t.after(()=>host.close());
     const browser=await engine.launch();t.after(()=>browser.close());
     const context=await browser.newContext({viewport:{width:393,height:844},hasTouch:true});

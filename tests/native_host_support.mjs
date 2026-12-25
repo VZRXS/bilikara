@@ -1,7 +1,7 @@
 // Test transport only. The package gate remains in xtask/native_package.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -85,7 +85,7 @@ export function reapLiveHosts(report = message => process.stderr.write(message))
 export class RunningHost extends HttpClient {
   static async start(executable, home, args, env = isolatedEnvironment(home), alpha = false) {
     const host = new RunningHost('');
-    host.alpha = alpha;
+    host.alpha = alpha; host.home = home;
     const child = spawn(executable, args, { cwd: home, env, windowsHide: true, detached: process.platform !== 'win32' }); host.process = child;
     if (child.pid) { liveHosts.add(host); child.once('close', () => liveHosts.delete(host)); }
     if (!exitGuard) { exitGuard = true; process.on('exit', () => { if (reapLiveHosts()) process.exitCode = 1; }); }
@@ -106,7 +106,8 @@ export class RunningHost extends HttpClient {
       const result = spawnSync(path.join(process.env.SystemRoot, 'System32/taskkill.exe'), ['/PID', String(this.process.pid), '/T', '/F'], { timeout: 10000, windowsHide: true }); if (result.status !== 0) this.process.kill('SIGKILL');
     } else { try { process.kill(-this.process.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } }
   }
-  async close(afterAcknowledgement) {
+  close(afterAcknowledgement) { return this.closing ??= this.shutDown(afterAcknowledgement); }
+  async shutDown(afterAcknowledgement) {
     let timer;
     try {
       if (this.process.exitCode === null && this.process.signalCode === null) {
@@ -119,4 +120,13 @@ export class RunningHost extends HttpClient {
       await assert.rejects(new HttpClient(this.base).request('/api/health'), error => ['ECONNREFUSED', 'ECONNRESET'].includes(error.code), 'listener must retire');
     } finally { clearTimeout(timer); this.kill(); await this.finished; }
   }
+}
+
+// node:test runs the hooks of a test in the order in which they were added. A
+// folder that is removed first would be removed while its Host still writes.
+export function removeAfterHosts(t, directory) {
+  t.after(async () => {
+    try { await Promise.all([...liveHosts].filter(host => host.home === directory || host.home.startsWith(directory + path.sep)).map(host => host.close())); }
+    finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5 }); }
+  });
 }

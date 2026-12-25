@@ -8,7 +8,8 @@ import test, { before } from 'node:test';
 import { chromium, webkit } from 'playwright';
 import { root, runNative } from './desktop_construction_support.mjs';
 import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mjs';
-import { RunningHost, isolatedEnvironment } from './native_host_support.mjs';
+import { RunningHost, isolatedEnvironment, removeAfterHosts } from './native_host_support.mjs';
+import { watchStateReload } from './browser_state_reload.mjs';
 
 const require = createRequire(import.meta.url);
 const ratingDialog = require('./browser/remote_rating_dialog.cjs');
@@ -51,7 +52,7 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false, 
     return route.continue();
   });
   const page = await context.newPage(), errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  const reloadWithState = watchStateReload(page, engine.name(), host.base, error => errors.push(error.message));
   await page.goto(host.base + (role === 'remote' ? '/remote' : ''));
   await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.session_user_entries?.length === 1);
   if (role === 'remote') {
@@ -60,7 +61,7 @@ async function open(t, engine, role = 'host', input = {}, desktopEntry = false, 
     await page.locator('#remote-identity-modal').waitFor({ state: 'hidden' });
   }
   t.after(() => assert.deepEqual(errors, []));
-  return { page, home, host };
+  return { page, home, host, reloadWithState };
 }
 
 // Shared contrast helpers (from the UI line test helpers; no aesthetic assertions).
@@ -950,7 +951,7 @@ test('native layout fixture publishes readable media after Host artifact recover
   // This checks HTTP/cache lifetime and independent bytes, not codec decoding.
   for (let index = 0; index < 3; index++) {
     const home = mkdtempSync(path.join(root, '.tmp/Layout fixture 中文 & '));
-    t.after(() => rmSync(home, { recursive: true, force: true }));
+    removeAfterHosts(t, home);
     const video = Buffer.from('independent layout video bytes'), audio = Buffer.from('independent layout audio bytes');
     const videoPath = path.join(home, 'video.mp4'), audioPath = path.join(home, 'audio.m4a');
     writeFileSync(videoPath, video); writeFileSync(audioPath, audio);
@@ -2381,7 +2382,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
   test(`${engine.name()} ${role} media-list appearance keeps requester identity, actions and row geometry`, {
     timeout: 60000, skip: nativeLimit,
   }, async t => {
-    const { page } = await open(t, engine, role, { reducedMotion: 'reduce' }, role === 'host');
+    const { page, reloadWithState } = await open(t, engine, role, { reducedMotion: 'reduce' }, role === 'host');
     const remote = role === 'remote';
     await page.route('https://i0.hdslb.com/bfs/archive/ui-media-list-fixture.svg', route => route.fulfill({
       contentType: 'image/svg+xml',
@@ -2579,7 +2580,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
     if (evidence) writeFileSync(path.join(evidence, `contrast-${role}-${engine.name()}.json`), JSON.stringify(measurements, null, 2));
     await page.evaluate(() => paintMediaList());
     assert.equal(await first.evaluate(row => row === window.mediaRow && row.querySelector('.requester-name') === window.mediaName), true);
-    await page.reload();
+    await reloadWithState();
     await page.waitForFunction(() => document.documentElement.dataset.requesterStyle === 'text');
     assert.equal(await page.locator('html').getAttribute('data-requester-colors'), 'theme');
     assert.equal(await page.locator('#requester-multicolor').isChecked(), false);

@@ -97,6 +97,12 @@ async function sampleResultSwipe(list, direction) {
     }
     const drag = positions(), frames = [];
     touch('touchend', direction * 80);
+    // The settle motion lasts 180ms, which a loaded runner can spend between
+    // two frames. Both pages run it at a fifth of the speed, so real frames
+    // show it; what they must show stays the same.
+    const motions = [outgoing, incoming].flatMap(node => node.getAnimations());
+    if (motions.length !== 2) throw new Error('both pages settle with a motion');
+    for (const motion of motions) motion.updatePlaybackRate(.2);
     const deadline = performance.now() + 2500;
     while (incoming.isConnected && performance.now() < deadline) {
       await frame();

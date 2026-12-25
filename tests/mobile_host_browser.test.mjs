@@ -421,7 +421,7 @@ for (const platform of ['android','ios']) test(`${platform} logout confirmation 
 
 for (const platform of ['desktop','android','ios']) test(`${platform} Host starts with its volume display and offers the other one in the editor`,
   {skip:unavailable,timeout:60000},async t=>{
-    const {page}=await open(t,platform),phone=platform!=='desktop';
+    const {page,reloadWithState}=await open(t,platform),phone=platform!=='desktop';
     if(phone)await go(page,'playback');else await page.setViewportSize({width:1280,height:800});
     // The measured stage may still move the controls between its row and its popup.
     while(!(await page.locator('#volume-value').isVisible())){
@@ -444,7 +444,7 @@ for (const platform of ['desktop','android','ios']) test(`${platform} Host start
     assert.equal(await toggle.isChecked(),phone);
     await page.locator('.volume-adjust-popover[open] .volume-display-row').click();
     check(await layout(),!phone);
-    await page.reload();await page.waitForFunction(()=>document.querySelector('#volume-panel .volume-control'));
+    await reloadWithState();await page.waitForFunction(()=>document.querySelector('#volume-panel .volume-control'));
     assert.equal(await page.locator('#volume-panel .volume-control').getAttribute('data-volume-display'),phone?'slider':'buttons','the choice survives a reload');
 });
 

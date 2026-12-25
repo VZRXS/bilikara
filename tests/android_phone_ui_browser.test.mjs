@@ -1,4 +1,5 @@
 import {openHostSettingControl} from './browser/host_tool_navigation.mjs';
+import {settledRequests} from './browser/page_requests.mjs';
 import assert from 'node:assert/strict';
 import test, {before} from 'node:test';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -119,6 +120,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
       await route.fulfill({status:503,json:{ok:false,error:'temporarily unavailable'}});
     } else await route.continue();
   });
+  const quiet = settledRequests(page);
   page.on('pageerror', error => errors.push(error.message));
   if (slowMediaMs || mediaGate) await page.route('**/media/artifacts/**', async route => {
     await (mediaGate || new Promise(resolve => setTimeout(resolve, slowMediaMs)));
@@ -132,7 +134,7 @@ async function open(t, engine, {sessionUser = true,platform = 'android',platform
     :Boolean(window.BilikaraHostLayout)),desktop);
   await page.evaluate(()=>{setLanguage('zh');window.phoneMedia=[...document.querySelectorAll('video,audio')];});
   t.after(()=>assert.deepEqual(errors,[]));
-  return {page,host,choices,processA,beforePage};
+  return {page,host,choices,processA,beforePage,quiet};
 }
 // Overlays enter with a short scale/opacity animation, and boundingBox()
 // includes transforms. Measure only after the entry animations of the overlay
@@ -1185,10 +1187,12 @@ for(const engine of [chromium,webkit]) for(const [client,width,height] of [
   // B2 step 5 (G9): 844x393 is re-enabled; the whole-panel scroll owner keeps every TopSlot assertion.
   skip:process.platform!=='linux',
 },async t=>{
-  const {page,host}=await open(t,engine,{platform:client==='desktop'?'desktop':'android',viewport:{width,height}});
+  const {page,host,quiet}=await open(t,engine,{platform:client==='desktop'?'desktop':'android',viewport:{width,height}});
   await installTopSlotFixtures(page);
   const remote=client==='remote';
   if(remote){
+    // WebKit reports a request that is cut off by leaving the page as an error.
+    await quiet();
     await page.goto(host.base+'/remote');
     await page.waitForFunction(()=>typeof state!=='undefined'&&state.data?.session_user_entries?.length);
     await page.locator('#remote-identity-input').fill('TopSlot tester');
@@ -1733,6 +1737,7 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
       window.RTCPeerConnection=class extends LocalPeer {
         constructor(config){
           super({iceServers:[]});
+          window.remotePeer=this;
           if (window.BilikaraRemoteMode && signals.length===5 && config.iceServers.length) throw Error('premature ICE configuration');
         }
         setConfiguration(config){
@@ -1767,7 +1772,7 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
             if(this.androidAttempt===5) this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',payload:config})}));
             this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'ice.config',from:'a-peer',
               payload:{...config,ice_servers:[{...config.ice_servers[0],urls:['turns:foreign.example.org:443']}]}})}));
-            const peer=this.peer=new LocalPeer({iceServers:[]});
+            const peer=this.peer=window.hostPeer=new LocalPeer({iceServers:[]});
             window.closeHostPeer=()=>peer.close();
             const wire=window.BilikaraInternetTransport;
             for (const label of ['bilikara-control','bilikara-bulk']) {
@@ -1814,6 +1819,24 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
     return {page,entry,origin,room,requests,redirect};
 }
 
+// How far the two peers of a hosted room came. No addresses: only the kinds and
+// numbers of candidates, the states of the pairs and what the page shows.
+async function roomConnection(page) {
+  return page.evaluate(async()=>{
+    const describe=async peer=>{
+      if(!peer) return null;
+      const stats=[...(await peer.getStats()).values()];
+      const count=type=>stats.filter(entry=>entry.type===type).length;
+      return {connection:peer.connectionState,ice:peer.iceConnectionState,gathering:peer.iceGatheringState,signaling:peer.signalingState,
+        local:count('local-candidate'),remote:count('remote-candidate'),
+        pairs:stats.filter(entry=>entry.type==='candidate-pair').map(({state,requestsSent,responsesReceived})=>({state,requestsSent,responsesReceived})),
+        channels:stats.filter(entry=>entry.type==='data-channel').map(entry=>entry.state)};
+    };
+    return {signals:signals.length,turn:turnRequests.length,presences:presences.length,transport:document.documentElement.dataset.remoteTransport??null,
+      error:document.querySelector('[data-room-error]')?.textContent??null,host:await describe(window.hostPeer),remote:await describe(window.remotePeer)};
+  });
+}
+
 test('public Remote restores one role-specific focus owner after touch in each theme', {timeout:45000}, async t=>{
   const {page,entry}=await hostedRoomPage(t,'/remote.html',200,true);
   await page.goto(entry.replace('#','?browser#'));
@@ -1853,6 +1876,8 @@ test('public Remote restores one role-specific focus owner after touch in each t
 test('public Remote reconnects both RTC lanes on the same favorites draft and stops on auth rejection',
   {timeout:45000}, async t=>{
     const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
+    // Timers set before the page's clock is replaced could never be cleared again.
+    await page.clock.install();
     await page.goto(entry.replace('#','?browser#'));
     const overlay=page.locator('.internet-remote-join-overlay');
     await overlay.locator('input[name=identity]').fill('Singer');
@@ -1884,7 +1909,6 @@ test('public Remote reconnects both RTC lanes on the same favorites draft and st
 
     // Retry from the failure UI using the saved identity and password.
     await page.evaluate(()=>{window.rejectRoomAuth=false; window.hostAbsent=true;});
-    await page.clock.install();
     const retry=page.locator('#remote-issue-reconnect');
     await retry.click();
     assert.equal(await retry.getAttribute('aria-busy'),'true');
@@ -2238,6 +2262,8 @@ test('public Remote closes a pending scan when its original room recovers', asyn
   const {page, entry, room} = await hostedRoomPage(t, '/remote.html', 200, true,
     {launchArgs:['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
   await trackCameraStreams(page);
+  // Timers set before the page's clock is replaced could never be cleared again.
+  await page.clock.install();
   await page.goto(entry.replace(/expires=\d+$/, 'expires='+(Date.now()+2*3600_000)));
   const form = page.locator('.internet-remote-join-overlay form');
   await form.locator('[name=identity]').fill('Singer');
@@ -2247,7 +2273,6 @@ test('public Remote closes a pending scan when its original room recovers', asyn
   const roomKey = 'bilikara.internetRemote.room.' + room;
   const savedRoom = await page.evaluate(key => localStorage.getItem(key), roomKey);
   assert.ok(savedRoom);
-  await page.clock.install();
   await page.evaluate(() => { window.hostAbsent = true; window.closeHostPeer(); });
   await page.waitForFunction(() => typeof window.returnHost === 'function');
   await page.clock.fastForward(16 * 60_000);
@@ -2826,13 +2851,14 @@ test('a scan sheet opened above a confirmation keeps the keys while a photo read
 
 test('foreground recovery after the public budget expires shows actionable localized failure and rejoins once', async t=>{
   const {page,entry}=await hostedRoomPage(t,'/remote.html',200);
+  // Timers set before the page's clock is replaced could never be cleared again.
+  await page.clock.install();
   await page.goto(entry.replace('#','?browser#').replace(/expires=\d+$/, 'expires='+(Date.now()+2*3600_000)));
   const form=page.locator('.internet-remote-join-overlay form');
   await form.locator('[name=identity]').fill('Singer');
   await form.locator('[name=password]').fill('room-password');
   await form.locator('[type=submit]').click();
   await form.waitFor({state:'hidden'});
-  await page.clock.install();
   await page.evaluate(()=>{window.hostAbsent=true;window.closeHostPeer();});
   await page.waitForFunction(()=>typeof window.returnHost==='function');
   await page.clock.fastForward(16*60_000);
@@ -2919,7 +2945,8 @@ for (const [initialPath, entryStatus] of hostedRoomEntries) test(
     const grant=await page.evaluate(()=>turnRequests[0]);
     assert.deepEqual(grant,{room,id:1,urls:['turns:relay.example.org:443']});
     await page.evaluate(()=>{const apply=window.applyTurn; delete window.applyTurn; apply();});
-    await page.waitForFunction(()=>document.documentElement.dataset.remoteTransport==='internet' && presences.length===1);
+    await page.waitForFunction(()=>document.documentElement.dataset.remoteTransport==='internet' && presences.length===1)
+      .catch(async error=>assert.fail(`${error.message} ${JSON.stringify(await roomConnection(page))}`));
     assert.deepEqual(await page.evaluate(()=>appliedUrls),['turn:relay.example.org:3478?transport=udp','turns:relay.example.org:443']);
     assert.deepEqual(await page.evaluate(()=>[...new Set(signals)]),['wss://rtc.kevinx96.icu/v1/rooms/'+room+'/socket']);
     await page.locator('#remote-mode-exit').click();

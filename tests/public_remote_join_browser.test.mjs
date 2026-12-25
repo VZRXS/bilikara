@@ -68,10 +68,13 @@ for (const engine of [chromium,webkit]) test(engine.name()+' foreground recovery
     dispatchEvent(new Event('focus')); dispatchEvent(new Event('online')); document.dispatchEvent(new Event('resume'));
   });
   await page.waitForFunction(()=>!state.eventStreamHealthy,null,{timeout:3500});
+  // The page gives the old stream up before its new requests reach this server.
+  for(const deadline=Date.now()+3500;(streams<2||reads<before+1)&&Date.now()<deadline;)await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(streams,2);
   assert.equal(reads,before+1);
   deliver();
   await page.waitForFunction(()=>state.eventStreamHealthy);
+  assert.deepEqual([streams,reads],[2,before+1],'one replacement, also after it has answered');
   assert.equal(await page.evaluate(()=>state.remoteIdentity.name==='Singer' && originalDock===document.querySelector('#playback-dock')),true);
   // Keep background timers running, as browsers may do before freezing a tab.
   const indicator = page.locator('#remote-connection-indicator');

@@ -6,7 +6,7 @@ import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha, buildNativeHost} from './native_runtime_artifacts.mjs';
-import {RunningHost, isolatedEnvironment, waitFor} from './native_host_support.mjs';
+import {RunningHost, isolatedEnvironment, waitFor, removeAfterHosts} from './native_host_support.mjs';
 
 let alpha, desktop;
 before(async()=>{
@@ -18,7 +18,7 @@ const qr=key=>'data:image/svg+xml;base64,'+Buffer.from(`<svg xmlns="http://www.w
 const login=key=>({state:'waiting',logged_in:false,message:'请使用哔哩哔哩 App 扫码登录',qr_image:qr(key),login_url:`https://account.bilibili.com/fixture-login?key=${key}`});
 
 for(const engine of [chromium,webkit])for(const platform of ['desktop','android'])test(`${engine.name()} ${platform} QR and badge refresh keep the browser link in the same login generation`,{timeout:120000,skip:process.platform!=='linux'},async t=>{
-  const home=ownedDirectory('login QR generation');t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const home=ownedDirectory('login QR generation');removeAfterHosts(t, home);
   const android=platform==='android';
   const host=await RunningHost.start(android?alpha:desktop,home,android?[home,path.join(root,'static')]:['--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')],isolatedEnvironment(home),android);
   t.after(()=>host.close());

@@ -161,7 +161,8 @@ for (const phone of [false, true]) {
       assert.equal(await save.isDisabled(), true);
       assert.equal(await save.getAttribute('aria-busy'), 'true');
       const busySize = await save.boundingBox();
-      assert.deepEqual([busySize.width,busySize.height],[idleSize.width,idleSize.height],'the busy label keeps the button size');
+      const size = box => [box.width, box.height].map(length => Math.round(length * 100) / 100);
+      assert.deepEqual(size(busySize),size(idleSize),'the busy label keeps the button size');
       await page.locator('#pool-contributor-form').evaluate(form => form.requestSubmit());
     } finally { release(); }
     await status('poolContributor.set');

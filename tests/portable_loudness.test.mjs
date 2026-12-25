@@ -9,7 +9,7 @@ import {chromium, webkit} from 'playwright';
 import {root, runNative} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha, buildPortableLoudnessAlpha, buildPortableLoudnessTests} from './native_runtime_artifacts.mjs';
-import {RunningHost, HttpClient, isolatedEnvironment, waitFor} from './native_host_support.mjs';
+import {RunningHost, HttpClient, isolatedEnvironment, waitFor, removeAfterHosts} from './native_host_support.mjs';
 
 let alpha, ordinaryAlpha, binary, directory;
 before(async t => {
@@ -72,7 +72,7 @@ before(async t => {
 
 async function start(t, name = 'aac-48000.m4a') {
   const home = ownedDirectory('portable loudness Host');
-  t.after(() => rmSync(home, {recursive: true, force: true}));
+  removeAfterHosts(t, home);
   const host = await RunningHost.start(alpha, home, [home, path.join(root, 'static'), path.join(directory, 'video.mp4'),
     path.join(directory, name), '3'], isolatedEnvironment(home), true);
   t.after(() => host.close());
@@ -85,7 +85,7 @@ test('portable scanner fixture retains its features after an ordinary Host fixtu
     const {host} = await start(t);
     assert.equal((await host.api('/api/state')).automatic_volume.scanner_probe_available, true);
     const home = ownedDirectory('ordinary loudness capability');
-    t.after(() => rmSync(home, {recursive: true, force: true}));
+    removeAfterHosts(t, home);
     const plain = await RunningHost.start(ordinaryAlpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
     t.after(() => plain.close());
     assert.equal((await plain.api('/api/state')).automatic_volume.scanner_probe_available, false);

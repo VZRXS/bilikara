@@ -15,7 +15,12 @@ before(async () => {if (process.platform === 'linux') alpha = process.env.BILIKA
 for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fullscreen retains the split media and DSP graph`,
   {skip: process.platform !== 'linux', timeout: 120000}, async t => {
     const directory = ownedDirectory('ios fullscreen');
-    t.after(() => rmSync(directory, {recursive: true, force: true}));
+    // The Host writes into the directory until it has stopped.
+    let host, browser;
+    t.after(async () => {
+      try { await browser?.close(); }
+      finally { try { await host?.close(); } finally { rmSync(directory, {recursive: true, force: true, maxRetries: 5}); } }
+    });
     const video = path.join(directory, 'video.mp4'), audio = path.join(directory, 'audio.m4a');
     for (const [file, args] of [
       [video, ['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=120', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p']],
@@ -24,9 +29,8 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
       const result = await runNative('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args, file], process.env, 30000);
       assert.equal(result.status, 0, result.stderr);
     }
-    const host = await RunningHost.start(alpha, directory, [directory, path.join(root, 'static'), video, audio, '3'], isolatedEnvironment(directory), true);
-    t.after(() => host.close());
-    const browser = await engine.launch(); t.after(() => browser.close());
+    host = await RunningHost.start(alpha, directory, [directory, path.join(root, 'static'), video, audio, '3'], isolatedEnvironment(directory), true);
+    browser = await engine.launch();
     const context = await browser.newContext({viewport: {width: 393, height: 844}, hasTouch: true});
     await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
     await context.addInitScript(() => {
@@ -206,12 +210,21 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
         const audio = state.hostPlaybackSession.audio;
         return audio.bilikaraAudioClock?.time() ?? audio.currentTime;
       });
-      await page.waitForFunction(time => {
-        const {audio, video} = state.hostPlaybackSession;
-        return (audio.bilikaraAudioClock?.time() ?? audio.currentTime) > time + .2
+      // Read what is asserted in the same step: right after it, the page may
+      // hold the picture for the audio, which pauses the video for a moment.
+      const retained = await page.waitForFunction(time => {
+        const original = immersiveOriginal, {audio, video} = state.hostPlaybackSession;
+        const playing = (audio.bilikaraAudioClock?.time() ?? audio.currentTime) > time + .2
           && audio.bilikaraPitch?.snapshot().state === 'active'
           && audio.bilikaraPitch.snapshot().applied === 2 && !audio.paused && !video.paused;
-      }, time).catch(async error => {
+        return playing && {audio: audio === original.audio, video: video === original.video,
+          audioParent: audio.parentElement === original.audioParent, videoParent: video.parentElement === original.videoParent,
+          gain: audio.bilikaraVolumeGain === original.gain, pitch: audio.bilikaraPitch === original.pitch,
+          context: state.audioContext === original.context, applied: audio.bilikaraPitch.snapshot().applied,
+          offset: currentAvOffsetMs(), variant: state.data.current_item.selected_audio_variant_id === original.variant,
+          playing: !audio.paused && !video.paused, audioTime: audio.currentTime, videoTime: video.currentTime,
+          capturedTime: audio.bilikaraAudioClock?.time(), held: state.localVideoHeldForAudio};
+      }, time).then(handle => handle.jsonValue()).catch(async error => {
         const diagnostic = await page.evaluate(() => {
           const session = state.hostPlaybackSession, {audio, video} = session;
           return {phase: session.phase, logicalPlayIntent: session.logicalPlayIntent,
@@ -228,16 +241,6 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
           await page.screenshot({path: path.join(process.env.BILIKARA_IOS_UI_EVIDENCE, 'fullscreen-failure.png')});
         }
         throw error;
-      });
-      const retained = await page.evaluate(() => {
-        const original = immersiveOriginal, {audio, video} = state.hostPlaybackSession;
-        return {audio: audio === original.audio, video: video === original.video,
-          audioParent: audio.parentElement === original.audioParent, videoParent: video.parentElement === original.videoParent,
-          gain: audio.bilikaraVolumeGain === original.gain, pitch: audio.bilikaraPitch === original.pitch,
-          context: state.audioContext === original.context, applied: audio.bilikaraPitch.snapshot().applied,
-          offset: currentAvOffsetMs(), variant: state.data.current_item.selected_audio_variant_id === original.variant,
-          playing: !audio.paused && !video.paused, audioTime: audio.currentTime, videoTime: video.currentTime,
-          capturedTime: audio.bilikaraAudioClock?.time(), held: state.localVideoHeldForAudio};
       });
       assert.deepEqual(Object.fromEntries(Object.entries(retained).filter(([key]) => !['audioTime','videoTime','capturedTime','held'].includes(key))),
         {audio: true, video: true, audioParent: true, videoParent: true, gain: true, pitch: true, context: true,

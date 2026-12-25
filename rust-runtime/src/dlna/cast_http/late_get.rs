@@ -123,19 +123,25 @@ impl RetiredEndpoint {
 #[test]
 fn expired_observer_reports_no_arrival_and_releases_the_listener() {
     super::super::test_support::run(async {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let cutoff = Instant::now() - WINDOW;
-        let receipt = LateGet::new(cutoff - Duration::from_secs(3), cutoff);
-        let watch = Watch {
-            target: "/retired".into(),
-            receipt: receipt.clone(),
-        };
-        RetiredEndpoint { listener, watch }
-            .observe(std::future::pending())
-            .await;
-        assert_eq!(serde_json::json!(receipt)["state"], "not_arrived");
-        assert!(serde_json::json!(receipt)["late_get_ms"].is_null());
-        assert!(TcpStream::connect(addr).await.is_err());
+        // Another test may be given the port as soon as it is free. A listener
+        // that is still open would be reached every time.
+        let mut released = false;
+        for _ in 0..5 {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let cutoff = Instant::now() - WINDOW;
+            let receipt = LateGet::new(cutoff - Duration::from_secs(3), cutoff);
+            let watch = Watch {
+                target: "/retired".into(),
+                receipt: receipt.clone(),
+            };
+            RetiredEndpoint { listener, watch }
+                .observe(std::future::pending())
+                .await;
+            assert_eq!(serde_json::json!(receipt)["state"], "not_arrived");
+            assert!(serde_json::json!(receipt)["late_get_ms"].is_null());
+            released |= TcpStream::connect(addr).await.is_err();
+        }
+        assert!(released);
     })
 }

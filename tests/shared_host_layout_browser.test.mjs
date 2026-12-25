@@ -8,7 +8,7 @@ import { chromium, webkit } from 'playwright';
 import { root } from './desktop_construction_support.mjs';
 import { ownedDirectory } from './libav_prerequisite_support.mjs';
 import { buildNativeAlpha } from './native_runtime_artifacts.mjs';
-import { HttpClient, RunningHost, isolatedEnvironment } from './native_host_support.mjs';
+import { HttpClient, RunningHost, isolatedEnvironment, removeAfterHosts } from './native_host_support.mjs';
 
 let alpha;
 before(async () => {
@@ -20,7 +20,7 @@ test('actual shared Android layout releases desktop popup coordinates and keeps 
   timeout: 120000,
 }, async t => {
   const directory = ownedDirectory('shared Android layout 中文 &');
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  removeAfterHosts(t, directory);
   const host = await RunningHost.start(alpha, directory,
     [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
   t.after(() => host.close());
@@ -86,7 +86,7 @@ test('Android semantic headings retain no visual track and tools keep their role
   timeout: 90000,
 }, async t => {
   const directory = ownedDirectory('Android hierarchy and tool roles');
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  removeAfterHosts(t, directory);
   const host = await RunningHost.start(alpha, directory,
     [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
   t.after(() => host.close());
@@ -247,7 +247,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     timeout: 60000,
   }, async t => {
     const directory = ownedDirectory('Remote identity keyboard 中文 &');
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    removeAfterHosts(t, directory);
     const host = await RunningHost.start(alpha, directory,
       [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
     t.after(() => host.close());
@@ -311,7 +311,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     timeout: 60000,
   }, async t => {
     const directory = ownedDirectory('shared Host popovers 中文 &');
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    removeAfterHosts(t, directory);
     const host = await RunningHost.start(alpha, directory,
       [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
     t.after(() => host.close());
@@ -370,7 +370,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     timeout: 60000,
   }, async t => {
     const directory = ownedDirectory('user editor motion 中文 &');
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    removeAfterHosts(t, directory);
     const host = await RunningHost.start(alpha, directory,
       [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
     t.after(() => host.close());

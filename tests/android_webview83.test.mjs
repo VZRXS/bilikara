@@ -6,7 +6,7 @@ import test from 'node:test';
 import {artifacts} from '../scripts/build_webview83.mjs';
 import {historicChromium} from './historic_chromium_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
-import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
+import {RunningHost,isolatedEnvironment,removeAfterHosts} from './native_host_support.mjs';
 const executable=process.env.BILIKARA_TEST_CHROMIUM83;
 test('WebView 83 generated syntax/layout assets are reproducible; pinned vendor DSP is unchanged', async()=>{
   for(const [name,output] of await artifacts()) assert.equal(readFileSync(new URL('../static/'+name,import.meta.url),'utf8').replace(/\r\n|\r/g,'\n'),output,name);
@@ -80,7 +80,7 @@ test('WebView 83 generation has an explicit portable LF/CRLF text boundary', asy
 test('actual Chromium 83 loads the authenticated shared Host, missing APIs, layout and real animation completion', {
   skip:!executable&&'Set BILIKARA_TEST_CHROMIUM83; a modern browser cannot qualify this test',timeout:300000,
 },async t=>{
-  const home=mkdtempSync(path.join(tmpdir(),'bilikara-webview83-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const home=mkdtempSync(path.join(tmpdir(),'bilikara-webview83-'));removeAfterHosts(t, home);
   const binary=await buildNativeAlpha();
   const host=await RunningHost.start(binary,home,[home,path.resolve('static')],isolatedEnvironment(home),true);t.after(()=>host.close());
   const browser=await historicChromium(t,executable), {send,evaluate,wait,exceptions}=browser;

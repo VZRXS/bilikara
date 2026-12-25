@@ -2,13 +2,13 @@
 // fixtures cannot qualify the native iOS long-press callout itself.
 import assert from 'node:assert/strict';
 import {test, before} from 'node:test';
-import {mkdirSync, rmSync} from 'node:fs';
+import {mkdirSync} from 'node:fs';
 import path from 'node:path';
 import {chromium, webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha, buildNativeHost} from './native_runtime_artifacts.mjs';
-import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
+import {RunningHost, isolatedEnvironment, removeAfterHosts} from './native_host_support.mjs';
 
 let alpha, desktop;
 before(async()=>{
@@ -18,7 +18,7 @@ before(async()=>{
 
 for(const[platform,engine]of[['desktop',chromium],['android',chromium],['ios',webkit]])test(`${platform} action labels resist selection while native browsing, rename and URL copying remain usable`,
   {skip:process.platform!=='linux',timeout:90000},async t=>{
-    const home=ownedDirectory('control selection');t.after(()=>rmSync(home,{recursive:true,force:true}));
+    const home=ownedDirectory('control selection');removeAfterHosts(t, home);
     const host=await RunningHost.start(platform==='desktop'?desktop:alpha,home,platform==='desktop'
       ?['--data-dir',path.join(home,'data'),'--static-dir',path.join(root,'static')]:[home,path.join(root,'static')],isolatedEnvironment(home),platform!=='desktop');
     t.after(()=>host.close());await host.api('/api/session-users/add',{name:'Editable singer'});

@@ -11,6 +11,7 @@ import {chromium,webkit} from 'playwright';
 import {root,runNative} from './desktop_construction_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
 import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
+import {watchStateReload} from './browser_state_reload.mjs';
 const qr=createRequire(import.meta.url)('../static/qrcode-generator.js');
 let alpha;
 before(async()=>{if(process.platform==='linux')alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
@@ -86,7 +87,8 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
     if(url.pathname==='/'){const response=await route.fetch();return route.fulfill({response,body:(await response.text()).replace('data-host-platform="android"','data-host-platform="ios"')});}
     return route.continue();
   });
-  const page=await context.newPage(),errors=[];page.setDefaultTimeout(20000);page.on('pageerror',error=>errors.push(error.message));
+  const page=await context.newPage(),errors=[];page.setDefaultTimeout(20000);
+  const reloadWithState=watchStateReload(page,engine.name(),host.base,error=>errors.push(error.message));
   await page.goto(host.base);await page.waitForFunction(()=>state.hostPlaybackSession?.phase==='playing');
   await page.evaluate(async()=>{await apiPost('/api/player/control',{action:'seek-absolute',item_id:state.data.current_item.id,
     playback_generation:state.data.playback_generation,target_seconds:15});});
@@ -193,7 +195,7 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
     if(reply.status!==200)throw Error('fixture end failed');
     sessionStorage.setItem('remote.close-delay','true');
   });
-  await page.reload();
+  await reloadWithState();
   await page.waitForFunction(()=>remoteCloseWaiters.length===1&&state.hasValidStateResponse&&state.iosRemoteSuspended);
   const fenced=await page.evaluate(async()=>({
     bootstrap:await restartHostPlaybackAfterBootstrap(),pageRestore:await restartHostPlaybackAfterPageRestore(),
@@ -242,7 +244,7 @@ for(const engine of [chromium,webkit])for(const scenario of ['handoff and cancel
   // document recovers the abandoned authority lease after native-close proof.
   await enter(1);const abandoned=await host.api('/api/state');
   const oldDocument=await page.evaluate(()=>BilikaraIosPlatform.remoteMode.documentId());
-  await page.reload();
+  await reloadWithState();
   await page.waitForFunction(()=>state.data?.remote_mode?.active===false
     &&state.hostPlaybackSession?.readyCommitted&&state.hostPlaybackSession.video.paused).catch(async error=>{
     const detail=JSON.stringify(await page.evaluate(()=>({remote:state.data?.remote_mode,suspended:state.iosRemoteSuspended,

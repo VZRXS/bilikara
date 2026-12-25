@@ -3,12 +3,12 @@ import {openCastMenu} from './browser/host_tool_navigation.mjs';
 // Native controller/renderer integration is separately required by test:cast-controller.
 import assert from 'node:assert/strict';
 import test,{before} from 'node:test';
-import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {chromium,webkit} from 'playwright';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
-import {HttpClient,RunningHost,isolatedEnvironment} from './native_host_support.mjs';
+import {HttpClient,RunningHost,isolatedEnvironment,removeAfterHosts} from './native_host_support.mjs';
 import {outputTransportFixture} from './media_output_transport_support.mjs';
 import {root,runNative} from './desktop_construction_support.mjs';
 
@@ -30,7 +30,7 @@ async function checkOutputHelp(page,card) {
 }
 for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[webkit,true]]) {
   test(`${engine.name()} ${android?'Android phone':'desktop 700px'} shared output and media identity`,{timeout:120000},async t=>{
-    const home=mkdtempSync(path.join(tmpdir(),'bilikara-output-ui-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+    const home=mkdtempSync(path.join(tmpdir(),'bilikara-output-ui-'));removeAfterHosts(t, home);
     const video=path.join(home,'video.mp4'),audio=path.join(home,'audio.m4a');
     for(const [file,args] of [[video,['-f','lavfi','-i','color=c=blue:s=320x180:r=15:d=120','-c:v','libx264','-preset','ultrafast','-g','15','-pix_fmt','yuv420p']],
       [audio,['-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=120','-c:a','aac']]]) {
@@ -122,6 +122,8 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     assert.equal(await toggle.getAttribute('role'),'switch');assert.equal(await toggle.isChecked(),false);
     await settings.locator('.media-output-targets').click();
     assert.equal(await toggle.isDisabled(),true);assert.equal(await toggle.getAttribute('aria-busy'),'true');
+    // The switch is busy at once; its request reaches this process a moment later.
+    for(let i=0;i<200&&!commands.length;i++)await page.waitForTimeout(10);
     await toggle.dispatchEvent('change');assert.equal(commands.length,1);
     release();gate=null;
     await page.waitForFunction(()=>state.data.media_output.target==='purek');

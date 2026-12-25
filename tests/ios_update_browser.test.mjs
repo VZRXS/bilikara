@@ -3,19 +3,19 @@
 // own gates. No GitHub traffic or installation is performed by this test.
 import assert from 'node:assert/strict';
 import {test,before} from 'node:test';
-import {readFileSync,rmSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {chromium,webkit} from 'playwright';
 import {root} from './desktop_construction_support.mjs';
 import {ownedDirectory} from './libav_prerequisite_support.mjs';
 import {buildNativeAlpha} from './native_runtime_artifacts.mjs';
-import {RunningHost,isolatedEnvironment} from './native_host_support.mjs';
+import {RunningHost,isolatedEnvironment,removeAfterHosts} from './native_host_support.mjs';
 
 let alpha;
 before(async()=>{if(process.platform==='linux')alpha=process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY||await buildNativeAlpha();},{timeout:300000});
 for(const engine of [chromium,webkit])test(`${engine.name()} iOS update opens the release page once without offering installation`,
  {skip:process.platform!=='linux',timeout:90000},async t=>{
-  const directory=ownedDirectory('ios release update');t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const directory=ownedDirectory('ios release update');removeAfterHosts(t, directory);
   const host=await RunningHost.start(alpha,directory,[directory,path.join(root,'static')],isolatedEnvironment(directory),true);t.after(()=>host.close());
   const browser=await engine.launch();t.after(()=>browser.close());
   const context=await browser.newContext({viewport:{width:393,height:844},hasTouch:true});
