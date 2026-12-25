@@ -1,4 +1,4 @@
-mod account;
+pub(super) mod account;
 
 use super::*;
 use crate::{app_state::play_stats, shared_catalog::gatcha};
@@ -19,8 +19,13 @@ pub(super) struct Cached {
     expires_after: f64,
     value: Value,
 }
-// One entry per period, owned by this Host lifetime.
-pub(super) type Cache = Mutex<[Option<Cached>; 2]>;
+/// Owned by this Host lifetime.
+#[derive(Default)]
+pub(super) struct Cache {
+    // One entry per period of the device scope.
+    summaries: Mutex<[Option<Cached>; 2]>,
+    pub(super) titles: account::titles::Titles,
+}
 
 /// The wall clock and time zone of one summary.
 struct Clock {
@@ -82,8 +87,12 @@ pub(super) fn http(
     if account::requested(query)
         && let Some(read) = with_app(|app| account::prepare(app, identity, query))?
     {
-        let value = read.summary(&Clock::local(), gatcha::local_snapshot().as_ref());
-        return with_app(|app| read.publish(app, identity, value));
+        let catalog = gatcha::local_snapshot();
+        let value = read.summary(&Clock::local(), catalog.as_ref());
+        let mut value = with_app(|app| read.publish(app, identity, value))?;
+        let titles = &context.stats.titles;
+        titles.fill(&context.cache_root, catalog.as_ref(), &mut value);
+        return Ok(value);
     }
     read(context, query)
 }
@@ -101,7 +110,11 @@ pub(super) fn read(context: &HostContext, query: &str) -> Result<Value, ApiError
         });
     }
     let monthly = monthly.unwrap_or(false);
-    let mut cache = context.stats.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = context
+        .stats
+        .summaries
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let slot = &mut cache[usize::from(monthly)];
     let clock = Clock::local();
     let now = clock.now;

@@ -443,6 +443,7 @@ pub(super) fn clear(context: &HostContext) -> Result<usize, ApiError> {
     })?;
     super::maintenance::collect(&context.cache_root, false)
         .map_err(|e| ApiError::io("cache_storage", "无法清理缓存", e))?;
+    context.stats.titles.clear(&context.cache_root);
     Ok(cleared)
 }
 

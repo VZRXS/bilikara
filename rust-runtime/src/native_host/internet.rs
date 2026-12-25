@@ -553,7 +553,7 @@ fn bounded(value: &Value, limit: usize) -> String {
         .collect()
 }
 
-fn asset_url(value: &Value) -> String {
+pub(super) fn asset_url(value: &Value) -> String {
     let raw = bounded(value, 2048);
     let raw = if raw.starts_with("//") {
         format!("https:{raw}")

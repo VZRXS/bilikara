@@ -316,6 +316,9 @@ pub(super) fn dispatch(
     if path.starts_with("/api/gatcha/") {
         return library::write(context, identity, path, &body);
     }
+    if path == "/api/stats/song-display" {
+        return stats::account::titles::http(context, identity, query, body);
+    }
     if path == "/api/diagnostics/markdown" {
         return diagnostics::markdown(context, identity, &body);
     }

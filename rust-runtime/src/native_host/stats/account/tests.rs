@@ -4,7 +4,7 @@ use crate::app_state::{
     user_sync::{Rows, Singer, Song, Store},
 };
 
-const A: &str = "77000000-0000-4000-8000-000000000001";
+pub(super) const A: &str = "77000000-0000-4000-8000-000000000001";
 const B: &str = "77000000-0000-4000-8000-000000000002";
 const DAY: u64 = 86_400_000;
 
@@ -13,7 +13,7 @@ fn now() -> u64 {
 }
 
 /// A Host that just signed in and has restored nothing yet.
-fn setup() -> (AppState, Identity) {
+pub(super) fn setup() -> (AppState, Identity) {
     let mut app = AppState::default();
     let mut seed: AppStateSeed = serde_json::from_value(json!({
         "session_started_at":1,"updated_at":1,"session_played_file":"s.json",
@@ -39,7 +39,7 @@ fn setup() -> (AppState, Identity) {
     (app, host)
 }
 
-fn change(app: &mut AppState, f: impl FnOnce(&mut Store)) {
+pub(super) fn change(app: &mut AppState, f: impl FnOnce(&mut Store)) {
     app.sync_change(|s| {
         f(s);
         Ok(())
@@ -56,7 +56,7 @@ fn singer(id: &str, name: &str, at: u64) -> Singer {
     }
 }
 
-fn song(id: &str, n: u64, at: u64) -> Song {
+pub(super) fn song(id: &str, n: u64, at: u64) -> Song {
     Song {
         event_id: format!("88000000-0000-4000-8000-{n:012}"),
         singer_id: id.into(),
@@ -81,7 +81,7 @@ fn record(app: &mut AppState, songs: Vec<Song>) {
 }
 
 /// Two restored songs, one of them older than a month, and one not sent yet.
-fn install(app: &mut AppState) {
+pub(super) fn install(app: &mut AppState) {
     let now = now();
     change(app, |s| {
         let a = s.account_mut().unwrap();
@@ -102,7 +102,7 @@ fn capability(app: &AppState) -> Value {
     app.native_snapshot(true).unwrap()["capabilities"]["account_history"].clone()
 }
 
-fn query(app: &AppState) -> String {
+pub(super) fn query(app: &AppState) -> String {
     let access = capability(app)["access_revision"].clone();
     format!(
         "scope=account&range=all&access_revision={}",

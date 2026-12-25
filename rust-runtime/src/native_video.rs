@@ -21,7 +21,7 @@ pub(crate) const USER_AGENT: &str = concat!(
     "Chrome/123.0.0.0 Safari/537.36"
 );
 // Keep native metadata on the same current API as the desktop Host adapter.
-const VIEW_ENDPOINT: &str = "https://api.bilibili.com/x/web-interface/wbi/view";
+pub(crate) const VIEW_ENDPOINT: &str = "https://api.bilibili.com/x/web-interface/wbi/view";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

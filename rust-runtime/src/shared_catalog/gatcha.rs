@@ -130,12 +130,16 @@ struct Index {
     songs: Vec<Song>,
     text: String,
     pools: HashMap<String, Vec<u32>>,
-    tags: HashMap<[u8; 12], Vec<Arc<str>>>,
+    by_bvid: HashMap<[u8; 12], Lookup>,
+}
+#[derive(Debug)]
+struct Lookup {
+    song: u32,
+    tags: Vec<Arc<str>>,
 }
 impl Index {
     fn parse(reader: impl Read + Seek, stop: &AtomicBool) -> Result<Self, CatalogError> {
         let mut index = Self::default();
-        let mut ids = HashMap::new();
         let mut names = HashSet::<Arc<str>>::new();
         let mut columns = None;
         let mut pools: Vec<_> = RULES
@@ -153,7 +157,7 @@ impl Index {
                 return Ok(());
             };
             let id: [u8; 12] = bvid.as_bytes().try_into().unwrap();
-            let song_id = *ids.entry(id).or_insert_with(|| {
+            let lookup = index.by_bvid.entry(id).or_insert_with(|| {
                 let mut offsets = [0; 8];
                 for (i, col) in cols.display.iter().enumerate() {
                     offsets[i] = index.text.len() as u32;
@@ -162,9 +166,13 @@ impl Index {
                 offsets[7] = index.text.len() as u32;
                 let n = index.songs.len() as u32;
                 index.songs.push(Song { bvid: id, offsets });
-                n
+                Lookup {
+                    song: n,
+                    tags: Vec::new(),
+                }
             });
-            let tags = index.tags.entry(id).or_default();
+            let song_id = lookup.song;
+            let tags = &mut lookup.tags;
             for token in get(cols.tags[3])
                 .split(',')
                 .map(str::trim)
@@ -314,7 +322,17 @@ impl Snapshot {
 
     pub(crate) fn tags(&self, bvid: &str) -> Option<&[Arc<str>]> {
         let key: &[u8; 12] = bvid.as_bytes().try_into().ok()?;
-        self.index.tags.get(key).map(Vec::as_slice)
+        let found = self.index.by_bvid.get(key)?;
+        Some(found.tags.as_slice())
+    }
+
+    /// The title, uploader and cover of a song.
+    pub(crate) fn display(&self, bvid: &str) -> Option<(&str, &str, &str)> {
+        let key: &[u8; 12] = bvid.as_bytes().try_into().ok()?;
+        let found = self.index.by_bvid.get(key)?;
+        let song = self.index.songs.get(found.song as usize)?;
+        let field = |i| song.field(i, &self.index.text);
+        Some((field(0), field(2), field(4)))
     }
 }
 
@@ -325,14 +343,31 @@ pub(crate) fn retire() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Snapshot {
+        pub(crate) fn fixture() -> Self {
+            let file =
+                std::io::Cursor::new(include_bytes!("../../../tests/fixtures/gatcha-catalog.csv"));
+            let index = Index::parse(file, &AtomicBool::new(false)).unwrap();
+            Self {
+                index: Arc::new(index),
+                source: String::new(),
+                validated: 0,
+                failed: false,
+                shrink_reason: None,
+                shrink_notice_until: 0,
+                base: String::new(),
+            }
+        }
+    }
+
     #[test]
     fn compact_scopes_match_browse_and_exclude_process_local_songs() {
-        let file =
-            std::io::Cursor::new(include_bytes!("../../../tests/fixtures/gatcha-catalog.csv"));
-        let index = Index::parse(file, &AtomicBool::new(false)).unwrap();
+        let catalog = Snapshot::fixture();
+        let index = &catalog.index;
         assert_eq!(std::mem::size_of::<Song>(), 44);
         assert_eq!(index.songs.len(), 3);
-        let tokens: Vec<&str> = index.tags[b"BV1234567890"]
+        let tokens: Vec<&str> = index.by_bvid[b"BV1234567890"]
+            .tags
             .iter()
             .map(AsRef::as_ref)
             .collect();
@@ -363,5 +398,10 @@ mod tests {
             "gatcha_catalog_empty"
         );
         assert!(!valid_scope("category:gourmet"));
+        assert_eq!(
+            catalog.display("BV1234567890"),
+            Some(("Idol song", "A", ""))
+        );
+        assert_eq!(catalog.display("BV1234567899"), None);
     }
 }

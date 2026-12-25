@@ -1,5 +1,7 @@
 //! The account scope of the statistics, for the Host's own page only. It ranks
 //! the synced records with the rules of the device scope.
+pub(in crate::native_host) mod titles;
+
 use super::*;
 use crate::app_state::{AppState, user_sync::Account};
 use sha2::{Digest, Sha256};
@@ -23,6 +25,8 @@ pub(super) fn requested(query: &str) -> bool {
 struct Request {
     monthly: bool,
     access: String,
+    /// The records that the page shows, if it asks about them.
+    mark: Option<String>,
     singer: Option<String>,
 }
 
@@ -45,6 +49,7 @@ impl Request {
                 _ => return Err(invalid()),
             },
             access: fields.remove("access_revision").ok_or_else(invalid)?,
+            mark: None,
             singer: fields.remove("singer"),
         })
     }
@@ -71,41 +76,47 @@ pub(super) fn prepare(
     if !app.native_authorize(identity, false)? {
         return Ok(None);
     }
-    let request = Request::parse(query)?;
-    let now = app.account_history()?;
-    if request.access != now.access {
-        return Err(changed());
-    }
-    let (Some(account), Some(uid)) = (now.account, now.uid) else {
-        return Err(ApiError::new(
-            503,
-            "account_unavailable",
-            "账号记录暂不可用",
-        ));
-    };
-    let mut read = Read {
-        monthly: request.monthly,
-        account: account.clone(),
-        uid: uid.to_owned(),
-        access: now.access,
-        mark: now.mark,
-        offline: now.offline,
-        synced: now.synced,
-        singer: None,
-    };
-    if let Some(handle) = request.singer {
-        let id = read
-            .names()
-            .into_keys()
-            .find(|id| read.handle(id) == handle)
-            .ok_or_else(invalid)?
-            .to_owned();
-        read.singer = Some(id);
-    }
-    Ok(Some(read))
+    Read::take(app, Request::parse(query)?).map(Some)
 }
 
 impl Read {
+    fn take(app: &AppState, request: Request) -> Result<Self, ApiError> {
+        let now = app.account_history()?;
+        if request.access != now.access {
+            return Err(changed());
+        }
+        let (Some(account), Some(uid)) = (now.account, now.uid) else {
+            return Err(ApiError::new(
+                503,
+                "account_unavailable",
+                "账号记录暂不可用",
+            ));
+        };
+        if request.mark.is_some_and(|mark| mark != now.mark) {
+            return Err(changed());
+        }
+        let mut read = Self {
+            monthly: request.monthly,
+            account: account.clone(),
+            uid: uid.to_owned(),
+            access: now.access,
+            mark: now.mark,
+            offline: now.offline,
+            synced: now.synced,
+            singer: None,
+        };
+        if let Some(handle) = request.singer {
+            let id = read
+                .names()
+                .into_keys()
+                .find(|id| read.handle(id) == handle)
+                .ok_or_else(invalid)?
+                .to_owned();
+            read.singer = Some(id);
+        }
+        Ok(read)
+    }
+
     /// Everyone except a singer whose deletion is not settled yet.
     fn names(&self) -> BTreeMap<&str, &str> {
         self.account
@@ -193,13 +204,8 @@ impl Read {
         value
     }
 
-    /// Check again what `prepare` saw, then add the titles known here.
-    pub(super) fn publish(
-        &self,
-        app: &AppState,
-        identity: &Identity,
-        mut value: Value,
-    ) -> Result<Value, ApiError> {
+    /// Whether the Host still may show what this read saw.
+    fn check(&self, app: &AppState, identity: &Identity) -> Result<(), ApiError> {
         app.native_authorize(identity, true)?;
         let now = app.account_history()?;
         if now.account.is_none()
@@ -209,6 +215,17 @@ impl Read {
         {
             return Err(changed());
         }
+        Ok(())
+    }
+
+    /// Check again, then add the titles known here.
+    pub(super) fn publish(
+        &self,
+        app: &AppState,
+        identity: &Identity,
+        mut value: Value,
+    ) -> Result<Value, ApiError> {
+        self.check(app, identity)?;
         let mut wanted = BTreeSet::new();
         songs(&mut value, &mut |song| {
             wanted.extend(song["bvid"].as_str().map(str::to_owned));
@@ -216,14 +233,27 @@ impl Read {
         let known = app.known_songs(&wanted);
         songs(&mut value, &mut |song| {
             if let Some(text) = song["bvid"].as_str().and_then(|id| known.get(id)) {
-                song["title"] = json!(text.title);
-                song["cover_url"] = json!(text.cover_url);
-                if song.get("owner_name").is_some() {
-                    song["owner_name"] = json!(text.owner_name);
-                }
+                name_song(song, text.title, text.owner_name, text.cover_url);
             }
         });
         Ok(value)
+    }
+}
+
+/// Fill only what is still blank. Not every place shows the uploader. A song
+/// that was once saved under its number still has no title.
+fn name_song(song: &mut Value, title: &str, owner: &str, cover: &str) {
+    let title = if song["bvid"] == title { "" } else { title };
+    for (key, text) in [
+        ("title", title),
+        ("owner_name", owner),
+        ("cover_url", cover),
+    ] {
+        if let Some(field) = song.get_mut(key)
+            && *field == ""
+        {
+            *field = json!(text);
+        }
     }
 }
 
