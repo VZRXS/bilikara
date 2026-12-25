@@ -38,6 +38,7 @@ pub(crate) enum EndGrace {
     PollInterval,
     DeliveryWaived,
     TailStop,
+    TailStart,
     FrozenPosition,
 }
 
