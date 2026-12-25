@@ -357,8 +357,7 @@ fn wifi_no_route_on_manual_connect_does_not_retry() {
     assert_eq!(count(&receiver, "Play"), 0);
 }
 
-// Drive the real worker into its cancellable wait, skipping only backoff.
-fn waiting_host(host: &Host, renderer: Renderer, paused_at: Option<f64>) -> CancellationToken {
+fn queue_network_wait(host: &Host, renderer: Renderer, paused_at: Option<f64>) {
     let generation = host.snapshot()["playback_generation"].as_u64().unwrap();
     with_app(|app| {
         let cast = &mut app.native().cast;
@@ -389,6 +388,11 @@ fn waiting_host(host: &Host, renderer: Renderer, paused_at: Option<f64>) -> Canc
     })
     .unwrap();
     worker::restore(1, Some("timeout".into()));
+}
+
+// Drive the real worker into its cancellable wait, skipping only backoff.
+fn waiting_host(host: &Host, renderer: Renderer, paused_at: Option<f64>) -> CancellationToken {
+    queue_network_wait(host, renderer, paused_at);
     let cancel = with_app(|app| {
         ensure_worker(app, &host.context)?;
         Ok(app.native().cast.cancel.clone())
@@ -399,6 +403,141 @@ fn waiting_host(host: &Host, renderer: Renderer, paused_at: Option<f64>) -> Canc
             && with_app(|app| Ok(app.native().cast.pending.is_none())).unwrap()
     });
     cancel
+}
+
+#[test]
+fn lock_screen_supersedes_a_network_wait_search_before_it_connects() {
+    use crate::native_host::native_output::controller::{enter_background, leave_background};
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    host.post(
+        "/api/purek/prepare",
+        json!({"url":receiver.renderer().description.location}),
+    )
+    .unwrap();
+    queue_network_wait(&host, receiver.renderer(), None);
+    let (operation, request) = worker_takes_request(true);
+    assert!(matches!(request, Some(Request::WaitNetwork)));
+    ack_commands(&host);
+    local(&host, false);
+    // Hold discovery between the wake in wait_network and prepare_reconnect.
+    let (retry, cancel) = with_app(|app| {
+        let cast = &mut app.native().cast;
+        let retry = cast.reconnect.clone().unwrap();
+        assert!(retry.wait.is_some());
+        assert!(!cast.resume_status_pending);
+        cast.phase = Phase::Recovering;
+        let cancel = cast.cancel.clone();
+        cast.room_busy = true;
+        assert!(!enter_background(app));
+        assert!(!cancel.is_cancelled());
+        app.native().cast.room_busy = false;
+        assert!(enter_background(app));
+        assert!(cancel.is_cancelled());
+        leave_background(app);
+        Ok((retry, cancel))
+    })
+    .unwrap();
+    start_native_controller(&host);
+    let returned = host.wait(|s| s["media_output"]["target"] == "local");
+    let command = &returned["player_control_command"];
+    assert_eq!(command["action"], "seek-absolute");
+    assert!(command["target_seconds"].as_f64().unwrap() >= 12.0);
+    // The page is back, so native ownership alone cannot fence the old result.
+    assert!(cancel.is_cancelled());
+    assert_eq!(
+        worker::prepare_reconnect(operation, &retry, Some(receiver.renderer()))
+            .unwrap_err()
+            .code,
+        "cast_reconnect_superseded"
+    );
+    worker::restore(operation, Some("cancelled".into()));
+    let (disconnect, request) = worker_takes_request(false);
+    assert!(matches!(request, Some(Request::Disconnect)));
+    worker::restore(disconnect, None);
+    with_app(|app| {
+        let cast = &app.native().cast;
+        assert!(!cast.connected && !cast.room_busy && cast.reconnect.is_none());
+        assert!(
+            cast.pending.is_none()
+                && cast.held_output.is_none()
+                && cast.platform_output_id.is_none()
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(&host.snapshot()["player_control_command"], command);
+    assert_eq!(count(&receiver, "Play"), 0);
+}
+
+#[test]
+fn lock_screen_ends_network_wait_only_after_local_playback_is_confirmed() {
+    use crate::native_host::native_output::controller::enter_background;
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    let receiver = Receiver::new();
+    let cancel = waiting_host(&host, receiver.renderer(), None);
+    let enter = || with_app(|app| Ok(enter_background(app))).unwrap();
+    local(&host, false);
+    assert_eq!(host.snapshot()["cast"]["resume_pending"], true);
+    assert!(!enter());
+    ack_commands(&host);
+    assert!(!enter()); // The page has not reported the result of the seek.
+    assert!(!cancel.is_cancelled());
+
+    let s = host.snapshot();
+    host.post(
+        "/api/player/status",
+        json!({
+            "playback_generation":s["playback_generation"], "item_id":s["current_item"]["id"],
+            "status_sequence":3, "observed_phase":"playing", "is_paused":false,
+            "play_intent":true, "current_time":16.0, "duration":120
+        }),
+    )
+    .unwrap();
+    assert_eq!(host.snapshot()["cast"]["resume_pending"], false);
+    with_app(|app| {
+        assert!(enter_background(app));
+        assert!(cancel.is_cancelled());
+        let cast = &app.native().cast;
+        assert!(cast.reconnect.is_none());
+        assert!(cast.held_output.is_none());
+        assert!(matches!(cast.pending, Some(Request::Disconnect)));
+        Ok(())
+    })
+    .unwrap();
+
+    // Wake the old wait while its cancellation and Disconnect drain.
+    host.context.test_android_network(true);
+    // The cancelled wait can already report idle before Disconnect runs.
+    let after = host.wait(|s| {
+        s["cast"]["phase"] == "idle"
+            && s["cast"]["error_code"].is_null()
+            && with_app(|app| Ok(app.native().cast.pending.is_none())).unwrap()
+    });
+    assert_eq!(after["media_output"]["target"], "native");
+    assert!(after["media_output"]["position"].as_f64().unwrap() >= 16.0);
+    assert!(after["cast"]["waiting_network"].is_null());
+    assert!(after["cast"]["auto_reconnect"].is_null());
+    assert_eq!(
+        host.post("/api/cast/retry-now", json!({}))
+            .unwrap_err()
+            .code,
+        "cast_not_waiting"
+    );
+    assert_eq!(count(&receiver, "Play"), 0);
+    with_app(|app| {
+        assert!(app.native().cast.pending.is_none());
+        assert!(app.native().cast.platform_output_id.is_none());
+        assert!(app.native_output_control().is_none());
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
