@@ -174,6 +174,8 @@ const state = {
   internetRemoteDisplay: null,
   cacheSettingsRenderSignature: "",
   bbdownLoginRenderSignature: "",
+  bbdownLogoutRequesting: false,
+  bbdownLoginRefocus: null,
   gatchaUidFaceRenderSignature: "",
   gatchaUidLastToastSignature: "",
   confirmPopoverRenderSignature: "",
@@ -629,6 +631,7 @@ const elements = {
   cachePanelVersion: document.getElementById("cache-panel-version"),
   bbdownStatusRow: document.getElementById("bbdown-status-row"),
   bbdownLoginButton: document.getElementById("bbdown-login-button"),
+  bbdownLoginGetQr: document.getElementById("bbdown-login-get-qr"),
   bbdownLoginPanel: document.getElementById("bbdown-login-panel"),
   bbdownLoginQrImage: document.getElementById("bbdown-login-qr-image"),
   bbdownLoginQrText: document.getElementById("bbdown-login-qr-text"),
@@ -12685,12 +12688,14 @@ function renderBBDownLogin(login, { startIfNeeded = true } = {}) {
         setTextContent(elements.bbdownLoginQrText, qrText);
       }
       if (elements.bbdownLoginMessage) {
-        setTextContent(elements.bbdownLoginMessage, localizedBBDownLoginMessage(login?.message) || t("service.qrPreparing"));
-        setClassToggle(elements.bbdownLoginMessage, "is-error", login?.state === "failed");
+        const fetching = !qrImage && !qrText && bbdownCodePending(login);
+        setTextContent(elements.bbdownLoginMessage, (!fetching && localizedBBDownLoginMessage(login?.message)) || t("service.qrPreparing"));
+        setClassToggle(elements.bbdownLoginMessage, "is-error", !fetching && login?.state === "failed");
       }
     }
   }
 
+  syncBBDownLoginControls(login);
   syncHostAccountPresentation();
   syncAndroidLoginLabel();
   if (loggedIn) {
@@ -12758,15 +12763,50 @@ function maybeStartBBDownLogin(login, options = {}) {
   startBBDownLogin({ force });
 }
 
-async function startBBDownLogin(options = {}) {
-  if (state.bbdownLoginRequesting || state.bbdownWebLoginRequesting) return;
-  state.bbdownLoginRequesting = true;
-  const controls = [elements.bbdownLoginButton, elements.bbdownLoginRefresh]
-    .filter(Boolean).map(button => ({button, disabled: button.disabled}));
-  for (const {button} of controls) {
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
+// The Host answers before the code exists. Until it arrives, a second request
+// would replace the login that is still being made.
+function bbdownCodePending(login = state.data?.bbdown?.login) {
+  return !login?.logged_in && (state.bbdownLoginRequesting
+    || (login?.state === "starting" && !login.qr_image && !login.qr_text));
+}
+
+// The one owner of the busy state of the badge and of the code button. It reads
+// the latest snapshot, so no earlier state can be restored over a newer one.
+function syncBBDownLoginControls(login = state.data?.bbdown?.login) {
+  const badge = elements.bbdownLoginButton, button = elements.bbdownLoginRefresh, label = elements.bbdownLoginGetQr;
+  const pending = bbdownCodePending(login), working = pending || (state.bbdownWebLoginRequesting && !login?.logged_in);
+  for (const [control, busy] of [[badge, working || state.bbdownLogoutRequesting], [button, working]]) {
+    if (!control) continue;
+    control.disabled = Boolean(busy);
+    if (busy) control.setAttribute("aria-busy", "true");
+    else control.removeAttribute("aria-busy");
   }
+  if (button && label) {
+    // One button is the QR code to renew, or asks for one where there is none.
+    const empty = !login?.qr_image && !login?.qr_text, key = pending ? "service.gettingQr" : "service.getQr";
+    setClassToggle(button, "toolbar-button", empty);
+    label.hidden = !empty;
+    label.dataset.i18n = key;
+    setTextContent(label, t(key));
+    // The words on the button name it; the picture needs a name of its own.
+    for (const [name, attribute] of [["i18nAriaLabel", "aria-label"], ["i18nTitle", "title"]]) {
+      if (empty) { delete button.dataset[name]; button.removeAttribute(attribute); }
+      else { button.dataset[name] = "service.regenerateQr"; button.setAttribute(attribute, t("service.regenerateQr")); }
+    }
+  }
+  // A disabled button loses keyboard focus; whoever went elsewhere stays there.
+  const pressed = state.bbdownLoginRefocus;
+  if (!pressed || pressed.disabled) return;
+  state.bbdownLoginRefocus = null;
+  if (document.activeElement === document.body) pressed.focus({preventScroll:true});
+}
+
+async function startBBDownLogin(options = {}) {
+  if (state.bbdownWebLoginRequesting || bbdownCodePending()) return;
+  const pressed = options.event?.detail === 0 ? options.event.currentTarget : null;
+  state.bbdownLoginRefocus = pressed && document.activeElement === pressed ? pressed : null;
+  state.bbdownLoginRequesting = true;
+  syncBBDownLoginControls();
   // QR and browser login belong to the same generation. Remove the previous
   // link immediately, including while a manual or automatic refresh is pending.
   renderBBDownLogin(state.data?.bbdown?.login, { startIfNeeded: false });
@@ -12779,10 +12819,7 @@ async function startBBDownLogin(options = {}) {
     setAppMessage(error.message, true);
   } finally {
     state.bbdownLoginRequesting = false;
-    for (const {button, disabled} of controls) {
-      button.disabled = disabled;
-      button.removeAttribute("aria-busy");
-    }
+    syncBBDownLoginControls();
     renderBBDownLogin(state.data?.bbdown?.login, { startIfNeeded: false });
   }
 }
@@ -24752,11 +24789,11 @@ elements.presentationIdentifyButton?.addEventListener("click", () => {
   showPresentationDisplayIdentifiers({ announceError: true }).catch(() => {});
 });
 
-elements.bbdownLoginButton?.addEventListener("click", async () => {
+elements.bbdownLoginButton?.addEventListener("click", async (event) => {
   if (elements.bbdownLoginButton.disabled) return;
   const loggedIn = Boolean(state.data?.bbdown?.login?.logged_in || state.data?.bbdown?.logged_in);
   if (!loggedIn) {
-    await startBBDownLogin({ force: true });
+    await startBBDownLogin({ force: true, event });
     return;
   }
   if (["android", "ios"].includes(document.documentElement.dataset.hostPlatform)
@@ -24765,9 +24802,8 @@ elements.bbdownLoginButton?.addEventListener("click", async () => {
     syncAndroidLoginLabel();
     return;
   }
-  const button = elements.bbdownLoginButton;
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
+  state.bbdownLogoutRequesting = true;
+  syncBBDownLoginControls();
   try {
     await apiPostStateSnapshot("/api/bbdown/logout");
     setAppMessage(t("service.bbdownLoggedOut"));
@@ -24775,8 +24811,8 @@ elements.bbdownLoginButton?.addEventListener("click", async () => {
   } catch (error) {
     setAppMessage(error.message, true);
   } finally {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
+    state.bbdownLogoutRequesting = false;
+    syncBBDownLoginControls();
     syncAndroidLoginLabel();
   }
 });
@@ -24788,10 +24824,8 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
   const url = link.href;
   link.setAttribute("aria-busy", "true");
   const desktop = document.documentElement.dataset.hostPlatform === "desktop";
-  const controls = desktop ? [elements.bbdownLoginButton, elements.bbdownLoginRefresh]
-    .filter(Boolean).map(button => ({button, disabled: button.disabled})) : [];
   if (desktop) state.bbdownWebLoginRequesting = true;
-  for (const {button} of controls) { button.disabled = true; button.setAttribute("aria-busy", "true"); }
+  syncBBDownLoginControls();
   try {
     if (document.documentElement.dataset.hostPlatform === "android") {
       if (!window.BilikaraAndroidPlatform?.openLoginLink) throw new Error(t("service.loginLinkUnavailable"));
@@ -24805,7 +24839,7 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
   } catch (error) { setAppMessage(desktop && typeof error === "string" ? localizedBBDownLoginMessage(error) : t("service.loginLinkUnavailable"), true); }
   finally {
     if (desktop) state.bbdownWebLoginRequesting = false;
-    for (const {button, disabled} of controls) { button.disabled = disabled; button.removeAttribute("aria-busy"); }
+    syncBBDownLoginControls();
     link.removeAttribute("aria-busy");
     if (desktop) {
       try { await fetchState(); }
@@ -24834,9 +24868,7 @@ window.addEventListener("bilikara:ios-fullscreen-reset", () => {
   handleFullscreenChange();
 });
 
-elements.bbdownLoginRefresh?.addEventListener("click", async () => {
-  await startBBDownLogin({ force: true });
-});
+elements.bbdownLoginRefresh?.addEventListener("click", event => startBBDownLogin({ force: true, event }));
 
 elements.cacheLimitSlider.addEventListener("input", (event) => {
   const currentValue = Number(event.target.value || "1");
