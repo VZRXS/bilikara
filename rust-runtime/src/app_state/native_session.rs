@@ -2140,6 +2140,26 @@ impl AppState {
         through == last
     }
 
+    fn claimed_player(
+        &self,
+        identity: &Identity,
+        generation: u64,
+        item: &str,
+    ) -> Result<AppSnapshot, ApiError> {
+        let snapshot = self.native_core_snapshot()?;
+        if generation != snapshot.playback_generation
+            || snapshot.current_item.as_ref().map(|i| i.id.as_str()) != Some(item)
+            || !self
+                .native_session
+                .claim
+                .as_ref()
+                .is_some_and(|c| c.client == identity.client && c.generation == generation)
+        {
+            return Err(ApiError::new(409, "stale_player", "此播放器已失效"));
+        }
+        Ok(snapshot)
+    }
+
     pub(crate) fn native_player_status(
         &mut self,
         identity: &Identity,
@@ -2161,6 +2181,37 @@ impl AppState {
         }
         let sequence = positive(body, "status_sequence")?;
         let item_id = text(body, "item_id")?;
+        #[cfg(any(target_os = "ios", test))]
+        {
+            if sequence <= self.player_controls.page.loading_sequence {
+                return Err(ApiError::new(409, "stale_status", "旧的播放观测已忽略"));
+            }
+            if body["intent_only"] == true {
+                self.claimed_player(identity, generation, &item_id)?;
+                let playing = body["play_intent"]
+                    .as_bool()
+                    .ok_or_else(|| ApiError::invalid("无效的播放意图"))?;
+                if self
+                    .native_session
+                    .observation
+                    .as_ref()
+                    .is_some_and(|last| {
+                        last["playback_generation"] == generation
+                            && last["status_sequence"]
+                                .as_u64()
+                                .is_some_and(|old| old >= sequence)
+                    })
+                {
+                    return Err(ApiError::new(409, "stale_status", "旧的播放观测已忽略"));
+                }
+                // No position, media phase, playback time or handback confirmation.
+                self.player_controls.page.loading_sequence = sequence;
+                self.observe_page_intent(body, generation);
+                self.native_session.cast.local_play_intent = Some((generation, item_id, playing));
+                self.native_session.revision += 1;
+                return Ok(json!({"accepted":true}));
+            }
+        }
         let reported_item = item_id.clone();
         let current_time = number(body, "current_time")?;
         let duration = if body.get("duration").is_none_or(Value::is_null) {
@@ -2201,17 +2252,7 @@ impl AppState {
         if paused == (phase == "playing") {
             return Err(ApiError::invalid("播放状态不一致"));
         }
-        let snapshot = self.native_core_snapshot()?;
-        if generation != snapshot.playback_generation
-            || snapshot.current_item.as_ref().map(|i| i.id.as_str()) != Some(&item_id)
-            || !self
-                .native_session
-                .claim
-                .as_ref()
-                .is_some_and(|c| c.client == identity.client && c.generation == generation)
-        {
-            return Err(ApiError::new(409, "stale_player", "此播放器已失效"));
-        }
+        let snapshot = self.claimed_player(identity, generation, &item_id)?;
         let mut observation = json!({"item_id":item_id,"playback_generation":generation,"status_sequence":sequence,"observed_phase":phase,"is_paused":paused,"current_time":current_time,"duration":duration});
         if let Some(hold) = transition_hold {
             observation["transition_hold"] = json!(hold);

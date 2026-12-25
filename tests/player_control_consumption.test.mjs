@@ -42,19 +42,22 @@ test('status acknowledges only settled controls, even if playback looks unchange
 function commandPage(engine, { playing, settling = false }) {
   const source = readFileSync(path.join(root, 'static/app.js'), 'utf8');
   const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
-  const posts = [], media = { currentTime: 20, duration: 90, paused: !playing, dataset: { playerItemId: 'song' }, pause() { this.paused = true; } };
+  const posts = [], calls = [], media = { currentTime: 20, duration: 90, paused: !playing, dataset: { playerItemId: 'song' }, pause() { this.paused = true; } };
   const video = { ...media, bilikaraNative: engine === 'native' }, audio = { ...media };
   const session = { playbackGeneration: 3, video, audio, readyCommitted: true, seekSettling: settling, statusSequence: 0,
+    ownershipClaimed: true,
     logicalPlayIntent: playing, phase: playing ? 'playing' : 'paused',
-    native: engine === 'native' ? { pause: async () => {}, play: async () => {}, ended: () => false } : null };
+    native: engine === 'native' ? { pause: async () => { calls.push('pause'); }, play: async () => { calls.push('play'); },
+      seek: async (time, play) => { calls.push(['seek', time, play]); return true; }, position: () => 20, ended: () => false } : null };
   const state = { data: { playback_generation: 3, current_item: { id: 'song' } }, hostPlaybackSession: session,
     lastAppliedPlayerControlSeq: 6, localShouldBePlaying: playing, localPlaybackStartState: 'established' };
   const nothing = () => {};
-  const apply = runInNewContext(hostOutputGuards()
-    + slice('function requestSplitPlaybackStart(', 'function requestSplitPlaybackStartFromUserGesture(')
+  const { apply, setIntent, seekNative } = runInNewContext(hostOutputGuards()
+    + slice('// A handback queues a seek', 'function requestSplitPlaybackStartFromUserGesture(')
     + slice('function setSplitPlaybackIntent(', 'function tauriWebKitMediaSession(')
-    + slice('function setNativePlaybackIntent(', 'function beginNativePlayerSeek(')
-    + slice('function applyRemotePlayerControl(', 'function reportPlayerStatusHeartbeat(') + ';applyRemotePlayerControl;', {
+    + slice('function setNativePlaybackIntent(', '// A non-fatal stall')
+    + slice('function applyRemotePlayerControl(', 'function reportPlayerStatusHeartbeat(')
+    + ';({apply: applyRemotePlayerControl, setIntent: setSplitPlaybackIntent, seekNative: beginNativePlayerSeek});', {
     state, window: {}, elements: { playerFrame: { querySelector: s => s === 'video' ? video : audio } }, playerStatusMaxSeconds: 1e6,
     apiPost: async (route, body) => { posts.push([route.split('/').at(-1), body]); },
     activeLocalPlayerElements: () => ({ video, audio }), usesIosApplicationTransport: () => true,
@@ -65,9 +68,14 @@ function commandPage(engine, { playing, settling = false }) {
     publishPresentationPlaybackState: async () => {}, currentAvOffsetSeconds: () => 0,
     clearSplitAudioClockRecovery: nothing, reportSplitStartupDiagnostic: nothing, clearSplitPlaybackStartupWatchdog: nothing,
     updateSplitPlaybackStartOverlay: nothing, syncTauriMediaSessionState: nothing, showPresentationOperationFeedback: nothing,
+    beginSplitPlayerSeek: (_video, _audio, options) => session.readyCommitted && seekNative(session, options),
     startSplitPlaybackPair: nothing, syncSplitPlayer: nothing, recordPlaybackTrace: nothing, maybeShowRatingPromptForProgress: nothing,
   });
-  return { posts, session, consume: command => apply({ item_id: 'song', playback_generation: 3, ...command }, { id: 'song' }, 'local') };
+  const consume = command => {
+    state.data.player_control_command = { item_id: 'song', playback_generation: 3, ...command };
+    apply(state.data.player_control_command, { id: 'song' }, 'local');
+  };
+  return { posts, calls, session, consume, setIntent: (play, options) => setIntent(video, audio, play, options) };
 }
 
 for (const engine of ['web', 'native']) for (const playing of [true, false]) for (const settling of [false, true]) {
@@ -86,6 +94,58 @@ for (const engine of ['web', 'native']) for (const playing of [true, false]) for
       assert.equal(report.play_intent_control_seq, 7);
       assert.equal(report.last_applied_control_seq, settling ? null : 7);
     }
+  });
+}
+
+for (const returned of ['play', 'pause']) for (const chosen of [null, 'play', 'pause']) {
+  test(`native: a returned ${returned} and the user's ${chosen ?? 'silence'} while the song loads`, async () => {
+    const page = commandPage('native', { playing: true });
+    page.session.readyCommitted = false;
+    const seek = { seq: 7, action: 'seek-absolute', target_seconds: 40, play_intent: returned === 'play' };
+    page.consume(seek);
+    if (chosen) page.setIntent(chosen === 'play', { userGesture: true });
+    for (let turn = 0; turn < 5; turn += 1) await microtaskTurn();
+    const intents = page.posts.filter(([route]) => route === 'status').map(([, body]) => body);
+    assert.deepEqual(intents.map(r => [r.intent_only, r.play_intent, r.play_intent_control_seq]),
+      chosen ? [[true, chosen === 'play', 8]] : []);
+    page.session.readyCommitted = true;
+    page.consume(seek);
+    for (let turn = 0; turn < 5; turn += 1) await microtaskTurn();
+    page.calls.length = 0;
+    page.consume({ seq: 8, action: returned });
+    for (let turn = 0; turn < 5; turn += 1) await microtaskTurn();
+    const plays = (chosen ?? returned) === 'play';
+    assert.equal(page.session.logicalPlayIntent, plays);
+    assert.deepEqual(page.calls, chosen ? [] : [returned], 'the repeated state must not undo the choice');
+    assert.deepEqual(page.posts.filter(([route]) => route === 'control-ack').map(([, body]) => body.seq), [7, 8]);
+    // A later Remote command counts as usual.
+    page.consume({ seq: 9, action: plays ? 'pause' : 'play' });
+    assert.equal(page.session.logicalPlayIntent, !plays);
+  });
+}
+
+test('native: the play event of a start by the page itself does not replace a returned pause', async () => {
+  const page = commandPage('native', { playing: false });
+  page.session.readyCommitted = false;
+  const seek = { seq: 7, action: 'seek-absolute', target_seconds: 40, play_intent: false };
+  page.consume(seek);
+  page.setIntent(true, { source: 'native-video-play-intent', userGesture: true });
+  page.session.readyCommitted = true;
+  page.consume(seek);
+  page.consume({ seq: 8, action: 'pause' });
+  assert.equal(page.session.logicalPlayIntent, false);
+  assert.deepEqual(page.calls, [['seek', 40, false], 'pause']);
+});
+
+for (const [playing, wanted] of [[true, false], [false, true]]) {
+  test(`native: a loading song reports a toggle to ${wanted ? 'play' : 'pause'} with its own number`, async () => {
+    const page = commandPage('native', { playing });
+    page.session.readyCommitted = false;
+    page.consume({ seq: 7, action: 'toggle-play' });
+    for (let turn = 0; turn < 5; turn += 1) await microtaskTurn();
+    const [route, report] = page.posts[0];
+    assert.equal(route, 'status');
+    assert.deepEqual([report.intent_only, report.play_intent, report.play_intent_control_seq], [true, wanted, 7]);
   });
 }
 

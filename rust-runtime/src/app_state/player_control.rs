@@ -37,6 +37,8 @@ pub(super) struct PlayerControls {
 #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
 #[derive(Debug, Default)]
 pub(super) struct PageDelivery {
+    /// The last report of a choice made while the song was loading.
+    pub(super) loading_sequence: u64,
     /// Commands the page has begun, named by its ACK or by a report.
     begun: u64,
     /// Their effects that no report has shown yet.
@@ -135,6 +137,12 @@ impl AppState {
             result.apply(cmd, base);
         }
         result
+    }
+
+    /// The play intent of the page contains this control.
+    #[cfg(all(feature = "native-host", any(target_os = "ios", test)))]
+    pub(crate) fn page_intent_covers(&self, seq: u64) -> bool {
+        self.player_controls.page.begun >= seq
     }
 
     /// The page has begun every command up to `through`. `base` is its state

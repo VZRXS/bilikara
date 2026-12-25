@@ -300,6 +300,7 @@ const state = {
   pendingPlaybackRestore: null,
   lastAppliedPlayerControlSeq: 0,
   applyingPlayerControlSeq: 0,
+  handbackIntentThrough: 0,
   tauriMediaSessionOwner: null,
   lastTauriMediaSessionPositionAt: 0,
   dragItemId: "",
@@ -15325,6 +15326,45 @@ function isPlaybackPolicyRejection(error) {
   return String(error?.name || "") === "NotAllowedError";
 }
 
+// A handback queues a seek that names the play state, then a matching play or
+// pause. A choice the user makes once the page has that seek replaces both.
+function replaceHandbackIntent(deliberate) {
+  const head = state.data?.player_control_command;
+  if (!deliberate || typeof head?.play_intent !== "boolean") return false;
+  state.handbackIntentThrough = Number(head.seq) + 1;
+  return true;
+}
+
+// iOS sends a play event for its own starts as well: that one is no choice.
+function isDeliberateIntent(playing, source, userGesture) {
+  return !playing || (userGesture && source !== "native-video-play-intent");
+}
+
+// Locking can suspend a claimed iOS page before its first media observation.
+// Send only the user's choice, in the same order as subsequent observations.
+function reportLoadingIntent(session, playing = session.logicalPlayIntent) {
+  if (session.readyCommitted || !usesIosApplicationTransport()) return;
+  if (!session.ownershipClaimed) {
+    session.ownershipClaimRequest?.then(() => {
+      if (session.ownershipClaimed && !networkOutputOwnsPlayback()
+        && isCurrentHostPlaybackSession(session, session.video, session.audio)) {
+        reportLoadingIntent(session);
+      }
+    });
+    return;
+  }
+  const sequence = nextHostPlayerStatusSequence(session);
+  if (sequence === null) return;
+  sendHostPlayerStatus(session, {
+    item_id: session.video.dataset.playerItemId,
+    playback_generation: session.playbackGeneration,
+    status_sequence: sequence,
+    intent_only: true,
+    play_intent: playing,
+    play_intent_control_seq: playIntentControlSeq(),
+  }, null);
+}
+
 function requestSplitPlaybackStart(
   video,
   audio,
@@ -15363,6 +15403,11 @@ function requestSplitPlaybackStart(
   }
 
   const heldSession = state.hostPlaybackSession;
+  const replacesHandback = replaceHandbackIntent(userGesture);
+  // A toggle can also confirm an unresolved start: tell the Host its result.
+  if (!heldSession.logicalPlayIntent || replacesHandback || state.applyingPlayerControlSeq) {
+    reportLoadingIntent(heldSession, true);
+  }
   if (!userGesture && heldSession?.heldForReturn && !heldSession.readyCommitted
     && heldSession.phase === "failed" && heldSession.failureStage === "media-readiness") {
     // A returning Host whose readiness failed while held paused: a Remote play
@@ -15480,6 +15525,7 @@ function setSplitPlaybackIntent(
   const nextIntent = Boolean(shouldPlay);
   const changedIntent = session.logicalPlayIntent !== nextIntent;
   session.logicalPlayIntent = nextIntent;
+  const newChoice = replaceHandbackIntent(isDeliberateIntent(nextIntent, source, userGesture)) || changedIntent;
   if (nextIntent && video.paused) video.bilikaraOwnedPause = true;
   if (!nextIntent) {
     session.presentationFeedbackPlayPending = false;
@@ -15487,6 +15533,7 @@ function setSplitPlaybackIntent(
     clearSplitAudioClockRecovery(session);
   }
   if (!session.readyCommitted) {
+    if (newChoice || state.applyingPlayerControlSeq) reportLoadingIntent(session);
     state.localShouldBePlaying = shouldHoldCurrentItemForTransition(itemId)
       ? false
       : nextIntent;
@@ -18691,6 +18738,8 @@ function setNativePlaybackIntent(session, shouldPlay, { source = "", userGesture
   const nextIntent = Boolean(shouldPlay);
   const changedIntent = session.logicalPlayIntent !== nextIntent;
   session.logicalPlayIntent = nextIntent;
+  const newChoice = replaceHandbackIntent(isDeliberateIntent(nextIntent, source, userGesture)) || changedIntent;
+  if (!session.readyCommitted && (newChoice || state.applyingPlayerControlSeq)) reportLoadingIntent(session);
   if (source) recordPlaybackTrace("native-intent", `${source}:${nextIntent ? "play" : "pause"}`);
   void userGesture;
   if (!nextIntent) session.presentationFeedbackPlayPending = false;
@@ -19732,7 +19781,11 @@ function runRemotePlayerControl(command, currentItem, playbackMode) {
         ) {
           setSplitPlaybackStartState("established", video, audio);
         }
-        if (action === "toggle-play" || action === "play" || action === "pause") {
+        // The user chose after this handback arrived: keep only its position.
+        const replacedHandback = seq <= Number(state.handbackIntentThrough || 0);
+        if (replacedHandback && action !== "seek-absolute") {
+          // The play or pause that repeats the play state of its seek.
+        } else if (action === "toggle-play" || action === "play" || action === "pause") {
           const shouldPlay = action === "play"
             ? true
             : action === "pause"
@@ -19777,7 +19830,7 @@ function runRemotePlayerControl(command, currentItem, playbackMode) {
             // A handback restore names its resulting intent; apply seek and
             // intent as one transition instead of inferring it from a hold.
             const restoreIntent = action === "seek-absolute" && typeof command?.play_intent === "boolean"
-              ? command.play_intent : null;
+              ? (replacedHandback ? playbackSession.logicalPlayIntent === true : command.play_intent) : null;
             const resumeAfterSeek = restoreIntent !== null
               ? restoreIntent
               : audio && isTauriWebKitRuntime()
@@ -20046,7 +20099,8 @@ function reportPlayerStatus(itemId, video, session) {
   // Snapshot the command progress with the observation, before HTTP queuing.
   // Null marks an unsettled seek. An absent field denotes a legacy report.
   const intentControlSeq = usesIosApplicationTransport() ? playIntentControlSeq() : undefined;
-  const appliedControlSeq = intentControlSeq !== undefined && session.seekSettling ? null : intentControlSeq;
+  const appliedControlSeq = intentControlSeq === undefined ? undefined
+    : session.seekSettling ? null : appliedPlayerControlSeq();
   const signature = [
     normalizedItemId,
     observed.observed_phase,
@@ -20087,9 +20141,13 @@ function reportPlayerStatus(itemId, video, session) {
   return true;
 }
 
+function appliedPlayerControlSeq() {
+  return Math.max(state.lastAppliedPlayerControlSeq, state.applyingPlayerControlSeq || 0);
+}
+
 // The last control that the reported play intent contains.
 function playIntentControlSeq() {
-  return Math.max(state.lastAppliedPlayerControlSeq, state.applyingPlayerControlSeq || 0);
+  return Math.max(appliedPlayerControlSeq(), state.handbackIntentThrough || 0);
 }
 
 function reportPlayerStatusHeartbeat(itemId, video, session) {

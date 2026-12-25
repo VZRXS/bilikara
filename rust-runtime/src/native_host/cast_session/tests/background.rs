@@ -868,6 +868,162 @@ fn lock_screen_does_not_repeat_a_relative_seek_while_ack_is_in_flight() {
 }
 
 #[test]
+fn lock_screen_loading_page_intent_changes_no_media_observation() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::new();
+    page_plays(&host, 18., false);
+    with_app(|app| {
+        app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
+            expected_queue_version: None,
+            schema_version: 1,
+            expected_playback_generation: app.native_cast_input()?.playback_generation,
+            reset_av_delay: false,
+            now: 12.,
+        })?;
+        Ok(())
+    })
+    .unwrap();
+    claim_page(&host);
+    let s = host.snapshot();
+    let generation = &s["playback_generation"];
+    assert_eq!(s["current_item"]["id"], "song-two");
+    assert!(
+        host.post(
+            "/api/player/status",
+            json!({
+                "item_id":"song-one", "playback_generation":generation, "status_sequence":1,
+                "intent_only":true, "play_intent":false
+            })
+        )
+        .is_err()
+    );
+    let intent = |playing, seq| {
+        host.post(
+            "/api/player/status",
+            json!({
+                "item_id":"song-two", "playback_generation":generation, "status_sequence":seq,
+                "intent_only":true, "play_intent":playing
+            }),
+        )
+    };
+    let paused = intent(false, 1);
+    assert!(!relock(), "a pause while loading must prevent playback");
+    paused.unwrap();
+    let held = host.snapshot();
+    assert_eq!(held["player_status"], s["player_status"]);
+    assert_eq!(held["playback_generation"], *generation);
+    intent(true, 2).unwrap();
+    assert!(intent(false, 1).is_err());
+    assert!(relock());
+}
+
+/// The page reports a choice while the song still loads. `covers`: the last
+/// control that this choice already contains.
+fn loading_intent(host: &Host, playing: bool, covers: u64) {
+    let s = host.snapshot();
+    host.post(
+        "/api/player/status",
+        json!({"item_id":s["current_item"]["id"],"playback_generation":s["playback_generation"],
+            "status_sequence":SEQUENCE.fetch_add(1, Ordering::Relaxed),
+            "intent_only":true,"play_intent":playing,"play_intent_control_seq":covers}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn lock_screen_a_choice_after_the_return_replaces_its_play_state_while_loading() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for returned_paused in [false, true] {
+        for chosen in [false, true] {
+            for acked in [false, true] {
+                let host = unlock_at_forty(returned_paused);
+                // A report from before the return does not name its controls.
+                loading_intent(&host, returned_paused, last_control() - 2);
+                loading_intent(&host, chosen, last_control());
+                if acked {
+                    ack_commands(&host);
+                }
+                let case = format!("returned_paused={returned_paused} acked={acked}");
+                assert_eq!(relock(), chosen, "{case}");
+                if chosen {
+                    assert_eq!(position(&host.snapshot()), 40., "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn lock_screen_an_intent_from_before_the_return_does_not_replace_it() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for returned_paused in [false, true] {
+        for acked in [false, true] {
+            let host = unlock_at_forty(returned_paused);
+            loading_intent(&host, returned_paused, last_control() - 2);
+            if acked {
+                ack_commands(&host);
+            }
+            assert_eq!(relock(), !returned_paused, "acked={acked}");
+        }
+    }
+}
+
+#[test]
+fn lock_screen_a_remote_command_after_the_loading_choice_still_counts() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for chosen in [false, true] {
+        let host = unlock_at_forty(false);
+        loading_intent(&host, chosen, last_control());
+        web_control(&host, "toggle-play", 0.);
+        assert_eq!(relock(), !chosen);
+    }
+}
+
+#[test]
+fn lock_screen_applies_a_toggle_once_while_the_next_song_loads() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // The page can also answer a toggle by going on with its start.
+    for (was_playing, result) in [(true, false), (false, true), (true, true)] {
+        for ack in ["none", "before", "after"] {
+            let host = Host::new();
+            page_plays(&host, 18., false);
+            with_app(|app| {
+                app.native_execute(crate::app_state::AppStateRequest::AdvanceToNext {
+                    expected_queue_version: None,
+                    schema_version: 1,
+                    expected_playback_generation: app.native_cast_input()?.playback_generation,
+                    reset_av_delay: false,
+                    now: 12.,
+                })?;
+                Ok(())
+            })
+            .unwrap();
+            claim_page(&host);
+            loading_intent(&host, was_playing, last_control());
+            web_control(&host, "toggle-play", 0.);
+            if ack == "before" {
+                ack_commands(&host);
+            }
+            loading_intent(&host, result, last_control());
+            if ack == "after" {
+                ack_commands(&host);
+            }
+            assert_eq!(relock(), result, "was_playing={was_playing} ack={ack}");
+        }
+    }
+}
+
+#[test]
 fn lock_screen_carries_a_pending_pause_without_starting_or_replaying_it() {
     let _serial = GLOBAL_APP_TEST_LOCK
         .lock()

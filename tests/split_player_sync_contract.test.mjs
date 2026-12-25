@@ -351,6 +351,7 @@ function reportMediaDiagnostic(itemId, mediaKind, media, eventName, video, audio
   });
 }
 function apiPost(url, payload) { diagnosticPosts.push({ url, payload }); return Promise.resolve(); }
+function usesIosApplicationTransport() { return false; }
 function clampMediaTime(media, value) {
   const lower = Math.max(0, Number(value || 0));
   return Number.isFinite(media.duration) ? Math.min(lower, media.duration) : lower;
@@ -5620,6 +5621,8 @@ function mount(readyState, properties = {}) {
 ${withControls ? await fixture._slice('  session.retryReadiness = () => {', '  addMountedPlayerListener(video, "loadedmetadata",') : ''}
   const reportCurrentVideoStatus = () => {};
 ${await fixture._slice('  addMountedPlayerListener(video, "error",', '  addMountedPlayerListener(video, "play",')}
+  const currentItem = {id: 'item'};
+${withControls ? fixture.pause_event_source : ''}
 ${fixture.video_recovery_event_source}
   scheduleSplitPlaybackStartupWatchdog(video, audio);
   return {video, audio, session};
@@ -5633,10 +5636,16 @@ function view({video, audio, session}) {
 }
 `;
   const controls = withControls ? `
+${await fixture._slice('function usesIosApplicationTransport()', 'function renderPresentationHostSurface(')}
+${await fixture._slice('function nextHostPlayerStatusSequence(', '// A manual network takeover')}
+${await fixture._slice('function appliedPlayerControlSeq(', 'function reportPlayerStatusHeartbeat(')}
+${await fixture._slice('function tauriMediaSessionActionEvent(', 'function ensureTauriMediaSessionHandlers(')}
+function tauriWebKitMediaSession() { return {}; }
 ${fixture.seek_lifecycle_source}
 ${fixture.clear_seek_source}
 ${await fixture._slice('function applyRemotePlayerControl(', 'async function ackRemotePlayerControl')}
 function ackRemotePlayerControl() {}
+function frontendPlaybackMode() { return 'local'; }
 function showPresentationOperationFeedback() {}
 function formatDurationSeconds() {}
 elements.playerFrame.querySelector = selector => selector === 'video' ? mountedVideo
@@ -5664,6 +5673,82 @@ console.log(JSON.stringify({late, half, started: view(pair), waits,
   assert.deepEqual(result.waits, [true, false], 'the loading panel comes and goes once');
   assert.equal(result.same, true);
 });
+
+for (const source of ['player', 'media session']) {
+  test(`iOS ${source} pause and play while loading report intent without a media observation`, async () => {
+    const run = await mountedStart(true);
+    const result = await run(`
+const {video, audio, session} = mount(0, {statusSequence: 0});
+const statuses = () => diagnosticPosts.filter(post => post.url === '/api/player/status').map(post => post.payload);
+setSplitPlaybackIntent(video, audio, false);
+setSplitPlaybackIntent(video, audio, true);
+await settled();
+const desktop = statuses().length;
+Object.assign(document.documentElement.dataset, {nativeHost: 'true', hostPlatform: 'ios'});
+${source === 'player' ? "video.dispatchMediaEvent('pause');" : "handleTauriMediaSessionAction('pause');"}
+await settled();
+if (!requestSplitPlaybackStartFromUserGesture(video, audio)) {
+  setSplitPlaybackIntent(video, audio, true, {userGesture: true});
+}
+await settled();
+console.log(JSON.stringify({desktop, ready: session.readyCommitted, reports: statuses()}));
+`);
+    assert.equal(result.desktop, 0);
+    assert.equal(result.ready, false);
+    assert.deepEqual(result.reports.map(r => r.play_intent), [false, true]);
+    assert.deepEqual(result.reports.map(r => r.status_sequence), [1, 2]);
+    for (const r of result.reports) {
+      assert.equal(r.item_id, 'item');
+      assert.equal(r.playback_generation, 1);
+      assert.equal(r.intent_only, true);
+      for (const key of ['current_time', 'is_paused', 'observed_phase', 'duration']) assert.ok(!(key in r));
+    }
+  });
+}
+
+for (const source of ['player', 'media session']) for (const when of ['never', 'loading', 'between']) {
+  test(`a returned song and a pause from the ${source}: ${when}`, async () => {
+    const run = await mountedStart(true);
+    const result = await run(`
+const {video, audio, session} = mount(0, {statusSequence: 0, startSyncTimer() {}});
+video.duration = audio.duration = 300;
+Object.assign(document.documentElement.dataset, {nativeHost: 'true', hostPlatform: 'ios'});
+state.lastAppliedPlayerControlSeq = 6; state.data.current_item = {id: 'item'};
+const consume = command => {
+  state.data.player_control_command = {item_id: 'item', playback_generation: 1, ...command};
+  applyRemotePlayerControl(state.data.player_control_command, {id: 'item'}, 'local');
+};
+const pause = () => ${source === 'player' ? "video.dispatchMediaEvent('pause')" : "handleTauriMediaSessionAction('pause')"};
+const seek = {seq: 7, action: 'seek-absolute', target_seconds: 200, play_intent: true};
+consume(seek);
+const waiting = state.lastAppliedPlayerControlSeq;
+if (${when === 'loading'}) pause();
+await settled();
+const reports = diagnosticPosts.filter(post => post.url === '/api/player/status').map(post => post.payload)
+  .map(r => [r.intent_only, r.play_intent, r.play_intent_control_seq]);
+arrive(video, audio);
+if (state.lastAppliedPlayerControlSeq === waiting) consume(seek);
+settleSplitPlayerSeek(video, audio);
+await settled();
+if (${when === 'between'}) { video.pause(); pause(); }
+consume({seq: 8, action: 'play'});
+await settled();
+const at = [video.currentTime, audio.currentTime], playing = !video.paused && !audio.paused;
+if (!playing && !requestSplitPlaybackStartFromUserGesture(video, audio)) {
+  setSplitPlaybackIntent(video, audio, true, {userGesture: true});
+}
+await settled();
+console.log(JSON.stringify({waiting, reports, applied: state.lastAppliedPlayerControlSeq, at, playing,
+  again: !video.paused && !audio.paused, resumedAt: video.currentTime}));
+`);
+    assert.equal(result.waiting, 6, 'the seek stays queued until the song is ready');
+    assert.deepEqual(result.reports, when === 'loading' ? [[true, false, 8]] : []);
+    assert.equal(result.applied, 8);
+    assert.deepEqual(result.at, [200, 200]);
+    assert.equal(result.playing, when === 'never', 'the returned play must not undo the pause');
+    assert.deepEqual([result.again, result.resumedAt], [true, 200]);
+  });
+}
 
 async function lateRestore(action) {
   const run = await mountedStart(true);

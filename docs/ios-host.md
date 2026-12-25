@@ -288,6 +288,17 @@ On a quick relock the new worker waits up to two seconds for the previous speake
 and the controller to return the song. This wait runs off the main thread and an
 unlock cancels it. On timeout the worker stays silent and records `return_timeout`.
 
+While the next song loads, the claimed iOS page can report a pause or play intent
+before its first media observation. This does not set a position, record listening
+time or advance the song. As with any page update, the Host must receive the choice
+before the page is suspended.
+
+A cast or lock return queues a seek that names the play state and a matching play or
+pause. Once the page has received that seek, a pause or play that the user presses
+there replaces the returned play state: the page keeps only the position when the song
+is ready, and its report names both controls as contained, so the next lock follows the
+user as well. A report from before the return names neither and changes nothing.
+
 The page keeps both choices in its `localStorage` and repeats the first one to the
 Host after every load.
 

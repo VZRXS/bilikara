@@ -325,6 +325,8 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     }
     let seconds = |name: &str| status[name].as_f64().filter(|_| known).unwrap_or(0.0);
     let last_control = app.last_player_control_sequence();
+    let returned_through = app.native().cast.resume_control_seq;
+    let chosen_since = app.page_intent_covers(returned_through);
     let cast = &app.native().cast;
     let pending = cast_session::pending_local_resume(cast, &snapshot);
     let handback = pending.is_some();
@@ -333,7 +335,17 @@ pub(crate) fn enter_background(app: &mut AppState) -> bool {
     let position = if let Some(resume) = pending {
         // A later command belongs to the page, even between its ACK and
         // status report. Never discard it or play through a pending pause.
-        if cast.resume_control_seq != last_control || resume["is_paused"] != false {
+        // The user's own choice on the page after this return replaces its play
+        // state; a report from before it does not cover these controls.
+        let chosen = match &cast.local_play_intent {
+            Some((generation, id, playing))
+                if chosen_since && *generation == input.playback_generation && *id == item.id =>
+            {
+                Some(*playing)
+            }
+            _ => resume["is_paused"].as_bool().map(|paused| !paused),
+        };
+        if returned_through != last_control || chosen != Some(true) {
             return false;
         }
         // The old display clock says nothing about time since this seek.

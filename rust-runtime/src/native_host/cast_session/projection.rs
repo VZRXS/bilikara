@@ -894,6 +894,38 @@ mod tests {
     }
 
     #[test]
+    fn lock_screen_a_choice_after_a_cast_handback_replaces_its_play_state() {
+        for paused in [false, true] {
+            for (covers, chosen) in [(true, false), (true, true), (false, false), (false, true)] {
+                for acked in [false, true] {
+                    let (mut app, host, generation) = lock_handback(paused);
+                    if acked {
+                        ack_head(&mut app, &host, "seek-absolute");
+                        ack_head(&mut app, &host, if paused { "pause" } else { "play" });
+                    }
+                    // Covering the return means the user chose after it.
+                    let seq = app.last_player_control_sequence() - if covers { 0 } else { 2 };
+                    app.native_player_status(
+                        &host,
+                        &json!({"item_id":"first","playback_generation":generation,
+                            "status_sequence":1,"intent_only":true,"play_intent":chosen,
+                            "play_intent_control_seq":seq}),
+                        4.0,
+                    )
+                    .unwrap();
+                    assert!(app.native().cast.resume_status_pending);
+                    let plays = if covers { chosen } else { !paused };
+                    let case = format!("paused={paused} covers={covers} acked={acked}");
+                    assert_eq!(enter_background(&mut app), plays, "{case}");
+                    if plays {
+                        assert_eq!(lock_position(&mut app), 18.0, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lock_screen_keeps_a_pause_acked_after_the_handback_was_confirmed() {
         let (mut app, host, generation) = lock_handback(false);
         ack_head(&mut app, &host, "seek-absolute");
