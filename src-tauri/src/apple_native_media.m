@@ -626,7 +626,27 @@ typedef struct {
     AudioQueueBufferRef buffers[BK_BUFFERS];
     atomic_uint freeMask;
     bool timelineValid;
+    void *awake; // macOS: the running request, retained
 } BKNativeAudio;
+
+// A browser keeps the screen on for its own video and knows nothing of this one.
+// On iOS the Host does so all the time (ios_platform.rs).
+static void audio_keep_awake(BKNativeAudio *a, bool playing) {
+#if TARGET_OS_IPHONE
+    (void)a; (void)playing;
+#else
+    if (playing == (a->awake != NULL)) return;
+    if (playing) {
+        a->awake = (void *)CFBridgingRetain([NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityIdleDisplaySleepDisabled | NSActivityIdleSystemSleepDisabled
+                              reason:@"bilikara plays a song"]);
+    } else {
+        id activity = CFBridgingRelease(a->awake);
+        a->awake = NULL;
+        [NSProcessInfo.processInfo endActivity:activity];
+    }
+#endif
+}
 
 static void audio_done(void *opaque, AudioQueueRef queue, AudioQueueBufferRef buffer) {
     BKNativeAudio *a = opaque;
@@ -654,6 +674,7 @@ bool bk_apple_audio_close(void *raw) {
         if (AudioQueueDispose(a->queue, true) != noErr) return false;
         a->queue = NULL;
     }
+    @autoreleasepool { audio_keep_awake(a, false); }
     free(a);
     return true;
 }
@@ -710,10 +731,16 @@ bool bk_apple_audio_start(void *raw) {
             ![session setCategory:AVAudioSessionCategoryPlayback error:&error]) return false;
         if (![session setActive:YES error:&error]) return false;
 #endif
-        return AudioQueueStart(((BKNativeAudio *)raw)->queue, NULL) == noErr;
+        if (AudioQueueStart(((BKNativeAudio *)raw)->queue, NULL) != noErr) return false;
+        audio_keep_awake(raw, true);
+        return true;
     }
 }
-bool bk_apple_audio_pause(void *raw) { return AudioQueuePause(((BKNativeAudio *)raw)->queue) == noErr; }
+bool bk_apple_audio_pause(void *raw) {
+    if (AudioQueuePause(((BKNativeAudio *)raw)->queue) != noErr) return false;
+    @autoreleasepool { audio_keep_awake(raw, false); }
+    return true;
+}
 bool bk_apple_audio_gain(void *raw, float gain) {
     return AudioQueueSetParameter(((BKNativeAudio *)raw)->queue, kAudioQueueParam_Volume, gain) == noErr;
 }

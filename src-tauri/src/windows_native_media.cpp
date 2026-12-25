@@ -793,6 +793,12 @@ struct Video {
     }
 };
 
+// A browser keeps the screen on for its own video and knows nothing of this one.
+// The request belongs to the media worker's thread and ends with it.
+void keep_awake(bool playing) {
+    SetThreadExecutionState(ES_CONTINUOUS | (playing ? ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : 0));
+}
+
 // Default render endpoint changes (headphones, Bluetooth, user selection) do
 // not move an open shared-mode stream. Flag them so the worker rebuilds the
 // sink on the new default at the last consumed position.
@@ -909,6 +915,7 @@ struct Audio {
             const HRESULT hr = client->Stop();
             if (FAILED(hr) && !gone(hr)) return false;
             started = false;
+            keep_awake(false);
         }
         if (watch) {
             if (enumerator) enumerator->UnregisterEndpointNotificationCallback(watch.Get());
@@ -1055,7 +1062,9 @@ bool bk_windows_audio_push(void *raw, const float *samples, uint32_t frames) {
 bool bk_windows_audio_start(void *raw) {
     auto a = static_cast<Audio *>(raw);
     if (!a->started && !a->check(a->client->Start())) return false;
-    a->started = true; return true;
+    a->started = true;
+    keep_awake(true);
+    return true;
 }
 bool bk_windows_audio_pause(void *raw) {
     auto a = static_cast<Audio *>(raw);
@@ -1064,6 +1073,7 @@ bool bk_windows_audio_pause(void *raw) {
         // A stream on a vanished endpoint is silent; the worker rebuilds it.
         if (FAILED(hr) && !Audio::gone(hr)) return false;
         a->check(hr);
+        keep_awake(false);
     }
     a->started = false; return true;
 }

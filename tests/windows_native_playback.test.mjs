@@ -179,6 +179,12 @@ test('Windows candidate shares the exact program/PCM boundary and uses native de
   const media = read('src-tauri/src/native_media.rs');
   assert.match(media, /if window\.label\(\) != "controller" \{\s*return Err/);
   assert.match(read('src-tauri/src/presentation.rs'), /#\[cfg\(any\(target_os = "linux", target_os = "windows"\)\)\]\s*let builder = builder\.transparent\(true\);/);
+  // The screen stays on while a song plays, and only then.
+  assert.match(cpp, /a->started = true;\s*keep_awake\(true\);/);
+  assert.equal(cpp.match(/keep_awake\(false\);/g).length, 2, 'pause and close');
+  const apple = read('src-tauri/src/apple_native_media.m');
+  assert.match(apple, /AudioQueueStart\([^;]+return false;\s*audio_keep_awake\(raw, true\);/);
+  assert.equal(apple.match(/audio_keep_awake\(\w+, false\);/g).length, 2, 'pause and close');
   // Neither window over the stage keeps a surface of its own, where Windows paints a
   // title bar. src-tauri/src/windows_stage_tests.rs reads the real screen.
   assert.match(read('src-tauri/src/presentation.rs'), /#\[cfg\(windows\)\]\s*let builder = builder\.no_redirection_bitmap\(true\);/);

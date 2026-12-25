@@ -676,6 +676,7 @@ Host「设置 → 高级与系统维护」的「网络诊断」在右上角显�
 ## 平台说明
 
 - 各平台使用同一套 companion 源码、ABI 准入和能力报告。缺失、加载失败或协商失败只让投屏与 libav 媒体能力不可用，Host 照常启动。
+- **Windows、macOS**：投屏时本机不放视频也不出声，系统会当作空闲而睡眠。输出租约存在期间（连接设备起，到断开或放弃重连止）请求系统不因空闲睡眠，屏幕仍可熄灭；手动睡眠和合上盖子不受影响。见 `cast_platform/awake.rs`。Linux 没有此请求。
 - **Android**：只从系统提供的 `nativeLibraryDir` 加载，见 [Android libav](android-libav.md)。前台服务、Wi-Fi／多播锁和热状态见 [Android Host](android-host.md)。
 - **iOS**：标准 ARM64 设备构建嵌入投屏 framework，Host 只从 app 内的可信路径加载，见[构建检查](../media-libav/REBUILD.md#ios-cast-companion-artifact-check)。标准签名没有组播权限，SSDP 可能发现不到设备，此时可手动输入描述地址或扫描纯 K 二维码，仍需局域网权限。系统挂起 App 时直播数据的生产也会中断，见 [iOS Host](ios-host.md)。
 - 软件编码与 DSP 的 CPU、发热、耗电和后台行为需要真机对照，不能由桌面或交叉编译结果推断。

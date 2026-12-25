@@ -137,6 +137,8 @@ application restart.
   non-fatal `native-audio-route-changed`.
 - **Page documents.** Every bridge fences by document: the execution of a previous page is
   retired before a new page is served.
+- **Screen.** WebView keeps the screen on only for its own video. The Windows and macOS engines ask
+  the system for the same while a song plays, and give it back with pause, stop or the end.
 
 ## Linux GStreamer engine
 

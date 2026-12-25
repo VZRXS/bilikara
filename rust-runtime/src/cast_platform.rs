@@ -274,6 +274,7 @@ impl Drop for DiscoveryLease {
 pub struct OutputLease {
     platform: Option<Arc<dyn CastPlatform>>,
     id: u64,
+    _awake: awake::Awake,
 }
 impl OutputLease {
     pub fn acquire() -> Result<Self, PlatformError> {
@@ -307,7 +308,11 @@ impl OutputLease {
             let _ = p.output_active(id, false);
             return Err(error);
         }
-        Ok(Self { platform, id })
+        Ok(Self {
+            platform,
+            id,
+            _awake: awake::Awake::new(),
+        })
     }
     pub fn set_paused(&self, paused: bool) -> Result<(), PlatformError> {
         if let Some(platform) = &self.platform {
@@ -327,6 +332,7 @@ impl Drop for OutputLease {
     }
 }
 
+mod awake;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
