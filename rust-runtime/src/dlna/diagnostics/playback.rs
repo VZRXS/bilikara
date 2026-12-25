@@ -26,8 +26,18 @@ pub(crate) enum EndedBy {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HandbackSource {
+    Receiver,
+    Estimate,
+    Host,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub(super) struct PlaybackTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handback_source: Option<HandbackSource>,
     pub entered_by: EnteredBy,
     pub ended_by: Option<EndedBy>,
     pub playback_generation: Option<u64>,
@@ -133,6 +143,12 @@ impl EofGap {
 }
 
 impl SessionTrace {
+    pub(crate) fn handback_source(&self, output: u64, source: HandbackSource) {
+        if let Some(o) = self.lock().outputs.iter_mut().find(|o| o.id == output) {
+            o.playback.handback_source = Some(source);
+        }
+    }
+
     pub(crate) fn mark_problem(&self) -> Option<u64> {
         let mut s = self.lock();
         let o = s.outputs.back()?;

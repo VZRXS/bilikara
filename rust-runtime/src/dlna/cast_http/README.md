@@ -52,7 +52,13 @@ for every generation; a cancelled stream cannot be reused.
 
 Rules for producers:
 
-- The media clock starts with Start. Supply the actual source and timestamp basis
+- The media clock of an `external` stream starts with Start. The Host's paced L0/L1
+  media uses `LiveStream::playback()`: Start only publishes the timestamp basis, the
+  producer prepares its normal lead (up to 5 seconds for L0, 1.9 for L1) and then
+  waits, and the first successful HTTP body write starts the clock. HEAD, header-only
+  probes, join selection and null keepalives do not. The opening GOP therefore stays
+  inside the ten-second retention window.
+- Supply the actual source and timestamp basis
   in `CastStart`; never invent one from wall time.
 - `push` does not block. The producer paces itself with the burst lead of
   `producer.pacing()`. A push beyond elapsed media time plus that burst fails with
@@ -97,7 +103,9 @@ the audio was converted.
 **Live.** Every Range header is ignored: 200 without Content-Length or chunking,
 with `Accept-Ranges: none` and `Connection: close`. A reader joins at the newest
 keyframe at or before the media clock's playback point, or at the oldest retained
-one. The generated head is normally five seconds ahead of that point and is never
+one. Before the first body write of a `playback()` stream, every reader joins at the
+first retained keyframe. A new connection to the same URI does not restart the clock.
+The generated head is normally five seconds ahead of that point and is never
 used as the join point. The burst (five seconds by default, shared with producer
 pacing) covers the backward keyframe seek; after it each reader is paced at 1x with
 its own continuity counters.

@@ -1,6 +1,254 @@
 use super::*;
 
 #[test]
+fn late_join_before_delivery_preserves_first_gop_for_every_cursor() {
+    for gop in [1, 2, 5] {
+        for ms in [0, 4800, 5200, 8000, 12000] {
+            let (stream, mut producer) = LiveStream::playback().unwrap();
+            producer.start(start()).unwrap();
+            for i in 0..=5 {
+                producer
+                    .push(
+                        &packet(256, i, i % gop == 0),
+                        i64::from(i) * 1_000_000,
+                        i % gop == 0,
+                    )
+                    .unwrap();
+            }
+            stream.advance_if_running(Duration::from_millis(ms));
+            for _ in 0..2 {
+                assert!(
+                    matches!(
+                        stream.read(&mut live::Cursor::new()),
+                        live::Read::Data {
+                            time_us: 0,
+                            playback_us: 0,
+                            jump: None,
+                            ..
+                        }
+                    ),
+                    "wait {ms} ms, GOP {gop} s"
+                );
+            }
+            assert_eq!(stream.clock().0, Duration::ZERO);
+            assert_eq!(stream.snapshot().buffered_bytes, 6 * 188);
+            producer.finish(true).unwrap();
+        }
+    }
+}
+
+#[test]
+fn late_join_http_first_byte_releases_pacing_once_and_rejoin_uses_current_key() {
+    run(async {
+        let endpoint = endpoint().await;
+        let (stream, mut producer) = LiveStream::playback().unwrap();
+        producer.start(start()).unwrap();
+        let media = endpoint
+            .publish_live(1, stream.clone(), TsMime::Mp2t)
+            .unwrap();
+        assert_eq!(request(&endpoint, "HEAD", &media.uri, "").await.status, 200);
+        // A GET that sees only headers and leaves before any data.
+        stream.set_paused(true, false);
+        drop(request(&endpoint, "GET", &media.uri, "").await);
+        until(|| endpoint.live_consumption(1).unwrap().active == 0).await;
+        stream.set_paused(false, false);
+        stream.advance_if_running(Duration::from_secs(12));
+        assert_eq!(stream.clock().0, Duration::ZERO);
+        for i in 0..=5 {
+            producer
+                .push(&packet(256, i, true), i64::from(i) * 1_000_000, true)
+                .unwrap();
+        }
+        let task = std::thread::spawn(move || {
+            producer
+                .push_paced(
+                    &packet(256, 6, true),
+                    5_020_000,
+                    true,
+                    Duration::from_millis(20),
+                )
+                .unwrap();
+            producer.finish(true).unwrap();
+        });
+        sleep(Duration::from_millis(60)).await;
+        assert!(!task.is_finished());
+        let first = request(&endpoint, "GET", &media.uri, "").await.body().await;
+        task.join().unwrap();
+        assert_eq!(first.len(), 7 * 188);
+        assert_eq!(first[22], 0);
+        assert!(stream.clock().0 > Duration::ZERO);
+        stream.set_elapsed(Duration::from_millis(4200));
+        let mut again = request(&endpoint, "GET", &media.uri, "").await;
+        let mut packet = [0; 188];
+        timeout(Duration::from_secs(2), again.socket.read_exact(&mut packet))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet[22], 4);
+        // Check at the join, before pacing the remaining response could
+        // hide a clock restart by waiting for the same four seconds again.
+        assert!(stream.clock().0 >= Duration::from_secs(4));
+        assert_eq!(again.body().await.len(), 2 * 188);
+        let diag = endpoint.shutdown().await;
+        assert_eq!(
+            diag.stages
+                .iter()
+                .filter(|s| s.stage == HttpStage::FirstByte)
+                .count(),
+            1
+        );
+        assert!(!diag.stages.iter().any(|s| s.stage == HttpStage::LiveJump));
+    });
+}
+
+#[test]
+fn late_join_after_eviction_records_the_first_retained_key() {
+    run(async {
+        let endpoint = endpoint().await;
+        let (stream, mut producer) = LiveStream::playback().unwrap();
+        producer.start(start()).unwrap();
+        // Only the synthetic unpaced input can evict before first delivery.
+        // Normal paced preroll is at most five seconds, retention at least ten.
+        for i in 0..=18 {
+            push(&stream, i64::from(i) * 1_000_000, i, true);
+        }
+        assert_eq!(stream.snapshot().retained_span, Duration::from_secs(10));
+        producer.finish(true).unwrap();
+        let media = endpoint
+            .publish_live(1, stream.clone(), TsMime::Mp2t)
+            .unwrap();
+        let mut response = request(&endpoint, "GET", &media.uri, "").await;
+        let mut first = [0; 188];
+        timeout(
+            Duration::from_secs(2),
+            response.socket.read_exact(&mut first),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(first[22], 8);
+        assert!(stream.clock().0 < Duration::from_secs(2));
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
+fn late_join_no_get_releases_the_waiting_producer() {
+    run(async {
+        for exit in ["timeout", "replace", "shutdown"] {
+            let endpoint = endpoint().await;
+            let (stream, mut producer) = LiveStream::playback().unwrap();
+            producer.start(start()).unwrap();
+            producer.push(&packet(256, 0, true), 0, true).unwrap();
+            endpoint
+                .publish_live(1, stream.clone(), TsMime::Mp2t)
+                .unwrap();
+            let receipt = endpoint.expect_get(1, true);
+            let (ready, waiting) = tokio::sync::oneshot::channel();
+            let task = std::thread::spawn(move || {
+                ready.send(()).unwrap();
+                producer.push_paced(
+                    &packet(256, 1, true),
+                    5_010_000,
+                    true,
+                    Duration::from_millis(10),
+                )
+            });
+            waiting.await.unwrap();
+            assert!(timeout(Duration::from_millis(80), receipt).await.is_err());
+            assert!(!task.is_finished());
+            assert_eq!(stream.clock().0, Duration::ZERO);
+            assert_eq!(stream.snapshot().error, None);
+            match exit {
+                "timeout" => endpoint.clear_generation(),
+                "replace" => {
+                    endpoint
+                        .publish_live(2, live(LiveOptions::default()), TsMime::Mp2t)
+                        .unwrap();
+                }
+                _ => {
+                    let diag = timeout(Duration::from_secs(3), endpoint.shutdown())
+                        .await
+                        .unwrap();
+                    assert!(!diag.first_get_written);
+                }
+            }
+            until(|| task.is_finished()).await;
+            assert_eq!(task.join().unwrap(), Err(LiveError::Cancelled), "{exit}");
+        }
+    });
+}
+
+#[test]
+fn late_join_first_packet_disconnect_and_parallel_reader_preserve_tv_clock() {
+    async fn first_packet(endpoint: &CastEndpoint, uri: &str, key: u8) -> Reply {
+        let mut response = request(endpoint, "GET", uri, "Range: bytes=0-\r\n").await;
+        let mut bytes = [0; 188];
+        timeout(
+            Duration::from_secs(2),
+            response.socket.read_exact(&mut bytes),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(bytes[22], key);
+        response
+    }
+
+    run(async {
+        let endpoint = endpoint().await;
+        let (stream, mut producer) = LiveStream::playback().unwrap();
+        producer.start(start()).unwrap();
+        producer.push(&packet(256, 0, true), 0, true).unwrap();
+        let media = endpoint
+            .publish_live(1, stream.clone(), TsMime::Mp2t)
+            .unwrap();
+        // Close after the only available packet. Freeze just long enough
+        // for the writer to observe the FIN without sending another packet.
+        drop(first_packet(&endpoint, &media.uri, 0).await);
+        until(|| stream.clock().0 > Duration::ZERO).await;
+        stream.set_paused(true, false);
+        until(|| endpoint.live_consumption(1).unwrap().active == 0).await;
+        stream.set_paused(false, false);
+        for i in 1..=5 {
+            producer
+                .push(&packet(256, i, true), i64::from(i) * 1_000_000, true)
+                .unwrap();
+        }
+        stream.advance_if_running(Duration::from_millis(2100));
+        let tv = first_packet(&endpoint, &media.uri, 2).await;
+        assert!(stream.clock().0 >= Duration::from_secs(2));
+        stream.advance_if_running(Duration::from_secs(2));
+        assert_eq!(request(&endpoint, "HEAD", &media.uri, "").await.status, 200);
+        let side = first_packet(&endpoint, &media.uri, 4).await;
+        assert_eq!(endpoint.live_consumption(1).unwrap().active, 2);
+        assert!(stream.clock().0 >= Duration::from_secs(4));
+        drop((side, tv));
+        endpoint.shutdown().await;
+    });
+}
+
+#[test]
+fn late_join_pause_or_cancel_cannot_start_the_clock() {
+    let (stream, mut producer) = LiveStream::playback().unwrap();
+    producer.start(start()).unwrap();
+    stream.set_paused(true, true);
+    stream.set_paused(false, false);
+    let task = std::thread::spawn(move || {
+        producer.push_paced(
+            &packet(256, 1, true),
+            5_100_000,
+            true,
+            Duration::from_millis(100),
+        )
+    });
+    stream.advance_if_running(Duration::from_secs(12));
+    assert_eq!(stream.clock().0, Duration::ZERO);
+    stream.cancel();
+    assert_eq!(task.join().unwrap(), Err(LiveError::Cancelled));
+}
+
+#[test]
 fn external_producer_lag_jumps_to_playback_keyframe_with_timestamp_basis() {
     let (stream, mut producer) = LiveStream::external(LiveOptions::default()).unwrap();
     producer.start(start()).unwrap();

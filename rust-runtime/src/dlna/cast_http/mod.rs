@@ -788,6 +788,20 @@ impl CastEndpoint {
             })
     }
 
+    /// Compare successive values only for activity. The number of buffered
+    /// bytes says nothing about the receiver's playback position. Reading
+    /// these atomics does not take the socket writer's progress locks.
+    pub(crate) fn live_write_marker(&self, generation: u64) -> Option<u64> {
+        let current = self
+            .shared
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let media = current.media.as_ref().filter(|m| m.id == generation)?;
+        (media.live.active.load(Ordering::Acquire) > 0)
+            .then(|| media.body_bytes.load(Ordering::Acquire))
+    }
+
     /// Live read pattern of the published generation, if it is that live one.
     pub fn live_consumption(&self, generation: u64) -> Option<LiveConsumptionFacts> {
         let current = self

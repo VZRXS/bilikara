@@ -1349,6 +1349,1446 @@ fn file_pause_rebinds_without_play() {
     lose_endpoint(true, true, false);
 }
 
+fn assert_playing_loss(host: &Host, expected: std::ops::RangeInclusive<f64>) {
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    let cast = &lost["cast"];
+    assert_eq!(cast["error_code"], "cast_receiver_unreachable");
+    assert_eq!(cast["resume"]["is_paused"], false);
+    let point = cast["resume"]["position"].as_f64().unwrap();
+    assert!(
+        expected.contains(&point),
+        "resume {point}, expected {expected:?}"
+    );
+    let command = &lost["player_control_command"];
+    assert_eq!(command["action"], "seek-absolute");
+    assert_eq!(command["target_seconds"], point);
+}
+
+fn dps_start(duration: u64, baseline: bool) -> (Host, Receiver) {
+    let host = Host::with_duration(duration);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.invalid_live_duration = true;
+        // Force the same InvalidTime result as the pre-salvage parser.
+        r.invalid_rel_time = baseline;
+        r.pull_timeout = Some(Duration::from_secs(60));
+    }
+    host.connect(receiver.renderer());
+    host.wait(|s| s["cast"]["receiver_state"] == "playing");
+    (host, receiver)
+}
+
+fn dps_reading(host: &Host, receiver: &Receiver, second: u64) -> Value {
+    receiver.state.lock().unwrap().position = second;
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|_| {
+        trace.report().diagnostics()["cast"]["output"]["last_polls"]
+            .as_array()
+            .and_then(|polls| polls.last())
+            .is_some_and(|p| p["receiver_position_s"] == second as f64)
+    })
+}
+
+fn dps_live() -> (Host, Receiver) {
+    let (host, receiver) = dps_start(60, false);
+    for second in [12, 13] {
+        dps_reading(&host, &receiver, second);
+    }
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let report = trace.report();
+    let polls = &report.diagnostics()["cast"]["session_evidence"]["transport_polls"];
+    assert!(
+        polls.as_array().unwrap().iter().any(|p| {
+            p["receiver_position_s"] == 13.0
+                && p["receiver_duration_s"].is_null()
+                && p["duration_error"] == "invalid_time"
+                && p["position_error"].is_null()
+        }),
+        "{polls}"
+    );
+    (host, receiver)
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_playing_loss() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.offline = true;
+        r.cut_pull = true;
+    }
+    assert_playing_loss(&host, 13.0..=13.0);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_frozen_progress_with_reader_keeps_last_position() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    let before = receiver.state.lock().unwrap().bytes;
+    // A salvaged clock cannot arm the consumption watchdog. Even after
+    // ten seconds, the handback clock must remember proven progress.
+    thread::sleep(Duration::from_secs(12));
+    assert!(receiver.state.lock().unwrap().bytes > before);
+    assert!(host.snapshot()["cast"]["auto_reconnect"].is_null());
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, 13.0..=13.0);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_mid_song_stop_does_not_advance() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    let generation = host.snapshot()["playback_generation"].clone();
+    receiver.state.lock().unwrap().state = "STOPPED";
+    host.wait(|s| {
+        assert_eq!(s["current_item"]["id"], "song-one");
+        assert_eq!(s["playback_generation"], generation);
+        s["cast"]["error_code"] == "cast_transport_stopped"
+    });
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_paused_loss() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    let paused = host.command("pause");
+    assert_eq!(paused["cast"]["is_paused"], true);
+    assert_ne!(paused["cast"]["position"], 13.0);
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+    assert_eq!(lost["cast"]["resume"]["position"], 13.0);
+    assert_eq!(lost["player_control_command"]["play_intent"], false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_pause_then_kill_after_seek() {
+    dps_pause_kill(false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_pending_first_reading_at_pause_keeps_host_position() {
+    // Hypothetical: unlike the inferred 0/2/4 sequence, no early positions
+    // are available. The previous +1 can still mask +4 until it advances.
+    dps_pause_kill(true);
+}
+
+fn assert_handback_source(trace: &crate::dlna::diagnostics::SessionTrace, source: &str) {
+    let report = trace.report();
+    let end = report.diagnostics()["cast"]["previous_sessions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    let output = end["recent_outputs"].as_array().unwrap().last().unwrap();
+    assert_eq!(output["handback_source"], source);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_startup_zero_host_pause() {
+    dps_startup_zero(false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_startup_zero_remote_pause() {
+    dps_startup_zero(true);
+}
+
+fn dps_startup_zero(remote: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_start(60, false);
+    let old = dps_reading(&host, &receiver, 0);
+    let plays = count(&receiver, "Play");
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.fixed_rel_time = Some(0);
+        r.no_pull = true;
+    }
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+            "playback_generation":old["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(|_| count(&receiver, "Play") > plays);
+    let (kill, pull) = dps_body(&receiver);
+    // runs-try t4: the socket drains and PLAYING is true but decoding
+    // has not started. The Host display is already four seconds ahead.
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|s| {
+        s["cast"]["generation"] != old["cast"]["generation"]
+            && s["cast"]["position"].as_f64().is_some_and(|p| p >= 21.8)
+            && trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                .as_array()
+                .is_some_and(|polls| {
+                    polls.len() >= 2 && polls.iter().all(|p| p["receiver_position_s"] == 18.0)
+                })
+    });
+    if remote {
+        receiver.state.lock().unwrap().state = "PAUSED_PLAYBACK";
+    } else {
+        host.command("pause");
+    }
+    let paused = host.wait(|s| {
+        s["cast"]["is_paused"] == true
+            && trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                .as_array()
+                .and_then(|p| p.last())
+                .is_some_and(|p| p["state"] == "paused" && p["receiver_position_s"] == 18.0)
+    });
+    assert!(paused["cast"]["position"].as_f64().unwrap() >= 21.8);
+    // No new reads are guaranteed once frozen. Close the socket directly.
+    receiver.state.lock().unwrap().offline = true;
+    kill.shutdown(std::net::Shutdown::Both).unwrap();
+    let _ = pull.join().unwrap();
+    host.wait(|_| {
+        trace.report().diagnostics()["cast"]["output"]["live_pause"]["fallback"] == "reader_closed"
+    });
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+    assert_eq!(lost["cast"]["resume"]["position"], 18.0);
+    assert_handback_source(&trace, "receiver");
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_startup_slow_set_uri_allows_early_media() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_start(60, false);
+    let old = dps_reading(&host, &receiver, 0);
+    let sets = count(&receiver, "SetAVTransportURI");
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.set_reply_delay = Duration::from_secs(3);
+        r.no_pull = true;
+        r.fixed_rel_time = Some(3);
+    }
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+            "playback_generation":old["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(|_| count(&receiver, "SetAVTransportURI") > sets);
+    let requested = Instant::now();
+    let (kill, pull) = dps_body(&receiver);
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|s| s["cast"]["generation"] != old["cast"]["generation"]
+        && trace.report().diagnostics()["cast"]["output"]["last_polls"][0]["receiver_position_s"] == 21.0);
+    let report = trace.report();
+    let output = &report.diagnostics()["cast"]["output"];
+    assert!(output["transition"]["starting_alias"].is_null());
+    assert_eq!(output["last_polls"].as_array().unwrap().len(), 1);
+    assert!(requested.elapsed() >= Duration::from_millis(2500));
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, 21.0..=21.0);
+    let _ = kill.shutdown(std::net::Shutdown::Both);
+    let _ = pull.join().unwrap();
+}
+
+fn dps_body(receiver: &Receiver) -> (TcpStream, thread::JoinHandle<std::io::Result<u64>>) {
+    let uri = url::Url::parse(receiver.state.lock().unwrap().uri.as_ref().unwrap()).unwrap();
+    let mut reader = TcpStream::connect(uri.socket_addrs(|| None).unwrap()[0]).unwrap();
+    write!(
+        reader,
+        "GET {} HTTP/1.1\r\nHost: fixture\r\n\r\n",
+        &uri[url::Position::BeforePath..]
+    )
+    .unwrap();
+    let kill = reader.try_clone().unwrap();
+    let pull = thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+    (kill, pull)
+}
+
+fn dps_rejoin(
+    host: &Host,
+    receiver: &Receiver,
+) -> (TcpStream, thread::JoinHandle<std::io::Result<u64>>, f64) {
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    // The second reader uses the very same URI. Stop the first body
+    // and wait for its disconnect before reopening beyond the first GOP.
+    receiver.state.lock().unwrap().cut_pull = true;
+    host.wait(|s| {
+        s["cast"]["position"].as_f64().is_some_and(|p| p >= 4.0)
+            && trace.report().diagnostics()["cast"]["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| {
+                    e["stage"] == "http.disconnect"
+                        && e["facts"]["bytes_written"].as_u64().is_some_and(|n| n > 0)
+                })
+    });
+    let (kill, pull) = dps_body(receiver);
+    let offset = std::cell::Cell::new(0);
+    host.wait(|_| {
+        let report = trace.report();
+        let cast = &report.diagnostics()["cast"];
+        let mut gets = cast["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["output"] == cast["output"]["id"] && e["stage"] == "http.get");
+        let Some(join) = gets.nth(1) else {
+            return false;
+        };
+        offset.set(join["facts"]["media_time_us"].as_u64().unwrap());
+        true
+    });
+    let offset = offset.get();
+    assert!(offset >= 4_000_000);
+    let first = offset as f64 / 1_000_000.0;
+    (kill, pull, first)
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_rejoin_missing_position_keeps_advancing() {
+    dps_rejoin_without_clock(true);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_rejoin_zero_position_keeps_advancing() {
+    dps_rejoin_without_clock(false);
+}
+
+fn dps_rejoin_without_clock(missing: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_start(60, missing);
+    let (kill, pull, first) = dps_rejoin(&host, &receiver);
+    // The second GET starts near +4. After another 24 seconds the old
+    // early return in MidwayJoin still handed back that very first frame.
+    let joined = Instant::now();
+    thread::sleep(Duration::from_secs(24));
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    let point = first + joined.elapsed().as_secs_f64();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, point - 5.0..=point + 1.0);
+    let _ = kill.shutdown(std::net::Shutdown::Both);
+    let _ = pull.join().unwrap();
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_late_join_same_uri_never_adds_an_offset() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    for relative in [Some(true), Some(false), None] {
+        let (host, receiver) = dps_start(60, false);
+        let (kill, pull, first) = dps_rejoin(&host, &receiver);
+        let expected = if let Some(relative) = relative {
+            let rel = if relative {
+                1
+            } else {
+                first.round() as u64 + 1
+            };
+            dps_reading(&host, &receiver, rel);
+            rel as f64
+        } else {
+            // Same URI: the original zero sample is unchanged.
+            0.0
+        };
+        let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+        diagnostic_fixture::fail_accept(&uri);
+        assert_playing_loss(&host, expected - 0.01..=expected + 0.01);
+        let _ = kill.shutdown(std::net::Shutdown::Both);
+        let _ = pull.join().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_late_first_get_playing_loss() {
+    dps_late_get(9235, false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_late_first_get_pause_then_kill() {
+    dps_late_get(8033, true);
+}
+
+fn dps_late_get(wait_ms: u64, pause: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(60);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.invalid_live_duration = true;
+        r.pull_timeout = Some(Duration::from_secs(60));
+    }
+    host.connect_mode(receiver.renderer(), "live");
+    let old = dps_reading(&host, &receiver, if pause { 0 } else { 4 });
+    let plays = count(&receiver, "Play");
+    // Reproduce Stop to GET across one delivery retry.
+    // Keep the successful SetURI to GET under 3s for starting_alias.
+    // Use the 18s keyframe instead of 85.067 / 25.067. The new stream
+    // must really start there, so +2 is valid at the first ordinary poll.
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.stop_reply_delay = Duration::from_millis(2000);
+        r.no_pull = true;
+        r.fixed_rel_time = Some(2);
+    }
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+        "playback_generation":old["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(|_| count(&receiver, "Play") >= plays + 2);
+    receiver.state.lock().unwrap().stop_reply_delay = Duration::ZERO;
+    // Two 2s Stops and the 3.5s manual seek retry window.
+    thread::sleep(Duration::from_millis(wait_ms - 7500));
+    let (kill, pull) = dps_body(&receiver);
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let active = host.wait(|s| {
+        s["cast"]["generation"] != old["cast"]["generation"]
+            && trace.report().diagnostics()["cast"]["output"]["last_polls"][0]["receiver_position_s"] == 20.0
+    });
+    let report = trace.report();
+    let cast = &report.diagnostics()["cast"];
+    let output = &cast["output"];
+    let elapsed = output["transition"]["first_get_since_stop_ms"]
+        .as_u64()
+        .unwrap();
+    assert!(elapsed >= wait_ms - 50, "{elapsed}ms");
+    assert_eq!(output["transition"]["starting_alias"]["state"], "playing");
+    let first = cast["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["output"] == output["id"] && e["stage"] == "http.first_byte")
+        .expect("successful body write");
+    assert_eq!(
+        first["facts"]["media_time_us"], 0,
+        "late GET after {elapsed}ms skipped the opening GOP"
+    );
+    assert!((19.0..=21.5).contains(&active["cast"]["position"].as_f64().unwrap()));
+    if pause {
+        host.command("pause");
+        host.wait(|_| {
+            trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["state"] == "paused" && p["receiver_position_s"] == 20.0)
+                .count()
+                >= 3
+        });
+    }
+    receiver.state.lock().unwrap().offline = true;
+    kill.shutdown(std::net::Shutdown::Both).unwrap();
+    let _ = pull.join().unwrap();
+    if pause {
+        host.wait(|_| {
+            trace.report().diagnostics()["cast"]["output"]["live_pause"]["fallback"]
+                == "reader_closed"
+        });
+    }
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(lost["cast"]["resume"]["position"], 20.0);
+    assert_eq!(lost["cast"]["resume"]["is_paused"], pause);
+    assert_handback_source(&trace, "receiver");
+}
+
+fn dps_pause_kill(missing_early: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // DpsPlayer 5.2.0.2 killed while paused. Translate the
+    // 25.067s origin to the fixture's 18s keyframe. The TV stopped at +4
+    // while the Host displayed +6.169. Only +4 remains in last_polls.
+    // Earlier 0 and +2 are inferred from the TV and Host samples.
+    let (host, receiver) = dps_start(60, false);
+    let old = dps_reading(&host, &receiver, 1);
+    let plays = count(&receiver, "Play");
+    // Own this GET so we can close it even while playback sends no bytes.
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.no_pull = true;
+        r.invalid_rel_time = missing_early;
+    }
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+            "playback_generation":old["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(|_| count(&receiver, "Play") > plays);
+    let (kill, pull) = dps_body(&receiver);
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    if missing_early {
+        host.wait(|s| {
+            s["cast"]["generation"] != old["cast"]["generation"]
+                && trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                    .as_array()
+                    .is_some_and(|polls| {
+                        polls
+                            .iter()
+                            .filter(|p| p["position_error"] == "invalid_time")
+                            .count()
+                            >= 2
+                    })
+        });
+    }
+    for rel in [0, 2, 4]
+        .into_iter()
+        .filter(|rel| !missing_early || *rel == 4)
+    {
+        {
+            let mut r = receiver.state.lock().unwrap();
+            r.invalid_rel_time = false;
+            r.position = rel;
+        }
+        host.wait(|s| {
+            s["cast"]["generation"] != old["cast"]["generation"]
+                && trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                    .as_array()
+                    .and_then(|polls| polls.last())
+                    .is_some_and(|p| {
+                        p["state"] == "playing"
+                            && p["duration_error"] == "invalid_time"
+                            && p["receiver_position_s"] == (18 + rel) as f64
+                    })
+        });
+    }
+    let paused = host.command("pause");
+    let shown = paused["cast"]["position"].as_f64().unwrap();
+    assert!(
+        shown > 23.0,
+        "Host display {shown} must lead the paused receiver"
+    );
+    assert_eq!(
+        trace.report().diagnostics()["cast"]["output"]["transition"]["starting_alias"]["state"],
+        "playing"
+    );
+    // One immediate paused observation and ten more (9628..29867ms).
+    for n in [1, 6, 11] {
+        host.wait(|s| {
+            assert_eq!(s["cast"]["position"], shown);
+            trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                .as_array()
+                .is_some_and(|polls| {
+                    polls
+                        .iter()
+                        .rev()
+                        .take_while(|p| {
+                            p["state"] == "paused"
+                                && p["receiver_position_s"] == 22.0
+                                && p["duration_error"] == "invalid_time"
+                        })
+                        .count()
+                        >= n
+                })
+        });
+    }
+    receiver.state.lock().unwrap().offline = true;
+    kill.shutdown(std::net::Shutdown::Both).unwrap();
+    let _ = pull.join().unwrap(); // EOF or connection reset on shutdown
+    host.wait(|s| {
+        assert_eq!(s["cast"]["position"], shown);
+        trace.report().diagnostics()["cast"]["output"]["live_pause"]["fallback"] == "reader_closed"
+    });
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(
+        trace.last_end().unwrap().end_mechanism,
+        Some("receiver_silent")
+    );
+    assert_eq!(lost["cast"]["error_code"], "cast_receiver_unreachable");
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+    assert_eq!(lost["player_control_command"]["play_intent"], false);
+    let point = lost["cast"]["resume"]["position"].as_f64().unwrap();
+    if missing_early {
+        assert_eq!(point, shown);
+        assert_handback_source(&trace, "host");
+    } else {
+        let recorded = 25.067 + (point - 18.0);
+        assert!(
+            (recorded - 29.067).abs() < 0.001,
+            "resume {point} (recorded timeline {recorded}), Host {shown}"
+        );
+        assert_handback_source(&trace, "receiver");
+    }
+}
+
+// Let the paused HTTP request time out while the receiver can still
+// answer control requests. The retired stream's last trusted position
+// (+12) must never override a later target or the next generation.
+fn dps_retired_pause() -> (Host, Receiver, Value) {
+    let host = Host::with_duration(60);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.invalid_live_duration = true;
+        r.pull_timeout = Some(Duration::from_secs(12));
+    }
+    host.connect(receiver.renderer());
+    host.wait(|s| s["cast"]["receiver_state"] == "playing");
+    dps_reading(&host, &receiver, 10);
+    dps_reading(&host, &receiver, 12);
+    let paused = host.command("pause");
+    assert_eq!(paused["cast"]["is_paused"], true);
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|_| {
+        trace.report().diagnostics()["cast"]["output"]["live_pause"]["fallback"] == "reader_closed"
+    });
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.pull_timeout = Some(Duration::from_secs(60));
+        r.fixed_rel_time = Some(1);
+    }
+    (host, receiver, paused)
+}
+
+fn dps_loss_after_new_generation(action: &str) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, old) = dps_retired_pause();
+    let active = host.command(action);
+    assert_ne!(active["cast"]["generation"], old["cast"]["generation"]);
+    assert_eq!(
+        active["current_item"]["id"] != old["current_item"]["id"],
+        action == "next"
+    );
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|_| {
+        trace.report().diagnostics()["cast"]["output"]["last_polls"]
+            .as_array()
+            .and_then(|p| p.last())
+            .is_some_and(|p| p["receiver_position_s"].is_number())
+    });
+    let report = trace.report();
+    let point = report.diagnostics()["cast"]["output"]["last_polls"][0]["receiver_position_s"]
+        .as_f64()
+        .unwrap();
+    assert_ne!(point, 12.0);
+    assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(lost["cast"]["resume"]["position"], point);
+    assert_eq!(
+        lost["cast"]["resume"]["item_id"],
+        active["current_item"]["id"]
+    );
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_retired_pause_cannot_override_rebuilt_stream() {
+    dps_loss_after_new_generation("play");
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_retired_pause_cannot_override_next_song() {
+    dps_loss_after_new_generation("next");
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_retired_pause_cannot_override_seek() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, old) = dps_retired_pause();
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":16,
+        "playback_generation":old["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(|s| s["cast"]["busy"] == false && s["cast"]["position"] == 16.0);
+    receiver.state.lock().unwrap().offline = true;
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(lost["cast"]["resume"]["position"], 16.0);
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+    assert_eq!(lost["player_control_command"]["play_intent"], false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_pause_then_hang() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // DpsPlayer 5.2.0.2, relative to the stream's 25.067s origin.
+    // The fixture starts at 0. The TV paused at +4 (Host +6.095).
+    let (host, receiver) = dps_start(60, false);
+    for second in [0, 2, 4] {
+        dps_reading(&host, &receiver, second);
+    }
+    let paused = host.command("pause");
+    assert_eq!(paused["cast"]["is_paused"], true);
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|_| {
+        trace.report().diagnostics()["cast"]["output"]["last_polls"]
+            .as_array()
+            .is_some_and(|polls| {
+                polls
+                    .iter()
+                    .rev()
+                    .take_while(|p| p["state"] == "paused" && p["receiver_position_s"] == 4.0)
+                    .count()
+                    >= 3
+            })
+    });
+    let shown = host.snapshot()["cast"]["position"].as_f64().unwrap();
+    assert_eq!(paused["cast"]["position"], shown);
+    assert!((shown - 4.0).abs() > 0.1);
+    receiver.state.lock().unwrap().hang_on = Some("GetTransportInfo");
+    let recovering = host.wait(|s| s["cast"]["phase"] == "recovering");
+    assert_eq!(recovering["cast"]["position"], shown);
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+    assert_eq!(lost["player_control_command"]["play_intent"], false);
+    assert_eq!(lost["cast"]["resume"]["position"], 4.0);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_remote_resume_loss_uses_receiver_clock() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_start(60, false);
+    dps_reading(&host, &receiver, 21);
+    dps_reading(&host, &receiver, 23);
+    let generation = host.snapshot()["cast"]["generation"].clone();
+    receiver.state.lock().unwrap().state = "PAUSED_PLAYBACK";
+    host.wait(|s| s["cast"]["is_paused"] == true);
+    receiver.state.lock().unwrap().state = "PLAYING";
+    host.wait(|s| s["cast"]["is_paused"] == false);
+    dps_reading(&host, &receiver, 25);
+    dps_reading(&host, &receiver, 27);
+    // DpsPlayer can keep playing several seconds ahead of the Host display
+    // after a remote resume. Only handback may follow the recovered clock.
+    let resumed = host.snapshot();
+    assert_eq!(resumed["cast"]["generation"], generation);
+    assert!(resumed["cast"]["position"].as_f64().unwrap() < 24.0);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.offline = true;
+        r.cut_pull = true;
+    }
+    assert_playing_loss(&host, 27.0..=27.0);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_paused_seek_supersedes_receiver_position() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    let paused = host.command("pause");
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+            "playback_generation":paused["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(|s| s["cast"]["position"] == 18.0 && s["cast"]["busy"] == false);
+    diagnostic_fixture::fail_accept(&uri);
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(lost["cast"]["resume"]["position"], 18.0);
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+    assert_eq!(lost["player_control_command"]["play_intent"], false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_single_position_uses_alias_playing_time() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_start(60, false);
+    let old = dps_reading(&host, &receiver, 0);
+    receiver.state.lock().unwrap().fixed_rel_time = Some(2);
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+            "playback_generation":old["playback_generation"]}),
+    )
+    .unwrap();
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|s| {
+        s["cast"]["generation"] != old["cast"]["generation"]
+            && trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                .as_array()
+                .and_then(|p| p.last())
+                .is_some_and(|p| p["receiver_position_s"] == 20.0)
+    });
+    let report = trace.report();
+    let output = &report.diagnostics()["cast"]["output"];
+    let transition = &output["transition"];
+    let early = &transition["starting_alias"];
+    assert_eq!(early["state"], "playing");
+    assert!(
+        early["since_stop_ms"].as_u64().unwrap()
+            >= transition["first_get_since_stop_ms"].as_u64().unwrap()
+    );
+    assert_eq!(output["last_polls"].as_array().unwrap().len(), 1);
+    // +2 would be too high if timing started at the first ordinary poll.
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, 20.0..=20.0);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_transitioning_accepts_two_advancing_positions() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_start(60, false);
+    let old = dps_reading(&host, &receiver, 0);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.transitioning_for = Some(Duration::from_secs(60));
+        r.fixed_rel_time = Some(1);
+    }
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+            "playback_generation":old["playback_generation"]}),
+    )
+    .unwrap();
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    for rel in [1, 3] {
+        // SetAVTransportURI seeds +1. Subsequent polls read position.
+        if rel == 3 {
+            receiver.state.lock().unwrap().position = rel;
+        }
+        host.wait(|s| {
+            s["cast"]["generation"] != old["cast"]["generation"]
+                && s["cast"]["receiver_state"] == "transitioning"
+                && trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                    .as_array()
+                    .and_then(|p| p.last())
+                    .is_some_and(|p| p["receiver_position_s"] == (18 + rel) as f64)
+        });
+    }
+    let report = trace.report();
+    let output = &report.diagnostics()["cast"]["output"];
+    assert_eq!(
+        output["transition"]["starting_alias"]["state"],
+        "transitioning"
+    );
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, 21.0..=21.0);
+}
+
+fn dps_stale_seek(old: u64, baseline: bool) -> (Host, Receiver, Value) {
+    let (host, receiver) = dps_start(43, baseline);
+    for second in 1..=if old == 25 { 4 } else { 7 } {
+        receiver.state.lock().unwrap().position = second;
+        thread::sleep(Duration::from_secs(1));
+    }
+    let before = host.snapshot();
+    receiver.state.lock().unwrap().fixed_rel_time = Some(old);
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute","target_seconds":18,
+            "playback_generation":before["playback_generation"]}),
+    )
+    .unwrap();
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let shown = host.wait(|s| {
+        s["cast"]["generation"] != before["cast"]["generation"]
+            && s["media_output"]["status"] == "streaming"
+            && trace.report().diagnostics()["cast"]["output"]["last_polls"]
+                .as_array()
+                .and_then(|polls| polls.last())
+                .is_some_and(|p| {
+                    if baseline {
+                        p["position_error"] == "invalid_time"
+                    } else {
+                        p["receiver_position_s"] == (18 + old) as f64
+                    }
+                })
+    });
+    assert!((18.0..=21.0).contains(&shown["cast"]["position"].as_f64().unwrap()));
+    (host, receiver, shown)
+}
+
+fn dps_tail_decision(baseline: bool) -> (f64, Value) {
+    // A stale 25s plus the new 18s origin is exactly the 43s song end.
+    let (host, receiver, shown) = dps_stale_seek(25, baseline);
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    let report = trace.report();
+    let output = &report.diagnostics()["cast"]["output"];
+    let poll = output["last_polls"].as_array().unwrap().last().unwrap();
+    assert!(poll["end_duration_source"].is_null());
+    assert!(poll["position_advanced"].is_null());
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.state = "STOPPED";
+        r.position = 0;
+    }
+    let stopped = host.wait(|s| {
+        assert_eq!(s["current_item"]["id"], "song-one");
+        assert_eq!(s["playback_generation"], shown["playback_generation"]);
+        s["cast"]["error_code"] == "cast_transport_stopped"
+    });
+    let report = trace.report();
+    let output = &report.diagnostics()["cast"]["output"];
+    let check = output["end_attempts"].as_array().unwrap().last().unwrap();
+    assert_eq!(check["accepted"], false);
+    assert_eq!(check["frozen_samples"], 0);
+    (
+        shown["cast"]["position"].as_f64().unwrap(),
+        json!([
+            check["rejection"],
+            check["frozen_samples"],
+            stopped["current_item"]["id"]
+        ]),
+    )
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_stale_seek_tail_stop_cannot_advance() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    dps_tail_decision(false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_salvaged_clock_matches_invalid_time_host_decisions() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (old_position, old_decision) = dps_tail_decision(true);
+    let (position, decision) = dps_tail_decision(false);
+    // Separate HTTP connections can open a fraction of a second apart.
+    assert!(
+        (position - old_position).abs() <= 1.0,
+        "{position} vs {old_position}"
+    );
+    assert_eq!(decision, old_decision);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_stale_seek_pause_and_loss_keep_new_origin() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver, _) = dps_stale_seek(7, false);
+    let paused = host.command("pause");
+    assert!((18.0..=21.0).contains(&paused["cast"]["position"].as_f64().unwrap()));
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    let lost = host.wait(|s| s["cast"]["auto_reconnect"]["attempt"] == 1);
+    assert_eq!(
+        lost["cast"]["resume"]["position"],
+        paused["cast"]["position"]
+    );
+    assert_eq!(lost["cast"]["resume"]["is_paused"], true);
+    assert_eq!(lost["player_control_command"]["play_intent"], false);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_missing_position_during_playback_uses_transport_reply() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_start(60, false);
+    // Keep playing for eight seconds while position requests hang. The
+    // second PLAYING is followed by disconnection during its paired read.
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    for second in 1..=8 {
+        receiver.state.lock().unwrap().position = second;
+        thread::sleep(Duration::from_secs(1));
+    }
+    let reads = count(&receiver, "GetPositionInfo");
+    receiver.state.lock().unwrap().hang_on = Some("GetPositionInfo");
+    thread::sleep(Duration::from_secs(8));
+    assert!(count(&receiver, "GetPositionInfo") >= reads + 2);
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.offline = true;
+        r.cut_pull = true;
+    }
+    assert_playing_loss(&host, 11.0..=17.0);
+    assert_handback_source(&trace, "estimate");
+}
+
+fn dps_replacement_loss(seek: Option<u64>) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    // All three targets are exact keyframes in the long fixture.
+    let before = dps_reading(&host, &receiver, 14);
+    // DpsPlayer reported the old 7s before resetting to zero on a live
+    // seek. Simulate that race with no TrackURI to identify the old stream.
+    receiver.state.lock().unwrap().fixed_rel_time = Some(7);
+    let origin = if let Some(target) = seek {
+        host.post(
+            "/api/cast/command",
+            json!({"action":"seek-absolute", "target_seconds":target,
+                "playback_generation":before["playback_generation"]}),
+        )
+        .unwrap();
+        target as f64
+    } else {
+        let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+        diagnostic_fixture::fail_accept(&uri);
+        assert_playing_loss(&host, 14.0..=14.0);
+        14.0
+    };
+    host.wait(|s| {
+        s["cast"]["generation"] != before["cast"]["generation"]
+            && s["cast"]["auto_reconnect"].is_null()
+            && s["media_output"]["status"] == "streaming"
+    });
+    // A reconnect creates a new trace. Check the raw observation so a
+    // missing poll cannot accidentally satisfy the handback assertion.
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    host.wait(|_| {
+        trace.report().diagnostics()["cast"]["output"]["last_polls"]
+            .as_array()
+            .is_some_and(|polls| {
+                polls
+                    .iter()
+                    .any(|p| p["receiver_position_s"] == origin + 7.0)
+            })
+    });
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, origin..=origin);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_seek_loss_ignores_previous_stream_time() {
+    dps_replacement_loss(Some(18));
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_backward_seek_ignores_previous_stream_time() {
+    dps_replacement_loss(Some(6));
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_reconnect_ignores_previous_stream_time() {
+    dps_replacement_loss(None);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_seek_loss() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    lose_live_after_seek_before_poll(&host, &receiver, 20.0);
+}
+
+#[test]
+#[ignore = "real live delivery and DpsPlayer SOAP fixture"]
+fn live_dps_closed_window_keeps_last_position() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (host, receiver) = dps_live();
+    // Closing the window leaves SOAP reporting PLAYING at the same second.
+    let reads = count(&receiver, "GetPositionInfo");
+    receiver.state.lock().unwrap().cut_pull = true;
+    host.wait(|s| {
+        assert_eq!(s["current_item"]["id"], "song-one");
+        count(&receiver, "GetPositionInfo") >= reads + 2
+    });
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, 13.0..=13.0);
+}
+
+#[test]
+#[ignore = "real live delivery after a seek with no monitor reply"]
+fn live_loss_before_first_poll_after_seek_uses_new_origin() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    host.connect(receiver.renderer());
+    lose_live_after_seek_before_poll(&host, &receiver, 18.0);
+}
+
+#[test]
+#[ignore = "real live delivery and receiver silence through the recovery window"]
+fn live_silent_receiver_after_seek_hands_back_at_new_origin() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(30);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    host.connect(receiver.renderer());
+    let trace = with_app(|app| Ok(app.native().cast.trace.clone().unwrap())).unwrap();
+    seek_live_without_monitor_reply(&host, &receiver, 18.0);
+    // Keep the media listener up and accept SOAP requests without answering.
+    receiver.state.lock().unwrap().hang = true;
+    assert_playing_loss(&host, 18.0..=18.0);
+    assert_eq!(
+        trace.last_end().unwrap().end_mechanism,
+        Some("receiver_silent")
+    );
+}
+
+fn seek_live_without_monitor_reply(host: &Host, receiver: &Receiver, target: f64) -> String {
+    let before = host.snapshot();
+    // Let the new Play and HTTP reader start, but withhold every monitor reply.
+    let old_uri = {
+        let mut r = receiver.state.lock().unwrap();
+        r.hang_on = Some("GetTransportInfo");
+        r.uri.clone().unwrap()
+    };
+    host.post(
+        "/api/cast/command",
+        json!({"action":"seek-absolute", "target_seconds":target,
+            "playback_generation":before["playback_generation"]}),
+    )
+    .unwrap();
+    host.wait(|s| {
+        s["cast"]["generation"] != before["cast"]["generation"]
+            && s["media_output"]["status"] == "streaming"
+    });
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    assert_ne!(uri, old_uri);
+    uri
+}
+
+fn lose_live_after_seek_before_poll(host: &Host, receiver: &Receiver, target: f64) {
+    let uri = seek_live_without_monitor_reply(host, receiver, target);
+    // Model a display ahead of the exact keyframe without racing a timeout.
+    // Only a receiver observation could move the handback past the origin.
+    with_app(|app| {
+        let cast = &mut app.native().cast;
+        assert!(cast.handback_position.is_none());
+        cast.position = target + 3.0;
+        diagnostic_fixture::fail_accept(&uri);
+        Ok(())
+    })
+    .unwrap();
+    assert_playing_loss(host, target..=target);
+}
+
+#[test]
+#[ignore = "real file delivery after the receiver stops reporting RelTime"]
+fn file_loss_uses_last_receiver_position_after_clock_disappears() {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(60);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    host.connect_file(receiver.renderer());
+    receiver.state.lock().unwrap().position = 12;
+    host.wait(|s| s["cast"]["position"] == 12.0);
+    let uri = {
+        let mut r = receiver.state.lock().unwrap();
+        r.no_position = true;
+        r.uri.clone().unwrap()
+    };
+    // One more PLAYING reply at the two-second poll interval confirms
+    // about 14s. Neither the old 12s sample nor a second interval counts.
+    host.wait(|s| s["cast"]["position"].as_f64().is_some_and(|p| p > 13.0));
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, 13.5..=14.75);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MonitorLoss {
+    PositionTimeoutListenerClosed,
+    PositionTimeoutReceiverOffline,
+    UnsupportedListenerClosed,
+    UnsupportedReceiverOffline,
+}
+
+fn loss_with_limited_monitoring(file: bool, loss: MonitorLoss) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(60);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.pull_timeout = Some(Duration::from_secs(60));
+        if matches!(
+            loss,
+            MonitorLoss::PositionTimeoutListenerClosed
+                | MonitorLoss::PositionTimeoutReceiverOffline
+        ) {
+            r.hang_on = Some("GetPositionInfo");
+        } else {
+            r.unsupported = true;
+        }
+    }
+    if file {
+        host.connect_file(receiver.renderer());
+    } else {
+        host.connect(receiver.renderer());
+    }
+    // Measure playback from the receiver's Play, independently of the Host
+    // display and HTTP buffering.
+    let played_at = receiver.state.lock().unwrap().played_at.unwrap();
+    let shown = host.wait(|_| played_at.elapsed() >= Duration::from_secs(12));
+    if loss == MonitorLoss::PositionTimeoutReceiverOffline {
+        // Cut the connection just after PLAYING, while its paired read is
+        // hanging. The entire remaining timeout must not count as playback.
+        let reads = count(&receiver, "GetPositionInfo");
+        host.wait(|_| count(&receiver, "GetPositionInfo") > reads);
+    }
+    let at_loss = {
+        let mut r = receiver.state.lock().unwrap();
+        let at_loss = played_at.elapsed().as_secs_f64();
+        if matches!(
+            loss,
+            MonitorLoss::UnsupportedReceiverOffline | MonitorLoss::PositionTimeoutReceiverOffline
+        ) {
+            r.offline = true;
+            r.cut_pull = true;
+        } else {
+            diagnostic_fixture::fail_accept(r.uri.as_ref().unwrap());
+        }
+        at_loss
+    };
+    assert_eq!(
+        shown["cast"]["effective_mode"],
+        if file { "file" } else { "live" }
+    );
+    // Even a local listener failure can fall between unsupported probes.
+    // Keep the last reply in both cases: replay at most one backoff (8s)
+    // or one hanging poll (4s), plus 1s. Never skip more than 1s.
+    let repeat = match loss {
+        MonitorLoss::UnsupportedListenerClosed | MonitorLoss::UnsupportedReceiverOffline => 9.0,
+        MonitorLoss::PositionTimeoutListenerClosed
+        | MonitorLoss::PositionTimeoutReceiverOffline => 5.0,
+    };
+    assert_playing_loss(&host, at_loss - repeat..=at_loss + 1.0);
+}
+
+#[test]
+#[ignore = "real file delivery with unanswered position reads"]
+fn file_loss_during_position_timeout_keeps_playing_reply() {
+    loss_with_limited_monitoring(true, MonitorLoss::PositionTimeoutListenerClosed);
+}
+
+#[test]
+#[ignore = "real live delivery with unanswered position reads"]
+fn live_loss_during_position_timeout_keeps_playing_reply() {
+    loss_with_limited_monitoring(false, MonitorLoss::PositionTimeoutListenerClosed);
+}
+
+#[test]
+#[ignore = "real file delivery with unanswered position reads and receiver offline"]
+fn file_loss_during_position_timeout_receiver_offline() {
+    loss_with_limited_monitoring(true, MonitorLoss::PositionTimeoutReceiverOffline);
+}
+
+#[test]
+#[ignore = "real live delivery with unanswered position reads and receiver offline"]
+fn live_loss_during_position_timeout_receiver_offline() {
+    loss_with_limited_monitoring(false, MonitorLoss::PositionTimeoutReceiverOffline);
+}
+
+#[test]
+#[ignore = "real file delivery with unsupported monitor actions"]
+fn file_loss_during_monitor_backoff_keeps_last_reply() {
+    loss_with_limited_monitoring(true, MonitorLoss::UnsupportedListenerClosed);
+}
+
+#[test]
+#[ignore = "real live delivery with unsupported monitor actions"]
+fn live_loss_during_monitor_backoff_keeps_last_reply() {
+    loss_with_limited_monitoring(false, MonitorLoss::UnsupportedListenerClosed);
+}
+
+#[test]
+#[ignore = "real file delivery with unsupported monitors and receiver offline"]
+fn file_loss_during_monitor_backoff_receiver_offline() {
+    loss_with_limited_monitoring(true, MonitorLoss::UnsupportedReceiverOffline);
+}
+
+#[test]
+#[ignore = "real live delivery with unsupported monitors and receiver offline"]
+fn live_loss_during_monitor_backoff_receiver_offline() {
+    loss_with_limited_monitoring(false, MonitorLoss::UnsupportedReceiverOffline);
+}
+
+fn file_loss_after_seek(expected: f64, seek: impl FnOnce(&Host, &Receiver)) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(60);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    host.connect_file(receiver.renderer());
+    receiver.state.lock().unwrap().position = 12;
+    host.wait(|s| s["cast"]["position"] == 12.0);
+    seek(&host, &receiver);
+    let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+    diagnostic_fixture::fail_accept(&uri);
+    assert_playing_loss(&host, expected..=expected);
+}
+
+#[test]
+#[ignore = "real file delivery after a remote seek while paused"]
+fn file_loss_after_play_keeps_remote_paused_seek() {
+    file_loss_after_seek(40.0, |host, receiver| {
+        assert_eq!(host.command("pause")["cast"]["is_paused"], true);
+        receiver.state.lock().unwrap().position = 40;
+        host.wait(|s| s["cast"]["position"] == 40.0);
+        receiver.state.lock().unwrap().hang_on = Some("GetTransportInfo");
+        assert_eq!(host.command("play")["cast"]["is_paused"], false);
+    });
+}
+
+#[test]
+#[ignore = "real file delivery after an accepted seek"]
+fn file_loss_after_seek_before_poll_keeps_target() {
+    file_loss_after_seek(20.0, |host, receiver| {
+        receiver.state.lock().unwrap().hang_on = Some("GetTransportInfo");
+        host.post(
+            "/api/cast/command",
+            json!({"action":"seek-absolute","target_seconds":20,
+                "playback_generation":host.snapshot()["playback_generation"]}),
+        )
+        .unwrap();
+        host.wait(|s| s["cast"]["position"] == 20.0 && s["cast"]["busy"] == false);
+    });
+}
+
+#[test]
+#[ignore = "real endpoint loss with a reserved Seek handback"]
+fn file_loss_during_seek_check_preserves_original_handback() {
+    file_loss_after_seek(12.0, |host, receiver| {
+        // Inject the reservation while an output still exists so the
+        // failure path sees both a saved point and a competing observation.
+        with_app(|app| {
+            worker::begin_seek_check(&mut app.native().cast, 0.0);
+            Ok(())
+        })
+        .unwrap();
+        receiver.state.lock().unwrap().position = 3;
+        host.wait(|s| s["cast"]["position"] == 3.0);
+    });
+}
+
+fn clockless_loss(file: bool, receiver_offline: bool) {
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let host = Host::with_duration(60);
+    host.use_long_media();
+    let receiver = Receiver::new();
+    {
+        let mut r = receiver.state.lock().unwrap();
+        r.no_position = true;
+        r.pull_timeout = Some(Duration::from_secs(60));
+    }
+    if file {
+        host.connect_file(receiver.renderer());
+    } else {
+        host.connect(receiver.renderer());
+    }
+    // Poll at startup and every two seconds. HTTP alone can move the
+    // live display, so wait for the seventh reply as well as the clock.
+    let shown = host.wait(|s| {
+        s["cast"]["position"].as_f64().is_some_and(|p| p >= 12.0)
+            && receiver
+                .state
+                .lock()
+                .unwrap()
+                .completed
+                .iter()
+                .filter(|a| *a == "GetPositionInfo")
+                .count()
+                >= 7
+    });
+    assert_eq!(
+        shown["cast"]["effective_mode"],
+        if file { "file" } else { "live" }
+    );
+    if receiver_offline {
+        let mut r = receiver.state.lock().unwrap();
+        r.offline = true;
+        r.cut_pull = true;
+    } else {
+        let uri = receiver.state.lock().unwrap().uri.clone().unwrap();
+        diagnostic_fixture::fail_accept(&uri);
+    }
+    assert_playing_loss(&host, 11.5..=13.0);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn clockless_file_loss_keeps_playing_progress() {
+    clockless_loss(true, false);
+}
+
+#[test]
+#[ignore = "real cast companion and loopback listener"]
+fn clockless_live_loss_keeps_playing_progress() {
+    clockless_loss(false, false);
+}
+
+#[test]
+#[ignore = "real live delivery with both SOAP and HTTP lost"]
+fn clockless_live_receiver_offline_keeps_playing_progress() {
+    clockless_loss(false, true);
+}
+
 #[test]
 #[ignore = "real cast companion and loopback listener"]
 fn live_pause_rebinds_without_play() {
