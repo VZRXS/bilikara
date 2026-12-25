@@ -95,24 +95,40 @@ pub fn plan_cache_window(request: CachePlanRequest) -> Result<CachePlan, CachePl
     })
 }
 
-/// Window preemption circuit breaker: at most this many real cancellations of
-/// one running attempt for the same front item within the window.
-pub const PREEMPTION_LIMIT: usize = 3;
-pub const PREEMPTION_WINDOW_MS: u64 = 60_000;
+/// Where the download of the current song goes when it has to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurrentDownload {
+    /// The ordinary worker is free and takes the first song of the order.
+    InOrder,
+    /// Beside the running download, which goes on.
+    Beside,
+    /// Two run already: the ordinary or the second one makes room.
+    InsteadOfOrdinary,
+    InsteadOfSecond,
+}
 
-/// Pure breaker decision. `recent_ms` holds the times (milliseconds on any
-/// monotonic clock) at which the same running attempt was actually cancelled
-/// for the same front item. Returns the entries still inside the window and
-/// whether one more preemption is admitted. The caller records `now_ms` only
-/// after a cancellation really happened.
-pub fn preemption_breaker(recent_ms: &[u64], now_ms: u64) -> (Vec<u64>, bool) {
-    let kept: Vec<u64> = recent_ms
-        .iter()
-        .copied()
-        .filter(|at| *at <= now_ms && now_ms - at < PREEMPTION_WINDOW_MS)
-        .collect();
-    let admitted = kept.len() < PREEMPTION_LIMIT;
-    (kept, admitted)
+/// A running download goes on when the order changes, and the current song
+/// starts at once beside it. More than two never share the line: of two the
+/// one that is played later, or has left the order, makes room.
+pub fn place_current_download(
+    order: &[String],
+    ordinary: Option<&str>,
+    second: Option<&str>,
+) -> CurrentDownload {
+    let place = |id: &str| {
+        order
+            .iter()
+            .position(|item| item == id)
+            .unwrap_or(usize::MAX)
+    };
+    match (ordinary, second) {
+        (None, _) => CurrentDownload::InOrder,
+        (Some(_), None) => CurrentDownload::Beside,
+        (Some(ordinary), Some(second)) if place(ordinary) > place(second) => {
+            CurrentDownload::InsteadOfOrdinary
+        }
+        _ => CurrentDownload::InsteadOfSecond,
+    }
 }
 
 fn validate_request(request: &CachePlanRequest) -> Result<(), CachePlanError> {
@@ -493,19 +509,28 @@ mod tests {
     }
 
     #[test]
-    fn the_breaker_admits_until_the_limit_and_recovers_after_the_window() {
-        assert_eq!(preemption_breaker(&[], 0), (vec![], true));
-        let recent = [1_000, 2_000];
-        assert_eq!(preemption_breaker(&recent, 3_000), (recent.to_vec(), true));
-        let full = [1_000, 2_000, 3_000];
-        assert_eq!(preemption_breaker(&full, 4_000), (full.to_vec(), false));
-        // At the window edge the oldest entry expires and one more is admitted.
+    fn the_current_song_starts_beside_a_running_download_and_never_as_a_third() {
+        let order: Vec<String> = ["current", "next", "later"].map(String::from).to_vec();
+        let place = |ordinary, second| place_current_download(&order, ordinary, second);
+        assert_eq!(place(None, None), CurrentDownload::InOrder);
+        assert_eq!(place(None, Some("next")), CurrentDownload::InOrder);
+        assert_eq!(place(Some("next"), None), CurrentDownload::Beside);
         assert_eq!(
-            preemption_breaker(&full, 1_000 + PREEMPTION_WINDOW_MS),
-            (vec![2_000, 3_000], true)
+            place(Some("later"), Some("next")),
+            CurrentDownload::InsteadOfOrdinary
         );
-        assert!(!preemption_breaker(&full, 1_000 + PREEMPTION_WINDOW_MS - 1).1);
-        // Entries from a later clock reading than now are not trusted.
-        assert_eq!(preemption_breaker(&[9_000], 5_000), (vec![], true));
+        assert_eq!(
+            place(Some("next"), Some("later")),
+            CurrentDownload::InsteadOfSecond
+        );
+        // A song that left the order goes before one that is still played.
+        assert_eq!(
+            place(Some("gone"), Some("later")),
+            CurrentDownload::InsteadOfOrdinary
+        );
+        assert_eq!(
+            place(Some("gone"), Some("gone too")),
+            CurrentDownload::InsteadOfSecond
+        );
     }
 }

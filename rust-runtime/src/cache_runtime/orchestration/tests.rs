@@ -656,56 +656,6 @@ fn an_explicit_retry_orders_the_failed_item_in_the_same_round() {
         "B yields to the retried A in the same round"
     );
     assert!(f.state.jobs["b"].generation > running.generation);
-    // The Source user retry entry marks this attempt as explicit, so it also
-    // passes a tripped preemption breaker.
-    let generation = f.state.jobs["a"].generation;
-    assert!(
-        f.state
-            .manual_retries
-            .contains(&("a".to_owned(), generation))
-    );
-    assert!(!f.state.manual_retries.iter().any(|(id, _)| id == "b"));
-}
-
-// The Source Host has no Runtime sync: its own actions drop the retry mark
-// once the retried attempt finished, so repeated retries do not accumulate.
-#[test]
-fn source_actions_drop_the_retry_mark_of_a_finished_attempt() {
-    let mut f = Fixture::new();
-    let a = f.add("a");
-    f.add("b");
-    f.run(Action::Reconcile).unwrap();
-    f.flush();
-    for round in 0..2 {
-        let failed = f.activate("a");
-        settle_job_locked(
-            &mut f.state,
-            &failed,
-            JobOutcome::Failed(CacheRuntimeError::new("fixture", "failed")),
-        );
-        f.run(Action::Wake).unwrap();
-        f.flush();
-        f.run(Action::Retry {
-            item_id: "a".into(),
-            incarnation: a.item_incarnation_id.clone(),
-            force: false,
-        })
-        .unwrap();
-        let generation = f.state.jobs["a"].generation;
-        assert_eq!(
-            f.state.manual_retries.iter().collect::<Vec<_>>(),
-            [&("a".to_owned(), generation)],
-            "round {round}: only the live attempt is marked"
-        );
-    }
-    let failed = f.activate("a");
-    settle_job_locked(
-        &mut f.state,
-        &failed,
-        JobOutcome::Failed(CacheRuntimeError::new("fixture", "failed")),
-    );
-    f.run(Action::Wake).unwrap();
-    assert!(f.state.manual_retries.is_empty());
 }
 
 // A forced retry of the failed current item A runs on the urgent worker;
@@ -752,26 +702,6 @@ fn a_forced_retry_of_the_failed_current_item_does_not_cancel_the_running_downloa
         assert!(f.state.normal_queue.iter().any(|id| id == "c"));
         f.run(Action::Reconcile).unwrap();
     }
-}
-
-// The Native Host user retry entry marks its attempt as an explicit retry, the
-// only kind that passes the window preemption breaker.
-#[cfg(feature = "native-host")]
-#[test]
-fn the_native_user_retry_entry_marks_an_explicit_retry() {
-    let mut f = Fixture::new();
-    f.add("a");
-    f.add("b");
-    f.run(Action::Reconcile).unwrap();
-    let job = f.state.jobs["b"].spec.clone();
-    retry_native_host_locked(&mut f.app, &mut f.state, job, false).unwrap();
-    let generation = f.state.jobs["b"].generation;
-    assert!(
-        f.state
-            .manual_retries
-            .contains(&("b".to_owned(), generation))
-    );
-    assert!(!f.state.manual_retries.iter().any(|(id, _)| id == "a"));
 }
 
 #[test]

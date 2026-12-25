@@ -774,9 +774,6 @@ impl Orchestration {
         reuse: &Reuse,
     ) -> Result<Value, CacheRuntimeError> {
         check_owner(app, owner, facts)?;
-        // The Source Host applies actions without a Runtime sync; drop retry
-        // marks of attempts that already finished here too.
-        retain_live_manual_retries(state);
         if self.owner != owner {
             if !self.owner.is_empty() && (!state.jobs.is_empty() || !state.active.is_empty()) {
                 return Err(CacheRuntimeError::new(
@@ -941,14 +938,6 @@ impl Orchestration {
         };
         let mut plan = build_plan(&self.replacements)?;
         let mut manual_urgent = None;
-        let manual_retry_key = match &action {
-            Action::Retry {
-                item_id,
-                incarnation,
-                ..
-            } => Some((item_id.clone(), incarnation.clone())),
-            _ => None,
-        };
         if let Action::Retry {
             item_id,
             incarnation,
@@ -1209,18 +1198,9 @@ impl Orchestration {
                         })
                 })
                 .map(|old| old.reservation.clone());
-            let attempt = CacheRuntime::submit_locked(
-                state,
-                job,
-                priority,
-                replace || preempt,
-                |id, inc| reserve(app, id, inc),
-            )?;
-            if manual_retry_key.as_ref() == Some(&key) {
-                state
-                    .manual_retries
-                    .insert((item.id.clone(), attempt.generation));
-            }
+            CacheRuntime::submit_locked(state, job, priority, replace || preempt, |id, inc| {
+                reserve(app, id, inc)
+            })?;
             if let Some(reservation) = superseded {
                 app.settle_artifact_reservation(&reservation);
             }
@@ -1339,11 +1319,6 @@ fn retry_native_host_locked(
         true,
         |id, incarnation| reserve(app, id, incarnation),
     )?;
-    // An explicit user retry may make the running download yield even after
-    // the preemption breaker tripped for that pair (see preempt_locked).
-    state
-        .manual_retries
-        .insert((id.clone(), attempt.generation));
     if force && !urgent {
         state.manual_front = Some((id, attempt.generation));
     }

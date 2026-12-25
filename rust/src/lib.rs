@@ -53,8 +53,8 @@ pub use av_delay::{
     AvDelayAction, AvDelayDecision, AvDelayState, MAX_AV_DELAY_MS, decide_av_delay,
 };
 pub use cache_planning::{
-    CacheItem, CachePlan, CachePlanError, CachePlanRequest, PREEMPTION_LIMIT, PREEMPTION_WINDOW_MS,
-    plan_cache_window, preemption_breaker,
+    CacheItem, CachePlan, CachePlanError, CachePlanRequest, CurrentDownload,
+    place_current_download, plan_cache_window,
 };
 pub use download_candidate_planning::{
     PlannedUpdateCandidate, UpdateCandidateInput, UpdateCandidateRoute, UpdateCandidateSource,

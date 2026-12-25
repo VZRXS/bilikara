@@ -11,9 +11,9 @@ use crate::media_backend::{
     ExpectedMediaKind, MediaNormalizeRequest, MediaProbe, cached_audio_requires_refresh,
 };
 use bilikara_rust::{
-    AudioStreamDescriptor, AudioStreamSelection, AudioStreamSelectionRequest, PREEMPTION_LIMIT,
-    PREEMPTION_WINDOW_MS, QualityPolicyRequest, VideoCodec, VideoStreamDescriptor,
-    VideoStreamSelection, VideoStreamSelectionRequest, decide_quality_policy, preemption_breaker,
+    AudioStreamDescriptor, AudioStreamSelection, AudioStreamSelectionRequest, CurrentDownload,
+    QualityPolicyRequest, VideoCodec, VideoStreamDescriptor, VideoStreamSelection,
+    VideoStreamSelectionRequest, decide_quality_policy, place_current_download,
     select_audio_stream, select_video_stream,
 };
 use serde::{Deserialize, Serialize};
@@ -175,8 +175,9 @@ pub enum CacheRuntimeCommand {
         jobs: Vec<CacheJobSpec>,
         #[serde(default)]
         ordered_ids: Vec<String>,
+        /// The song that plays now; without files it is fetched at once.
         #[serde(default)]
-        preempt_item_id: String,
+        current_item_id: String,
     },
     Submit {
         job: CacheJobSpec,
@@ -275,8 +276,6 @@ struct CompletedJob {
     result: CacheReadyResult,
 }
 
-type BreakerKey = (String, String, String, String);
-
 #[derive(Default)]
 struct RuntimeState {
     stopping: bool,
@@ -289,19 +288,14 @@ struct RuntimeState {
     queued_priorities: HashMap<String, CacheJobPriority>,
     active: HashMap<String, ActiveJob>,
     primary_active_item_id: Option<String>,
+    urgent_active_item_id: Option<String>,
+    // While this song has the second lane, the ordinary worker starts nothing new.
+    current_item_id: String,
     manual_front: Option<(String, u64)>,
     cancel_reasons: HashMap<(String, u64), String>,
     completed: HashMap<String, CompletedJob>,
     terminal_events: HashMap<String, RuntimeEvent>,
     events: VecDeque<RuntimeEvent>,
-    // Breaker records keyed by (runner item, runner incarnation, front item,
-    // front incarnation); pruned on every sync against the current items.
-    preempt_history: HashMap<BreakerKey, Vec<u64>>,
-    preempt_suppressed: HashSet<BreakerKey>,
-    // Attempts (item, generation) submitted by an explicit user retry. Only
-    // these pass the preemption breaker; automatic replacements do not.
-    manual_retries: HashSet<(String, u64)>,
-    clock_origin: Option<Instant>,
 }
 
 struct SharedRuntime {
@@ -595,7 +589,7 @@ pub fn execute_cache_runtime(command: CacheRuntimeCommand) -> Result<Value, Cach
             retained_ids,
             jobs,
             ordered_ids,
-            preempt_item_id,
+            current_item_id,
         } => {
             let current: HashSet<String> = current_ids
                 .into_iter()
@@ -617,7 +611,7 @@ pub fn execute_cache_runtime(command: CacheRuntimeCommand) -> Result<Value, Cach
                 retained_ids,
                 jobs,
                 ordered_ids,
-                &preempt_item_id,
+                &current_item_id,
             )
         }
         CacheRuntimeCommand::Submit { job, priority } => {
@@ -1053,7 +1047,7 @@ impl CacheRuntime {
         retained_ids: Vec<String>,
         jobs: Vec<CacheJobSpec>,
         ordered_ids: Vec<String>,
-        preempt_item_id: &str,
+        current_item_id: &str,
     ) -> Result<Value, CacheRuntimeError> {
         validate_cache_root(cache_root)?;
         if jobs.len() > MAX_CACHE_JOBS {
@@ -1089,7 +1083,7 @@ impl CacheRuntime {
         let desired: HashSet<String> = jobs.iter().map(|job| job.item_id.clone()).collect();
         {
             let mut state = lock_state(&self.shared);
-            prune_preemption_records_locked(&mut state, &current_item_incarnations);
+            state.current_item_id = current_item_id.trim().to_owned();
             let mut eviction_tokens = HashMap::new();
             for item_id in current.difference(&retained) {
                 if !state.active.contains_key(item_id) && !state.jobs.contains_key(item_id) {
@@ -1186,21 +1180,6 @@ impl CacheRuntime {
 
         let mut generations = serde_json::Map::new();
         let mut cache_attempt_tokens = serde_json::Map::new();
-        let preempt_item_id = preempt_item_id.trim();
-        let priority_title = ordered_ids
-            .first()
-            .and_then(|id| jobs.iter().find(|job| &job.item_id == id))
-            .map(|job| job.display_title.clone())
-            .unwrap_or_default();
-        // Specs needed by the preemption pass after admission.
-        let preempt_target = jobs
-            .iter()
-            .find(|job| !preempt_item_id.is_empty() && job.item_id == preempt_item_id)
-            .cloned();
-        let front = ordered_ids
-            .first()
-            .and_then(|id| jobs.iter().find(|job| &job.item_id == id))
-            .map(|job| (job.item_id.clone(), job.item_incarnation_id.clone()));
         for job in jobs {
             if existing_artifacts_ready(&job) {
                 continue;
@@ -1231,29 +1210,7 @@ impl CacheRuntime {
             generations.insert(job.item_id.clone(), json!(attempt.generation));
             cache_attempt_tokens.insert(job.item_id, json!(attempt.cache_attempt_token));
         }
-        if let (Some(target), Some((front_id, front_incarnation))) = (preempt_target, front)
-            && front_id != target.item_id
-        {
-            let mut state = lock_state(&self.shared);
-            let suppressed = self.preempt_locked(
-                &mut state,
-                &target,
-                (&front_id, &front_incarnation),
-                &priority_title,
-                (&mut generations, &mut cache_attempt_tokens),
-            )?;
-            drop(state);
-            if suppressed {
-                append_log(
-                    &target.log_file,
-                    &format!(
-                        "preemption suppressed: cancelled {PREEMPTION_LIMIT} times within {} s; keep downloading",
-                        PREEMPTION_WINDOW_MS / 1000
-                    ),
-                );
-            }
-            self.shared.wake.notify_all();
-        }
+        self.start_current(&ordered_ids, &mut generations, &mut cache_attempt_tokens)?;
         self.reorder(&ordered_ids);
         Ok(json!({
             "generations": generations,
@@ -1262,115 +1219,73 @@ impl CacheRuntime {
         }))
     }
 
-    // Window preemption, after this sync's admissions and under the same lock
-    // as the replacement. The running download yields only when it is still
-    // the planned target (the primary normal attempt of this incarnation, not
-    // already cancelled) and the front item has a queued job of the planned
-    // incarnation that is waiting to run. A failed, missing, finished but not
-    // yet projected, or already running front item never takes over, so the
-    // running download is not cancelled for nothing.
-    //
-    // Breaker: real cancellations are counted per (runner, runner incarnation,
-    // front item, front incarnation); every sync drops records whose runner or
-    // front no longer matches the current items. Only an attempt submitted by
-    // an explicit user retry passes it. Returns true when the preemption is
-    // suppressed for the first time (log once).
-    fn preempt_locked(
+    // Runs after this sync's admissions. Only a job that still waits in line
+    // moves: a failed, finished or running song changes nothing, so each change
+    // of the current song makes at most one download give way.
+    fn start_current(
         &self,
-        state: &mut RuntimeState,
-        target: &CacheJobSpec,
-        (front_id, front_incarnation): (&str, &str),
-        priority_title: &str,
-        (generations, cache_attempt_tokens): (
-            &mut serde_json::Map<String, Value>,
-            &mut serde_json::Map<String, Value>,
-        ),
-    ) -> Result<bool, CacheRuntimeError> {
-        let now_ms = {
-            let origin = *state.clock_origin.get_or_insert_with(Instant::now);
-            u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
-        };
-        let manual = state.manual_front.as_ref().is_some_and(|(id, generation)| {
-            id == &target.item_id
-                && state.jobs.get(id).is_some_and(|queued| {
-                    queued.generation == *generation
-                        && queued.spec.item_incarnation_id == target.item_incarnation_id
-                })
-        });
-        let runner_generation = state
-            .active
-            .get(&target.item_id)
-            .filter(|active| {
-                !active.urgent
-                    && !active.cancel.load(Ordering::Acquire)
-                    && active.reservation.item_incarnation_id == target.item_incarnation_id
-            })
-            .map(|active| active.generation)
-            .filter(|_| state.primary_active_item_id.as_deref() == Some(target.item_id.as_str()));
-        // The front item must wait for the primary worker that runs this
-        // download: an urgent or supplement job has its own worker, so
-        // cancelling the running download would not help it start.
-        let front_generation = state
-            .jobs
-            .get(front_id)
-            .filter(|queued| queued.spec.item_incarnation_id == front_incarnation)
-            .map(|queued| queued.generation)
-            .filter(|_| {
-                !state.active.contains_key(front_id)
-                    && state.normal_queue.iter().any(|queued| queued == front_id)
-            });
-        let front_waiting = front_generation.is_some();
-        let (Some(runner_generation), true, false) = (runner_generation, front_waiting, manual)
-        else {
-            return Ok(false);
-        };
-        // Only an explicit user retry of the front item passes the breaker.
-        let explicit = front_generation.is_some_and(|generation| {
-            state
-                .manual_retries
-                .contains(&(front_id.to_owned(), generation))
-        });
-        let key = (
-            target.item_id.clone(),
-            target.item_incarnation_id.clone(),
-            front_id.to_owned(),
-            front_incarnation.to_owned(),
-        );
-        let (mut kept, admitted) = preemption_breaker(
-            state
-                .preempt_history
-                .get(&key)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-            now_ms,
-        );
-        if !explicit && !admitted {
-            state.preempt_history.insert(key.clone(), kept);
-            return Ok(state.preempt_suppressed.insert(key));
+        order: &[String],
+        generations: &mut serde_json::Map<String, Value>,
+        cache_attempt_tokens: &mut serde_json::Map<String, Value>,
+    ) -> Result<(), CacheRuntimeError> {
+        let mut state = lock_state(&self.shared);
+        let state = &mut *state;
+        let current = state.current_item_id.clone();
+        // Former current songs that have not started go back in line.
+        for id in state.urgent_queue.clone() {
+            if id != current {
+                queue_locked(state, &id, CacheJobPriority::Normal);
+            }
         }
-        let attempt = Self::submit_locked(
-            state,
-            target.clone(),
-            CacheJobPriority::Normal,
-            true,
-            |id, incarnation| self.reserve_attempt(id, incarnation),
-        )?;
-        kept.push(now_ms);
-        state.preempt_history.insert(key.clone(), kept);
-        state.preempt_suppressed.remove(&key);
-        state.cancel_reasons.insert(
-            (target.item_id.clone(), runner_generation),
-            CANCEL_PREEMPTED.to_owned(),
-        );
-        Self::queued_message_locked(
-            state,
-            &target.item_id,
-            attempt.generation,
-            &format!("等待优先缓存: {priority_title}"),
-        );
-        generations.insert(target.item_id.clone(), json!(attempt.generation));
-        cache_attempt_tokens.insert(target.item_id.clone(), json!(attempt.cache_attempt_token));
-        Ok(false)
+        if !state.normal_queue.contains(&current) {
+            return Ok(());
+        }
+        let running = |id: &Option<String>| {
+            id.clone().filter(|id| {
+                state
+                    .active
+                    .get(id)
+                    .is_some_and(|active| !active.cancel.load(Ordering::Acquire))
+            })
+        };
+        let ordinary = running(&state.primary_active_item_id);
+        let second = running(&state.urgent_active_item_id);
+        let place = place_current_download(order, ordinary.as_deref(), second.as_deref());
+        let yields = match place {
+            CurrentDownload::InsteadOfOrdinary => ordinary,
+            CurrentDownload::InsteadOfSecond => second,
+            CurrentDownload::InOrder | CurrentDownload::Beside => None,
+        };
+        if let Some(previous) = yields.and_then(|id| state.jobs.get(&id).cloned()) {
+            let title = state.jobs[&current].spec.display_title.clone();
+            let id = previous.spec.item_id.clone();
+            let attempt = Self::submit_locked(
+                state,
+                previous.spec,
+                CacheJobPriority::Normal,
+                true,
+                |id, incarnation| self.reserve_attempt(id, incarnation),
+            )?;
+            state.cancel_reasons.insert(
+                (id.clone(), previous.generation),
+                CANCEL_PREEMPTED.to_owned(),
+            );
+            Self::queued_message_locked(
+                state,
+                &id,
+                attempt.generation,
+                &format!("等待优先缓存: {title}"),
+            );
+            generations.insert(id.clone(), json!(attempt.generation));
+            cache_attempt_tokens.insert(id, json!(attempt.cache_attempt_token));
+        }
+        if matches!(
+            place,
+            CurrentDownload::Beside | CurrentDownload::InsteadOfSecond
+        ) {
+            queue_locked(state, &current, CacheJobPriority::Urgent);
+        }
+        Ok(())
     }
 
     fn reorder(&self, ordered_ids: &[String]) {
@@ -1692,6 +1607,7 @@ fn worker_loop(shared: Arc<SharedRuntime>, kind: WorkerKind) {
                     return;
                 }
                 let item_id = match kind {
+                    WorkerKind::Primary if current_has_its_own_lane(&state) => None,
                     WorkerKind::Primary => state.normal_queue.pop_front(),
                     WorkerKind::Urgent => state.urgent_queue.pop_front(),
                     WorkerKind::Supplement => state.supplement_queue.pop_front(),
@@ -1732,8 +1648,10 @@ fn worker_loop(shared: Arc<SharedRuntime>, kind: WorkerKind) {
                         urgent: !matches!(kind, WorkerKind::Primary),
                     },
                 );
-                if matches!(kind, WorkerKind::Primary) {
-                    state.primary_active_item_id = Some(item_id.clone());
+                match kind {
+                    WorkerKind::Primary => state.primary_active_item_id = Some(item_id.clone()),
+                    WorkerKind::Urgent => state.urgent_active_item_id = Some(item_id.clone()),
+                    WorkerKind::Supplement => {}
                 }
                 let initial_tracks = initial_track_payloads(&job.spec).unwrap_or_default();
                 push_event_locked(
@@ -1755,41 +1673,11 @@ fn worker_loop(shared: Arc<SharedRuntime>, kind: WorkerKind) {
     }
 }
 
-// Breaker records and explicit-retry marks belong to specific item
-// incarnations and attempts. Drop those whose runner or front item left the
-// queue or changed incarnation, and retry marks whose attempt is gone.
-fn prune_preemption_records_locked(state: &mut RuntimeState, current: &HashMap<String, String>) {
-    let live =
-        |id: &str, incarnation: &str| current.get(id).is_some_and(|live| live == incarnation);
-    state.preempt_history.retain(
-        |(runner, runner_incarnation, front, front_incarnation), _| {
-            live(runner, runner_incarnation) && live(front, front_incarnation)
-        },
-    );
-    state
-        .preempt_suppressed
-        .retain(|(runner, runner_incarnation, front, front_incarnation)| {
-            live(runner, runner_incarnation) && live(front, front_incarnation)
-        });
-    retain_live_manual_retries(state);
-}
-
-// A retry mark lives only while its attempt is queued or running. The Runtime
-// sync and every Source orchestration action drop marks of finished attempts.
-fn retain_live_manual_retries(state: &mut RuntimeState) {
-    let RuntimeState {
-        manual_retries,
-        jobs,
-        active,
-        ..
-    } = state;
-    manual_retries.retain(|(id, generation)| {
-        jobs.get(id)
-            .is_some_and(|queued| queued.generation == *generation)
-            || active
-                .get(id)
-                .is_some_and(|running| running.generation == *generation)
-    });
+// The current song gets the whole line as soon as what already ran is done.
+fn current_has_its_own_lane(state: &RuntimeState) -> bool {
+    let id = &state.current_item_id;
+    !id.is_empty()
+        && (state.urgent_queue.contains(id) || state.urgent_active_item_id.as_ref() == Some(id))
 }
 
 // Cancellation reasons written to the per-item log come from this fixed set;
@@ -1838,6 +1726,11 @@ fn settle_job_locked(state: &mut RuntimeState, job: &QueuedJob, outcome: JobOutc
         && !state.active.contains_key(&job.spec.item_id)
     {
         state.primary_active_item_id = None;
+    }
+    if state.urgent_active_item_id.as_deref() == Some(job.spec.item_id.as_str())
+        && !state.active.contains_key(&job.spec.item_id)
+    {
+        state.urgent_active_item_id = None;
     }
     let current_generation = state
         .jobs
@@ -5135,10 +5028,9 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
 
     // The Host tick re-syncs after every cancellation. A failed current item
     // stays first in the window's order but never runs again (failure is
-    // terminal until an explicit retry), so preempting the next item for it
-    // must not restart that item on every sync.
+    // terminal until an explicit retry), so nothing restarts for it.
     #[test]
-    fn preemption_for_a_failed_front_item_does_not_restart_the_next_item() {
+    fn a_failed_current_song_does_not_restart_the_next_one() {
         let (root, runtime, failed, next) = thrash_fixture("preempt-failed-front");
         let incarnations = thrash_incarnations(&[&failed, &next]);
         let order = vec![failed.item_id.clone(), next.item_id.clone()];
@@ -5152,7 +5044,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
                     order.clone(),
                     vec![next.clone()],
                     order.clone(),
-                    &next.item_id,
+                    &failed.item_id,
                 )
                 .expect("sync cache window");
             generations.push(
@@ -5170,9 +5062,9 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
     }
 
     // Same, while AppState still shows the failed item as pending: the
-    // runtime's terminal failure keeps it from running, so it cannot preempt.
+    // runtime's terminal failure keeps it from running.
     #[test]
-    fn preemption_for_a_runtime_failed_front_item_does_not_restart_the_next_item() {
+    fn a_current_song_that_failed_in_the_runtime_does_not_restart_the_next_one() {
         let (root, runtime, failed, next) = thrash_fixture("preempt-terminal-front");
         {
             let mut state = lock_state(&runtime.shared);
@@ -5199,7 +5091,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
                     order.clone(),
                     vec![failed.clone(), next.clone()],
                     order.clone(),
-                    &next.item_id,
+                    &failed.item_id,
                 )
                 .expect("sync cache window");
             generations.push(
@@ -5236,12 +5128,9 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
 
     fn tick(runtime: &CacheRuntime, root: &Path, items: &[&TickItem], max_items: usize) -> Value {
         use bilikara_rust::{CacheItem, CachePlanRequest, plan_cache_window};
-        let snapshot = runtime.snapshot();
-        let active: Vec<String> =
-            serde_json::from_value(snapshot["active_item_ids"].clone()).unwrap_or_default();
-        let primary = snapshot["primary_active_item_id"]
-            .as_str()
-            .map(str::to_owned);
+        let running: Vec<String> =
+            serde_json::from_value(runtime.snapshot()["active_item_ids"].clone())
+                .unwrap_or_default();
         let plan = plan_cache_window(CachePlanRequest {
             items: items
                 .iter()
@@ -5255,14 +5144,18 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
                 .collect(),
             max_items,
             retention_limit: 3,
-            active_item_ids: active,
-            primary_active_item_id: primary,
+            active_item_ids: Vec::new(),
+            primary_active_item_id: None,
             urgent_item_ids: Vec::new(),
         })
         .expect("plan cache window");
         let jobs = items
             .iter()
-            .filter(|item| plan.desired_ids.contains(&item.job.item_id) && item.status != "failed")
+            .filter(|item| {
+                (plan.desired_ids.contains(&item.job.item_id)
+                    || running.contains(&item.job.item_id))
+                    && item.status != "failed"
+            })
             .map(|item| item.job.clone())
             .collect();
         runtime
@@ -5277,13 +5170,10 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
                         )
                     })
                     .collect(),
-                plan.retained_ids,
+                plan.retained_ids.into_iter().chain(running).collect(),
                 jobs,
                 plan.pending_order,
-                plan.preempt_ids
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or_default(),
+                &items[0].job.item_id,
             )
             .expect("sync cache window")
     }
@@ -5316,6 +5206,30 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             },
         );
         state.primary_active_item_id = Some(item_id);
+        (job, cancel)
+    }
+
+    // The second worker taking the job that waits for it.
+    fn claim_second(runtime: &CacheRuntime) -> (QueuedJob, Arc<AtomicBool>) {
+        let mut state = lock_state(&runtime.shared);
+        let item_id = state
+            .urgent_queue
+            .pop_front()
+            .expect("a job for the second lane");
+        let job = state.jobs.get(&item_id).cloned().expect("queued job spec");
+        state.queued_priorities.remove(&item_id);
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.active.insert(
+            item_id.clone(),
+            ActiveJob {
+                generation: job.generation,
+                cache_attempt_token: job.cache_attempt_token,
+                reservation: job.reservation.clone(),
+                cancel: Arc::clone(&cancel),
+                urgent: true,
+            },
+        );
+        state.urgent_active_item_id = Some(item_id);
         (job, cancel)
     }
 
@@ -5454,57 +5368,160 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
     }
 
     #[test]
-    fn a_single_download_is_never_preempted() {
+    fn a_single_download_goes_on() {
         running_download_survives_syncs("scenario-b", false, false);
     }
 
-    // A runnable item placed before the running download still takes the
-    // front once; the cancellation names the item it yielded to.
-    #[test]
-    fn a_runnable_front_item_preempts_once_with_the_preemption_reason() {
-        let root = publication_root("scenario-runnable-front");
+    fn numbered_runtime(label: &str) -> (PathBuf, CacheRuntime) {
+        let root = publication_root(label);
         fs::create_dir_all(&root).expect("create root");
-        let runtime = CacheRuntime::new_without_workers(Arc::new(|item_id, incarnation| {
-            Ok(reservation_for(98, item_id, incarnation))
+        // Every reservation gets a new token, so an equal token proves that a
+        // download was not started again.
+        let tokens = Arc::new(AtomicU64::new(102));
+        let runtime = CacheRuntime::new_without_workers(Arc::new(move |item_id, incarnation| {
+            Ok(reservation_for(
+                tokens.fetch_add(1, Ordering::Relaxed),
+                item_id,
+                incarnation,
+            ))
         }));
-        let a = tick_item(&root, "a-front", "pending");
-        let b = tick_item(&root, "b-running", "pending");
-        tick(&runtime, &root, &[&b], 3);
+        (root, runtime)
+    }
+
+    // The song that is made current starts at once; the download that already
+    // runs keeps its attempt, also when its song falls out of the window.
+    #[test]
+    fn the_current_song_starts_beside_the_running_download() {
+        let (root, runtime) = numbered_runtime("current-beside");
+        let [a, b, c, d] = ["a-current", "b-running", "c-waiting", "d-waiting"]
+            .map(|id| tick_item(&root, id, "pending"));
+        tick(&runtime, &root, &[&b, &c, &d], 3);
         let (b_job, b_cancel) = claim_primary(&runtime);
-        tick(&runtime, &root, &[&a, &b], 3);
+        for _ in 0..3 {
+            tick(&runtime, &root, &[&a, &c, &d, &b], 3);
+        }
+        {
+            let state = lock_state(&runtime.shared);
+            assert_eq!(state.urgent_queue, ["a-current"]);
+            assert!(!b_cancel.load(Ordering::Acquire), "B was cancelled");
+            assert_eq!(
+                state.active["b-running"].cache_attempt_token,
+                b_job.cache_attempt_token
+            );
+            assert!(state.cancel_reasons.is_empty());
+            assert_eq!(state.normal_queue, ["c-waiting", "d-waiting"]);
+        }
+        // B is done while A still loads: nothing new shares the line with A.
+        let (a_job, _) = claim_second(&runtime);
+        settle_cancelled(&runtime, &b_job);
+        assert!(current_has_its_own_lane(&lock_state(&runtime.shared)));
+        settle_cancelled(&runtime, &a_job);
+        assert!(!current_has_its_own_lane(&lock_state(&runtime.shared)));
+        runtime.shutdown();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // The wait for the current song ends when another song becomes current.
+    #[test]
+    fn a_former_current_song_does_not_hold_the_others_back() {
+        let (root, runtime) = numbered_runtime("former-current");
+        let [a, b, c] =
+            ["a-current", "b-running", "c-next"].map(|id| tick_item(&root, id, "pending"));
+        let mut ready = tick_item(&root, "r-ready", "pending");
+        mark_ready(&root, &mut ready);
+        tick(&runtime, &root, &[&b], 3);
+        claim_primary(&runtime);
+        tick(&runtime, &root, &[&a, &b, &c], 3);
+        let (a_job, a_cancel) = claim_second(&runtime);
+        assert!(current_has_its_own_lane(&lock_state(&runtime.shared)));
+        tick(&runtime, &root, &[&ready, &c, &a, &b], 4);
         let state = lock_state(&runtime.shared);
-        assert!(b_cancel.load(Ordering::Acquire));
-        assert_eq!(
-            state
-                .cancel_reasons
-                .get(&("b-running".to_owned(), b_job.generation))
-                .map(String::as_str),
-            Some(CANCEL_PREEMPTED)
-        );
-        assert_eq!(
-            state.normal_queue.front().map(String::as_str),
-            Some("a-front")
-        );
+        assert!(!current_has_its_own_lane(&state));
+        assert!(!a_cancel.load(Ordering::Acquire));
+        assert_eq!(state.active["a-current"].generation, a_job.generation);
+        assert_eq!(state.normal_queue, ["c-next"]);
         drop(state);
         runtime.shutdown();
         let _ = fs::remove_dir_all(root);
     }
 
-    // An explicit retry resubmits the failed item; once the Host shows it
-    // pending again it is runnable and takes the front like any other item.
+    // With two running, the one that is played later makes room, once, and
+    // waits for its turn again.
+    #[test]
+    fn a_third_current_song_replaces_the_download_that_is_played_later() {
+        for ordinary_is_later in [true, false] {
+            let (root, runtime) = numbered_runtime(if ordinary_is_later {
+                "third-a"
+            } else {
+                "third-b"
+            });
+            let [a, b, w] =
+                ["a-first", "b-running", "w-third"].map(|id| tick_item(&root, id, "pending"));
+            tick(&runtime, &root, &[&b], 3);
+            let (_, b_cancel) = claim_primary(&runtime);
+            tick(&runtime, &root, &[&a, &b], 3);
+            let (_, a_cancel) = claim_second(&runtime);
+            let order: [&TickItem; 3] = if ordinary_is_later {
+                [&w, &a, &b]
+            } else {
+                [&w, &b, &a]
+            };
+            for _ in 0..4 {
+                tick(&runtime, &root, &order, 3);
+            }
+            let state = lock_state(&runtime.shared);
+            assert_eq!(b_cancel.load(Ordering::Acquire), ordinary_is_later);
+            assert_eq!(a_cancel.load(Ordering::Acquire), !ordinary_is_later);
+            assert_eq!(state.cancel_reasons.len(), 1, "{:?}", state.cancel_reasons);
+            assert!(
+                state
+                    .cancel_reasons
+                    .values()
+                    .all(|reason| reason == CANCEL_PREEMPTED)
+            );
+            // W takes the place of the one that leaves, which waits behind it.
+            if ordinary_is_later {
+                assert_eq!(state.normal_queue, ["w-third", "b-running"]);
+                assert!(state.urgent_queue.is_empty());
+            } else {
+                assert_eq!(state.normal_queue, ["a-first"]);
+                assert_eq!(state.urgent_queue, ["w-third"]);
+            }
+            drop(state);
+            runtime.shutdown();
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    // Two changes before the second worker woke up: only the last one counts.
+    #[test]
+    fn a_current_song_that_has_not_started_goes_back_in_line() {
+        let (root, runtime) = numbered_runtime("not-started");
+        let [a, b, w] =
+            ["a-first", "b-running", "w-last"].map(|id| tick_item(&root, id, "pending"));
+        tick(&runtime, &root, &[&b], 3);
+        let (_, b_cancel) = claim_primary(&runtime);
+        tick(&runtime, &root, &[&a, &b], 3);
+        tick(&runtime, &root, &[&w, &a, &b], 3);
+        let state = lock_state(&runtime.shared);
+        assert_eq!(state.urgent_queue, ["w-last"]);
+        assert_eq!(state.normal_queue, ["a-first"]);
+        assert!(!b_cancel.load(Ordering::Acquire));
+        drop(state);
+        runtime.shutdown();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    // An explicit retry resubmits the failed current song; it starts beside the
+    // running download like any other.
     #[test]
     fn an_explicit_retry_makes_the_failed_item_runnable_again() {
-        let root = publication_root("scenario-retry");
-        fs::create_dir_all(&root).expect("create root");
-        let runtime = CacheRuntime::new_without_workers(Arc::new(|item_id, incarnation| {
-            Ok(reservation_for(99, item_id, incarnation))
-        }));
+        let (root, runtime) = numbered_runtime("scenario-retry");
         let mut a = tick_item(&root, "a-failed", "failed");
         let b = tick_item(&root, "b-running", "pending");
         tick(&runtime, &root, &[&a, &b], 3);
-        let (b_job, b_cancel) = claim_primary(&runtime);
+        let (_, b_cancel) = claim_primary(&runtime);
         tick(&runtime, &root, &[&a, &b], 3);
-        assert!(!b_cancel.load(Ordering::Acquire));
         let retried = runtime
             .submit(a.job.clone(), CacheJobPriority::Front, true)
             .expect("explicit retry");
@@ -5512,13 +5529,8 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         tick(&runtime, &root, &[&a, &b], 3);
         let state = lock_state(&runtime.shared);
         assert_eq!(state.jobs["a-failed"].generation, retried.generation);
-        assert_eq!(
-            state
-                .cancel_reasons
-                .get(&("b-running".to_owned(), b_job.generation))
-                .map(String::as_str),
-            Some(CANCEL_PREEMPTED)
-        );
+        assert_eq!(state.urgent_queue, ["a-failed"]);
+        assert!(!b_cancel.load(Ordering::Acquire));
         drop(state);
         runtime.shutdown();
         let _ = fs::remove_dir_all(root);
@@ -5564,172 +5576,6 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         settle_job_locked(&mut state, job, JobOutcome::Cancelled);
     }
 
-    fn breaker_records(runtime: &CacheRuntime) -> usize {
-        lock_state(&runtime.shared)
-            .preempt_history
-            .values()
-            .map(Vec::len)
-            .sum()
-    }
-
-    // Repeated syncs while the cancelled attempt is still leaving, or with no
-    // running attempt at all, neither cancel again nor count: only a real
-    // cancellation of a running attempt is recorded.
-    #[test]
-    fn a_preemption_is_counted_only_when_it_cancels_a_running_attempt() {
-        let root = publication_root("breaker-real-cancel");
-        fs::create_dir_all(&root).expect("create root");
-        let runtime = CacheRuntime::new_without_workers(Arc::new(|item_id, incarnation| {
-            Ok(reservation_for(101, item_id, incarnation))
-        }));
-        let a = tick_item(&root, "a-front", "pending");
-        let b = tick_item(&root, "b-running", "pending");
-        // No running attempt yet: nothing to cancel, nothing counted.
-        for _ in 0..3 {
-            tick(&runtime, &root, &[&a, &b], 3);
-        }
-        assert_eq!(breaker_records(&runtime), 0);
-        // B runs although A is first (as if A arrived while B was running).
-        let (b_job, b_cancel) = claim_item(&runtime, "b-running");
-        tick(&runtime, &root, &[&a, &b], 3);
-        assert!(b_cancel.load(Ordering::Acquire));
-        let requeued = lock_state(&runtime.shared).jobs["b-running"].generation;
-        assert_ne!(requeued, b_job.generation);
-        // The cancelled attempt has not settled yet; further syncs leave it.
-        for _ in 0..5 {
-            tick(&runtime, &root, &[&a, &b], 3);
-        }
-        assert_eq!(breaker_records(&runtime), 1);
-        assert_eq!(
-            lock_state(&runtime.shared).jobs["b-running"].generation,
-            requeued
-        );
-        runtime.shutdown();
-        let _ = fs::remove_dir_all(root);
-    }
-
-    // B is cancelled three times for the same front A (as if A could never
-    // start); the fourth time the breaker keeps B running and logs once.
-    fn tripped_breaker(
-        label: &str,
-    ) -> (
-        PathBuf,
-        CacheRuntime,
-        TickItem,
-        TickItem,
-        QueuedJob,
-        Arc<AtomicBool>,
-    ) {
-        let root = publication_root(label);
-        fs::create_dir_all(&root).expect("create root");
-        // Every reservation gets a new token, so an equal token proves that
-        // B was not reserved again.
-        let tokens = Arc::new(AtomicU64::new(102));
-        let runtime = CacheRuntime::new_without_workers(Arc::new(move |item_id, incarnation| {
-            Ok(reservation_for(
-                tokens.fetch_add(1, Ordering::Relaxed),
-                item_id,
-                incarnation,
-            ))
-        }));
-        let a = tick_item(&root, "a-front", "pending");
-        let b = tick_item(&root, "b-running", "pending");
-        tick(&runtime, &root, &[&a, &b], 3);
-        let (mut b_job, mut b_cancel) = claim_item(&runtime, "b-running");
-        let mut cancelled_generations = HashSet::new();
-        for round in 0..PREEMPTION_LIMIT {
-            tick(&runtime, &root, &[&a, &b], 3);
-            assert!(b_cancel.load(Ordering::Acquire), "round {round} cancels B");
-            cancelled_generations.insert(b_job.generation);
-            settle_cancelled(&runtime, &b_job);
-            (b_job, b_cancel) = claim_item(&runtime, "b-running");
-        }
-        assert_eq!(
-            cancelled_generations.len(),
-            PREEMPTION_LIMIT,
-            "three real cancellations of distinct attempts"
-        );
-        // After the trip B keeps one attempt: generation and token stay fixed.
-        for _ in 0..3 {
-            tick(&runtime, &root, &[&a, &b], 3);
-            let state = lock_state(&runtime.shared);
-            assert_eq!(state.active["b-running"].generation, b_job.generation);
-            assert_eq!(
-                state.active["b-running"].cache_attempt_token,
-                b_job.cache_attempt_token
-            );
-            assert_eq!(state.jobs["b-running"].generation, b_job.generation);
-        }
-        assert!(
-            !b_cancel.load(Ordering::Acquire),
-            "the breaker keeps B running"
-        );
-        let log = fs::read_to_string(&b.job.log_file).unwrap_or_default();
-        assert_eq!(log.matches("preemption suppressed").count(), 1, "{log}");
-        (root, runtime, a, b, b_job, b_cancel)
-    }
-
-    #[test]
-    fn the_breaker_recovers_when_its_window_has_passed() {
-        let (root, runtime, a, b, _b_job, b_cancel) = tripped_breaker("breaker-window");
-        // Move the breaker clock a whole window forward (its origin back).
-        {
-            let mut state = lock_state(&runtime.shared);
-            let origin = state.clock_origin.expect("breaker clock started");
-            state.clock_origin = Some(
-                origin
-                    .checked_sub(Duration::from_millis(PREEMPTION_WINDOW_MS))
-                    .expect("monotonic clock older than one breaker window"),
-            );
-        }
-        tick(&runtime, &root, &[&a, &b], 3);
-        assert!(
-            b_cancel.load(Ordering::Acquire),
-            "B yields again after the window"
-        );
-        runtime.shutdown();
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_new_front_item_is_not_limited_by_another_items_breaker() {
-        let (root, runtime, a, b, _b_job, b_cancel) = tripped_breaker("breaker-new-front");
-        let w = tick_item(&root, "w-new-front", "pending");
-        tick(&runtime, &root, &[&w, &a, &b], 3);
-        assert!(
-            b_cancel.load(Ordering::Acquire),
-            "B yields to the new front item"
-        );
-        runtime.shutdown();
-        let _ = fs::remove_dir_all(root);
-    }
-
-    // Priority alone is no user intent: a front-priority automatic replacement
-    // of A stays behind the breaker; an attempt marked by the explicit user
-    // retry entry (as retry_native_host_locked and Source Retry do) passes it.
-    #[test]
-    fn only_an_explicit_user_retry_of_the_front_item_passes_the_breaker() {
-        let (root, runtime, a, b, _b_job, b_cancel) = tripped_breaker("breaker-retry");
-        let replaced = runtime
-            .submit(a.job.clone(), CacheJobPriority::Front, true)
-            .expect("automatic replacement");
-        tick(&runtime, &root, &[&a, &b], 3);
-        assert!(
-            !b_cancel.load(Ordering::Acquire),
-            "an automatic replacement does not pass the breaker"
-        );
-        lock_state(&runtime.shared)
-            .manual_retries
-            .insert((a.job.item_id.clone(), replaced.generation));
-        tick(&runtime, &root, &[&a, &b], 3);
-        assert!(
-            b_cancel.load(Ordering::Acquire),
-            "B yields to the explicit retry"
-        );
-        runtime.shutdown();
-        let _ = fs::remove_dir_all(root);
-    }
-
     // A front item queued for the urgent worker runs on its own worker:
     // the running download must not be cancelled for it, in this sync or later.
     #[test]
@@ -5764,43 +5610,10 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
         let _ = fs::remove_dir_all(root);
     }
 
-    // When A leaves the queue the pair's records go at once; A re-added with
-    // the same id but a new incarnation preempts on its first sync.
-    #[test]
-    fn breaker_records_are_dropped_when_the_front_item_leaves() {
-        let (root, runtime, mut a, b, _b_job, b_cancel) = tripped_breaker("breaker-leave");
-        tick(&runtime, &root, &[&b], 3);
-        assert_eq!(breaker_records(&runtime), 0);
-        assert!(lock_state(&runtime.shared).preempt_suppressed.is_empty());
-        a.job.item_incarnation_id = reservation(2).item_incarnation_id;
-        tick(&runtime, &root, &[&a, &b], 3);
-        assert!(
-            b_cancel.load(Ordering::Acquire),
-            "the re-added A preempts on its first sync"
-        );
-        runtime.shutdown();
-        let _ = fs::remove_dir_all(root);
-    }
-
-    // A changes incarnation in place (no sync without it in between): the old
-    // records no longer match and the new incarnation preempts at once.
-    #[test]
-    fn breaker_records_do_not_carry_over_to_a_new_front_incarnation() {
-        let (root, runtime, mut a, b, _b_job, b_cancel) = tripped_breaker("breaker-incarnation");
-        a.job.item_incarnation_id = reservation(2).item_incarnation_id;
-        tick(&runtime, &root, &[&a, &b], 3);
-        assert!(
-            b_cancel.load(Ordering::Acquire),
-            "the new incarnation of A preempts at once"
-        );
-        runtime.shutdown();
-        let _ = fs::remove_dir_all(root);
-    }
-
     // A finished and published, but the Host has not projected it yet (still
     // pending): A has no work left, so the running B must not be cancelled.
     #[test]
-    fn a_finished_but_unprojected_front_item_does_not_preempt() {
+    fn a_finished_but_unprojected_current_song_changes_nothing() {
         let root = publication_root("unprojected-front");
         fs::create_dir_all(&root).expect("create root");
         let runtime = CacheRuntime::new_without_workers(Arc::new(|item_id, incarnation| {
@@ -5837,7 +5650,7 @@ pathlib.Path(name).write_bytes(b'truncated' if n == 1 else (root/'valid.mp4').re
             "B was cancelled for a finished item"
         );
         assert_eq!(state.active["b-running"].generation, b_job.generation);
-        assert!(state.preempt_history.values().all(Vec::is_empty));
+        assert!(state.urgent_queue.is_empty());
         drop(state);
         runtime.shutdown();
         let _ = fs::remove_dir_all(root);

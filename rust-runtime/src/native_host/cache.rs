@@ -240,16 +240,17 @@ fn tick(
             .map(str::to_owned)
             .collect()
     };
-    let active = ids("active_item_ids");
-    let primary = runtime["primary_active_item_id"]
-        .as_str()
-        .filter(|id| active.iter().any(|item| item == id))
-        .map(str::to_owned);
-    let urgent = ids("urgent_item_ids");
-    // Ordering and preemption consider only items that can run now. A failed
+    // What already runs goes on when the order changes, also behind the window.
+    // Only removing the song ends its download.
+    let running = ids("active_item_ids");
+    let going_on = |item: &PlaylistItem| {
+        policy.max_cache_items > 0
+            && (running.contains(&item.id) || item.cache_status == "downloading")
+    };
+    // The order holds only items that can run now. A failed
     // item stays failed until an explicit retry and an unusable one has no
     // downloader or decoder; both keep their window and retention slots but
-    // are blocked, so they cannot preempt the running download. Items
+    // are blocked, so nothing makes room for them. Items
     // resubmitted below (compatibility replacement) are unblocked again.
     let blocked = |item: &PlaylistItem| item.cache_status == "failed" || !usable_for(item);
     let plan_for = |unblocked: &[String]| {
@@ -266,13 +267,21 @@ fn tick(
                 .collect(),
             max_items: policy.max_cache_items,
             retention_limit: 3,
-            active_item_ids: active.clone(),
-            primary_active_item_id: primary.clone(),
-            urgent_item_ids: urgent.clone(),
+            active_item_ids: Vec::new(),
+            primary_active_item_id: None,
+            urgent_item_ids: Vec::new(),
         })
         .map_err(|_| ApiError::new(500, "cache_plan", "Rust 缓存规划失败"))
     };
     let mut plan = plan_for(&[])?;
+    let retained = |plan: &bilikara_rust::CachePlan| -> Vec<String> {
+        items
+            .iter()
+            .filter(|item| plan.retained_ids.contains(&item.id) || going_on(item))
+            .map(|item| item.id.clone())
+            .collect()
+    };
+    let kept = retained(&plan);
     selections.retain(|id, (incarnation, _, _)| {
         items
             .iter()
@@ -281,7 +290,7 @@ fn tick(
     // Leaving the retained window invalidates the AppState reader. Re-entry
     // needs a fresh attempt even if the runtime still remembers old artifacts.
     for (id, (_, _, retained)) in selections.iter_mut() {
-        if !plan.retained_ids.contains(id) {
+        if !kept.contains(id) {
             *retained = false;
         }
     }
@@ -325,7 +334,7 @@ fn tick(
         .iter()
         .filter(|item| {
             usable_for(item)
-                && plan.desired_ids.contains(&item.id)
+                && (plan.desired_ids.contains(&item.id) || running.contains(&item.id))
                 && (item.cache_status != "failed" || replaced.contains(&item.id))
         })
         .map(|item| job(context, item, &cookie, &policy, effective_for(item)))
@@ -337,10 +346,14 @@ fn tick(
             .iter()
             .map(|item| (item.id.clone(), item.item_incarnation_id.clone()))
             .collect::<HashMap<_, _>>(),
-        retained_ids: plan.retained_ids,
+        retained_ids: retained(&plan),
         jobs,
         ordered_ids: plan.pending_order,
-        preempt_item_id: plan.preempt_ids.first().cloned().unwrap_or_default(),
+        current_item_id: snapshot
+            .current_item
+            .as_ref()
+            .map(|item| item.id.clone())
+            .unwrap_or_default(),
     })
     .map_err(cache_error)?;
     if !usable || !youtube_usable {
@@ -1100,6 +1113,118 @@ schema_version:1,item,position:"tail".into(),requester_name:"Alice".into(),reset
                 .and_then(|url| url.strip_prefix("/media/"))
                 .expect("media URL");
             assert!(context.cache_root.join(audio).is_file(), "{audio}");
+        });
+    }
+
+    // Four songs wait and the second one loads when the last one is played now:
+    // it starts at once, the running download goes on although its song left
+    // the window, and the others follow in the new order, one at a time.
+    #[test]
+    fn a_song_that_is_played_now_loads_beside_the_running_download() {
+        use crate::app_state::AppStateRequest;
+        use crate::cache_runtime::download_hook::Outcome;
+        use std::time::{Duration, Instant};
+        type Log = Vec<(String, bool)>;
+        let log: Arc<std::sync::Mutex<Log>> = Arc::default();
+        let open: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (seen, gate) = (Arc::clone(&log), Arc::clone(&open));
+        // Every download waits until the test lets it finish.
+        let hook = move |download: &download_hook::Download<'_>| {
+            let note = |started: bool| {
+                seen.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push((download.item_id.to_owned(), started));
+            };
+            note(true);
+            while !gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|id| id == download.item_id)
+            {
+                if download.cancel.load(Ordering::Acquire) {
+                    return Outcome::Cancelled;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            note(false);
+            Outcome::Ready
+        };
+        host_scenario(hook, |context| {
+            add_host_items(&[("a", 11), ("b", 12), ("c", 13), ("d", 14), ("e", 15)]).unwrap();
+            with_app(|app| {
+                app.native().cache_policy.max_cache_items = 2;
+                Ok(())
+            })
+            .unwrap();
+            execute_cache_runtime(CacheRuntimeCommand::Start {}).unwrap();
+            let (mut fingerprint, mut selections) = (String::new(), HashMap::new());
+            let mut until = |what: &str, done: &dyn Fn(&Log) -> bool| {
+                let since = Instant::now();
+                loop {
+                    fingerprint.clear();
+                    tick(context, &mut fingerprint, &mut selections).unwrap();
+                    let log = log.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    if done(&log) {
+                        return log;
+                    }
+                    assert!(since.elapsed() < Duration::from_secs(10), "{what}: {log:?}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            let finish = |id: &str| {
+                open.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(id.to_owned());
+            };
+            let started = |id: &'static str| move |log: &Log| log.contains(&(id.to_owned(), true));
+            let ready = |id: &str| host_item(id).unwrap().cache_status == "ready";
+            finish("a");
+            until("b loads", &started("b"));
+            with_app(|app| {
+                app.native_execute(AppStateRequest::MoveToFront {
+                    schema_version: 1,
+                    expected_queue_version: None,
+                    item_id: "e".into(),
+                    reset_av_delay: false,
+                    now: 5.0,
+                })
+            })
+            .unwrap();
+            let current = with_app(|app| app.native_core_snapshot())
+                .unwrap()
+                .current_item;
+            assert_eq!(current.unwrap().id, "e");
+            until("e loads beside b", &started("e"));
+            // The queue is c, d now; b has to be moved behind them.
+            for id in ["d", "c"] {
+                with_app(|app| {
+                    app.native_execute(AppStateRequest::MoveToNext {
+                        schema_version: 1,
+                        expected_queue_version: None,
+                        item_id: id.into(),
+                        now: 6.0,
+                    })
+                })
+                .unwrap();
+            }
+            finish("b");
+            until("b is kept", &|_| ready("b"));
+            for _ in 0..20 {
+                until("a round", &|_| true);
+            }
+            let log = until("a round", &|_| true);
+            assert!(!started("c")(&log), "c shares the line with e: {log:?}");
+            finish("e");
+            let log = until("c follows", &started("c"));
+            let names: Vec<_> = log
+                .iter()
+                .filter(|(_, started)| *started)
+                .map(|(id, _)| id.as_str())
+                .collect();
+            assert_eq!(names, ["a", "b", "e", "c"], "each song loads once");
+            finish("c");
+            until("c is ready", &|_| ready("c") && ready("b") && ready("e"));
         });
     }
 

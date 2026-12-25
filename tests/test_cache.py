@@ -5745,7 +5745,7 @@ class CacheManagerArtifactRetirementTest(unittest.TestCase):
             "sync", cache_root=str(self.cache_dir.resolve()),
             current_ids=[item_id],
             current_item_incarnations={item_id: observed.item_incarnation_id},
-            retained_ids=[], jobs=[], ordered_ids=[], preempt_item_id="",
+            retained_ids=[], jobs=[], ordered_ids=[],
         )
 
     def _runtime_ready_observation(self, item_id):

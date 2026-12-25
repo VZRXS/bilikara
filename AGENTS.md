@@ -109,6 +109,11 @@ the updater of v0.8; keep it. For Bilibili parts without separate DASH audio onl
 [durl copy profile](media-libav/COPY_REMUX.md) may extract a track from a single FLV/MP4; keep
 the timestamps, cache attempt ownership and whole-group publication checks.
 
+Downloads follow the queue as it is now, one song at a time. A change of the order never ends a running
+download; only removing its song does. A current song without files starts at once beside it, as the
+second and last one, and nothing new starts until it is there. With two running, the one that is played
+later makes room (`place_current_download` in `rust/src/cache_planning.rs`).
+
 **Source Host.** `deprecated/bilikara/` adapts HTTP/SSE, FFI values, tool facts and persistence
 derived from Rust snapshots, and keeps its yt-dlp/media-CLI orchestration, BBDown preparation and
 login transport. Cache admission, execution and publication are Rust's; do not move them back.
