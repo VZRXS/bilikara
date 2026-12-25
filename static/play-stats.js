@@ -50,7 +50,7 @@ function card(type, i, n, d, range, allHasPlays) {
   switch (type) {
     case "intro": {
       const sub = periodText(d);
-      return `<article class="sc sc--intro" ${aria}><div class="sc-deco" style="color:#fff">${rings(40, -20, 320)}${rings(-30, 55, 240, .12)}${sparkle(80, 18, 22)}${sparkle(4, 90, 12, 400)}${sparkle(70, 70, 16, 800)}${sparkle(30, 84, 12, 1200)}</div>
+      return `<article class="sc sc--intro" ${aria}><div class="sc-deco" style="color:#fff">${rings(40, -20, 320)}${rings(-30, 55, 240, .12)}${sparkle(80, 18, 22)}${sparkle(4, 90, 12, 400)}${sparkle(70, 70, 16, 800)}${sparkle(92, 84, 12, 1200)}</div>
         <div class="sc-inner" style="align-content:center;min-height:100%">
           ${head(tr("eb"), titleFor, sub)}
           ${R(2, `<p class="sc-p">${esc(tr("introLead"))}</p>`)}
@@ -62,7 +62,7 @@ function card(type, i, n, d, range, allHasPlays) {
     case "song": {
       const s = d.top_songs[0];
       const runners = d.top_songs.slice(1, 3);
-      return `<article class="sc sc--song" ${aria}><div class="sc-deco" style="color:#fff">${rings(55, -15, 260, .14)}${sparkle(86, 8, 18)}${sparkle(8, 40, 12, 600)}</div>
+      return `<article class="sc sc--song" ${aria}><div class="sc-deco" style="color:#fff">${rings(55, -15, 260, .14)}${sparkle(86, 8, 18)}${sparkle(94, 46, 12, 600)}</div>
         <div class="sc-inner">
           ${head(tr("songEb"), titleFor)}
           <div class="cover-wrap pop" style="--i:1"><div class="vinyl"></div><div class="cover">${cover(s)}</div><span class="rank-ribbon">No.1</span></div>

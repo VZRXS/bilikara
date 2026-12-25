@@ -2159,7 +2159,10 @@ button[data-control-action="next-track"] {
 }
 
 .binding-accordion-chevron {
-  display: inline-block;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
   transition: transform 0.22s ease;
 }
 
@@ -3899,6 +3902,8 @@ body.remote-identity-modal-open {
   border-radius: 10px;
   background: var(--rating-cover-bg);
 }
+
+:root:is([data-theme="dark"], [data-theme="blue"]) .rating-cover { background: var(--dark-inset-bg); }
 
 .rating-cover-empty {
   border: var(--rating-cover-empty-border);

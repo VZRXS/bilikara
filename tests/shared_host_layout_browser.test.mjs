@@ -131,22 +131,9 @@ test('Android semantic headings retain no visual track and tools keep their role
       if (route === 'request') {
         assert.equal(await page.locator('.request-workspace-head').isVisible(), false,
           'Moving the heading and tabs must not leave an empty title row or separator');
-        const footer = await page.locator('.native-alpha-notice').boundingBox();
-        const panel = await page.locator('#request-quick-panel').boundingBox();
-        const form = await page.locator('#add-form').boundingBox();
-        assert.ok(Math.abs(panel.x + panel.width - footer.x - footer.width) < 1 &&
-          Math.abs(panel.y + panel.height - footer.y - footer.height) < 1 &&
-          footer.y >= form.y + form.height, 'Preview badge stays at the bottom right, clear of the form');
-        assert.deepEqual(await page.evaluate(() => {
-          const label = document.querySelector('.native-alpha-notice > [data-i18n]');
-          const form = document.getElementById('add-form'), before = form.getBoundingClientRect();
-          const text = label.textContent; label.textContent = text.repeat(20);
-          const after = form.getBoundingClientRect(); label.textContent = text;
-          return [after.x - before.x, after.y - before.y, after.width - before.width, after.height - before.height];
-        }), [0, 0, 0, 0], 'Changing preview copy must not move the request form');
-        assert.equal(await page.locator('#android-preview-help').count(), 0);
-        assert.equal(await page.locator('.native-alpha-notice > span').last().textContent(),
-          await page.evaluate(() => t('mobile.betaNotice')), 'Short preview guidance stays expanded');
+        assert.equal(await page.locator('#request-quick-panel').evaluate(panel => [...panel.children]
+          .filter(node => !['add-form', 'request-session-user-notice'].includes(node.id) && node.getClientRects().length && node.compareDocumentPosition(document.getElementById('add-form')) & Node.DOCUMENT_POSITION_PRECEDING).length), 0,
+          'No standing line follows the request form');
       }
     }
     await page.locator('[data-android-page="queue"]').click();

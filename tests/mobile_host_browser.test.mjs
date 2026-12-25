@@ -190,14 +190,14 @@ test('phone queue headings keep the complete count beside or below a single-line
     fetchState = async () => {};
   });
   const translations = [
-    ['en', 'Request List', '(12 songs)'], ['zh', '点歌列表', '(12首)'], ['ja', '予約リスト', '（12 曲）'],
+    ['en', 'Request List', '(120 songs)'], ['zh', '点歌列表', '(120首)'], ['ja', '予約リスト', '(120曲)'],
   ];
   for (const [width, height] of [[360, 740], [393, 844]]) {
     await page.setViewportSize({ width, height });
     for (const [lang, fullTitle, fullCount] of translations) {
       await page.evaluate(async language => {
         await setLanguage(language);
-        renderListHeader(Array(12), []);
+        renderListHeader(Array(120), []);
         await document.fonts.ready;
       }, lang);
       const metrics = await page.locator('#workspace-queue-heading').evaluate(heading => {
@@ -585,14 +585,13 @@ test('other phones and desktops never show the iPhone dimming option',{skip:unav
   assert.equal(await page.locator('#background-playback-settings').getAttribute('hidden'),'');
 });
 
-for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])test(`${platform} ${channel||'default'} build label and mobile selects retain platform, theme and focus semantics`,
+for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])test(`${platform} ${channel||'default'} mobile selects retain platform, theme and focus semantics`,
   {skip:unavailable,timeout:90000},async t=>{
     const {page,host}=await open(t,platform,{channel});
     await go(page,'request');
-    const expected=Array(3).fill(platform==='android'?'Android':'iOS');
-    for(const [index,language]of ['zh','en','ja'].entries()){
+    for(const language of ['zh','en','ja']){
       await page.evaluate(language=>setLanguage(language),language);
-      assert.equal(await page.locator('[data-mobile-build-label]').textContent(),expected[index]);
+      assert.equal(await page.evaluate(()=>[...document.querySelectorAll('#request-quick-panel > :not(#add-form)')].filter(n=>n.getClientRects().length&&n.textContent.trim()).length),0,'no standing line below the request form');
     }
     for(const name of ['request','queue','users','my']){
       await go(page,name);
@@ -1711,6 +1710,8 @@ test('English phone current requester remains legible beside reachable queue act
       },form);
 
       assert.ok(geometry.visible && !geometry.overlap,JSON.stringify(geometry));
+      const row=await page.locator('#queue-current').evaluate(n=>['.queue-current-requester','.queue-current-actions'].map(name=>{const r=n.querySelector(name).getBoundingClientRect();return (r.top+r.bottom)/2;}));
+      assert.ok(Math.abs(row[0]-row[1])<=2,`one row at ${width}px: ${row}`);
       for(const action of await page.locator('.queue-current-actions button:visible').all()) {
         assert.ok(await action.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
       }

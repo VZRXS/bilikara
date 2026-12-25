@@ -125,7 +125,7 @@
   display: grid;
   place-items: center;
   border-radius: 16px;
-  background: var(--soft, #f4f1ee);
+  background: var(--dark-inset-bg, #f4f1ee);
   color: var(--muted, #766d66);
 }
 

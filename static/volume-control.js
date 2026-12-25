@@ -272,7 +272,7 @@
             <span class="${isRemote ? 'remote-tooltip-bubble' : 'cache-advanced-tooltip'}" id="${isRemote ? 'remote' : 'host'}-automatic-volume-help" role="tooltip"></span>
           </span>
           <label class="automatic-volume-toggle cache-hires-field" hidden>
-            <input type="checkbox" role="switch" data-auto-switch switch>
+            <input type="checkbox" role="switch" data-auto-switch>
             <span class="cache-hires-switch" aria-hidden="true"><span class="cache-hires-switch-thumb"></span></span>
           </label>
           <p class="automatic-volume-status" data-auto-status role="status"></p>
@@ -284,7 +284,7 @@
       <section class="volume-display-section">
         <label class="volume-display-row cache-preview-field">
           <span data-i18n="player.volumeButtons"></span>
-          <input type="checkbox" role="switch" data-volume-display-switch switch>
+          <input type="checkbox" role="switch" data-volume-display-switch>
           <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
         </label>
       </section>

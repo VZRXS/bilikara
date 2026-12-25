@@ -46,12 +46,6 @@
   window.addEventListener("resize", scheduleSourceRowLayout);
   scheduleSourceRowLayout();
   if (root.dataset.nativeHost !== "true") return;
-  const mobileLabel = document.querySelector('.native-alpha-notice > [data-mobile-build-label]');
-  if (mobileLabel && ['android', 'ios'].includes(root.dataset.hostPlatform)) {
-    const key = `mobile.${root.dataset.hostPlatform}Label`;
-    mobileLabel.dataset.i18n = key;
-    mobileLabel.textContent = t(key);
-  }
   // Platform selects the mobile workflow; width only selects its arrangement.
   // Desktop keeps its existing workspace/rail even in a narrow touch window.
   if (!["android", "ios"].includes(root.dataset.hostPlatform)) {

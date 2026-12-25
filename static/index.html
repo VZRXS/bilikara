@@ -475,7 +475,7 @@
               </label>
               <label class="cache-hires-field" for="cache-hires-checkbox" title="下一个下载生效" data-i18n-title="service.nextDownloadEffect">
                 <span class="cache-panel-label" data-i18n="service.hires">优先 Hi-Res</span>
-                <input id="cache-hires-checkbox" type="checkbox" switch />
+                <input id="cache-hires-checkbox" type="checkbox" />
                 <span class="cache-hires-switch" aria-hidden="true">
                   <span class="cache-hires-switch-thumb"></span>
                 </span>
@@ -623,7 +623,7 @@
             </section>
             <button type="button" class="android-menu-row" id="android-open-settings">
               <span data-i18n="shell.settings">设置</span>
-              <span aria-hidden="true">›</span>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
             </button>
             </div>
           </section>
@@ -1035,7 +1035,7 @@
                     <p class="cache-panel-label" id="requester-settings-heading" data-i18n="settings.requesterGroup">点歌人</p>
                     <label class="requester-style-field cache-preview-field requester-color-field" for="requester-multicolor">
                       <span class="cache-panel-label" data-i18n="settings.requesterMulticolorLabel">多色显示</span>
-                      <input type="checkbox" id="requester-multicolor" role="switch" checked switch>
+                      <input type="checkbox" id="requester-multicolor" role="switch" checked>
                       <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                     </label>
                   </div>
@@ -1056,7 +1056,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="playback-ambience-checkbox">
-                    <input id="playback-ambience-checkbox" type="checkbox" aria-labelledby="playback-ambience-label" switch />
+                    <input id="playback-ambience-checkbox" type="checkbox" aria-labelledby="playback-ambience-label" />
                     <span class="cache-preview-switch" aria-hidden="true">
                       <span class="cache-preview-switch-thumb"></span>
                     </span>
@@ -1091,7 +1091,7 @@
                   </label>
                   <label class="cache-hires-field" for="reset-offset-checkbox" title="更换曲目时自动重置音画延迟" data-i18n-title="service.resetOffsetHint">
                     <span class="cache-panel-label" data-i18n="service.resetOffset">自动重置音画延迟</span>
-                    <input id="reset-offset-checkbox" type="checkbox" switch />
+                    <input id="reset-offset-checkbox" type="checkbox" />
                     <span class="cache-hires-switch" aria-hidden="true">
                       <span class="cache-hires-switch-thumb"></span>
                     </span>
@@ -1107,7 +1107,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="background-playback-toggle">
-                    <input type="checkbox" role="switch" id="background-playback-toggle" aria-labelledby="background-playback-label" aria-describedby="background-playback-help" switch>
+                    <input type="checkbox" role="switch" id="background-playback-toggle" aria-labelledby="background-playback-label" aria-describedby="background-playback-help">
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1128,7 +1128,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-wifi-toggle">
-                    <input type="checkbox" role="switch" id="cast-wifi-toggle" aria-describedby="cast-wifi-help" switch>
+                    <input type="checkbox" role="switch" id="cast-wifi-toggle" aria-describedby="cast-wifi-help">
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1141,7 +1141,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-download-pacing-toggle">
-                    <input type="checkbox" role="switch" id="cast-download-pacing-toggle" aria-labelledby="cast-download-pacing-label" aria-describedby="cast-download-pacing-help" checked switch>
+                    <input type="checkbox" role="switch" id="cast-download-pacing-toggle" aria-labelledby="cast-download-pacing-label" aria-describedby="cast-download-pacing-help" checked>
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1154,7 +1154,7 @@
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-dim-toggle">
-                    <input type="checkbox" role="switch" id="cast-dim-toggle" aria-labelledby="cast-dim-label" aria-describedby="cast-dim-help" switch>
+                    <input type="checkbox" role="switch" id="cast-dim-toggle" aria-labelledby="cast-dim-label" aria-describedby="cast-dim-help">
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                 </div>
@@ -1169,7 +1169,7 @@
                     <span class="ear-monitor-host-label" id="ear-monitor-host-label" data-i18n="earMonitor.hostAllow">允许局域网耳机原唱垫音</span>
                     <span class="ear-monitor-host-control">
                       <span class="ear-monitor-host-state" id="ear-monitor-host-state" aria-live="polite" hidden></span>
-                      <input id="ear-monitor-host-toggle" type="checkbox" role="switch" aria-labelledby="ear-monitor-host-label" aria-checked="true" checked switch />
+                      <input id="ear-monitor-host-toggle" type="checkbox" role="switch" aria-labelledby="ear-monitor-host-label" aria-checked="true" checked />
                       <span class="cache-preview-switch" aria-hidden="true">
                         <span class="cache-preview-switch-thumb"></span>
                       </span>
@@ -1211,7 +1211,7 @@
                 </div>
                 <label class="cache-preview-field" id="remote-names-setting" hidden>
                   <span data-i18n="userSync.remoteAllow">允许 Remote 选择曾用名</span>
-                  <input id="remote-names-toggle" type="checkbox" role="switch" switch />
+                  <input id="remote-names-toggle" type="checkbox" role="switch" />
                   <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                 </label>
                 <p class="settings-supporting-text is-error" id="user-sync-message" role="status"></p>
@@ -1234,7 +1234,7 @@
                   <label class="cache-preview-field cache-update-upper-field" for="update-preview-checkbox"
                     title="同时检查预览版 Release" data-i18n-title="service.previewTitle">
                     <span data-i18n="service.previewRelease">预览版</span>
-                    <input id="update-preview-checkbox" type="checkbox" switch />
+                    <input id="update-preview-checkbox" type="checkbox" />
                     <span class="cache-preview-switch" aria-hidden="true">
                       <span class="cache-preview-switch-thumb"></span>
                     </span>
@@ -1244,7 +1244,7 @@
                       <label class="cache-preview-field" for="update-automatic-checkbox"
                         title="启动时自动检查更新" data-i18n-title="service.autoCheckUpdatesTitle">
                         <span data-i18n="service.autoCheckUpdates">自动检查更新</span>
-                        <input id="update-automatic-checkbox" type="checkbox" checked switch />
+                        <input id="update-automatic-checkbox" type="checkbox" checked />
                         <span class="cache-preview-switch" aria-hidden="true">
                           <span class="cache-preview-switch-thumb"></span>
                         </span>
@@ -1360,7 +1360,7 @@
                   <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
                     <label class="cache-preview-field" for="network-diagnostics-toggle">
                       <span data-i18n="network.title">网络诊断</span>
-                      <input type="checkbox" id="network-diagnostics-toggle" switch>
+                      <input type="checkbox" id="network-diagnostics-toggle">
                       <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                     </label>
                   </div>
@@ -1368,7 +1368,7 @@
                 <div class="cache-panel-row cache-panel-subrow" id="performance-diagnostics-row" hidden>
                   <label class="cache-preview-field" for="performance-freeze">
                     <span data-i18n="service.freezeStage">冻结舞台布局（对照）</span>
-                    <input type="checkbox" id="performance-freeze" switch>
+                    <input type="checkbox" id="performance-freeze">
                     <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                   </label>
                   <div class="cache-panel-actions">
@@ -1441,10 +1441,6 @@
                   data-i18n="request.next">顶歌</button>
                 <p class="help-text message-surface message-inline" id="form-message" role="status" aria-live="polite"></p>
               </form>
-              <div class="native-alpha-notice">
-                <span data-mobile-build-label data-i18n="mobile.androidLabel">Android</span>
-                <span data-i18n="mobile.betaNotice">请保持应用在前台播放。</span>
-              </div>
             </section>
 
             <section class="request-subview request-search-view" id="request-search-panel" role="tabpanel"
@@ -1835,7 +1831,7 @@
                     <button type="button" class="toolbar-button settings-tool-button queue-current-rating" id="open-rating-button" disabled
                       data-i18n="rating.rate">评价</button>
                     <button type="button" class="next-button settings-tool-button queue-current-next" id="next-button"
-                      data-i18n="player.nextSong">切歌</button>
+                      data-i18n="list.nextSong" data-i18n-aria-label="player.nextSong" aria-label="切歌">切歌</button>
                   </div>
                 </div>
                 <p class="queue-current-cache-detail hidden" id="queue-current-cache-detail"></p>
@@ -1885,7 +1881,7 @@
         <button type="button" class="work-rail-button" id="work-rail-history" role="tab"
           data-host-workspace="history" data-compact-page="queue" aria-controls="host-workspace-history" aria-selected="false" tabindex="-1">
           <svg class="work-rail-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="work-rail-icon-outline"><path d="M4 5v5h5"></path><path d="M5.5 16.5A8 8 0 1 0 5 8"></path><path d="M12 7.5V12l3.9 2.25"></path></g><g class="work-rail-icon-fill"><g transform="rotate(-30 12 12)"><path d="M4 5v5h5"></path><path d="M5.5 16.5A8 8 0 1 0 5 8"></path></g><path d="M12 7.5V12l3.9 2.25"></path></g></svg>
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><defs><mask id="work-rail-history-hands" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="white" stroke="none"></rect><path d="M12 9.2V12l2.1 1.2" stroke="black" stroke-width="1.7"></path></mask></defs><g class="work-rail-icon-outline"><path d="M4 5v5h5"></path><path d="M5.5 16.5A8 8 0 1 0 5 8"></path><path d="M12 7.5V12l3.9 2.25"></path></g><g class="work-rail-icon-fill"><path d="M4 5v5h5"></path><path d="M5.5 16.5A8 8 0 1 0 5 8"></path><circle cx="12" cy="12" r="5.4" fill="currentColor" stroke="none" mask="url(#work-rail-history-hands)"></circle></g></svg>
           <span class="work-rail-label" data-i18n="shell.history">历史</span>
         </button>
         <button type="button" class="work-rail-button" id="work-rail-request" role="tab"
@@ -1936,7 +1932,7 @@
 
     <nav class="android-host-only android-host-dock" id="android-host-dock" aria-label="主要页面" data-i18n-aria-label="mobile.navigation" hidden>
       <button type="button" data-android-page="playback" aria-current="page">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><g class="work-rail-icon-outline"><path d="m9 5 11 7-11 7Z"/><path d="M4 5v14"/></g><g class="work-rail-icon-fill"><path d="m9 5 11 7-11 7Z" fill="currentColor"/><path d="M4 5v14"/></g></svg><span data-i18n="mobile.playback">播放</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><g class="work-rail-icon-outline"><circle cx="12" cy="12" r="8.5"/><path d="M10.2 8.8v6.4l5.2-3.2z" fill="currentColor" stroke-width="1"/></g><g class="work-rail-icon-fill"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M20.9 12a8.9 8.9 0 1 0-17.8 0a8.9 8.9 0 1 0 17.8 0zM10 7.9a.5.5 0 0 0-.5.5v7.2a.5.5 0 0 0 .77.42l5.6-3.6a.5.5 0 0 0 0-.84l-5.6-3.6a.5.5 0 0 0-.27-.08z"/></g></svg><span data-i18n="mobile.playback">播放</span>
       </button>
       <button type="button" data-android-page="queue" data-shared-workspace="queue" data-workspace-icon></button>
       <button type="button" data-android-page="request" data-shared-workspace="request" data-workspace-icon></button>
@@ -2427,7 +2423,6 @@
     </div>
   </div>
 
-  <script src="/native-switch.js"></script>
   <script src="/help-text.js"></script>
   <script src="/part-selector.js" defer></script>
   <script src="/qr-decoder.js" defer></script>

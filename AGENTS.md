@@ -304,7 +304,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Piece | Tokens and owner in `static/` | Tests (`tests/*.test.mjs`) |
 | --- | --- | --- |
 | Text styles | `--text-*` in `ui-surfaces.css` | `text_style_tokens`, `text_styles_browser` |
-| Text buttons, top-bar triggers, switches, dialog fields | `--pill-action-*`, `.settings-tool-button`, `.top-control-button`, `native-switch.js` | `button_shapes_browser`, `native_switch_browser` |
+| Text buttons, top-bar triggers, switches, dialog fields | `--pill-action-*`, `.settings-tool-button`, `.top-control-button` | `button_shapes_browser` |
 | Touch targets | Coarse-pointer layer in `ui-surfaces.css` | `touch_target_browser` |
 | Primary and danger colors, control roles, focus | `accent-palette.css`, `--primary-action-*`, `--danger-btn-*`, `--field-focus-*`, `--action-focus-outline` | `action_colors_browser`, `ui_control_roles_browser` |
 | Help buttons and bubbles | `--info-gap`, `help-text.js` | `info_buttons_browser`, `host_experience_browser` |
@@ -463,13 +463,16 @@ Choose a component by its role and reuse the shared definition. How to choose em
 | Request tabs, rating and scope tabs | 48px track | Shared segments, `request-tabs.css` |
 | Page arrows; page number | 44px in a 52px slot; 32px field | Same parts on both clients |
 | Remote seek and next; play | 44px; 48px | Circles on one line |
-| Row menu (⋯) | 32px, by touch 28px like the name pill beside it, 44px target | Circle |
+| Row menu (⋯) | 32px, by touch 28px, 44px target | Circle |
+| Singer tag | 26px, 18px in the Remote dock and in a toast; 12px regular, 8px at the sides | Fully round, in the singer's color |
 | Compact request entry | 72px | 16px corners |
 | Initial-letter button | 40px, bold | 12px corners |
 | Floating panel; settings card; help bubble | 20px inset; 14px inset; up to 320px wide | 18px; 14px; 12px corners |
 
 - The place decides between square and pill, not the importance. `ui-surfaces.css` sizes every pill in one
   rule: add the button there or give it `settings-tool-button`, never a size of its own.
+- The singer tag is information: lower than every pill, never bold, without outline, shadow, press or touch
+  target, one line with an ellipsis. The tag of a session user is its movable relative (36px, 14px).
 - Room actions (create, rebuild, close) are squares. Segments, number steps and the reset beside them are
   bold.
 - Visible size and touch target are separate. One coarse-pointer layer in `ui-surfaces.css` extends compact
@@ -478,8 +481,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Circles fix width, height and their minima, so that inherited button minima cannot stretch them.
 - Fields and native selects share fill, border, type and focus. Do not force one shape on every field and do
   not let switches, sliders, radio buttons or checkboxes inherit field styles.
-- Every switch input carries the attribute `switch`: iOS 17.4 and later replace the drawn switch with the
-  system's. Do not assume the drawn width; only the "on" color is ours.
+- Every platform shows the same drawn switch. Do not give an input the attribute `switch`: WebKit's own
+  switch on iOS has another size and is not UIKit's either.
 - Quality and downloader on iOS are the original HTML selects with the system picker. Never cover or replace
   a select with a custom list.
 - A label widens its own button in a longer language; it is never cut or shrunk.
@@ -733,7 +736,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Lines separate visible groups only, end with the text of the heading or content, never at the card's edge,
   and do not depend on scrolling. Headers and footers get no line when content scrolls below them.
 - A heading has two lines that name the same thing: Chinese and Japanese add the full English title, English
-  adds the Chinese one. Phones and the Remote have the small line below the title, the desktop above.
+  adds the Chinese one. Phones and the Remote have the small line below the title, the desktop above. The
+  title and its line stand at one place in all tools of the desktop.
   Navigation labels, playback status and names of controls are no such pairs. Settings groups have one
   language.
 - A narrow phone title may end in an ellipsis; the DOM keeps the full text.

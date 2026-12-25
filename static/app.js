@@ -11153,6 +11153,7 @@ function localizedCacheMessage(message, cacheStatus = "") {
     return `${t("status.caching")} ${progressMatch[1]}%`;
   }
   if (raw.startsWith("缓存失败:")) {
+    if (/media access was forbidden/.test(raw)) return `${t("cache.failed")}: ${t("cache.refused")}`;
     const detail = raw.slice("缓存失败:".length).trim();
     return detail ? `${t("cache.failed")}: ${detail}` : t("cache.failed");
   }
@@ -12358,11 +12359,12 @@ function renderListHeader(playlist, history) {
   setTextContent(elements.listTag, t("list.tag"));
   setTextContent(elements.listTitle, t("list.title"));
   setTextContent(elements.queueCount, t("list.count", { count: playlist.length }));
-  // The Android phone History toolbar uses the compact count form (Japanese
-  // half-width brackets); every other layout keeps the ordinary count.
-  const compactHistoryCount = document.documentElement.dataset.hostPlatform === "android"
-    && document.documentElement.dataset.hostLayout === "portrait";
-  setTextContent(elements.historyCount, t(compactHistoryCount ? "history.countCompact" : "history.count", { count: history.length }));
+  setTextContent(elements.historyCount, t("history.count", { count: history.length }));
+  // Where the title needs its whole line the phone shows the count on the small one.
+  for (const count of [elements.queueCount, elements.historyCount]) {
+    const heading = count?.closest?.(".queue-card-heading");
+    if (heading && heading.dataset.count !== count.textContent) heading.dataset.count = count.textContent;
+  }
   setClassToggle(elements.clearHistoryButton, "hidden", !history.length);
 }
 

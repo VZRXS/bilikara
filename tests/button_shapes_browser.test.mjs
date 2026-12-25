@@ -35,7 +35,20 @@ const OTHER_ROLES = [
 ];
 
 const read = others => {
-  const result = {buttons: [], triggers: [], switches: [], fields: []};
+  const result = {buttons: [], triggers: [], switches: [], fields: [], tags: {}, pushed: []};
+  // An icon alone is in the middle: the room for a label beside it would push it aside.
+  for (const node of document.querySelectorAll('.ui-icon:empty')) {
+    const {marginInlineStart, marginInlineEnd} = getComputedStyle(node, '::before');
+    if (marginInlineStart !== marginInlineEnd) result.pushed.push(node.id || node.className);
+  }
+  // The tag of a singer in a row, alone and in the dock of the Remote.
+  for (const [place, box] of [['row', 'queue-item'], ['alone', ''], ['dock', 'playback-dock-requester']]) {
+    const row = document.createElement('div'), tag = document.createElement('span');
+    row.className = box; tag.className = 'requester-meta'; tag.textContent = 'Singer'; row.append(tag); document.body.append(row);
+    const {lineHeight, paddingTop, paddingLeft, fontSize, fontWeight, borderTopLeftRadius, borderTopWidth, boxShadow, cursor} = getComputedStyle(tag);
+    result.tags[place] = [lineHeight, `${paddingTop} ${paddingLeft}`, `${fontSize} ${fontWeight}`, borderTopLeftRadius, borderTopWidth, boxShadow, cursor].join(' | ');
+    row.remove();
+  }
   const name = node => node.id || node.className || node.name || node.textContent.trim();
   for (const node of document.querySelectorAll('button, a:is(.primary-button, .secondary-button, .ghost-button, .toolbar-button, .next-button)')) {
     const text = node.textContent.replace(/\s+/g, '');
@@ -83,7 +96,10 @@ test('every text button is a square or a pill', {skip: process.platform !== 'lin
   await host.api('/api/session-users/add', {name: 'Singer'});
   browser = await chromium.launch({headless: true});
   const pill = button => button.radius === '999px';
-  const check = (place, {buttons, triggers, switches, fields}) => {
+  const tag = height => `${height} | 0px 8px | 12px 400 | 999px | 0px | none | auto`;
+  const check = (place, {buttons, triggers, switches, fields, tags, pushed}) => {
+    assert.deepEqual(pushed, [], `${place}: an icon without a label is in the middle of its button`);
+    assert.deepEqual(tags, {row: tag('26px'), alone: tag('26px'), dock: tag('18px')}, `${place}: the tag of a singer is information, not a button`);
     const odd = buttons.filter(button => pill(button)
       ? !(button.height === '32px' && button.size === '12px' && button.weight === '700')
       : !(button.radius === '14px' && button.size === '16px' && button.weight === '400' && [button.height, button.minHeight].includes('44px')));

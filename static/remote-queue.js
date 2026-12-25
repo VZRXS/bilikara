@@ -141,10 +141,8 @@
       }
       node.dataset.id = item.id;
       node.classList.toggle("ready", item.cache_status === "ready");
-      const orderNode = node.querySelector(".queue-order");
-      if (orderNode) {
-        orderNode.textContent = String(index + 1);
-      }
+      const label = node.querySelector(".queue-badge-label");
+      if (label) label.textContent = String(index + 1);
       node.querySelector(".queue-title").textContent = item.display_title;
       const requesterNode = node.querySelector(".queue-requester");
       if (requesterNode) {
@@ -165,9 +163,8 @@
       noteNode.classList.toggle("hidden", !noteText);
       node.querySelector(".queue-main").classList.toggle("is-compact", !noteText);
       node.querySelector(".queue-state").textContent = queueStateLabel(item);
-      if (typeof syncQueueItemRetryButton === "function") {
-        syncQueueItemRetryButton(node, item);
-      }
+      // Also marks a failed download, and offers it again.
+      if (typeof syncQueueItemCacheStatus === "function") syncQueueItemCacheStatus(node, item);
       node.querySelectorAll("button[data-action]").forEach((button) => {
         button.dataset.id = item.id;
         if (button.dataset.action === "retry-cache") {

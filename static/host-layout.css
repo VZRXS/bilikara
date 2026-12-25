@@ -386,10 +386,6 @@ html[data-host-layout="portrait"] .queue-current-next {
   padding: 0 12px;
   font-size: var(--text-caption);
 }
-@media (max-width: 393px) {
-  html[data-host-layout="portrait"]:lang(en) .queue-current-requester { grid-column: 2 / -1; }
-  html[data-host-layout="portrait"]:lang(en) .queue-current-actions { grid-column: 2 / -1; grid-row: 3; }
-}
 /* Fixed positioning keeps both row menus out of list clipping without moving
    their DOM nodes or changing delegated actions. Geometry follows the trigger. */
 html[data-host-layout="portrait"] :is(.song-actions, .history-actions).menu-content {
@@ -511,6 +507,20 @@ html[data-host-layout="portrait"] .android-page-heading .queue-count {
   flex: none;
   margin-inline-start: 0.5em;
 }
+/* English and Japanese titles need the whole line: the count follows the small line below. */
+html[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) .android-page-heading .queue-card-heading { grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; }
+html[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) .android-page-heading .queue-card-heading h2 { grid-column: 1 / -1; }
+html[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) .android-page-heading .queue-card-heading > .section-tag { grid-column: 1; }
+html[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) .android-page-heading .queue-card-heading::after {
+  content: attr(data-count);
+  grid-area: 2 / 2;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-line);
+  white-space: nowrap;
+}
+html[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) .android-page-heading .queue-count { position: absolute; clip-path: inset(50%); }
 /* Mobile page titles occupy the same toolbar as the Playback brand. */
 html[data-host-layout="portrait"] .android-page-tools.is-title-only { padding: 0; }
 html[data-host-layout="portrait"] .android-page-heading > .queue-toolbar { grid-column: 2; grid-row: 1; align-self: center; }

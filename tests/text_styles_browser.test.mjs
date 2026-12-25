@@ -20,7 +20,7 @@ const STYLES = ['12px/16px', '14px/20px', '14px/22px', '16px/24px', '18px/24px',
 // a control or row of fixed height centers itself.
 const OTHER = ['button', 'select', 'input', 'textarea', 'svg', 'template', '.contextual-info-glyph', 'h1', '.song-detail-cover-fallback', '.gatcha-dice-fallback',
   '#play-stats', '[class*="player-delay"]', '.project-link', '.cache-panel-version', '.primary-button', '.ghost-button', '.owner-badge',
-  '.av-sync-input-wrap', '.remote-input-wrap', '.internet-remote-duration-control', '.native-alpha-notice', '#stage-invite-qr-placeholder', '.remote-head',
+  '.av-sync-input-wrap', '.remote-input-wrap', '.internet-remote-duration-control', '#stage-invite-qr-placeholder', '.remote-head',
   // The audience's own scale; the cast renderer draws the last three too (fixtures/cast_stage.json).
   '.presentation-output-empty', '.presentation-output-error', '.presentation-feedback', '.fullscreen-request-toast'];
 // Text in a button that is more than its label: several lines, or a row's title.

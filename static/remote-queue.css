@@ -24,7 +24,6 @@
   --row-divider-end: 12px;
   padding: 14px 12px 12px;
 }
-.history-item { padding-bottom: 16px; }
 :is(.queue-item, .history-item):last-child { margin-bottom: -16px; }
 .queue-item { --row-divider-start: 62px; }
 
@@ -343,8 +342,27 @@
   justify-items: start;
 }
 
+/* Loading and waiting rows show no note, so it must not change their distances. */
+.queue-main,
 .queue-main.is-compact {
   gap: 8px;
+}
+
+/* The menu circle keeps its column when Try again stands before it. */
+.queue-retry-button:not(.hidden) ~ .menu-toggle {
+  margin-inline-end: calc((var(--row-toggle-hit) - var(--row-toggle-size)) / 2);
+}
+
+/* A long name is shortened rather than moving the buttons to a row of their own. */
+.queue-meta-row { flex-wrap: nowrap; }
+
+/* Two lines, as in the queue and on the phone Host. */
+.history-title {
+  display: -webkit-box;
+  overflow: hidden;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .queue-title,
@@ -355,9 +373,15 @@
 }
 
 
-.queue-note,
+/* Only a failure has a line of its own: its reason, in two lines at most, as on the Host. */
+.queue-item:not(.failed) .queue-note,
 .queue-note.hidden {
   display: none !important;
+}
+
+.queue-item.failed .queue-note {
+  line-clamp: 2;
+  -webkit-line-clamp: 2;
 }
 
 @media (max-width: 520px) {

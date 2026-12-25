@@ -1520,7 +1520,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     return {badges:[r('.queue-current-progress-badge').width,r('.song-progress-badge').width],titles:[r('.queue-current-title').left,r('.song-title').left],requesters:[r('.queue-current-requester').left,r('.song-requester').left],pill:r('.song-requester').height,more:r('.song-actions-wrap .menu-toggle').height};
   });
   assert.deepEqual(axis.badges,[48,48]);assert.ok(Math.abs(axis.titles[0]-axis.titles[1])<1&&Math.abs(axis.requesters[0]-axis.requesters[1])<1,JSON.stringify(axis));
-  assert.equal(axis.pill,28);assert.equal(axis.more,28,'circle radius matches the requester pill radius');
+  assert.equal(axis.pill,26);assert.equal(axis.more,28);
   const rowInsets=await page.evaluate(()=>[...document.querySelectorAll('.queue-current,.song-item')].filter(n=>n.getClientRects().length).map(n=>{
     // The first song has no padding of its own: the gap below the current song counts.
     const card=n.getBoundingClientRect(),title=n.querySelector('.queue-current-title,.song-title').getBoundingClientRect();
@@ -3287,20 +3287,21 @@ test('Android page title shows the ellipsis alone when one glyph and the ellipsi
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
   await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
   await go(page,'queue');await page.locator('[data-android-workspace="history"]').click();await settle(page);
-  const view=async (width,language,fit=null)=>{
+  const view=async (width,language,fit=null,songs=12)=>{
     await page.setViewportSize({width,height:842});
-    await page.evaluate(async language=>{await setLanguage(language);renderListHeader(Array(12),Array(12));
-      document.getElementById('clear-history-button').classList.remove('hidden');await document.fonts.ready;},language);
+    await page.evaluate(async([language,songs])=>{await setLanguage(language);renderListHeader(Array(12),Array(songs));
+      document.getElementById('clear-history-button').classList.remove('hidden');await document.fonts.ready;},[language,songs]);
     // The coalesced measurement follows the size/content change; wait for its state.
     await page.waitForFunction(fit=>(document.querySelector('#workspace-history-heading > [data-i18n]').dataset.headingFit??null)===fit,fit,{timeout:5000});
     return page.locator('#workspace-history-heading > [data-i18n]').evaluate(n=>({fit:n.dataset.headingFit??null,text:n.textContent,
       fits:n.scrollWidth<=n.clientWidth+.5,mark:getComputedStyle(n,'::after').content,count:document.getElementById('history-count').textContent}));
   };
-  const narrow=await view(360,'ja','ellipsis');
-  assert.equal(narrow.fit,'ellipsis','360px Japanese: no room for one glyph plus the ellipsis');
-  assert.equal(narrow.text,'履歴','the DOM keeps the complete title');
+  // Chinese has its count beside the title; Japanese and English have it below.
+  const narrow=await view(320,'zh','ellipsis',120);
+  assert.equal(narrow.fit,'ellipsis','320px Chinese: no room for one glyph plus the ellipsis');
+  assert.equal(narrow.text,'历史记录','the DOM keeps the complete title');
   assert.match(narrow.mark,/…/);
-  assert.equal(narrow.count,'(12 曲)','the phone History count uses the compact form');
+  assert.deepEqual(await view(360,'ja').then(v=>[v.fit,v.fits,v.count]),[null,true,'(12曲)'],'360px Japanese keeps the complete title');
   const wide=await view(412,'ja');
   assert.deepEqual([wide.fit,wide.fits],[null,true],'412px Japanese: the complete title returns');
   assert.deepEqual(await view(393,'ja').then(v=>[v.fit,v.fits]),[null,true],'393px Japanese keeps the complete title');

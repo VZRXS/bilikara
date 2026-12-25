@@ -422,7 +422,7 @@ test('song lists have as much room above their dividers as below, and their colu
       assert.ok(await page.evaluate(() => document.querySelectorAll('.request-panel .search-results').length) >= 3);
     }
     // Both clients show the same row: a title whose second line is whole, and a
-    // singer's pill as high as the menu button beside it.
+    // singer's tag that is lower than the buttons beside it.
     const row = await page.evaluate(() => {
       const song = document.querySelector('.song-item, .queue-item'), title = song.querySelector('.song-title, .queue-title');
       const pill = song.querySelector('.song-requester, .queue-requester'), style = getComputedStyle(title);
@@ -430,7 +430,7 @@ test('song lists have as much room above their dividers as below, and their colu
       return {text: [style.fontSize, style.lineHeight, style.fontWeight], title: title.getBoundingClientRect().height,
         pill: pill.getBoundingClientRect().height, menu: song.querySelector('.menu-toggle').getBoundingClientRect().height};
     });
-    assert.deepEqual(row, {text: ['16px', '20px', '700'], title: 40, pill: 28, menu: 28}, name);
+    assert.deepEqual(row, {text: ['16px', '20px', '700'], title: 40, pill: 26, menu: 28}, name);
     // The selected track is filled in every theme.
     await page.locator('.audio-variant-button.active').first().waitFor({state: 'attached'});
     for (const theme of ['light', 'dark', 'blue']) assert.equal(await page.evaluate(async theme => {

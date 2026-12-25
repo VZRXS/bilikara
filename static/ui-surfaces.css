@@ -559,6 +559,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   pointer-events: none;
 }
 
+/* On a dark card the light theme's track cannot be told from the card. */
+:root:is([data-theme="dark"], [data-theme="blue"]) { --switch-off-bg: rgba(255, 255, 255, 0.16); --switch-off-line: rgba(255, 255, 255, 0.26); }
 .cache-preview-switch,
 .cache-hires-switch,
 .presentation-output-switch {
@@ -575,8 +577,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
-  background: rgba(109, 98, 88, 0.12);
-  box-shadow: inset 0 0 0 1px rgba(87, 63, 43, 0.08);
+  background: var(--switch-off-bg, rgba(109, 98, 88, 0.12));
+  box-shadow: inset 0 0 0 1px var(--switch-off-line, rgba(87, 63, 43, 0.08));
   transition:
     background 180ms ease,
     box-shadow 180ms ease;
@@ -627,26 +629,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   outline-color: var(--primary-action-color);
   box-shadow: var(--switch-checked-shadow, 0 0 transparent);
 }
-
-/* The system switch of iOS 17.4 and later (native-switch.js). It keeps its own
-   size, motion and disabled look; only the "on" color follows the theme. */
-:root[data-native-switch="true"] :is(.cache-preview-field, .cache-hires-field) input[type="checkbox"][switch] {
-  position: static;
-  flex: none;
-  width: auto;
-  height: auto;
-  min-height: 0;
-  opacity: 1;
-  pointer-events: auto;
-  appearance: auto;
-  accent-color: var(--accent);
-}
-:root[data-native-switch="true"] :is(.cache-preview-field, .cache-hires-field) input[type="checkbox"][switch]:focus-visible {
-  border-radius: 999px;
-  outline: var(--action-focus-outline);
-  outline-offset: 2px;
-}
-:root[data-native-switch="true"] input[switch] + :is(.cache-preview-switch, .cache-hires-switch) { display: none; }
 
 @media (hover: none), (pointer: coarse) {
   .cache-preview-field, .cache-hires-field,
@@ -889,7 +871,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-option .selection-option-title {
   font-size: var(--text-help);
-  font-weight: 400;
+  font-weight: 700;
   line-height: var(--text-help-line);
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .gatcha-pool-config-card .selection-modal-actions {
@@ -1524,6 +1506,13 @@ dialog { max-width: none; }
   background: var(--line);
   background-clip: content-box;
   pointer-events: none;
+}
+/* Six tools, one heading: the title and the line 10px below it stay in place
+   when the tool changes. The queue's own line stands with its card head. */
+:root:not([data-host-layout="portrait"]) .host-workspace-region :is(.request-workspace-head, .settings-workspace-head) { padding-bottom: 11px; }
+:root:not([data-host-layout="portrait"]) .host-workspace-region :is(.session-users-panel, .gatcha-panel) > .request-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
 }
 :root :is(.selection-modal-actions, .binding-sheet-actions, .pending-review-actions) {
   border-top: 0;
@@ -2441,6 +2430,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 [data-requester-tone="6"] { --requester-hue: 228; }
 [data-requester-tone="7"] { --requester-hue: 292; }
 
+/* Who asked for a song: information, not a button. Always lower than a pill action, in
+   regular weight, without outline, shadow or answer to a press. */
 :root .requester-meta:not(.hidden) {
   display: inline-block;
   width: fit-content;
@@ -2463,7 +2454,6 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:root[data-host-layout="portrait"] { --requester-line-height: 28px; }
 :root[data-requester-colors="identity"] [data-requester-tone] {
   --requester-ink: hsl(var(--requester-hue), 63%, var(--requester-identity-ink-lightness));
   --requester-fill: hsl(var(--requester-hue), var(--requester-saturation, 38%), var(--requester-fill-lightness, var(--requester-identity-fill-lightness)));
@@ -2676,8 +2666,6 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root[data-host-layout="portrait"] { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
 @media (pointer: coarse) {
   :root { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
-  /* The pill beside it is as high, as on the phone Host. */
-  :root[data-ui-client="remote"] :is(.queue-item, .history-item) { --requester-line-height: 28px; }
 }
 :root[data-ui-client="remote"] :is(.queue-actions-wrap, .history-actions-wrap) { min-height: 36px; }
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) {
@@ -2814,7 +2802,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 /* V7 fixed UI chrome is not document prose. Copyable data keeps native editing. */
 :root :is([role="tab"], [role="button"], .host-peer-heading, .section-tag,
   .cache-panel-label, .volume-copy, .av-sync-copy, .runtime-settings-label,
-  .native-alpha-notice > [data-mobile-build-label], .status-badge, .fixed-ui-text) {
+  .status-badge, .fixed-ui-text) {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -2857,6 +2845,8 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
   -webkit-mask: var(--ui-icon) center / contain no-repeat;
   mask: var(--ui-icon) center / contain no-repeat;
 }
+/* Without a label beside it the icon stands in the middle of its button. */
+.ui-icon:empty::before { margin-inline-end: 0; }
 /* Export range check (Host confirmation and Remote dialog). The sheet is
    decoration; the count and first entries follow the export order. */
 :root { --ui-icon-mic: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M8 6a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8%22/%3E%3C/svg%3E"); }
@@ -2940,12 +2930,3 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 @media (hover: none), (pointer: coarse) {
   :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, .pool-config-sheet .binding-sheet-section, .selection-modal-grid.pool-config-source-list) { padding-inline-end: 0; }
 }
-
-/* static/tab-motion.js: the selected block while it slides to another tab. It
-   wears the look of the selected tab, which shows no background of its own
-   until the block has arrived. */
-[data-tab-motion] { isolation: isolate; }
-[data-tab-motion="still"] button { transition: none !important; }
-[data-tab-motion="sliding"] button { transition: color 180ms ease !important; }
-[data-tab-motion="sliding"] button:is([aria-selected="true"], [aria-pressed="true"], .active) { background-color: transparent !important; box-shadow: none !important; }
-.tab-motion-block { position: absolute; z-index: -1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none; will-change: transform; }

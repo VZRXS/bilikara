@@ -1838,6 +1838,7 @@ function localizedCacheMessage(message, cacheStatus = "") {
     return `${t("status.caching")} ${progressMatch[1]}%`;
   }
   if (raw.startsWith("缓存失败:")) {
+    if (/media access was forbidden/.test(raw)) return `${t("cache.failed")}: ${t("cache.refused")}`;
     const detail = raw.slice("缓存失败:".length).trim();
     return detail ? `${t("cache.failed")}: ${detail}` : t("cache.failed");
   }
@@ -8957,10 +8958,7 @@ function renderQueue(playlist) {
     const node = elements.queueItemTemplate.content.firstElementChild.cloneNode(true);
     applyStaticI18n(node);
     node.dataset.id = String(item.id || "");
-    const orderNode = node.querySelector(".queue-order");
-    if (orderNode) {
-      orderNode.textContent = String(index + 1);
-    }
+    node.querySelector(".queue-badge-label").textContent = String(index + 1);
     node.querySelector(".queue-title").textContent = item.display_title;
     const requesterNode = node.querySelector(".queue-requester");
     renderListRequester(requesterNode, item.requester_name, item.requester_user_id);
@@ -8998,6 +8996,11 @@ function syncQueueItemCacheStatus(node, item) {
     stateNode.textContent = stateText;
   }
   node.classList.toggle("ready", item.cache_status === "ready");
+  // The mark and the reason of the Host. Other states show their words only.
+  const failed = item.cache_status === "failed", order = node.querySelector(".queue-order");
+  node.classList.toggle("failed", failed);
+  if (failed) order.dataset.cacheState = "failed";
+  else delete order.dataset.cacheState;
 
   syncQueueItemRetryButton(node, item);
 }
@@ -9014,7 +9017,7 @@ function queueNoteText(item) {
   }
   const message = String(item.cache_message || "").trim();
   if (!message) {
-    return "";
+    return item.cache_status === "failed" ? t("cache.failed") : "";
   }
   const localizedMessage = localizedCacheMessage(message, item.cache_status);
   if (localizedMessage === t("cache.ready")) {

@@ -6667,22 +6667,12 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   display: grid;
   place-items: center;
   padding: 8px;
-  color: var(--ink);
+  color: #ffffff;
   font-size: 17px;
   font-weight: 700;
   line-height: 1.15;
   text-align: center;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.76);
-}
-
-:root:not([data-theme="dark"]):not([data-theme="blue"]) .category-browser-tab-name {
-  -webkit-text-stroke: 1.4px var(--accent);
-  paint-order: stroke fill;
-  text-shadow: 0 2px 14px rgba(255, 250, 244, 0.72), 0 3px 18px rgba(0, 0, 0, 0.46);
-}
-
-:root:not([data-theme="dark"]):not([data-theme="blue"]) .category-browser-tab-name {
-  -webkit-text-stroke-width: 1px;
 }
 
 :root:not([data-theme="dark"]):not([data-theme="blue"]) .category-browser-tab.active .category-browser-tab-name {
@@ -7834,6 +7824,13 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   color-scheme: dark;
 }
 
+/* Safari's own gray is too pale on these fields. */
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.86;
+}
+
 :root:is([data-theme="dark"], [data-theme="blue"]) input::placeholder,
 :root:is([data-theme="dark"], [data-theme="blue"]) textarea::placeholder {
   color: var(--muted);
@@ -8828,6 +8825,9 @@ body {
     justify-self: end;
   }
 
+/* This box clips the shadow of the sheet; square, it showed as dark corners. */
+:root[data-host-columns="compact"]:not([data-host-layout="portrait"]) .host-content-region { border-radius: 18px; }
+
 :root[data-host-columns="compact"] .host-workspace-region,
 :root[data-host-columns="compact"] .app-shell[data-active-workspace="request"] .host-workspace-region {
     position: relative;
@@ -8848,10 +8848,6 @@ body {
 
 :root[data-host-columns="compact"] .host-workspace-region[data-active-workspace="request"] {
     overflow: hidden;
-  }
-
-:root[data-host-columns="compact"] .request-workspace-head {
-    padding: 14px 16px 12px;
   }
 
 :root[data-host-columns="compact"] .host-workspace-region .player-panel,
@@ -10049,40 +10045,6 @@ body[data-tauri-platform="linux"] .app-shell {
     border-radius: 16px;
     border: 1px solid var(--line);
     background: var(--settings-panel-bg);
-  }
-
-:root[data-host-columns="compact"] .host-workspace-region .queue-card,
-:root[data-host-columns="compact"] .host-workspace-region .history-card {
-    padding: 14px;
-  }
-
-:root[data-host-columns="compact"] .host-workspace-region .gatcha-head {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto auto;
-    column-gap: 10px;
-    row-gap: 4px;
-    align-items: center;
-  }
-
-:root[data-host-columns="compact"] .host-workspace-region .gatcha-head > div:first-child {
-    display: contents;
-  }
-
-:root[data-host-columns="compact"] .host-workspace-region .gatcha-head .section-tag {
-    grid-column: 1 / -1;
-    grid-row: 1;
-  }
-
-:root[data-host-columns="compact"] .host-workspace-region .gatcha-head h2 {
-    grid-column: 1;
-    grid-row: 2;
-  }
-
-:root[data-host-columns="compact"] .host-workspace-region .gatcha-head-actions {
-    grid-column: 2;
-    grid-row: 2;
-    flex-wrap: nowrap;
   }
 
 :root[data-host-columns="compact"] .work-rail {
@@ -12200,7 +12162,12 @@ body.is-presentation-control-host .presentation-host-controls {
     gap: 6px;
   }
 }
-.native-alpha-notice { display: none; }
+/* The line wraps on small phones and stands between centered parts. */
+.gatcha-panel .request-session-user-notice { text-align: center; }
+/* Touch: the field has no arrows that keep the number away from its unit. */
+@media (hover: none), (pointer: coarse) {
+  .av-sync-input-wrap { gap: 4px; }
+}
 html[data-native-host="true"]:not([data-host-platform="desktop"]) .request-quick-view {
   display: flex;
   flex-direction: column;
@@ -12208,23 +12175,6 @@ html[data-native-host="true"]:not([data-host-platform="desktop"]) .request-quick
 html[data-native-host="true"]:not([data-host-platform="desktop"]) .request-quick-view :is(.request-subview-copy, .add-form) {
   flex: none;
 }
-html[data-native-host="true"]:not([data-host-platform="desktop"]) .native-alpha-notice {
-  display: flex;
-  flex: none;
-  align-items: center;
-  align-self: flex-end;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0 6px;
-  max-width: 100%;
-  margin: auto 0 0;
-  padding: 12px 0 0;
-  color: var(--muted);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-line);
-}
-/* An iPhone goes on playing when it is locked; see Playback & downloads. */
-html[data-host-platform="ios"] .native-alpha-notice > [data-i18n="mobile.betaNotice"] { display: none; }
 /* These desktop-only/deferred capabilities remain unavailable on Android.
    Keep the shared UI and supported queue/player/login controls intact. */
 html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(
@@ -12330,6 +12280,10 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
 }
 
 
+
+/* A long name is shortened rather than moving the menu to a row of its own. */
+.host-workspace-region .song-item:not(.queue-current-item) .song-meta-row { flex-wrap: nowrap; }
+.host-workspace-region .song-item:not(.queue-current-item) .song-requester { min-width: 0; }
 
 .song-meta-row .song-actions-wrap,
 .history-meta-row .history-actions-wrap {
