@@ -65,16 +65,20 @@ impl LibavMetadataProbe {
         composed: Composed<'a>,
     ) -> Result<ComposedVideo<'a>, (ProbeError, Box<TranscodeFacts>)> {
         let plain = |error| (error, Box::default());
+        // The loader's own error type differs by platform; `?` converts both.
         // SAFETY: only the trusted companion of this build is loaded; its L2
         // layouts were negotiated before (`composite_kinds`).
-        let (open, next, close) = unsafe {
-            let symbol = |name| self._library.symbol(name).map_err(plain);
-            (
-                transmute::<*mut c_void, Open>(symbol(c"bm_l2_video_open_v1")?),
-                transmute::<*mut c_void, Next>(symbol(c"bm_l2_video_next_v1")?),
-                transmute::<*mut c_void, Close>(symbol(c"bm_l2_video_close_v1")?),
-            )
+        let symbols = || -> Result<(Open, Next, Close), ProbeError> {
+            let symbol = |name| self._library.symbol(name);
+            Ok(unsafe {
+                (
+                    transmute::<*mut c_void, Open>(symbol(c"bm_l2_video_open_v1")?),
+                    transmute::<*mut c_void, Next>(symbol(c"bm_l2_video_next_v1")?),
+                    transmute::<*mut c_void, Close>(symbol(c"bm_l2_video_close_v1")?),
+                )
+            })
         };
+        let (open, next, close) = symbols().map_err(plain)?;
         let file = open_input(video).map_err(plain)?;
         let descriptor = self._library.descriptor(&file).map_err(plain)?;
         let mut cancelled = Box::new(Callback::new(stop));
