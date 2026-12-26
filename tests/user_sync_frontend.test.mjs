@@ -15,3 +15,19 @@ test('account management belongs to the shared Host settings and all three local
     assert.match(languages[locale]['userSync.privacy'],/UID/);
   }
 });
+test('every documented management error has its own plain sentence', () => {
+  const guide = readFileSync(new URL('../docs/user-sync.md', import.meta.url), 'utf8');
+  const codes = [...guide.matchAll(/^\| \d{3} \| `(\w+)` \|/gm)].map(match => match[1]);
+  assert.equal(codes.length, 10);
+  const script = read('user-sync.js');
+  const {languages} = JSON.parse(read('i18n.json'));
+  for (const code of codes) {
+    const key = script.match(new RegExp(`\\b${code}: ?"(\\w+)"`))?.[1];
+    assert.ok(key, code);
+    for (const locale of ['zh', 'en', 'ja']) {
+      const text = languages[locale]['userSync.' + key];
+      assert.ok(text && text !== languages[locale]['userSync.failed'], `${locale} ${code}`);
+      assert.doesNotMatch(text, /退避|错误码|HTTP|backoff|user_sync|バックオフ/i);
+    }
+  }
+});

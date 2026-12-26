@@ -9,7 +9,13 @@
 /* The buttons stand beside the field, not beside its caption. */
 .user-sync-row.is-renaming { align-items:end; }
 .user-sync-row span, .user-sync-row label { flex:1 1 9rem; overflow-wrap:anywhere; }
-.user-sync-row > button { margin: 3px; }
+/* One width of the text decides for every row, so the actions stand at one place in all of them. */
+.user-sync-row { column-gap:6px; }
+.user-sync-row > span { flex:1 1 8rem; min-width:0; }
+.user-sync-actions { display:flex; gap:6px; margin:6px 0 6px auto; }
+.user-sync-actions:empty { display:none; }
+/* The answers to a question keep the ordinary size and start under its text. */
+.user-sync-answers { margin:6px 0 0; }
 #user-sync-dialog input { width:100%; box-sizing:border-box; }
 #user-sync-settings .user-sync-tools > button {
   display:inline-flex; align-items:center; min-height:44px; padding:0;
@@ -47,7 +53,7 @@
   color:var(--ink); font-size:var(--text-body); line-height:var(--text-body-line); font-weight:700;
 }
 #user-sync-settings .user-sync-tools[hidden] { display:none; }
-#user-sync-dialog .toolbar-button { font:inherit; line-height:1; }
+#user-sync-dialog .toolbar-button:not(.settings-tool-button) { font:inherit; line-height:1; }
 #user-sync-list { margin:8px 0 14px; }
 #user-sync-pager:not([hidden]) ~ :is(#user-sync-feedback, #user-sync-clear),
 #user-sync-feedback:not(:empty) ~ #user-sync-clear { margin-top:12px; }
@@ -58,3 +64,13 @@
 :is(#user-sync-pick-capacity, #user-sync-roster-capacity) {
   margin:6px 0 0; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line);
 }
+/* Which profile a row is, what deleting it takes along, and how a command ended. */
+.user-sync-meta { display:block; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); }
+.user-sync-row > .user-sync-delete-detail { flex:1 0 100%; margin:0; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); overflow-wrap:anywhere; }
+.user-sync-row > .user-sync-delete-detail + .user-sync-delete-detail { margin-bottom:8px; }
+#user-sync-songs-note { margin:12px 0 0; color:var(--muted); font-size:var(--text-help); line-height:var(--text-help-line); }
+#user-sync-feedback { margin:12px 0 0; color:var(--ink); font-size:var(--text-help); line-height:var(--text-help-line); overflow-wrap:anywhere; }
+#user-sync-feedback.is-error { color:var(--danger-btn-color, var(--red)); }
+#user-sync-check-row { margin-top:8px; }
+#user-sync-feedback:not(:empty) ~ #user-sync-clear { margin-top:12px; }
+.user-sync-spoken { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
