@@ -23,7 +23,7 @@
 .media-output-capabilities {display:block;margin-top:6px;white-space:pre-line;color:var(--muted);}
 .media-output-capabilities[hidden] {display:none;}
 .media-output-targets {min-height:44px;flex:none;margin-inline-start:auto;}
-.media-output-targets:is(:has(input:disabled), :where([data-legacy-has~="r28"])) {cursor:default;opacity:.55;}
+.media-output-targets:is(:has(input:disabled), :where([data-legacy-has~="r28"])) {cursor:not-allowed;opacity:.55;}
 .media-output-card button:not(.media-output-help):not(.settings-tool-button) {
   min-height:44px;
   min-width:0;
@@ -42,8 +42,8 @@
   cursor:pointer;
   transition:background-color 120ms,border-color 120ms,transform 120ms;
 }
-.media-output-card button:disabled,.media-output-card select:disabled {opacity:.55;cursor:default;}
-.media-output-card button:not(.media-output-help):not(.settings-tool-button):active {background:var(--host-control-pressed-bg, var(--btn-secondary-bg));transform:none;}
+.media-output-card button:disabled,.media-output-card select:disabled {opacity:.55;cursor:not-allowed;}
+.media-output-card button:not(.media-output-help):not(.settings-tool-button):active {--press-tint:transparent;background:var(--host-control-pressed-bg, var(--btn-secondary-bg));transform:none;}
 .media-output-card :is(button:not(.media-output-help):not(.settings-tool-button),input):focus-visible {outline: var(--action-focus-outline, 1px solid var(--accent));outline-offset: var(--field-focus-outline-offset, -1px);
 }
 /* Keep the pipeline test a compact tool. The shared settings-tool owner gives
@@ -59,7 +59,7 @@
 .media-output-mode {display:flex;align-items:center;min-width:0;}
 .media-output-mode > label {min-width:0;color:var(--muted);font-size:var(--text-caption);font-weight:700;line-height:var(--text-caption-line);}
 .media-output-mode > :is(.cache-advanced-info,.info-trigger-wrap) {flex:none;}
-.media-output-mode > .runtime-settings-select-shell {flex:none;width:auto;max-width:100%;margin-inline-start:auto;}
+.media-output-mode > .runtime-settings-select-shell {display:grid;align-items:center;flex:none;width:auto;max-width:100%;margin-inline-start:auto;}
 .media-output-mode select {width:auto;max-width:100%;}
 [data-media-output-latency] {font-size:var(--text-help);line-height:var(--text-help-line);}
 @media (hover:hover) and (pointer:fine) {
@@ -70,6 +70,7 @@
 
 /* The player page only says what needs attention; the switch is in the menu. */
 .stage-output-notice {grid-column:1 / -1;grid-row:3;margin:0;color:var(--accent-text);font-size:var(--text-help);line-height:var(--text-help-line);overflow-wrap:anywhere;}
+.stage-output-notice.is-error {color:var(--danger-text, var(--red));}
 .stage-output-notice[hidden] {display:none;}
 
 /* Keep the mounted Web split pair and DSP graph for a reversible mode change. */

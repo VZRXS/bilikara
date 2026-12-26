@@ -129,7 +129,7 @@ class HostMediaPlaybackService : Service() {
     return builder.setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("bilikara")
       .setContentText(getString(if (playing) R.string.network_output_playing else R.string.network_output_paused))
       .setContentIntent(open).setOngoing(true).setCategory(Notification.CATEGORY_TRANSPORT)
-      .addAction(Notification.Action.Builder(android.R.drawable.ic_media_pause, getString(R.string.network_output_stop), stop).build()).build()
+      .addAction(Notification.Action.Builder(R.drawable.ic_stop, getString(R.string.network_output_stop), stop).build()).build()
   }
   private fun promote(lease: Long, playing: Boolean) {
     if (Build.VERSION.SDK_INT >= 29) {

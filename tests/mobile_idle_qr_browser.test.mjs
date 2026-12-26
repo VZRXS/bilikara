@@ -155,6 +155,20 @@ for (const [engine, platform] of [[chromium,'android'], [webkit,'ios']]) {
           assert.equal(await page.evaluate(()=>document.activeElement.id),'stage-invite-remote');
         }
       }
+      if (viewport.width === 393) assert.deepEqual(await page.evaluate(() => {
+        // A long LAN address wraps before its path instead of leaving one letter on the next line.
+        const link = elements.stageInviteUrl, saved = state.data.remote_access, url = 'http://192.168.131.138:26529/remote';
+        renderRemoteAccess({...saved, preferred_url: url, local_url: url});
+        const at = text => { const walk = document.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+          for (let node; (node = walk.nextNode());) { const from = node.data.indexOf(text); if (from < 0) continue;
+            const range = document.createRange(); range.setStart(node, from); range.setEnd(node, from + text.length); return range.getClientRects().length; } };
+        const read = [link.textContent, at('remote')];
+        // The narrow phone menu column keeps the numbers whole as well, on two lines.
+        link.style.width = '150px'; const all = document.createRange(); all.selectNodeContents(link);
+        read.push(at('192.168.131.138'), at('26529'), at('remote'), new Set([...all.getClientRects()].map(r => Math.round(r.top))).size); link.style.width = '';
+        renderRemoteAccess(saved);
+        return read;
+      }), ['http://192.168.131.138:26529/remote', 1, 1, 1, 1, 2]);
       if (process.env.BILIKARA_IDLE_QR_EVIDENCE) {
         mkdirSync(process.env.BILIKARA_IDLE_QR_EVIDENCE,{recursive:true});
         await page.screenshot({path:path.join(process.env.BILIKARA_IDLE_QR_EVIDENCE,`${platform}-${viewport.width}.png`)});

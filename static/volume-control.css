@@ -20,8 +20,8 @@
   touch-action: pan-y;
   --volume-track: linear-gradient(to right,
     var(--accent) 0%, var(--accent) var(--range-fill-percent),
-    var(--range-track-bg, rgba(109, 98, 88, 0.22)) var(--range-fill-percent),
-    var(--range-track-bg, rgba(109, 98, 88, 0.22)) 100%);
+    var(--range-track-bg) var(--range-fill-percent),
+    var(--range-track-bg) 100%);
 }
 .volume-control input[type="range"]::-webkit-slider-runnable-track { background: var(--volume-track); }
 .volume-control input[type="range"]::-moz-range-track { background: var(--volume-track); }
@@ -75,7 +75,7 @@
   cursor: pointer;
 }
 
-.volume-control.is-boosted .volume-value-button { color: var(--accent); text-shadow: 0 0 12px var(--accent-soft); }
+.volume-control.is-boosted .volume-value-button { color: var(--accent-text); text-shadow: 0 0 12px var(--accent-soft); }
 .volume-value-button:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 
 .volume-adjust-popover {
@@ -149,8 +149,8 @@
 #host-volume-info, #remote-volume-info { white-space: normal; }
 #host-automatic-volume-help, #remote-automatic-volume-help { white-space: pre-line; }
 .volume-adjust-popover [data-volume-reset] { width: 100%; min-width: 0; }
-.volume-adjust-error { margin: 0; font-size: var(--text-caption); line-height: var(--text-caption-line); color: var(--red); }
-.volume-adjust-popover [aria-busy="true"] { cursor: wait; }
+.volume-adjust-error { margin: 0; font-size: var(--text-caption); line-height: var(--text-caption-line); color: var(--danger-text); }
+.volume-adjust-popover [aria-busy="true"] { cursor: progress; }
 
 .volume-adjust-popover [hidden] { display: none; }
 
@@ -167,7 +167,7 @@
 .is-remote-volume .automatic-volume-status { grid-column: 3; grid-row: 1; text-align: right; }
 /* Never larger than the caption it belongs to. */
 .automatic-volume-status { margin: 0; font-size: var(--text-caption); line-height: var(--text-caption-line); color: var(--muted); }
-.automatic-volume-status:is([data-status="automatic"], [data-status="manual"], [data-status="analyzing"], [data-status="waiting_baseline"]) { color: var(--accent); }
+.automatic-volume-status:is([data-status="automatic"], [data-status="manual"], [data-status="analyzing"], [data-status="waiting_baseline"]) { color: var(--accent-text); }
 .automatic-volume-section :is([data-auto-reference], [data-auto-resume], [data-auto-cancel]) { width: 100%; min-width: 0; height: 44px; font-size: var(--text-body); font-weight: 400; line-height: var(--text-body-line); padding: 0 8px; border-radius: 14px; white-space: normal; }
 @media (hover: none), (pointer: coarse) {
   /* What follows a 44px row has as much room below as that row has above. */

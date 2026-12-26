@@ -45,7 +45,7 @@ const HOST = {
   parts: [[`openBindingModal({}, ${parts});`, '#binding-modal:not(.hidden) .selection-option-meta']],
   folders: [[`openGatchaFavlistModal('1', ${folders});`, '#gatcha-favlist-modal:not(.hidden) .selection-option-meta']],
   rating: [[`openRatingPrompt(${song}, {manual: true});`, '.rating-modal .rating-actions button']],
-  blacklist: [['renderBlacklistView();', '.blacklist-search-form input']],
+  blacklist: [["state.catalogAdvancedTool = 'blacklist'; renderBlacklistView();", '.blacklist-search-form input']],
   announcements: [[press('#announcements-button'), '.announcement-markdown p']],
 };
 const REMOTE = {

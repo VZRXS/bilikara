@@ -87,7 +87,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     await goSettings();const settings=page.locator('#cast-settings');
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'ordinary local/authorized state does not add a redundant caption row');
     await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='purek_protocol_info';render();});
-    for(const [language,label] of [['zh','媒体能力待验证'],['en','Media support unverified'],['ja','メディア対応は未検証']]){
+    for(const [language,label] of [['zh','还不确定能否播放'],['en','Playback support unknown'],['ja','再生できるか未確認']]){
       await page.evaluate(language=>setLanguage(language),language);
       assert.equal(await settings.locator('.media-output-status').innerText(),label);
       assert.equal(await settings.locator('.media-output-toggle').isEnabled(),true,'unknown capability permits an explicit trial');
@@ -134,8 +134,8 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     assert.ok(await settings.locator('.media-output-targets').evaluate(n=>n.getBoundingClientRect().height>=44));
     const runtimeSelectStyle=n=>{const s=getComputedStyle(n);return [s.height,s.minHeight,s.borderRadius,s.fontSize,s.fontWeight,s.appearance];};
     assert.deepEqual(await settings.locator('select').evaluate(runtimeSelectStyle),await page.locator('#cache-quality-select').evaluate(runtimeSelectStyle),'inline output choice shares the runtime select definition');
-    assert.deepEqual(await settings.locator('select').evaluate(runtimeSelectStyle),['34px','34px','999px','12px','700','none']);
-    assert.equal(await settings.locator('.runtime-settings-select-shell').evaluate(n=>{const s=getComputedStyle(n),a=n.getBoundingClientRect(),b=n.firstElementChild.getBoundingClientRect();return s.overflow==='hidden'&&s.borderRadius==='999px'&&Math.abs(a.width-b.width)<1;}),true,'native select paint is clipped to the visible pill without clipping its text');
+    assert.deepEqual(await settings.locator('select').evaluate(runtimeSelectStyle),android?['44px','44px','999px','12px','700','none']:['34px','34px','999px','12px','700','none']);
+    assert.equal(await settings.locator('.runtime-settings-select-shell').evaluate(n=>{const s=getComputedStyle(n),a=n.getBoundingClientRect(),b=n.firstElementChild.getBoundingClientRect();return s.overflow+' '+s.borderRadius+' '+a.height+' '+(Math.abs(a.width-b.width)<1);}),(android?'visible':'hidden')+' 999px 34 true','the visible pill is 34px high; a phone keeps the native select around it as the touch target');
     assert.equal(await settings.locator('.media-output-mode').evaluate(n=>{const a=n.firstElementChild.getBoundingClientRect(),b=n.lastElementChild.getBoundingClientRect();return Math.abs((a.top+a.bottom-b.top-b.bottom)/2)<1;}),true,'delay mode label and select share one row');
     await page.locator(android?'[data-android-page="playback"]':'#work-rail-playback').count().then(async count=>{if(count)await page.locator(android?'[data-android-page="playback"]':'#work-rail-playback').click();});
     await page.locator('#presentation-host-announcement').waitFor({state:'visible'});
@@ -152,6 +152,11 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       return Math.abs(row.left-heading.left)<1 && Math.abs(row.right-heading.right)<1;
     };
     assert.equal(await notice.evaluate(spansHeading),true,'the notice spans both Host heading columns');
+    const color=(node,value)=>node.evaluate((n,value)=>{n.style.color=value;const color=getComputedStyle(n).color;n.style.color='';return color;},value);
+    assert.equal(await color(notice,''),await color(notice,'var(--accent-text)'));
+    await page.evaluate(()=>{window.regenerating=state.data.media_output;state.data.media_output={...regenerating,status:'error',last_error:'cast_failed'};render();});
+    assert.equal(await color(notice,''),await color(notice,'var(--danger-text)'),'a failure uses the error color');
+    await page.evaluate(()=>{state.data.media_output=regenerating;render();});
     const pause=stage.locator('#presentation-host-play'),beforePause=commands.length;
     gate=new Promise(resolve=>release=resolve);
     await pause.click();assert.equal(await pause.isDisabled(),true);assert.equal(await pause.getAttribute('aria-busy'),'true');
@@ -222,7 +227,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         const accepted=await remote.evaluate(({source,projected})=>{
           const next=structuredClone(source==='public'?projected:state.data);
           next.state_revision=Math.max(currentStateRevision(),currentStateRevision(next))+1;
-          next.media_output={...next.media_output,schema_version:1,target:'purek',status:'streaming',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
+          next.media_output={...next.media_output,schema_version:1,target:'purek',status:'streaming',pipeline_level:'L1',can_manage:false,authorized:true,qualified:false,offset_mode:'splice',desired_playing:true,position:4,duration:120,busy:false,measured_adjust_latency_ms:450};
           next.player_status={item_id:next.current_item.id,playback_generation:next.playback_generation,is_paused:false,current_time:4,duration:120};
           const accepted=applyStateSnapshot(next);
           render();
@@ -254,8 +259,8 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
             assert.doesNotMatch(await card.innerText(),/实验|xperimental|実験/);
             assert.equal(await card.locator('.media-output-status').textContent(),await remote.evaluate(()=>t('mediaOutput.status.streaming')));
             assert.doesNotMatch(await card.locator('.media-output-status').textContent(),/[()（）]/);
-            assert.deepEqual(await card.locator('select').evaluate(n=>{const s=getComputedStyle(n);return [s.height,s.borderRadius,s.fontSize,s.fontWeight,s.appearance];}),['34px','999px','12px','700','none']);
-            assert.equal(await card.locator('.runtime-settings-select-shell').evaluate(n=>{const s=getComputedStyle(n),a=n.getBoundingClientRect(),b=n.firstElementChild.getBoundingClientRect();return s.overflow==='hidden'&&s.borderRadius==='999px'&&Math.abs(a.width-b.width)<1;}),true,'Remote clips the native paint to the same pill');
+            assert.deepEqual(await card.locator('select').evaluate(n=>{const s=getComputedStyle(n);return [s.height,s.borderRadius,s.fontSize,s.fontWeight,s.appearance];}),['44px','999px','12px','700','none']);
+            assert.equal(await card.locator('.runtime-settings-select-shell').evaluate(n=>{const s=getComputedStyle(n),a=n.getBoundingClientRect(),b=n.firstElementChild.getBoundingClientRect();return s.overflow+' '+s.borderRadius+' '+a.height+' '+(Math.abs(a.width-b.width)<1);}),'visible 999px 34 true','Remote keeps the 44px native select around the same 34px pill');
             assert.equal(await card.evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
           }
         }
@@ -271,12 +276,13 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         const notice=remote.locator('#playback-sheet-output-notice');
         assert.equal(await notice.isVisible(),false,'ordinary casting adds nothing to the drawer');
         assert.equal(await remote.locator('#playback-sheet [data-media-output="remote"]').count(),0);
-        assert.equal(await remote.locator('#remote-av-sync-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','AV delay stays the first drawer section while casting');
-        for(const [patch,key] of [[{file_regenerating:true},'mediaOutput.fileRegenerating'],[{room_handoff:{state:'yielded',can_yield:false,can_resume:false,error_code:null}},'cast.handoff.state.yielded'],[{status:'error',last_error:'cast_failed'},'mediaOutput.status.error']]) {
+        assert.equal(await remote.locator('#remote-volume-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','volume stays the first drawer section while casting');
+        for(const [patch,key] of [[{file_regenerating:true},'mediaOutput.fileRegenerating'],[{room_handoff:{state:'yielded',can_yield:false,can_resume:false,error_code:null}},'cast.handoff.state.yielded'],[{status:'error',last_error:'cast_failed'},'mediaOutput.status.error'],[{status:'unsupported'},'mediaOutput.status.unsupported']]) {
           const message=await remote.evaluate(({patch,key})=>{window.ordinaryOutput=state.data.media_output;state.data.media_output={...ordinaryOutput,...patch};render();return t(key);},{patch,key});
           assert.equal(await notice.textContent(),message,'the drawer explains held, pending or failed output in one line');
           assert.equal(await notice.isVisible(),true);
-          await remote.evaluate(()=>{state.data.media_output=ordinaryOutput;render();});
+          assert.equal(await notice.evaluate(n=>getComputedStyle(n).color===getComputedStyle(document.documentElement.appendChild(Object.assign(document.createElement('i'),{id:'danger-probe',style:'color:var(--danger-text)'}))).color),Boolean(patch.status),'only a failure uses the error color');
+          await remote.evaluate(()=>{document.getElementById('danger-probe').remove();state.data.media_output=ordinaryOutput;render();});
           assert.equal(await notice.isVisible(),false);
         }
         await remote.setViewportSize({width:812,height:375});
@@ -292,25 +298,25 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
           const visible=[...document.querySelectorAll('.playback-sheet-secondary .remote-setting-panel')].filter(n=>!n.hidden&&!n.classList.contains('hidden')&&n.getClientRects().length);
           return {ear:visible.some(n=>n.id==='remote-ear-monitor'),first:visible[0]?.id,firstRule:visible[0]&&getComputedStyle(visible[0]).borderTopWidth,
             order:visible.map(n=>n.id),
-            ordinaryRules:['remote-volume-panel','remote-key-shift-panel'].map(id=>getComputedStyle(document.getElementById(id)).borderTopWidth),
+            ordinaryRules:['remote-key-shift-panel','remote-av-sync-panel'].map(id=>getComputedStyle(document.getElementById(id)).borderTopWidth),
             earRule:getComputedStyle(document.getElementById('remote-ear-monitor')).borderTopWidth,
-            avSync:getComputedStyle(document.getElementById('remote-av-sync-panel')).borderTopWidth};
+            volume:getComputedStyle(document.getElementById('remote-volume-panel')).borderTopWidth};
         });
         let rules=await dividers();
         // The LAN snapshot publishes the ear-monitor capability (Q5 on by default); the public projection never does.
         assert.equal(rules.ear,source==='local','ear-monitor section visibility follows the snapshot: '+JSON.stringify(rules));
         assert.equal(rules.firstRule,'0px','no divider before the first visible section: '+JSON.stringify(rules));
-        const ordinaryOrder=['remote-av-sync-panel','remote-volume-panel','remote-key-shift-panel'];
+        const ordinaryOrder=['remote-volume-panel','remote-key-shift-panel','remote-av-sync-panel'];
         assert.deepEqual(rules.order,[...ordinaryOrder,...(source==='local'?['remote-ear-monitor']:[])],'ordinary settings retain their order and ear monitor is last: '+JSON.stringify(rules));
-        assert.equal(rules.avSync,'0px','hidden output leaves AV sync first without a divider: '+JSON.stringify(rules));
-        assert.deepEqual(rules.ordinaryRules,['1px','1px'],'volume and key shift retain their section dividers: '+JSON.stringify(rules));
+        assert.equal(rules.volume,'0px','hidden output leaves volume first without a divider: '+JSON.stringify(rules));
+        assert.deepEqual(rules.ordinaryRules,['1px','1px'],'key shift and AV delay retain their section dividers: '+JSON.stringify(rules));
         if(rules.ear)assert.equal(rules.earRule,'1px','the final visible ear-monitor section has its divider: '+JSON.stringify(rules));
         if(source==='local'){
           // Host Q5 off withdraws the capability: the final ear-monitor section hides; ordinary settings stay in place.
           await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision=(next.revision||0)+1;
             next.capabilities={...next.capabilities,ear_monitor:false};applyStateSnapshot(next);render();});
           rules=await dividers();
-          assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.avSync],[false,'remote-av-sync-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
+          assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.volume],[false,'remote-volume-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
           assert.deepEqual(rules.order,ordinaryOrder,'withdrawing ear-monitor capability preserves ordinary settings order');
           assert.deepEqual(rules.ordinaryRules,['1px','1px'],'withdrawing ear-monitor capability preserves the remaining dividers');
           await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;

@@ -39,16 +39,18 @@ test('desktop cast notice re-measures the stage without a page switch', {
   await page.evaluate(() => { window.keptMedia = [...document.querySelectorAll('video,audio')]; });
   const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
   // Deliver the receiver state through the ordinary snapshot path, as SSE does.
-  const cast = output => page.evaluate(output => {
+  const cast = (output, song) => page.evaluate(({output, song}) => {
     const snapshot = structuredClone(state.data);
     // Newer than any idle Host refresh, so a later poll cannot replace the fixture output.
     snapshot.revision += 1000;
     snapshot.state_revision += 1000;
     snapshot.media_output = output ? {...snapshot.media_output, ...output} : {...snapshot.media_output,
       target: 'local', requested_target: 'local', authorized: false, status: 'local'};
-    if (!acceptHostStateSnapshot(snapshot)) throw new Error('fixture snapshot was rejected');
+    // A song made up here has no program of the Host: only its layout is under test.
+    if (song) { fetchState = async () => false; state.eventSource?.close(); snapshot.current_item = song; snapshot.playback_mode = 'local'; state.data = snapshot; }
+    else if (!acceptHostStateSnapshot(snapshot)) throw new Error('fixture snapshot was rejected');
     render();
-  }, output);
+  }, {output, song});
   const sample = () => page.evaluate(() => {
     const rect = n => { const r = n.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom)}; };
     const tray = elements.stageControlTray, console = document.querySelector('[data-media-output-notice]');
@@ -56,7 +58,7 @@ test('desktop cast notice re-measures the stage without a page switch', {
       mode: elements.appShell.dataset.stageMode, open: state.stageControlTrayOpen,
       frameVar: elements.playerPanel.style.getPropertyValue('--stage-frame-block-size'),
       regionVar: elements.playerPanel.style.getPropertyValue('--stage-control-region-block-size'),
-      head: rect(elements.playerPanel.querySelector('.panel-head')), frame: rect(elements.playerFrame), tray: rect(tray),
+      head: rect(elements.playerPanel.querySelector('.panel-head')), title: rect(elements.currentTitle), frame: rect(elements.playerFrame), tray: rect(tray),
       toggle: rect(elements.stageControlsToggle), toggleVisible: elements.stageControlsToggle.getClientRects().length > 0
         && getComputedStyle(elements.stageControlsToggle).visibility === 'visible',
       panel: rect(elements.playerPanel), consoleVisible: !console.hidden && console.getBoundingClientRect().height > 0,
@@ -121,6 +123,17 @@ test('desktop cast notice re-measures the stage without a page switch', {
       await cast(null);
       await check(`${width}x${height} ${theme} disconnected`, false, expected);
     }
+  }
+  // The transport row appears with the output. The stage and the controls make room for it, never the song title.
+  const track = (id, page) => ({id, page, label: id, audio_url: `/media/${id}.m4a`});
+  const song = {id: 'long', item_incarnation_id: 'long', display_title: 'YOASOBI「夜に駆ける」 Official Music Video', requester_name: 'Alice',
+    cache_status: 'ready', available_pages: [1, 2], audio_variants: [track('a', 1), track('b', 2)], selected_audio_variant_id: 'a'};
+  for (const [width, height] of [[1280, 720], [1100, 760], [1024, 768], [900, 700], [700, 600]]) {
+    await page.setViewportSize({width, height});
+    await cast(null, song); await frames();
+    await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'streaming', pipeline_level: 'L2'}, song); await frames();
+    const seen = await sample();
+    assert.ok(seen.title.h > 0 && seen.title.bottom <= seen.frame.y, `the song title stays above the player: ${JSON.stringify({width, height, ...seen})}`);
   }
   assert.deepEqual(errors, []);
 });

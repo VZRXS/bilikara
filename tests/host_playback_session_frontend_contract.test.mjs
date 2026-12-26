@@ -65,6 +65,7 @@ const state = {
 const messages = [];
 const requests = [];
 const responses = [];
+const networkOutputOwnsPlayback = () => false;
 let reconciliations = 0;
 let renders = 0;
 let retryBusyObservations = 0;
@@ -385,6 +386,7 @@ function teardownLocalPresentationListeners() {}
 function disconnectClient() {}
 function setAppMessage() {}
 function closeConfirm() {}
+function closeAnsweredConfirm() {}
 function dismissBackupBanner() {}
 let apiPostStateSnapshotImpl = async () => false;
 async function apiPostStateSnapshot(...args) {

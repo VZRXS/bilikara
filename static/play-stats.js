@@ -156,11 +156,11 @@ function card(type, i, n, d, range, allHasPlays) {
     case "intro": {
       const sub = periodText(d);
       return `<article class="sc sc--intro" ${aria}><div class="sc-deco" style="color:#fff">${rings(40, -20, 320)}${rings(-30, 55, 240, .12)}${sparkle()}</div>
-        <div class="sc-inner" style="align-content:center;min-height:100%">
+        <div class="sc-inner" style="align-content:safe center;min-height:100%">
           ${head(tr("eb"), titleFor, sub)}
           ${R(2, `<p class="sc-p">${esc(tr("introLead"))}</p>`)}
           <div class="big rise" style="--i:2">${num(d.totals.plays)}<span class="u">${esc(unit("reqUnit", d.totals.plays))}</span></div>
-          ${R(3, `<p class="sc-p">${fmt(d.totals.distinct_singers)} ${esc(unit("singers", d.totals.distinct_singers))} · ${fmt(d.totals.distinct_songs)} ${esc(unit("unique", d.totals.distinct_songs))} · ${d.totals.sessions == null ? esc(tr("account.noSessions")) : `${fmt(d.totals.sessions)} ${esc(unit("sessions", d.totals.sessions))}`}</p>`)}
+          ${R(3, `<p class="sc-p sc-counts"><span>${fmt(d.totals.distinct_singers)} ${esc(unit("singers", d.totals.distinct_singers))} ·</span> <span>${fmt(d.totals.distinct_songs)} ${esc(unit("unique", d.totals.distinct_songs))} ·</span> <span>${d.totals.sessions == null ? esc(tr("account.noSessions")) : `${fmt(d.totals.sessions)} ${esc(unit("sessions", d.totals.sessions))}`}</span></p>`)}
           ${few}
         </div></article>`;
     }
@@ -199,13 +199,13 @@ function card(type, i, n, d, range, allHasPlays) {
           ${clockSVG(n.latest_local_time)}
           ${R(2, `<p class="night-user">${esc(n.singer)}</p>`)}
           <div class="big night-time rise" style="--i:3"><span class="n">${esc(n.latest_local_time)}</span></div>
-          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr(d.scoped ? "v2.lastEndCap" : "nightLateCap"))}</b><br><span class="night-song">${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}${n.late_night_count > 0 ? "<br>" + esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)})) : ""}</span></p>`)}
+          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr(d.scoped ? "v2.lastEndCap" : "nightLateCap"))}</b><span class="night-song"><span>${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}</span>${n.late_night_count > 0 ? `<span>${esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)}))}</span>` : ""}</span></p>`)}
           ${few}
         </div></article>`;
     }
     case "king": {
       const u = d.karaoke_king;
-      const pod = [u[1], u[0], u[2]].map((x, k) => { const cls = ["p2", "p1", "p3"][k]; return x ? `<div class="${cls}"><span>${esc(x.singer)}</span><i style="--i:${k}">${["2", "1", "3"][k]}</i></div>` : `<div class="${cls}" aria-hidden="true"><span>&nbsp;</span><i style="--i:${k};opacity:.35"></i></div>`; }).join("");
+      const pod = [u[1], u[0], u[2]].map((x, k) => { const cls = ["p2", "p1", "p3"][k]; return x ? `<div class="${cls}" role="listitem"><span>${esc(x.singer)}</span><i style="--i:${k}">${["2", "1", "3"][k]}</i></div>` : `<div class="${cls}" aria-hidden="true"><span>&nbsp;</span><i style="--i:${k};opacity:.35"></i></div>`; }).join("");
       return `<article class="sc sc--king" ${aria}><div class="sc-deco" style="color:#fff">${rings(-20, -20, 280, .35)}${sparkle()}</div>
         <div class="sc-inner">
           ${head(tr("kingEb"), titleFor)}
@@ -289,9 +289,9 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     <div class="seg" role="group"><button type="button" data-range="all" data-key="all"></button><button type="button" data-range="30d" data-key="month"></button></div>
     </header><div class="stats-body"></div>`;
   const body = panel.querySelector(".stats-body");
-  const remotePhone = workspace ? null : matchMedia("(max-width: 700px)");
+  const remotePhone = workspace ? null : matchMedia("(max-width: 700px), (max-height: 480px)");
   const phoneMode = () => remotePhone ? remotePhone.matches : document.documentElement.dataset.hostLayout === "portrait";
-  let active = "intro", range = "all", data = null, allHasPlays = false, pending = null;
+  let active = "intro", range = "all", data = null, allHasPlays = false, pending = null, failed = false;
   let observer, layoutObserver, rangeSwipe, frame, generation = 0;
   let phone = false, dirty = false, exitTimer = null;
   // Scoped statistics only. status replaces the cards; notice explains why an
@@ -1161,6 +1161,11 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     drag = null;
     header();
     if (!data && v2) { scopedBlank(); return; }
+    // Views with a scope say so through their status.
+    if (failed && !v2) {
+      body.removeAttribute("aria-busy"); body.className="stats-body stats-error";
+      body.innerHTML=`<p role="alert">${esc(t("error.requestFailed"))}</p><button type="button" class="btn44" data-act="retry">${esc(tr("retry"))}</button>`; return;
+    }
     if (!data) {
       body.className = "stats-body stats-skeleton"; body.setAttribute("aria-busy","true");
       body.innerHTML = `<span class="sr-only" role="status">${esc(tr("loading"))}</span>`; return;
@@ -1172,11 +1177,15 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     const cards = existingCards.length ? "" : types.map((type,i) => card(type,i,types.length,data,range,allHasPlays)).join("");
     body.className = phone ? "stats-body deck-wrap" + (types.length===1?" single":"") : "stats-body desk-scroll";
     const many = types.length > 1;
-    body.innerHTML = phone ? `<div class="progress" ${many?"":"hidden"}>
+    const markup = phone ? `<div class="progress" ${many?"":"hidden"}>
       ${types.map((_,i)=>`<button type="button" data-go="${i}" aria-label="${i+1} / ${types.length}"></button>`).join("")}</div>
       <div class="deck" tabindex="0" role="region" aria-roledescription="carousel" aria-label="${esc(tr("title"))}">${cards}</div>
       <span class="sr-only" aria-live="polite"></span>
       ${many ? `<span class="deck-hint" aria-hidden="true"><svg viewBox="0 0 18 18"><path class="hint-trail" d="M2.25 6.75h2.25M1.5 11.25h3"/><path class="hint-chevron" d="m7.5 3.75 5.25 5.25-5.25 5.25"/></svg></span>` : ""}` : cards;
+    // The public page's policy drops style attributes in markup, so the posters'
+    // positions and sizes are set through the element instead.
+    body.innerHTML = markup.replace(/ style="/g, ' data-css="');
+    for (const el of body.querySelectorAll("[data-css]")) { el.style.cssText = el.dataset.css; el.removeAttribute("data-css"); }
     if (!phone) {
       for (const el of existingCards) {
         el.classList.remove("is-active");
@@ -1243,7 +1252,7 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     const id = ++generation;
     pending?.abort();
     const controller = new AbortController(); pending=controller;
-    range=period;
+    range=period; failed=false;
     if (!refresh) { data=null; paint(); }
     try {
       const response=await request("/api/stats/summary?range="+period,controller.signal);
@@ -1255,9 +1264,7 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
       if (dirty) { dirty=false; load(range, true); }
     } catch {
       if (id!==generation) return;
-      hideHint();
-      pending=null; header(); body.removeAttribute("aria-busy"); body.className="stats-body stats-error";
-      body.innerHTML=`<p role="alert">${esc(t("error.requestFailed"))}</p><button type="button" class="btn44" data-act="retry">${esc(tr("retry"))}</button>`;
+      pending=null; failed=true; paint();
     }
   }
   function scheduleLayout() {

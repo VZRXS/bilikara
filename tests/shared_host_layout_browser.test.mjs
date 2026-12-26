@@ -267,6 +267,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     await page.evaluate(() => openRemoteIdentityRename());
     await page.locator('#remote-identity-input').fill('Unsent draft');
     await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'remote-identity-close');
+    await page.keyboard.press('Shift+Tab');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'remote-identity-submit');
     await page.keyboard.press('Escape');
     await page.locator('#remote-identity-modal').waitFor({ state: 'hidden' });
@@ -291,6 +293,34 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.equal(await page.evaluate(() => state.remoteIdentity.userId), userId);
     assert.deepEqual((await host.api('/api/state')).session_users, ['Chorus']);
     assert.deepEqual(errors, []);
+  });
+
+  test(`actual ${name} Remote registration keeps a press that a refresh lands in`, {
+    skip: process.platform !== 'linux' && 'Linux browser interactions; native mobile devices remain separate',
+    timeout: 60000,
+  }, async t => {
+    const directory = ownedDirectory('Remote identity press 中文 &');
+    removeAfterHosts(t, directory);
+    const host = await RunningHost.start(alpha, directory,
+      [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
+    t.after(() => host.close());
+    const browser = await engine.launch({ headless: true });
+    t.after(() => browser.close());
+    const context = await browser.newContext({ viewport: { width: 440, height: 956 }, reducedMotion: 'reduce' });
+    await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+    const page = await context.newPage();
+    await page.goto(host.base + '/remote');
+    await page.waitForFunction(() => typeof state !== 'undefined' && state.data && !state.remoteIdentityChecking);
+    // The snapshots of this test are its own.
+    await page.evaluate(() => { state.eventSource?.close(); fetchState = async () => false; });
+    await page.locator('#remote-identity-input').fill('VZRXS');
+    const box = await page.locator('#remote-identity-submit').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => render());
+    await page.mouse.up();
+    await page.waitForFunction(() => state.remoteIdentity.name === 'VZRXS', null, { timeout: 5000 });
+    assert.deepEqual((await host.api('/api/state')).session_users, ['VZRXS']);
   });
 
   test(`actual ${name} Host popovers preserve compact bounds and ordinary field geometry`, {
@@ -331,9 +361,9 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await openHostSettingControl(page,selector.slice(1));
       assert.deepEqual(await page.locator(selector).evaluate(select => {
         const style = getComputedStyle(select);
-        return { height: select.getBoundingClientRect().height, font: style.fontSize,
+        return { height: select.closest('.runtime-settings-select-shell').getBoundingClientRect().height, target: select.getBoundingClientRect().height, font: style.fontSize,
           weight: style.fontWeight, radius: style.borderRadius, appearance: style.appearance };
-      }), { height: 34, font: '12px', weight: '700', radius: '999px', appearance: 'none' });
+      }), { height: 34, target: 44, font: '12px', weight: '700', radius: '999px', appearance: 'none' });
     }
     const track = page.locator('#default-audio-track');
     assert.equal(await track.inputValue(), 'default');

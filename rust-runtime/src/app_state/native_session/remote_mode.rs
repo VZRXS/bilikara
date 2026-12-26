@@ -16,7 +16,7 @@ impl AppState {
             Err(ApiError::new(
                 409,
                 "host_remote_mode",
-                "本机 Host 正在点歌台模式，请返回 Host 后操作",
+                "本机 Host 正处于 Remote 模式，请返回 Host 后操作",
             ))
         } else {
             Ok(())
@@ -215,7 +215,7 @@ impl AppState {
             .remote_mode
             .as_ref()
             .filter(|lease| lease.id == id)
-            .ok_or_else(|| ApiError::new(409, "remote_mode_stale", "此点歌台会话已失效"))?;
+            .ok_or_else(|| ApiError::new(409, "remote_mode_stale", "此 Remote 会话已失效"))?;
         // A newly admitted Host document may recover an abandoned lease using
         // the Host-only snapshot. Late close/check callbacks still need the
         // exact lease, so they cannot unlock a later Remote session.
@@ -223,7 +223,7 @@ impl AppState {
             return Err(ApiError::new(
                 409,
                 "remote_mode_stale",
-                "此点歌台会话不属于当前页面",
+                "此 Remote 会话不属于当前页面",
             ));
         }
         if action == "check" {

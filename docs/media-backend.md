@@ -83,7 +83,8 @@ audio sinks only.
 
 The choice belongs to the device and lives outside AppState; Remote and Audience never
 change it. The row shows the configured engine and, separately, the engine that runs the
-program plus any fallback. An engine that cannot run is disabled with its reason.
+program plus any fallback. An engine that cannot run is disabled, and the row says in words
+what is missing; the code stays in `data-engine-reason`.
 
 ### Switching and fallback
 

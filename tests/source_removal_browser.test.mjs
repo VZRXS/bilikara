@@ -476,8 +476,10 @@ test('favorite chooser puts the count beside its heading and keeps equal footer 
     const geometry=await modal.evaluate(node=>{
       const card=node.querySelector('.selection-modal-card'),actions=node.querySelector('.selection-modal-actions'),body=node.querySelector('.selection-modal-grid'),count=node.querySelector('.queue-count');
       const b=card.getBoundingClientRect(),a=actions.getBoundingClientRect(),c=body.getBoundingClientRect();
-      return {gap:a.top-c.bottom,bottom:b.bottom-a.bottom-parseFloat(getComputedStyle(card).borderBottomWidth),countFont:getComputedStyle(count).fontSize,width:document.documentElement.scrollWidth,viewport:innerWidth,left:b.left,right:innerWidth-b.right};
+      return {gap:a.top-c.bottom,bottom:b.bottom-a.bottom-parseFloat(getComputedStyle(card).borderBottomWidth),countFont:getComputedStyle(count).fontSize,width:document.documentElement.scrollWidth,viewport:innerWidth,left:b.left,right:innerWidth-b.right,
+        row:(()=>{const frame=body.querySelector('.selection-modal-column').getBoundingClientRect(),row=body.querySelector('.selection-option-list>*').getBoundingClientRect();return [row.left-frame.left,frame.right-row.right];})()};
     });
+    assert.ok(Math.abs(geometry.row[0]-geometry.row[1])<1,`rows sit evenly inside their frame: ${geometry.row}`);
     assert.ok(Math.abs(geometry.gap-geometry.bottom)<1,'body/actions gap equals the bottom content inset');
     assert.equal(geometry.countFont,'14px');assert.ok(geometry.width<=geometry.viewport);
     assert.ok(geometry.left>=12&&geometry.right>=12&&Math.abs(geometry.left-geometry.right)<1,`modal stays centered inside both viewport insets: ${JSON.stringify({size,geometry})}`);
@@ -1117,6 +1119,11 @@ for(const android of [false,true])test(`${android?'touch portrait shared Android
   assert.equal(await page.evaluate(()=>state.confirmIntent?.type),'remove-sources');
   await page.keyboard.press('Escape');await page.locator('#confirm-popover').waitFor({state:'hidden'});assert.equal(requests.mutations.length,calls);
   assert.equal(await footer.locator('.source-select-mode').getAttribute('aria-pressed'),'true');
+  const named=await page.evaluate(()=>['en','ja','zh'].map(language=>{
+    setLanguage(language);[...sourceRemovalEditors.values()].find(editor=>editor.active).askRemoval();
+    const text=document.querySelector('#confirm-text').textContent.split('\n')[0];closeConfirm();return text;
+  }));
+  assert.deepEqual(named.map(text=>[text.includes('、'),text.includes(', ')]),[[false,true],[true,false],[true,false]],JSON.stringify(named));
   // A rejected attempt preserves selections and the authoritative list.
   let attempts=0;
   await page.route('**/api/gatcha/sources/edit',route=>{attempts++;return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({ok:false,code:'library_busy',error:'Fixture busy rejection'})});});

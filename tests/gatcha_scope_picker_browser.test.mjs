@@ -18,7 +18,7 @@ const catalog = JSON.parse(readFileSync(path.join(root, 'static/catalog-categori
 let alpha;
 before(async () => { if (!skip) alpha = alphaBinary || await buildNativeAlpha(); }, {timeout: 300000});
 
-async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop', viewport} = {}) {
+async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop', viewport, sources = 1} = {}) {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Gacha scope 中文 & '));
   let host, browser;
@@ -54,8 +54,9 @@ async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop'
         await saveGate;
         saved = {...saved, ...saves.at(-1)};
       } else await loadGate;
-      return route.fulfill({json: {ok: true, data: {...saved, uid_options: [{uid: '123', name: 'Fixture UP', count: 4}],
-        favlist_folder_options: [{id: '456', title: 'Fixture folder', count: 2}]}}});
+      return route.fulfill({json: {ok: true, data: {...saved,
+        uid_options: Array.from({length: sources}, (_, i) => ({uid: String(123 + i), name: 'Fixture UP', count: 4})),
+        favlist_folder_options: Array.from({length: sources}, (_, i) => ({id: String(456 + i), title: 'Fixture folder', count: 2}))}}});
     }
     return route.continue();
   });
@@ -88,7 +89,9 @@ async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop'
 const value = page => page.locator('#gatcha-pool-scope').inputValue();
 const tab = (page, view) => page.locator(`[data-scope-view="${view}"]`);
 const option = (page, key) => page.locator(`[data-scope-value="${key}"]`);
-const personalVisible = page => page.locator('[data-gatcha-personal-pool]').evaluateAll(nodes => nodes.map(n => n.getClientRects().length > 0));
+// A phone shows one of the two source lists at a time.
+const personalVisible = page => page.locator('[data-gatcha-personal-pool]').evaluateAll(nodes => nodes.filter(n => !n.matches('.pool-config-sides') &&
+  (innerWidth >= 600 || !n.dataset.poolKind || n.dataset.poolKind === n.closest('.pool-config-body').dataset.poolSide)).map(n => n.getClientRects().length > 0));
 
 for (const role of ['host', 'remote']) {
   test(`${role} scope picker shows Discover covers, tag pills and the chosen summary`, {skip, timeout: 120000}, async t => {
@@ -261,6 +264,49 @@ for (const role of ['host', 'remote']) {
   });
 }
 
+for (const [role, platform, width, height] of [['host', 'desktop', 1440, 900], ['host', 'ios', 744, 1133], ['remote', 'desktop', 820, 1180], ['remote', 'desktop', 360, 740], ['host', 'android', 851, 393]]) {
+  test(`${role} ${platform} ${width}x${height} the scope tabs stay put when a shorter list is chosen`, {skip, timeout: 60000}, async t => {
+    const {page, openSettings} = await open(t, role, {platform, viewport: {width, height}});
+    const places = () => page.evaluate(() => { const of = node => { const r = node.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; };
+      const tabs = document.querySelector('[data-gatcha-scope-tabs]'), card = tabs.parentElement, actions = card.querySelector('.selection-modal-actions, .binding-sheet-actions');
+      return {tabs: of(tabs), card: of(card), actions: of(actions), overflow: card.scrollHeight - card.clientHeight}; });
+    await tab(page, 'category').click();
+    // The frame is held in whole pixels, so an edge may round the other way.
+    const held = (now, was, label) => { for (const key of ['tabs', 'card', 'actions']) assert.ok(now[key].every((v, k) => Math.abs(v - was[key][k]) <= 1), JSON.stringify([label, now, was])); };
+    const tall = await places();
+    for (const view of ['tag', 'pool', 'category', 'tag']) {
+      await tab(page, view).click();
+      held(await places(), tall, view);
+    }
+    assert.ok(tall.card[1] <= height && tall.actions[1] <= tall.card[1], JSON.stringify(tall));
+    // The sentence about a long name takes two lines; a short one gives the second back to the list.
+    await tab(page, 'category').click();
+    const chosen = await page.evaluate(() => { setLanguage('en'); const name = [...document.querySelectorAll('[data-gatcha-scope-tabs] ~ .gatcha-scope-panel .gatcha-scope-card')].sort((a, b) => b.textContent.length - a.textContent.length)[0]; name.click(); return document.querySelector('.gatcha-scope-summary strong').textContent; });
+    const long = await places();
+    await tab(page, 'pool').click();
+    held(await places(), long, chosen);
+    // The next opening starts from its own content again.
+    await tab(page, 'pool').click();
+    await page.keyboard.press('Escape');
+    await page.locator('[data-gatcha-scope-tabs]').waitFor({state: 'hidden'});
+    await openSettings();
+    const again = await places();
+    assert.ok(again.card[1] - again.card[0] <= tall.card[1] - tall.card[0]);
+    if (width === 744) assert.ok(again.card[1] - again.card[0] < tall.card[1] - tall.card[0] - 60, JSON.stringify([again, tall]));
+  });
+}
+
+test('a pool dialog that turns narrow shows the source list the keyboard is in', {skip, timeout: 90000}, async t => {
+  const {page} = await open(t, 'remote');
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('.pool-config-body [data-pool-kind]')].filter(node => node.checkVisibility()).map(node => node.dataset.poolKind));
+  await page.setViewportSize({width: 820, height: 1180});
+  assert.deepEqual((await shown()).sort(), ['favlist', 'uid']);
+  await page.locator('[data-pool-kind="favlist"] :is(button, input):enabled').first().focus();
+  await page.setViewportSize({width: 393, height: 852});
+  assert.deepEqual(await shown(), ['favlist']);
+  assert.equal(await page.evaluate(() => document.activeElement.checkVisibility() && Boolean(document.activeElement.closest('[data-pool-kind="favlist"]'))), true);
+});
+
 test('Remote scope picker has no hover-only styling', {skip, timeout: 90000}, async t => {
   const {page} = await open(t, 'remote');
   await tab(page, 'category').click();
@@ -357,6 +403,63 @@ for (const role of ['host', 'remote']) {
     assert.ok((await personalVisible(page)).every(Boolean), 'the reset personal pool is visible');
     assert.equal(await slider.inputValue(), '50');
     assert.equal(await page.locator('input[name="gatcha-pool-uid"]').isChecked(), true);
+  });
+}
+
+// A long pool never squeezes the draw weight away: the slider keeps its touch
+// height, and both source lists stay readable or reachable in one scroller.
+for (const [role, platform, width, height, lang] of [['remote', 'desktop', 393, 852, 'zh'], ['remote', 'desktop', 360, 740, 'en'],
+  ['remote', 'desktop', 852, 393, 'zh'], ['remote', 'desktop', 820, 1180, 'ja'], ['host', 'android', 393, 852, 'zh'], ['host', 'android', 360, 740, 'en'],
+  ['host', 'ios', 852, 393, 'ja'], ['host', 'ios', 1024, 768, 'ja'], ['host', 'desktop', 700, 600, 'ja']]) {
+  test(`${role} ${platform} ${width}x${height} long pool keeps its slider and both lists`, {skip, timeout: 60000}, async t => {
+    const {page} = await open(t, role, {platform, lang, sources: 14, viewport: {width, height}});
+    // A Windows laptop with a touch screen: the desktop dialog, 44px targets.
+    if (role === 'host' && platform === 'desktop') await (await page.context().newCDPSession(page)).send('Emulation.setTouchEmulationEnabled', {enabled: true});
+    const measured = await page.evaluate(async () => {
+      const slider = document.querySelector('#gatcha-pool-weight-slider'), panel = document.querySelector('.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel');
+      const frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const scrollers = node => { const out = []; for (let n = node.parentElement; n && n !== panel; n = n.parentElement)
+        if (/auto|scroll/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 1) out.push(n); return out; };
+      const shown = node => { let r = node.getBoundingClientRect(), top = r.top, bottom = r.bottom;
+        for (let n = node.parentElement; panel.contains(n); n = n.parentElement) if (n.getClientRects().length && getComputedStyle(n).overflowY !== 'visible') { const c = n.getBoundingClientRect(); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom); }
+        return Math.max(0, bottom - top); };
+      await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))); await frames();
+      const caption = document.querySelector('.pool-weight-scale, #gatcha-pool-weight-label').getBoundingClientRect();
+      const result = {slider: shown(slider), sliderHeight: slider.offsetHeight, lists: [], tops: [],
+        under: caption.top - document.querySelector('[data-gatcha-scope-tabs]').getBoundingClientRect().bottom};
+      for (const id of ['gatcha-pool-uid-options', 'gatcha-pool-favlist-options']) { const list = document.getElementById(id);
+        result.tops.push({list: list.getBoundingClientRect().top, left: list.getBoundingClientRect().left, head: list.previousElementSibling.querySelector('h3').getBoundingClientRect().top}); }
+      for (const id of ['gatcha-pool-uid-options', 'gatcha-pool-favlist-options']) {
+        const list = document.getElementById(id), first = list.firstElementChild, last = list.lastElementChild;
+        if (innerWidth < 600) { document.querySelector(`.pool-config-sides [aria-controls="${id}"]`).click(); await frames(); }
+        first.scrollIntoView({block: 'nearest'}); await frames();
+        const start = shown(first) / first.getBoundingClientRect().height;
+        last.scrollIntoView({block: 'nearest'}); await frames();
+        result.lists.push({rows: [...list.children].filter(row => shown(row) > row.getBoundingClientRect().height - 1).length, start, end: shown(last) / last.getBoundingClientRect().height,
+          over: Math.max(...[...list.children].map(row => row.scrollHeight - row.clientHeight)),
+          framed: list.closest('.pool-config-column, .pool-config-section').getBoundingClientRect().bottom >= last.getBoundingClientRect().bottom || /auto|scroll/.test(getComputedStyle(list).overflowY), scrollers: scrollers(first).length});
+      }
+      return result;
+    });
+    const detail = JSON.stringify(measured);
+    assert.ok(measured.slider >= measured.sliderHeight - 1 && (platform === 'desktop' && role === 'host' || measured.sliderHeight >= 44), detail);
+    // One gap under the tabs, as between the groups below: the lists need the height.
+    if (width < 600) assert.ok(measured.under >= 12 && measured.under <= 20, detail);
+    // Where the dialog has the width, both lists stand side by side from one line.
+    const [uid, favorites] = measured.tops;
+    if (width >= 600) assert.ok(uid.head === favorites.head && uid.list === favorites.list && uid.left < favorites.left, detail);
+    if (width >= 800 && height >= 700) for (const list of measured.lists) assert.ok(list.rows >= 3, 'a tablet shows several sources of each kind ' + detail);
+    for (const list of measured.lists) {
+      assert.ok(list.start > .98 && list.end > .98, 'every source can be shown whole ' + detail);
+      assert.ok(list.over <= 1, 'a source keeps both of its lines inside its card ' + detail);
+      assert.ok(list.framed, 'the last source is still inside its column ' + detail);
+      assert.equal(list.scrollers, 1, 'one scroller at a time ' + detail);
+    }
+    // Browsing categories hands the whole space to the covers: no personal list
+    // stays, and nothing invisible lies over a cover.
+    await tab(page, 'category').click();
+    assert.ok((await personalVisible(page)).every(visible => !visible), 'categories hide the personal lists');
+    assert.equal(await page.locator('.gatcha-scope-card').first().evaluate(card => { const r = card.getBoundingClientRect(); return card.contains(document.elementFromPoint(r.x + r.width / 2, r.y + 12)); }), true, 'a cover takes its own tap');
   });
 }
 

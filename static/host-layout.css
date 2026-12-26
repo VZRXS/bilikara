@@ -155,6 +155,12 @@ html[data-host-layout="portrait"] .topbar::after {
   pointer-events: none;
 }
 
+/* A split-screen window keeps the same toolbar content with less air around it. */
+@media (max-height: 480px) {
+  html[data-host-layout="portrait"] .app-shell { grid-template-rows: 60px auto minmax(0, 1fr) var(--mobile-dock-height); }
+  html[data-host-layout="portrait"] .topbar { height: 60px; min-height: 60px; padding-block: 6px; }
+}
+
 html[data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar :is(.host-brand, .top-controls) {
   display: none;
 }
@@ -374,7 +380,7 @@ html[data-host-layout="portrait"] .queue-current {
 html[data-host-layout="portrait"] :is(.queue-current-main, .queue-current-meta) { display: contents; }
 html[data-host-layout="portrait"] .queue-current-side { grid-column: 1; grid-row: 1 / span 2; }
 html[data-host-layout="portrait"] .queue-current-title { grid-column: 2 / 4; grid-row: 1; }
-html[data-host-layout="portrait"] :is(.queue-current-requester, .song-requester) { grid-column: 2; grid-row: 2; }
+html[data-host-layout="portrait"] .queue-current-requester { grid-column: 2; grid-row: 2; }
 html[data-host-layout="portrait"] .queue-current-next {
   position: relative;
   inset: auto;
@@ -444,6 +450,7 @@ html[data-host-layout="portrait"] #binding-modal .selection-option-list {
   grid-auto-rows: max-content;
   overflow: visible;
   padding: 0;
+  margin-right: 0;
   margin-top: 8px;
   gap: 6px;
 }
@@ -531,20 +538,26 @@ html[data-host-layout="portrait"] .android-page-heading .queue-toolbar button {
   min-height: 44px;
   white-space: nowrap;
 }
-/* Android phone page-toolbar actions yield only inline padding, so the page
-   title keeps room beside its complete count. Height, the 44px target, shape
-   and translated labels are unchanged. */
-html[data-host-platform="android"][data-host-layout="portrait"] {
+/* Phone page-toolbar actions yield only inline padding, so the page title keeps
+   room beside them. Height, the 44px target, shape and translated labels are
+   unchanged. */
+html[data-host-layout="portrait"] {
   --phone-page-action-padding-inline: 10px;
 }
-html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .queue-toolbar button {
+html[data-host-layout="portrait"] .android-page-heading .queue-toolbar button {
   padding-inline: var(--phone-page-action-padding-inline);
 }
-/* A page action may carry a shorter phone label; desktop, tablet and Remote
-   keep the full label. The button's accessible name comes from its aria-label. */
+/* A 320px phone or enlarged text would cut the title (media-list.js measures it). */
+html[data-host-layout="portrait"] .android-page-heading[data-heading-tight] { --phone-page-action-padding-inline: clamp(3px, (100vw - 300px) / 10, 10px); column-gap: 6px; }
+html[data-host-layout="portrait"] .android-page-heading[data-heading-tight] .queue-toolbar button { min-width: 44px; }
+html[data-host-layout="portrait"] .android-page-heading[data-heading-tight] .queue-subview-actions { gap: 4px; }
+html[data-host-layout="portrait"] .android-page-heading[data-heading-tight] .queue-card-heading { column-gap: 2px; }
+/* A page action may carry a shorter label for phones and for a desktop heading
+   too narrow for its list count; everything else keeps the full label. The
+   button's accessible name comes from its aria-label. */
 .page-action-short-label { display: none; }
-html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .page-action-full-label { display: none; }
-html[data-host-platform="android"][data-host-layout="portrait"] .android-page-heading .page-action-short-label { display: inline; }
+:is(html[data-host-layout="portrait"] .android-page-heading, [data-heading-tight]) .page-action-full-label { display: none; }
+:is(html[data-host-layout="portrait"] .android-page-heading, [data-heading-tight]) .page-action-short-label { display: inline; }
 /* Too narrow for one whole glyph plus the ellipsis: show the ellipsis alone.
    The title text stays in place (unpainted), so layout and the accessible
    name are unchanged; the mark itself is presentational. */
@@ -741,6 +754,7 @@ html[data-host-layout="portrait"] #android-settings-slot #cache-settings {
   background: none;
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 html[data-host-layout="portrait"] #android-settings-slot #cache-settings-toggle { display: none; }
@@ -759,6 +773,7 @@ html[data-host-layout="portrait"] #android-settings-slot #cache-panel {
   overflow: visible;
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   transform: none;
 }
 
@@ -813,7 +828,7 @@ html[data-host-layout="portrait"] .request-mode-back svg {
 }
 html[data-host-layout="portrait"] .category-browser-home { margin-right: 0; padding-right: 0; }
 html[data-host-layout="portrait"] .category-browser-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: var(--request-phone-song-columns);
   gap: var(--request-song-grid-gap);
 }
 html[data-host-layout="portrait"] .category-browser-card-name { font-size: 20px; padding: 10px; }
@@ -827,7 +842,7 @@ html[data-host-layout="portrait"] .category-browser-tab {
   border: 1px solid var(--line);
   border-radius: 12px;
 }
-html[data-host-layout="portrait"] .category-browser-tab { flex: 0 0 auto; }
+html[data-host-layout="portrait"] .category-browser-tab { min-width: 0; }
 html[data-host-layout="portrait"] .category-browser-tab-name {
   position: static;
   padding: 0;
@@ -849,7 +864,7 @@ html[data-host-layout="portrait"] .category-browser-tabs { padding: 0; gap: 6px;
 html[data-host-layout="portrait"] .request-mode-head { padding: 8px 10px; }
 html[data-host-layout="portrait"] :is(.request-discover-view, .request-search-view, .request-sources-view) > .request-mode-panel { padding: 0; }
 html[data-host-layout="portrait"] .category-browser-detail { --category-browser-tab-height: var(--host-control-height); }
-html[data-host-layout="portrait"] #host-workspace-request .search-results { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--request-song-grid-gap); }
+html[data-host-layout="portrait"] #host-workspace-request .search-results { grid-template-columns: var(--request-phone-song-columns); gap: var(--request-song-grid-gap); }
 /* Phone feed density: desktop's 118/150px minimum distorts narrow covers.
    Keep one renderer for category/search/source cards, including missing art.
    The letters stand 7px from the cover, from each other and from the edge, so
@@ -886,13 +901,13 @@ html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-doc
 @media (orientation: landscape) and (max-height: 600px) {
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-card {
     min-height: 0;
-    padding: 12px 20px;
+    padding: 12px max(20px, var(--ios-safe-right, 0px)) max(12px, var(--ios-safe-bottom, 0px)) max(20px, var(--ios-safe-left, 0px));
     gap: 8px;
   }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-head {
     flex-shrink: 0;
     margin: 0;
-    padding-right: 96px;
+    padding-right: 108px;
     gap: 8px;
   }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-heading { font-size: 22px; }
@@ -903,7 +918,6 @@ html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-doc
     min-height: 46px;
     padding: 8px 12px;
     gap: 10px;
-    border-radius: 14px;
   }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) :is(.player-delay-play-icon, .player-delay-list-index) { width: 26px; height: 26px; font-size: var(--text-help); }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-song-title { font-size: var(--text-body); line-height: var(--text-body-line); }
@@ -918,7 +932,47 @@ html[data-host-layout="portrait"] .app-toast { bottom: calc(max(var(--mobile-doc
     pointer-events: auto;
     overscroll-behavior: contain;
   }
+  /* The console scrolls its list; the short fullscreen card shows whole rows. */
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-list { flex-wrap: wrap; overflow: hidden; pointer-events: none; }
   html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-delay-total { flex-shrink: 0; margin: 0; padding: 3px 10px; font-size: 13px; }
+}
+
+/* An upright phone gives the title its own lines; requester and time follow. */
+@media (orientation: portrait) and (max-width: 600px) {
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-card {
+    padding: max(16px, var(--ios-safe-top, 0px)) 20px max(20px, var(--ios-safe-bottom, 0px));
+    gap: 12px;
+  }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-head {
+    min-height: 44px;
+    margin: 0;
+    padding-right: 108px;
+    gap: 8px;
+  }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-countdown { width: 44px; height: 44px; font-size: 18px; }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay :is(.player-delay-now-row, .player-delay-list-row) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 14px;
+    row-gap: 4px;
+    min-height: 0;
+    padding: 12px;
+  }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-now-row { padding: 16px; }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay :is(.player-delay-play-icon, .player-delay-list-index) { grid-area: 1 / 1 / span 2; }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-song-title { grid-column: 2 / -1; }
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-requester { grid-column: 2; }
+  /* Half the width holds four characters; take the row below the buttons. */
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) .fullscreen-request-toast {
+    top: calc(max(16px, var(--ios-safe-top, 0px)) + 56px);
+    max-width: calc(100vw - 36px);
+  }
+}
+
+/* On a tablet the up-next heading starts below the fullscreen buttons. */
+@media (min-width: 601px) and (min-height: 601px) {
+  html[data-native-host="true"]:not([data-host-platform="desktop"]) .player-panel:is(:fullscreen, .is-tauri-fullscreen) > .player-frame > .player-delay-overlay .player-delay-card {
+    padding-top: max(clamp(32px, 5vw, 64px), calc(max(16px, var(--ios-safe-top, 0px)) + 56px));
+  }
 }
 
 /* Keep the stage/track selector fixed; only the inline controls scroll. */
@@ -990,6 +1044,7 @@ html[data-host-layout="portrait"] .stage-extended-controls { padding: 0; }
 #android-remote-dialog > p { margin-top: 12px; }
 :is(#android-remote-dialog, #cast-recovery-dialog) h2 { margin: 0; font-size: var(--text-title); line-height: var(--text-title-line); }
 #android-remote-status { overflow-wrap: anywhere; }
+#android-remote-status[data-i18n] { color: var(--danger-text); }
 #android-remote-status:empty { display: none; }
 :is(#android-remote-dialog, #cast-recovery-dialog) .android-remote-actions { margin-top: 0; }
 :is(#android-remote-dialog, #cast-recovery-dialog) .android-remote-actions > button { margin-top: 12px; }
@@ -1081,6 +1136,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .player-pane
   background: var(--settings-panel-bg);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   opacity: 1;
 }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags {
@@ -1147,8 +1203,11 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) #host-worksp
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags > .android-result-frame:not([hidden]) { grid-row: 2; }
 html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-discover-view .tag-browser.is-browsing-tags.has-request-session-user-notice > .android-result-frame:not([hidden]) { grid-row: 3; }
 
-/* A detail card inside the floating workspace uses the workspace's blur. */
+/* A detail card inside the floating workspace leaves the blur to the workspace.
+   Unblurred, the list behind would read through a translucent fill, so the card
+   lays the same fill over the page color. */
 :root[data-host-columns="compact"]:not([data-host-layout="portrait"]) .app-shell[data-narrow-tool-layout="overlay"] .host-workspace-region .song-detail-card {
+  background: linear-gradient(var(--modal-card-bg), var(--modal-card-bg)), var(--bg);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
@@ -1270,6 +1329,10 @@ html[data-host-platform="ios"] .player-panel.is-tauri-fullscreen .stage-actions 
   top: max(12px, var(--ios-safe-top));
   right: max(12px, var(--ios-safe-right));
 }
+html[data-host-platform="ios"] .player-panel.is-tauri-fullscreen .fullscreen-request-toast {
+  top: max(18px, var(--ios-safe-top));
+  left: max(18px, var(--ios-safe-left));
+}
 
 /* Keep one layout reservation while UIKit replaces only the dock presentation. */
 html[data-host-platform="ios"][data-host-layout="portrait"][data-ios-native-dock="true"] {
@@ -1333,7 +1396,7 @@ html[data-host-layout="portrait"] :is(.queue-current, .song-item, .history-item)
 html[data-host-layout="portrait"] :is(.song-item, .history-item) { padding-block: 13px; }
 html[data-host-layout="portrait"] .history-item { --row-divider-start: 12px; --row-divider-end: 12px; padding-inline: 12px; }
 html[data-host-layout="portrait"] .history-item { flex-shrink: 0; }
-html[data-host-layout="portrait"] :is(.queue-current-side, .song-badge-column) { min-height: 0; }
+html[data-host-layout="portrait"] :is(.queue-current-side, .song-badge-column) { min-height: 0; align-self: center; }
 
 html[data-host-layout="portrait"] .android-host-dock { grid-column: 1; }
 

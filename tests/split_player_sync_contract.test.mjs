@@ -1594,6 +1594,7 @@ result = (await this.run_node_script((`
   }
   const video = new TimelineMedia();
   const audio = new TimelineMedia();
+  globalThis.elements = {};
   const state = {
     data: { player_settings: { key_shift: 0 } },
     volumeSaveSeq: 0,

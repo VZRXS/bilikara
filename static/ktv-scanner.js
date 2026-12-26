@@ -614,6 +614,42 @@
       if(platform&&typeof platform[method]==="function")return platform;
     return null;
   };
+  // The size a JPEG, PNG or WebP file states in its header, turned the way the
+  // camera noted; null for anything else. Reading it decodes no picture.
+  function statedSize(buffer){
+    const bytes=new DataView(buffer),size=(width,height)=>({width,height});
+    // EXIF: the first directory, entry 0x112; 5 to 8 lie on their side.
+    const sideways=at=>{
+      try{
+        if(bytes.getUint32(at)!==0x45786966)return false;
+        const little=bytes.getUint16(at+=6)===0x4949,list=at+bytes.getUint32(at+4,little);
+        for(let entry=bytes.getUint16(list,little)-1;entry>=0;entry--)
+          if(bytes.getUint16(list+2+12*entry,little)===0x112)return bytes.getUint16(list+10+12*entry,little)>4;
+      }catch{}
+      return false;
+    };
+    try{
+      const kind=bytes.getUint32(0);
+      if(kind===0x89504e47)return size(bytes.getUint32(16),bytes.getUint32(20));
+      if(kind===0x52494646&&bytes.getUint32(8)===0x57454250)switch(bytes.getUint32(12)){
+        case 0x56503820:return size(bytes.getUint16(26,true)&0x3fff,bytes.getUint16(28,true)&0x3fff);
+        case 0x5650384c:return size((bytes.getUint32(21,true)&0x3fff)+1,(bytes.getUint32(21,true)>>>14&0x3fff)+1);
+        case 0x56503858:return size((bytes.getUint32(24,true)&0xffffff)+1,(bytes.getUint32(27,true)&0xffffff)+1);
+      }
+      if(kind>>>16!==0xffd8)return null;
+      let turned=false;
+      for(let at=2;bytes.getUint8(at)===0xff;at+=bytes.getUint16(at)){
+        while(bytes.getUint8(at)===0xff)at++;
+        const marker=bytes.getUint8(at++);
+        if(marker===0xe1&&sideways(at+2))turned=true;
+        if(marker>=0xc0&&marker<=0xcf&&![0xc4,0xc8,0xcc].includes(marker)){
+          const height=bytes.getUint16(at+3),width=bytes.getUint16(at+5);
+          return turned?size(height,width):size(width,height);
+        }
+      }
+    }catch{}
+    return null;
+  }
   // present(): whether the scan view is still usable (on screen, not covered,
   // inert or in the background); onAway() hears that a camera was released
   // because it was not, and onLive() that a camera is attached.
@@ -840,7 +876,7 @@
         const sy=Math.max(0,Math.min(height-edge,Math.round((spot.y+spot.height/2)*ratio-edge/2)));
         const surface=document.createElement("canvas");surface.width=edge;surface.height=edge;
         const context=surface.getContext("2d",{willReadFrequently:true});context.fillStyle="#fff";context.fillRect(0,0,edge,edge);
-        if(width*height<=FULL_DECODE_PIXELS)context.drawImage(image,sx,sy,edge,edge,0,0,edge,edge);
+        if(image&&width*height<=FULL_DECODE_PIXELS)context.drawImage(image,sx,sy,edge,edge,0,0,edge,edge);
         else{
           // Never expand a very large source: decode only the cropped region.
           if(typeof global.createImageBitmap!=="function")break;
@@ -886,7 +922,7 @@
       const scale=Math.min(1,Math.sqrt(READ_PIXELS/(width*height)));
       let size={width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale))};
       const bitmap=await bitmapOf(ticket,file,scale<1?size:null,deadline);
-      if(!bitmap&&width*height>FULL_DECODE_PIXELS)return {plain:"worker"};
+      if(!bitmap&&(!image||width*height>FULL_DECODE_PIXELS))return {plain:"worker"};
       let painted;
       try{
         // Some engines leave the camera's rotation out of a bitmap.
@@ -908,8 +944,9 @@
       // Decode the source once, at most FINE_EDGE, where the engine can
       // resize while decoding. Without that, only moderate sources are drawn
       // at full size; larger ones are refused instead of risking OOM.
-      const bitmap=fineSize.width<width?await bitmapOf(ticket,file,fineSize,deadline):null;
+      const bitmap=!image||fineSize.width<width?await bitmapOf(ticket,file,fineSize,deadline):null;
       if(!bitmap&&width*height>FULL_DECODE_PIXELS)throw failure("qr_too_large");
+      if(!bitmap&&!image)throw failure("qr_read");
       let work,fine;
       try{
         const source=bitmap||image;
@@ -942,12 +979,21 @@
       if(file.size>MAX_IMAGE_BYTES)throw failure("qr_too_large");
       const image=new Image();reader=image;objectUrl=URL.createObjectURL(file);
       try{
-        await guard(ticket,new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(failure("qr_read"));image.src=objectUrl;}),deadline);
-        const size={width:image.naturalWidth,height:image.naturalHeight};
+        let picture=image,size;
+        try{
+          await guard(ticket,new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(failure("qr_read"));image.src=objectUrl;}),deadline);
+          size={width:image.naturalWidth,height:image.naturalHeight};
+        }catch(error){
+          // A hosted page's policy can refuse blob: pictures. The file itself
+          // still decodes there, within the same limits: its header has the size.
+          if(error.code!=="qr_read"||typeof global.createImageBitmap!=="function"||typeof file.arrayBuffer!=="function")throw error;
+          picture=null;size=statedSize(await guard(ticket,file.arrayBuffer().catch(()=>new ArrayBuffer(0)),deadline));
+          if(!size)throw error;
+        }
         if(!size.width||!size.height)throw failure("qr_read");
         if(size.width*size.height>MAX_IMAGE_PIXELS)throw failure("qr_too_large");
-        const {plain,text}=await readSharp(ticket,file,image,size,deadline);
-        const raw=plain?await readPlain(ticket,file,image,size,deadline,plain):text;
+        const {plain,text}=await readSharp(ticket,file,picture,size,deadline);
+        const raw=plain?await readPlain(ticket,file,picture,size,deadline,plain):text;
         if(!current(ticket))return;
         checkDeadline(deadline);
         if(!raw)throw failure("qr_not_found");

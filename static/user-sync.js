@@ -910,6 +910,8 @@
     if (name !== undefined) {
       input = document.createElement("input");
       input.className = "host-text-input";
+      input.spellcheck = false;
+      input.setAttribute("autocorrect", "off");
       input.value = name;
       row.classList.add("is-renaming");
       label.appendChild(input);
@@ -1074,7 +1076,7 @@
       }
     } else if (kind === "songs") {
       const singer = info.view.singers.find(s => s.singer_id === item.singer_id);
-      name.textContent = [singer && singer.display_name, item.bvid + " P" + item.page, new Date(item.ended_at).toLocaleString()].join(" · ");
+      name.textContent = [singer && singer.display_name, item.bvid + " P" + item.page, new Date(item.ended_at).toLocaleString(activeLocale())].join(" · ");
     } else {
       const id = item.media_id || item.source_uid;
       name.textContent = id;

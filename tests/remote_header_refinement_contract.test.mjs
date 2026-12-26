@@ -337,7 +337,7 @@ for (const obsolete_variable of iterableValues(["--remote-menu-bg", "--remote-me
 assert.ok(!contains(obsolete_variable, this.styles));
 }
 assert.ok(!contains("styles.css", this.markup));
-assert.deepEqual((await this._first_base_rule(this.host_styles, ".cache-panel")), {["position"]: "absolute", ["top"]: "calc(100% + 12px)", ["right"]: "0", ["width"]: "min(340px, calc(100vw - 32px))", ["display"]: "flex", ["flex-direction"]: "column", ["gap"]: "14px", ["padding"]: "16px", ["border-radius"]: "20px", ["background"]: "var(--settings-panel-bg)", ["border"]: "var(--settings-panel-border)", ["box-shadow"]: "var(--shadow)", ["backdrop-filter"]: "none", ["z-index"]: "120"});
+assert.deepEqual((await this._first_base_rule(this.host_styles, ".cache-panel")), {["position"]: "absolute", ["top"]: "calc(100% + 12px)", ["right"]: "0", ["width"]: "min(340px, calc(100vw - 32px))", ["display"]: "flex", ["flex-direction"]: "column", ["gap"]: "14px", ["padding"]: "16px", ["border-radius"]: "20px", ["background"]: "var(--settings-panel-bg)", ["border"]: "var(--settings-panel-border)", ["box-shadow"]: "var(--shadow)", ["backdrop-filter"]: "none", ["-webkit-backdrop-filter"]: "none", ["z-index"]: "120"});
 },
 async test_connection_indicator_and_motion_contract_are_remote_local() {
 let action, brand_rule, expanded_trigger_rule, header_rule, icon_rule, identity_action, mode_button_rule, obsolete_property, queue_action, reduced_motion, shell_rule, transport, trigger_rule;

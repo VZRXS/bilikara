@@ -1036,7 +1036,7 @@ assert.ok(!contains("setTimeout", toggle));
 },
 async test_presentation_toggle_busy_state_tracks_invoke_settlement() {
 let call, functions, result, script;
-functions = (await this.source_slice("async function activateLocalPresentation", "function selectPresentationDisplay"));
+functions = (await this.source_slice("function presentationFailureReason", "async function refreshPresentationDisplays")) + (await this.source_slice("async function activateLocalPresentation", "function selectPresentationDisplay"));
 script = (`
 const calls = [];
 const renders = [];
@@ -1130,7 +1130,7 @@ assert.ok(contains("invoke(\"dismiss_presentation_display_identifiers\")", prese
 },
 async test_identification_is_explicit_and_busy_until_windows_finish() {
 let identifiers, result, toggle;
-identifiers = (await this.source_slice("async function showPresentationDisplayIdentifiers", "function dismissPresentationDisplayIdentifiers"));
+identifiers = (await this.source_slice("function presentationFailureReason", "async function refreshPresentationDisplays")) + (await this.source_slice("async function showPresentationDisplayIdentifiers", "function dismissPresentationDisplayIdentifiers"));
 toggle = (await this.source_slice("elements.presentationSettingsToggle?.addEventListener(\"click\", async () => {", "elements.presentationDisplayList?.addEventListener(\"click\","));
 result = (await this.run_node((`
 const assert = require("node:assert/strict");
@@ -1400,7 +1400,7 @@ assert.ok(contains(`.presentation-output-switch:disabled {
   opacity: 0.52;
   cursor: not-allowed;`, styles));
 assert.ok(contains(`.presentation-output-switch:disabled[aria-busy="true"] {
-  cursor: wait;
+  cursor: progress;
 }`, styles));
 }
 };

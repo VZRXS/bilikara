@@ -93,12 +93,14 @@ for (const client of ['desktop', 'phone', 'remote']) test(`${client}: every list
   await page.mouse.up();
   await page.locator('.tag-browser-tag').filter({visible: true}).first().waitFor();
   if (!remote) return;
+  // A reason the Host really gives, told in the words of the page.
+  const reason = await page.evaluate(() => t('cache.reason.unavailable'));
   const row = await page.evaluate(() => {
-    state.data = {...state.data, playlist: ['failed', 'pending'].map((status, index) => ({id: `song-${index}`, display_title: 'Song', requester_name: 'Phone', cache_status: status, cache_message: status === 'failed' ? '视频不可用' : ''}))};
+    state.data = {...state.data, playlist: ['failed', 'pending'].map((status, index) => ({id: `song-${index}`, display_title: 'Song', requester_name: 'Phone', cache_status: status, cache_message: status === 'failed' ? '视频播放地址不可用: forbidden' : ''}))};
     renderQueue(state.data.playlist);
     return [...document.querySelectorAll('.queue-item')].map(node => { const shown = name => node.querySelector(name).getClientRects().length > 0;
       return {error: shown('.queue-badge-error'), number: shown('.queue-badge-label'), note: shown('.queue-note') && node.querySelector('.queue-note').textContent, red: getComputedStyle(node.querySelector('.queue-order')).borderColor}; });
   });
-  assert.ok(row[0].error && !row[0].number && row[0].note.includes('视频不可用'), JSON.stringify(row));
+  assert.ok(row[0].error && !row[0].number && row[0].note === reason, JSON.stringify(row));
   assert.ok(!row[1].error && row[1].number && row[1].note === false && row[0].red !== row[1].red, JSON.stringify(row));
 });

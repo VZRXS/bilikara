@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,7 +25,9 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.FileProvider
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -38,17 +42,45 @@ import kotlinx.coroutines.withContext
 
 // Shared control roles for the loading fallback and the error page: one primary
 // action, neutral secondary actions, 14dp corners and no Material shadow.
-private fun MaterialButton.styleAction(primary: Boolean) {
+private fun MaterialButton.styleAction(primary: Boolean, theme: String?) {
   isAllCaps = false
   cornerRadius = (14 * resources.displayMetrics.density).roundToInt()
   insetTop = 0
   insetBottom = 0
   stateListAnimator = null
   elevation = 0f
-  backgroundTintList = android.content.res.ColorStateList.valueOf(androidx.core.content.ContextCompat.getColor(context,
-    if (primary) R.color.bilikara_primary else R.color.bilikara_secondary_fill))
-  setTextColor(androidx.core.content.ContextCompat.getColor(context,
-    if (primary) R.color.bilikara_on_primary else R.color.bilikara_secondary_text))
+  backgroundTintList = android.content.res.ColorStateList.valueOf(if (primary) RemoteBuiltin.primary(theme)
+    else androidx.core.content.ContextCompat.getColor(context, R.color.bilikara_secondary_fill))
+  setTextColor(if (primary) RemoteBuiltin.onPrimary(theme)
+    else androidx.core.content.ContextCompat.getColor(context, R.color.bilikara_secondary_text))
+}
+
+/** Call after show(): the shared floating panel (18dp corners, theme fill) and the
+ * shared action roles, in place of Material's stock colours, square corners and
+ * capitals. Only the button that goes ahead is primary. */
+internal fun AlertDialog.paintPanel(theme: String?) {
+  fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
+  window?.setBackgroundDrawable(InsetDrawable(GradientDrawable().apply {
+    cornerRadius = dp(18).toFloat()
+    setColor(RemoteBuiltin.panel(theme))
+  }, dp(16)))
+  for (id in listOf(androidx.appcompat.R.id.alertTitle, android.R.id.message)) {
+    findViewById<TextView>(id)?.setTextColor(RemoteBuiltin.ink(theme))
+  }
+  for (which in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+    val button = getButton(which) as? MaterialButton ?: continue
+    button.styleAction(primary = which == AlertDialog.BUTTON_POSITIVE, theme)
+    button.insetTop = dp(2) // 44dp in the 48dp target
+    button.insetBottom = dp(2)
+    button.setPadding(dp(14), button.paddingTop, dp(14), button.paddingBottom)
+    // Filled buttons need room between them, side by side or stacked, and the
+    // same room below as at their right.
+    (button.parent as? LinearLayout)?.run {
+      dividerDrawable = GradientDrawable().apply { setSize(dp(8), dp(8)) }
+      showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+      setPadding(paddingLeft, paddingTop, paddingRight, dp(10))
+    }
+  }
 }
 
 /** The bundled public page's explicit scan: the App's camera permission and its
@@ -59,7 +91,7 @@ internal fun interface RemoteCameraRequests {
 }
 
 internal fun installRemoteBridge(view: WebView, target: RemoteTarget, camera: RemoteCameraRequests? = null,
-  onAction: (String) -> Unit) {
+  onAppearance: (theme: String?, language: String?) -> Unit = { _, _ -> }, onAction: (String) -> Unit) {
   if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
   WebViewCompat.addWebMessageListener(view, "BilikaraRemoteMode", setOf(target.origin)) {
       _, message, origin, main, reply ->
@@ -75,6 +107,11 @@ internal fun installRemoteBridge(view: WebView, target: RemoteTarget, camera: Re
       camera.handle(action, origin.toString()) { result ->
         runCatching { reply.postMessage(result.put("id", id).toString()) }
       }
+      return@addWebMessageListener
+    }
+    // The theme and language chosen in the page, both closed sets.
+    if (action == "appearance") {
+      onAppearance(RemoteBuiltin.theme(message.opt("theme") as? String), RemoteBuiltin.language(message.opt("language") as? String))
       return@addWebMessageListener
     }
     // Interface path or handshake tag only: no address, room or identity.
@@ -272,7 +309,7 @@ class RemoteModeActivity : AppCompatActivity() {
       override fun launchCamera(uri: Uri): Boolean = runCatching { takePicture.launch(uri) }.isSuccess
       override fun notice(refused: Boolean) {
         android.widget.Toast.makeText(this@RemoteModeActivity,
-          if (refused) R.string.remote_mode_camera_denied else R.string.remote_mode_camera_unavailable,
+          words(if (refused) R.string.remote_mode_camera_denied else R.string.remote_mode_camera_unavailable),
           android.widget.Toast.LENGTH_LONG).show()
       }
     })
@@ -289,6 +326,27 @@ class RemoteModeActivity : AppCompatActivity() {
   private val takePicture: androidx.activity.result.ActivityResultLauncher<Uri> =
     registerForActivityResult(ActivityResultContracts.TakePicture()) { taken -> images.cameraResult(taken) }
   private val exports = RemoteExports(this, cacheOwner)
+
+  // Native text beside the page speaks the App's language, not the system's.
+  private fun words(id: Int): CharSequence = createConfigurationContext(android.content.res.Configuration().apply {
+    fontScale = 0f
+    language?.let { setLocale(java.util.Locale.forLanguageTag(it)) }
+  }).getText(id)
+
+  // Everything native around the page follows the App theme like the page does:
+  // the inset strips, system bar icons, buttons, error text and dialogs.
+  private fun paintAppearance() {
+    delegate.localNightMode = if (RemoteBuiltin.night(theme)) AppCompatDelegate.MODE_NIGHT_YES
+      else AppCompatDelegate.MODE_NIGHT_NO
+    enableEdgeToEdge()
+    val background = RemoteBuiltin.background(theme)
+    window.setBackgroundDrawable(ColorDrawable(background))
+    if (::frame.isInitialized) frame.setBackgroundColor(background)
+    if (::fallback.isInitialized) fallback.apply {
+      text = words(R.string.remote_mode_host)
+      styleAction(primary = false, theme)
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -307,16 +365,17 @@ class RemoteModeActivity : AppCompatActivity() {
       assets.open(RemoteBuiltin.MANIFEST).bufferedReader().use { RemoteBuiltin.parseManifest(it.readText()) }
     }.getOrDefault(emptySet())
     builtin = "remote.html" in builtinManifest && RemoteBuiltin.SCRIPT in builtinManifest
-    enableEdgeToEdge()
     // Paint the Remote page colour of this App's theme before any document frame.
-    val background = RemoteBuiltin.background(theme)
-    window.setBackgroundDrawable(ColorDrawable(background))
-    frame = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(background) }
+    paintAppearance()
+    frame = LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      setBackgroundColor(RemoteBuiltin.background(theme))
+    }
     setContentView(frame)
-    HostWindowInsets.install(frame)
+    HostWindowInsets.install(frame, resizeForKeyboard = true)
     fallback = MaterialButton(this).apply {
-      setText(R.string.remote_mode_host)
-      styleAction(primary = false)
+      text = words(R.string.remote_mode_host)
+      styleAction(primary = false, theme)
       setOnClickListener { leave() }
     }
     // Give an old page its full header: the fallback never covers its menu.
@@ -334,10 +393,10 @@ class RemoteModeActivity : AppCompatActivity() {
           if (result == "false") {
             if (view.canGoBack()) view.goBack() else leave()
           } else {
-            androidx.appcompat.app.AlertDialog.Builder(this@RemoteModeActivity)
-              .setMessage(R.string.remote_mode_leave_question)
-              .setNegativeButton(android.R.string.cancel, null)
-              .setPositiveButton(R.string.remote_mode_host) { _, _ -> leave() }.show()
+            AlertDialog.Builder(this@RemoteModeActivity)
+              .setMessage(words(R.string.remote_mode_leave_question))
+              .setNegativeButton(words(android.R.string.cancel), null)
+              .setPositiveButton(words(R.string.remote_mode_host)) { _, _ -> leave() }.show().paintPanel(theme)
           }
         }
       }
@@ -488,7 +547,14 @@ class RemoteModeActivity : AppCompatActivity() {
           else result.put("ok", false).put("code", "app_settings_unavailable"))
       }
     }
-    installRemoteBridge(view, target, cameraRequests) { action ->
+    installRemoteBridge(view, target, cameraRequests, onAppearance = { nextTheme, nextLanguage ->
+      // Only the bundled document speaks for the App; a peer's own page does not.
+      if (page === view && !exiting && builtin && documentGate.bundled && (nextTheme != null && nextTheme != theme || nextLanguage != null && nextLanguage != language)) {
+        theme = nextTheme ?: theme
+        language = nextLanguage ?: language
+        paintAppearance()
+      }
+    }) { action ->
       if (page === view) when (action) {
         // A late handshake can hide the fallback without resizing an already
         // visible document. At the next navigation its height is decided anew.
@@ -725,12 +791,12 @@ class RemoteModeActivity : AppCompatActivity() {
       addView(TextView(context).apply {
         gravity = Gravity.CENTER
         setPadding(0, 0, 0, inset)
-        setText(reason)
+        text = words(reason)
       })
       val density = resources.displayMetrics.density
       fun action(label: Int, primary: Boolean, run: () -> Unit) = addView(MaterialButton(context).apply {
-        setText(label)
-        styleAction(primary)
+        text = words(label)
+        styleAction(primary, theme)
         minWidth = (164 * density).roundToInt()
         setOnClickListener { run() }
       }, LinearLayout.LayoutParams(-2, (44 * density).roundToInt()).apply { topMargin = (8 * density).roundToInt() })

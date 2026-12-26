@@ -49,7 +49,7 @@ function phoneHost() {
 
 function openExternalUrl(url) {
   if (document.documentElement?.dataset?.hostPlatform === "desktop") {
-    globalThis.BilikaraDesktopPlatform?.openExternal(url).catch((error) => setAppMessage(error.message, true));
+    globalThis.BilikaraDesktopPlatform?.openExternal(url).catch(() => setAppMessage(t("qr.openFailed"), true));
     return;
   }
   if (phoneHost()) {
@@ -177,7 +177,6 @@ const state = {
   bbdownLogoutRequesting: false,
   bbdownLoginRefocus: null,
   gatchaUidFaceRenderSignature: "",
-  gatchaUidLastToastSignature: "",
   confirmPopoverRenderSignature: "",
   historyRenderSignature: "",
   playlistEmptyRenderSignature: "",
@@ -228,6 +227,7 @@ const state = {
   queueScrollResizeObserver: null,
   queueScrollMeasureFrame: null,
   openRowMenuTrigger: null,
+  rowMenuOpenings: 0,
   playedSessionsLoaded: false,
   playedSessionsLoadPromise: null,
   cacheSettingsOpen: false,
@@ -1054,7 +1054,16 @@ function recordHostDiagnosticError(key, code) {
   if (recent.length > 20) recent.shift();
 }
 
+// A request the browser itself gives up on carries only that engine's English wording.
+function browserFailureMessage(message) {
+  const raw = String(message || "");
+  if (/\baborted\b|^The request timed out\.?$/i.test(raw)) return t("error.requestTimeout");
+  return /^(?:Failed to fetch|Load failed|NetworkError when attempting|The network connection was lost|The Internet connection appears|Could not connect to the server)/i.test(raw)
+    ? t("error.requestFailed") : message;
+}
+
 function setAppMessage(message, isError = false, key = null, code = null) {
+  if (isError) message = browserFailureMessage(message);
   if (isError && message === "This action requires the desktop application.") message = t("error.desktop");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
@@ -1082,7 +1091,7 @@ function setAppMessage(message, isError = false, key = null, code = null) {
     state.appToastTimer = window.setTimeout(() => {
       elements.appToast.classList.add("hidden");
       state.appToastTimer = null;
-    }, isError ? 5200 : 3200);
+    }, globalThis.BilikaraPartSelector?.toastTime?.(message, isError) || (isError ? 5200 : 3200));
   }
 }
 
@@ -1170,9 +1179,10 @@ function publishCastOverlay() {
     labels: Object.fromEntries(Object.entries({
       next: t("player.upNext"), later: t("player.followingQueue"), later_empty: t("player.followingQueueEmpty"),
       total: t("player.totalSongs"), countdown: "{n}s",
-      untitled: t("player.untitledSong"), empty: t("controller.noSong"), broken: t("controller.outputVideoFailed"),
+      untitled: t("player.untitledSong"), empty: t("controller.noSong"),
+      invite: t("player.idleInviteTitle"), invite_hint: t("player.idleInviteHint"), broken: t("controller.outputVideoFailed"),
       pending: t("status.pendingCache"), caching: t("status.caching"), cache_failed: t("cache.failed"),
-    }).map(([key, label]) => [key, castOverlayText(label, key === "later_empty" ? 80 : 40)])),
+    }).map(([key, label]) => [key, castOverlayText(label, ["later_empty", "invite_hint"].includes(key) ? 80 : 40)])),
     language: state.language,
     theme: state.theme,
     motion: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
@@ -1301,6 +1311,11 @@ function t(key, values = {}) {
   const active = state.translations?.[state.language] || {};
   const fallback = state.translations?.zh || {};
   let text = active[normalizedKey] || fallback[normalizedKey] || normalizedKey;
+  // "{count|song|songs}" picks the word for a counted noun; without a count the
+  // pattern stays for whoever fills it in later (the composited TV picture).
+  text = text.replace(/\{(\w+)\|([^|{}]*)\|([^|{}]*)\}/g, (match, name, one, other) => (
+    values?.[name] === undefined ? match : Number(values[name]) === 1 ? one : other
+  ));
   Object.entries(values || {}).forEach(([name, value]) => {
     text = text.split(`{${name}}`).join(String(value ?? ""));
   });
@@ -1342,7 +1357,7 @@ function applyStaticI18n(root = document) {
   document.title = t("document.title");
   root.querySelectorAll("[data-duration-seconds]").forEach((node) => {
     const seconds = Number(node.dataset.durationSeconds);
-    node.textContent = seconds > 0 ? t("player.durationSeconds", { seconds }) : t("player.durationUnknown");
+    node.textContent = seconds > 0 ? formatDurationSeconds(seconds) : t("player.durationUnknown");
   });
   root.querySelectorAll("[data-rating-score]").forEach((node) => {
     node.setAttribute("aria-label", t("rating.scoreAria", { score: Number(node.dataset.ratingScore) }));
@@ -1407,9 +1422,12 @@ function setLanguage(language) {
   renderLanguageSwitch();
   render();
   syncRemoteAccessRows();
+  localizeSearchResults();
   if (state.catalogAdvancedTool === "maintenance") {
     renderMaintenanceView();
   }
+  renderPendingReviewView();
+  renderBlacklistView();
 }
 
 function applyTheme(theme) {
@@ -1503,7 +1521,7 @@ async function loadTranslations() {
       zh: {
         "top.language": "语言",
         "top.mobileRemote": "手机点歌",
-        "remote.qrLoading": "正在生成二维码...",
+        "remote.qrLoading": "正在生成二维码…",
         "player.empty": "把 Bilibili 视频链接加入点歌列表后，这里会开始播放。",
         "player.startPlayback": "开始播放",
         "player.waitingToStart": "音视频准备中…",
@@ -1518,6 +1536,7 @@ async function loadTranslations() {
   }
   state.translationsLoaded = true;
   applyStaticI18n();
+  globalThis.BilikaraFirstPaint?.ready();
   announceStaticI18n();
   renderLanguageSwitch();
   if (languageLoadFailed) setAppMessage(t("settings.languageLoadFailed"), true);
@@ -2231,6 +2250,7 @@ function publishPresentationOutputState(session = state.hostPlaybackSession, { f
         || internetQrImage.startsWith("data:image/svg+xml;base64,"))
         ? internetQrImage.slice(0, 524_288)
         : "",
+      qr_error: Boolean(state.internetRemoteDisplay?.qr_error),
     },
   };
   // Only the media clock needs periodic transport. Metadata and explicit
@@ -2511,7 +2531,7 @@ async function applyPresentationComposition(candidate) {
   } catch (error) {
     state.presentationHostReadyKey = "";
     setAppMessage(t("display.presentationReadyFailed", {
-      message: error?.message || String(error),
+      message: presentationFailureReason(error),
     }), true, "display.presentationReadyFailed");
     return false;
   }
@@ -2673,6 +2693,14 @@ function applyPresentationDisplayInfo(candidate) {
   return info;
 }
 
+// The shell gives its reasons in English for its own log. The two a person can
+// do something about are worded here; the rest stay as they are for a report.
+function presentationFailureReason(error) {
+  const raw = String(error?.message || error || "");
+  if (/topology changed|changed (?:before|during)|display is unavailable|display must be selected|display identity/.test(raw)) return t("display.reason.changed");
+  return /in flight|still active|already active|stale|interrupted|unavailable during presentation|must finish recovery/.test(raw) ? t("display.reason.busy") : raw;
+}
+
 async function refreshPresentationDisplays({ announceError = false } = {}) {
   const invoke = tauriInvoke("presentation");
   if (state.presentationDisplayRefreshTimer !== null) {
@@ -2690,7 +2718,7 @@ async function refreshPresentationDisplays({ announceError = false } = {}) {
     state.presentationDisplayError = error?.message || String(error);
     if (announceError) {
       setAppMessage(t("display.presentationDiscoveryFailed", {
-        message: state.presentationDisplayError,
+        message: presentationFailureReason(error),
       }), true, "display.presentationDiscoveryFailed");
     }
     return null;
@@ -2733,7 +2761,7 @@ async function showPresentationDisplayIdentifiers({ announceError = false } = {}
   } catch (error) {
     if (announceError) {
       setAppMessage(t("display.identificationFailed", {
-        message: error?.message || String(error),
+        message: presentationFailureReason(error),
       }), true, "display.identificationFailed");
     }
     return false;
@@ -2993,6 +3021,7 @@ function renderPresentationDisplayList() {
   // Without support there is nothing to choose; the line above says so already.
   const section = list.closest(".presentation-target-section");
   if (section) section.hidden = discovery === "unsupported";
+  list.classList.toggle("is-empty", !displays.length);
   const fragment = document.createDocumentFragment();
   for (const display of displays) {
     fragment.append(createPresentationDisplayOption(display));
@@ -3284,6 +3313,7 @@ function renderPresentationOutputControl() {
     displayBusy: state.presentationDisplayBusy,
     controlBusy: state.presentationControlBusy,
     networkOutput:networkOutputOwnsPlayback(),
+    phase: state.presentationSession.phase,
     identifiersBusy: state.presentationIdentifiersBusy,
     language: state.language,
   });
@@ -3322,7 +3352,8 @@ function renderPresentationOutputControl() {
     elements.presentationIdentifyButton.disabled = state.presentationIdentifiersBusy
       || state.presentationDisplayBusy
       || state.presentationControlBusy
-      || session.phase !== "inactive"
+      // The numbers need every window free: a cast's own renderer counts too.
+      || state.presentationSession.phase !== "inactive"
       || !(Array.isArray(state.presentationDisplayInfo?.displays)
         && state.presentationDisplayInfo.displays.some(display => display && (display.identifiable !== false || display.identificationRequiresConnection === true)));
     if (state.presentationIdentifiersBusy) {
@@ -3403,7 +3434,7 @@ async function toggleLocalPresentation() {
     }
   } catch (error) {
     setAppMessage(t("display.presentationTransitionFailed", {
-      message: error?.message || String(error),
+      message: presentationFailureReason(error),
     }), true, "display.presentationTransitionFailed");
   } finally {
     state.presentationControlBusy = false;
@@ -3719,6 +3750,7 @@ function presentationHostAnnouncementSnapshot() {
       currentItem?.item_incarnation_id || currentItem?.id || "",
     ),
     announcementItems,
+    pendingCount: playlist.length,
     language: state.language,
     ambience: state.playbackAmbience,
   });
@@ -3914,6 +3946,9 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
       || busy;
     elements.presentationHostProgress.setAttribute("aria-label",t(network?"mediaOutput.seek":"controller.seek"));
   }
+  // A drag ends with the song it began on, or once the slider can no longer be used.
+  if (state.presentationHostProgressScrubbing && !busy
+    && (elements.presentationHostProgress?.disabled || hostSeekIsStale())) state.presentationHostProgressScrubbing = false;
   if (!state.presentationHostProgressScrubbing) {
     paintPresentationHostProgress(
       playback.currentTimeSeconds,
@@ -3921,7 +3956,8 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
     );
   }
   if (elements.presentationHostNext) {
-    elements.presentationHostNext.disabled = !active
+    // Whoever sees this row may skip, a single-screen native engine included.
+    elements.presentationHostNext.disabled = !showTransport
       || !playback.canSkip
       || busy;
   }
@@ -4499,7 +4535,7 @@ async function handlePresentationHostControl(action, button) {
     return;
   }
   if (
-    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos", "windows"].includes(state.hostPlaybackSession?.engine))
+    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
     || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
     || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
@@ -5277,7 +5313,7 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
       button.removeAttribute?.("aria-expanded");
     }
     button.tabIndex = workspace === focusedWorkspace ? 0 : -1;
-    button.classList.toggle("needs-attention", workspace === "users" && !sessionUsersAvailable);
+    button.classList.toggle("needs-attention", workspace === "users" && Boolean(state.data) && !sessionUsersAvailable);
   });
   elements.hostWorkspacePanels?.forEach((panel) => {
     const workspace = normalizeHostWorkspaceName(panel.dataset.hostWorkspacePanel, "");
@@ -5535,7 +5571,8 @@ function closeExpandedRequestWorkspace({ restoreFocus = true } = {}) {
 function trapDeveloperDialogFocus(event, dialog) {
   if (event.key !== "Tab") return;
   const controls = [...dialog.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
-    .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest("[inert]") && node.getClientRects().length);
+    .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest("[inert]") && node.getClientRects().length
+      && getComputedStyle(node).visibility !== "hidden");
   const first = controls[0], last = controls[controls.length - 1];
   if (!first) return;
   if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
@@ -5628,7 +5665,9 @@ function syncNarrowToolLayout() {
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect?.().height || 0
     : 0;
-  const toggleHeight = elements.stageControlsToggle?.getBoundingClientRect?.().height || 40;
+  // The button shares the track row, so it adds only what it is taller by.
+  const toggleSize = elements.stageControlsToggle?.getBoundingClientRect?.().height || 40;
+  const toggleHeight = variantHeight > 0 ? Math.max(variantHeight, toggleSize) - variantHeight - panelGap : toggleSize;
   const frameWidth = Math.max(0, contentWidth - panelPaddingInline);
   const frameHeight = frameWidth * (9 / 16);
   const persistentRowGapCount = (variantHeight > 0 ? 3 : 2)
@@ -5946,7 +5985,8 @@ function closeOrdinaryPopoverForEscape() {
   }
   if (state.playerFullscreenRemotePinned) {
     const origin = stageInviteMenu === elements.playerFullscreenRemotePopover && visiblePhoneAccessControl(elements.stageInviteRemoteButton)
-      ? elements.stageInviteRemoteButton : elements.playerFullscreenButton;
+      ? elements.stageInviteRemoteButton
+      : [elements.androidFullscreenRemoteButton, elements.playerFullscreenButton].find(visiblePhoneAccessControl);
     setPlayerFullscreenRemotePinned(false);
     origin?.focus({ preventScroll: true });
     return true;
@@ -6352,7 +6392,9 @@ function fitPersistentStage() {
       const controls = elements.stageExtendedControls.getBoundingClientRect();
       const trayStyle = getComputedStyle(elements.stageControlTray);
       const scrollInsets = (parseFloat(trayStyle.paddingTop)||0) + (parseFloat(trayStyle.paddingBottom)||0);
-      trayMinimum = Math.ceil(end.height + Math.max(0, controls.bottom - end.bottom) + scrollInsets);
+      // Volume comes first and delay is the tall one: the shortest group sets the smallest tray.
+      const shortest = Math.min(...groups.map(group => group.getBoundingClientRect().height));
+      trayMinimum = Math.ceil(shortest + Math.max(0, controls.bottom - end.bottom) + scrollInsets);
       const minimum = `${trayMinimum}px`;
       if (elements.stageControlTray.style.getPropertyValue("--stage-controls-min-block-size") !== minimum) {
         elements.stageControlTray.style.setProperty("--stage-controls-min-block-size", minimum);
@@ -6386,7 +6428,9 @@ function fitPersistentStage() {
     : 0;
   const persistentRowGapCount = (variantHeight > 0 ? 3 : 2)
     + (presentationControlsHeight > 0 ? 1 : 0);
-  const toggleHeight = elements.stageControlsToggle?.getBoundingClientRect().height || 40;
+  // The button shares the track row, so it adds only what it is taller by.
+  const toggleSize = elements.stageControlsToggle?.getBoundingClientRect?.().height || 40;
+  const toggleHeight = variantHeight > 0 ? Math.max(variantHeight, toggleSize) - variantHeight - panelGap : toggleSize;
   const fullFrameWidth = innerWidth;
   const fullFrameHeight = fullFrameWidth * (9 / 16);
   const inlineFit = findStageControlFit(innerWidth, { layout: "inline" });
@@ -6436,10 +6480,6 @@ function fitPersistentStage() {
         : previousLayout === "popup"
           ? fullFrameWithInlineControlsFits && inlineFitSlack >= fitHysteresis
           : fullFrameWithInlineControlsFits);
-  // A few missing pixels come from the video; controls that scroll by less than
-  // a row would only look cut off.
-  const controlLayout = !inlineControls ? "popup" : narrowShell ? "inline"
-    : inlineHeightSlack >= -fitHysteresis ? "inline-natural" : "inline-scrollable";
   const popupHeightSlack = innerHeight - (
     headerHeight
       + variantHeight
@@ -6452,9 +6492,15 @@ function fitPersistentStage() {
     ? availableInlineHeight - minimumControlHeight
     : inlineControls ? inlineHeightSlack : popupHeightSlack;
   const titleCanUseTwoLines = measureCurrentTitle({allowTwoLines: !narrowShell, titleHeightSlack});
+  const singleLineHeaderHeight = headerHeight;
   if (titleCanUseTwoLines) {
     headerHeight = elements.playerPanel.querySelector(".panel-head")?.getBoundingClientRect().height || headerHeight;
   }
+  // A few missing pixels come from the video; controls that scroll by less than
+  // a row would only look cut off. A second title line counts as missing too.
+  const controlLayout = !inlineControls ? "popup" : narrowShell ? "inline"
+    : inlineHeightSlack - (headerHeight - singleLineHeaderHeight) >= -fitHysteresis
+      ? "inline-natural" : "inline-scrollable";
   const popupFit = inlineControls
     ? inlineFit
     : findStageControlFit(Math.min(860, Math.max(280, window.innerWidth - 24)), { layout: "popup" });
@@ -6708,6 +6754,7 @@ function initializeHostShell() {
   renderHostWorkspaceSelection();
   renderGatchaWorkspace();
   initializeWindowChrome();
+  renderPlayerFullscreenButton();
   initializePersistentStageFitting();
   if (typeof syncRequestSubviewSelection === "function") {
     syncRequestSubviewSelection();
@@ -6853,10 +6900,13 @@ function localizedApiMessage(message) {
   if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
+  // The login's own list first: a shared word such as "已登录" names more than one text.
   const bbdownMessage = localizedBBDownLoginMessage(raw);
   if (bbdownMessage && bbdownMessage !== raw) {
     return bbdownMessage;
   }
+  const refusal = globalThis.BilikaraPartSelector?.hostMessage?.(raw);
+  if (refusal) return refusal;
   const gatchaMessage = localizedGatchaTaskMessage(raw);
   if (gatchaMessage && gatchaMessage !== raw) {
     return gatchaMessage;
@@ -6866,6 +6916,15 @@ function localizedApiMessage(message) {
     return cacheMessage;
   }
   return raw;
+}
+
+// The shells word their failures in Chinese. Elsewhere an unlisted one is
+// replaced by the general sentence; the diagnostics keep the original.
+function nativeFailureText(error, fallback) {
+  // A desktop shell names the step that failed in front of the sentence: "[write_file] …".
+  const raw = window.BilikaraExportDownload.normalizedErrorMessage(error, fallback).replace(/^\[[a-z_]+\]\s*/, "");
+  const text = localizedApiMessage(raw);
+  return text === raw && state.language !== "zh" && /[\u4e00-\u9fff]/.test(raw) ? fallback : text;
 }
 
 async function parseApiResponse(response, requestUrl = "") {
@@ -7027,7 +7086,7 @@ function submitSongRating(item, score, trigger = null) {
   }).then(async (response) => {
     const result = await response.json();
     if (!response.ok || result?.ok !== true || result?.success === false || result?.data?.success !== true) {
-      throw new Error(result?.error || t("error.requestFailed"));
+      throw new Error(localizedApiMessage(result?.error) || t("error.requestFailed"));
     }
     if (submissionKey) {
       if (result?.data?.queued) state.ratingQueuedKeys.add(submissionKey);
@@ -7259,6 +7318,15 @@ function renderRatingStars() {
   });
 }
 
+// Says why the stars are off; a read-only dialog used to leave that to the reader.
+function ratingUnavailableText(item) {
+  if (!item || isItemRateable(item) || state.data?.capabilities?.song_rating === false
+    || state.ratingPendingKeys.has(ratingSubmissionKey(item)) || serverRatingStatus(item) === "sending") return "";
+  if (!item.bvid) return t("rating.bilibiliOnly");
+  if (hasSubmittedSongRating(item)) return t("rating.ratedTitle");
+  return selectedRequesterName() ? t("rating.notHeard") : "";
+}
+
 function syncRatingPromptControls() {
   const root = state.ratingPromptElement;
   if (!root) return;
@@ -7274,6 +7342,10 @@ function syncRatingPromptControls() {
   if (state.ratingPendingKeys.has(ratingSubmissionKey(item))) submit.setAttribute("aria-busy", "true");
   else submit.removeAttribute("aria-busy");
   root.querySelectorAll("[data-rating-score]").forEach(button => { button.disabled = !rateable; });
+  // Only Bilibili videos have a rating to give: no dead stars or actions for others.
+  root.querySelectorAll(".rating-stars, .rating-actions").forEach(node => { node.hidden = Boolean(item) && !item.bvid; });
+  const message = root.querySelector("[data-rating-message]");
+  if (message) message.textContent = ratingUnavailableText(item);
   renderRatingStars();
 }
 
@@ -7321,7 +7393,6 @@ function renderRatingPromptContent() {
   }
   const copy = document.createElement("div");
   copy.className = "song-detail-facts";
-  // Name the song being rated; desktop Host shows it, other layouts keep their copy.
   const songTitle = document.createElement("p");
   songTitle.className = "song-detail-title rating-song-title";
   songTitle.textContent = String(activeItem.display_title || activeItem.title || "");
@@ -7357,7 +7428,8 @@ function renderRatingPromptContent() {
 }
 
 function setRatingPromptActiveTab(tab) {
-  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid) {
+  // Pressing the open tab again keeps the stars already picked.
+  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid || tab === state.ratingPromptActiveTab) {
     return;
   }
   state.ratingPromptActiveTab = tab;
@@ -7472,7 +7544,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
 
   const stars = document.createElement("div");
   stars.className = "rating-stars";
-  stars.setAttribute("role", "radiogroup");
+  stars.setAttribute("role", "group");
   stars.dataset.i18nAriaLabel = "rating.scoreLabel";
   stars.setAttribute("aria-label", t("rating.scoreLabel"));
   [1, 2, 3, 4, 5].forEach((score) => {
@@ -7532,7 +7604,8 @@ function openRatingPrompt(item, { manual = false } = {}) {
   document.body.appendChild(root);
   state.ratingPromptElement = root;
   renderRatingPromptContent();
-  closeButton.focus({ preventScroll: true });
+  // A prompt that opens by itself between songs leaves someone typing alone.
+  if (manual || !document.activeElement?.matches?.("input, textarea, [contenteditable]")) closeButton.focus({ preventScroll: true });
 }
 
 function maybeShowRatingPromptForProgress(item, currentTime, duration) {
@@ -8188,7 +8261,9 @@ function openDeveloperTagResetModal(snapshot, action = "reset-tags") {
   elements.developerTagResetError.hidden = true;
   renderDeveloperTagResetModal();
   elements.developerTagResetModal?.classList.remove("hidden");
-  elements.developerTagResetConfirm?.focus({ preventScroll: true });
+  // Enter confirms a review's Reject on purpose; every other change starts on Cancel.
+  const start = ["reject-entry", "reject-page"].includes(action) ? elements.developerTagResetConfirm : elements.developerTagResetCancel;
+  start?.focus({ preventScroll: true });
 }
 
 function renderDeveloperTagResetModal() {
@@ -8328,7 +8403,7 @@ async function rejectPendingReviewEntry(snapshot, { notify = true } = {}) {
 function openPendingReviewRejectModal() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
     || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) return;
-  const items = [...new Map(state.pendingReviewItems.map(item => {
+  const items = [...new Map(pendingReviewPageItems().map(item => {
     const snapshot = developerDeleteSnapshot(item);
     return [snapshot.bvid, snapshot];
   }).filter(([bvid]) => bvid)).values()];
@@ -8441,7 +8516,7 @@ async function confirmDeveloperAction() {
           ? t("developer.releaseFailed")
           : t("developer.resetFailed");
     setAppMessage(error?.message || fallbackMessage, true);
-    elements.developerTagResetError.textContent = error?.message || fallbackMessage;
+    elements.developerTagResetError.textContent = browserFailureMessage(error?.message) || fallbackMessage;
     elements.developerTagResetError.hidden = false;
   } finally {
     state.developerTagResetSaving = false;
@@ -8614,24 +8689,6 @@ function createDeveloperDeleteButton(item) {
 function searchResultCoverUrl(item) {
   const coverUrl = firstSearchResultValue(item, ["cover_url", "cover", "pic", "pic_url", "thumbnail"]);
   return window.BilikaraSongDetail?.normalizeBilibiliImageUrl?.(coverUrl) || coverUrl;
-}
-
-function formatCompactCount(value) {
-  const raw = String(value ?? "").trim();
-  if (!raw) {
-    return "";
-  }
-  const numeric = Number(raw.replace(/,/g, ""));
-  if (!Number.isFinite(numeric)) {
-    return raw;
-  }
-  if (numeric >= 100000000) {
-    return `${Number((numeric / 100000000).toFixed(numeric >= 1000000000 ? 0 : 1))}亿`;
-  }
-  if (numeric >= 10000) {
-    return `${Number((numeric / 10000).toFixed(numeric >= 100000 ? 0 : 1))}万`;
-  }
-  return String(Math.round(numeric));
 }
 
 function formatSearchDuration(value) {
@@ -8837,6 +8894,14 @@ function resolveRequestDetailReturnFocus(_previouslyFocused, item) {
   return requestModeControlForOrigin(originKey);
 }
 
+function appendSearchResultCoverFallback(cover) {
+  const fallback = document.createElement("span");
+  fallback.className = "search-result-cover-fallback";
+  fallback.textContent = t("search.thumbnailFallback");
+  cover.appendChild(fallback);
+  cover.classList.add("is-empty");
+}
+
 function createSearchResultItem(item, options = {}) {
   const row = document.createElement("article");
   row.className = "search-result-item";
@@ -8853,33 +8918,28 @@ function createSearchResultItem(item, options = {}) {
   const coverUrl = searchResultCoverUrl(item);
   const cover = document.createElement("div");
   cover.className = "search-result-cover";
-  const createCoverFallback = () => {
-    const fallback = document.createElement("span");
-    fallback.className = "search-result-cover-fallback";
-    fallback.textContent = t("search.thumbnailFallback");
-    cover.classList.add("is-empty");
-    return fallback;
-  };
   if (coverUrl) {
     let image = options.prefetchedCover;
     if (!image) {
       image = document.createElement("img");
-      image.onerror = () => {
-        if (image.parentElement === cover) image.replaceWith(createCoverFallback());
-      };
       image.src = coverUrl;
       image.alt = "";
       image.loading = "lazy";
       image.referrerPolicy = "no-referrer";
     }
+    image.onerror = () => {
+      if (image.parentElement !== cover) return;
+      image.remove();
+      appendSearchResultCoverFallback(cover);
+    };
     cover.appendChild(image);
   } else {
-    cover.appendChild(createCoverFallback());
+    appendSearchResultCoverFallback(cover);
   }
 
   const stats = document.createElement("div");
   stats.className = "search-result-cover-stats";
-  const playCount = formatCompactCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
+  const playCount = window.BilikaraSongDetail.formatPlayCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
   if (playCount) {
     const plays = document.createElement("span");
     plays.className = "search-result-plays";
@@ -8987,6 +9047,7 @@ function androidBrowseFrame(container, renderPage) {
         const origin = requestDetailOriginForContainer(container);
         target.querySelectorAll(".search-result-item").forEach((row, index) => applyRequestResultSelection(row, items[index], origin));
       },
+      onTurn:() => { if (container.hasAttribute("data-pending-review-results")) renderPendingReviewView(true); },
       renderItems: (items, message, target = container) => record.renderPage(items, message, target),
     });
     androidBrowsePages.set(container, record);
@@ -9075,6 +9136,17 @@ function renderSearchResultPage(container, items, emptyText, originContainer = c
   container.replaceChildren(...items.map(item => createSearchResultItem(item, {requestOrigin, review})));
 }
 
+// Snapshots arrive every second while a song plays. Replacing controls whose
+// content is the same would drop hover, keyboard focus and a click whose press
+// and release fall on either side of the render.
+const renderedListInputs = new WeakMap();
+function listInputsUnchanged(list, inputs) {
+  const key = JSON.stringify([state.language, inputs]);
+  if (list.childElementCount && renderedListInputs.get(list) === key) return true;
+  renderedListInputs.set(list, key);
+  return false;
+}
+
 const renderedDiscoverResults = new WeakMap();
 function renderDiscoverResultItems(container, items, emptyText) {
   if (androidBrowseEnabled() || !items.length) {
@@ -9110,6 +9182,28 @@ function appendSearchResultItems(container, items) {
     const row = createSearchResultItem(item, { requestOrigin });
     container.appendChild(row);
   });
+}
+
+// Shown results are not part of the snapshot render: repaint their cards and
+// status in the new language, keeping the reader's place.
+function localizeSearchResults() {
+  for (const [mode, container, setMessage, emptyKey] of [
+    ["local", elements.searchResults, setSearchMessage, "search.localNotFound"],
+    ["shared", elements.sharedSearchResults, setSharedSearchMessage, "search.sharedNoResults"],
+  ]) {
+    const modeState = state.searchModeState[mode];
+    if (modeState.loading) continue;
+    // A pending request owns its button; the cards follow once it settles.
+    if (container.querySelector('button[aria-busy="true"]')) continue;
+    if (modeState.items?.length) {
+      const top = container.scrollTop;
+      renderSearchResultItems(container, modeState.items);
+      container.scrollTop = top;
+    } else if (modeState.message) {
+      modeState.message = t(modeState.error ? "search.failedRetry" : emptyKey);
+      setMessage(modeState.message);
+    }
+  }
 }
 
 function renderSearchResults(items) {
@@ -9371,7 +9465,9 @@ function renderD1BrowseView() {
     current.textContent = parts.join(" / ");
   }
   if (tagGrid) {
-    if (!androidBrowseEnabled()) tagGrid.innerHTML = "";
+    const unchanged = !androidBrowseEnabled() && level !== "items"
+      && listInputsUnchanged(tagGrid, [kind, level, state.d1BrowseLoading, Boolean(state.d1BrowseError), tags]);
+    if (!androidBrowseEnabled() && !unchanged) tagGrid.innerHTML = "";
     tagGrid.classList.toggle("hidden", level === "items");
     if (level === "items") hideAndroidBrowsePages(tagGrid);
     if (androidBrowseEnabled() && level !== "items") {
@@ -9391,7 +9487,7 @@ function renderD1BrowseView() {
             count.textContent = t("search.browseTagCount", {count:Number(entry.count || 0)}); button.append(name, count); target.append(button);
           }
         }, {loading:state.d1BrowseLoading, emptyText, positionKey:JSON.stringify([kind, mode.letter, mode.query])});
-    } else if (level !== "items") {
+    } else if (level !== "items" && !unchanged) {
       if (state.d1BrowseLoading) {
         const loading = document.createElement("div");
         loading.className = "search-empty";
@@ -9624,6 +9720,7 @@ function renderPendingReviewView(controlsOnly = false) {
   const rejectButton = view.querySelector("[data-pending-review-reject]");
   const items = Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [];
   const busy = Boolean(state.pendingReviewLoading || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving);
+  const turning = Boolean(pendingReviewPager()?.page().turning);
 
   if (eyebrow) {
     eyebrow.textContent = t("search.reviewTag");
@@ -9658,7 +9755,7 @@ function renderPendingReviewView(controlsOnly = false) {
   if (message) {
     let text = state.pendingReviewMessage || "";
     if (state.pendingReviewError) {
-      text = state.pendingReviewError;
+      text = browserFailureMessage(state.pendingReviewError);
     } else if (state.pendingReviewLoading) {
       text = t("search.reviewLoading");
     } else if (!text && items.length) {
@@ -9673,13 +9770,13 @@ function renderPendingReviewView(controlsOnly = false) {
   }
   if (approveButton) {
     approveButton.textContent = state.pendingReviewApproving ? t("search.reviewApproving") : t("search.reviewApprove");
-    approveButton.disabled = busy || !items.length;
+    approveButton.disabled = busy || turning || !items.length;
     if (state.pendingReviewApproving) approveButton.setAttribute("aria-busy", "true");
     else approveButton.removeAttribute("aria-busy");
   }
   if (rejectButton) {
     rejectButton.textContent = t("search.reviewRejectPage");
-    rejectButton.disabled = busy || !items.length || !state.developerMode;
+    rejectButton.disabled = busy || turning || !items.length || !state.developerMode;
   }
   if (results && !controlsOnly) {
     const morePending = state.pendingReviewPages?.length > 1 && state.pendingReviewTotal > 0;
@@ -9851,12 +9948,26 @@ function removePendingReviewItem(bvid, {keepPosition = false} = {}) {
   return exhausted;
 }
 
+// A phone splits each batch into its own pages, so "this page" is the cards
+// on screen there and the whole batch on a desktop. While a swipe holds or
+// settles, the next page is beside them and no page is the one meant.
+function pendingReviewPageItems() {
+  const items = Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [];
+  if (!androidBrowseEnabled()) return items;
+  const shown = pendingReviewPager()?.page();
+  return shown && !shown.turning ? items.filter(item => shown.items.includes(item)) : [];
+}
+
+function pendingReviewPager() {
+  return androidBrowsePages.get(elements.catalogAdvancedContent?.querySelector("[data-pending-review-results]"))?.pager;
+}
+
 async function approvePendingReviewVisibleItems() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
     || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) {
     return;
   }
-  const bvids = (Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [])
+  const bvids = pendingReviewPageItems()
     .map((item) => searchResultBvid(item))
     .filter(Boolean);
   if (!bvids.length) {
@@ -9898,7 +10009,7 @@ function createBlacklistResultItem(item) {
     const audit = document.createElement("div");
     audit.className = "blacklist-result-audit";
     const rejectedAt = Number(item?.rejected_at || 0);
-    const rejectedText = rejectedAt > 0 ? new Date(rejectedAt * 1000).toLocaleString() : "";
+    const rejectedText = rejectedAt > 0 ? new Date(rejectedAt * 1000).toLocaleString(activeLocale()) : "";
     audit.textContent = [
       rejectedText,
       String(item?.rejected_by || "").trim(),
@@ -9937,8 +10048,9 @@ function renderBlacklistItems(container, items) {
   if (!items.length) {
     const empty = document.createElement("div");
     empty.className = "search-empty";
+    // A failed read is not an empty list; the message below names the failure.
     empty.textContent = state.blacklistLoading ? t("search.blacklistLoading") : t("search.blacklistEmpty");
-    container.appendChild(empty);
+    if (state.blacklistLoading || !state.blacklistError) container.appendChild(empty);
     return;
   }
   items.forEach((item) => container.appendChild(createBlacklistResultItem(item)));
@@ -9965,7 +10077,7 @@ function ensureBlacklistView() {
       <button type="button" class="toolbar-button" data-blacklist-refresh></button>
     </div>
     <form class="blacklist-search-form" data-blacklist-search>
-      <input type="search" class="host-text-input" data-blacklist-query autocomplete="off">
+      <input type="search" class="host-text-input" data-blacklist-query autocomplete="off" autocorrect="off" spellcheck="false">
       <button type="submit" class="next-button" data-blacklist-search-submit></button>
     </form>
     <div class="search-results pending-review-results hidden" data-blacklist-results></div>
@@ -9980,6 +10092,7 @@ function ensureBlacklistView() {
 }
 
 function renderBlacklistView() {
+  if (state.catalogAdvancedTool !== "blacklist") return;
   const view = ensureBlacklistView();
   if (!view) {
     return;
@@ -10013,8 +10126,8 @@ function renderBlacklistView() {
   if (message) {
     const start = state.blacklistItems.length ? state.blacklistOffset + 1 : 0;
     const end = state.blacklistOffset + state.blacklistItems.length;
-    message.textContent = state.blacklistError
-      || (state.blacklistLoading ? t("search.blacklistLoading") : "")
+    message.textContent = browserFailureMessage(state.blacklistError)
+      || (state.blacklistLoading && state.blacklistItems.length ? t("search.blacklistLoading") : "")
       || state.blacklistMessage
       || (state.blacklistTotal ? t("search.blacklistFound", { start, end, total: state.blacklistTotal }) : "");
     message.classList.toggle("is-error", Boolean(state.blacklistError));
@@ -10147,7 +10260,7 @@ function renderMaintenanceView() {
   message.className = "gatcha-message maintenance-job-message";
   message.setAttribute("role", "status");
   message.setAttribute("aria-live", "polite");
-  message.textContent = state.maintenanceJobError || state.maintenanceJobMessage;
+  message.textContent = browserFailureMessage(state.maintenanceJobError) || state.maintenanceJobMessage;
   message.classList.toggle("is-error", Boolean(state.maintenanceJobError));
   view.append(heading, jobs, message);
   mountCatalogToolFrame(view, restoreBackFocus);
@@ -10225,7 +10338,10 @@ function ensureCategoryBrowseView() {
         <input type="text" autocomplete="off" data-category-browse-query>
         <button type="submit" class="next-button" data-category-browse-submit></button>
       </form>
-      <div class="category-browser-tabs" data-category-browser-tabs></div>
+      <div class="category-browser-nav" data-category-browser-nav>
+        <button type="button" class="tag-browser-back" data-category-browse-back></button>
+        <div class="category-browser-tabs" data-category-browser-tabs></div>
+      </div>
       <div class="search-results category-browser-results" data-category-browse-results></div>
       <p class="gatcha-message tag-browser-message" data-category-browse-message role="status"></p>
     </div>
@@ -10251,16 +10367,6 @@ function createCategoryBrowseCard(category, { compact = false } = {}) {
   return button;
 }
 
-function createCategoryBrowseBackCard() {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "tag-browser-back";
-  button.dataset.categoryBrowseBack = "";
-  button.setAttribute("aria-label", t("common.back"));
-  button.textContent = t("common.back");
-  return button;
-}
-
 function renderCategoryBrowseView(appending = false) {
   const view = ensureCategoryBrowseView();
   if (!view) {
@@ -10272,6 +10378,9 @@ function renderCategoryBrowseView(appending = false) {
   const home = view.querySelector("[data-category-browser-home]");
   const detail = view.querySelector("[data-category-browser-detail]");
   const grid = view.querySelector("[data-category-browser-grid]");
+  // Back sits beside the strip, so revealing the selected cover never scrolls it away.
+  const nav = view.querySelector("[data-category-browser-nav]");
+  const backButton = nav?.querySelector("[data-category-browse-back]");
   const tabs = view.querySelector("[data-category-browser-tabs]");
   const queryInput = view.querySelector("[data-category-browse-query]");
   const results = view.querySelector("[data-category-browse-results]");
@@ -10283,15 +10392,15 @@ function renderCategoryBrowseView(appending = false) {
     if (androidBrowseEnabled()) androidGridPages(grid, categories, "categories-home", (entries, _message, target) => {
       target.replaceChildren(...entries.map(category => createCategoryBrowseCard(category)));
     });
-    else {
-      grid.innerHTML = "";
-      categories.forEach(category => grid.appendChild(createCategoryBrowseCard(category)));
-    }
+    else if (!listInputsUnchanged(grid, categories)) grid.replaceChildren(...categories.map(category => createCategoryBrowseCard(category)));
   }
   if (!selected) {
     window.BilikaraCatalogCategories?.revealStrip(tabs, null);
     window.BilikaraBrowseSearch?.reset(view.querySelector("[data-category-browse-search]"));
     return;
+  }
+  if (backButton && backButton.textContent !== t("common.back")) {
+    backButton.textContent = t("common.back");
   }
   if (queryInput && document.activeElement !== queryInput) {
     queryInput.value = state.categoryBrowseQuery || "";
@@ -10304,23 +10413,19 @@ function renderCategoryBrowseView(appending = false) {
     if (active) active.disabled = state.categoryBrowseLoading;
   } else if (tabs) {
     window.BilikaraCatalogCategories?.holdStrip(tabs);
-    tabs.innerHTML = "";
-    const backButton = createCategoryBrowseBackCard();
-    backButton.disabled = false;
-    tabs.appendChild(backButton);
-    categories.forEach((category) => {
-      const tab = createCategoryBrowseCard(category, { compact: true });
-      tab.classList.toggle("active", category.id === selected.id);
-      tab.disabled = state.categoryBrowseLoading && category.id === selected.id;
-      tabs.appendChild(tab);
-    });
+    if (!listInputsUnchanged(tabs, categories)) tabs.replaceChildren(...categories.map(category => createCategoryBrowseCard(category, { compact: true })));
+    for (const tab of tabs.querySelectorAll("[data-category-id]")) {
+      const active = tab.dataset.categoryId === selected.id;
+      tab.classList.toggle("active", active);
+      tab.disabled = state.categoryBrowseLoading && active;
+    }
   }
   if (results) {
     renderDiscoverResultItems(results, state.categoryBrowseItems, t(state.categoryBrowseLoading ? "search.browseItemsLoading"
       : state.categoryBrowseError ? "search.loadFailed" : "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
-  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
+  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), nav, {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
     loading: state.categoryBrowseLoading, translate: t,
   });
@@ -10620,6 +10725,7 @@ async function loadFollowBrowse({ uid = state.followBrowseSelectedUid, query = "
   state.followBrowseLoading = true;
   state.followBrowseError = "";
   state.followBrowseSelectedUid = String(uid || "").trim();
+  state.followBrowseData = window.BilikaraSourceStatus.dataFor(state.followBrowseData, "selected_uid", state.followBrowseSelectedUid);
   state.followBrowseQuery = String(query || "");
   renderFollowBrowse();
   try {
@@ -10743,6 +10849,7 @@ async function loadFavlistBrowse({
   state.favlistBrowseLoading = true;
   state.favlistBrowseError = "";
   state.favlistBrowseSelectedFolderId = String(folderId || "").trim();
+  state.favlistBrowseData = window.BilikaraSourceStatus.dataFor(state.favlistBrowseData, "selected_folder_id", state.favlistBrowseSelectedFolderId);
   state.favlistBrowseQuery = String(query || "");
   renderFavlistBrowse();
   let caughtError = null;
@@ -10861,8 +10968,9 @@ async function previewGatchaFavlistFromInput(input, {
   setGatchaUidFlowLoadingMessage(messageTarget, t("gatcha.readingFavlists"));
   try {
     const result = await previewGatchaFavlist(uid);
-    openGatchaFavlistModal(result?.uid || uid, result, { messageTarget: modalSource });
-    setGatchaUidFlowMessage(messageTarget, t("gatcha.chooseFavlists"));
+    if (openGatchaFavlistModal(result?.uid || uid, result, { messageTarget: modalSource })) {
+      setGatchaUidFlowMessage(messageTarget, t("gatcha.chooseFavlists"));
+    }
   } catch (error) {
     setGatchaUidFlowMessage(messageTarget, error.message, true);
   } finally {
@@ -10972,11 +11080,13 @@ function renderGatchaWorkspace() {
       return;
     }
     const busy = state.gatchaDrawBusy && button === drawingControl;
-    button.disabled = state.gatchaDrawBusy || !loggedIn
+    // Without a sign-in the main button leads to it instead of staying grey.
+    const signIn = !loggedIn && button === elements.gatchaButton;
+    button.disabled = state.gatchaDrawBusy || (!loggedIn && !signIn)
       || (state.gatchaRequestBusy && button === elements.gatchaRetryButton);
     button.textContent = busy
       ? t("gatcha.drawing")
-      : t(button === elements.gatchaRetryButton ? "gatcha.retry" : "gatcha.title");
+      : t(signIn ? "gatcha.signIn" : button === elements.gatchaRetryButton ? "gatcha.retry" : "gatcha.title");
     if (busy) {
       button.setAttribute("aria-busy", "true");
     } else {
@@ -11010,10 +11120,33 @@ function clearAcceptedGatchaCandidate({ focusDraw = true } = {}) {
   }
 }
 
+function openBilibiliSignIn() {
+  if (globalThis.BilikaraHostLayout?.isPortrait?.()) {
+    // My keeps the account on its first page, not in Settings.
+    globalThis.BilikaraHostLayout.showMy();
+    requestAnimationFrame(() => {
+      document.getElementById("android-account-slot")?.scrollIntoView({ block: "start" });
+      elements.bbdownLoginButton?.focus({ preventScroll: true });
+      // Signed in meanwhile: the same button would now ask to sign out.
+      if (!state.data?.bbdown?.login?.logged_in && !state.data?.bbdown?.logged_in) elements.bbdownLoginButton?.click();
+    });
+    return;
+  }
+  // The runtime menu closes on a click outside it, so it opens after this one.
+  window.setTimeout(() => {
+    if (!state.cacheSettingsOpen) elements.cacheSettingsToggle?.click();
+    elements.cacheSettingsToggle?.focus({ preventScroll: true });
+  }, 0);
+}
+
 async function handleGatchaDraw(event = null) {
   const loggedIn = Boolean(
     state.data?.bbdown?.login?.logged_in || state.data?.bbdown?.logged_in,
   );
+  if (!state.gatchaDrawBusy && !loggedIn && event?.currentTarget === elements.gatchaButton) {
+    openBilibiliSignIn();
+    return false;
+  }
   // Accepting the shown song clears the candidate, so no new draw starts meanwhile.
   if (state.gatchaDrawBusy || state.gatchaRequestBusy || !loggedIn) {
     renderGatchaWorkspace();
@@ -11099,6 +11232,7 @@ function setGatchaMessage(message, isError = false) {
     message = "";
     isError = false;
   }
+  if (isError) message = browserFailureMessage(message);
   state.gatchaMessage = message || "";
   state.gatchaMessageIsError = Boolean(isError);
   if (elements.gatchaMessage) {
@@ -11133,58 +11267,7 @@ function setSharedSearchMessage(message, isError = false) {
 }
 
 function localizedCacheMessage(message, cacheStatus = "") {
-  let raw = String(message || "").trim();
-  if (raw.includes("\n")) {
-    raw = raw.split("\n")[0].trim();
-  }
-  const extraction = globalThis.BilikaraPartSelector?.extractionMessage?.(raw);
-  if (extraction) return extraction;
-  const loginRequired = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);
-  if (loginRequired) return t("cache.downloadLoginRequired", { source: loginRequired[1] });
-  const status = String(cacheStatus || "").trim();
-  if (!raw) {
-    return "";
-  }
-  if (raw === "已缓存" || raw === "缓存已完成" || raw.includes("缓存完成")) {
-    return t("cache.ready");
-  }
-  if (raw === "等待缓存" || raw === "等待缓存队列" || raw.includes("等待优先缓存")) {
-    return t("status.pendingCache");
-  }
-  if (raw === "正在校验缓存") {
-    return t("status.checking");
-  }
-  const progressMatch = raw.match(/^缓存中\s*([0-9.]+)%$/);
-  if (progressMatch) {
-    return `${t("status.caching")} ${progressMatch[1]}%`;
-  }
-  if (raw.startsWith("缓存失败:")) {
-    if (/media access was forbidden/.test(raw)) return `${t("cache.failed")}: ${t("cache.refused")}`;
-    const detail = raw.slice("缓存失败:".length).trim();
-    return detail ? `${t("cache.failed")}: ${detail}` : t("cache.failed");
-  }
-  if (raw.includes("开始缓存视频") || raw.includes("正在缓存")) {
-    return t("cache.caching");
-  }
-  if (status === "failed" && raw === "缓存失败") {
-    return t("cache.failed");
-  }
-  let localized = raw;
-  if (localized.includes("视频轨")) {
-    localized = localized.replace(/视频轨/g, t("cache.videoTrack"));
-  }
-  if (localized.includes("音轨")) {
-    localized = localized.replace(/音轨/g, t("cache.audioTrack"));
-  }
-  if (localized.includes("（校验中）") || localized.includes("(校验中)")) {
-    localized = localized.replace(/（校验中）|\(校验中\)/g, `(${t("status.validating")})`);
-  } else if (localized === "校验中") {
-    localized = t("status.validating");
-  }
-  if (localized !== raw) {
-    return localized;
-  }
-  return raw;
+  return globalThis.BilikaraPartSelector?.cacheMessage(message, cacheStatus) ?? String(message || "").trim();
 }
 
 function localizedCacheMessageLines(message, cacheStatus = "") {
@@ -11209,17 +11292,8 @@ function setGatchaUidInlineMessage(message, isError = false) {
 }
 
 function setGatchaUidMessage(message, isError = false) {
-  const normalizedMessage = String(message || "");
   setGatchaUidInlineMessage("");
-  const toastSignature = JSON.stringify({ message: normalizedMessage, isError: Boolean(isError) });
-  if (!normalizedMessage) {
-    state.gatchaUidLastToastSignature = "";
-    return;
-  }
-  if (toastSignature !== state.gatchaUidLastToastSignature) {
-    state.gatchaUidLastToastSignature = toastSignature;
-    setAppMessage(normalizedMessage, isError);
-  }
+  if (message) setAppMessage(message, isError);
 }
 
 function setGatchaUidFlowMessage(target, message, isError = false) {
@@ -11320,7 +11394,9 @@ function syncGatchaTaskTerminalMessage() {
       : ["remove_source", "remove_sources"].includes(operation)
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
-    const detail = task.last_error ? `${message} ${task.last_error}` : message;
+    // The cause arrives in the Host's own words, and may only repeat the outcome.
+    const cause = task.last_error ? nativeFailureText({message: task.last_error}, "") : "";
+    const detail = cause && cause !== message ? `${message} ${cause}` : message;
     if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
       setGatchaUidMessage(detail, status !== "success");
     }
@@ -11449,7 +11525,7 @@ function render() {
   const handoffHeld = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
   if (handoffHeld && !state.handoffHeldSeen) state.handoffHoldEpoch = Number(state.handoffHoldEpoch || 0) + 1;
   state.handoffHeldSeen = handoffHeld;
-  if (elements.nextButton) elements.nextButton.disabled = handoffHeld;
+  if (elements.nextButton) elements.nextButton.disabled = handoffHeld || elements.nextButton.getAttribute("aria-busy") === "true";
   renderCacheSettings(data.bbdown, data.ffmpeg, data.cache_policy);
   window.BilikaraDefaultAudioTrack?.sync(data.player_settings);
   renderEarMonitorHostSetting();
@@ -11988,6 +12064,8 @@ function renderProvidedRemoteQr(source, { image, placeholder }, emptyMessage = "
   }
   const normalizedSource = String(source || "").trim();
   if (image.__bilikaraQrImage === normalizedSource) {
+    // Without a picture its reason can still change: being drawn, then failed.
+    if (!normalizedSource) setTextContent(placeholder, emptyMessage || t("remote.noAddress"));
     return;
   }
   image.__bilikaraQrImage = normalizedSource;
@@ -12020,6 +12098,7 @@ function renderPlayerFullscreenRemoteAccess({
   localHint,
   internetActive,
   internetQrImage,
+  internetQrError,
   internetPassword,
   internetConnectedCount,
 }) {
@@ -12067,7 +12146,7 @@ function renderPlayerFullscreenRemoteAccess({
       image: elements.playerFullscreenPublicQrImage,
       placeholder: elements.playerFullscreenPublicQrPlaceholder,
     },
-    internetActive ? t("remote.qrLoading") : t("internetRemote.notCreated"),
+    t(!internetActive ? "internetRemote.notCreated" : internetQrError ? "remote.qrFailed" : "remote.qrLoading"),
   );
 }
 
@@ -12152,6 +12231,7 @@ function renderRemoteAccess(remoteAccess) {
       && internetDisplay?.url,
   );
   const internetQrImage = internetActive ? String(internetDisplay?.qr_image || "") : "";
+  const internetQrError = Boolean(internetActive && internetDisplay?.qr_error);
   const internetPassword = internetActive ? String(internetDisplay?.password || "") : "";
   const internetConnectedCount = internetActive
     ? Math.max(0, Math.trunc(Number(internetDisplay?.connected_count) || 0))
@@ -12163,6 +12243,7 @@ function renderRemoteAccess(remoteAccess) {
     shareableUrl,
     internetActive,
     internetQrImage,
+    internetQrError,
     internetPassword,
     internetConnectedCount,
     localConnectedCount,
@@ -12191,7 +12272,10 @@ function renderRemoteAccess(remoteAccess) {
     link.setAttribute("aria-disabled", String(!displayUrl));
     link.tabIndex = displayUrl ? 0 : -1;
     link.dataset.shareable = String(Boolean(displayUrl));
-    link.textContent = displayUrl || t("remote.noAddress");
+    // Narrow places break the address before its port or path, not inside a number or word.
+    const parts = displayUrl && displayUrl.match(/^(\w+:\/\/.+?)(:\d+)?(\/[^/]*)$/);
+    if (parts) link.replaceChildren(parts[1], document.createElement("wbr"), parts[2] || "", document.createElement("wbr"), parts[3]);
+    else link.textContent = displayUrl || t("remote.noAddress");
     link.title = displayUrl || displayHint;
   }
   setTextContent(elements.remoteUrlHint, displayHint);
@@ -12231,6 +12315,7 @@ function renderRemoteAccess(remoteAccess) {
     localHint: displayHint,
     internetActive,
     internetQrImage,
+    internetQrError,
     internetPassword,
     internetConnectedCount,
   });
@@ -12313,6 +12398,7 @@ document.addEventListener("bilikara:internet-remote-display", (event) => {
     active: Boolean(detail.active),
     url: String(detail.url || "").slice(0, 4096),
     qr_image: String(detail.qr_image || "").slice(0, 1_000_000),
+    qr_error: Boolean(detail.qr_error),
     password: String(detail.password || "").slice(0, 32),
     connected_count: Math.max(0, Math.trunc(Number(detail.connected_count) || 0)),
     hint: String(detail.hint || "").slice(0, 512),
@@ -12351,6 +12437,16 @@ async function copyRemoteUrl() {
 }
 
 function renderListHeader(playlist, history) {
+  // Reordering and clearing have nothing to act on while no song is waiting.
+  // The one that holds the keyboard hands it to the heading beside it.
+  if (!playlist.length && document.activeElement
+    && [elements.clearPlaylistButton, elements.resortPlaylistButton].includes(document.activeElement)) {
+    document.getElementById("workspace-queue-heading")?.focus({ preventScroll: true });
+  }
+  if (elements.clearPlaylistButton) elements.clearPlaylistButton.disabled = !playlist.length;
+  if (elements.resortPlaylistButton && elements.resortPlaylistButton.getAttribute("aria-busy") !== "true") {
+    elements.resortPlaylistButton.disabled = !playlist.length;
+  }
   const signature = JSON.stringify({
     queueCount: playlist.length,
     historyCount: history.length,
@@ -12435,6 +12531,43 @@ function renderCacheSettings(bbdown, ffmpeg, cachePolicy) {
 
 function appUpdateStatus() {
   return state.data?.app_update || {};
+}
+
+// Rust words update results in Chinese, some of them for a developer. The page
+// shows its own sentence; without one, English and Japanese show a general one.
+function localizedUpdateMessage(update) {
+  const raw = String(update?.error || update?.message || "").trim();
+  // Every client reads this one; the Host's own wording names Android on all of them.
+  if (raw === "无法读取 Android 发布信息，请检查网络后重试") return t("service.updateNetworkFailed");
+  if (!raw) return raw;
+  const key = {
+    "无法读取发布信息，请检查网络后重试": "service.updateNetworkFailed",
+    "正在下载并校验 APK；完成后由系统确认安装": "service.updateApkDownloading",
+    "系统安装器已打开；取消后可重新点击更新": "service.updateInstallerOpened",
+    "请允许安装此来源的应用，再返回点击更新": "service.updateAllowSource",
+    "APK 下载、校验或安装未完成，可重试；已安装的测试版不能直接升级为正式版": "service.updateApkFailed",
+    "发现 Android 更新；当前是测试签名包，请使用本地测试 APK 更新。正式签名包启用应用内安装。": "service.updateTestBuild",
+    "发现桌面更新。下载后将校验原生包结构与完整性；旧 Python 包无法安装。确认更新后应用将重新启动。": "service.desktopUpdateFound",
+    "正在下载更新；验证原生包后将关闭并重新启动应用": "service.updateStarting",
+    "正在验证并准备原生桌面包": "service.updateVerifying",
+    "原生更新包已验证，等待桌面重启": "service.updateRestarting",
+    "正在等待独立更新程序就绪": "service.updateRestarting",
+    "没有找到可用的 Release。": "service.noUpdateAvailable",
+    "没有找到可用的正式版。": "service.noUpdateAvailable",
+  }[raw];
+  if (key) return t(key);
+  if (!["en", "ja"].includes(state.language)) return raw;
+  if (update?.state === "up_to_date") return t("service.upToDate");
+  if (!update?.error && update?.state !== "failed") return "";
+  return t(["", "check"].includes(String(update?.operation ?? "")) ? "service.updateFailed" : "service.updateIncomplete");
+}
+
+// An Android install that stopped halfway leaves the version available. What is
+// left to do stays on the card: the toast is gone by the time the user is back.
+function unfinishedUpdateText(update) {
+  const text = localizedUpdateMessage(update);
+  return text && ["service.updateInstallerOpened", "service.updateAllowSource", "service.updateApkFailed"]
+    .some((key) => t(key) === text) ? text : "";
 }
 
 function isAppUpdateBusy(update = appUpdateStatus()) {
@@ -12558,7 +12691,7 @@ function maybeReportManualUpdateCheckOutcome(update) {
     ? selectedUpdateChannel()
     : "";
   if (String(update?.state || "") === "failed") {
-    setAppMessage(update?.error || update?.message || t("service.updateFailed"), true);
+    setAppMessage(localizedUpdateMessage(update) || t("service.updateFailed"), true);
     return;
   }
   if (update?.requires_recheck) return;
@@ -12588,7 +12721,7 @@ function renderUpdatePreviewControl() {
   const update = appUpdateStatus();
   maybeReportLastInstall(update);
   if (update.state === "prepared") {
-    globalThis.BilikaraHostUpdates?.applyPrepared?.(update).catch((error) => setAppMessage(error.message, true));
+    globalThis.BilikaraHostUpdates?.applyPrepared?.(update).catch(() => setAppMessage(t("service.updateIncomplete"), true));
   }
   if (update.state === "downloading") {
     // The Host's own status names a failure; an operation that is over needs none.
@@ -12621,16 +12754,19 @@ function renderUpdatePreviewControl() {
     setElementTitle(
       elements.updateCheckButton,
       appUpdateMatchesSelectedChannel(update)
-        ? update?.message || update?.error || t("service.checkUpdateTitle")
+        ? localizedUpdateMessage(update) || t("service.checkUpdateTitle")
         : t("service.checkUpdateTitle"),
     );
   }
   syncUpdateIndicator(elements.settingsUpdateIndicator, eligible, accessibleText);
   if (elements.updateVersionBadge) {
-    setClassToggle(elements.updateVersionBadge, "hidden", !eligible);
+    // The version stays named while it is being fetched and installed.
+    const named = eligible || Boolean(update?.latest_version)
+      && ["downloading", "installing", "prepared", "restarting"].includes(String(update?.state || ""));
+    setClassToggle(elements.updateVersionBadge, "hidden", !named);
     setTextContent(
       elements.updateVersionBadge,
-      eligible
+      named
         ? t("service.newVersionBadge", { version: String(update?.latest_version || "") })
         : "",
     );
@@ -12643,7 +12779,7 @@ function renderUpdatePreviewControl() {
   if (elements.appUpdateStatus) {
     let statusText = "";
     if (eligible) {
-      statusText = update?.manual_download_only ? t("service.iosUpdateManualHint") : "";
+      statusText = update?.manual_download_only ? t("service.iosUpdateManualHint") : unfinishedUpdateText(update);
     } else if (!state.updateAutomaticEnabled && !state.manualUpdateCheck) {
       statusText = "";
     } else if (state.updateCheckRequestInFlight || update.state === "checking"
@@ -12653,8 +12789,8 @@ function renderUpdatePreviewControl() {
     } else {
       statusText = ["android", "ios"].includes(globalThis.document?.documentElement?.dataset?.hostPlatform) && !update?.error
         ? update?.state === "up_to_date" ? t("service.noUpdateAvailable")
-          : update?.supported === false ? t("service.featureUnavailable") : String(update?.message || "")
-        : String(update?.error || update?.message || "");
+          : update?.supported === false ? t("service.featureUnavailable") : localizedUpdateMessage(update)
+        : localizedUpdateMessage(update);
     }
     setTextContent(elements.appUpdateStatus, statusText);
   }
@@ -13558,9 +13694,9 @@ function currentStatusForItem(item) {
     return { state: "caching", label: formatCompactBytes(size) };
   }
   if (item.cache_status === "downloading") {
-    return { state: "caching", label: t("status.caching") };
+    return { state: "caching", label: t("status.rowCaching") };
   }
-  return { state: "pending", label: t("status.pendingCache") };
+  return { state: "pending", label: t("status.rowPending") };
 }
 
 function normalizedCacheDownloadTracks(item) {
@@ -13576,10 +13712,12 @@ function normalizedCacheDownloadTracks(item) {
 function cacheProgressBytesLabel(currentBytes, targetBytes) {
   const current = Math.max(0, Number(currentBytes || 0));
   const target = Math.max(0, Number(targetBytes || 0));
+  // A narrow stage may wrap at the slash, never between a number and its unit.
+  const size = (value) => formatBytes(value).replace(" ", "\u00a0");
   if (target > 0) {
-    return `${formatBytes(Math.min(current, target))} / ${formatBytes(target)}`;
+    return `${size(Math.min(current, target))} / ${size(target)}`;
   }
-  return `${formatBytes(current)} / ${t("cache.estimating")}`;
+  return `${size(current)} / ${t("cache.estimating")}`;
 }
 
 function cacheTrackDetailTextForItem(item) {
@@ -13604,14 +13742,14 @@ function cacheTrackDetailTextForItem(item) {
   });
 
   const lines = [
-    `${t("cache.total")}：${allTargetsKnown && totalTarget > 0
+    `${t("cache.total")}${t("cache.colon")}${allTargetsKnown && totalTarget > 0
       ? `${formatBytes(totalCurrent)} / ${formatBytes(totalTarget)}`
       : `${formatBytes(totalCurrent)} / ${t("cache.estimating")}`}`,
   ];
   tracks.forEach((track, index) => {
     const label = track.audio_extraction_page ? t("cache.durl_extract", {page: track.audio_extraction_page})
-      : String(track.label || `Track ${index + 1}`).trim() || `Track ${index + 1}`;
-    lines.push(`${label}：${cacheProgressBytesLabel(track.current_bytes, track.target_bytes)}`);
+      : globalThis.BilikaraPartSelector?.cacheTrackLabel(track.label) || `Track ${index + 1}`;
+    lines.push(`${label}${t("cache.colon")}${cacheProgressBytesLabel(track.current_bytes, track.target_bytes)}`);
   });
   return lines.join("\n");
 }
@@ -13628,8 +13766,10 @@ function hostCacheDetailTextForItem(item) {
       || localizedCacheMessageLines(item.cache_message, item.cache_status)
       || t("status.caching");
   }
-  return localizedCacheMessageLines(item.cache_message, item.cache_status)
-    || (item.cache_status === "failed" ? t("cache.failed") : t("status.pendingCache"));
+  const reason = localizedCacheMessageLines(item.cache_message, item.cache_status);
+  if (item.cache_status === "failed") return reason || t("cache.failed");
+  // A plain wait tells the room what comes next.
+  return !reason || reason === t("status.pendingCache") ? t("cache.nextStep") : reason;
 }
 
 function queueCurrentCacheDetailForItem(item, currentState) {
@@ -13831,9 +13971,11 @@ function formatDurationSeconds(seconds) {
   if (!normalizedSeconds) {
     return "—";
   }
-  const minutes = Math.floor(normalizedSeconds / 60);
-  const restSeconds = normalizedSeconds % 60;
-  return `${minutes}:${String(restSeconds).padStart(2, "0")}`;
+  // The same clock as search results, Remote and the native cast stage.
+  const hours = Math.floor(normalizedSeconds / 3600);
+  const minutes = Math.floor((normalizedSeconds % 3600) / 60);
+  const restSeconds = String(normalizedSeconds % 60).padStart(2, "0");
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${restSeconds}` : `${minutes}:${restSeconds}`;
 }
 
 function escapeRegExpText(text) {
@@ -14421,7 +14563,8 @@ function updateLocalAdvanceDelayOverlay(session = state.hostPlaybackSession) {
     now: countdownNow,
   });
   if (state.localAdvanceDelayDeadline > 0) {
-    setPlayerDelayOverlayVisible(overlay);
+    // A finished countdown is fading out, and the song starts when it is gone.
+    if (now < state.localAdvanceDelayDeadline || !overlay.classList.contains("is-leaving")) setPlayerDelayOverlayVisible(overlay);
   } else {
     hidePlayerDelayOverlay();
   }
@@ -15030,8 +15173,13 @@ async function handleSplitAudioEnded(currentItem, video, audio, reportStatus) {
     video.pause();
   }
   reportStatus();
-  await handleLocalPlaybackEnded("media-ended", endingSession);
+  if (await handleLocalPlaybackEnded("media-ended", endingSession) === false) allowPlaybackEndAgain(endingSession);
   return true;
+}
+
+// Without an advance the same song stays: sung again, its next end counts too.
+function allowPlaybackEndAgain(session) {
+  if (state.hostPlaybackSession === session) state.localPlaybackEndHandled = false;
 }
 
 function holdVideoForAudio(video) {
@@ -15139,6 +15287,8 @@ function commitHostPlaybackSessionReadyPaused(session, video, audio, { applyInte
   session.readyCommitCount += 1;
   setHostPlaybackSessionPhase(session, "ready-paused");
   clearSplitPlaybackStartupWatchdog(session);
+  // An earlier failure stopped the periodic sync; every late readiness needs it.
+  session.startSyncTimer?.();
   syncTauriMediaSessionState(video, { forcePosition: true });
   publishPresentationPlaybackState(session).catch(() => {});
   if (applyIntent) applyInitialHostPlaybackIntent(session, video, audio);
@@ -17083,9 +17233,7 @@ function renderVolumeControls(playbackMode) {
 }
 
 function networkDspUnavailable() {
-  const output = state.data?.media_output;
-  // L1 (live, or regenerated files) and the composited L2 render pitch, delay and track.
-  return output?.target === "purek" && !["L1", "L2"].includes(output.pipeline_level);
+  return Boolean(globalThis.BilikaraMediaOutput?.dspUnavailable?.(state.data?.media_output));
 }
 
 function renderNetworkDspHelp(panel, helpId) {
@@ -17098,8 +17246,7 @@ function renderNetworkDspHelp(panel, helpId) {
   help.hidden = !unavailable && !fileDelivery;
   help.parentElement.querySelector("[data-network-dsp-default]").hidden = unavailable;
   // A refused source cannot be fixed by changing the delivery mode.
-  const reason = output?.pipeline_reason;
-  setTextContent(help, t(fileDelivery ? "mediaOutput.dspFileDelivery" : reason === "long_gop" ? "mediaOutput.dspUnavailableSource" : "mediaOutput.dspUnavailable"));
+  setTextContent(help, t(fileDelivery ? "mediaOutput.dspFileDelivery" : globalThis.BilikaraMediaOutput?.dspUnavailable?.(output) || "mediaOutput.dspUnavailable"));
   // Keep the positioned bubble associated only with its info trigger.
   // Disabled controls describe the reason itself, including while the bubble is closed.
   for (const control of panel.querySelectorAll("input,button:not(.cache-advanced-info-button)")) {
@@ -17151,7 +17298,8 @@ async function setLocalPlayerKeyShift(keyShift) {
     renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
     return;
   }
-  const boundedKeyShift = Math.max(-6, Math.min(6, Number(keyShift || 0)));
+  const boundedKeyShift = Math.max(-6, Math.min(6, Math.round(Number(keyShift)) || 0));
+  if (elements.keyShiftInput) elements.keyShiftInput.value = String(boundedKeyShift);
   const requestSeq = markLocalVolumeWrite();
   state.pendingPlayerKeyShift = {value: boundedKeyShift, seq: requestSeq};
 
@@ -17184,6 +17332,9 @@ async function setLocalPlayerKeyShift(keyShift) {
       if (requestSeq === state.volumeSaveSeq) state.playerSettingsEchoSuppressUntil = 0;
       const {audio} = activeLocalPlayerElements();
       if (audio) applyKeyShiftToAudio(audio);
+      if (elements.keyShiftInput?.value === String(boundedKeyShift)) {
+        elements.keyShiftInput.value = String(state.data?.player_settings?.key_shift ?? 0);
+      }
       renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
       setAppMessage(error.message, true);
     }
@@ -17812,7 +17963,9 @@ function renderAudioVariantBar(currentItem, playbackMode) {
     button.dataset.page = String(variant.page || "");
     button.dataset.bound = String(Boolean(variant.bound));
     button.disabled = variant.bound ? buttonsDisabled : false;
-    button.classList.toggle("active", variant.bound && variant.id === selectedVariant?.id);
+    const active = Boolean(variant.bound && variant.id === selectedVariant?.id);
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
     button.classList.toggle("pending-bind", !variant.bound);
     list.appendChild(button);
   });
@@ -18161,8 +18314,16 @@ function beginHostPlaybackSessionOwnershipClaim(session) {
     return false;
   }
   session.ownershipClaimStarted = true;
+  // A lost connection answers nothing: ask again before giving the song up. A
+  // refusal from the Host (it carries a status) is final.
+  const claim = (retries = 0) => apiPost("/api/player/claim-program", identity).catch(async (error) => {
+    if (error?.status || retries >= 2) throw error;
+    await new Promise((resolve) => window.setTimeout(resolve, 1000 * (retries + 1)));
+    if (!isCurrentHostPlaybackSession(session, session.video, session.audio)) throw error;
+    return claim(retries + 1);
+  });
   session.ownershipClaimRequest = Promise.resolve()
-    .then(() => apiPost("/api/player/claim-program", identity))
+    .then(() => claim())
     .then(
       (result) => {
         if (result?.claimed !== true) {
@@ -18230,8 +18391,12 @@ function renderPreparingHostPlaybackState(currentItem) {
 }
 
 function captureHostPlaybackRestoreForReplacement(session, nextProgram, currentItem) {
+  // A track switch keeps the moment it was asked for; the song went on while
+  // the Host answered, and may have been paused or moved since.
+  const asked = state.pendingPlaybackRestore;
   if (
-    state.pendingPlaybackRestore
+    (asked && !(asked.untilReplaced && asked.itemIncarnationId === nextProgram?.item_incarnation_id
+      && asked.variantId === nextProgram?.selected_audio_variant_id))
     || !session
     || !session.readyCommitted
     || session.phase === "retiring"
@@ -18701,6 +18866,9 @@ function commitNativeHostPlaybackReady(session) {
     void session.native.pause();
   } else {
     state.localShouldBePlaying = Boolean(session.logicalPlayIntent);
+    // The engine was loaded paused when a countdown still held the song; one
+    // that ended before this readiness asked for playback only here.
+    if (state.localShouldBePlaying && !session.native.intentPlaying()) void session.native.play().catch(() => {});
   }
   publishPresentationPlaybackState(session, { force: true }).catch(() => {});
   if (Number(state.data?.player_control_command?.seq) > Number(state.lastAppliedPlayerControlSeq || 0)) {
@@ -18780,7 +18948,7 @@ async function handleNativePlaybackEnded(session) {
   state.localShouldBePlaying = false;
   session.seekResumePending = false;
   reportPlayerStatus(session.video.dataset.playerItemId || "", session.video, session);
-  await handleLocalPlaybackEnded("media-ended", session);
+  if (await handleLocalPlaybackEnded("media-ended", session) === false) allowPlaybackEndAgain(session);
   return true;
 }
 
@@ -18908,6 +19076,19 @@ function remountCurrentHostPlaybackSession(session = state.hostPlaybackSession, 
   return true;
 }
 
+// Native reasons are codes for diagnostics (`data-engine-reason`, playback
+// trace). The status line says which part of playback they concern.
+function mediaEngineReason(code) {
+  const reason = String(code || "");
+  const kind = /disabled/.test(reason) ? "disabled"
+    : /companion|not-qualified|(?:host|worker|gstreamer|^native)-unavailable/.test(reason) || !reason ? "missing"
+      : /stall|timeout|unresponsive/.test(reason) ? "stalled"
+        : /audio/.test(reason) ? "audio"
+          : /video|render|surface|stage|backdrop/.test(reason) ? "video"
+            : "unknown";
+  return t(`playbackEngine.reason.${kind}`);
+}
+
 function renderMediaEngineSettings() {
   const row = document.getElementById("playback-engine-row");
   const select = document.getElementById("playback-engine-select");
@@ -18966,7 +19147,7 @@ function renderMediaEngineSettings() {
   } else if (!available) {
     const reason = status[platformEngine]?.reason;
     text = platformEngine !== "gstreamer"
-      ? t("playbackEngine.unavailableNative").replace("{engine}", engineName(platformEngine)).replace("{reason}", reason || "unavailable")
+      ? t("playbackEngine.unavailableNative").replace("{engine}", engineName(platformEngine)).replace("{reason}", mediaEngineReason(reason))
       : reason === "runtime-plugins-missing"
         ? t("playbackEngine.unavailableRuntime")
         : reason === "webview-renderer-unsupported"
@@ -18975,7 +19156,7 @@ function renderMediaEngineSettings() {
   } else if (state.mediaEngineFallback) {
     text = t("playbackEngine.fallbackStatus")
       .replace("{engine}", engineName(configured === "legacy" ? platformEngine : configured))
-      .replace("{reason}", state.mediaEngineFallback.reason);
+      .replace("{reason}", mediaEngineReason(state.mediaEngineFallback.reason));
   } else if (configured !== "legacy" && active !== configured) {
     text = (networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
       : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
@@ -18988,6 +19169,7 @@ function renderMediaEngineSettings() {
   row.dataset.activeEngine = active;
   row.dataset.configuredEngine = configured;
   row.dataset.fallback = state.mediaEngineFallback ? "true" : "false";
+  row.dataset.engineReason = state.mediaEngineFallback?.reason || (available ? "" : status?.[platformEngine]?.reason || "");
 }
 
 function bindMediaEngineSettings() {
@@ -19018,7 +19200,8 @@ async function changeMediaEnginePreference(engine) {
       remountCurrentHostPlaybackSession(session, { reason: "switch" });
     }
   } catch (error) {
-    setAppMessage(String(error?.message || error || t("playbackEngine.switchFailed")), true);
+    recordPlaybackTrace("native-preference", String(error?.message || error || "failed").slice(0, 120));
+    setAppMessage(t("playbackEngine.switchFailed"), true);
   } finally {
     state.mediaEngineSwitchInFlight = false;
     select?.removeAttribute("aria-busy");
@@ -19160,6 +19343,16 @@ function reconcileHostPlaybackSession(currentItem) {
   ) ? state.manualTransitionHoldGeneration : 0;
   const mountData = hostPlaybackMountData(currentItem, playbackProgram);
   retireHostPlaybackSession(existing, { preserveAdvanceDelayOverlay });
+  if (!mountData.mountable && hasLocalAdvanceDelayOverlay()) {
+    // This song is still downloading, so no countdown can run for it. The old
+    // session's timers are dead and its frozen number would cover the download
+    // progress; the song's own countdown starts once it can be mounted.
+    const { manualTransitionHoldItemId, manualTransitionHoldGeneration } = state;
+    clearLocalAdvanceDelay({ resetInFlight: true });
+    if (hasPendingSongTransitionOverlayForItem(currentItem)) {
+      Object.assign(state, { manualTransitionHoldItemId, manualTransitionHoldGeneration });
+    }
+  }
 
   const session = createHostPlaybackSession(playbackGeneration, playbackProgram);
   state.hostPlaybackSession = session;
@@ -20258,6 +20451,8 @@ function syncSongCover(container, coverUrl) {
 
 function renderPlaylist(playlist, currentItem, cachePolicy) {
   state.renderedQueue = { playlist, version: state.data?.queue_version || "" };
+  if (!state.queueAdditions) state.queueAdditions = window.BilikaraMediaList?.additions?.();
+  if (state.data) state.queueAdditions?.sync(playlist);
   if (!playlist.length) {
     const signature = `${state.data?.current_item ? "empty-with-current" : "empty"}|${state.language}`;
     if (signature === state.playlistEmptyRenderSignature) {
@@ -20373,6 +20568,7 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
       setClassToggle(note, "hidden", !noteText);
     }
     syncRetryButton(retryButton, item);
+    state.queueAdditions?.paint(node, item.id);
     if (moveUpButton) {
       moveUpButton.disabled = index === 0;
       moveUpButton.dataset.targetIndex = String(index - 1);
@@ -20603,18 +20799,21 @@ function refreshRetryButtons() {
   });
 }
 
+const historyRows = new Map();
+
 function renderHistory(history) {
   const signature = JSON.stringify({ history: history || [], language: state.language });
   if (signature === state.historyRenderSignature) {
     return;
   }
   state.historyRenderSignature = signature;
-  if (elements.historyList.contains(state.openRowMenuTrigger)) {
-    closeOpenMenus({ restoreFocus: false });
-  }
-  elements.historyList.replaceChildren();
 
   if (!history.length) {
+    if (elements.historyList.contains(state.openRowMenuTrigger)) {
+      closeOpenMenus({ restoreFocus: false });
+    }
+    historyRows.clear();
+    elements.historyList.replaceChildren();
     const emptyNode = document.createElement("div");
     emptyNode.className = "queue-empty";
     const title = document.createElement("p");
@@ -20626,8 +20825,20 @@ function renderHistory(history) {
     return;
   }
 
-  history.forEach((entry) => {
-    const node = elements.historyTemplate.content.firstElementChild.cloneNode(true);
+  // A row that stays keeps its node, so a song ending elsewhere closes no open
+  // menu and takes no keyboard focus away.
+  const focused = elements.historyList.contains(document.activeElement) ? document.activeElement : null;
+  const previous = new Map(historyRows);
+  historyRows.clear();
+  let place = elements.historyList.firstChild;
+  history.forEach((entry, index) => {
+    const entryKey = entry.key || entry.resolved_url || entry.original_url || "";
+    const rowKey = entryKey && !historyRows.has(entryKey) ? entryKey : `${entryKey}#${index}`;
+    const kept = previous.get(rowKey);
+    const node = kept?.isConnected ? kept : elements.historyTemplate.content.firstElementChild.cloneNode(true);
+    historyRows.set(rowKey, node);
+    if (node === place) place = place.nextSibling;
+    else elements.historyList.insertBefore(node, place);
     applyStaticI18n(node);
     const title = node.querySelector(".history-title");
     const requester = node.querySelector(".history-requester");
@@ -20642,8 +20853,18 @@ function renderHistory(history) {
       button.dataset.url = entry.resolved_url || entry.original_url;
       button.dataset.key = entry.key || "";
     });
-    elements.historyList.appendChild(node);
   });
+  while (place) {
+    const gone = place;
+    place = place.nextSibling;
+    if (gone.contains(state.openRowMenuTrigger)) closeOpenMenus({ restoreFocus: false });
+    gone.remove();
+  }
+  // Moving a row up takes the focus out of it.
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  const openMenu = elements.historyList.contains(state.openRowMenuTrigger)
+    && state.openRowMenuTrigger.closest(".history-actions-wrap")?.querySelector(".menu-content");
+  if (openMenu) window.BilikaraMediaList?.trackActions(openMenu, true);
 }
 
 function badgeTitleForItem(item) {
@@ -20667,7 +20888,10 @@ function formatHistoryTime(timestamp) {
   if (!timestamp) {
     return t("history.justNow");
   }
-  return new Date(timestamp * 1000).toLocaleString(activeLocale(), {
+  const time = new Date(timestamp * 1000);
+  return time.toLocaleString(activeLocale(), {
+    // The year only when it is not this one, so an old entry never reads as recent.
+    ...(time.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -20778,12 +21002,9 @@ function cacheSizeLabelForItem(item) {
     return t("status.failed");
   }
   if (item.cache_status === "downloading") {
-    return t("status.caching");
+    return t("status.rowCaching");
   }
-  if (item.cache_status === "queued" || item.cache_status === "pending") {
-    return t("status.pendingCache");
-  }
-  return t("status.pendingCache");
+  return t("status.rowPending");
 }
 
 function formatBytes(value) {
@@ -21108,6 +21329,17 @@ function openConfirm(intent) {
   };
   renderConfirmPopover();
   resumeBackupBannerTimer();
+  // The popover is the last element of the page. Start on its safe control: the
+  // keyboard reaches the choice, and a repeated Enter never confirms it.
+  const start = intent?.type === "export-history" ? elements.confirmClose : elements.confirmCancel;
+  start?.focus?.({ preventScroll: true });
+}
+
+// A late reply puts away the question it answers, never one opened since.
+function closeAnsweredConfirm(intent, options) {
+  if (state.confirmIntent !== intent) return false;
+  closeConfirm(options);
+  return true;
 }
 
 function closeConfirm({ restoreFocus = true } = {}) {
@@ -21180,14 +21412,26 @@ function confirmExportPreviewModel(intent) {
 // export controls when they are present.
 function syncConfirmExportPreview(intent, sourceField) {
   const api = window.BilikaraExportDownload;
+  const formats = [elements.confirmOk, elements.confirmSecondary];
   let preview = elements.confirmPopover.querySelector(".export-preview");
+  api?.syncExportActions?.(formats, null);
   if (intent?.type !== "export-history" || !sourceField || sourceField.classList.contains("hidden") || !api?.createExportPreview) {
     if (preview) preview.hidden = true;
     return;
   }
   if (!preview) preview = api.createExportPreview(document);
   if (preview.previousElementSibling !== sourceField) sourceField.after(preview);
-  api.renderExportPreview(preview, confirmExportPreviewModel(intent), t);
+  const model = confirmExportPreviewModel(intent);
+  api.renderExportPreview(preview, model, t);
+  api.syncExportActions(formats, model);
+}
+
+// The range, or the question itself, may have changed while an export held both buttons.
+function resyncConfirmExportActions() {
+  syncConfirmActions();
+  const intent = state.confirmIntent;
+  if (intent?.type !== "export-history") return;
+  window.BilikaraExportDownload?.syncExportActions?.([elements.confirmOk, elements.confirmSecondary], confirmExportPreviewModel(intent));
 }
 
 function exportDialogBounds() {
@@ -21253,6 +21497,32 @@ function confirmPopoverPlacement(intent, width, popoverHeight) {
   };
 }
 
+// The button names what it does, so the choice reads without the message.
+const CONFIRM_ACTION_KEYS = {
+  "clear-playlist": "list.clearAction",
+  "clear-history": "history.clearAction",
+  "clear-cache": "service.clearCache",
+  "reset-data": "service.clearDataTitle",
+  "reset-player": "service.resetPlayerAction",
+  "remove-item": "common.remove",
+  "remove-history": "common.delete",
+  "duplicate-add": "request.duplicateAction",
+  "gatcha-uid-add": "gatcha.confirmPullAction",
+};
+
+// The buttons belong to the question on screen. One put away while it was still
+// being carried out leaves them, and the next question, alone.
+function syncConfirmActions() {
+  const intent = state.confirmIntent;
+  const working = Boolean(intent?.working || (intent?.type === "export-history" && historyExportGuard.isBusy()));
+  for (const button of [elements.confirmOk, elements.confirmSecondary]) {
+    if (!button) continue;
+    button.disabled = working || button.dataset?.exportEmpty === "true";
+    if (working) button.setAttribute("aria-busy", "true");
+    else button.removeAttribute("aria-busy");
+  }
+}
+
 function renderConfirmPopover() {
   const intent = state.confirmIntent;
   if (!intent) {
@@ -21287,6 +21557,7 @@ function renderConfirmPopover() {
     return;
   }
   state.confirmPopoverRenderSignature = renderSignature;
+  syncConfirmActions();
 
   const hasSecondaryAction = Boolean(intent.secondaryLabel);
   const hasSourceSelect = Boolean(intent.sourceSelect);
@@ -21359,8 +21630,7 @@ function renderConfirmPopover() {
   }
   syncConfirmExportPreview(intent, sourceField);
   elements.confirmOk.textContent = isExport ? t("history.exportImage")
-    : intent.type === "clear-history" ? t("history.clearAction")
-      : intent.type === "reset-player" ? t("service.resetPlayerAction") : intent.primaryLabel || t("common.confirm");
+    : intent.primaryLabel || t(CONFIRM_ACTION_KEYS[intent.type] || "common.confirm");
   // A confirmation has the role of the action that opened it. Resetting the
   // player belongs here too: it discards custom playback settings and unmutes
   // at full volume.
@@ -21399,7 +21669,10 @@ function renderConfirmPopover() {
 }
 
 function anchorPointForEvent(event, fallbackElement) {
-  if (typeof event.clientX === "number" && typeof event.clientY === "number") {
+  // A click from the keyboard or a screen reader carries no pointer: its zero
+  // coordinates would put the confirmation in the window corner.
+  const pointed = event.detail !== 0 || event.clientX !== 0 || event.clientY !== 0 || !fallbackElement?.isConnected;
+  if (pointed && typeof event.clientX === "number" && typeof event.clientY === "number") {
     return {
       x: event.clientX + 10,
       y: event.clientY + 10,
@@ -21570,7 +21843,7 @@ function renderBindingOption(inputType, name, entry, checked) {
   const meta = document.createElement("div");
   meta.className = "selection-option-meta";
   meta.dataset.durationSeconds = String(entry.duration || 0);
-  meta.textContent = entry.duration > 0 ? t("player.durationSeconds", { seconds: entry.duration }) : t("player.durationUnknown");
+  meta.textContent = entry.duration > 0 ? formatDurationSeconds(entry.duration) : t("player.durationUnknown");
   copy.append(title, meta);
   if (name === "binding-audio-page") globalThis.BilikaraPartSelector?.bindingHint?.(copy, input, entry.audio_source);
 
@@ -21650,7 +21923,7 @@ function openGatchaFavlistModal(uid, payload, { messageTarget = "gatcha" } = {})
   const folders = Array.isArray(payload?.folders) ? payload.folders : [];
   if (!folders.length) {
     setGatchaUidFlowMessage(messageTarget, t("favlist.none"), true);
-    return;
+    return false;
   }
   state.gatchaFavlistIntent = {
     uid,
@@ -21666,6 +21939,8 @@ function openGatchaFavlistModal(uid, payload, { messageTarget = "gatcha" } = {})
     elements.gatchaFavlistOptions.appendChild(renderGatchaFavlistOption(folder));
   });
   elements.gatchaFavlistModal.classList.remove("hidden");
+  elements.gatchaFavlistModalClose?.focus({ preventScroll: true });
+  return true;
 }
 
 async function confirmGatchaFavlistModal() {
@@ -21733,6 +22008,7 @@ function clonePoolConfigProjection(value) {
 }
 
 function poolConfigSetMessage(message, isError = false) {
+  if (isError) message = browserFailureMessage(message);
   state.poolConfigMessage = message || "";
   state.poolConfigMessageIsError = Boolean(isError);
   if (elements.poolConfigMessage) {
@@ -22061,6 +22337,8 @@ async function confirmBindingModal() {
     return;
   }
   const source = intent.source || "request-form";
+  // A song drawn while this request is on its way is not the one it asks for.
+  const drawSequence = intent.drawSequence ?? state.gatchaDrawSequence;
   const { selectedVideoPage, selectedAudioPages } = currentBindingSelection();
   if (!selectedVideoPage) {
     setRequestActionMessage(t("binding.selectVideoPart"), true);
@@ -22072,12 +22350,13 @@ async function confirmBindingModal() {
   }
 
   const button = elements.bindingModalConfirm;
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   try {
@@ -22091,21 +22370,23 @@ async function confirmBindingModal() {
       setRequestActionMessage(t("error.requestFailed"), true);
       return;
     }
-    closeBindingModal({ restoreFocus: source !== "gatcha" });
+    if (state.bindingIntent === intent) closeBindingModal({ restoreFocus: source !== "gatcha" });
     if (intent.originatedFromDetail) {
-      if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
+      if (typeof searchDetailController !== "undefined") searchDetailController?.closeFor(intent.url);
     }
     if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
       elements.urlInput.value = "";
     }
-    if (source === "gatcha") {
+    if (source === "gatcha" && state.gatchaDrawSequence === drawSequence) {
       setGatchaMessage(t("gatcha.nozomi"));
       clearAcceptedGatchaCandidate();
     }
     setRequestedMessage(intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail"));
     render();
   } catch (error) {
-    if (error.code === "manual_binding_required") {
+    // Another song's parts or a question opened meanwhile keep their place; this one only reports.
+    const replaced = state.bindingIntent ? state.bindingIntent !== intent : Boolean(state.confirmIntent);
+    if (error.code === "manual_binding_required" && !replaced) {
       openBindingModal(
         {
           url: intent.url,
@@ -22115,13 +22396,14 @@ async function confirmBindingModal() {
           allowRepeat: intent.allowRepeat,
           originatedFromDetail: Boolean(intent.originatedFromDetail),
           source,
+          drawSequence,
           title: intent.title,
         },
         error.payload?.binding,
       );
       return;
     }
-    if (error.code === "duplicate_session_request") {
+    if (error.code === "duplicate_session_request" && !replaced) {
       const point = anchorPointForEvent({}, elements.addForm);
       closeBindingModal();
       openConfirm({
@@ -22132,6 +22414,7 @@ async function confirmBindingModal() {
         clearInput: intent.clearInput,
         originatedFromDetail: Boolean(intent.originatedFromDetail),
         source,
+        drawSequence,
         selectedVideoPage,
         selectedAudioPages,
         message: duplicateConfirmMessage(
@@ -22149,7 +22432,8 @@ async function confirmBindingModal() {
     if (button) {
       button.disabled = false;
       button.removeAttribute("aria-busy");
-      button.textContent = originalText;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
     }
   }
 }
@@ -22168,12 +22452,13 @@ async function handleAdd(position, anchorPoint) {
   const button = position === "next"
     ? elements.queueNextButton
     : elements.addForm?.querySelector('button[type="submit"]');
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   setFormMessage(t("request.parsing"));
@@ -22220,7 +22505,8 @@ async function handleAdd(position, anchorPoint) {
     if (button) {
       button.disabled = false;
       button.removeAttribute("aria-busy");
-      button.textContent = originalText;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
     }
   }
 }
@@ -22245,7 +22531,7 @@ async function handleAddByUrl(
       : (position === "next" ? t("request.addedNext") : t("request.addedTail"));
     setRequestedMessage(message);
     if (originatedFromDetail) {
-      if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
+      if (typeof searchDetailController !== "undefined") searchDetailController?.closeFor(url);
     }
     render();
     return true;
@@ -22290,10 +22576,11 @@ async function handleAddByUrl(
 }
 
 async function discardBackup() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/backup/discard");
     dismissBackupBanner();
-    closeConfirm();
+    closeAnsweredConfirm(asked);
     setAppMessage(t("backup.cleared"));
     render();
   } catch (error) {
@@ -22309,7 +22596,7 @@ async function continuePreviousSession() {
     setAppMessage(t("backup.previousSessionContinued"));
     render();
   } catch (error) {
-    const message = String(error.message || "").trim() === "没有可继续的上一场记录"
+    const message = String(error.payload?.error || "").trim() === "没有可继续的上一场记录"
       ? t("backup.previousSessionUnavailable")
       : error.message;
     setAppMessage(message, true);
@@ -22317,21 +22604,23 @@ async function continuePreviousSession() {
 }
 
 async function clearPlaylist(queueVersion) {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/playlist/clear", queueVersion ? { expected_queue_version: queueVersion } : {});
-    closeConfirm();
+    closeAnsweredConfirm(asked);
     setAppMessage(t("list.cleared"));
     render();
   } catch (error) {
-    if (error.code === "queue_changed") closeConfirm();
+    if (error.code === "queue_changed") closeAnsweredConfirm(asked);
     setAppMessage(error.message, true);
   }
 }
 
 async function clearHistory() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/history/clear");
-    closeConfirm();
+    closeAnsweredConfirm(asked);
     setAppMessage(t("history.cleared"));
     render();
   } catch (error) {
@@ -22593,7 +22882,7 @@ async function downloadHistoryExport(format, source = "played", pageSize = 200) 
         throw error;
       }
     }
-    if (!window.BilikaraAndroidExport) throw new Error("Android 系统保存功能不可用，请更新系统 WebView 后重试");
+    if (!window.BilikaraAndroidExport) throw new Error(t("nativeError.exportWebview"));
     return window.BilikaraAndroidExport.saveHistory(normalizedFormat, normalizedSource, normalizedPageSize);
   }
   const params = new URLSearchParams({
@@ -22626,6 +22915,7 @@ async function downloadHistoryExport(format, source = "played", pageSize = 200) 
 }
 
 async function exportHistory(format, source = "played", pageSize = 200) {
+  const asked = state.confirmIntent;
   return historyExportGuard.run(async () => {
     const normalizedSource = normalizedHistoryExportSource(source);
     const normalizedPageSize = normalizedHistoryExportPageSize(pageSize);
@@ -22635,13 +22925,13 @@ async function exportHistory(format, source = "played", pageSize = 200) {
       if (!saved) {
         return;
       }
-      closeConfirm();
+      closeAnsweredConfirm(asked);
       setAppMessage(format === "csv"
         ? t("history.csvDownloadStarted", { source: sourceLabel })
         : t("history.imageDownloadStarted", { source: sourceLabel }));
     } catch (error) {
       setAppMessage(
-        window.BilikaraExportDownload.normalizedErrorMessage(error, t("history.exportFailed")),
+        nativeFailureText(error, t("history.exportFailed")),
         true,
       );
     }
@@ -22763,7 +23053,7 @@ async function diagnosticResponse(path) {
     let message = t("service.diagnosticsFailed");
     try {
       const payload = await response.json();
-      message = payload.error || message;
+      message = localizedApiMessage(payload.error) || message;
     } catch {
       // Keep the generic message for non-JSON failures.
     }
@@ -22905,10 +23195,7 @@ async function copyDiagnosticsMarkdown() {
     }
   } catch (error) {
     setAppMessage(
-      window.BilikaraExportDownload.normalizedErrorMessage(
-        error,
-        t("service.diagnosticsFailed"),
-      ),
+      nativeFailureText(error, t("service.diagnosticsFailed")),
       true,
     );
   } finally {
@@ -22989,10 +23276,7 @@ async function downloadDiagnosticsPackage() {
     setAppMessage(t("service.diagnosticsDownloaded"));
   } catch (error) {
     setAppMessage(
-      window.BilikaraExportDownload.normalizedErrorMessage(
-        error,
-        t("service.diagnosticsFailed"),
-      ),
+      nativeFailureText(error, t("service.diagnosticsFailed")),
       true,
     );
   } finally {
@@ -23002,10 +23286,11 @@ async function downloadDiagnosticsPackage() {
 
 // Mobile hosts end without the desktop exit cleanup: clear on request.
 async function clearMediaCache() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/cache/clear", {}, {
       onAccepted: () => {
-        closeConfirm();
+        closeAnsweredConfirm(asked);
         setAppMessage(t("service.cacheCleared"));
         render();
       },
@@ -23016,12 +23301,13 @@ async function clearMediaCache() {
 }
 
 async function resetRuntimeData() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/data/reset", {}, {
       onAccepted: () => {
         teardownMountedPlayer();
         disposeSharedAudioContext();
-        closeConfirm();
+        closeAnsweredConfirm(asked);
         dismissBackupBanner();
         setAppMessage(t("service.dataCleared"));
         render();
@@ -23033,6 +23319,7 @@ async function resetRuntimeData() {
 }
 
 async function resetPlayerState() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/player/reset", {}, {
       onAccepted: () => {
@@ -23044,7 +23331,7 @@ async function resetPlayerState() {
         state.volumeSaveSeq += 1;
         state.avOffsetSaving = false;
         persistLocalVolumePreferences();
-        closeConfirm();
+        closeAnsweredConfirm(asked);
         render();
         setAppMessage(t("service.playerReset"));
       },
@@ -23131,12 +23418,12 @@ async function installAppUpdate(includePreview = false) {
       ? await globalThis.BilikaraHostUpdates.install(Boolean(includePreview))
       : await apiPost("/api/app/update/install", { include_preview: Boolean(includePreview) });
     if (state.data) state.data.app_update = updateStatus;
-    closeConfirm();
     renderUpdatePreviewControl();
     const stateValue = String(updateStatus?.state || "");
     setAppMessage(
-      updateStatus?.message || t("service.updateStarting"),
-      stateValue === "failed" || stateValue === "unsupported",
+      localizedUpdateMessage(updateStatus) || t("service.updateStarting"),
+      stateValue === "failed" || stateValue === "unsupported"
+        || localizedUpdateMessage(updateStatus) === t("service.updateApkFailed"),
     );
   } catch (error) {
     setAppMessage(error?.message || t("service.updateFailed"), true);
@@ -23158,7 +23445,7 @@ async function checkAppUpdate(event) {
 
   if (!update?.auto_update_supported) {
     if (globalThis.BilikaraHostUpdates?.manualRelease === false) {
-      setAppMessage(update.message || "当前测试包暂不支持正式签名包覆盖更新。");
+      setAppMessage(localizedUpdateMessage(update) || t("service.updateTestBuild"));
       return;
     }
     const releaseUrl = safeHttpUrl(update?.release_url);
@@ -23215,7 +23502,8 @@ async function addSessionUser() {
     return;
   }
   button.disabled = true; button.setAttribute("aria-busy", "true");
-  const originalText = button.textContent;
+  const labelKey = button.dataset.i18n;
+  button.dataset.i18n = "remoteIdentity.saving";
   button.textContent = t("remoteIdentity.saving");
   try {
     await apiPostStateSnapshot("/api/session-users/add", { name });
@@ -23225,7 +23513,8 @@ async function addSessionUser() {
   } catch (error) {
     setAppMessage(error.message, true);
   } finally {
-    button.disabled = false; button.removeAttribute("aria-busy"); button.textContent = originalText;
+    button.disabled = false; button.removeAttribute("aria-busy");
+    button.dataset.i18n = labelKey; button.textContent = t(labelKey);
   }
 }
 
@@ -23714,6 +24003,9 @@ async function setDownloadSourcePreference(downloadSource, selectedLabel) {
     }
   }
 
+  // Another setting changed during the check saves first; the choice of the
+  // downloader follows it instead of being dropped.
+  while (state.cachePolicySaving) await state.cachePolicySaveTask;
   await setCachePolicyPreference(
     { download_source: downloadSource },
     t("service.downloadSourceUpdated", { source: selectedLabel }),
@@ -23739,7 +24031,7 @@ async function prepareDownloadSourceAndApply(intent) {
   try {
     await apiPost("/api/cache-downloader/prepare", { download_source: downloadSource });
     await apiPostStateSnapshot("/api/cache-policy", { download_source: downloadSource });
-    closeConfirm();
+    closeAnsweredConfirm(intent);
     setAppMessage(t("service.downloadSourceUpdated", { source: intent.selectedLabel || downloadSource }));
     render();
   } catch (error) {
@@ -23753,11 +24045,16 @@ async function prepareDownloadSourceAndApply(intent) {
   }
 }
 
-async function setCachePolicyPreference(payload, successMessage) {
+function setCachePolicyPreference(payload, successMessage) {
   if (state.cachePolicySaving) {
-    return;
+    return Promise.resolve();
   }
   state.cachePolicySaving = true;
+  state.cachePolicySaveTask = saveCachePolicyPreference(payload, successMessage);
+  return state.cachePolicySaveTask;
+}
+
+async function saveCachePolicyPreference(payload, successMessage) {
   renderCachePolicyControls(state.data?.cache_policy);
   try {
     await apiPostStateSnapshot("/api/cache-policy", payload);
@@ -23779,7 +24076,7 @@ async function setAvOffset(offsetMs) {
   if (!Number.isFinite(numeric)) {
     return;
   }
-  await dispatchAvDelayAction({ type: "set_effective", effective_delay_ms: Math.round(numeric) });
+  await dispatchAvDelayAction({ type: "set_effective", effective_delay_ms: Math.max(-5000, Math.min(5000, Math.round(numeric))) });
 }
 
 function dispatchAvDelayAction(action) {
@@ -23972,8 +24269,10 @@ async function handleLocalSearchSubmit(event) {
   elements.searchButton.disabled = true;
   elements.searchButton.setAttribute("aria-busy", "true");
   setSearchMessage(modeState.message);
+  const waiting = active => globalThis.BilikaraBrowseSearch?.wait(elements.searchResults, active);
+  waiting(elements.searchResults.classList.contains("hidden"));
   try {
-    const page = await searchGatchaCache(query);
+    const page = await searchGatchaCache(query).finally(() => waiting(false));
     const items = page.items;
     if (modeState.seq !== seq) {
       return;
@@ -24141,11 +24440,12 @@ elements.searchResults.addEventListener("click", async (event) => {
   }
 
   let originalText = "";
+  const language = state.language;
   if (target.button) {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "search");
@@ -24155,6 +24455,7 @@ elements.searchResults.addEventListener("click", async (event) => {
       target.button.removeAttribute("aria-busy");
       target.button.textContent = originalText;
     }
+    if (state.language !== language) localizeSearchResults();
   }
 });
 
@@ -24299,11 +24600,12 @@ elements.sharedSearchResults?.addEventListener("click", async (event) => {
     return;
   }
   let originalText = "";
+  const language = state.language;
   if (target.button) {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "shared");
@@ -24313,6 +24615,7 @@ elements.sharedSearchResults?.addEventListener("click", async (event) => {
       target.button.removeAttribute("aria-busy");
       target.button.textContent = originalText;
     }
+    if (state.language !== language) localizeSearchResults();
   }
 });
 
@@ -24342,7 +24645,8 @@ elements.resortPlaylistButton?.addEventListener("click", async () => {
   } catch (error) {
     setAppMessage(error.message, true);
   } finally {
-    elements.resortPlaylistButton.disabled = false;
+    // The queue may have emptied meanwhile.
+    elements.resortPlaylistButton.disabled = !state.data?.playlist?.length;
     elements.resortPlaylistButton.removeAttribute("aria-busy");
     elements.resortPlaylistButton.textContent = prevText;
   }
@@ -24798,7 +25102,8 @@ function hostRestartContext(requirePresentation = true) {
   const network = networkOutputOwnsPlayback();
   return { key: `${item?.id}:${item?.item_incarnation_id}:${generation}`,
     itemId: item?.id, generation, title: item?.display_title || item?.title,
-    enabled: Boolean(item && (!requirePresentation || network || presentationCompositionActive() || usesIosApplicationTransport()) && !state.presentationHostControlBusy && !Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
+    enabled: Boolean(item && (!requirePresentation || network || presentationCompositionActive() || usesIosApplicationTransport()
+        || NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine)) && !state.presentationHostControlBusy && !Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
       && (network ? !state.data.media_output.busy && !globalThis.BilikaraMediaOutput?.busy?.()
         : state.hostPlaybackSession?.readyCommitted && isCurrentHostPlaybackSession(state.hostPlaybackSession))) };
 }
@@ -24837,7 +25142,22 @@ document.querySelectorAll("[data-presentation-host-action]").forEach((button) =>
   });
 });
 
+const hostSeek = globalThis.BilikaraPlaybackRestart?.seekGesture(elements.presentationHostProgress, () => hostRestartContext(false).key);
+const hostSeekIsStale = () => Boolean(hostSeek?.stale());
+
+// A cancelled drag seeks nothing, whatever the slider still reports for it.
+elements.presentationHostProgress?.addEventListener("pointercancel", () => {
+  if (state.presentationHostControlBusy) return;
+  hostSeek?.cancel();
+  endPresentationHostScrub();
+});
+elements.presentationHostProgress?.addEventListener("blur", () => {
+  if (state.presentationHostControlBusy) return;
+  endPresentationHostScrub();
+});
+
 elements.presentationHostProgress?.addEventListener("input", () => {
+  if (hostSeekIsStale()) { state.presentationHostProgressScrubbing = true; endPresentationHostScrub(); return; }
   state.presentationHostProgressScrubbing = true;
   paintPresentationHostProgress(
     Number(elements.presentationHostProgress?.value || 0),
@@ -24846,6 +25166,9 @@ elements.presentationHostProgress?.addEventListener("input", () => {
 });
 
 elements.presentationHostProgress?.addEventListener("change", () => {
+  const stale = hostSeekIsStale();
+  hostSeek?.settle();
+  if (stale) { state.presentationHostProgressScrubbing = true; endPresentationHostScrub(); return; }
   handlePresentationHostControl("seek", elements.presentationHostProgress)
     .catch((error) => setAppMessage(error?.message || String(error), true));
 });
@@ -24905,7 +25228,7 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
     } else if (desktop) {
       await window.BilikaraDesktopPlatform.openBilibiliLogin();
     } else window.open(url, "_blank", "noopener,noreferrer");
-  } catch (error) { setAppMessage(desktop && typeof error === "string" ? localizedBBDownLoginMessage(error) : t("service.loginLinkUnavailable"), true); }
+  } catch (error) { setAppMessage(desktop && typeof error === "string" ? nativeFailureText(error, t("service.loginLinkUnavailable")) : t("service.loginLinkUnavailable"), true); }
   finally {
     if (desktop) state.bbdownWebLoginRequesting = false;
     syncBBDownLoginControls();
@@ -25025,9 +25348,10 @@ elements.updatePreviewCheckbox?.addEventListener("change", async (event) => {
 });
 
 elements.updateAutomaticCheckbox?.addEventListener("change", async (event) => {
+  const checking = state.manualUpdateCheck;
   if (!await saveUpdatePreference(event.target, "automatic")) return;
-  state.manualUpdateCheck = null;
-  state.updateManualVisibleChannel = "";
+  // A check the user started still reports its own outcome, even while this was saved.
+  if (!checking || state.manualUpdateCheck) state.updateManualVisibleChannel = "";
   renderUpdatePreviewControl();
   if (state.updateAutomaticEnabled) {
     await requestAppUpdateCheck({ automatic: true, force: true });
@@ -25132,14 +25456,17 @@ elements.volumeMuteButton?.addEventListener("click", () => {
   toggleLocalPlayerMute();
 });
 
+// A step counts from the key on screen, also while the last one is being saved.
+function currentHostKeyShift() {
+  return Number(state.pendingPlayerKeyShift?.value ?? state.data?.player_settings?.key_shift ?? 0);
+}
+
 elements.keyShiftDecButton?.addEventListener("click", (event) => {
-  const currentKey = Number(state.data?.player_settings?.key_shift ?? 0);
-  applyKeyShiftControl(event.currentTarget, currentKey - 1);
+  applyKeyShiftControl(event.currentTarget, currentHostKeyShift() - 1);
 });
 
 elements.keyShiftIncButton?.addEventListener("click", (event) => {
-  const currentKey = Number(state.data?.player_settings?.key_shift ?? 0);
-  applyKeyShiftControl(event.currentTarget, currentKey + 1);
+  applyKeyShiftControl(event.currentTarget, currentHostKeyShift() + 1);
 });
 
 elements.keyShiftResetButton?.addEventListener("click", (event) => {
@@ -25168,6 +25495,7 @@ elements.clearPlaylistButton.addEventListener("click", (event) => {
     type: "clear-playlist",
     queueVersion: state.data?.queue_mutation_version >= 1 ? state.data.queue_version : undefined,
     message: t("list.clearConfirm"),
+    anchorElement: elements.clearPlaylistButton,
     x: point.x,
     y: point.y,
   });
@@ -25178,6 +25506,7 @@ elements.clearHistoryButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "clear-history",
     message: t("history.clearConfirm"),
+    anchorElement: elements.clearHistoryButton,
     x: point.x,
     y: point.y,
   });
@@ -25447,10 +25776,17 @@ elements.playerFrame?.addEventListener("dblclick", (event) => {
 });
 
 elements.nextButton.addEventListener("click", async () => {
+  const button = elements.nextButton;
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   try {
     await requestNextTrack();
   } catch (error) {
     setAppMessage(error.message, true);
+  } finally {
+    button.removeAttribute("aria-busy");
+    button.disabled = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
   }
 });
 
@@ -25500,6 +25836,7 @@ elements.modeSwitch?.addEventListener("click", async (event) => {
   }
 });
 
+window.BilikaraExportGuard.keepBusyPlace(document);
 const languageSwitchGuard = window.BilikaraExportGuard.createExportGuard(
   elements.languageSwitch?.querySelectorAll("button[data-language]") || [],
 );
@@ -25536,6 +25873,7 @@ elements.cacheClearButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "clear-cache",
     message: t("service.clearCacheConfirm"),
+    anchorElement: elements.cacheClearButton,
     ...point,
   });
 });
@@ -25546,6 +25884,7 @@ elements.dataResetButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "reset-data",
     message: t("service.resetDataConfirm"),
+    anchorElement: elements.dataResetButton,
     ...point,
   });
 });
@@ -25590,6 +25929,7 @@ elements.playerResetButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "reset-player",
     message: t("service.resetPlayerConfirm"),
+    anchorElement: elements.playerResetButton,
     ...point,
   });
 });
@@ -25653,7 +25993,8 @@ async function selectHostAudioVariant(nextVariantId) {
     return;
   }
 
-  const network = state.data?.media_output?.target === 'purek';
+  // This computer's own test plays through the output pipeline as well.
+  const network = networkOutputOwnsPlayback();
   if (network && ["switching", "pending", "file_required"].includes(state.data.media_output.audio_track_switch)) return;
   const playbackSession = state.hostPlaybackSession;
   const video = playbackSession?.video;
@@ -25676,6 +26017,7 @@ async function selectHostAudioVariant(nextVariantId) {
     currentTime: video ? Number(video.currentTime || 0) : 0,
     // Buffering/clock recovery can hold video without changing play intent.
     wasPlaying: Boolean(playbackSession.logicalPlayIntent),
+    untilReplaced: true,
   };
   if (pendingRestore) state.pendingPlaybackRestore = pendingRestore;
   try {
@@ -25749,12 +26091,15 @@ elements.playlist.addEventListener("click", async (event) => {
   if (button.dataset.action === "remove") {
     event.stopPropagation();
     const point = anchorPointForEvent(event, button);
-    closeOpenMenus({ restoreFocus: false });
+    // The menu closes for good: what opened it gets the keyboard after the answer.
+    closeOpenMenus({ restoreFocus: true });
     openConfirm({
       type: "remove-item",
       queueVersion: state.data?.queue_mutation_version >= 1 ? (state.renderedQueue?.version || state.data.queue_version) : undefined,
       itemId: button.dataset.id,
-      message: t("list.removeConfirm"),
+      message: t("list.removeConfirm", {
+        title: state.data?.playlist?.find((item) => item.id === button.dataset.id)?.display_title || t("request.thisSong"),
+      }),
       x: point.x,
       y: point.y,
     });
@@ -25775,7 +26120,7 @@ elements.historyList.addEventListener("click", async (event) => {
     if (!key) {
       return;
     }
-    closeOpenMenus();
+    closeOpenMenus({ restoreFocus: true });
     openConfirm({
       type: "remove-history",
       key,
@@ -25790,9 +26135,12 @@ elements.historyList.addEventListener("click", async (event) => {
     return;
   }
 
-  const prevText = button.textContent;
+  // Under its key, the label also follows a language chosen meanwhile.
+  const prevText = button.textContent, labelKey = button.dataset.i18n;
+  const opener = state.openRowMenuTrigger, opening = state.rowMenuOpenings;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
+  button.dataset.i18n = "search.adding";
   button.textContent = t("search.adding");
 
   try {
@@ -25800,8 +26148,14 @@ elements.historyList.addEventListener("click", async (event) => {
   } finally {
     button.disabled = false;
     button.removeAttribute("aria-busy");
-    button.textContent = prevText;
-    closeOpenMenus({ restoreFocus: true });
+    if (labelKey) button.dataset.i18n = labelKey;
+    button.textContent = labelKey ? t(labelKey) : prevText;
+    // A question about this request keeps the keyboard until it is answered.
+    const asking = [state.confirmIntent, state.bindingIntent]
+      .find((intent) => intent?.source === "history" && intent.url === url);
+    if (asking) asking.focusElement = opener;
+    // A menu opened while this request was on its way stays open.
+    if (state.openRowMenuTrigger === opener && state.rowMenuOpenings === opening) closeOpenMenus({ restoreFocus: !asking });
   }
 });
 
@@ -25829,14 +26183,7 @@ elements.confirmExportBackdrop?.addEventListener("pointerdown", event => {
   event.stopPropagation();
   closeConfirm();
 });
-elements.confirmPopover?.addEventListener("keydown", event => {
-  if (!mobileExportModalLease || event.key !== "Tab") return;
-  const controls = [...elements.confirmPopover.querySelectorAll('button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex="0"]')]
-    .filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== "hidden");
-  const first = controls[0], last = controls[controls.length - 1];
-  if (event.shiftKey && document.activeElement === first) {event.preventDefault();last?.focus();}
-  else if (!event.shiftKey && document.activeElement === last) {event.preventDefault();first?.focus();}
-});
+elements.confirmPopover?.addEventListener("keydown", event => trapDeveloperDialogFocus(event, elements.confirmPopover));
 
 elements.confirmSecondary?.addEventListener("click", async () => {
   const intent = state.confirmIntent;
@@ -25845,6 +26192,7 @@ elements.confirmSecondary?.addEventListener("click", async () => {
   }
   if (intent.type === "export-history") {
     await exportHistory("csv", selectedConfirmHistoryExportSource(intent), selectedConfirmHistoryExportPageSize(intent));
+    resyncConfirmExportActions();
     return;
   }
 });
@@ -25879,6 +26227,10 @@ elements.bindingModalBackdrop?.addEventListener("click", () => {
 
 elements.bindingModalConfirm?.addEventListener("click", async () => {
   await confirmBindingModal();
+});
+
+elements.gatchaFavlistModal?.addEventListener("keydown", (event) => {
+  trapDeveloperDialogFocus(event, elements.gatchaFavlistModal);
 });
 
 elements.gatchaFavlistModalClose?.addEventListener("click", () => {
@@ -25990,6 +26342,10 @@ elements.bilikaraSecretForm?.addEventListener("submit", async (event) => {
   await verifyBilikaraSecret();
 });
 
+elements.bilikaraSecretModal?.addEventListener("keydown", (event) => {
+  trapDeveloperDialogFocus(event, elements.bilikaraSecretModal);
+});
+
 elements.bilikaraSecretClose?.addEventListener("click", () => {
   closeBilikaraSecretModal();
 });
@@ -26048,19 +26404,14 @@ elements.developerTagResetDeleteMid?.addEventListener("click", async () => {
 
 elements.confirmOk.addEventListener("click", async () => {
   const intent = state.confirmIntent;
-  if (!intent || elements.confirmOk.disabled) {
+  if (!intent || intent.working || elements.confirmOk.disabled) {
     return;
   }
 
   const prevOkText = elements.confirmOk.textContent;
-  elements.confirmOk.disabled = true;
-  elements.confirmOk.setAttribute("aria-busy", "true");
+  intent.working = true;
+  syncConfirmActions();
   elements.confirmOk.textContent = intent.type === "clear-history" ? t("history.clearing") : t("gatcha.adding") || "处理中…";
-
-  if (elements.confirmSecondary) {
-    elements.confirmSecondary.disabled = true;
-    elements.confirmSecondary.setAttribute("aria-busy", "true");
-  }
 
   let keepBusyUntilApplicationExit = false;
   try {
@@ -26090,6 +26441,7 @@ elements.confirmOk.addEventListener("click", async () => {
     }
     if (intent.type === "export-history") {
       await exportHistory("image", selectedConfirmHistoryExportSource(intent), selectedConfirmHistoryExportPageSize(intent));
+      resyncConfirmExportActions();
       return;
     }
     if (intent.type === "reset-data") {
@@ -26130,22 +26482,21 @@ elements.confirmOk.addEventListener("click", async () => {
       await apiPostStateSnapshot("/api/playlist/remove", { item_id: intent.itemId,
         ...(intent.queueVersion ? { expected_queue_version: intent.queueVersion } : {}),
       });
-      closeConfirm();
+      closeAnsweredConfirm(intent);
       setAppMessage(t("list.removedSong"));
       render();
       return;
     }
     if (intent.type === "remove-history" && intent.key) {
       await apiPostStateSnapshot("/api/history/remove", { key: intent.key });
-      closeConfirm();
+      closeAnsweredConfirm(intent);
       setAppMessage(t("history.removed"));
       render();
       return;
     }
     if (intent.type === "reorder-item" && intent.itemId && Number.isInteger(intent.targetIndex)) {
       const accepted = await reorderPlaylist(intent.itemId, intent.targetIndex, intent.queueVersion);
-      closeConfirm();
-      if (intent.focusItemId) {
+      if (closeAnsweredConfirm(intent) && intent.focusItemId) {
         focusPlaylistItemMenuTrigger(intent.focusItemId);
       }
       if (accepted) {
@@ -26161,6 +26512,7 @@ elements.confirmOk.addEventListener("click", async () => {
     }
     if (intent.type === "duplicate-add" && intent.url) {
       const source = intent.source || "request-form";
+      const drawSequence = intent.drawSequence ?? state.gatchaDrawSequence;
       if (source === "gatcha") {
         state.gatchaRequestBusy = true;
         renderGatchaWorkspace();
@@ -26175,15 +26527,15 @@ elements.confirmOk.addEventListener("click", async () => {
         setRequestActionMessage(t("error.requestFailed"), true);
         return;
       }
-      closeConfirm({ restoreFocus: source !== "gatcha" });
+      closeAnsweredConfirm(intent, { restoreFocus: source !== "gatcha" });
       if (intent.originatedFromDetail) {
-        if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
+        if (typeof searchDetailController !== "undefined") searchDetailController?.closeFor(intent.url);
       }
       if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
         elements.urlInput.value = "";
       }
       setRequestedMessage(intent.position === "next" ? t("request.confirmedNext") : t("request.confirmedTail"));
-      if (source === "gatcha") {
+      if (source === "gatcha" && state.gatchaDrawSequence === drawSequence) {
         clearAcceptedGatchaCandidate();
       }
       render();
@@ -26202,13 +26554,9 @@ elements.confirmOk.addEventListener("click", async () => {
       renderGatchaWorkspace();
     }
     if (!keepBusyUntilApplicationExit) {
-      elements.confirmOk.disabled = false;
-      elements.confirmOk.removeAttribute("aria-busy");
-      elements.confirmOk.textContent = prevOkText;
-      if (elements.confirmSecondary) {
-        elements.confirmSecondary.disabled = false;
-        elements.confirmSecondary.removeAttribute("aria-busy");
-      }
+      intent.working = false;
+      if (!state.confirmIntent || state.confirmIntent === intent) elements.confirmOk.textContent = prevOkText;
+      syncConfirmActions();
     }
   }
 });
@@ -26226,6 +26574,12 @@ document.addEventListener("click", (event) => {
 
   if (!event.target.closest(".cache-advanced-info-button, .cache-advanced-tooltip")) {
     closeCacheAdvancedInfo();
+  }
+
+  // A tap lands on the backdrop; the keyboard and the native iOS dock do not.
+  const path = event.composedPath();
+  if (state.audioVariantBarExpanded && !path.includes(elements.audioVariantAnchor) && !path.includes(elements.audioVariantPopover)) {
+    setAudioVariantPopoverOpen(false);
   }
 
   const clickedInsideRemoteQr = Boolean(event.target.closest("#remote-mini-control"));
@@ -26270,6 +26624,7 @@ document.addEventListener("click", (event) => {
         setRowMenuVisible(menu, true);
         toggle.setAttribute("aria-expanded", "true");
         state.openRowMenuTrigger = toggle;
+        state.rowMenuOpenings += 1;
         menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
       } else {
         toggle.focus({ preventScroll: true });
@@ -26293,7 +26648,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (state.confirmIntent) {
-    closeConfirm();
+    cancelConfirm();
     event.preventDefault();
     return;
   }
@@ -26320,7 +26675,9 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
-  if (!isPlayerPanelFullscreen() && [...sourceRemovalEditors.values()].some(editor => editor?.handleEscape())) {
+  if (!isPlayerPanelFullscreen() && [...sourceRemovalEditors.values(), state.sessionUserEditor].some(editor => editor?.handleEscape())) {
+    // Focus went back to the mode button; its help would take the next press.
+    closeCacheAdvancedInfo();
     event.preventDefault();
     event.stopImmediatePropagation();
     return;
@@ -26413,6 +26770,8 @@ function handleFullscreenChange() {
   }
   renderPlayerFullscreenButton();
   renderCurrentPresentationScene();
+  // Announcements wait for the picture to leave fullscreen, which the window itself does not report.
+  if (!isFullscreen) void globalThis.BilikaraAnnouncements?.sync();
 }
 
 document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -26600,8 +26959,9 @@ document.addEventListener("click", async (event) => {
     addUpButton.setAttribute("aria-busy", "true");
     addUpButton.textContent = t("rating.addingUp");
     try {
-      await addGatchaUid(uid);
-      setAppMessage(t("rating.addedUp"));
+      // The Host may only have queued it so far.
+      const result = await addGatchaUid(uid);
+      setAppMessage(result?.queued ? gatchaUidResultMessage(result, uid) : t("rating.addedUp"));
     } catch (error) {
       setAppMessage(error.message || t("rating.addFailed"), true);
     } finally {
@@ -26945,7 +27305,7 @@ elements.requestWorkspace?.addEventListener("click", async (event) => {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "discover");
@@ -27095,7 +27455,7 @@ elements.followSongResults?.addEventListener("click", async (event) => {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "modalFollow");
@@ -27178,7 +27538,7 @@ elements.favlistSongResults?.addEventListener("click", async (event) => {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "modalFavlist");

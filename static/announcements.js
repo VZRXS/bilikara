@@ -159,8 +159,8 @@
     async function manual() {
       if (manualBusy || !ready()) return;
       manualStarted = true; deferred = false; manualBusy = true;
-      const token = ++generation, previousDisabled = button.disabled, label = button.textContent;
-      button.disabled = true; button.setAttribute("aria-busy", "true"); button.textContent = t("announcements.loading");
+      const token = ++generation, previousDisabled = button.disabled;
+      button.disabled = true; button.setAttribute("aria-busy", "true"); button.dataset.i18n = "announcements.loading"; button.textContent = t("announcements.loading");
       visibleItems = []; viewError = "announcements.loading"; render(); show();
       try {
         const data = await check();
@@ -168,7 +168,7 @@
       } catch {
         if (opened && token === generation) { viewError = "announcements.unavailable"; render(); }
       } finally {
-        button.disabled = previousDisabled; button.removeAttribute("aria-busy"); button.textContent = label;
+        button.disabled = previousDisabled; button.removeAttribute("aria-busy"); button.dataset.i18n = "announcements.title"; button.textContent = t("announcements.title");
         manualBusy = false;
       }
     }
@@ -217,7 +217,7 @@
       document: root.document, request: (...args) => apiPost(...args, { timeoutMs: 15000 }),
       t: key => t(key), language: () => state.language,
       ready: () => state.hasValidStateResponse && state.data?.capabilities?.announcements === true,
-      canOpen: () => !document.hidden && !document.fullscreenElement && !state.data?.session_flags?.startup_choice_pending
+      canOpen: () => !document.hidden && !document.fullscreenElement && !isPlayerPanelFullscreen() && !state.data?.session_flags?.startup_choice_pending
         && !Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"], dialog[open]')).some(el => el.id !== "announcements-modal" && el.getClientRects().length),
       windowBridge: () => root.BilikaraHostWindow,
       // The system browser opens it; the native Host stays on its playback page.

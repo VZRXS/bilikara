@@ -188,6 +188,24 @@ test('desktop console keeps the original title and uses the whole stage for pend
       assert.ok(narrow.list.right <= narrow.root.right + 0.5);
       assert.equal(narrow.media, true);
     }
+    // A longer queue fills the stage with whole rows and counts itself again.
+    for (const [width, height, least] of [[1920, 1080, 6], [1440, 900, 4], [900, 700, 4], [700, 600, 3]]) {
+      await page.setViewportSize({width, height});
+      const rows = await page.evaluate(count => {
+        const [first] = window.run4Playlist ??= state.data.playlist;
+        state.data.playlist = Array.from({length: count}, (_, n) => ({...first, id: `long-${n}`, item_incarnation_id: `long-${n}`,
+          display_title: n % 2 ? '星屑のメロディー' : '一首歌名很长需要排成两行才能完整显示的歌曲 双语字幕 卡拉OK 伴奏修复版'}));
+        renderPresentationHostSurface();
+        const root = elements.presentationHostAnnouncement, list = root.querySelector('.player-delay-list');
+        const box = node => node.getBoundingClientRect(), room = box(list);
+        return [root.querySelector('.player-delay-now-row'), ...list.querySelectorAll('.player-delay-list-row')]
+          .filter(row => box(row).left < room.right).map(row => [box(row).bottom <= box(root).bottom && box(row.querySelector('.player-delay-song-title')).bottom <= box(row).bottom,
+            row.querySelector('.queue-badge-label').textContent]);
+      }, 10);
+      assert.ok(rows.length >= least, `${width}x${height} shows ${rows.length} songs`);
+      assert.deepEqual(rows, rows.map((_, n) => [true, String(n + 1)]));
+    }
+    await page.evaluate(() => { state.data.playlist = window.run4Playlist; renderPresentationHostSurface(); });
     await page.setViewportSize({width: 1440, height: 900});
     const restored = await measure();
     assert.ok(Math.abs(restored.list.width-restored.root.width)<1);
@@ -328,6 +346,27 @@ test('phone-access headings and song detail actions carry small icons; compact c
     }
   });
 
+test('clearing a list asks below its button, so the count and the button stay in view', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  await fixture(page);
+  for (const [rail, button] of [['#work-rail-queue', '#clear-playlist-button'], ['#work-rail-history', '#clear-history-button']]) {
+    await page.locator(rail).click();
+    // The panel moves into place, and the question opens where its button is at that moment.
+    await page.evaluate(() => Promise.allSettled(document.getAnimations().map(animation => animation.finished)));
+    await page.locator(button).click();
+    await page.locator('#confirm-popover').waitFor();
+    const box = await page.evaluate(selector => {
+      const popover = document.getElementById('confirm-popover');
+      popover.getAnimations({subtree: true}).forEach(animation => animation.finish());
+      const a = document.querySelector(selector).getBoundingClientRect(), b = popover.getBoundingClientRect();
+      return {gap: b.top - a.bottom, right: b.right - a.right};
+    }, button);
+    assert.ok(box.gap >= 8 && box.gap <= 12 && Math.abs(box.right) < 1, `${button} ${JSON.stringify(box)}`);
+    await page.keyboard.press('Escape');
+    await page.locator('#confirm-popover').waitFor({state: 'hidden'});
+  }
+});
+
 test('desktop export confirmation previews the range in export order and marks CSV and image', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await fixture(page);
@@ -362,6 +401,22 @@ test('desktop export confirmation previews the range in export order and marks C
   });
   await page.locator('#confirm-source').selectOption('played-2026-12-01_20-00.json');
   assert.equal((await read()).hidden, true, 'archived sessions have no local preview');
+  // A range known to be empty offers no format; an archived one, whose count is unknown, still does.
+  const formats = () => page.evaluate(() => ['confirm-secondary', 'confirm-ok'].map(id => document.getElementById(id).disabled));
+  assert.deepEqual(await formats(), [false, false]);
+  await page.evaluate(() => { state.data.history = []; state.data.session_requests = []; state.data.played_history = []; });
+  await page.locator('#confirm-source').selectOption('history');
+  assert.deepEqual([(await read()).count, await formats()], ['0 首歌曲', [true, true]]);
+  await page.locator('#confirm-source').selectOption('played-2026-12-01_20-00.json');
+  assert.deepEqual(await formats(), [false, false]);
+  // Changing to the empty range while another one is being saved does not open it afterwards.
+  await page.evaluate(() => { window.__download = downloadHistoryExport; downloadHistoryExport = () => new Promise(done => { window.__settle = () => done(false); }); });
+  await page.locator('#confirm-secondary').click();
+  await page.locator('#confirm-source').selectOption('history');
+  await page.evaluate(async () => { window.__settle(); await new Promise(done => setTimeout(done, 50)); downloadHistoryExport = window.__download; });
+  assert.deepEqual(await formats(), [true, true], 'the range stays closed after the export');
+  await page.evaluate(() => { closeConfirm(); openConfirm({type: 'clear-history', title: 'x', message: 'x'}); });
+  assert.equal(await page.locator('#confirm-ok').isEnabled(), true, 'another question keeps its own action');
   await page.evaluate(() => closeConfirm());
   await page.waitForFunction(() => !state.confirmIntent);
   await page.evaluate(() => openConfirm({type: 'reset-player', message: 'x', x: 100, y: 100}));
@@ -396,6 +451,19 @@ test('Remote export dialog shares the range check at 360px', {skip, timeout: 120
     for (const icon of result.icons) assert.match(icon, /svg/);
     await page.locator('#history-export-source').selectOption('history');
     assert.equal(await preview.locator('.export-preview-count').textContent(), '4 首歌曲');
+    const formats = () => page.evaluate(() => ['csv', 'image'].map(kind => document.getElementById(`history-export-${kind}-button`).disabled));
+    const empty = await page.evaluate(() => { const data = state.data; state.data = {...data, history: [], session_requests: []}; syncHistoryExportPreview(); const out = ['csv', 'image'].map(kind => document.getElementById(`history-export-${kind}-button`).disabled); state.data = data; syncHistoryExportPreview(); return out; });
+    assert.deepEqual([empty, await formats()], [[true, true], [false, false]], 'a range known to be empty offers no format');
+    const after = await page.evaluate(async () => {
+      const download = downloadHistoryExport, data = state.data, out = () => ['csv', 'image'].map(kind => document.getElementById(`history-export-${kind}-button`).disabled);
+      let settle; downloadHistoryExport = () => new Promise(done => { settle = () => done(false); });
+      document.getElementById('history-export-csv-button').click();
+      state.data = {...data, history: [], session_requests: []}; syncHistoryExportPreview();
+      settle(); await new Promise(done => setTimeout(done, 50));
+      const closed = out(); downloadHistoryExport = download; state.data = data; syncHistoryExportPreview();
+      return [closed, out()];
+    });
+    assert.deepEqual(after, [[true, true], [false, false]], 'the empty range stays closed after an export of another one');
     await page.evaluate(() => closeHistoryExportDialog({restoreFocus: false}));
     await page.waitForFunction(() => !document.getElementById('history-export-dialog').open);
     await page.evaluate(() => { document.getElementById('history-export-source').value = 'played'; });
@@ -460,6 +528,36 @@ for (const kind of ['desktop', 'remote']) {
       });
   }
 }
+
+for (const kind of ['desktop', 'remote']) test(`${kind} local library search shows the same outlines from an empty grid only`, {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, kind, kind === 'remote' ? {width: 360, height: 740} : {});
+  let release;
+  await page.route('**/api/gatcha/search*', async route => {
+    await new Promise(resolve => { release = resolve; });
+    return route.fulfill({json: {ok: true, data: {has_more: false, matched_count: 1, items: [{bvid: 'BV1run4local0', url: 'https://www.bilibili.com/video/BV1run4local0', title: '一', owner_name: 'UP'}]}}});
+  });
+  if (kind === 'desktop') {
+    await page.locator('#work-rail-request').click();
+    await page.locator('[data-request-view="search"]').click();
+    await page.locator('[data-search-mode="local"]').click();
+  } else {
+    await page.locator('[data-remote-request-view="search"]').click();
+    await page.locator('[data-remote-search-mode="local"]').click();
+  }
+  const read = () => page.evaluate(() => {
+    const waiting = [...document.querySelectorAll('.search-wait')].find(node => node.getClientRects().length);
+    return [waiting ? getComputedStyle(waiting).visibility : '', document.querySelectorAll('#search-results .search-result-item').length];
+  });
+  for (const expected of [['visible', 0], ['', 1]]) {
+    await page.locator('#search-query').fill('一');
+    await page.locator('#search-button').click();
+    await page.waitForTimeout(450);
+    assert.deepEqual(await read(), expected, 'earlier results stay on screen instead');
+    release();
+    await page.waitForFunction(() => !document.getElementById('search-button').disabled);
+    assert.deepEqual(await read(), ['', 1]);
+  }
+});
 
 test('desktop search outlines occupy the same grid tracks as the results', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
@@ -567,9 +665,57 @@ test('Remote export actions keep both labels inside their equal columns in three
   }
 });
 
+test('the desktop runtime sliders have names', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  await page.locator('#cache-settings-toggle').click();
+  for (const [language, names] of Object.entries({zh: ['缓存数量', '切歌延迟（秒）'], en: ['Cache count', 'Skip delay (s)'], ja: ['キャッシュ数', 'スキップ遅延（秒）']})) {
+    await page.evaluate(language => setLanguage(language), language);
+    for (const name of names) assert.equal(await page.getByRole('slider', {name, exact: true}).count(), 1, `${language} ${name}`);
+  }
+});
+
+test('help icons and small accent text stay readable in every theme', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  await page.locator('#work-rail-settings').click();
+  await page.locator('#announcements-status').evaluate(node => { node.textContent = '已更新'; });
+  for (const theme of THEMES) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    await page.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.transitionProperty));
+    const low = await page.evaluate(() => {
+      const parse = value => { const [r, g, b, a = 1] = value.match(/[\d.]+/g).map(Number); return [r, g, b, a]; };
+      const over = ([r, g, b, a], base) => [r, g, b].map((v, n) => v * a + base[n] * (1 - a));
+      const light = rgb => rgb.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, v, n) => sum + v * [0.2126, 0.7152, 0.0722][n], 0);
+      const contrast = node => {
+        const layers = [];
+        for (let at = node; at; at = at.parentElement) {
+          layers.unshift(parse(getComputedStyle(at).backgroundColor));
+          if (layers[0][3] === 1) break;
+        }
+        const base = layers.reduce((base, layer) => over(layer, base), document.documentElement.dataset.theme === 'light' ? [255, 255, 255] : [0, 0, 0]);
+        const style = getComputedStyle(node), ink = parse(style.color); ink[3] *= Number(style.opacity);
+        const [a, b] = [light(over(ink, base)), light(base)];
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      };
+      const help = [...document.querySelectorAll('.cache-advanced-info-button')].filter(node => node.getClientRects().length);
+      return [...help.map(node => [node.getAttribute('aria-describedby'), contrast(node), 3]),
+        ['announcements', contrast(document.getElementById('announcements-status')), 4.5]].filter(([, value, least]) => value < least);
+    });
+    assert.deepEqual(low, [], theme);
+  }
+});
+
 test('desktop dual-screen console keeps a long requester in the stage title', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await fixture(page);
+  // A short name stays whole in a narrow window; the next song gives way first.
+  await page.setViewportSize({width: 700, height: 600});
+  assert.deepEqual(await page.evaluate(() => {
+    state.data.playlist[0].display_title = '很长的下一首歌名'.repeat(8);
+    renderStageContext(state.data.current_item, state.data.playlist);
+    const cut = selector => { const node = document.querySelector(selector); return node.scrollWidth > node.clientWidth; };
+    return [cut('#stage-context-singer'), cut('.stage-context-next')];
+  }), [false, true]);
   await page.evaluate(() => {
     state.data.current_item = {...state.data.current_item, requester_name: 'M'.repeat(24)};
     renderStageContext(state.data.current_item,state.data.playlist);

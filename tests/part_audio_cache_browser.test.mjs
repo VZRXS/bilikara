@@ -31,6 +31,8 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
     }
     await page.addScriptTag({content:source('part-selector.js')});
     await page.addScriptTag({content:slice(source(remote?'remote.js':'app.js'),'function renderBindingOption(',remote?'function currentBindingSelection(':'function openBindingModal(')});
+    await page.addScriptTag({content:remote ? slice(source('remote.js'),'function formatPlaybackClockSeconds(','function playbackProgressRatio(')
+      : slice(source('app.js'),'function formatDurationSeconds(','function escapeRegExpText(')});
     // The Host's cache-progress detail keeps naming the extracted track.
     if (!remote) await page.addScriptTag({content:slice(source('app.js'),'function normalizedCacheDownloadTracks(','function hostCacheDetailTextForItem(')
       +'\nfunction formatBytes(value){return value+" B";}'});
@@ -49,7 +51,7 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
         const extracting = {item_incarnation_id:'test',cache_status:'downloading',
           cache_download_tracks:[{key:'audio-p2',label:'音轨P2',audio_extraction_page:2,current_bytes:5,target_bytes:10}]};
         return {dash:!!dash.querySelector('.part-audio-hint'),durl:!!off.querySelector('.part-audio-hint'),
-          part:off.textContent.includes('P2'),selectable:!!off.querySelector('input:not([disabled])'),
+          part:off.textContent.includes('P2'),length:off.querySelector('[data-duration-seconds]').textContent,selectable:!!off.querySelector('input:not([disabled])'),
           notifier:'notifyExtraction' in BilikaraPartSelector,
           blocked:blocked.querySelector('.part-audio-hint').textContent,
           conditional:hidden && !pending.hidden,
@@ -60,9 +62,9 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
             && n.getBoundingClientRect().left>=0 && n.getBoundingClientRect().right<=360)};
       },{strings,remote});
       const extract = strings['cache.durl_extract'].replace('{page}','2');
-      assert.deepEqual(result,{dash:false,durl:false,part:true,selectable:true,notifier:false,
+      assert.deepEqual(result,{dash:false,durl:false,part:true,length:'1:40',selectable:true,notifier:false,
         blocked:strings['binding.unavailable'],conditional:true,status:extract,
-        trackLine:remote ? null : `${extract}：5 B / 10 B`,
+        trackLine:remote ? null : `${extract}${strings['cache.colon']}5\u00a0B / 10\u00a0B`,
         failure:strings['cache.durl_segmented'].replace('{page}','2'),fits:true});
     }
   });
@@ -93,7 +95,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     const item={id:'song',item_incarnation_id:'fixture-incarnation',cache_status:'ready',video_media_url:'/media/original/video.mp4',selected_audio_variant_id:'p1_main',available_pages:Array.from({length:20},(_,i)=>i+1),available_parts:['P1 原声','P2 伴奏',...Array.from({length:18},(_,i)=>`P${i+3} 其他音轨`)],available_durations:Array(20).fill(120),selected_pages:[1],audio_variants:[{id:'p1_main',label:'P1 原声',page:1,audio_url:'/media/original/audio1.m4a'}]};
     window.state={data:{current_item:item,playlist:[],playback_mode:'local',audio_supplements:{}},language:'zh',audioVariantBarRenderSignature:'',audioVariantBarItemId:'',audioVariantBarExpanded:false,audioVariantSwitchInFlight:false,audioVariantSwitchUnlockAt:0,hostPlaybackSession:{video:el('media'),audio:{},logicalPlayIntent:true}};
     window.originalItem=structuredClone(item);
-    window.t=k=>k;window.audioVariantSwitchLocked=()=>false;window.audioVariantSwitchDebounceMs=500;
+    window.t=k=>k;window.audioVariantSwitchLocked=()=>false;window.audioVariantSwitchDebounceMs=500;window.audioVariantRequestTimeoutMs=8000;
     window.setClassToggle=(n,k,v)=>n?.classList.toggle(k,v);window.stageControlsAreInline=()=>true;
     window.closeCacheAdvancedInfo=window.setRemoteQrPinned=window.schedulePersistentStageMeasurement=window.scheduleAudioVariantSwitchUnlock=()=>{};
     window.playbackCssPixels=v=>parseFloat(v)||0;window.frontendPlaybackMode=()=> 'local';window.isCurrentHostPlaybackSession=()=>true;
@@ -114,6 +116,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
   },{platform,remote});
   await page.addScriptTag({content:slice(code,'function audioVariantsForItem',remote?'function audioVariantSwitchLocked':'function selectedVideoUrlForItem')});
   await page.addScriptTag({content:remote?slice(code,'function audioVariantPopover()','function boundedRemoteVolumePercent'):slice(code,'function preferredAudioVariantPopoverDirection','function renderAvSyncControls')});
+  if(!remote)await page.addScriptTag({content:slice(code,'function networkOutputOwnsPlayback()','function syncMediaOutputComponents')});
   await page.addScriptTag({content:slice(code,'async function handleAudioVariantSelection','elements.audioVariantBar.addEventListener("click", handleAudioVariantSelection)')});
   await page.evaluate(()=>{
     window.render=()=>renderAudioVariantBar(state.data.current_item,'local');
@@ -265,7 +268,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     render();render();
   });
   assert.equal(await button.getAttribute('data-audio-cache'),'failed','worker failure must remain visible after the spinner stops');
-  assert.match(await button.getAttribute('title'),/HTTP 403/);
+  assert.equal(await button.getAttribute('title'),'P2 伴奏: cache.refused','the reason is put in the reader\'s language');
   assert.equal(await button.isEnabled(),true,'a terminal failure allows an explicit retry');
   assert.equal(await button.getAttribute('aria-busy'),null);
   assert.equal(await page.evaluate(()=>messages.filter(m=>m.error).length),1,'one failure notification per attempt, despite progress paints');

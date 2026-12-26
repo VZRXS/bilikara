@@ -297,6 +297,19 @@
     }
 
     var bridge = global.BilikaraRemoteMode;
+    // The App's own surfaces around this page (system bar strips, its error page
+    // and dialogs) follow a theme or language changed inside the Remote.
+    if (bridge && typeof bridge.postMessage === "function" && typeof global.MutationObserver === "function") {
+      new global.MutationObserver(function () {
+        try {
+          bridge.postMessage(JSON.stringify({
+            action: "appearance",
+            theme: root.getAttribute("data-theme") || "",
+            language: String(root.getAttribute("lang") || "").slice(0, 2)
+          }));
+        } catch (error) { /* the page itself is unaffected */ }
+      }).observe(root, { attributes: true, attributeFilter: ["data-theme", "lang"] });
+    }
     // Pure K assistance scans in a public room: the shared scanner asks the App for
     // its own camera permission (and, when it is off, its settings page) before
     // the page's camera request, with an id-bound reply on the same channel. The

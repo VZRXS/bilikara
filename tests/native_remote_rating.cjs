@@ -99,7 +99,7 @@ const vm = require('node:vm');
   const part = name => {const start=source.indexOf('function '+name+'(');return source.slice(start,source.indexOf('\n}',start)+2);};
   let singer='Alice';
   const current={id:'played',bvid:'BV1z84y1p7oS'};
-  const prompt={ratingPromptElement:{},ratingPromptItems:{current},ratingPromptActiveTab:'current',ratingPromptItemId:'played',
+  const prompt={ratingPromptElement:{},ratingPromptItems:{current},ratingPromptActiveTab:'',ratingPromptItemId:'played',
     ratingSubmittedKeys:new Set(),ratingPendingKeys:new Set(),ratingQueuedKeys:new Set(),ratingSavedScores:new Map(),
     data:{current_item:current,session_generation:1}};
   const dialog=vm.createContext({state:prompt,selectedRequesterName:()=>singer,renderRatingPromptContent(){},syncRatingPromptControls(){}});

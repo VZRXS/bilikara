@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 
 // Sample the painted surface just inside the inset outline. The native Host
 // backdrop includes theme gradients behind translucent fields.
-export async function assertFocusBoundary(control, shell = false) {
+// A solid action paints its line 3px inside the fill (see AGENTS.md, Focus Visual Standard).
+export async function assertFocusBoundary(control, shell = false, offset = '-1px') {
   const owner = shell ? control.locator('..') : control;
   const screenshot = (await owner.screenshot()).toString('base64');
   const paint = await control.evaluate(async (node, {shell, screenshot}) => {
@@ -21,7 +22,7 @@ export async function assertFocusBoundary(control, shell = false) {
     image.src = 'data:image/png;base64,' + screenshot;
     await image.decode();
     const scale = image.height / owner.getBoundingClientRect().height;
-    ctx.drawImage(image, Math.floor(image.width / 2), Math.round(4 * scale), 1, 1, 0, 0, 1, 1);
+    ctx.drawImage(image, Math.floor(image.width / 2), Math.round((3 - parseFloat(style.outlineOffset)) * scale), 1, 1, 0, 0, 1, 1);
     const surface = luminance();
     fill(style.outlineColor);
     const ring = luminance();
@@ -31,6 +32,6 @@ export async function assertFocusBoundary(control, shell = false) {
       contrast:(Math.max(ring,surface)+.05)/(Math.min(ring,surface)+.05)};
   }, {shell, screenshot});
   assert.ok(paint.active && paint.visible && paint.focused, JSON.stringify(paint));
-  assert.deepEqual([paint.style,paint.width,paint.offset], ['solid','1px','-1px']);
+  assert.deepEqual([paint.style,paint.width,paint.offset], ['solid','1px',offset]);
   assert.ok(paint.contrast >= 3, JSON.stringify(paint));
 }

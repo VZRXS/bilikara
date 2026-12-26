@@ -57,7 +57,9 @@ function fixture(initial={}) {
 }
 
 test('IOS-R2-04b retains actionable failure across progress, revisions and localization; relevant recovery retires it',async()=>{
-  const f=fixture();await f.fail();assert.equal(f.status(),'mediaOutput.actionFailed');assert.deepEqual(f.errors,['mediaOutput.error']);
+  const f=fixture();await f.fail();assert.equal(f.status(),'mediaOutput.actionFailed');
+  assert.deepEqual(f.errors,['ktv.error.failed'],'a request that failed says so, not that the output stopped');
+  assert.equal(f.node('.media-output-error').textContent,'ktv.error.failed');
   f.sync({state_revision:2});f.output({position:12,measured_adjust_latency_ms:20,busy:false});
   assert.equal(f.status(),'mediaOutput.actionFailed');
   f.options.t=key=>'translated:'+key;f.sync();assert.equal(f.status(),'translated:mediaOutput.actionFailed');
@@ -107,7 +109,7 @@ test('IOS-R2-04b data hiding a pending group retires late failure before subsequ
   f.output({target:'local',requested_target:'local',status:'authorized',authorized:true,available:true,can_manage:true,busy:false});
   assert.equal(f.root.hidden,false);
   reject(Error('late failure'));await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(f.errors,['mediaOutput.error'],'the failure still reaches its toast owner');
+  assert.deepEqual(f.errors,['ktv.error.failed'],'the failure still reaches its toast owner');
   f.page.hidden=true;f.visibility();f.page.hidden=false;f.sync();
   assert.equal(f.node('.media-output-error').hidden,true);assert.notEqual(f.status(),'mediaOutput.actionFailed');
 });
@@ -178,7 +180,7 @@ test('local output shows each automatic retry and the exhaustion error',()=>{
   f.output({target:'local',authorized:false,status:'error'});
   f.options.t=(key,values)=>values?.attempt?`${key} ${values.attempt}/${values.limit}`:key;
   for(const attempt of [1,2,3]){
-    f.sync({cast:{auto_reconnect:{attempt,limit:3}}});
+    f.sync({player_status:{is_paused:false},cast:{auto_reconnect:{attempt,limit:3}}});
     assert.equal(f.status(),`cast.autoReconnect ${attempt}/3`);
     assert.equal(f.node('.media-output-status').hidden,false);
     assert.equal(f.node('.media-output-error').hidden,true);
@@ -186,6 +188,34 @@ test('local output shows each automatic retry and the exhaustion error',()=>{
   f.sync({cast:{auto_reconnect:null,error_code:'cast_reconnect_exhausted'}});
   assert.equal(f.node('.media-output-error').hidden,false);
   assert.equal(f.node('.media-output-error').textContent,'cast.error.cast_reconnect_exhausted');
+});
+
+test('a lost TV says where the song plays now, once as a toast and then in the group',()=>{
+  const f=fixture(),notices=[],recovery={id:7,phase:'recovering',remaining_ms:9000,retry_available:false};
+  f.options.onNotice=message=>notices.push(message);
+  f.output({target:'purek',requested_target:'purek',status:'error',last_error:'purek_output_interrupted'});
+  f.sync({cast:{phase:'recovering',error_code:'cast_receiver_unreachable'}});
+  assert.equal(f.status(),'cast.receiverSilent','the TV may still answer within the recovery window');
+  assert.equal(f.node('.media-output-error').hidden,true);
+  f.sync({cast:{phase:'recovering',error_code:'cast_transport_stopped'}});
+  assert.equal(f.status(),'mediaOutput.status.error','a TV that answers and stopped keeps its own message');
+  // Rust hands the song back with its play state before this page has reported it.
+  const cast=(attempt,more)=>({phase:'recovering',auto_reconnect:{attempt,limit:3},...more});
+  f.output({target:'local',requested_target:'local',status:'error',authorized:false,recovery});
+  f.sync({player_status:{is_paused:true},cast:cast(1,{resume_pending:true,resume:{is_paused:false}})});
+  assert.equal(f.status(),'cast.autoReconnect');
+  f.sync({player_status:{is_paused:false},cast:{phase:'connecting'}});
+  f.sync({cast:cast(2)});assert.equal(f.status(),'cast.autoReconnect');
+  assert.deepEqual(notices,['cast.lostPlaying'],'one toast for one loss');
+  f.sync({cast:{phase:'waiting_network',error_code:'cast_receiver_unreachable'}});
+  assert.equal(f.status(),'cast.lostPlaying');assert.equal(f.node('.media-output-error').hidden,true);
+  f.output({recovery:{...recovery,id:8}});
+  f.sync({player_status:{is_paused:true},cast:cast(1,{resume_pending:true,resume:{is_paused:true}})});
+  assert.equal(f.status(),'cast.autoReconnectPaused');
+  assert.deepEqual(notices,['cast.lostPlaying','cast.lostPaused']);
+  f.options.host=false;f.output({can_manage:false});f.sync({cast:undefined,player_status:{is_paused:false}});
+  assert.equal(f.root.hidden,false);assert.equal(f.status(),'cast.lostRemotePlaying');
+  f.output({recovery:null});assert.equal(f.root.hidden,true);
 });
 
 test('R8 14.3 an active standalone pipeline can still return to local without opening device management',async()=>{
@@ -245,7 +275,7 @@ test('standalone action is absent when connected, rechecks capability, and keeps
   f.output({authorized:false});f.setDecoder('unavailable');button.click();
   await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(f.errors,[],'lost decoder is checked before starting');
   f.setDecoder('native');f.sync();button.click();await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(f.errors,['mediaOutput.error']);assert.equal(button.hasAttribute('aria-busy'),false);
+  assert.deepEqual(f.errors,['ktv.error.failed']);assert.equal(button.hasAttribute('aria-busy'),false);
   assert.equal(f.node('.media-output-toggle').checked,false);assert.equal(f.node('.media-output-toggle').disabled,true);
 });
 
@@ -346,6 +376,15 @@ test('a rebuild already present on first load is not announced',()=>{
   assert.deepEqual(notices,[],'an earlier rebuild is not confirmed again after a reload');
   f.output({file_applied:{...applied,sequence:5,av_offset_ms:-100}});
   assert.equal(notices.length,1,'a later rebuild is confirmed');
+});
+
+test('the way a delay is applied is closed with its reason while the receiver gets the sound as it is',()=>{
+  const f=fixture({media_output:{target:'purek',requested_target:'purek',status:'streaming',pipeline_level:'L0'}});
+  assert.equal(f.node('select').disabled,true);
+  for(const level of ['L1','L2']){f.output({pipeline_level:level});assert.equal(f.node('select').disabled,false,level);}
+  f.output({pipeline_level:'L0',pipeline_reason:'long_gop'});assert.equal(f.node('select').disabled,true);
+  f.output({pipeline_level:null,pipeline_reason:null});assert.equal(f.node('select').disabled,true,'as the pitch and delay controls');
+  f.output({target:'local',pipeline_level:null});assert.equal(f.node('select').disabled,false);
 });
 
 test('live delivery refusals keep their specific explanation',()=>{

@@ -811,7 +811,15 @@ fn watch_of(host: &host::View, card: bool) -> Watch {
 }
 /// The screen while the current song cannot play yet, or while there is none.
 fn waiting_card(host: &host::View) -> Card {
-    host.current.as_ref().map_or(Card::Empty, status_card)
+    status_or_empty(host.current.as_ref(), host)
+}
+fn status_or_empty(item: Option<&PlaylistItem>, host: &host::View) -> Card {
+    item.map_or_else(
+        || Card::Empty {
+            address: host.address.clone(),
+        },
+        status_card,
+    )
 }
 fn status_card(item: &PlaylistItem) -> Card {
     Card::Status {
@@ -834,8 +842,8 @@ fn status_card(item: &PlaylistItem) -> Card {
 fn card_now(card: &Card, upcoming: bool, host: &host::View) -> Card {
     let queue = &host.queue.upcoming;
     match card {
-        Card::Status { .. } if upcoming => queue.first().map_or(Card::Empty, status_card),
-        Card::Status { .. } | Card::Empty if !upcoming => waiting_card(host),
+        Card::Status { .. } if upcoming => status_or_empty(queue.first(), host),
+        Card::Status { .. } | Card::Empty { .. } if !upcoming => waiting_card(host),
         Card::Next { .. } => {
             let mut card = card.clone();
             if let Card::Next { next, later, .. } = &mut card {
@@ -1892,7 +1900,7 @@ impl Generator {
                 let (Some(next), true) = (next, behind != Behind::Waiting) else {
                     return Segment {
                         upcoming: advance,
-                        ..card(Some(next.map_or(Card::Empty, status_card)), Some(until_us))
+                        ..card(Some(status_or_empty(next, host)), Some(until_us))
                     };
                 };
                 over(Some(up_next(next, advance)), next, behind, Some(until_us))
@@ -1907,7 +1915,7 @@ impl Generator {
                 let stands = match next.filter(|next| next.cache_status == "ready") {
                     // The page stays at zero until the Host moves on.
                     Some(next) => over(announced.then(|| up_next(next, true)), next, behind, None),
-                    None => card(Some(next.map_or(Card::Empty, status_card)), None),
+                    None => card(Some(status_or_empty(next, host)), None),
                 };
                 Segment {
                     upcoming: true,

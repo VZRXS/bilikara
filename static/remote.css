@@ -119,7 +119,6 @@
   --remote-menu-trigger-bg: var(--chip-bg);
   --remote-menu-trigger-border: var(--top-control-border);
   --remote-menu-trigger-color: var(--ink);
-  --remote-slider-rest-bg: rgba(109, 98, 88, 0.22);
   --remote-slider-thumb-border: 2px solid rgba(255, 255, 255, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(255, 255, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 12px rgba(160, 68, 44, 0.24);
@@ -251,6 +250,7 @@ textarea::placeholder {
   border-radius: 24px;
   box-shadow: var(--shadow);
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   padding: 20px;
 }
 
@@ -400,6 +400,7 @@ h1 {
 }
 
 .remote-menu-toggle:active:not(:disabled) {
+  --press-tint: transparent;
   border-color: var(--remote-focus-border-color);
   background: var(--host-control-pressed-bg);
 }
@@ -440,7 +441,7 @@ h1 {
 
 .tool-status-indicator.is-failed {
   background: var(--status-failed-bg, rgba(177, 69, 69, 0.14));
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .tool-status-indicator.is-loading {
@@ -537,6 +538,10 @@ h1 {
   /* 16px as at the sides, with the 5px that the last field has around it. */
   padding-bottom: 11px;
 }
+/* Leaving is not part of the casting group above it. */
+#remote-menu-leave:not([hidden]) { position: relative; margin: 15px 0 8px; }
+.remote-menu-panel:is(:has(.remote-menu-settings-content:not(.hidden)), :where([data-legacy-has~="r17"])) > #remote-menu-leave { margin-bottom: 5px; }
+#remote-menu-leave::before { content: ""; position: absolute; inset: auto 0; top: -14px; height: 1px; background: var(--line); pointer-events: none; }
 .remote-menu-panel .remote-tooltip-bubble:not(.is-visible):not(.is-closing):not(:popover-open) { display: none; }
 .remote-menu-panel:is(:has(.remote-share-card.is-dual), :where([data-legacy-has~="r18"])) { width: min(390px, calc(100vw - 32px)); }
 .remote-menu-panel .remote-share-card {
@@ -554,8 +559,12 @@ h1 {
 .remote-share-card .remote-popover-url-link { min-width: 0; font-size: var(--text-caption); overflow-wrap: anywhere; }
 .remote-share-card .remote-access-entry[hidden] { display: none; }
 .remote-share-card .remote-access-entry p:not(.remote-access-copy-title):not(.remote-access-password) { margin: 0; font-size: var(--text-caption); line-height: var(--text-caption-line); }
-.remote-share-card.is-dual .remote-access-entry--local { padding-bottom: 0; }
-.remote-share-card.is-dual .remote-access-entry--public { padding-top: 0; border-top: 0; border-left: 1px solid var(--line); }
+.remote-share-card.is-dual .remote-access-entry--local { padding: 0 10px 0 0; }
+.remote-share-card.is-dual .remote-access-entry--public { padding: 0 0 0 10px; border-top: 0; border-left: 1px solid var(--line); }
+/* Two 160px codes and their separator need 408px. */
+@media (min-width: 381px) and (max-width: 407px) {
+  .remote-menu-panel .remote-share-card.is-dual .remote-access-qr { --qr-frame-padding: 9px; width: 146px; height: 146px; }
+}
 @media (max-width: 380px) {
   .remote-menu-panel .remote-share-card.is-dual { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .remote-share-card.is-dual .remote-access-entry { padding: 0; border: 0; justify-items: center; }
@@ -618,8 +627,8 @@ h1 {
 }
 
 .remote-reconnect-button[hidden] { display: none; }
-.remote-reconnect-button:disabled { cursor: wait; }
-#remote-issue-reconnect, #remote-issue-rescan { margin-inline-start: 6px; pointer-events: auto; }
+.remote-reconnect-button:disabled { cursor: progress; }
+#remote-issue-reconnect, #remote-issue-rescan { pointer-events: auto; }
 .internet-remote-join-card button[hidden] { display: none; }
 
 .remote-menu-section {
@@ -1254,7 +1263,7 @@ h1 {
 #current-cache-state.failed {
   background: transparent;
   padding: 0;
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 
@@ -1474,8 +1483,8 @@ h1 {
     linear-gradient(to right,
       var(--accent) 0,
       var(--accent) var(--range-fill-percent),
-      var(--remote-slider-rest-bg) var(--range-fill-percent),
-      var(--remote-slider-rest-bg) 100%);
+      var(--range-track-bg) var(--range-fill-percent),
+      var(--range-track-bg) 100%);
 }
 
 .remote-volume-slider::-webkit-slider-thumb {
@@ -1494,7 +1503,7 @@ h1 {
   height: 8px;
   border: none;
   border-radius: 999px;
-  background: var(--remote-slider-rest-bg);
+  background: var(--range-track-bg);
 }
 
 .remote-volume-slider::-moz-range-progress {
@@ -1945,7 +1954,7 @@ button[data-control-action="next-track"] {
 
 .audio-variant-button:disabled {
   opacity: 0.58;
-  cursor: wait;
+  cursor: progress;
 }
 
 .binding-sheet {
@@ -2059,12 +2068,12 @@ button[data-control-action="next-track"] {
 }
 .binding-sheet-head + :is(.binding-sheet-section, #gatcha-favlist-sheet-text) { margin-top: var(--panel-header-content-gap); }
 
-#gatcha-favlist-sheet .binding-sheet-section,
-.pool-config-sheet .binding-sheet-section {
+#gatcha-favlist-sheet .binding-sheet-section {
   flex: 1 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  margin-right: -4px;
   padding-right: 4px;
 }
 
@@ -2078,13 +2087,6 @@ button[data-control-action="next-track"] {
   flex: 0 0 auto;
 }
 
-.pool-config-section .pool-config-option-list {
-  max-height: clamp(130px, 22vh, 230px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-right: 4px;
-}
-
 .pool-config-list-head {
   display: flex;
   align-items: center;
@@ -2095,7 +2097,7 @@ button[data-control-action="next-track"] {
 .pool-config-list-head h3 {
   margin: 0;
   font-size: var(--text-help);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 #gatcha-pool-weight-slider {
@@ -2126,6 +2128,7 @@ button[data-control-action="next-track"] {
   color: var(--muted);
   font-size: var(--text-help);
   line-height: var(--text-help-line);
+  text-align: center;
 }
 
 .pool-config-head-actions {
@@ -2170,6 +2173,21 @@ button[data-control-action="next-track"] {
   transform: rotate(180deg);
 }
 
+.binding-accordion-value {
+  flex: 1 1 0;
+  min-width: 3.2em;
+  overflow: hidden;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.binding-accordion-value.is-empty {
+  color: var(--accent-text);
+}
+
 .binding-accordion-panel {
   max-height: clamp(140px, 24vh, 240px);
   overflow-y: auto;
@@ -2179,6 +2197,27 @@ button[data-control-action="next-track"] {
 
 .binding-accordion-panel.hidden {
   display: none;
+}
+
+/* On its side a phone has no height for two stacked lists: they shrank to
+   nothing and no track could be chosen. Put the two choices side by side. */
+@media (max-height: 480px) and (min-width: 560px) {
+  #binding-sheet .binding-sheet-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    column-gap: 12px;
+    width: min(760px, 100%);
+    max-height: calc(var(--legacy-vh, 1vh) * 100 - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 16px 20px;
+  }
+  #binding-sheet .binding-sheet-panel > :is(.binding-sheet-head, .binding-sheet-actions) { grid-column: 1 / -1; }
+  #binding-sheet .binding-sheet-handle { display: none; }
+  #binding-sheet .binding-accordion { grid-template-rows: auto minmax(0, 1fr); align-content: start; gap: 8px; margin-top: 10px; }
+  #binding-sheet .binding-accordion-toggle { padding: 9px 14px; }
+  #binding-sheet .binding-accordion-panel { max-height: none; }
+  #binding-sheet .binding-sheet-actions { margin-top: 10px; padding-top: 10px; }
 }
 
 .binding-option-list {
@@ -2258,6 +2297,9 @@ button[data-control-action="next-track"] {
   background: var(--input-bg);
   color: var(--muted);
 }
+
+/* A long name yields the width; the short label never breaks. */
+.remote-identity-summary > span { flex: none; white-space: nowrap; }
 
 .remote-identity-summary strong {
   min-width: 0;
@@ -2457,7 +2499,7 @@ select:disabled {
 }
 
 .message.error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .app-toast {
@@ -2466,9 +2508,16 @@ select:disabled {
 /* 12px above the 68px playback dock, whose song title stays readable. */
 :root .app-toast { bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 80px); }
 
+/* The sentence stays whole; its actions go below it when they do not fit beside. */
 .app-toast.has-reconnect-action {
   pointer-events: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
 }
+.app-toast.has-reconnect-action > #remote-toast-message { min-width: 0; text-wrap: balance; }
 
 .queue-state {
   display: inline-flex;
@@ -2581,7 +2630,7 @@ select:disabled {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-#duplicate-request-dialog, #cast-recovery-dialog {
+#duplicate-request-dialog, #cast-recovery-dialog, #history-export-dialog {
   position: fixed;
   box-sizing: border-box;
   inset: calc(var(--visible-top) + var(--remote-modal-inset-top))
@@ -2591,6 +2640,7 @@ select:disabled {
   width: min(440px, calc(var(--visible-width) - var(--remote-modal-inset-left) - var(--remote-modal-inset-right)));
   max-height: calc(var(--visible-height) - var(--remote-modal-inset-top) - var(--remote-modal-inset-bottom));
 }
+#history-export-dialog { width: min(560px, calc(var(--visible-width) - var(--remote-modal-inset-left) - var(--remote-modal-inset-right))); }
 #duplicate-request-dialog form { display: grid; min-width: 0; gap: var(--panel-header-content-gap); }
 #duplicate-request-message { margin: 0; overflow-wrap: anywhere; line-height: 1.5; }
 #cast-recovery-dialog .cast-recovery-body { display: grid; min-width: 0; gap: var(--panel-header-content-gap); }
@@ -2599,6 +2649,7 @@ select:disabled {
 .history-export-dialog::backdrop {
   background: var(--modal-backdrop-bg);
   backdrop-filter: blur(var(--modal-backdrop-blur));
+  -webkit-backdrop-filter: blur(var(--modal-backdrop-blur));
 }
 /* The help target reaches beyond the line of its label and ends at the fields
    above and below, 12px away. */
@@ -2963,7 +3014,7 @@ select:disabled {
 
 .remote-search-browser-view .search-results {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: var(--request-phone-song-columns);
   gap: var(--request-song-grid-gap);
   align-items: start;
   align-content: start;
@@ -3264,7 +3315,7 @@ select:disabled {
 
 
 .tag-browser-message.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 
@@ -3290,7 +3341,7 @@ select:disabled {
 
 .category-browser-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: var(--request-phone-song-columns);
   gap: var(--request-song-grid-gap);
   overflow: visible;
 }
@@ -3347,7 +3398,7 @@ select:disabled {
   max-width: calc(100% - 18px);
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(255, 250, 244, 0.78);
+  background: rgba(255, 250, 244, 0.9);
   font-weight: 700;
   text-align: center;
   overflow: hidden;
@@ -3377,19 +3428,15 @@ select:disabled {
   scrollbar-width: none;
 }
 
-.category-browser-tabs > .tag-browser-back {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-
 .category-browser-tabs::-webkit-scrollbar {
   display: none;
 }
 
 
+/* A long category name widens its own cover instead of losing its end. */
 .category-browser-tab {
-  flex: 0 0 112px;
+  flex: 0 0 auto;
+  min-width: 112px;
   height: var(--category-browser-tab-height);
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.72);
@@ -3397,7 +3444,8 @@ select:disabled {
 
 
 .category-browser-tab-name {
-  max-width: calc(100% - 10px);
+  max-width: none;
+  margin: 0 5px;
   padding: 4px 7px;
   font-size: var(--text-caption);
   line-height: var(--text-caption-line);
@@ -3411,7 +3459,7 @@ select:disabled {
 
 
 .category-browser-tab.active .category-browser-tab-name {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 
@@ -3438,7 +3486,7 @@ select:disabled {
 }
 
 .gatcha-message.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 #gatcha-candidate-title {
@@ -3627,6 +3675,9 @@ select:disabled {
     gap: 2px;
   }
 
+  /* "Reset" can need its whole quarter of a 320px phone; the label is centered in it without insets. */
+  #remote-av-sync-panel .remote-reset-button { padding-inline: 0; }
+
   #remote-av-sync-panel .remote-input-wrap {
     grid-column: 2 / 4;
     width: 100%;
@@ -3787,8 +3838,13 @@ body.remote-identity-modal-open {
 .internet-remote-join-card .primary-button {
   height: var(--remote-form-control-height);
   min-height: var(--remote-form-control-height);
-  padding-block: 0;
+  padding: 0 8px;
   border-radius: var(--remote-form-control-radius);
+}
+
+/* Its outline (Dark, Blue) must not take room from the primary label. */
+.remote-identity-actions .ghost-button {
+  padding: 0 7px;
 }
 
 .remote-identity-actions .primary-button:only-child,
@@ -3801,10 +3857,34 @@ body.remote-identity-modal-open {
 }
 
 .android-room-actions {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, auto);
 }
-.android-room-actions .primary-button {
+/* A browser offers only Rescan here; it takes the row like Connect above it. */
+.android-room-actions > :is(.primary-button, .ghost-button:nth-child(2):last-child) {
   grid-column: 1 / -1;
+}
+.internet-remote-join-overlay[data-dead-end] .remote-identity-form > input,
+.internet-remote-join-overlay[data-dead-end] .remote-identity-description,
+.internet-remote-join-overlay[data-dead-end] button[type="submit"] { display: none; }
+.internet-remote-join-overlay[data-dead-end] .remote-identity-form { margin-top: var(--panel-header-content-gap); }
+.internet-remote-join-overlay[data-dead-end] .android-room-actions > .ghost-button:nth-child(2) {
+  grid-column: 1 / -1;
+  border-color: transparent;
+  background: var(--primary-action-bg);
+  color: var(--primary-action-color);
+}
+/* On its side a phone cannot stack the form: with an error, Rescan was cut. */
+@media (max-height: 480px) and (min-width: 560px) {
+  .internet-remote-join-card .remote-identity-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .internet-remote-join-card .remote-identity-form > :is([data-room-error], .remote-identity-actions) { grid-column: 1 / -1; }
+  .android-room-actions { grid-template-columns: minmax(0, 1fr); grid-auto-columns: auto; grid-auto-flow: column; }
+  .android-room-actions > :is(.primary-button, .ghost-button:nth-child(2):last-child) { grid-column: auto; }
+  .internet-remote-join-overlay[data-dead-end] .android-room-actions > .ghost-button:nth-child(2) { grid-column: auto; }
+  .android-room-actions > .ghost-button { padding: 0 20px; }
+}
+.internet-remote-join-card [data-room-error] { margin: 0; font-size: var(--text-help); line-height: var(--text-help-line); color: var(--danger-text, var(--red)); }
+.internet-remote-join-card .remote-identity-description[hidden] + .remote-identity-form {
+  margin-top: var(--panel-header-content-gap);
 }
 
 .rating-modal-backdrop {
@@ -4119,6 +4199,9 @@ body.remote-identity-modal-open {
 }
 
 /* Remote playback dock and responsive bottom sheet */
+/* Keyboard focus and revealed controls stop above the dock, not behind it. */
+html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 0px))); }
+
 .remote-shell.has-playback-dock {
   padding-bottom: calc(96px + max(12px, env(safe-area-inset-bottom, 0px)));
 }
@@ -4131,7 +4214,8 @@ body.remote-identity-modal-open {
   bottom: max(12px, env(safe-area-inset-bottom, 0px));
   left: calc(12px + env(safe-area-inset-left, 0px));
   width: auto;
-  max-width: 720px;
+  /* As wide as the cards above it: the side insets and the limit follow .remote-shell. */
+  max-width: 688px;
   height: 68px;
   margin-inline: auto;
   padding: 0;
@@ -4140,14 +4224,21 @@ body.remote-identity-modal-open {
   border-radius: 18px;
   background: var(--playback-dock-bg);
   backdrop-filter: blur(var(--modal-surface-blur));
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
   color: var(--ink);
-  --dock-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
-  box-shadow: var(--dock-shadow);
+  --rest-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
+  box-shadow: var(--rest-shadow);
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
+}
+
+@media (min-width: 521px) {
+  .playback-dock {
+    right: calc(16px + env(safe-area-inset-right, 0px));
+    left: calc(16px + env(safe-area-inset-left, 0px));
+  }
 }
 
 .playback-dock.hidden {
@@ -4157,7 +4248,7 @@ body.remote-identity-modal-open {
 :root[data-ui-client="remote"] .playback-dock:focus-visible {
   outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--rest-shadow);
 }
 
 
@@ -4226,6 +4317,11 @@ body.remote-identity-modal-open {
   border-radius: 9px;
   background: var(--playback-dock-bg);
 }
+
+/* Without a song there is no 16:9 picture: the mark keeps a square, and the
+   sentence gets the width the empty cover would have taken. */
+.playback-dock.is-idle .playback-dock-content { grid-template-columns: 46px minmax(0, 1fr); }
+.playback-dock.is-idle .playback-dock-cover { width: 46px; }
 
 .playback-dock-copy,
 .playback-dock-title,
@@ -4746,6 +4842,7 @@ body.remote-identity-modal-open {
   line-height: var(--text-help-line);
   overflow-wrap: anywhere;
 }
+.playback-sheet-output-notice.is-error { color: var(--danger-text, var(--red)); }
 .playback-sheet-output-notice[hidden] { display: none; }
 
 .playback-sheet-settings-card {
@@ -4867,7 +4964,7 @@ body.remote-identity-modal-open {
   pointer-events: auto;
   cursor: pointer;
 }
-.ear-monitor-switch input:disabled { cursor: default; }
+.ear-monitor-switch input:disabled { cursor: not-allowed; }
 .ear-monitor-switch input:disabled + .cache-preview-switch { opacity: .55; }
 
 #remote-ear-monitor select {
@@ -4883,12 +4980,16 @@ body.remote-identity-modal-open {
 
 #remote-ear-monitor .ear-monitor-lead-wrap {
   width: 100%;
+  gap: 4px;
   border-radius: 999px;
 }
 
+/* The value sits beside its unit, as in the A/V delay and key fields above. */
 #remote-ear-monitor .ear-monitor-lead-wrap input {
   flex: 1;
   width: 0;
+  margin: 0;
+  padding: 0;
 }
 
 .ear-monitor-status {
@@ -4902,7 +5003,7 @@ body.remote-identity-modal-open {
 
 #ear-monitor-error {
   padding-bottom: 13px;
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .playback-sheet .remote-info-button {
@@ -5429,7 +5530,6 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(56, 189, 248, 0.18);
   --dark-active-border-color: rgba(56, 189, 248, 0.4);
   --remote-focus-border-color: rgba(56, 189, 248, 0.5);
-  --remote-slider-rest-bg: rgba(148, 202, 233, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(224, 247, 255, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(224, 247, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 16px rgba(56, 189, 248, 0.2);
@@ -5545,7 +5645,6 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(0, 210, 255, 0.18);
   --dark-active-border-color: rgba(0, 210, 255, 0.4);
   --remote-focus-border-color: rgba(0, 210, 255, 0.5);
-  --remote-slider-rest-bg: rgba(255, 255, 255, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(240, 244, 248, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(240, 244, 248, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 16px rgba(0, 210, 255, 0.2);
@@ -5630,12 +5729,16 @@ html.remote-modal-scroll-locked {
 
 :root[data-theme="dark"] .category-browser-card-name,
 :root[data-theme="dark"] .category-browser-tab-name {
-  background: rgba(22, 19, 17, 0.52);
+  background: rgba(22, 19, 17, 0.78);
+}
+
+:root[data-theme="dark"] .category-browser-tab.active .category-browser-tab-name {
+  background: rgba(22, 19, 17, 0.92);
 }
 
 :root[data-theme="blue"] .category-browser-card-name,
 :root[data-theme="blue"] .category-browser-tab-name {
-  background: rgba(5, 8, 16, 0.52);
+  background: rgba(5, 8, 16, 0.78);
 }
 
 /* Dark theme active surface fixes. */
@@ -5652,7 +5755,7 @@ html.remote-modal-scroll-locked {
 }
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .category-browser-tab.active .category-browser-tab-name {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* Dark theme shared form polish. */
@@ -5772,7 +5875,7 @@ html.remote-modal-scroll-locked {
   --action-focus-outline: none;
 }
 :root[data-remote-input-modality="pointer"] .playback-dock:focus {
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--rest-shadow);
 }
 
 /* Disabled and busy controls transform neutralization */
@@ -5826,7 +5929,7 @@ html[data-remote-transport="internet-pending"] body {
 
 .gatcha-login-notice {
   margin: 0;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
 }
 .gatcha-login-notice[hidden] { display: none; }
@@ -5979,4 +6082,45 @@ button:active { transform: none !important; }
   html .playback-sheet-panel:not(.has-scrollable-body) { touch-action: none; }
   html .remote-request-tabs-viewport,
   html .audio-variant-popover.is-scrollable { touch-action: manipulation; }
+}
+
+/* A landscape tablet, or a phone held sideways, shows what is waiting beside
+   what is being requested. Reading and tab order stay request, queue, lucky
+   pick. */
+@media (min-width: 900px), (min-width: 730px) and (max-height: 480px) {
+  .remote-shell {
+    width: min(1180px, 100%);
+    grid-template-columns: minmax(0, 5fr) minmax(360px, 4fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    align-items: start;
+  }
+  .remote-shell > .remote-header { grid-column: 1 / -1; }
+  .remote-shell > .request-panel { grid-area: 2 / 1; }
+  .remote-shell > .gatcha-panel { grid-area: 3 / 1; }
+  .remote-shell > .queue-panel { grid-area: 2 / 2 / span 2; }
+  .playback-dock { max-width: 1148px; }
+}
+/* Sideways a phone has almost no height: equal columns and a one-line dock. */
+@media (min-width: 730px) and (max-height: 480px) {
+  .remote-shell { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: max(10px, env(safe-area-inset-top)); }
+  .remote-shell > .panel { padding: 14px; }
+  .remote-shell.has-playback-dock { padding-bottom: calc(64px + max(8px, env(safe-area-inset-bottom, 0px))); }
+  html { scroll-padding-bottom: calc(60px + max(8px, env(safe-area-inset-bottom, 0px))); }
+  :root .app-toast { bottom: calc(max(8px, env(safe-area-inset-bottom, 0px)) + 60px); }
+  .playback-dock, .playback-sheet-dock-ghost { height: 48px; }
+  .playback-dock { bottom: max(8px, env(safe-area-inset-bottom, 0px)); border-radius: 14px; }
+  .playback-dock-content { grid-template-columns: 64px minmax(0, 1fr); padding: 5px 14px 5px 6px; }
+  .playback-dock-cover { width: 64px; height: 36px; border-radius: 8px; }
+  .playback-dock.is-idle .playback-dock-content { grid-template-columns: 36px minmax(0, 1fr); }
+  .playback-dock.is-idle .playback-dock-cover { width: 36px; }
+  .playback-dock-copy { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+  .playback-dock-requester { display: grid; }
+  /* The link and its two actions share a line where they fit, above the dock. */
+  #request-form { display: flex; flex-wrap: wrap; }
+  #request-form > .requester-row { flex: 1 0 100%; }
+  #request-form > #url-input { flex: 1 1 150px; width: auto; text-overflow: ellipsis; }
+  #request-form > .request-action-row { flex: 0 1 auto; grid-template-columns: auto auto; }
+  #request-form .request-action-row > button { padding-inline: 14px; }
+  /* Half the width is a phone's upright width: English source actions wrap as they do there. */
+  :root[data-ui-client="remote"]:lang(en) .source-uid-form > button { padding: 2px 8px; line-height: 18px; white-space: normal; }
 }

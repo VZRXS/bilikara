@@ -130,6 +130,8 @@ pub(in crate::native_host::cast_session) struct View {
     /// The same for the song after it, whose first picture stands behind its
     /// announcement.
     next_leases: Option<Arc<Leases>>,
+    /// Where phones on this network open the Remote.
+    pub address: Option<String>,
 }
 impl View {
     /// The cached files of the current song. They stay on disk with the lease.
@@ -258,7 +260,10 @@ impl Inner {
             let next = self.pin(app, queue.upcoming.first(), next);
             (leases, next.and_then(Result::ok))
         };
-        let cast = &app.native().cast;
+        let native = app.native();
+        let address = native.remote_access["lan_urls"][0].as_str();
+        let address = address.map(str::to_owned);
+        let cast = &native.cast;
         if (cast.operation, cast.generation) != self.identity {
             return Err(ApiError::new(409, "cancelled", "Cast output replaced"));
         }
@@ -274,6 +279,7 @@ impl Inner {
             audio: facts.map(|facts| (facts, cast.offset_mode)),
             leases,
             next_leases,
+            address,
         })
     }
 

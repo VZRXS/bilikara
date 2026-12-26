@@ -317,13 +317,28 @@ async function scanLanHost(page, target = 'http://192.168.55.2:8765/remote') {
 test('Android scans a public invitation without exposing the join credential in the confirmation', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{platformBridge:true});
   const room='https://rtc.kevinx96.icu/remote.html#room='+'R'.repeat(27)+'&join='+'J'.repeat(43)+'&expires='+(Date.now()+60000);
+  await page.evaluate(()=>setLanguage('en'));
   await page.locator('#android-remote-switch').click();
+  // Title, text and scanner stay apart even when the translated title wraps.
+  const sheet=()=>page.evaluate(()=>{
+    const box=id=>{const node=document.getElementById('android-remote-'+id);return node.hidden||!node.textContent&&id==='status'?null:node.getBoundingClientRect();};
+    return {title:document.getElementById('android-remote-title').textContent, expected:[t('remoteMode.scan'),t('remoteMode.enter')],
+      gaps:[['title','scanner'],['title','confirmation'],['confirmation','status'],['status','enter']].map(([a,b])=>box(a)&&box(b)?box(b).top-box(a).bottom:null)};
+  });
+  const scanning=await sheet();
+  assert.equal(scanning.title,scanning.expected[0]);
+  assert.ok(scanning.gaps[0]>=12,JSON.stringify(scanning));
   await scanLanHost(page,room);
   await page.locator('#android-remote-enter').waitFor({state:'visible'});
+  const confirming=await sheet();
+  assert.equal(confirming.title,confirming.expected[1],'the confirmation step names the switch, not the scan');
+  assert.ok(confirming.gaps[1]>=12&&confirming.gaps[2]>=8&&confirming.gaps[3]>=12,JSON.stringify(confirming));
   assert.equal(await page.locator('#android-remote-status').innerText(),'https://rtc.kevinx96.icu');
   await page.evaluate(()=>{BilikaraInternetRemoteHost.ownsInvitation=()=>true;});
   await page.locator('#android-remote-enter').click();
   await page.waitForFunction(()=>document.querySelector('#android-remote-status').dataset.i18n==='remoteMode.self');
+  assert.equal(await page.evaluate(()=>{const probe=document.body.appendChild(document.createElement('i'));probe.style.color='var(--danger-text)';
+    const same=getComputedStyle(probe).color===getComputedStyle(document.getElementById('android-remote-status')).color;probe.remove();return same;}),true,'a refusal reads as an error');
   assert.deepEqual(await page.evaluate(()=>modeActions),[]);
   await page.evaluate(()=>{BilikaraInternetRemoteHost.ownsInvitation=()=>false;});
   await page.locator('#android-remote-enter').click();
@@ -438,6 +453,18 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
   assert.deepEqual(await page.evaluate(()=>modeActions),[
     ['/api/player/control','pause'],['/api/cast/disconnect'],['stopRoom'],['enter-remote-mode',target,'song']
   ]);
+});
+
+test('Back ends selecting users before it leaves the page', {timeout:60000,skip:!nativePhoneAvailable}, async t => {
+  const {page} = await open(t,chromium);
+  await go(page,'users');
+  await page.locator('[data-mode="select"]').click();
+  await page.locator('#session-user-list .session-user-badge').click();
+  const selecting = () => page.evaluate(()=>[state.sessionUserEditor.mode,state.sessionUserEditor.selected.size]);
+  assert.deepEqual(await selecting(),['select',1]);
+  assert.equal(await page.evaluate(()=>window.bilikaraHostBack()),true,'Back is taken by the selection');
+  assert.deepEqual(await selecting(),['',0]);
+  assert.equal(await page.evaluate(()=>window.bilikaraHostBack()),false,'the next one leaves the page');
 });
 
 test('an outstanding receiver receipt survives reload and needs explicit risk confirmation', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
@@ -670,6 +697,8 @@ test('Android LAN Remote WebView exports history only through the App save bridg
   await page.locator('#history-view-button').evaluate(button => button.click());
   const exportButton = page.locator('#history-export-button');
   await exportButton.waitFor({state:'visible'});
+  // An empty range offers no file to save.
+  await page.evaluate(()=>{BilikaraExportDownload.exportPreviewModel=()=>({count:1,titles:['曲']});});
   await exportButton.click();
   await page.locator('#history-export-dialog').waitFor({state:'visible'});
   const csv = page.locator('#history-export-csv-button'), image = page.locator('#history-export-image-button');
@@ -1020,6 +1049,13 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
     return {border:parseFloat(s.borderTopWidth),bg:s.backgroundColor,right:link.left>=image.right,
       aligned:Math.abs(message.left-link.left)<1,below:link.top>=message.bottom};
   });assert.deepEqual(login,{border:0,bg:'rgba(0, 0, 0, 0)',right:true,aligned:true,below:true});
+  // A label tap only focuses a select: the 34px pill needs its own 44px target.
+  const selectReach=selector=>page.locator(selector).evaluate(select=>{
+    select.scrollIntoView({block:'center'});
+    const {left,top,width}=select.parentElement.getBoundingClientRect(),x=left+width/2,pill=select.parentElement.offsetHeight;
+    return pill===34&&[-4,pill+3].every(dy=>document.elementFromPoint(x,top+dy)===select);
+  });
+  for(const selector of ['#cache-quality-select','#default-audio-track'])assert.equal(await selectReach(selector),true,selector);
   for(const width of [320,393])for(const language of ['zh','en','ja']){
     await page.setViewportSize({width,height:736});await page.evaluate(language=>setLanguage(language),language);
     const bounds=await page.locator('.bbdown-login-qr').evaluate(n=>{
@@ -1046,6 +1082,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Android My keeps it
         separate:labels.every((r,i)=>stacked?r.right<=controls[i].left:r.bottom<=controls[i].top),targets:[a,b].every(r=>r.height>=44),overflow:row.scrollWidth>row.clientWidth+1};
     });
     assert.deepEqual(source,{aligned:true,separate:true,targets:true,overflow:false},JSON.stringify({width,language,source}));
+    assert.equal(await selectReach('#cache-download-source-select'),true,JSON.stringify({width,language}));
     await page.locator('#android-settings-back').click();await settle(page);
   }
   await page.setViewportSize({width:393,height:736});await page.evaluate(()=>setLanguage('zh'));
@@ -1107,7 +1144,7 @@ test('phone and landscape Users keep the form, add action and badges together wi
       const g=await page.evaluate(sync=>{
         state.data.user_sync={...(state.data.user_sync||{}),enabled:sync!=='off',status:sync==='off'?'unconfigured':'ready',generation:1,singer_capacity_reached:sync==='capacity'};
         window.BilikaraUserSync.sync();
-        const box=s=>{const n=document.querySelector(s);if(!n||!n.getClientRects().length)return null;const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
+        const box=s=>{const n=document.querySelector(s);if(!n||!n.getClientRects().length)return null;const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height};};
         return {layout:document.documentElement.dataset.hostLayout,panel:box('#session-users-panel'),roster:box('#user-sync-roster'),capacity:box('#user-sync-roster-capacity'),
           form:box('#session-user-form'),input:box('#session-user-input'),add:box('#session-user-form button'),badge:box('.session-user-badge'),tools:box('.session-user-tools')};
       },sync);
@@ -1116,7 +1153,7 @@ test('phone and landscape Users keep the form, add action and badges together wi
       if(viewport.width<1000){
         assert.equal(g.layout,'portrait',label);
         assert.ok(Math.abs((g.roster||g.form).top-g.panel.top)<=1,'the first visible control starts the unframed page: '+label);
-        assert.ok(g.add.top-g.input.bottom>=8&&g.add.top-g.input.bottom<=12,'the add action follows its field: '+label);
+        assert.ok(Math.abs(g.add.top-g.input.top)<1&&g.add.left-g.input.right>=8,'the phone form keeps its field and action on one row: '+label);
       }else assert.ok(Math.abs(g.add.top-g.input.top)<1,'the wide form keeps its field and action on one row: '+label);
       assert.ok(g.form.height<=g.add.bottom-g.input.top+1,'the form owns no spare height: '+label);
       assert.ok(g.badge.top-g.add.bottom>=8&&g.badge.top-g.add.bottom<=24,'the badges follow the form: '+label);
@@ -1793,7 +1830,8 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
                       kind==='session.resume'?{name:'Singer'}:
                       kind==='session.set_identity'?{name:body.name}:{connection_id:'fixture-connection'};
                     if(kind==='ktv.presence') presences.push(body);
-                      const acknowledge=()=>wire.send(channel,{type:'response',request_id:id,accepted:true,data});
+                      const refusal=kind==='session.set_identity' && window.identityRefusal;
+                      const acknowledge=()=>wire.send(channel,{type:'response',request_id:id,...refusal?{accepted:false,error:refusal}:{accepted:true,data}});
                       if(kind==='ktv.presence' && body.leaving) window.acknowledgeDeparture=acknowledge;
                       else acknowledge();
                   }
@@ -1963,6 +2001,18 @@ test('public Remote explains a live session change and forgets the room on expli
     await form.waitFor({state:'hidden'});
   };
   const key = 'bilikara.internetRemote.room.' + room;
+  // The Host words a refusal in Chinese; the form gives it in the language of the page.
+  await page.evaluate(() => { window.identityRefusal = '请先在 Host 选择继续上一场或开启新一场'; });
+  await form.locator('[name=identity]').fill('Singer');
+  await password.fill('room-password');
+  await form.locator('[type=submit]').click();
+  const refused = form.locator('[data-room-error]');
+  await refused.waitFor({state:'visible'});
+  for (const lang of ['en', 'ja', 'zh']) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    assert.equal(await refused.innerText(), await page.evaluate(() => t('hostError.sessionChoicePending')), lang);
+  }
+  await page.evaluate(() => { window.identityRefusal = ''; });
   await join();
   await page.evaluate(() => sendRoomState({state_revision:2,session_generation:2,playlist:[]}));
   await form.waitFor({state:'visible'});
@@ -2025,6 +2075,74 @@ async function failedRoomForm(page, entry) {
   await button.waitFor({state:'visible'});
   return {form, button};
 }
+
+test('an expired room hands the keyboard to the new scan, the one action left', async t => {
+  for (const browserOnly of [true, false]) {
+    const {page, entry} = await hostedRoomPage(t, '/remote.html', 200, browserOnly);
+    await page.goto(entry);
+    const form = page.locator('.internet-remote-join-overlay form');
+    await form.locator('[name=identity]').fill('Singer');
+    await page.evaluate(() => { window.WebSocket = class extends EventTarget {
+      static OPEN = 1;
+      constructor() { super(); this.readyState = 1; queueMicrotask(() => { this.dispatchEvent(new Event('open')); this.close(4003); }); }
+      send() {}
+      close(code) { this.readyState = 3; this.dispatchEvent(new CloseEvent('close', {code})); }
+    }; });
+    await form.locator('[name=password]').fill('room-password');
+    await page.keyboard.press('Enter');
+    await page.locator('.internet-remote-join-overlay[data-dead-end]').waitFor();
+    await page.waitForTimeout(100); // the focus of a field that is gone is dropped with the next frame
+    const seen = await page.evaluate(() => ({focus: document.activeElement.textContent.trim(), scan: t('remoteMode.rescan'),
+      fields: [...document.querySelectorAll('.internet-remote-join-overlay :is(input, [type=submit])')].filter(node => node.checkVisibility()).length}));
+    assert.deepEqual(seen, {focus: seen.scan, scan: seen.scan, fields: 0}, browserOnly ? 'browser' : 'app');
+  }
+});
+
+test('the public join form states a failure once, in readable red, with whole action labels', async t => {
+  for (const browserOnly of [true, false]) {
+    const {page, entry} = await hostedRoomPage(t, '/remote.html', 200, browserOnly);
+    await page.goto(entry);
+    const form = page.locator('.internet-remote-join-overlay form');
+    await form.locator('[name=identity]').fill('Singer');
+    await form.locator('[name=password]').fill('wrong-password');
+    await form.locator('[type=submit]').click();
+    await form.locator('[data-room-error]').waitFor({state: 'visible'});
+    await settledAnimations(page.locator('.internet-remote-join-card'));
+    for (const theme of ['light', 'dark', 'blue']) for (const language of ['zh', 'en', 'ja']) {
+      const view = await page.evaluate(([theme, language]) => {
+        setLanguage(language); document.documentElement.dataset.theme = theme;
+        const form = document.querySelector('.internet-remote-join-overlay form'), box = node => node.getBoundingClientRect();
+        const lines = node => { const range = document.createRange(); range.selectNodeContents(node); return new Set([...range.getClientRects()].map(r => Math.round(r.top))).size; };
+        const luminance = color => color.map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+          .reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
+        const surface = getComputedStyle(document.documentElement).getPropertyValue('--modal-surface-rgb').split(',').map(Number);
+        const error = form.querySelector('[data-room-error]');
+        const pair = [luminance(getComputedStyle(error).color.match(/[\d.]+/g).slice(0, 3).map(Number)), luminance(surface)].sort((a, b) => b - a);
+        const actions = [...form.querySelectorAll('.remote-identity-actions button')].filter(button => button.getClientRects().length);
+        const rows = [...new Set(actions.map(button => box(button).top))].map(top => actions.filter(button => box(button).top === top));
+        return {contrast: (pair[0] + .05) / (pair[1] + .05), toast: !document.getElementById('app-toast').classList.contains('hidden'),
+          title: box(form).top - box(form.parentElement.querySelector('h2')).bottom, lines: actions.map(lines),
+          filled: rows.every(row => Math.abs(box(row[0]).left - box(form).left) < 1 && Math.abs(box(row.at(-1)).right - box(form).right) < 1), count: actions.length};
+      }, [theme, language]);
+      const label = `${browserOnly ? 'browser' : 'app'} ${theme} ${language}: ${JSON.stringify(view)}`;
+      assert.ok(view.contrast >= 4.5 && !view.toast && view.filled && view.title >= 12, label);
+      assert.deepEqual(view.lines, Array(browserOnly ? 2 : 3).fill(1), label);
+    }
+    for (const viewport of [{width: 667, height: 375}, {width: 740, height: 360}]) for (const language of ['zh', 'en', 'ja']) {
+      await page.setViewportSize(viewport);
+      const view = await page.evaluate(language => {
+        setLanguage(language);
+        const card = document.querySelector('.internet-remote-join-card'), error = card.querySelector('[data-room-error]');
+        error.textContent = t('internetRemote.transportTimeout');
+        const box = card.getBoundingClientRect(), actions = [...card.querySelectorAll('.remote-identity-actions button')].filter(n => n.getClientRects().length);
+        return {inside: box.top >= 0 && box.bottom <= innerHeight, hidden: card.scrollHeight - card.clientHeight,
+          cut: actions.filter(n => n.scrollWidth > n.clientWidth).length, rows: new Set(actions.map(n => Math.round(n.getBoundingClientRect().top))).size};
+      }, language);
+      assert.deepEqual(view, {inside: true, hidden: 0, cut: 0, rows: 1}, `${browserOnly ? 'browser' : 'app'} ${viewport.width}x${viewport.height} ${language}`);
+    }
+    assert.equal(await form.isVisible(), true);
+  }
+});
 const trackCameraStreams = page => page.addInitScript(() => {
   window.cameraStreams = [];
   const devices = navigator.mediaDevices;
@@ -3284,6 +3402,132 @@ test('Android Remote switch actions and My output group order', {timeout:90000,s
   assert.deepEqual(order,['android-settings-slot','android-account-slot','android-open-settings'],
     'My keeps runtime/account content before its single-row Settings entry');
 });
+test('Every automatic volume action keeps its label on one line inside its own button',{timeout:90000,skip:!nativePhoneAvailable},async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:360,height:740},platform:'android'});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+  const context={item_incarnation_id:'a',artifact_set_id:'b',selected_audio_variant_id:'c',intent_revision:1,calibration_revision:1};
+  const show=(language,patch)=>page.evaluate(async([language,patch,context])=>{
+    setLanguage(language);
+    state.data.automatic_volume={enabled:true,calibrated:true,scanner_available:true,scanner_probe_available:false,scanner_verifying:false,analysis_epoch:1,
+      manual_override:false,reference_reason:'',can_reference:false,can_resume:false,host_controls:true,context,...patch};
+    BilikaraVolumeControl.refreshAutomatic(document.getElementById('volume-slider'));
+    if(!document.querySelector('.volume-adjust-popover[open]'))document.getElementById('volume-value').click();
+    await Promise.allSettled(document.querySelector('.volume-adjust-popover').getAnimations().map(a=>a.finished));
+    const section=document.querySelector('.volume-adjust-popover .automatic-volume-section'),width=section.clientWidth;
+    return {status:section.querySelector('[data-auto-status]').textContent,buttons:[...section.querySelectorAll(':scope > button')].filter(b=>!b.hidden).map(b=>{
+      const range=document.createRange();range.selectNodeContents(b);const text=range.getBoundingClientRect(),box=b.getBoundingClientRect();
+      return {text:b.textContent,lines:new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size,inside:text.left>=box.left+7&&text.right<=box.right-7,full:Math.abs(box.width-width)<1};})};
+  },[language,patch,context]);
+  for(const language of ['zh','en','ja'])for(const [patch,count] of [
+    [{status:'analyzing',reference_reason:'analyzing'},2],[{status:'manual',manual_override:true,can_reference:true,can_resume:true},2],
+    [{enabled:false,calibrated:false,status:'analyzing',scanner_verifying:true,reference_reason:'off'},1]]){
+    const {status,buttons}=await show(language,patch);
+    assert.equal(buttons.length,count,JSON.stringify({language,patch,buttons}));
+    for(const b of buttons)assert.deepEqual({lines:b.lines,inside:b.inside,full:b.full},{lines:1,inside:true,full:true},JSON.stringify({language,b}));
+    // With a reference already set, a new song under analysis does not ask for one.
+    if(patch.status==='analyzing')assert.equal(status,await page.evaluate(()=>t('automaticVolume.status.analyzing')),language);
+  }
+});
+test('A row menu goes from one line straight to two whole rows as the phone narrows',{timeout:90000,skip:!nativePhoneAvailable},async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:430,height:800},platform:'android'});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};
+    state.data.playlist=['ready','ready'].map((cache_status,i)=>({id:`row-${i}`,item_incarnation_id:`row-${i}`,display_title:`排队歌曲 ${i}`,requester_name:'Leo',cache_status}));
+    render();activateHostWorkspace('queue');});
+  // Labels are rarely whole pixels wide: 0.3px more than the rounded line must not push the last action down.
+  await page.addStyleTag({content:'.song-actions.menu-content [data-action="play-now"]{flex:0 0 75.3px!important;padding:0!important}.song-actions.menu-content [data-action="move-next"]{flex:0 0 80px!important;padding:0!important}'});
+  await settle(page);await page.locator('.song-item .menu-toggle').first().click();
+  const menu=page.locator('.song-actions.menu-content:not(.hidden)');await menu.waitFor();
+  const seen=[];
+  for(let width=430;width>=380;width--){
+    await page.setViewportSize({width,height:800});
+    seen.push([width,await menu.evaluate(async n=>{
+      for(let i=0;i<3;i++)await new Promise(requestAnimationFrame);
+      const rows=new Map();for(const b of n.children)rows.set(b.offsetTop,(rows.get(b.offsetTop)||0)+1);return [...rows.values()].join('+');
+    })]);
+  }
+  assert.equal(seen[0][1],'5',JSON.stringify(seen));assert.equal(seen.at(-1)[1],'2+3',JSON.stringify(seen));
+  assert.deepEqual(seen.filter(([,rows])=>!['5','2+3'].includes(rows)),[],'no action stands alone');
+  // A wide font leaves no row for both labels and removal: the first label joins the ordering pair, never a third row.
+  await page.addStyleTag({content:'.song-actions.menu-content [data-action="play-now"]{flex-basis:96px!important}.song-actions.menu-content [data-action="move-next"]{flex-basis:104px!important}'});
+  const wide=[];
+  for(let width=430;width>=320;width-=10){
+    await page.setViewportSize({width,height:800});
+    wide.push([width,await menu.evaluate(async n=>{
+      for(let i=0;i<3;i++)await new Promise(requestAnimationFrame);
+      const rows=new Map(),box=n.getBoundingClientRect();for(const b of n.children)rows.set(b.offsetTop,(rows.get(b.offsetTop)||0)+1);
+      return [[...rows.values()].join('+'),box.left>=0&&box.right<=innerWidth&&n.scrollWidth<=n.clientWidth];
+    })]);
+  }
+  assert.equal(wide.at(-1)[1][0],'3+2',JSON.stringify(wide));
+  assert.deepEqual(wide.filter(([,[rows,inside]])=>!inside||!['5','2+3','3+2'].includes(rows)),[],'wide labels still take two rows');
+});
+for(const [platform,viewport] of [['android',{width:800,height:1280}],['ios',{width:744,height:1133}]])
+test(`a one-column tablet queue shows covers and a phone or two-column list keeps the title width, ${platform}`,{timeout:60000,skip:!nativePhoneAvailable},async t=>{
+  const {page}=await open(t,chromium,{viewport,platform});
+  await page.evaluate(()=>{
+    state.eventSource?.close();fetchState=async()=>{};
+    const song=(id,display_title)=>({id,item_incarnation_id:id,display_title,requester_name:'Leo',cache_status:'ready'});
+    state.data.current_item=song('now','现在这首');state.data.playlist=[song('a','短歌名'),song('b','一首名字很长很长的歌'.repeat(6))];
+    render();activateHostWorkspace('queue');
+  });
+  const layout=()=>page.evaluate(()=>[document.getElementById('queue-current'),...document.querySelectorAll('.song-item')].map(row=>{
+    const box=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+    const cover=row.querySelector('.song-cover,.queue-current-cover'),title=row.querySelector('.song-title,.queue-current-title');
+    return {row:box(row),cover:cover.checkVisibility()?box(cover):null,title:box(title)};
+  }));
+  await settle(page);
+  const rows=await layout();
+  assert.equal(rows.length,3);
+  for(const {row,cover,title} of rows){
+    assert.ok(cover,JSON.stringify(rows));
+    assert.ok(Math.abs(cover.width-96)<1&&Math.abs(cover.height-54)<1,JSON.stringify(cover));
+    assert.ok(cover.top>=row.top&&cover.bottom<=row.bottom&&cover.right<=title.left,JSON.stringify({row,cover,title}));
+    assert.ok(Math.abs(cover.left-rows[1].cover.left)<14,'covers share the column of the current card');
+  }
+  for(const size of [{width:1280,height:800},{width:393,height:852}]){
+    await page.setViewportSize(size);await settle(page);await page.evaluate(()=>activateHostWorkspace('queue'));await settle(page);
+    assert.deepEqual((await layout()).map(row=>row.cover),[null,null,null],JSON.stringify(size));
+  }
+});
+for(const [platform,viewport] of [['android',{width:360,height:800}],['ios',{width:375,height:812}],['desktop',{width:1024,height:768}]])
+test(`Queue and history rows keep their status, metadata and menu actions together, ${platform} ${viewport.width}px`,{timeout:90000,skip:!nativePhoneAvailable},async t=>{
+  const {page}=await open(t,chromium,{viewport,platform});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+  for(const language of ['zh','en','ja']){
+    await page.evaluate(async language=>{
+      await setLanguage(language);
+      state.data.playlist=['pending','downloading','failed','ready'].map((cache_status,i)=>({id:`row-${i}`,item_incarnation_id:`row-${i}`,display_title:`排队歌曲 ${i}`,requester_name:'Leo',cache_status}));
+      state.data.history=['Leo','Alexandra Montgomery'].map((requester_name,i)=>({display_title:`历史歌曲 ${i}`,requester_name,requested_at:1700000000,request_count:3,original_url:`https://www.bilibili.com/video/BV17x411w7KC?p=${i+1}`}));
+      render();activateHostWorkspace('queue');
+    },language);
+    await settle(page);
+    const labels=await page.locator('.song-item').evaluateAll(rows=>rows.map(row=>{
+      const label=row.querySelector('.song-size-label'),range=document.createRange();range.selectNodeContents(label);
+      const text=range.getBoundingClientRect(),badge=row.querySelector('.song-progress-badge').getBoundingClientRect();
+      return {text:label.textContent,right:text.right,main:row.querySelector('.song-main').getBoundingClientRect().left,badge:badge.left};
+    }));
+    assert.ok(labels.length>=4&&labels.every(l=>l.text&&l.right<=l.main+.5),`status words stay in the badge column: ${language} ${JSON.stringify(labels)}`);
+    assert.ok(labels.every(l=>Math.abs(l.badge-labels[0].badge)<.5),`badges share one axis: ${language} ${JSON.stringify(labels)}`);
+    await page.locator('.song-item .menu-toggle').first().click();
+    const menu=page.locator('.song-actions.menu-content:not(.hidden)');
+    await menu.evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
+    const rows=await menu.evaluate(n=>{
+      const rows=new Map();
+      for(const b of n.children){const r=b.getBoundingClientRect(),y=Math.round(r.top+r.height/2);rows.set(y,[...(rows.get(y)||[]),b.dataset.action]);}
+      return {rows:[...rows.values()],fits:n.scrollWidth<=n.clientWidth+1&&n.scrollHeight<=n.clientHeight+1};
+    });
+    const line=['move-up','move-down','play-now','move-next','remove'];
+    assert.ok(JSON.stringify(rows.rows)===JSON.stringify([line])||JSON.stringify(rows.rows)===JSON.stringify([line.slice(0,2),line.slice(2)]),`one line or two whole rows: ${language} ${JSON.stringify(rows)}`);
+    assert.ok(rows.fits,language+JSON.stringify(rows));
+    await page.keyboard.press('Escape');await menu.waitFor({state:'hidden'});
+    await page.evaluate(()=>activateHostWorkspace('history'));await settle(page);
+    const history=await page.locator('.history-item').evaluateAll(rows=>rows.map(row=>{
+      const box=n=>row.querySelector(n).getBoundingClientRect(),toggle=box('.menu-toggle'),time=box('.history-time'),name=box('.history-requester');
+      return {right:toggle.right,center:toggle.top+toggle.height/2,top:time.top,bottom:Math.max(time.bottom,name.bottom),clear:name.right<=toggle.left};
+    }));
+    for(const row of history)assert.ok(row.clear&&row.center>=row.top-.5&&row.center<=row.bottom+.5&&Math.abs(row.right-history[0].right)<.5,`the menu shares the metadata line: ${language} ${JSON.stringify(history)}`);
+  }
+});
 test('Android page title shows the ellipsis alone when one glyph and the ellipsis do not fit', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:412,height:842}});
   await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
@@ -3291,26 +3535,37 @@ test('Android page title shows the ellipsis alone when one glyph and the ellipsi
   const view=async (width,language,fit=null,songs=12)=>{
     await page.setViewportSize({width,height:842});
     await page.evaluate(async([language,songs])=>{await setLanguage(language);renderListHeader(Array(12),Array(songs));
-      document.getElementById('clear-history-button').classList.remove('hidden');await document.fonts.ready;},[language,songs]);
+      document.getElementById('clear-history-button').classList.remove('hidden');await document.fonts.ready;
+      for(let frame=0;frame<4;frame+=1)await new Promise(requestAnimationFrame);},[language,songs]);
     // The coalesced measurement follows the size/content change; wait for its state.
     await page.waitForFunction(fit=>(document.querySelector('#workspace-history-heading > [data-i18n]').dataset.headingFit??null)===fit,fit,{timeout:5000});
     return page.locator('#workspace-history-heading > [data-i18n]').evaluate(n=>({fit:n.dataset.headingFit??null,text:n.textContent,
       fits:n.scrollWidth<=n.clientWidth+.5,mark:getComputedStyle(n,'::after').content,count:document.getElementById('history-count').textContent}));
   };
-  // Chinese has its count beside the title; Japanese and English have it below.
+  // At the ordinary text size a 320px page keeps the whole title: its count goes below it.
+  assert.deepEqual(await view(320,'zh',null,120).then(v=>[v.fit,v.fits,v.text]),[null,true,'历史记录'],'320px Chinese keeps the complete title');
+  // The system font size scales every size and line height; doubled, it leaves no
+  // room for one glyph plus the ellipsis. The shared tokens stand in for it.
+  const enlarge=scale=>page.evaluate(scale=>{const root=document.documentElement;
+    for(const role of ['caption','help','passage','body','title','song','section','page','page-phone','card-title','list-title'])for(const name of [`--text-${role}`,`--text-${role}-line`]){
+      root.style.removeProperty(name);const size=parseFloat(getComputedStyle(root).getPropertyValue(name));
+      if(size&&scale!==1)root.style.setProperty(name,`${size*scale}px`);
+    }},scale);
+  await enlarge(2);
   const narrow=await view(320,'zh','ellipsis',120);
-  assert.equal(narrow.fit,'ellipsis','320px Chinese: no room for one glyph plus the ellipsis');
+  assert.equal(narrow.fit,'ellipsis','320px Chinese with enlarged text: no room for one glyph plus the ellipsis');
   assert.equal(narrow.text,'历史记录','the DOM keeps the complete title');
   assert.match(narrow.mark,/…/);
+  await enlarge(1);
   assert.deepEqual(await view(360,'ja').then(v=>[v.fit,v.fits,v.count]),[null,true,'(12曲)'],'360px Japanese keeps the complete title');
   const wide=await view(412,'ja');
   assert.deepEqual([wide.fit,wide.fits],[null,true],'412px Japanese: the complete title returns');
   assert.deepEqual(await view(393,'ja').then(v=>[v.fit,v.fits]),[null,true],'393px Japanese keeps the complete title');
-  assert.equal((await view(360,'zh')).fit,null,'360px Chinese keeps its native ellipsis after a glyph');
+  assert.deepEqual(await view(360,'zh').then(v=>[v.fit,v.fits]),[null,true],'360px Chinese keeps the complete title');
   assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'导出');
   await view(412,'ja');
-  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'書き出し');
-  assert.equal((await view(393,'en')).fit,null,'393px English keeps its native one-glyph ellipsis (H…)');
+  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'出力');
+  assert.deepEqual(await view(393,'en').then(v=>[v.fit,v.fits]),[null,true],'393px English keeps the complete title');
 });
 test('Android network-output stage keeps the next-song list inside a tight stage, in fullscreen and after a scene render', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{
   const {page}=await open(t,chromium,{viewport:{width:360,height:734},liveFixture:true});

@@ -320,6 +320,7 @@ pub(super) async fn run(
             let cast = &mut app.native().cast;
             if cast.self_test.generation == generation {
                 cast.selected = Some(renderer_key(renderer));
+                cast.self_test.device_key = cast.selected.clone();
                 if !cast
                     .renderers
                     .iter()

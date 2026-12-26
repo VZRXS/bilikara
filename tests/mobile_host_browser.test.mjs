@@ -127,6 +127,29 @@ const go = async (page,name)=>{
     .flatMap(node=>node.getAnimations().map(animation=>animation.finished))));
 };
 
+test('Tab stays inside the favorites picker and the administrator prompt', {
+  skip: unavailable, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, 'android');
+  const inside = async id => {
+    for (const key of ['Tab', 'Shift+Tab']) for (let index = 0; index < 14; index++) {
+      await page.keyboard.press(key);
+      assert.equal(await page.evaluate(id => document.getElementById(id).contains(document.activeElement), id), true, `${id} ${key} ${index}`);
+    }
+  };
+  await page.evaluate(() => {
+    openGatchaFavlistModal('1001', {folders: ['A', 'B', 'C'].map((title, index) => ({id: String(index + 1), title, media_count: 1}))},
+      {messageTarget: 'sources-favorites'});
+  });
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'gatcha-favlist-modal-close');
+  await inside('gatcha-favlist-modal');
+  await page.evaluate(() => {
+    closeGatchaFavlistModal();
+    elements.bilikaraSecretModal.classList.remove('hidden'); elements.bilikaraSecretInput.focus();
+  });
+  await inside('bilikara-secret-modal');
+});
+
 test('phone favorites picker keeps its close and footer controls fully reachable', {
   skip: unavailable, timeout: 60000,
 }, async t => {
@@ -370,7 +393,7 @@ for (const platform of ['desktop','android','ios']) test(`${platform} export bac
     if(platform==='desktop')await page.locator('#work-rail-history').click();
     else {await go(page,'queue');await page.locator('[data-android-workspace="history"]').click();}
     const original=await page.evaluate(()=>({inert:document.querySelector('.app-shell').inert,overflow:document.body.style.overflow}));
-    const openDialog=async()=>{await page.locator('#history-export-button').click();await page.locator('#confirm-popover').evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));};
+    const openDialog=async()=>{await page.evaluate(()=>{BilikaraExportDownload.exportPreviewModel=()=>({count:1,titles:['曲']});});await page.locator('#history-export-button').click();await page.locator('#confirm-popover').evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));};
     await openDialog();
     for(const theme of ['light','dark','blue']){
       await page.evaluate(theme=>applyTheme(theme),theme);
@@ -613,24 +636,22 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
         assert.equal(await field.isVisible(),true);
         assert.equal(await field.count(),1,'the original select is the only input for its setting');
         await field.scrollIntoViewIfNeeded();
-        const style=await field.evaluate((node,ios)=>{
-          const owner=ios?node.parentElement:node,s=getComputedStyle(owner);
+        const style=await field.evaluate(node=>{
+          const owner=node.parentElement,s=getComputedStyle(owner);
           const select=getComputedStyle(node);
           return {tag:node.tagName,hidden:node.hidden,height:owner.getBoundingClientRect().height,
-            nativeHeight:node.getBoundingClientRect().height,border:s.borderTopWidth,shadow:s.boxShadow,
-            color:ios?s.boxShadow.match(/rgba?\([^)]+\)/)?.[0]:s.borderTopColor,
+            nativeHeight:node.getBoundingClientRect().height,shadow:s.boxShadow,
+            color:s.boxShadow.match(/rgba?\([^)]+\)/)?.[0],
             background:s.backgroundColor,radius:parseFloat(s.borderRadius),
             chevron:select.backgroundImage,appearance:select.appearance};
-        },platform==='ios');
+        });
         assert.equal(style.tag,'SELECT');assert.equal(style.hidden,false);
         assert.equal(style.height,34);assert.ok(style.radius>=17);
         assert.equal(style.appearance,'none');
-        assert.match(style.chevron,/m6 9 6 6 6-6/);
-        assert.equal(style.nativeHeight,platform==='ios'?44:34);
-        if(platform==='ios') {
-          assert.match(style.shadow,/inset/);assert.match(style.shadow,/0px 0px 0px 1px/,'the shell retains its 1px theme-aware outline');
-          assert.equal(await page.locator('.runtime-select-trigger,.runtime-select-menu').count(),0,'iOS uses the system Picker');
-        } else assert.equal(style.border,'1px');
+        assert.match(style.chevron,theme==='light'?/ui-chevron\.svg/:/ui-chevron-dark\.svg/);
+        assert.equal(style.nativeHeight,44);
+        assert.match(style.shadow,/inset/);assert.match(style.shadow,/0px 0px 0px 1px/,'the shell retains its 1px theme-aware outline');
+        assert.equal(await page.locator('.runtime-select-trigger,.runtime-select-menu').count(),0,'phones use the system picker');
         assert.ok(style.color,'the themed outline has a resolved color');
         assert.notEqual(style.color,style.background);
         await field.focus();
@@ -641,7 +662,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
         });
         assert.equal(focus.active,true,'focus belongs to the native select');assert.equal(focus.label,id);
         await assertFocusBoundary(field, true);
-        if(platform==='ios') assert.deepEqual(focus.edges,[true,true],'the real select owns the 44px hit region around the 34px pill');
+        assert.deepEqual(focus.edges,[true,true],'the real select owns the 44px hit region around the 34px pill');
       }
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeSelects.map(node=>node.value)),saved,'themes do not reset native values');
       assert.equal(await page.evaluate(()=>mobileRuntimeSelects.every(node=>document.getElementById(node.id)===node)),true,'theme changes retain the original nodes');
@@ -800,8 +821,9 @@ test('iOS Settings edge-back uses the existing route, preserves drafts and ignor
 for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display discovery distinguishes unsupported, empty, busy, failed and mirroring states`,
   {skip:unavailable,timeout:90000}, async t => {
     const {page} = await open(t, platform);
-    const list = page.locator('#presentation-display-list');
+    const list = page.locator('#presentation-display-list'), outlined = () => list.evaluate(node => getComputedStyle(node).borderTopColor !== 'rgba(0, 0, 0, 0)');
     assert.equal(await list.getAttribute('data-discovery-status'), 'unsupported');
+    assert.equal(await outlined(), false, 'guidance alone has no outline');
     assert.ok((await list.textContent()).trim().length > 10, 'unsupported UI must not be blank');
     assert.equal(await page.locator('#presentation-refresh-button').isDisabled(), true);
     await page.evaluate(() => {
@@ -824,6 +846,8 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
       }, {info, busy, error});
       assert.equal(await list.getAttribute('data-discovery-status'), expected);
       assert.ok((await list.textContent()).trim().length > 0);
+      assert.equal(await outlined(), info?.displays?.[0]?.id === 'mirror', expected);
+      if (expected === 'no_targets') assert.match(await list.textContent(), /extended mode, not mirrored, then refresh/, 'both steps are named');
       assert.equal(await page.locator('#presentation-output-button').isDisabled(), true);
     }
     await page.evaluate(() => {
@@ -834,6 +858,7 @@ for (const platform of ['desktop', 'android', 'ios']) test(`${platform} display 
     });
     assert.equal(await list.getAttribute('data-discovery-status'), 'available');
     assert.equal(await list.locator('[data-presentation-display-id="external"]').count(), 1);
+    assert.equal(await outlined(), true);
   });
 async function screenshot(page,name) {
   if (!process.env.BILIKARA_MOBILE_UI_EVIDENCE) return;
@@ -1247,9 +1272,9 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         await page.locator('#stage-control-tray').evaluate(n=>{n.scrollTop=n.scrollHeight;});
         const sample=await page.evaluate(()=>{
           const rect=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
-          const tray=document.getElementById('stage-control-tray'),last=document.getElementById('key-shift-panel');
+          const tray=document.getElementById('stage-control-tray'),last=document.getElementById('stage-extended-controls').lastElementChild;
           const glow=getComputedStyle(document.querySelector('.player-panel'),'::before');
-          return {viewport:innerWidth,scroller:rect('#stage-control-tray'),controls:rect('#stage-extended-controls'),last:rect('#key-shift-panel'),dock:rect('#android-host-dock'),
+          return {viewport:innerWidth,scroller:rect('#stage-control-tray'),controls:rect('#stage-extended-controls'),last:rect('#'+last.id),dock:rect('#android-host-dock'),
             buttons:[...last.querySelectorAll('button,input')].filter(n=>n.getClientRects().length).map(n=>{const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom};}),
             overflow:tray.scrollHeight-tray.clientHeight,scrollTop:tray.scrollTop,glowVisible:glow.display!=='none'&&glow.content!=='none',
             outerScroll:[document.scrollingElement.scrollTop,document.querySelector('.left-column').scrollTop]};
@@ -1265,7 +1290,8 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         assert.ok(Math.abs(sample.controls.left-14)<=1&&Math.abs(width-sample.controls.right-14)<=1,'the white controls keep equal 14px outer gutters: '+JSON.stringify(sample));
         assert.ok(Math.abs(sample.scroller.bottom-sample.dock[nativeDock?'bottom':'top'])<1,
           'only native Glass extends the real continuous scrollport beneath the bar: '+JSON.stringify(sample));
-        assert.ok(sample.last.top>=sample.scroller.top-1&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>r.top>=sample.scroller.top-1&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
+        const whole=sample.last.bottom-sample.last.top+16<=sample.scroller.bottom-sample.scroller.top; // delay is taller than the smallest tray
+        assert.ok((!whole||sample.last.top>=sample.scroller.top-1)&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>(!whole||r.top>=sample.scroller.top-1)&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
         assert.deepEqual(sample.outerScroll,[0,0]);
         assert.deepEqual(await page.locator('#player-frame').boundingBox(),stageBefore,'only the lower control region scrolls');
       }
@@ -1283,11 +1309,11 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       await page.locator('#stage-control-tray').evaluate(n=>{n.scrollTop=n.scrollHeight;});
       const final=await page.evaluate(()=>{
-        const tray=document.getElementById('stage-control-tray').getBoundingClientRect(),last=document.getElementById('key-shift-panel').getBoundingClientRect();
+        const tray=document.getElementById('stage-control-tray').getBoundingClientRect(),last=document.getElementById('stage-extended-controls').lastElementChild.getBoundingClientRect();
         return {top:tray.top,bottom:tray.bottom,lastTop:last.top,lastBottom:last.bottom,keyboardTop:visualViewport.height,
           field:document.getElementById('key-shift-input').getBoundingClientRect().bottom};
       });
-      assert.ok(final.lastTop>=final.top-1&&final.lastBottom<=final.bottom+1,JSON.stringify({language,...final}));
+      assert.ok((final.lastBottom-final.lastTop+16>final.bottom-final.top||final.lastTop>=final.top-1)&&final.lastBottom<=final.bottom+1,JSON.stringify({language,...final}));
       if(platform==='ios')assert.ok(final.bottom<=final.keyboardTop&&final.field<=final.keyboardTop,JSON.stringify(final));
     }
     if(platform==='ios'){
@@ -1676,8 +1702,9 @@ test('Host roster checkbox names follow language without losing selection or foc
 test('phone Host request tab labels fit or reveal a scrolling cue at the clipped edge', {skip: unavailable}, async t => {
   const {page}=await open(t,'android');
   await go(page,'request');
-  for (const width of [360,393]) {
-    await page.setViewportSize({width,height:width === 360 ? 740 : 844});
+  const cuts = new Set();
+  for (const width of [320,360,393]) {
+    await page.setViewportSize({width,height:width === 393 ? 844 : 740});
     for (const lang of ['en','ja']) {
       await page.evaluate(lang=>setLanguage(lang),lang);
       for (const mode of ['primary','search']) {
@@ -1691,22 +1718,25 @@ test('phone Host request tab labels fit or reveal a scrolling cue at the clipped
             const tab=end ? tabs.at(-1) : tabs[0], range=document.createRange();
             range.selectNodeContents(tab);
             const rect=n.getBoundingClientRect(),ink=range.getBoundingClientRect(),style=getComputedStyle(n);
-            return {overflow:n.scrollWidth-n.clientWidth,mask:style.maskImage,
+            return {before:rect.left-tabs[0].getBoundingClientRect().left,after:tabs.at(-1).getBoundingClientRect().right-rect.right,mask:style.maskImage,
               start:parseFloat(style.getPropertyValue('--tab-fade-start'))||0,end:parseFloat(style.getPropertyValue('--tab-fade-end'))||0,
               fits:ink.left>=rect.left-1 && ink.right<=rect.right+1,hit:tab.contains(document.elementFromPoint(ink.x+ink.width/2,ink.y+ink.height/2)),
               font:getComputedStyle(tab).fontSize,height:tab.getBoundingClientRect().height};
           },end);
 
           assert.ok(edges.fits && edges.hit && edges.height>=44 && edges.font==='16px', JSON.stringify(edges));
-          if (edges.overflow>1) {
-            assert.match(edges.mask,/linear-gradient/);
-            assert.ok((end ? edges.start : edges.end)>0 && (end ? edges.end : edges.start)===0);
-          }
+          // The row fades where it cuts a tab, and nowhere else once the tabs have slid in.
+          const cut=[edges.before>1,edges.after>1], at=[width,lang,mode,end,JSON.stringify(edges)].join(' ');
+          assert.deepEqual([edges.start>0,edges.end>0],cut,at);
+          assert.equal(cut[end ? 1 : 0],false,at);
+          assert.equal(edges.mask!=='none',cut.includes(true),at);
+          cuts.add(cut.join());
         }
       }
       await page.locator('[data-request-back]:visible').click();
     }
   }
+  assert.deepEqual([...cuts].sort(),['false,false','false,true','true,false']);
 });
 
 test('English phone current requester remains legible beside reachable queue actions', {skip:unavailable}, async t => {
@@ -1899,6 +1929,8 @@ test('Compact Host workspaces own the only blur behind song details', {skip: una
     });
 
     assert.deepEqual(layers, [[columns === 'compact' ? 'host-workspace-region' : 'song-detail-card', 'blur(12px)']]);
+    if (columns === 'compact') assert.match(await detail.locator('.song-detail-card').evaluate(n => getComputedStyle(n).backgroundColor),
+      /^rgb\(/, 'without its own blur the card must not let the list text through');
     assert.ok(await labelContrast(chip, 4) >= 4.5);
     await detail.locator('.song-detail-close').click();
     await detail.waitFor({state: 'hidden'});
@@ -1937,7 +1969,12 @@ test('Selected phone Request tab stays fully visible when labels or viewport dim
   const selected = page.locator('#android-request-random');
   const strip = page.locator('#android-request-tabs .request-subview-tabs');
   await page.evaluate(() => setLanguage('zh'));
+  // The selected block is still sliding when the labels and the width change.
+  await strip.evaluate(node => new MutationObserver(() => {
+    for (const block of node.querySelectorAll('.tab-motion-block')) for (const motion of block.getAnimations()) {motion.pause(); motion.currentTime = 200;}
+  }).observe(node, {childList: true}));
   await selected.click();
+  await strip.locator('.tab-motion-block').waitFor({state: 'attached'});
   async function measure() {
     await page.evaluate(async () => {
       await document.fonts.ready;
@@ -1964,11 +2001,28 @@ test('Selected phone Request tab stays fully visible when labels or viewport dim
     assert.ok(sample.left >= -1 && sample.right >= -1 && sample.textRight >= 0, JSON.stringify(sample));
     assert.ok(sample.hit && !sample.more, JSON.stringify(sample));
   }
+  assert.equal(await strip.locator('.tab-motion-block').count(), 1, 'both samples were taken during the slide');
+  await strip.evaluate(node => {for (const block of node.querySelectorAll('.tab-motion-block')) for (const motion of block.getAnimations()) motion.finish();});
   // Reading earlier tabs must survive an unrelated roster snapshot.
   await strip.evaluate(node => {node.scrollLeft = 0;});
   await host.api('/api/session-users/add', {name: 'Tab geometry observer'});
   await page.waitForFunction(() => state.data.session_users.includes('Tab geometry observer'));
   assert.equal(await strip.evaluate(node => node.scrollLeft), 0);
+  // An edge fades only where it cuts a tab, not for the few pixels of padding behind the last one.
+  const ends = async width => {
+    await page.setViewportSize({width, height: 740});
+    const both = [];
+    for (const left of [0, 9999]) {
+      await strip.evaluate((node, left) => {node.scrollLeft = left;}, left);
+      await measure();
+      both.push(await strip.evaluate(node => ({travel: node.scrollWidth - node.clientWidth, start: node.hasAttribute('data-scroll-start'), end: node.hasAttribute('data-scroll-end')})));
+    }
+    return both;
+  };
+  const [first, last] = await ends(320), {travel} = first;
+  assert.ok(travel > 8, `${travel}`);
+  assert.deepEqual([first, last], [{travel, start: false, end: true}, {travel, start: true, end: false}]);
+  assert.deepEqual(await ends(320 + travel - 3), Array(2).fill({travel: 3, start: false, end: false}));
 });
 
 

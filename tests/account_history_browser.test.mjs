@@ -866,7 +866,7 @@ test('names and a cover replace BV ids in place, asked for as the Host says', {s
     assert.equal(await panel.locator('.cover img').getAttribute('referrerpolicy'), 'no-referrer');
     assert.ok((await panel.locator('.night-song').textContent()).includes(OTHER), 'the open one waits');
     await panel.locator('.night-song').getByText('Second').waitFor({state: 'attached'});
-    assert.equal(await panel.locator('.night-song br').count(), 1, 'the count of the night keeps its own line');
+    assert.equal(await panel.locator('.night-song > span').count(), 2, 'the count of the night keeps its own line');
     assert.deepEqual(asked.map(a => a.bvids), [[SONG, OTHER], [OTHER], [OTHER]]);
     assert.ok(asked[1].at - asked[0].at >= 1500 && asked[2].at - asked[1].at >= 1000, 'never sooner than told, nor than a second');
     assert.ok((await texts(panel)).every(text => !/BV0/.test(text)), String(await texts(panel)));

@@ -417,10 +417,31 @@ pub(super) struct Text {
 impl Text {
     pub fn shape(fonts: &mut Fonts, value: &str, style: Style, wrap: Option<f32>) -> Self {
         let text = Self::lay(fonts, value, style, wrap);
-        match breakable(value) {
-            Some(value) if text.lines > 1 => Self::lay(fonts, &value, style, wrap),
-            _ => text,
+        if text.lines < 2 {
+            return text;
         }
+        let open = breakable(value);
+        let value = open.as_deref().unwrap_or(value);
+        let text = match open {
+            Some(_) => Self::lay(fonts, value, style, wrap),
+            None => text,
+        };
+        // No single character is left on the last line, as in `text-wrap: pretty`.
+        let closer = (text.before_a_lone_end())
+            .map(|width| Self::lay(fonts, value, style, Some(width)))
+            .filter(|closer| closer.lines == text.lines);
+        closer.unwrap_or(text)
+    }
+    /// A width that ends the line before a lone last character one place
+    /// earlier.
+    fn before_a_lone_end(&self) -> Option<f32> {
+        let runs: Vec<_> = self.buffer.layout_runs().collect();
+        let [.., before, last] = runs.as_slice() else {
+            return None;
+        };
+        let first = last.glyphs.first()?.start;
+        let lone = last.glyphs.iter().all(|glyph| glyph.start == first);
+        (lone && before.line_i == last.line_i).then_some(before.line_w - 0.5)
     }
     fn lay(fonts: &mut Fonts, value: &str, style: Style, wrap: Option<f32>) -> Self {
         let mut buffer = Buffer::new(&mut fonts.system, Metrics::new(style.size, style.size));
@@ -611,5 +632,23 @@ mod tests {
         assert_eq!(rows(400.), [8.]);
         assert_eq!(rows(82.), [4., 4.], "between a syllable and its long vowel");
         assert_eq!(rows(122.), [6., 2.], "before the small one");
+    }
+
+    #[test]
+    fn no_line_ends_a_title_with_a_single_character() {
+        let assets: crate::native_host::AssetSource = std::sync::Arc::new(|_| None);
+        let mut fonts = super::super::spoken(&assets, Han::Japanese).unwrap();
+        let style = Style::new(20., 800);
+        let mut rows = |value, width| {
+            let text = Text::fit(&mut fonts, value, style, width, 3);
+            let runs = text.buffer.layout_runs();
+            let wide: Vec<f32> = runs.map(|run| (run.line_w / 20.).round()).collect();
+            wide
+        };
+        assert_eq!(rows("春夏秋冬東西南北中", 182.), [9.]);
+        assert_eq!(rows("春夏秋冬東西南北中", 162.), [7., 2.]);
+        assert_eq!(rows("春夏秋冬東西南北中", 142.), [7., 2.]);
+        assert_eq!(rows("春夏秋冬東西南北中", 82.), [3., 3., 3.]);
+        assert_eq!(rows("春夏秋冬\n中", 162.), [4., 1.], "a line of its own");
     }
 }

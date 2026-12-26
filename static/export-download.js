@@ -534,7 +534,7 @@
     if (hidden) {
       return;
     }
-    const countText = String(translate("history.exportPreviewCount") || "{count}")
+    const countText = String(translate("history.exportPreviewCount", {count: model.count}) || "{count}")
       .replace("{count}", String(model.count));
     const count = preview.querySelector(".export-preview-count");
     if (count && count.textContent !== countText) count.textContent = countText;
@@ -545,9 +545,26 @@
     });
   }
 
+  // A range known to hold no songs would only save an empty file. Archived
+  // sessions have no model, so their formats stay available.
+  function syncExportActions(buttons, model) {
+    const actions = buttons.filter(Boolean);
+    if (actions.some(button => button.getAttribute("aria-busy") === "true")) return;
+    for (const button of actions) {
+      if (model?.count === 0) {
+        button.dataset.exportEmpty = "true";
+        button.disabled = true;
+      } else if (button.dataset.exportEmpty) {
+        delete button.dataset.exportEmpty;
+        button.disabled = false;
+      }
+    }
+  }
+
   return {
     clearExportDiagnostics,
     createExportPreview,
+    syncExportActions,
     exportPreviewModel,
     renderExportPreview,
     createExportDiagnosticRing,

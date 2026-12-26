@@ -25,6 +25,8 @@ pub(crate) struct State {
     registered: bool,
     registration_attempted: bool,
     preferences_persisted: bool,
+    /// The receiver of this run, for a page opened after it.
+    device_key: Option<String>,
     /// A prepared Pure K room exists but the selected device row is not it.
     purek_room_unmatched: bool,
     pub(super) cancel: CancellationToken,
@@ -40,6 +42,7 @@ impl State {
             "question_id":self.question_id,"question_deadline_ms":self.question_deadline_ms,
             "handoff_available":self.handoff.is_some(),
             "registered":self.registered,"purek_room_unmatched":self.purek_room_unmatched,"registration_attempted":self.registration_attempted,"preferences_persisted":self.preferences_persisted,
+            "device_key":self.device_key,
             "report_available":self.trace.is_some() && !self.running})
     }
 }
@@ -260,6 +263,7 @@ pub(super) fn route(
                 trace: Some(trace.clone()),
                 cancel: cancel.clone(),
                 answers: Some(sender),
+                device_key: renderer.as_ref().map(renderer_key),
                 purek_room_unmatched: purek_room_unmatched == Some(true),
                 ..Default::default()
             };

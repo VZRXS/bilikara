@@ -98,9 +98,15 @@
     // A failed disconnect can leave an idle snapshot. On retry, still require
     // the outstanding receiver receipt before allowing the process to exit.
     if (release.cursor) {
-      const cursor = release.cursor;
-      if (!castIdle(value.cast) || value.cast.error_code || value.cast.operation_id !== cursor.operation ||
+      let cursor = release.cursor;
+      if (!castIdle(value.cast) || value.cast.error_code || !(value.cast.operation_id >= cursor.operation) ||
         value.state_epoch !== cursor.epoch) throw Error("cast");
+      // A device search after the disconnect moves the operation on. An approval
+      // covers only the one it was given for; the report still tells how the
+      // receiver was released.
+      if (value.cast.operation_id !== cursor.operation) {
+        cursor = release.cursor = {...cursor, operation: value.cast.operation_id};
+      }
       if (approvedReceipt !== cursor) {
         const after = await step("report", async () => castReceipt(await read("/api/cast/report")));
         const failure = receiverFailure(cursor, after);
@@ -177,6 +183,11 @@
     },
   };
   let target = "", ticket = 0;
+  function heading(key) {
+    const title = byId("title");
+    title.dataset.i18n = key;
+    title.textContent = t(key);
+  }
   function message(key) {
     if (key) status.dataset.i18n = key;
     else delete status.dataset.i18n;
@@ -203,6 +214,7 @@
     scanner.stop();
     surface.hidden = true;
     confirm.hidden = warning.hidden = false;
+    heading("remoteMode.enter");
     delete status.dataset.i18n;
     status.textContent = code.kind === "public" ? new URL(target).origin : target;
     confirm.focus();
@@ -224,6 +236,7 @@
   button.addEventListener("click", () => {
     if (dialog.open) return;
     target = "";
+    heading("remoteMode.scan");
     surface.hidden = false;
     warning.hidden = confirm.hidden = force.hidden = true;
     riskConfirmed = false;

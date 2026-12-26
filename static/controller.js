@@ -108,15 +108,18 @@
       || state.translationCatalog.zh
       || {};
     document.documentElement.lang = nextLanguage === "zh" ? "zh-CN" : nextLanguage;
-    document.querySelectorAll("[data-i18n]").forEach((element) => {
+    // The idle screen is out of the document while a song plays.
+    const all = (selector) => [...document.querySelectorAll(selector),
+      ...(elements.empty.isConnected ? [] : elements.empty.querySelectorAll(selector))];
+    all("[data-i18n]").forEach((element) => {
       const translated = state.translations[element.dataset.i18n];
       if (translated) element.textContent = translated;
     });
-    document.querySelectorAll("[data-i18n-aria-label]").forEach((element) => {
+    all("[data-i18n-aria-label]").forEach((element) => {
       const translated = state.translations[element.dataset.i18nAriaLabel];
       if (translated) element.setAttribute("aria-label", translated);
     });
-    document.querySelectorAll("[data-i18n-alt]").forEach((element) => {
+    all("[data-i18n-alt]").forEach((element) => {
       const translated = state.translations[element.dataset.i18nAlt];
       if (translated) element.setAttribute("alt", translated);
     });
@@ -162,7 +165,8 @@
     } catch {
       state.translationCatalog = {};
     }
-    applyLanguage(preferredLanguage());
+    applyLanguage(globalThis.BilikaraFirstPaint?.language || preferredLanguage());
+    globalThis.BilikaraFirstPaint?.ready();
   }
 
   function normalizedHttpUrl(value) {
@@ -228,12 +232,14 @@
       if (state.localQrSource !== source) return;
       elements.remoteQrImage.classList.remove("hidden");
       elements.remoteQrPlaceholder.classList.add("hidden");
+      renderIdleInvite();
     };
     elements.remoteQrImage.onerror = () => {
       if (state.localQrSource !== source) return;
       elements.remoteQrImage.classList.add("hidden");
       elements.remoteQrPlaceholder.textContent = t("remote.qrImageFailed");
       elements.remoteQrPlaceholder.classList.remove("hidden");
+      renderIdleInvite();
     };
     elements.remoteQrImage.src = qrUrl;
   }
@@ -258,15 +264,15 @@
       || candidateQr.startsWith("data:image/svg+xml;base64,"))
       ? candidateQr
       : "";
+    if (!qrImage) {
+      elements.internetRemoteQrPlaceholder.textContent = t(!active ? "internetRemote.notCreated" : candidate?.qr_error ? "remote.qrFailed" : "remote.qrLoading");
+      elements.internetRemoteQrPlaceholder.classList.toggle("hidden", !active);
+    }
     if (elements.internetRemoteQrImage.__bilikaraQrImage === qrImage) return;
     elements.internetRemoteQrImage.__bilikaraQrImage = qrImage;
     elements.internetRemoteQrImage.classList.add("hidden");
     if (!qrImage) {
       elements.internetRemoteQrImage.removeAttribute("src");
-      elements.internetRemoteQrPlaceholder.textContent = active
-        ? t("remote.qrImageFailed")
-        : t("internetRemote.notCreated");
-      elements.internetRemoteQrPlaceholder.classList.toggle("hidden", !active);
       return;
     }
     elements.internetRemoteQrPlaceholder.textContent = t("remote.qrLoading");
@@ -283,6 +289,20 @@
       elements.internetRemoteQrPlaceholder.classList.remove("hidden");
     };
     elements.internetRemoteQrImage.src = qrImage;
+  }
+
+  // Nothing to play: the largest screen in the room asks for the next song.
+  function renderIdleInvite() {
+    const invite = elements.empty.querySelector("#controller-idle-invite");
+    const source = elements.remoteQrImage.getAttribute("src");
+    const idle = elements.status?.dataset.i18n === "controller.noSong"
+      && Boolean(source) && !elements.remoteQrImage.classList.contains("hidden");
+    invite.hidden = !idle;
+    elements.empty.classList.toggle("is-inviting", idle);
+    if (!idle) return;
+    const image = invite.querySelector("#controller-idle-qr");
+    if (image.getAttribute("src") !== source) image.src = source;
+    invite.querySelector("#controller-idle-url").textContent = elements.remoteUrlLink.textContent;
   }
 
   function setRemoteQrPinned(pinned) {
@@ -341,6 +361,7 @@
       elements.status.dataset.i18n = "controller.unavailable";
       elements.status.textContent = elements.unavailable.textContent;
     }
+    renderIdleInvite();
     if (message) setError(message, key);
   }
 
@@ -376,6 +397,7 @@
         : "controller.statusActivating";
       elements.status.textContent = t(elements.status.dataset.i18n);
     }
+    renderIdleInvite();
   }
 
   function applySession(candidate) {
@@ -477,6 +499,7 @@
       elements.status.dataset.i18n = key;
       elements.status.textContent = t(key);
     }
+    renderIdleInvite();
     preserveOverlayAndReplace(elements.empty);
     state.video = null;
   }
@@ -582,7 +605,7 @@
       video.play().catch((error) => {
         // pause(), a new scene and a stale Host clock can retire an unfinished
         // WebKit play promise. Its rejection is not an autoplay policy failure.
-        if (error?.name === "AbortError" || state.video !== video || state.failedClosed
+        if (error?.name === "AbortError" || state.video !== video || state.failedClosed || video.error
           || !video.paused || state.clock?.paused
           || Date.now() - state.lastMasterAt > sync.maxClockAgeMs) return;
         setError(t("controller.autoplayBlocked"), "controller.autoplayBlocked");
@@ -723,6 +746,8 @@
   }
 
   function mountScene(scene) {
+    // An error stays with its program: the Host repeats its state several times a second.
+    setError("");
     if (scene.nativeSurface) {
       mountNativeSurface(scene);
       return;
@@ -763,8 +788,9 @@
     video.addEventListener("resize", () => syncVideoAspect(video));
     video.addEventListener("loadedmetadata", applyClock);
     video.addEventListener("canplay", applyClock);
+    video.addEventListener("playing", () => { if (state.video === video) setError(""); });
     video.addEventListener("seeked", () => finishClockSeek(video));
-    video.addEventListener("error", () => setError(t("controller.outputVideoFailed"), "controller.outputVideoFailed"));
+    video.addEventListener("error", () => { if (state.video === video) setError(t("controller.outputVideoFailed"), "controller.outputVideoFailed"); });
     state.video = video;
     preserveOverlayAndReplace(video);
     observeVideoGeometry(video);
@@ -792,6 +818,8 @@
     if (remoteAccessKey !== state.remoteAccessKey) {
       state.remoteAccessKey = remoteAccessKey;
       renderRemoteAccess(candidate.payload?.remoteAccess);
+      // An address that went away or changed takes its invitation with it.
+      renderIdleInvite();
     }
     const internetRemoteKey = JSON.stringify([language, candidate.payload?.internetRemote]);
     if (internetRemoteKey !== state.internetRemoteKey) {
@@ -832,7 +860,6 @@
       state.actionFeedbackKey = actionFeedbackKey;
       actionFeedback.show(candidate.payload?.actionFeedback);
     }
-    if (elements.error.textContent || !elements.error.classList.contains("hidden")) setError("");
     if (shouldMount) {
       mountScene(nextScene);
     } else {
@@ -928,6 +955,7 @@
       return;
     }
     setRemoteQrPinned(false);
+    setError("");
     elements.exit.disabled = true;
     elements.exit.setAttribute("aria-busy", "true");
     try {

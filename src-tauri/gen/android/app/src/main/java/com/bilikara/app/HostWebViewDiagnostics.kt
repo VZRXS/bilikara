@@ -3,6 +3,7 @@ package com.bilikara.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.webkit.WebView
 import android.widget.Toast
@@ -111,6 +112,8 @@ internal class HostWebViewDiagnostics(private val activity: AppCompatActivity) {
     dialog = current
     current.setOnDismissListener { if (dialog === current) dialog = null }
     current.show()
+    current.paintPanel(if (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+      Configuration.UI_MODE_NIGHT_YES) "dark" else null)
     current.getButton(AlertDialog.BUTTON_POSITIVE).visibility = android.view.View.GONE
     current.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
       val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -158,7 +161,6 @@ internal class HostWebViewDiagnostics(private val activity: AppCompatActivity) {
         "\n已启用的兼容能力: ${facts?.optJSONArray("adapters") ?: "未完成检测"}"
       current.setMessage("$advice\n\n$report")
       val enter = current.getButton(AlertDialog.BUTTON_POSITIVE)
-      enter.isAllCaps = false
       enter.visibility = if (eligible && !latest) android.view.View.VISIBLE else android.view.View.GONE
       enter.setOnClickListener {
         enter.isEnabled = false

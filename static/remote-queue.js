@@ -85,6 +85,7 @@
   let renderedQueue = [];
   let renderedQueueVersion = "";
   let dragQueue = null;
+  const additions = globalThis.BilikaraMediaList?.additions?.();
 
   renderQueue = function renderQueueWithActions(playlist) {
     if (state.dragItemId) {
@@ -120,7 +121,14 @@
       return;
     }
     state.queueRenderSignature = signature;
+    if (state.data) additions?.sync(playlist);
 
+    // Every row is rebuilt; a keyboard user stays on the same action.
+    const page = globalThis.document;
+    const focused = page?.documentElement?.dataset?.remoteInputModality === "keyboard"
+      && elements.queueList.contains?.(page.activeElement) ? page.activeElement : null;
+    const focusedId = focused?.closest("[data-id]")?.dataset.id;
+    const focusedAction = focused?.dataset.action;
     elements.queueList.replaceChildren();
     if (!playlist.length) {
       if (typeof createQueueEmptyNode === "function" && typeof t === "function") {
@@ -140,6 +148,7 @@
         applyStaticI18n(node);
       }
       node.dataset.id = item.id;
+      additions?.paint(node, item.id);
       node.classList.toggle("ready", item.cache_status === "ready");
       const label = node.querySelector(".queue-badge-label");
       if (label) label.textContent = String(index + 1);
@@ -184,6 +193,12 @@
       const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
       if (openMenu) globalThis.BilikaraMediaList?.trackActions(openMenu, true);
     });
+    if (focusedId && focusedAction) {
+      const row = [...elements.queueList.children].find((node) => node.dataset.id === focusedId);
+      const actions = [...(row?.querySelectorAll("button[data-action]") || [])].filter((button) => button.getClientRects().length);
+      (actions.find((button) => button.dataset.action === focusedAction && !button.disabled)
+        || actions.find((button) => button.dataset.action === "toggle-menu"))?.focus({ preventScroll: true });
+    }
     syncQueueDragHandles();
   };
 
@@ -258,11 +273,12 @@
     if (!scroll || bottom <= top) return;
     // The document is the only scroll owner. A long list's own edges may be
     // offscreen; drag near the visible edge above the dock instead.
-    if (clientY < top + dragScrollThresholdPx) {
+    // With little of the list in view both edges are near: the closer one wins.
+    const above = clientY - top;
+    const below = bottom - clientY;
+    if (above < dragScrollThresholdPx && above <= below) {
       scroll.scrollTop -= dragScrollStepPx;
-      return;
-    }
-    if (clientY > bottom - dragScrollThresholdPx) {
+    } else if (below < dragScrollThresholdPx) {
       scroll.scrollTop += dragScrollStepPx;
     }
   }
@@ -306,17 +322,17 @@
       remove: {
         url: "/api/playlist/remove",
         payload: { item_id: itemId },
-        message: typeof t === "function" ? t("list.removedSong") : "list.removedSong",
+        messageKey: "list.removedSong",
       },
       "move-next": {
         url: "/api/playlist/move-next",
         payload: { item_id: itemId },
-        message: typeof t === "function" ? t("remote.movedNext") : "remote.movedNext",
+        messageKey: "remote.movedNext",
       },
       "play-now": {
         url: "/api/playlist/play-now",
         payload: { item_id: itemId },
-        message: typeof t === "function" ? t("remote.playNowSuccess") : "remote.playNowSuccess",
+        messageKey: "remote.playNowSuccess",
       },
       "retry-cache": {
         url: "/api/cache/retry",
@@ -325,7 +341,7 @@
           expected_item_incarnation_id: itemIncarnationId,
           force: true,
         },
-        message: typeof t === "function" ? t("cache.retryStarted") : "cache.retryStarted",
+        messageKey: "cache.retryStarted",
       },
     };
 
@@ -343,13 +359,15 @@
       return;
     }
 
-    if (action === "remove" && !window.confirm(typeof t === "function" ? t("list.removeConfirm") : "list.removeConfirm")) {
-      return;
-    }
-
-    if (action === "retry-cache") {
-      const confirmText = typeof t === "function" ? t("cache.retryConfirm") : "确定要重新缓存吗？";
-      if (!window.confirm(confirmText)) {
+    if (action === "remove" || action === "retry-cache") {
+      const remove = action === "remove";
+      const title = state.data?.playlist?.find((item) => item.id === itemId)?.display_title || t("request.thisSong");
+      if (!await confirmRemoteAction({
+        title: remove ? "list.removeTitle" : "service.retryCache",
+        message: t(remove ? "list.removeConfirm" : "cache.retryConfirm", { title }),
+        action: remove ? "common.remove" : "service.retryCache",
+        danger: remove,
+      })) {
         return;
       }
     }
@@ -364,12 +382,12 @@
         const outcome = await apiPostExactStateCommand(target.url, target.payload);
         render();
         if (outcome.commandApplied) {
-          setFormMessage(target.message);
+          setFormMessage(typeof t === "function" ? t(target.messageKey) : target.messageKey);
         }
         return;
       }
       applyStateSnapshot(await apiPost(target.url, target.payload), { forceRender: true });
-      setFormMessage(target.message);
+      setFormMessage(typeof t === "function" ? t(target.messageKey) : target.messageKey);
       render();
     } catch (error) {
       setFormMessage(error.message, true);

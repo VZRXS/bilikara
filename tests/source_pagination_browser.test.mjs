@@ -17,9 +17,12 @@ const posts=Array.from({length:612},(_,i)=>({bvid:'BV'+String(i+1).padStart(10,'
 async function settlePager(page) {
   await page.evaluate(async()=>{
     await document.fonts.ready;
-    await Promise.all(document.getAnimations().filter(animation=>animation.effect?.getTiming().iterations!==Infinity)
-      .map(animation=>animation.finished.catch(()=>{})));
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    // On a slow machine a slide can start while the one before it is awaited.
+    const moving=()=>document.getAnimations().filter(animation=>animation.effect?.getTiming().iterations!==Infinity&&animation.playState!=='finished');
+    do{
+      await Promise.all(moving().map(animation=>animation.finished.catch(()=>{})));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    }while(moving().length);
   });
 }
 
@@ -530,7 +533,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote catalog load
   const artist=page.locator('#remote-discover-artist-panel');
   await atRest(page);await artist.locator('[data-letter="Y"]').click();
   await page.waitForFunction(()=>state.d1BrowseModes.artist.loading);
-  assert.match(await artist.locator('[data-d1-browse-tags]').innerText(),/正在读取浏览索引/);
+  assert.match(await artist.locator('[data-d1-browse-tags]').innerText(),/正在读取列表/);
   assert.equal(await artist.locator('[data-d1-browse-back]').isEnabled(),true);
   await artist.locator('[data-d1-browse-back]').click();
   await reply(1,{...empty,tags:[{tag:'Late artist',count:1}]});
@@ -976,6 +979,8 @@ for(const client of ['desktop','android','ios','remote'])test(`${client} source 
     await card.click();
     const back=page.locator(favorite?'#favlist-browse-back':remote?'#sources-follow-back':'#follow-browse-back');
     await back.waitFor({state:'visible'});
+    assert.deepEqual(await back.evaluate(node=>{const {width,height}=node.getBoundingClientRect();return [width,height,getComputedStyle(node).borderTopLeftRadius,getComputedStyle(node,'::before').width];}),[44,44,'50%','18px'],'one level up is a round chevron');
+    assert.equal(await back.and(page.getByRole('button',{name:await page.evaluate(()=>t('common.back')),exact:true})).count(),1,'the chevron keeps its name');
     await page.waitForFunction(favorite=>!(favorite?state.favlistBrowseLoading:state.followBrowseLoading),favorite);
     assert.equal(await input.isVisible(),false,'outer add row is absent in detail');
     if(client!=='remote'){
@@ -1078,12 +1083,15 @@ for(const client of ['desktop','android','remote'])test(`${client} pool bulk too
   if(evidence){mkdirSync(evidence,{recursive:true});await page.screenshot({path:path.join(evidence,`${client}-pool-initial.png`)});}
   for(const width of client==='desktop'?[1280,700]:[393,320])for(const language of ['zh','en','ja']){
     await page.setViewportSize({width,height:844});await page.evaluate(language=>setLanguage(language),language);
-    const rows=await dialog.locator('.pool-config-list-head').evaluateAll(nodes=>nodes.map(node=>{
+    // A phone shows one source list at a time, chosen by the two shares above it.
+    const sides=client==='desktop'?[null]:await dialog.locator('.pool-config-sides [role="tab"]').all(),rows=[];
+    for(const side of sides){await side?.click();rows.push(...await dialog.locator('.pool-config-list-head').evaluateAll(nodes=>nodes.filter(node=>node.checkVisibility()).map(node=>{
       const heading=node.querySelector('h3'),actions=node.querySelector('.pool-config-bulk-actions');
       const h=heading.getBoundingClientRect(),a=actions.getBoundingClientRect(),r=node.getBoundingClientRect();
       return {height:r.height,overlap:h.right>a.left&&h.left<a.right&&h.bottom>a.top&&h.top<a.bottom,within:a.right<=r.right+1,buttons:[...actions.children].map(button=>{
         const s=getComputedStyle(button),b=button.getBoundingClientRect();return {height:b.height,font:s.fontSize,weight:s.fontWeight,radius:s.borderRadius,clipped:button.scrollWidth>button.clientWidth};})};
-    }));
+    })));}
+    assert.equal(rows.length,2,JSON.stringify({client,width,language,rows}));
     for(const row of rows){assert.equal(row.within,true);assert.equal(row.overlap,false);assert.ok(row.height<=63,JSON.stringify({client,width,language,row}));for(const b of row.buttons){
       assert.ok(Math.abs(b.height-32)<.01,JSON.stringify({client,width,language,row}));assert.equal(b.font,'12px');assert.equal(b.weight,'700');assert.equal(b.radius,'999px');assert.equal(b.clipped,false);
     }}

@@ -12,6 +12,7 @@ function setup(native = true, orientationType = "portrait-primary", width = 412,
     get children() { return this.childNodes.filter(node => node.nodeType === 1); }
     set children(nodes) { this.childNodes=nodes; for (const node of nodes) node.parentElement=this; }
     setAttribute(k,v) { this.attrs[k]=String(v); }
+    getAttribute(k) { return this.attrs[k] ?? null; }
     removeAttribute(k) { delete this.attrs[k]; }
     addEventListener(k,fn) { this.listeners[k]=fn; }
     detach() { if (this.parentElement) this.parentElement.childNodes=this.parentElement.childNodes.filter(n=>n!==this); }

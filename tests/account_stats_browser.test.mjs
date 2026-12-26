@@ -1556,6 +1556,29 @@ test('a finished song refreshes the open sheet once and nothing around it', {ski
   }
 });
 
+test('one scope alone keeps a landscape phone on one heading line, and a choice of scopes keeps its rows', {skip, timeout: 60000}, async t => {
+  const {page, panel, entry} = await open(t, 'remote', {width: 844, height: 390});
+  await commit(page, {v2: sessionOnly()});
+  await entry.click();
+  const read = () => panel.evaluate(el => {
+    const at = name => { const n = el.querySelector(name), r = n.getBoundingClientRect(); return n.getClientRects().length ? {l: r.left, r: r.right, m: (r.top + r.bottom) / 2, t: r.top, b: r.bottom} : null; };
+    return {phone: el.classList.contains('phone-mode'), slack: el.scrollHeight - el.clientHeight, title: at('.stats-title'), meta: at('.stats-meta'), sub: at('.stats-sub'), controls: at('.stats-controls'), close: at('.icon-close'), poster: at('.sc.is-active')};
+  });
+  for (const [width, height] of [[844, 390], [667, 375], [580, 360]]) for (const lang of LANGS) {
+    await page.setViewportSize({width, height});
+    await page.evaluate(lang => setLanguage(lang), lang);
+    await view(panel);
+    const m = await read(), detail = JSON.stringify({width, lang, m});
+    assert.ok(m.phone && !m.controls && Math.abs(m.title.m - m.close.m) <= 1 && Math.abs(m.meta.m - m.close.m) <= 1, 'one line: ' + detail);
+    assert.ok(m.title.r <= m.meta.l && m.sub.r <= m.meta.r + .5 && m.meta.r <= m.close.l, 'apart: ' + detail);
+    assert.ok((m.poster.b - m.poster.t) / height >= .7 && m.slack <= 12, 'a poster: ' + detail);
+  }
+  await commit(page, {v2: shared()});
+  await view(panel);
+  const m = await read();
+  assert.ok(m.phone && m.controls && m.controls.t >= m.title.b, JSON.stringify(m));
+});
+
 for (const [layout, role, viewport] of [
   ['320px Remote', 'remote', {width: 320, height: 568}], ['360px Remote', 'remote', PHONE], ['short landscape Remote', 'remote', {width: 667, height: 375}],
   ['320px phone Host', 'host', {width: 320, height: 568}], ['360px phone Host', 'host', PHONE],

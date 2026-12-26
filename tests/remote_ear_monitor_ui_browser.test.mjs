@@ -286,6 +286,9 @@ for (const engine of engines) {
       assert.deepEqual(g.beyond, [], `no visible box extends outside the panel at 360px: ${label}`);
       assert.ok(g.docOverflow <= 1, `no horizontal page overflow at 360px: ${label}`);
       assert.ok(g.texts.every(n => n.over <= 1), `no clipped text: ${label}`);
+      // The value stands beside its unit exactly as in the key field above it.
+      const unitGap = selector => page.locator(selector).evaluate(n => { const s = getComputedStyle(n); return n.nextElementSibling.getBoundingClientRect().left - n.getBoundingClientRect().right + parseFloat(s.paddingRight) + parseFloat(s.borderRightWidth); });
+      assert.equal(await unitGap('#ear-monitor-lead'), await unitGap('#remote-key-shift-input'), `${engine.name()} ${language}: value to unit`);
       assert.equal(await text(page, '#ear-monitor-key-shift'), await tr(page, 'earMonitor.keyShift', {key: '+3'}));
       // No hover-only styling on Remote: moving a mouse over each control changes no visual property.
       const look = selector => page.locator(selector).evaluate(n => { const s = getComputedStyle(n); return [s.backgroundColor, s.color, s.borderColor, s.boxShadow, s.transform, s.outlineStyle, s.opacity].join('|'); });

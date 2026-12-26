@@ -606,11 +606,12 @@ assert.deepEqual(result["firstStage"], "stage_0");
 assert.deepEqual(result["lastStage"], "stage_15");
 },
 async run_export_guard_error(frontend, rejection_kind) {
-let function_source, invocation, message_adapter, next_marker;
+let function_source, invocation, message_adapter, native_failure, next_marker;
 next_marker = (((frontend === "host")) ? "function diagnosticBrowserInfo" : "async function submitAddRequest");
 function_source = (await this.function_source(this.sources[frontend], "async function exportHistory", next_marker));
 invocation = (((frontend === "host")) ? "exportHistory(\"csv\", \"played\", 200)" : "exportHistory(\"csv\")");
 message_adapter = (((frontend === "host")) ? "" : (await this.function_source(this.sources[frontend], "function setHistoryExportMessage", "function openHistoryExportDialog")));
+native_failure = this.sources[frontend].match(/\nfunction nativeFailureText\([^]*?\n\}/)[0];
 return (await this.run_node(concatenate(concatenate(concatenate(concatenate(concatenate(`
             const helper = require(process.argv[2]);
             const { createExportGuard } = require(process.argv[1]);
@@ -625,6 +626,7 @@ return (await this.run_node(concatenate(concatenate(concatenate(concatenate(conc
             const historyExportGuard = createExportGuard([button]);
             const messages = [];
             const elements = { historyExportStatus: { textContent: "" } };
+            const state = { confirmIntent: null, language: "zh" };
             async function downloadHistoryExport() {
               if (process.argv[3] === "string") throw "native string failure";
               throw { code: "plain object" };
@@ -637,7 +639,8 @@ return (await this.run_node(concatenate(concatenate(concatenate(concatenate(conc
             function closeConfirm() {}
             function setAppMessage(message, isError) { messages.push({ message, isError: Boolean(isError) }); }
             function t(key) { return key; }
-            `, message_adapter), function_source), `
+            const localizedApiMessage = message => message;
+            `, message_adapter + native_failure), function_source), `
             `), invocation), `.then(() => {
               process.stdout.write(JSON.stringify({
                 messages,
