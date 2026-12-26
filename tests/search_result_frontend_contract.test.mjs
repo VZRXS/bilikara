@@ -419,7 +419,7 @@ let detailCloseCount = 0;
 let bindingCloseCount = 0;
 const searchDetailController = { close(options) {
   if (options?.immediate === true) detailCloseCount += 1;
-} };
+}, closeFor() { this.close({ immediate: true }); } };
 const elements = {
   bindingModalConfirm: null,
   urlInput: { value: "request URL" },
@@ -474,7 +474,7 @@ let detailCloseCount = 0;
 let bindingCloseCount = 0;
 const searchDetailController = { close(options) {
   if (options?.immediate === true) detailCloseCount += 1;
-} };
+}, closeFor() { this.close({ immediate: true }); } };
 const elements = {
   bindingSheetConfirm: null,
   urlInput: { value: "request URL" },
@@ -532,7 +532,7 @@ let failConfirmation = false;
 let validSelection = true;
 const searchDetailController = { close(options) {
   if (options?.immediate === true) detailCloseCount += 1;
-} };
+}, closeFor() { this.close({ immediate: true }); } };
 const elements = {
   bindingModalConfirm: null,
   urlInput: { value: "request URL" },
@@ -658,7 +658,7 @@ let detailCloseCount = 0;
 let renderCount = 0;
 const searchDetailController = { close(options) {
   if (options?.immediate === true) detailCloseCount += 1;
-} };
+}, closeFor() { this.close({ immediate: true }); } };
 const elements = {
   searchQuery: { value: "anime" },
   searchResults: { innerHTML: "existing results" },

@@ -245,6 +245,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS export dialo
     await page.goto(host.base);await page.waitForFunction(()=>typeof state!=='undefined'&&state.hasValidStateResponse);
     await page.evaluate(()=>setLanguage('zh'));
     await page.locator('[data-android-page="queue"]').click();await page.locator('[data-android-workspace="history"]').click();
+    await page.evaluate(()=>{BilikaraExportDownload.exportPreviewModel=()=>({count:1,titles:['曲']});});
     await page.locator('#history-export-button').click();await page.locator('#confirm-source').selectOption('history');await page.locator('#confirm-page-size').selectOption('50');
     await page.locator('#confirm-ok').click();await page.waitForFunction(()=>iosExports.length===1);
     assert.deepEqual(await page.evaluate(()=>iosExports[0].export),{format:'image',source:'history',pageSize:50});

@@ -258,11 +258,12 @@
     if (!scroll || bottom <= top) return;
     // The document is the only scroll owner. A long list's own edges may be
     // offscreen; drag near the visible edge above the dock instead.
-    if (clientY < top + dragScrollThresholdPx) {
+    // With little of the list in view both edges are near: the closer one wins.
+    const above = clientY - top;
+    const below = bottom - clientY;
+    if (above < dragScrollThresholdPx && above <= below) {
       scroll.scrollTop -= dragScrollStepPx;
-      return;
-    }
-    if (clientY > bottom - dragScrollThresholdPx) {
+    } else if (below < dragScrollThresholdPx) {
       scroll.scrollTop += dragScrollStepPx;
     }
   }
@@ -343,13 +344,15 @@
       return;
     }
 
-    if (action === "remove" && !window.confirm(typeof t === "function" ? t("list.removeConfirm") : "list.removeConfirm")) {
-      return;
-    }
-
-    if (action === "retry-cache") {
-      const confirmText = typeof t === "function" ? t("cache.retryConfirm") : "确定要重新缓存吗？";
-      if (!window.confirm(confirmText)) {
+    if (action === "remove" || action === "retry-cache") {
+      const remove = action === "remove";
+      const title = state.data?.playlist?.find((item) => item.id === itemId)?.display_title || t("request.thisSong");
+      if (!await confirmRemoteAction({
+        title: remove ? "list.removeTitle" : "service.retryCache",
+        message: t(remove ? "list.removeConfirm" : "cache.retryConfirm", { title }),
+        action: remove ? "common.remove" : "service.retryCache",
+        danger: remove,
+      })) {
         return;
       }
     }

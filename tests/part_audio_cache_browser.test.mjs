@@ -93,7 +93,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     const item={id:'song',item_incarnation_id:'fixture-incarnation',cache_status:'ready',video_media_url:'/media/original/video.mp4',selected_audio_variant_id:'p1_main',available_pages:Array.from({length:20},(_,i)=>i+1),available_parts:['P1 原声','P2 伴奏',...Array.from({length:18},(_,i)=>`P${i+3} 其他音轨`)],available_durations:Array(20).fill(120),selected_pages:[1],audio_variants:[{id:'p1_main',label:'P1 原声',page:1,audio_url:'/media/original/audio1.m4a'}]};
     window.state={data:{current_item:item,playlist:[],playback_mode:'local',audio_supplements:{}},language:'zh',audioVariantBarRenderSignature:'',audioVariantBarItemId:'',audioVariantBarExpanded:false,audioVariantSwitchInFlight:false,audioVariantSwitchUnlockAt:0,hostPlaybackSession:{video:el('media'),audio:{},logicalPlayIntent:true}};
     window.originalItem=structuredClone(item);
-    window.t=k=>k;window.audioVariantSwitchLocked=()=>false;window.audioVariantSwitchDebounceMs=500;
+    window.t=k=>k;window.audioVariantSwitchLocked=()=>false;window.audioVariantSwitchDebounceMs=500;window.audioVariantRequestTimeoutMs=8000;
     window.setClassToggle=(n,k,v)=>n?.classList.toggle(k,v);window.stageControlsAreInline=()=>true;
     window.closeCacheAdvancedInfo=window.setRemoteQrPinned=window.schedulePersistentStageMeasurement=window.scheduleAudioVariantSwitchUnlock=()=>{};
     window.playbackCssPixels=v=>parseFloat(v)||0;window.frontendPlaybackMode=()=> 'local';window.isCurrentHostPlaybackSession=()=>true;

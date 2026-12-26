@@ -370,7 +370,7 @@ for (const platform of ['desktop','android','ios']) test(`${platform} export bac
     if(platform==='desktop')await page.locator('#work-rail-history').click();
     else {await go(page,'queue');await page.locator('[data-android-workspace="history"]').click();}
     const original=await page.evaluate(()=>({inert:document.querySelector('.app-shell').inert,overflow:document.body.style.overflow}));
-    const openDialog=async()=>{await page.locator('#history-export-button').click();await page.locator('#confirm-popover').evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));};
+    const openDialog=async()=>{await page.evaluate(()=>{BilikaraExportDownload.exportPreviewModel=()=>({count:1,titles:['曲']});});await page.locator('#history-export-button').click();await page.locator('#confirm-popover').evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));};
     await openDialog();
     for(const theme of ['light','dark','blue']){
       await page.evaluate(theme=>applyTheme(theme),theme);

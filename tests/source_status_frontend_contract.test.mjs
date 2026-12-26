@@ -325,3 +325,14 @@ test('Host pull completion coalesces while a source gesture owns capture',async(
     syncGatchaTaskTerminalMessage();assert.equal(reads.length,1);
   `);
 });
+
+test('a source result that repeats the previous one is announced again', () => {
+  for (const [client, inline] of [['app', 'function setGatchaUidInlineMessage'], ['remote', '']]) {
+    const source = readFileSync(path.join(ROOT, `static/${client}.js`), 'utf8');
+    const body = name => source.match(new RegExp(`${name}\\([\\s\\S]*?\\n}\\n`))[0];
+    const said = [], context = {state: {}, elements: {}, setAppMessage: (...message) => said.push(message)};
+    vm.runInNewContext((inline ? body(inline) : '') + body('function setGatchaUidMessage'), context);
+    for (let edit = 0; edit < 2; edit++) context.setGatchaUidMessage('Removed', false);
+    assert.deepEqual(said, [['Removed', false], ['Removed', false]], client);
+  }
+});

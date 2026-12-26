@@ -670,6 +670,8 @@ test('Android LAN Remote WebView exports history only through the App save bridg
   await page.locator('#history-view-button').evaluate(button => button.click());
   const exportButton = page.locator('#history-export-button');
   await exportButton.waitFor({state:'visible'});
+  // An empty range offers no file to save.
+  await page.evaluate(()=>{BilikaraExportDownload.exportPreviewModel=()=>({count:1,titles:['曲']});});
   await exportButton.click();
   await page.locator('#history-export-dialog').waitFor({state:'visible'});
   const csv = page.locator('#history-export-csv-button'), image = page.locator('#history-export-image-button');

@@ -88,6 +88,10 @@
       }, { capture: true });
       list.addEventListener("dragstart", event => this.dragStart(event));
       list.addEventListener("dragover", event => this.dragOver(event));
+      // Over the trash or outside, the insertion mark would name a second target.
+      list.addEventListener("dragleave", event => {
+        if (!list.contains(event.relatedTarget)) this.clearIndicators();
+      });
       list.addEventListener("drop", event => this.drop(event));
       list.addEventListener("dragend", () => this.finishDrag());
       this.trashSlot.addEventListener("dragover", event => {

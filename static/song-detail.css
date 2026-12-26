@@ -564,4 +564,8 @@
   .rating-card > .rating-close { top: 10px; right: 10px; }
 }
 
+/* Why the song cannot be rated, in the plain status style of the lists. */
+.rating-stars[hidden], .rating-actions[hidden] { display: none; }
+.rating-body > .rating-message { min-height: 0; margin: 14px 0 0; padding: 0; background: transparent; font-size: var(--text-help); line-height: var(--text-help-line); text-align: center; }
+
 .request-workspace .song-detail-title { padding-right: 0; }

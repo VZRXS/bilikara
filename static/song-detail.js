@@ -458,6 +458,8 @@
       open,
       close,
       isOpen: () => !root.classList.contains("hidden"),
+      // An answered request closes the song it was sent from, never the next one.
+      closeFor: (url) => { if (activeUrl === url) close({ immediate: true }); },
       root,
     };
   }

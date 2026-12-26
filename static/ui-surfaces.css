@@ -2737,8 +2737,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 }
 
 /* Host and Remote toast text may grow to three quarters of the viewport. */
-/* Shared toast appearance; client sheets own only their stacking-layer role. */
+/* Shared toast appearance; client sheets own only their stacking-layer role.
+   A long message stays for as long as it takes to read, so what it covers stays usable. */
 .app-toast {
+  pointer-events: none;
   position: fixed;
   left: 50%;
   bottom: 22px;

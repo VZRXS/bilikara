@@ -291,7 +291,7 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
   const body = panel.querySelector(".stats-body");
   const remotePhone = workspace ? null : matchMedia("(max-width: 700px)");
   const phoneMode = () => remotePhone ? remotePhone.matches : document.documentElement.dataset.hostLayout === "portrait";
-  let active = "intro", range = "all", data = null, allHasPlays = false, pending = null;
+  let active = "intro", range = "all", data = null, allHasPlays = false, pending = null, failed = false;
   let observer, layoutObserver, rangeSwipe, frame, generation = 0;
   let phone = false, dirty = false, exitTimer = null;
   // Scoped statistics only. status replaces the cards; notice explains why an
@@ -1161,6 +1161,11 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     drag = null;
     header();
     if (!data && v2) { scopedBlank(); return; }
+    // Views with a scope say so through their status.
+    if (failed && !v2) {
+      body.removeAttribute("aria-busy"); body.className="stats-body stats-error";
+      body.innerHTML=`<p role="alert">${esc(t("error.requestFailed"))}</p><button type="button" class="btn44" data-act="retry">${esc(tr("retry"))}</button>`; return;
+    }
     if (!data) {
       body.className = "stats-body stats-skeleton"; body.setAttribute("aria-busy","true");
       body.innerHTML = `<span class="sr-only" role="status">${esc(tr("loading"))}</span>`; return;
@@ -1247,7 +1252,7 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     const id = ++generation;
     pending?.abort();
     const controller = new AbortController(); pending=controller;
-    range=period;
+    range=period; failed=false;
     if (!refresh) { data=null; paint(); }
     try {
       const response=await request("/api/stats/summary?range="+period,controller.signal);
@@ -1259,9 +1264,7 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
       if (dirty) { dirty=false; load(range, true); }
     } catch {
       if (id!==generation) return;
-      hideHint();
-      pending=null; header(); body.removeAttribute("aria-busy"); body.className="stats-body stats-error";
-      body.innerHTML=`<p role="alert">${esc(t("error.requestFailed"))}</p><button type="button" class="btn44" data-act="retry">${esc(tr("retry"))}</button>`;
+      pending=null; failed=true; paint();
     }
   }
   function scheduleLayout() {

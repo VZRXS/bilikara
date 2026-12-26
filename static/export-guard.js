@@ -78,5 +78,24 @@
     });
   }
 
-  return { createExportGuard, bindBackdropDismiss };
+  // A waiting label is often shorter than the action it replaces. The button
+  // keeps the width it was pressed at, so its neighbors stay where they are.
+  function keepBusyWidth(root) {
+    if (typeof MutationObserver === "undefined") return;
+    const widths = new WeakMap();
+    root.addEventListener("click", event => {
+      const button = event.target.closest?.("button");
+      if (button && button.getAttribute("aria-busy") !== "true") widths.set(button, button.getBoundingClientRect().width);
+    }, true);
+    new MutationObserver(records => {
+      for (const { target } of records) {
+        const width = widths.get(target);
+        if (!width) continue;
+        if (target.getAttribute("aria-busy") === "true") target.style.minWidth = `${width}px`;
+        else { target.style.removeProperty("min-width"); widths.delete(target); }
+      }
+    }).observe(root, { attributes: true, attributeFilter: ["aria-busy"], subtree: true });
+  }
+
+  return { createExportGuard, bindBackdropDismiss, keepBusyWidth };
 }));

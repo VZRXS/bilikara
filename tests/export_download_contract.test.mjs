@@ -625,6 +625,7 @@ return (await this.run_node(concatenate(concatenate(concatenate(concatenate(conc
             const historyExportGuard = createExportGuard([button]);
             const messages = [];
             const elements = { historyExportStatus: { textContent: "" } };
+            const state = { confirmIntent: null };
             async function downloadHistoryExport() {
               if (process.argv[3] === "string") throw "native string failure";
               throw { code: "plain object" };

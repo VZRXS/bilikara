@@ -111,6 +111,45 @@ async function strip(page, panel) {
   });
 }
 
+// While a song plays the Host renders a snapshot every second, often between
+// the press and the release of a click.
+test('07 desktop a snapshot during a press keeps the click, hover and keyboard focus on browse controls', {skip, timeout: 90000}, async t => {
+  const {page} = await open(t, 'desktop');
+  const panel = await openCategories(page, 'desktop');
+  const press = async (selector, name) => {
+    const box = await page.locator(selector).first().boundingBox();
+    await page.locator(selector).first().evaluate(node => { window.pressed = node; });
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+    await page.evaluate(() => { state.data = {...state.data, updated_at: Date.now()}; render(); });
+    assert.equal(await page.evaluate(() => pressed.isConnected && pressed.matches(':hover')), true, `${name} keeps its node`);
+    await page.mouse.up();
+  };
+  await press(`${panel} .category-browser-card:nth-child(2)`, 'category card');
+  await page.waitForFunction(() => state.categoryBrowseLevel === 'detail' && !state.categoryBrowseLoading);
+  const third = await page.evaluate(() => categoryBrowseDefinitions()[2].id);
+  await press(`${panel} .category-browser-tab[data-category-id="${third}"]`, 'category strip');
+  await page.waitForFunction(id => state.categoryBrowseSelectedId === id && !state.categoryBrowseLoading, third);
+  assert.deepEqual(await page.locator(`${panel} .category-browser-tab.active`).evaluateAll(nodes => nodes.map(node => [node.dataset.categoryId, node.disabled])),
+    [[third, false]], 'the mark follows the choice in place');
+
+  let requested = [];
+  await page.route('**/api/d1/browse*', route => { requested.push(new URL(route.request().url()).search); return route.fulfill({json: {ok: true, data: {
+    tags: [{tag: 'Aimer', locale: 'ja', count: 7}, {tag: 'Ado', locale: 'ja', count: 10}], items: [], has_more: false, next_offset: 0}}}); });
+  await page.locator('[data-discover-mode="name"]').click();
+  await press('.tag-letter-button[data-letter="A"]', 'letter');
+  await page.locator('.tag-browser-tag[data-tag="Ado"]').waitFor();
+  await page.locator('.tag-letter-button[data-letter="B"]').focus();
+  await page.evaluate(() => render());
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.letter), 'B', 'focus stays on the letter');
+  const before = requested.length;
+  await press('.tag-browser-tag[data-tag="Ado"]', 'name tag');
+  await page.waitForFunction(() => state.d1BrowseLevel === 'items' && !state.d1BrowseLoading);
+  assert.ok(requested.length > before, 'the pressed name opens');
+  await page.evaluate(() => { setLanguage('en'); });
+  await page.locator('[data-d1-browse-back], .tag-browser-back').filter({visible: true}).first().click();
+  assert.match(await page.locator('.tag-browser-tag[data-tag="Ado"]').innerText(), /10 songs/, 'a language change still redraws the list');
+});
+
 for (const kind of ['desktop', 'remote']) {
   test(`07 ${kind} category strip brings the selected cover into view once`, {skip, timeout: 120000}, async t => {
     const size = kind === 'desktop' ? {width: 1440, height: 900} : {width: 390, height: 844};

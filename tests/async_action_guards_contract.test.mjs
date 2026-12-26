@@ -653,7 +653,9 @@ assert.deepEqual(res["finalText"], "加到末尾");
 },
 async test_resort_playlist_button_prevents_duplicate_and_restores() {
 let res;
+for (const emptied of [false, true]) {
 res = (await this.run_node_app_test(`
+            global.state.data = { playlist: [{ id: "song" }] };
             let resortCalls = 0;
             let resolveResort;
 
@@ -677,6 +679,7 @@ res = (await this.run_node_app_test(`
             resortBtn.click();
             const callsAfterSecondClick = resortCalls;
 
+            if (${emptied}) global.state.data = { playlist: [] };
             resolveResort();
 
             setTimeout(() => {
@@ -693,9 +696,10 @@ assert.deepEqual(res["stateDuringRun"]["resortCalls"], 1);
 assert.deepEqual(res["callsAfterSecondClick"], 1);
 assert.ok(hasContent(res["stateDuringRun"]["disabled"]));
 assert.deepEqual(res["stateDuringRun"]["ariaBusy"], "true");
-assert.ok(!hasContent(res["finalDisabled"]));
+assert.equal(res["finalDisabled"], emptied);
 assert.equal(res["finalAriaBusy"], null);
 assert.deepEqual(res["finalText"], "重新排序");
+}
 },
 async test_previous_session_banner_uses_countdown_and_localized_continue_action() {
 let res;

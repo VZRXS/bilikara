@@ -644,6 +644,14 @@ p {
   flex-wrap: wrap;
 }
 
+/* A long translated action takes a second row on the narrowest phones; both rows
+   then share the panel's width instead of ending in steps. */
+@media (max-width: 360px) {
+  .confirm-actions > button {
+    flex: 1 1 auto;
+  }
+}
+
 .confirm-popover-wide .confirm-actions {
   flex-wrap: nowrap;
 }

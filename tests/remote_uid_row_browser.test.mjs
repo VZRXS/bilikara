@@ -298,9 +298,9 @@ test('Remote stays on the owner list after adding an owner that is already follo
   await page.route('**/api/gatcha/uids/add',route=>route.fulfill({json:{ok:true,data:{uid:'42',queued:true,duplicate:false}}}));
   await page.route(/\/api\/gatcha\/browse(?:\?|$)/,route=>route.fulfill({json:{ok:true,data:{owners:[{uid:'42',name:'Fixture UP',count:1}],
     selected_uid:new URL(route.request().url()).searchParams.get('uid')||'',query:'',items:[],matched_count:0,has_more:false,next_offset:0}}}));
-  page.on('dialog',dialog=>dialog.accept());
   await page.locator('#sources-follow-uid-input').fill('42');
   await page.locator('#sources-add-follow-uid-button').click();
+  await page.locator('#duplicate-request-confirm').click();
   await page.waitForFunction(()=>state.followBrowseData.owners.length===1&&!state.followBrowseLoading&&!state.gatchaUidSaving);
   assert.equal(await page.evaluate(()=>state.followBrowseSelectedUid),'');
   assert.equal(await page.locator('#sources-follow-grid [data-uid="42"]').isVisible(),true);

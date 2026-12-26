@@ -177,7 +177,6 @@ const state = {
   bbdownLogoutRequesting: false,
   bbdownLoginRefocus: null,
   gatchaUidFaceRenderSignature: "",
-  gatchaUidLastToastSignature: "",
   confirmPopoverRenderSignature: "",
   historyRenderSignature: "",
   playlistEmptyRenderSignature: "",
@@ -228,6 +227,7 @@ const state = {
   queueScrollResizeObserver: null,
   queueScrollMeasureFrame: null,
   openRowMenuTrigger: null,
+  rowMenuOpenings: 0,
   playedSessionsLoaded: false,
   playedSessionsLoadPromise: null,
   cacheSettingsOpen: false,
@@ -1082,7 +1082,7 @@ function setAppMessage(message, isError = false, key = null, code = null) {
     state.appToastTimer = window.setTimeout(() => {
       elements.appToast.classList.add("hidden");
       state.appToastTimer = null;
-    }, isError ? 5200 : 3200);
+    }, globalThis.BilikaraPartSelector?.toastTime?.(message, isError) || (isError ? 5200 : 3200));
   }
 }
 
@@ -1410,6 +1410,8 @@ function setLanguage(language) {
   if (state.catalogAdvancedTool === "maintenance") {
     renderMaintenanceView();
   }
+  renderPendingReviewView();
+  renderBlacklistView();
 }
 
 function applyTheme(theme) {
@@ -3720,6 +3722,7 @@ function presentationHostAnnouncementSnapshot() {
       currentItem?.item_incarnation_id || currentItem?.id || "",
     ),
     announcementItems,
+    pendingCount: playlist.length,
     language: state.language,
     ambience: state.playbackAmbience,
   });
@@ -7264,6 +7267,15 @@ function renderRatingStars() {
   });
 }
 
+// Says why the stars are off; a read-only dialog used to leave that to the reader.
+function ratingUnavailableText(item) {
+  if (!item || isItemRateable(item) || state.data?.capabilities?.song_rating === false
+    || state.ratingPendingKeys.has(ratingSubmissionKey(item)) || serverRatingStatus(item) === "sending") return "";
+  if (!item.bvid) return t("rating.bilibiliOnly");
+  if (hasSubmittedSongRating(item)) return t("rating.ratedTitle");
+  return selectedRequesterName() ? t("rating.notHeard") : "";
+}
+
 function syncRatingPromptControls() {
   const root = state.ratingPromptElement;
   if (!root) return;
@@ -7279,6 +7291,10 @@ function syncRatingPromptControls() {
   if (state.ratingPendingKeys.has(ratingSubmissionKey(item))) submit.setAttribute("aria-busy", "true");
   else submit.removeAttribute("aria-busy");
   root.querySelectorAll("[data-rating-score]").forEach(button => { button.disabled = !rateable; });
+  // Only Bilibili videos have a rating to give: no dead stars or actions for others.
+  root.querySelectorAll(".rating-stars, .rating-actions").forEach(node => { node.hidden = Boolean(item) && !item.bvid; });
+  const message = root.querySelector("[data-rating-message]");
+  if (message) message.textContent = ratingUnavailableText(item);
   renderRatingStars();
 }
 
@@ -7362,7 +7378,8 @@ function renderRatingPromptContent() {
 }
 
 function setRatingPromptActiveTab(tab) {
-  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid) {
+  // Pressing the open tab again keeps the stars already picked.
+  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid || tab === state.ratingPromptActiveTab) {
     return;
   }
   state.ratingPromptActiveTab = tab;
@@ -8193,7 +8210,9 @@ function openDeveloperTagResetModal(snapshot, action = "reset-tags") {
   elements.developerTagResetError.hidden = true;
   renderDeveloperTagResetModal();
   elements.developerTagResetModal?.classList.remove("hidden");
-  elements.developerTagResetConfirm?.focus({ preventScroll: true });
+  // Enter confirms a review's Reject on purpose; every other change starts on Cancel.
+  const start = ["reject-entry", "reject-page"].includes(action) ? elements.developerTagResetConfirm : elements.developerTagResetCancel;
+  start?.focus({ preventScroll: true });
 }
 
 function renderDeveloperTagResetModal() {
@@ -8333,7 +8352,7 @@ async function rejectPendingReviewEntry(snapshot, { notify = true } = {}) {
 function openPendingReviewRejectModal() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
     || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) return;
-  const items = [...new Map(state.pendingReviewItems.map(item => {
+  const items = [...new Map(pendingReviewPageItems().map(item => {
     const snapshot = developerDeleteSnapshot(item);
     return [snapshot.bvid, snapshot];
   }).filter(([bvid]) => bvid)).values()];
@@ -8992,6 +9011,7 @@ function androidBrowseFrame(container, renderPage) {
         const origin = requestDetailOriginForContainer(container);
         target.querySelectorAll(".search-result-item").forEach((row, index) => applyRequestResultSelection(row, items[index], origin));
       },
+      onTurn:() => { if (container.hasAttribute("data-pending-review-results")) renderPendingReviewView(true); },
       renderItems: (items, message, target = container) => record.renderPage(items, message, target),
     });
     androidBrowsePages.set(container, record);
@@ -9078,6 +9098,17 @@ function renderSearchResultPage(container, items, emptyText, originContainer = c
   const requestOrigin = requestDetailOriginForContainer(originContainer);
   const review = originContainer.hasAttribute("data-pending-review-results");
   container.replaceChildren(...items.map(item => createSearchResultItem(item, {requestOrigin, review})));
+}
+
+// Snapshots arrive every second while a song plays. Replacing controls whose
+// content is the same would drop hover, keyboard focus and a click whose press
+// and release fall on either side of the render.
+const renderedListInputs = new WeakMap();
+function listInputsUnchanged(list, inputs) {
+  const key = JSON.stringify([state.language, inputs]);
+  if (list.childElementCount && renderedListInputs.get(list) === key) return true;
+  renderedListInputs.set(list, key);
+  return false;
 }
 
 const renderedDiscoverResults = new WeakMap();
@@ -9376,7 +9407,9 @@ function renderD1BrowseView() {
     current.textContent = parts.join(" / ");
   }
   if (tagGrid) {
-    if (!androidBrowseEnabled()) tagGrid.innerHTML = "";
+    const unchanged = !androidBrowseEnabled() && level !== "items"
+      && listInputsUnchanged(tagGrid, [kind, level, state.d1BrowseLoading, Boolean(state.d1BrowseError), tags]);
+    if (!androidBrowseEnabled() && !unchanged) tagGrid.innerHTML = "";
     tagGrid.classList.toggle("hidden", level === "items");
     if (level === "items") hideAndroidBrowsePages(tagGrid);
     if (androidBrowseEnabled() && level !== "items") {
@@ -9396,7 +9429,7 @@ function renderD1BrowseView() {
             count.textContent = t("search.browseTagCount", {count:Number(entry.count || 0)}); button.append(name, count); target.append(button);
           }
         }, {loading:state.d1BrowseLoading, emptyText, positionKey:JSON.stringify([kind, mode.letter, mode.query])});
-    } else if (level !== "items") {
+    } else if (level !== "items" && !unchanged) {
       if (state.d1BrowseLoading) {
         const loading = document.createElement("div");
         loading.className = "search-empty";
@@ -9629,6 +9662,7 @@ function renderPendingReviewView(controlsOnly = false) {
   const rejectButton = view.querySelector("[data-pending-review-reject]");
   const items = Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [];
   const busy = Boolean(state.pendingReviewLoading || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving);
+  const turning = Boolean(pendingReviewPager()?.page().turning);
 
   if (eyebrow) {
     eyebrow.textContent = t("search.reviewTag");
@@ -9678,13 +9712,13 @@ function renderPendingReviewView(controlsOnly = false) {
   }
   if (approveButton) {
     approveButton.textContent = state.pendingReviewApproving ? t("search.reviewApproving") : t("search.reviewApprove");
-    approveButton.disabled = busy || !items.length;
+    approveButton.disabled = busy || turning || !items.length;
     if (state.pendingReviewApproving) approveButton.setAttribute("aria-busy", "true");
     else approveButton.removeAttribute("aria-busy");
   }
   if (rejectButton) {
     rejectButton.textContent = t("search.reviewRejectPage");
-    rejectButton.disabled = busy || !items.length || !state.developerMode;
+    rejectButton.disabled = busy || turning || !items.length || !state.developerMode;
   }
   if (results && !controlsOnly) {
     const morePending = state.pendingReviewPages?.length > 1 && state.pendingReviewTotal > 0;
@@ -9856,12 +9890,26 @@ function removePendingReviewItem(bvid, {keepPosition = false} = {}) {
   return exhausted;
 }
 
+// A phone splits each batch into its own pages, so "this page" is the cards
+// on screen there and the whole batch on a desktop. While a swipe holds or
+// settles, the next page is beside them and no page is the one meant.
+function pendingReviewPageItems() {
+  const items = Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [];
+  if (!androidBrowseEnabled()) return items;
+  const shown = pendingReviewPager()?.page();
+  return shown && !shown.turning ? items.filter(item => shown.items.includes(item)) : [];
+}
+
+function pendingReviewPager() {
+  return androidBrowsePages.get(elements.catalogAdvancedContent?.querySelector("[data-pending-review-results]"))?.pager;
+}
+
 async function approvePendingReviewVisibleItems() {
   if (!state.developerMode || !state.bilikaraSecret || state.pendingReviewLoading
     || state.pendingReviewApproving || state.pendingReviewApproval || state.developerTagResetSaving) {
     return;
   }
-  const bvids = (Array.isArray(state.pendingReviewItems) ? state.pendingReviewItems : [])
+  const bvids = pendingReviewPageItems()
     .map((item) => searchResultBvid(item))
     .filter(Boolean);
   if (!bvids.length) {
@@ -9985,6 +10033,7 @@ function ensureBlacklistView() {
 }
 
 function renderBlacklistView() {
+  if (state.catalogAdvancedTool !== "blacklist") return;
   const view = ensureBlacklistView();
   if (!view) {
     return;
@@ -10288,10 +10337,7 @@ function renderCategoryBrowseView(appending = false) {
     if (androidBrowseEnabled()) androidGridPages(grid, categories, "categories-home", (entries, _message, target) => {
       target.replaceChildren(...entries.map(category => createCategoryBrowseCard(category)));
     });
-    else {
-      grid.innerHTML = "";
-      categories.forEach(category => grid.appendChild(createCategoryBrowseCard(category)));
-    }
+    else if (!listInputsUnchanged(grid, categories)) grid.replaceChildren(...categories.map(category => createCategoryBrowseCard(category)));
   }
   if (!selected) {
     window.BilikaraCatalogCategories?.revealStrip(tabs, null);
@@ -10309,16 +10355,12 @@ function renderCategoryBrowseView(appending = false) {
     if (active) active.disabled = state.categoryBrowseLoading;
   } else if (tabs) {
     window.BilikaraCatalogCategories?.holdStrip(tabs);
-    tabs.innerHTML = "";
-    const backButton = createCategoryBrowseBackCard();
-    backButton.disabled = false;
-    tabs.appendChild(backButton);
-    categories.forEach((category) => {
-      const tab = createCategoryBrowseCard(category, { compact: true });
-      tab.classList.toggle("active", category.id === selected.id);
-      tab.disabled = state.categoryBrowseLoading && category.id === selected.id;
-      tabs.appendChild(tab);
-    });
+    if (!listInputsUnchanged(tabs, categories)) tabs.replaceChildren(createCategoryBrowseBackCard(), ...categories.map(category => createCategoryBrowseCard(category, { compact: true })));
+    for (const tab of tabs.querySelectorAll("[data-category-id]")) {
+      const active = tab.dataset.categoryId === selected.id;
+      tab.classList.toggle("active", active);
+      tab.disabled = state.categoryBrowseLoading && active;
+    }
   }
   if (results) {
     renderDiscoverResultItems(results, state.categoryBrowseItems, t(state.categoryBrowseLoading ? "search.browseItemsLoading"
@@ -10625,6 +10667,7 @@ async function loadFollowBrowse({ uid = state.followBrowseSelectedUid, query = "
   state.followBrowseLoading = true;
   state.followBrowseError = "";
   state.followBrowseSelectedUid = String(uid || "").trim();
+  state.followBrowseData = window.BilikaraSourceStatus.dataFor(state.followBrowseData, "selected_uid", state.followBrowseSelectedUid);
   state.followBrowseQuery = String(query || "");
   renderFollowBrowse();
   try {
@@ -10748,6 +10791,7 @@ async function loadFavlistBrowse({
   state.favlistBrowseLoading = true;
   state.favlistBrowseError = "";
   state.favlistBrowseSelectedFolderId = String(folderId || "").trim();
+  state.favlistBrowseData = window.BilikaraSourceStatus.dataFor(state.favlistBrowseData, "selected_folder_id", state.favlistBrowseSelectedFolderId);
   state.favlistBrowseQuery = String(query || "");
   renderFavlistBrowse();
   let caughtError = null;
@@ -10866,8 +10910,9 @@ async function previewGatchaFavlistFromInput(input, {
   setGatchaUidFlowLoadingMessage(messageTarget, t("gatcha.readingFavlists"));
   try {
     const result = await previewGatchaFavlist(uid);
-    openGatchaFavlistModal(result?.uid || uid, result, { messageTarget: modalSource });
-    setGatchaUidFlowMessage(messageTarget, t("gatcha.chooseFavlists"));
+    if (openGatchaFavlistModal(result?.uid || uid, result, { messageTarget: modalSource })) {
+      setGatchaUidFlowMessage(messageTarget, t("gatcha.chooseFavlists"));
+    }
   } catch (error) {
     setGatchaUidFlowMessage(messageTarget, error.message, true);
   } finally {
@@ -11214,17 +11259,8 @@ function setGatchaUidInlineMessage(message, isError = false) {
 }
 
 function setGatchaUidMessage(message, isError = false) {
-  const normalizedMessage = String(message || "");
   setGatchaUidInlineMessage("");
-  const toastSignature = JSON.stringify({ message: normalizedMessage, isError: Boolean(isError) });
-  if (!normalizedMessage) {
-    state.gatchaUidLastToastSignature = "";
-    return;
-  }
-  if (toastSignature !== state.gatchaUidLastToastSignature) {
-    state.gatchaUidLastToastSignature = toastSignature;
-    setAppMessage(normalizedMessage, isError);
-  }
+  if (message) setAppMessage(message, isError);
 }
 
 function setGatchaUidFlowMessage(target, message, isError = false) {
@@ -11454,7 +11490,7 @@ function render() {
   const handoffHeld = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
   if (handoffHeld && !state.handoffHeldSeen) state.handoffHoldEpoch = Number(state.handoffHoldEpoch || 0) + 1;
   state.handoffHeldSeen = handoffHeld;
-  if (elements.nextButton) elements.nextButton.disabled = handoffHeld;
+  if (elements.nextButton) elements.nextButton.disabled = handoffHeld || elements.nextButton.getAttribute("aria-busy") === "true";
   renderCacheSettings(data.bbdown, data.ffmpeg, data.cache_policy);
   window.BilikaraDefaultAudioTrack?.sync(data.player_settings);
   renderEarMonitorHostSetting();
@@ -12363,6 +12399,16 @@ async function copyRemoteUrl() {
 }
 
 function renderListHeader(playlist, history) {
+  // Reordering and clearing have nothing to act on while no song is waiting.
+  // The one that holds the keyboard hands it to the heading beside it.
+  if (!playlist.length && document.activeElement
+    && [elements.clearPlaylistButton, elements.resortPlaylistButton].includes(document.activeElement)) {
+    document.getElementById("workspace-queue-heading")?.focus({ preventScroll: true });
+  }
+  if (elements.clearPlaylistButton) elements.clearPlaylistButton.disabled = !playlist.length;
+  if (elements.resortPlaylistButton && elements.resortPlaylistButton.getAttribute("aria-busy") !== "true") {
+    elements.resortPlaylistButton.disabled = !playlist.length;
+  }
   const signature = JSON.stringify({
     queueCount: playlist.length,
     historyCount: history.length,
@@ -20652,18 +20698,21 @@ function refreshRetryButtons() {
   });
 }
 
+const historyRows = new Map();
+
 function renderHistory(history) {
   const signature = JSON.stringify({ history: history || [], language: state.language });
   if (signature === state.historyRenderSignature) {
     return;
   }
   state.historyRenderSignature = signature;
-  if (elements.historyList.contains(state.openRowMenuTrigger)) {
-    closeOpenMenus({ restoreFocus: false });
-  }
-  elements.historyList.replaceChildren();
 
   if (!history.length) {
+    if (elements.historyList.contains(state.openRowMenuTrigger)) {
+      closeOpenMenus({ restoreFocus: false });
+    }
+    historyRows.clear();
+    elements.historyList.replaceChildren();
     const emptyNode = document.createElement("div");
     emptyNode.className = "queue-empty";
     const title = document.createElement("p");
@@ -20675,8 +20724,20 @@ function renderHistory(history) {
     return;
   }
 
-  history.forEach((entry) => {
-    const node = elements.historyTemplate.content.firstElementChild.cloneNode(true);
+  // A row that stays keeps its node, so a song ending elsewhere closes no open
+  // menu and takes no keyboard focus away.
+  const focused = elements.historyList.contains(document.activeElement) ? document.activeElement : null;
+  const previous = new Map(historyRows);
+  historyRows.clear();
+  let place = elements.historyList.firstChild;
+  history.forEach((entry, index) => {
+    const entryKey = entry.key || entry.resolved_url || entry.original_url || "";
+    const rowKey = entryKey && !historyRows.has(entryKey) ? entryKey : `${entryKey}#${index}`;
+    const kept = previous.get(rowKey);
+    const node = kept?.isConnected ? kept : elements.historyTemplate.content.firstElementChild.cloneNode(true);
+    historyRows.set(rowKey, node);
+    if (node === place) place = place.nextSibling;
+    else elements.historyList.insertBefore(node, place);
     applyStaticI18n(node);
     const title = node.querySelector(".history-title");
     const requester = node.querySelector(".history-requester");
@@ -20691,8 +20752,18 @@ function renderHistory(history) {
       button.dataset.url = entry.resolved_url || entry.original_url;
       button.dataset.key = entry.key || "";
     });
-    elements.historyList.appendChild(node);
   });
+  while (place) {
+    const gone = place;
+    place = place.nextSibling;
+    if (gone.contains(state.openRowMenuTrigger)) closeOpenMenus({ restoreFocus: false });
+    gone.remove();
+  }
+  // Moving a row up takes the focus out of it.
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  const openMenu = elements.historyList.contains(state.openRowMenuTrigger)
+    && state.openRowMenuTrigger.closest(".history-actions-wrap")?.querySelector(".menu-content");
+  if (openMenu) window.BilikaraMediaList?.trackActions(openMenu, true);
 }
 
 function badgeTitleForItem(item) {
@@ -21159,6 +21230,13 @@ function openConfirm(intent) {
   resumeBackupBannerTimer();
 }
 
+// A late reply puts away the question it answers, never one opened since.
+function closeAnsweredConfirm(intent, options) {
+  if (state.confirmIntent !== intent) return false;
+  closeConfirm(options);
+  return true;
+}
+
 function closeConfirm({ restoreFocus = true } = {}) {
   closeCacheAdvancedInfo();
   const focusElement = state.confirmIntent?.focusElement;
@@ -21229,14 +21307,26 @@ function confirmExportPreviewModel(intent) {
 // export controls when they are present.
 function syncConfirmExportPreview(intent, sourceField) {
   const api = window.BilikaraExportDownload;
+  const formats = [elements.confirmOk, elements.confirmSecondary];
   let preview = elements.confirmPopover.querySelector(".export-preview");
+  api?.syncExportActions?.(formats, null);
   if (intent?.type !== "export-history" || !sourceField || sourceField.classList.contains("hidden") || !api?.createExportPreview) {
     if (preview) preview.hidden = true;
     return;
   }
   if (!preview) preview = api.createExportPreview(document);
   if (preview.previousElementSibling !== sourceField) sourceField.after(preview);
-  api.renderExportPreview(preview, confirmExportPreviewModel(intent), t);
+  const model = confirmExportPreviewModel(intent);
+  api.renderExportPreview(preview, model, t);
+  api.syncExportActions(formats, model);
+}
+
+// The range, or the question itself, may have changed while an export held both buttons.
+function resyncConfirmExportActions() {
+  syncConfirmActions();
+  const intent = state.confirmIntent;
+  if (intent?.type !== "export-history") return;
+  window.BilikaraExportDownload?.syncExportActions?.([elements.confirmOk, elements.confirmSecondary], confirmExportPreviewModel(intent));
 }
 
 function exportDialogBounds() {
@@ -21302,6 +21392,32 @@ function confirmPopoverPlacement(intent, width, popoverHeight) {
   };
 }
 
+// The button names what it does, so the choice reads without the message.
+const CONFIRM_ACTION_KEYS = {
+  "clear-playlist": "list.clearAction",
+  "clear-history": "history.clearAction",
+  "clear-cache": "service.clearCache",
+  "reset-data": "service.clearDataTitle",
+  "reset-player": "service.resetPlayerAction",
+  "remove-item": "common.remove",
+  "remove-history": "common.delete",
+  "duplicate-add": "request.duplicateAction",
+  "gatcha-uid-add": "gatcha.confirmPullAction",
+};
+
+// The buttons belong to the question on screen. One put away while it was still
+// being carried out leaves them, and the next question, alone.
+function syncConfirmActions() {
+  const intent = state.confirmIntent;
+  const working = Boolean(intent?.working || (intent?.type === "export-history" && historyExportGuard.isBusy()));
+  for (const button of [elements.confirmOk, elements.confirmSecondary]) {
+    if (!button) continue;
+    button.disabled = working || button.dataset?.exportEmpty === "true";
+    if (working) button.setAttribute("aria-busy", "true");
+    else button.removeAttribute("aria-busy");
+  }
+}
+
 function renderConfirmPopover() {
   const intent = state.confirmIntent;
   if (!intent) {
@@ -21336,6 +21452,7 @@ function renderConfirmPopover() {
     return;
   }
   state.confirmPopoverRenderSignature = renderSignature;
+  syncConfirmActions();
 
   const hasSecondaryAction = Boolean(intent.secondaryLabel);
   const hasSourceSelect = Boolean(intent.sourceSelect);
@@ -21408,8 +21525,7 @@ function renderConfirmPopover() {
   }
   syncConfirmExportPreview(intent, sourceField);
   elements.confirmOk.textContent = isExport ? t("history.exportImage")
-    : intent.type === "clear-history" ? t("history.clearAction")
-      : intent.type === "reset-player" ? t("service.resetPlayerAction") : intent.primaryLabel || t("common.confirm");
+    : intent.primaryLabel || t(CONFIRM_ACTION_KEYS[intent.type] || "common.confirm");
   // A confirmation has the role of the action that opened it. Resetting the
   // player belongs here too: it discards custom playback settings and unmutes
   // at full volume.
@@ -21699,7 +21815,7 @@ function openGatchaFavlistModal(uid, payload, { messageTarget = "gatcha" } = {})
   const folders = Array.isArray(payload?.folders) ? payload.folders : [];
   if (!folders.length) {
     setGatchaUidFlowMessage(messageTarget, t("favlist.none"), true);
-    return;
+    return false;
   }
   state.gatchaFavlistIntent = {
     uid,
@@ -21715,6 +21831,7 @@ function openGatchaFavlistModal(uid, payload, { messageTarget = "gatcha" } = {})
     elements.gatchaFavlistOptions.appendChild(renderGatchaFavlistOption(folder));
   });
   elements.gatchaFavlistModal.classList.remove("hidden");
+  return true;
 }
 
 async function confirmGatchaFavlistModal() {
@@ -22110,6 +22227,8 @@ async function confirmBindingModal() {
     return;
   }
   const source = intent.source || "request-form";
+  // A song drawn while this request is on its way is not the one it asks for.
+  const drawSequence = intent.drawSequence ?? state.gatchaDrawSequence;
   const { selectedVideoPage, selectedAudioPages } = currentBindingSelection();
   if (!selectedVideoPage) {
     setRequestActionMessage(t("binding.selectVideoPart"), true);
@@ -22140,21 +22259,23 @@ async function confirmBindingModal() {
       setRequestActionMessage(t("error.requestFailed"), true);
       return;
     }
-    closeBindingModal({ restoreFocus: source !== "gatcha" });
+    if (state.bindingIntent === intent) closeBindingModal({ restoreFocus: source !== "gatcha" });
     if (intent.originatedFromDetail) {
-      if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
+      if (typeof searchDetailController !== "undefined") searchDetailController?.closeFor(intent.url);
     }
     if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
       elements.urlInput.value = "";
     }
-    if (source === "gatcha") {
+    if (source === "gatcha" && state.gatchaDrawSequence === drawSequence) {
       setGatchaMessage(t("gatcha.nozomi"));
       clearAcceptedGatchaCandidate();
     }
     setRequestedMessage(intent.position === "next" ? t("binding.addedNext") : t("binding.addedTail"));
     render();
   } catch (error) {
-    if (error.code === "manual_binding_required") {
+    // Another song's parts or a question opened meanwhile keep their place; this one only reports.
+    const replaced = state.bindingIntent ? state.bindingIntent !== intent : Boolean(state.confirmIntent);
+    if (error.code === "manual_binding_required" && !replaced) {
       openBindingModal(
         {
           url: intent.url,
@@ -22164,13 +22285,14 @@ async function confirmBindingModal() {
           allowRepeat: intent.allowRepeat,
           originatedFromDetail: Boolean(intent.originatedFromDetail),
           source,
+          drawSequence,
           title: intent.title,
         },
         error.payload?.binding,
       );
       return;
     }
-    if (error.code === "duplicate_session_request") {
+    if (error.code === "duplicate_session_request" && !replaced) {
       const point = anchorPointForEvent({}, elements.addForm);
       closeBindingModal();
       openConfirm({
@@ -22181,6 +22303,7 @@ async function confirmBindingModal() {
         clearInput: intent.clearInput,
         originatedFromDetail: Boolean(intent.originatedFromDetail),
         source,
+        drawSequence,
         selectedVideoPage,
         selectedAudioPages,
         message: duplicateConfirmMessage(
@@ -22294,7 +22417,7 @@ async function handleAddByUrl(
       : (position === "next" ? t("request.addedNext") : t("request.addedTail"));
     setRequestedMessage(message);
     if (originatedFromDetail) {
-      if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
+      if (typeof searchDetailController !== "undefined") searchDetailController?.closeFor(url);
     }
     render();
     return true;
@@ -22339,10 +22462,11 @@ async function handleAddByUrl(
 }
 
 async function discardBackup() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/backup/discard");
     dismissBackupBanner();
-    closeConfirm();
+    closeAnsweredConfirm(asked);
     setAppMessage(t("backup.cleared"));
     render();
   } catch (error) {
@@ -22366,21 +22490,23 @@ async function continuePreviousSession() {
 }
 
 async function clearPlaylist(queueVersion) {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/playlist/clear", queueVersion ? { expected_queue_version: queueVersion } : {});
-    closeConfirm();
+    closeAnsweredConfirm(asked);
     setAppMessage(t("list.cleared"));
     render();
   } catch (error) {
-    if (error.code === "queue_changed") closeConfirm();
+    if (error.code === "queue_changed") closeAnsweredConfirm(asked);
     setAppMessage(error.message, true);
   }
 }
 
 async function clearHistory() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/history/clear");
-    closeConfirm();
+    closeAnsweredConfirm(asked);
     setAppMessage(t("history.cleared"));
     render();
   } catch (error) {
@@ -22675,6 +22801,7 @@ async function downloadHistoryExport(format, source = "played", pageSize = 200) 
 }
 
 async function exportHistory(format, source = "played", pageSize = 200) {
+  const asked = state.confirmIntent;
   return historyExportGuard.run(async () => {
     const normalizedSource = normalizedHistoryExportSource(source);
     const normalizedPageSize = normalizedHistoryExportPageSize(pageSize);
@@ -22684,7 +22811,7 @@ async function exportHistory(format, source = "played", pageSize = 200) {
       if (!saved) {
         return;
       }
-      closeConfirm();
+      closeAnsweredConfirm(asked);
       setAppMessage(format === "csv"
         ? t("history.csvDownloadStarted", { source: sourceLabel })
         : t("history.imageDownloadStarted", { source: sourceLabel }));
@@ -23051,10 +23178,11 @@ async function downloadDiagnosticsPackage() {
 
 // Mobile hosts end without the desktop exit cleanup: clear on request.
 async function clearMediaCache() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/cache/clear", {}, {
       onAccepted: () => {
-        closeConfirm();
+        closeAnsweredConfirm(asked);
         setAppMessage(t("service.cacheCleared"));
         render();
       },
@@ -23065,12 +23193,13 @@ async function clearMediaCache() {
 }
 
 async function resetRuntimeData() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/data/reset", {}, {
       onAccepted: () => {
         teardownMountedPlayer();
         disposeSharedAudioContext();
-        closeConfirm();
+        closeAnsweredConfirm(asked);
         dismissBackupBanner();
         setAppMessage(t("service.dataCleared"));
         render();
@@ -23082,6 +23211,7 @@ async function resetRuntimeData() {
 }
 
 async function resetPlayerState() {
+  const asked = state.confirmIntent;
   try {
     await apiPostStateSnapshot("/api/player/reset", {}, {
       onAccepted: () => {
@@ -23093,7 +23223,7 @@ async function resetPlayerState() {
         state.volumeSaveSeq += 1;
         state.avOffsetSaving = false;
         persistLocalVolumePreferences();
-        closeConfirm();
+        closeAnsweredConfirm(asked);
         render();
         setAppMessage(t("service.playerReset"));
       },
@@ -23180,7 +23310,6 @@ async function installAppUpdate(includePreview = false) {
       ? await globalThis.BilikaraHostUpdates.install(Boolean(includePreview))
       : await apiPost("/api/app/update/install", { include_preview: Boolean(includePreview) });
     if (state.data) state.data.app_update = updateStatus;
-    closeConfirm();
     renderUpdatePreviewControl();
     const stateValue = String(updateStatus?.state || "");
     setAppMessage(
@@ -23763,6 +23892,9 @@ async function setDownloadSourcePreference(downloadSource, selectedLabel) {
     }
   }
 
+  // Another setting changed during the check saves first; the choice of the
+  // downloader follows it instead of being dropped.
+  while (state.cachePolicySaving) await state.cachePolicySaveTask;
   await setCachePolicyPreference(
     { download_source: downloadSource },
     t("service.downloadSourceUpdated", { source: selectedLabel }),
@@ -23788,7 +23920,7 @@ async function prepareDownloadSourceAndApply(intent) {
   try {
     await apiPost("/api/cache-downloader/prepare", { download_source: downloadSource });
     await apiPostStateSnapshot("/api/cache-policy", { download_source: downloadSource });
-    closeConfirm();
+    closeAnsweredConfirm(intent);
     setAppMessage(t("service.downloadSourceUpdated", { source: intent.selectedLabel || downloadSource }));
     render();
   } catch (error) {
@@ -23802,11 +23934,16 @@ async function prepareDownloadSourceAndApply(intent) {
   }
 }
 
-async function setCachePolicyPreference(payload, successMessage) {
+function setCachePolicyPreference(payload, successMessage) {
   if (state.cachePolicySaving) {
-    return;
+    return Promise.resolve();
   }
   state.cachePolicySaving = true;
+  state.cachePolicySaveTask = saveCachePolicyPreference(payload, successMessage);
+  return state.cachePolicySaveTask;
+}
+
+async function saveCachePolicyPreference(payload, successMessage) {
   renderCachePolicyControls(state.data?.cache_policy);
   try {
     await apiPostStateSnapshot("/api/cache-policy", payload);
@@ -24021,8 +24158,10 @@ async function handleLocalSearchSubmit(event) {
   elements.searchButton.disabled = true;
   elements.searchButton.setAttribute("aria-busy", "true");
   setSearchMessage(modeState.message);
+  const waiting = active => globalThis.BilikaraBrowseSearch?.wait(elements.searchResults, active);
+  waiting(elements.searchResults.classList.contains("hidden"));
   try {
-    const page = await searchGatchaCache(query);
+    const page = await searchGatchaCache(query).finally(() => waiting(false));
     const items = page.items;
     if (modeState.seq !== seq) {
       return;
@@ -24391,7 +24530,8 @@ elements.resortPlaylistButton?.addEventListener("click", async () => {
   } catch (error) {
     setAppMessage(error.message, true);
   } finally {
-    elements.resortPlaylistButton.disabled = false;
+    // The queue may have emptied meanwhile.
+    elements.resortPlaylistButton.disabled = !state.data?.playlist?.length;
     elements.resortPlaylistButton.removeAttribute("aria-busy");
     elements.resortPlaylistButton.textContent = prevText;
   }
@@ -25093,9 +25233,10 @@ elements.updatePreviewCheckbox?.addEventListener("change", async (event) => {
 });
 
 elements.updateAutomaticCheckbox?.addEventListener("change", async (event) => {
+  const checking = state.manualUpdateCheck;
   if (!await saveUpdatePreference(event.target, "automatic")) return;
-  state.manualUpdateCheck = null;
-  state.updateManualVisibleChannel = "";
+  // A check the user started still reports its own outcome, even while this was saved.
+  if (!checking || state.manualUpdateCheck) state.updateManualVisibleChannel = "";
   renderUpdatePreviewControl();
   if (state.updateAutomaticEnabled) {
     await requestAppUpdateCheck({ automatic: true, force: true });
@@ -25518,10 +25659,19 @@ elements.playerFrame?.addEventListener("dblclick", (event) => {
 });
 
 elements.nextButton.addEventListener("click", async () => {
+  const button = elements.nextButton;
+  if (button.disabled) return;
+  const focused = document.activeElement === button;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   try {
     await requestNextTrack();
   } catch (error) {
     setAppMessage(error.message, true);
+  } finally {
+    button.removeAttribute("aria-busy");
+    button.disabled = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
+    if (focused && document.activeElement === document.body) button.focus({ preventScroll: true });
   }
 });
 
@@ -25571,6 +25721,7 @@ elements.modeSwitch?.addEventListener("click", async (event) => {
   }
 });
 
+window.BilikaraExportGuard.keepBusyWidth(document);
 const languageSwitchGuard = window.BilikaraExportGuard.createExportGuard(
   elements.languageSwitch?.querySelectorAll("button[data-language]") || [],
 );
@@ -25826,7 +25977,9 @@ elements.playlist.addEventListener("click", async (event) => {
       type: "remove-item",
       queueVersion: state.data?.queue_mutation_version >= 1 ? (state.renderedQueue?.version || state.data.queue_version) : undefined,
       itemId: button.dataset.id,
-      message: t("list.removeConfirm"),
+      message: t("list.removeConfirm", {
+        title: state.data?.playlist?.find((item) => item.id === button.dataset.id)?.display_title || t("request.thisSong"),
+      }),
       x: point.x,
       y: point.y,
     });
@@ -25862,9 +26015,12 @@ elements.historyList.addEventListener("click", async (event) => {
     return;
   }
 
-  const prevText = button.textContent;
+  // Under its key, the label also follows a language chosen meanwhile.
+  const prevText = button.textContent, labelKey = button.dataset.i18n;
+  const opener = state.openRowMenuTrigger, opening = state.rowMenuOpenings;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
+  button.dataset.i18n = "search.adding";
   button.textContent = t("search.adding");
 
   try {
@@ -25872,8 +26028,10 @@ elements.historyList.addEventListener("click", async (event) => {
   } finally {
     button.disabled = false;
     button.removeAttribute("aria-busy");
-    button.textContent = prevText;
-    closeOpenMenus({ restoreFocus: true });
+    if (labelKey) button.dataset.i18n = labelKey;
+    button.textContent = labelKey ? t(labelKey) : prevText;
+    // A menu opened while this request was on its way stays open.
+    if (state.openRowMenuTrigger === opener && state.rowMenuOpenings === opening) closeOpenMenus({ restoreFocus: true });
   }
 });
 
@@ -25917,6 +26075,7 @@ elements.confirmSecondary?.addEventListener("click", async () => {
   }
   if (intent.type === "export-history") {
     await exportHistory("csv", selectedConfirmHistoryExportSource(intent), selectedConfirmHistoryExportPageSize(intent));
+    resyncConfirmExportActions();
     return;
   }
 });
@@ -26120,19 +26279,14 @@ elements.developerTagResetDeleteMid?.addEventListener("click", async () => {
 
 elements.confirmOk.addEventListener("click", async () => {
   const intent = state.confirmIntent;
-  if (!intent || elements.confirmOk.disabled) {
+  if (!intent || intent.working || elements.confirmOk.disabled) {
     return;
   }
 
   const prevOkText = elements.confirmOk.textContent;
-  elements.confirmOk.disabled = true;
-  elements.confirmOk.setAttribute("aria-busy", "true");
+  intent.working = true;
+  syncConfirmActions();
   elements.confirmOk.textContent = intent.type === "clear-history" ? t("history.clearing") : t("gatcha.adding") || "处理中…";
-
-  if (elements.confirmSecondary) {
-    elements.confirmSecondary.disabled = true;
-    elements.confirmSecondary.setAttribute("aria-busy", "true");
-  }
 
   let keepBusyUntilApplicationExit = false;
   try {
@@ -26162,6 +26316,7 @@ elements.confirmOk.addEventListener("click", async () => {
     }
     if (intent.type === "export-history") {
       await exportHistory("image", selectedConfirmHistoryExportSource(intent), selectedConfirmHistoryExportPageSize(intent));
+      resyncConfirmExportActions();
       return;
     }
     if (intent.type === "reset-data") {
@@ -26202,22 +26357,21 @@ elements.confirmOk.addEventListener("click", async () => {
       await apiPostStateSnapshot("/api/playlist/remove", { item_id: intent.itemId,
         ...(intent.queueVersion ? { expected_queue_version: intent.queueVersion } : {}),
       });
-      closeConfirm();
+      closeAnsweredConfirm(intent);
       setAppMessage(t("list.removedSong"));
       render();
       return;
     }
     if (intent.type === "remove-history" && intent.key) {
       await apiPostStateSnapshot("/api/history/remove", { key: intent.key });
-      closeConfirm();
+      closeAnsweredConfirm(intent);
       setAppMessage(t("history.removed"));
       render();
       return;
     }
     if (intent.type === "reorder-item" && intent.itemId && Number.isInteger(intent.targetIndex)) {
       const accepted = await reorderPlaylist(intent.itemId, intent.targetIndex, intent.queueVersion);
-      closeConfirm();
-      if (intent.focusItemId) {
+      if (closeAnsweredConfirm(intent) && intent.focusItemId) {
         focusPlaylistItemMenuTrigger(intent.focusItemId);
       }
       if (accepted) {
@@ -26233,6 +26387,7 @@ elements.confirmOk.addEventListener("click", async () => {
     }
     if (intent.type === "duplicate-add" && intent.url) {
       const source = intent.source || "request-form";
+      const drawSequence = intent.drawSequence ?? state.gatchaDrawSequence;
       if (source === "gatcha") {
         state.gatchaRequestBusy = true;
         renderGatchaWorkspace();
@@ -26247,15 +26402,15 @@ elements.confirmOk.addEventListener("click", async () => {
         setRequestActionMessage(t("error.requestFailed"), true);
         return;
       }
-      closeConfirm({ restoreFocus: source !== "gatcha" });
+      closeAnsweredConfirm(intent, { restoreFocus: source !== "gatcha" });
       if (intent.originatedFromDetail) {
-        if (typeof searchDetailController !== "undefined") searchDetailController?.close({ immediate: true });
+        if (typeof searchDetailController !== "undefined") searchDetailController?.closeFor(intent.url);
       }
       if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
         elements.urlInput.value = "";
       }
       setRequestedMessage(intent.position === "next" ? t("request.confirmedNext") : t("request.confirmedTail"));
-      if (source === "gatcha") {
+      if (source === "gatcha" && state.gatchaDrawSequence === drawSequence) {
         clearAcceptedGatchaCandidate();
       }
       render();
@@ -26274,13 +26429,9 @@ elements.confirmOk.addEventListener("click", async () => {
       renderGatchaWorkspace();
     }
     if (!keepBusyUntilApplicationExit) {
-      elements.confirmOk.disabled = false;
-      elements.confirmOk.removeAttribute("aria-busy");
-      elements.confirmOk.textContent = prevOkText;
-      if (elements.confirmSecondary) {
-        elements.confirmSecondary.disabled = false;
-        elements.confirmSecondary.removeAttribute("aria-busy");
-      }
+      intent.working = false;
+      if (!state.confirmIntent || state.confirmIntent === intent) elements.confirmOk.textContent = prevOkText;
+      syncConfirmActions();
     }
   }
 });
@@ -26342,6 +26493,7 @@ document.addEventListener("click", (event) => {
         setRowMenuVisible(menu, true);
         toggle.setAttribute("aria-expanded", "true");
         state.openRowMenuTrigger = toggle;
+        state.rowMenuOpenings += 1;
         menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
       } else {
         toggle.focus({ preventScroll: true });
@@ -26674,8 +26826,9 @@ document.addEventListener("click", async (event) => {
     addUpButton.setAttribute("aria-busy", "true");
     addUpButton.textContent = t("rating.addingUp");
     try {
-      await addGatchaUid(uid);
-      setAppMessage(t("rating.addedUp"));
+      // The Host may only have queued it so far.
+      const result = await addGatchaUid(uid);
+      setAppMessage(result?.queued ? gatchaUidResultMessage(result, uid) : t("rating.addedUp"));
     } catch (error) {
       setAppMessage(error.message || t("rating.addFailed"), true);
     } finally {

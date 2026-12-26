@@ -17,7 +17,7 @@ const fn = name => {
 };
 const functions = ['setTextContent', 'setElementAttribute', 'setElementTitle', 'applyStaticI18n',
   'clearCatalogToolContent', 'mountCatalogToolFrame',
-  'syncDiscoverModeSelection', 'ensurePendingReviewView', 'renderPendingReviewView', 'browseEmptyNode', 'renderSearchResultItems',
+  'syncDiscoverModeSelection', 'ensurePendingReviewView', 'pendingReviewPager', 'renderPendingReviewView', 'browseEmptyNode', 'renderSearchResultItems',
   'renderSearchResultPage', 'androidBrowseEnabled', 'androidBrowseFrame', 'openExpandedRequestWorkspace', 'closeExpandedRequestWorkspace',
   'ensureBlacklistView', 'renderBlacklistView', 'renderBlacklistItems', 'createBlacklistResultItem', 'renderMaintenanceView'];
 

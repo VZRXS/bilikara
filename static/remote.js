@@ -20,6 +20,7 @@ document.addEventListener("keydown", (event) => {
 const playerSettingsEchoSuppressMs = 1800;
 const remoteVolumeCommitDebounceMs = 160;
 const avDelayRequestTimeoutMs = 8000;
+const audioVariantRequestTimeoutMs = 8000;
 const viewportScaleResetDelaysMs = [0, 120, 360];
 const eventStreamInitialRetryMs = 1000;
 const eventStreamMaxRetryMs = 15000;
@@ -1772,7 +1773,7 @@ function setAppMessage(message, isError = false, offerReconnect = false) {
       if (remoteIssueSignatureSet().has("remote-connection-offline")) {
         setAppMessage(t("remote.connectionOfflineToast"), true, true);
       }
-    }, isError ? 5200 : 3200);
+    }, globalThis.BilikaraPartSelector?.toastTime?.(message, isError) || (isError ? 5200 : 3200));
   }
 }
 
@@ -2205,10 +2206,11 @@ async function submitRemoteIdentity(event, pastRequester = "") {
     }
   } catch (error) {
     if (error.code === "session_user_already_exists") {
-      const confirmClaim = confirm(
-        t("remoteIdentity.confirmClaim", { name }) || `该用户 "${name}" 已存在，是否认领该身份？`
-      );
-      if (confirmClaim) {
+      if (await confirmRemoteAction({
+        title: "remoteIdentity.claimTitle",
+        message: t("remoteIdentity.confirmClaim", { name }),
+        action: "remoteIdentity.claimAction",
+      })) {
         try {
           state.remoteIdentitySaving = true;
           renderRemoteIdentity();
@@ -2632,6 +2634,15 @@ function renderRatingStars() {
   });
 }
 
+// Says why the stars are off; a read-only dialog used to leave that to the reader.
+function ratingUnavailableText(item) {
+  if (!item || isItemRateable(item) || state.data?.capabilities?.song_rating === false
+    || state.ratingPendingKeys.has(ratingSubmissionKey(item)) || serverRatingStatus(item) === "sending") return "";
+  if (!item.bvid) return t("rating.bilibiliOnly");
+  if (hasSubmittedSongRating(item)) return t("rating.ratedTitle");
+  return selectedRequesterName() ? t("rating.notHeard") : "";
+}
+
 function syncRatingPromptControls() {
   const root = state.ratingPromptElement;
   if (!root) return;
@@ -2647,6 +2658,10 @@ function syncRatingPromptControls() {
   if (state.ratingPendingKeys.has(ratingSubmissionKey(item))) submit.setAttribute("aria-busy", "true");
   else submit.removeAttribute("aria-busy");
   root.querySelectorAll("[data-rating-score]").forEach(button => { button.disabled = !rateable; });
+  // Only Bilibili videos have a rating to give: no dead stars or actions for others.
+  root.querySelectorAll(".rating-stars, .rating-actions").forEach(node => { node.hidden = Boolean(item) && !item.bvid; });
+  const message = root.querySelector("[data-rating-message]");
+  if (message) message.textContent = ratingUnavailableText(item);
   renderRatingStars();
 }
 
@@ -2718,7 +2733,8 @@ function renderRatingPromptContent() {
 }
 
 function setRatingPromptActiveTab(tab) {
-  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid) {
+  // Pressing the open tab again keeps the stars already picked.
+  if (!state.ratingPromptElement || !state.ratingPromptItems?.[tab]?.bvid || tab === state.ratingPromptActiveTab) {
     return;
   }
   state.ratingPromptActiveTab = tab;
@@ -3158,6 +3174,7 @@ function syncHistoryExportPreview() {
   const model = elements.historyExportDialog?.open
     ? api.exportPreviewModel(state.data, selectedHistoryExportSource()) : null;
   api.renderExportPreview(historyExportPreview, model, t);
+  api.syncExportActions([elements.historyExportImageButton, elements.historyExportCsvButton], model);
 }
 
 let historyExportSessionsRequest = 0;
@@ -3288,9 +3305,20 @@ function positionVisibleDialog(dialog) {
 }
 
 function confirmDuplicateRequest(message) {
+  return confirmRemoteAction({ title: "request.duplicateTitle", message, action: "request.duplicateAction" });
+}
+
+// Ask in the page: a web view without its own dialogs answers confirm() with "no".
+function confirmRemoteAction({ title, message, action, danger = false }) {
   const dialog = elements.duplicateDialog;
   if (duplicateRequestPending) return false;
   closeRemoteContextualInfo();
+  const confirm = dialog.querySelector("#duplicate-request-confirm");
+  for (const [node, key] of [[dialog.querySelector("#duplicate-request-title"), title], [confirm, action]]) {
+    node.dataset.i18n = key;
+    node.textContent = t(key);
+  }
+  confirm.classList.toggle("action-destructive", danger);
   dialog.querySelector("#duplicate-request-message").textContent = message;
   dialog.returnValue = "";
   dialog.showModal();
@@ -5455,6 +5483,7 @@ async function loadFavlistBrowse({
   state.favlistBrowseLoading = true;
   state.favlistBrowseError = "";
   state.favlistBrowseSelectedFolderId = String(folderId || "").trim();
+  state.favlistBrowseData = window.BilikaraSourceStatus.dataFor(state.favlistBrowseData, "selected_folder_id", state.favlistBrowseSelectedFolderId);
   renderFavlistBrowse();
   try {
     const offset = append ? Number(state.favlistBrowseData?.next_offset || 0) : 0;
@@ -5839,6 +5868,7 @@ async function loadFollowBrowse({
   state.followBrowseLoading = true;
   state.followBrowseError = "";
   state.followBrowseSelectedUid = String(uid || "").trim();
+  state.followBrowseData = window.BilikaraSourceStatus.dataFor(state.followBrowseData, "selected_uid", state.followBrowseSelectedUid);
   renderSourcesFollowBrowse();
   try {
     const offset = append ? Number(state.followBrowseData?.next_offset || 0) : 0;
@@ -5909,7 +5939,11 @@ async function addGatchaUidFromInput(input, { messageTarget = "sources-follow" }
     const followedPrefix = preview?.already_followed ? t("gatcha.alreadyFollowedPrefix") : "";
     setSourceManagementMessage(messageTarget, t("gatcha.detectedOwner", { prefix: followedPrefix, owner: ownerName }));
 
-    if (!window.confirm(t(confirmKey, { owner: ownerName }))) {
+    if (!await confirmRemoteAction({
+      title: "sources.addUid",
+      message: t(confirmKey, { owner: ownerName }),
+      action: "gatcha.confirmPullAction",
+    })) {
       setSourceManagementMessage(messageTarget, t("remote.uidAddCancelled"));
       return;
     }
@@ -5952,8 +5986,9 @@ async function previewGatchaFavlistFromInput(input, { messageTarget = "sources-f
   setSourceManagementLoadingMessage(messageTarget, t("gatcha.readingFavlists"));
   try {
     const result = await previewGatchaFavlist(uid);
-    openGatchaFavlistSheet(result?.uid || uid, result, { messageTarget });
-    setSourceManagementMessage(messageTarget, t("gatcha.chooseFavlists"));
+    if (openGatchaFavlistSheet(result?.uid || uid, result, { messageTarget })) {
+      setSourceManagementMessage(messageTarget, t("gatcha.chooseFavlists"));
+    }
   } catch (error) {
     setSourceManagementMessage(messageTarget, error.message, true);
   } finally {
@@ -7349,9 +7384,6 @@ function selectedAudioVariantForItem(item) {
 }
 
 function audioVariantSwitchLocked() {
-  if (state.audioVariantSwitchInFlight && Date.now() >= state.audioVariantSwitchUnlockAt) {
-    state.audioVariantSwitchInFlight = false;
-  }
   return state.audioVariantSwitchInFlight || Date.now() < state.audioVariantSwitchUnlockAt;
 }
 
@@ -7362,7 +7394,6 @@ function scheduleAudioVariantSwitchUnlock() {
   }
   const remainingMs = Math.max(0, state.audioVariantSwitchUnlockAt - Date.now());
   state.audioVariantSwitchTimer = window.setTimeout(() => {
-    state.audioVariantSwitchInFlight = false;
     state.audioVariantSwitchUnlockAt = 0;
     state.audioVariantSwitchTimer = null;
     if (state.data) {
@@ -7938,7 +7969,7 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
   const folders = Array.isArray(payload?.folders) ? payload.folders : [];
   if (!folders.length) {
     setSourceManagementMessage(messageTarget, t("favlist.none"), true);
-    return;
+    return false;
   }
   retireTransientPlaybackModalForModal();
   state.gatchaFavlistIntent = { uid, folders, messageTarget };
@@ -7957,6 +7988,7 @@ function openGatchaFavlistSheet(uid, payload, { messageTarget = "sources-favorit
   requestAnimationFrame(() => {
     elements.gatchaFavlistSheet.classList.add("is-open");
   });
+  return true;
 }
 
 function closeGatchaFavlistSheet() {
@@ -8453,6 +8485,7 @@ async function confirmBindingSheet() {
   let originalText = "";
   if (button) {
     button.disabled = true;
+    button.setAttribute("aria-busy", "true");
     originalText = button.textContent;
     button.textContent = t("search.adding") || "添加中...";
   }
@@ -8474,7 +8507,7 @@ async function confirmBindingSheet() {
     applyStateSnapshot(result.data, { forceRender: true });
     closeBindingSheet();
     if (["search", "shared", "local", "categories", "name", "artist", "uids", "favorites"].includes(source)) {
-      searchDetailController?.close({ immediate: true });
+      searchDetailController?.closeFor(intent.url);
     }
     if (intent.clearInput && elements.urlInput.value.trim() === intent.url) {
       elements.urlInput.value = "";
@@ -8494,6 +8527,7 @@ async function confirmBindingSheet() {
     if (button) {
       button.disabled = false;
       button.textContent = originalText;
+      button.removeAttribute("aria-busy");
     }
   }
 }
@@ -8895,6 +8929,14 @@ function renderPlayerControls(currentItem, playbackMode) {
 }
 
 function renderListHeader(playlist, history) {
+  // Reordering has nothing to act on while no song is waiting. The button may
+  // hold the keyboard when someone else empties the queue; the tab below takes it.
+  if (!playlist.length && elements.resortPlaylistButton && document.activeElement === elements.resortPlaylistButton) {
+    elements.queueViewButton?.focus({ preventScroll: true });
+  }
+  if (elements.resortPlaylistButton && !state.resortingPlaylist) {
+    elements.resortPlaylistButton.disabled = !playlist.length;
+  }
   const isHistoryView = state.listView === "history";
   const displayCount = (key, shown) => {
     const limit = state.data?.public_list_limits?.[key];
@@ -9656,7 +9698,6 @@ async function resortPlaylistByCycle() {
   }
   state.resortingPlaylist = true;
   const button = elements.resortPlaylistButton;
-  const originallyDisabled = button?.disabled;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
@@ -9667,7 +9708,8 @@ async function resortPlaylistByCycle() {
   } finally {
     state.resortingPlaylist = false;
     if (button) {
-      button.disabled = originallyDisabled;
+      // The queue may have emptied meanwhile.
+      button.disabled = !state.data?.playlist?.length;
       button.removeAttribute("aria-busy");
     }
   }
@@ -9974,10 +10016,12 @@ async function handleLocalSearchSubmit(event) {
   elements.searchButton.disabled = true;
   elements.searchButton.setAttribute("aria-busy", "true");
   setSearchMessage(t("search.localSearching"));
+  const waiting = active => globalThis.BilikaraBrowseSearch?.wait(elements.searchResults, active);
+  waiting(elements.searchResults.classList.contains("hidden"));
   try {
     localLibrarySearch.query = query;
     localLibrarySearch.seq += 1;
-    const data = await searchGatchaCache(query);
+    const data = await searchGatchaCache(query).finally(() => waiting(false));
     localLibrarySearch.data = data;
     const items = data.items;
     localLibrarySearch.loading = false;
@@ -11008,14 +11052,18 @@ elements.playbackSheetBody?.addEventListener("focusout", (event) => {
 });
 
 elements.refreshButton.addEventListener("click", async () => {
+  const button = elements.refreshButton;
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   try {
     await fetchState({ force: true });
     setFormMessage(t("remote.refreshed"));
   } catch (error) {
     setFormMessage(error.message, true);
   } finally {
-    state.audioVariantSwitchInFlight = false;
-    scheduleAudioVariantSwitchUnlock();
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
   }
 });
 
@@ -11152,8 +11200,9 @@ document.addEventListener("click", async (event) => {
     addUpButton.setAttribute("aria-busy", "true");
     addUpButton.textContent = t("rating.addingUp");
     try {
-      await addGatchaUid(uid);
-      setAppMessage(t("rating.addedUp"));
+      // The Host may only have queued it so far.
+      const result = await addGatchaUid(uid);
+      setAppMessage(result?.queued ? gatchaUidResultMessage(result, uid) : t("rating.addedUp"));
     } catch (error) {
       setAppMessage(error.message || t("rating.addFailed"), true);
     } finally {
@@ -11390,7 +11439,7 @@ async function handleAudioVariantSelection(event) {
       item_id: currentItem.id,
       variant_id: nextVariantId,
       expected_item_incarnation_id: currentItem.item_incarnation_id,
-    });
+    }, { timeoutMs: audioVariantRequestTimeoutMs });
     if (outcome.commandApplied) {
       const activeItem = state.data?.current_item;
       const activeVariant = activeItem ? selectedAudioVariantForItem(activeItem) : null;
@@ -11532,8 +11581,11 @@ elements.currentCacheState?.addEventListener("click", async (event) => {
   if (retryBtn.getAttribute("aria-busy") === "true") {
     return;
   }
-  const confirmed = window.confirm(t("cache.retryConfirm") || "确定要重新缓存吗？");
-  if (!confirmed) {
+  if (!await confirmRemoteAction({
+    title: "service.retryCache",
+    message: t("cache.retryConfirm", { title: state.data?.current_item?.display_title || t("request.thisSong") }),
+    action: "service.retryCache",
+  })) {
     return;
   }
   const originallyDisabled = retryBtn.disabled;
@@ -11563,6 +11615,7 @@ window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { he
   closeInfo: () => closeRemoteContextualInfo(),
   modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed } });
 
+window.BilikaraExportGuard.keepBusyWidth(document);
 window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
 window.BilikaraCastRecovery?.install({
   t, remote: true,
@@ -11610,10 +11663,13 @@ elements.historyExportDialog?.addEventListener("click", (event) => {
 
 elements.historyExportImageButton?.addEventListener("click", async () => {
   await exportHistory("image");
+  // The range may have changed while the export held both buttons.
+  syncHistoryExportPreview();
 });
 
 elements.historyExportCsvButton?.addEventListener("click", async () => {
   await exportHistory("csv");
+  syncHistoryExportPreview();
 });
 
 elements.historyList.addEventListener("click", async (event) => {

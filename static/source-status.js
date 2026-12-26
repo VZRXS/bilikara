@@ -50,6 +50,11 @@
     return changed && !task.busy && !task.background_busy
       && ["success", "partial", "failed"].includes(task.last_status);
   }
+  // Until a chosen source answers, another one's songs must not stand under its name.
+  function dataFor(data, key, selected) {
+    if (!data || String(data[key] || "") === selected) return data;
+    return {...data, [key]: selected, query: "", items: [], matched_count: undefined, has_more: false, next_offset: 0};
+  }
   function setBusy(button, busy) {
     button.classList.add("source-action-button");
     if (busy) button.setAttribute("aria-busy", "true");
@@ -164,5 +169,5 @@
     }
   }
   root.BilikaraSourceStatus = {showSharingResult, sync, syncCard, sourceState, emptyText, setBusy, queueReload, flush, takeCompletion, takeSourceChanges,
-    queuedSources, rememberSource, selectedFolderId, selectedFolder};
+    queuedSources, rememberSource, selectedFolderId, selectedFolder, dataFor};
 })(window);

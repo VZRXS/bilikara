@@ -385,6 +385,7 @@ function teardownLocalPresentationListeners() {}
 function disconnectClient() {}
 function setAppMessage() {}
 function closeConfirm() {}
+function closeAnsweredConfirm() {}
 function dismissBackupBanner() {}
 let apiPostStateSnapshotImpl = async () => false;
 async function apiPostStateSnapshot(...args) {

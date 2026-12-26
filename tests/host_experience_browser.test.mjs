@@ -1713,6 +1713,16 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       // The browser reports the pointer over the target only once or twice, so the
       // roster has to be in its place by then.
       await page.evaluate(async () => { await Promise.allSettled(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished)); });
+      const marks = mode ? [1, 0] : await page.evaluate(() => {
+        const editor = state.sessionUserEditor, box = editor.list.getBoundingClientRect();
+        const count = () => editor.list.querySelectorAll('.drop-before,.drop-after').length;
+        editor.beginDrag(editor.list.querySelector('.session-user-badge')); editor.chooseDrop(box.right, box.bottom);
+        const inside = count();
+        editor.list.dispatchEvent(new DragEvent('dragleave', { bubbles: true, relatedTarget: editor.trash }));
+        const outside = count(); editor.finishDrag();
+        return [inside, outside];
+      });
+      assert.deepEqual(marks, [1, 0], 'the insertion mark goes when the pointer leaves the list for the trash');
       await source.locator('.session-user-name').dragTo(first, { targetPosition: { x: 2, y: 18 } });
       assert.equal(await page.evaluate(() => firstMarkerPainted), true, `${mode || 'normal'} first marker is actually painted during HTML dragging ${JSON.stringify(await page.evaluate(() => dragSteps))}`);
       await page.waitForFunction(id => state.sessionUserEditor.entries[0].id === id && !state.sessionUserEditor.busy, sourceId);

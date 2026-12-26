@@ -335,6 +335,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Casting menu, device dialog, compatibility test | `media-output.js`, `cast-ui.js`, `cast-self-test.js` | `cast_menu_layout_browser`, `cast_browser`, `cast_self_test_browser` |
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
 | Playback after a late reply, a lost connection or the next song | `app.js`, `remote.js`, `playback-restart.js` | `playback_recovery_browser` |
+| Requests, queue, confirmations and ratings while a reply is on its way | `app.js`, `remote.js`, `export-guard.js` | `request_flow_browser` |
 | Console, up-next screen, feedback cards | `host-desktop.css`, `presentation-renderer.js`, `presentation-feedback.js` | `desktop_run4_browser`, `cast_stage_browser`, `presentation_feedback` |
 
 † No CI job starts this file; `localOnly` in `tests/ci_tests.test.mjs` says why. Run it by hand when its piece changes.
@@ -430,7 +431,10 @@ An action that waits for the network, the Host or a native call:
 2. Rejects a second activation of the same action while the first is pending.
 3. Restores state and text in `finally`, never after a fixed time.
 4. Keeps the way to cancel it enabled.
+5. Keeps the width it was pressed at (`keepBusyWidth` in `static/export-guard.js`), so that a shorter
+   loading label does not move its neighbors.
 
+- A late reply closes the question, menu or details it belongs to, never one opened since.
 - Opening a panel or switching a tab needs no busy state.
 - Keep the check of snapshot order. A new revision or timestamp alone must not repaint a workspace.
 - Live lists keep their nodes, open menus and pending actions when unchanged content arrives.
@@ -732,6 +736,11 @@ Choose a component by its role and reuse the shared definition. How to choose em
   the title, not on a wrapped block, and move as one group.
 - Body and footer have no line between them. A removed line leaves no room behind.
 - Confirmations are at most 440px wide, the Host's export 420px. No fixed aspect ratio for translated text.
+- The confirming button names its action (`CONFIRM_ACTION_KEYS` in `static/app.js`).
+- The Remote asks in its own page, never with the browser's `confirm()`: a web view without dialogs answers
+  that with no, and the button would do nothing.
+- An administrator's confirmation starts on Cancel. A review's Reject alone starts on Reject, where Enter
+  confirms by design.
 - Menus of the Host's top bar end at their trigger's right edge and stay 12px inside the window. Measure
   them without their animation. Phone access, Cast devices and runtime settings exclude each other; a dialog
   opened from Cast devices brings the menu back when it closes.
@@ -776,6 +785,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Errors a person can act on stay in the toast or message that owns them. A button that already says
   "checking" needs no second message; keep failures and results.
 - After a request the toast names the song on one line, its singer and its place in the list on the next.
+- A toast stays for as long as its text takes to read (`toastTime` in `static/part-selector.js`) and never
+  takes a tap from what it covers.
 - A failed download has the red mark and the reason in the row, on both clients.
 
 ### 5.8 Request navigation, search and list layout

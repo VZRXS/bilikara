@@ -24,6 +24,11 @@
     const message = t(key, { page: match[1] });
     return message === key ? "" : message;
   }
+  // Time to notice and read a toast: about seven Chinese or Japanese characters, or eighteen letters, a second.
+  function toastTime(message, isError) {
+    const text = String(message || ""), wide = (text.match(/[\u3040-\u30ff\u4e00-\u9fff]/g) || []).length;
+    return Math.min(12000, Math.max(isError ? 5200 : 3200, 1000 + wide * 145 + (text.length - wide) * 55));
+  }
   function trackRestriction(mode) {
     if (mode === "switching") return "cast.trackSwitching";
     return ["pending", "file_required"].includes(mode) ? `cast.error.cast_track_${mode}` : "";
@@ -152,5 +157,5 @@
       label.style.setProperty("--part-scroll-duration", `${Math.max(6, distance / 30 + 3)}s`);
     });
   }
-  window.BilikaraPartSelector = Object.freeze({ bindingHint, extractionMessage, syncLabels, supplementVariants, paintProgress, cacheAudio, renderCastStatus, selectionError });
+  window.BilikaraPartSelector = Object.freeze({ bindingHint, extractionMessage, toastTime, syncLabels, supplementVariants, paintProgress, cacheAudio, renderCastStatus, selectionError });
 })();
