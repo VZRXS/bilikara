@@ -4813,6 +4813,21 @@ impl AppState {
                     false,
                 );
             }
+            RemoteRequestV1::StatsSummaryV2 {
+                scope,
+                range,
+                singer,
+                access_revision,
+            } => {
+                let mut effect = json!({"kind":"stats_summary_v2","scope":scope,"access_revision":access_revision});
+                if let Some(range) = range {
+                    effect["range"] = json!(range);
+                }
+                if let Some(singer) = singer {
+                    effect["singer"] = json!(singer);
+                }
+                return internet_remote_reply(data, &validation, Value::Null, Some(effect), false);
+            }
             RemoteRequestV1::CatalogSearch {
                 query,
                 limit,
@@ -6472,8 +6487,6 @@ impl AppState {
                     }
                     #[cfg(feature = "native-host")]
                     self.observe_stats(&next);
-                    #[cfg(feature = "native-host")]
-                    self.note_account_records(&next);
                     // Revoke retired LAN singer bindings at the shared commit
                     // boundary, after persistence succeeds. A later same-name
                     // user must not restore an old device's registration.

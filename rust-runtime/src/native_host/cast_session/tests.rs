@@ -1953,6 +1953,9 @@ fn unavailable_live_pipeline_preserves_file_selection_without_learning() {
     assert_eq!(state.auto_fallback, None);
 }
 
+mod stats_playback;
+mod stats_routes;
+
 struct Host {
     context: Arc<HostContext>,
     identity: Identity,
@@ -1968,6 +1971,9 @@ impl Host {
         Self::with_initial_storage(duration, Some(corrupt), false)
     }
     fn with_initial_storage(duration: u64, storage: Option<bool>, alternate: bool) -> Self {
+        Self::with_seed(duration, storage, alternate, false)
+    }
+    fn with_seed(duration: u64, storage: Option<bool>, alternate: bool, stats: bool) -> Self {
         crate::execute_app_state(AppStateRequest::Shutdown { schema_version: 1 });
         let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -1979,7 +1985,12 @@ impl Host {
         if storage == Some(true) {
             std::fs::write(directory.join("cast-devices.json"), b"{broken").unwrap();
         }
-        let seed: crate::app_state::AppStateSeed = seed;
+        let mut seed: crate::app_state::AppStateSeed = seed;
+        if stats {
+            seed.stats_v2 = Some(Default::default());
+            seed.user_sync.root = "https://fixture.invalid".into();
+            seed.user_sync.login(Some("42".into()), "pending");
+        }
         // A render thread of the previous Host keeps its media until it ends,
         // and AppState refuses to start before that. Only a further request
         // collects the media it released.

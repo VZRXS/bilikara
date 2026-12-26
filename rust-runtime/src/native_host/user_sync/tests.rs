@@ -74,6 +74,110 @@ fn extract_uid_across_login_entries_and_pause_conflicts() {
     }
 }
 
+#[test]
+fn history_only_successful_restore_and_upload_each_advance_summary_as_of() {
+    use crate::app_state::{AppStateRequest, AppStateSeed, native_session::GLOBAL_APP_TEST_LOCK};
+    use crate::native_host::{stats::scoped, transport_concurrency_tests::http_context};
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+
+    // Exercise both real delivery commits separately. The synthetic node has
+    // no credentials, external routes or background sync trigger.
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Router::new()
+        .route("/v1/users/42", get(|| async { Json(Rows::default()) }))
+        .route(
+            "/v1/users/42/merge",
+            post(|| async { Json(json!({"ok":true})) }),
+        );
+    rt.spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let context = http_context(addr.port(), Arc::new(|_| None));
+    let id = Identity {
+        token: "test-host".into(),
+        client: "history".into(),
+        loopback: true,
+    };
+    let mut seed: AppStateSeed = serde_json::from_value(json!({
+        "session_started_at":1,"updated_at":1,"session_played_file":"test.json"
+    }))
+    .unwrap();
+    seed.user_sync.root = format!("http://{addr}");
+    seed.user_sync.login(Some("42".into()), "ready");
+    seed.user_sync.account_mut().unwrap().needs_pull = true;
+    seed.user_sync.note_history_sync(1000);
+    let g = seed.user_sync.generation;
+    let mut fixture = AppState::default();
+    fixture
+        .native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: Box::new(seed),
+        })
+        .unwrap();
+    fixture.native().state_epoch = "history".into();
+    fixture.native().host_token = id.token.clone();
+    struct RestoreApp(AppState);
+    impl Drop for RestoreApp {
+        fn drop(&mut self) {
+            let _ = with_app(|app| {
+                std::mem::swap(app, &mut self.0);
+                Ok(())
+            });
+        }
+    }
+    let _restore = RestoreApp(with_app(|app| Ok(std::mem::replace(app, fixture))).unwrap());
+    let as_of = || {
+        let read = with_app(|app| {
+            let access = app.account_history()?.access;
+            scoped::http(
+                app,
+                &id,
+                &format!("scope=account&range=all&access_revision={access}"),
+            )
+        })
+        .unwrap();
+        read.finish(&context).unwrap()["sync"]["as_of"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(as_of(), 1.);
+    deliver(g, true).unwrap();
+    assert!(as_of() > 1.);
+
+    // Distinct sentinel so even two receipts in the same millisecond are testable.
+    change(g, |s| {
+        let a = s.account_mut().unwrap();
+        a.record(
+            serde_json::from_value(json!({
+                "singers":[{"singer_id":"77000000-0000-4000-8000-000000000001",
+                    "display_name":"Alice","name_updated_at":1,"last_used_at":2}],
+                "songs":[], "sources":[], "favlists":[]
+            }))
+            .unwrap(),
+        );
+        a.seal();
+        s.note_history_sync(2000);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(as_of(), 2.);
+    deliver(g, false).unwrap();
+    assert!(as_of() > 2.);
+    assert!(with_app(|app| Ok(app.sync_store()?.accounts["42"].sealed.is_empty())).unwrap());
+}
+
 /// The v1 half of a deletion in the account statistics, over HTTP.
 #[test]
 fn a_statistics_deletion_removes_every_v1_singer_of_that_name() {
@@ -2302,6 +2406,10 @@ fn account_service() {
             let now = state(&h);
             assert_eq!(now["user_sync"]["stats_v2_status"], "unsupported");
             assert_eq!(now["user_sync"]["unsent_songs"], 2);
+            let history = &now["capabilities"]["account_history"];
+            assert_eq!(history["status"], "unsupported");
+            assert_eq!(history["account"], false);
+            assert!(now["capabilities"].get("stats_v2").is_none());
             stop(h);
             assert_eq!(version(), 5);
 

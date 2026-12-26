@@ -62,7 +62,6 @@ impl AppState {
                 .map_err(|_| ApiError::new(503, "user_sync_save_failed", "账号同步保存失败"))?;
         }
         self.observe_stats(&next);
-        self.note_account_records(&next);
         self.data = Some(next);
         self.native_session.revision += 1;
         if names {
@@ -162,7 +161,6 @@ impl AppState {
         next.revision += 1;
         self.persist_native(&next)
             .map_err(|_| ApiError::new(503, "user_sync_save_failed", "账号同步保存失败"))?;
-        self.note_account_records(&next);
         self.data = Some(next);
         self.native_session.revision += 1;
         Ok(())

@@ -1,6 +1,7 @@
 mod drain;
 mod guards;
 mod recovery;
+mod revisions;
 mod singers;
 use super::*;
 use crate::app_state::stats_v2::delivery::{Failure, Receipt};

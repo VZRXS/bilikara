@@ -1143,7 +1143,7 @@ Owners, not a complete inventory. Use `rg` to find the caller and the implementa
 | Native HTTP and authentication | `rust-runtime/src/native_host/`, first `api.rs` and `client.rs`. |
 | Native playback | `static/media-backend.js`, `static/native-playback.js`, `src-tauri/src/native_local_worker.rs`, platform sinks, `media-engine/`; keep exact program and artifact leases. |
 | Cast and receivers | `native_host/cast_session/`, `dlna/`, `native_output/`, `cast_platform.rs`. |
-| Statistics | `native_host/stats.rs` ranks this device's history; `stats/account.rs` and `app_state/account_history.rs` rank the account records that sync keeps, for the Host's own page only. A read sends no sync request and writes nothing. `stats/account/titles.rs` looks up missing names when that page asks. Contract: `docs/user-sync.md`, `tests/fixtures/account_history.json`. |
+| Statistics | `native_host/stats.rs` ranks this device's history. `stats/scoped.rs`, `scoped/history.rs` and `app_state/account_history.rs` rank the account records that sync keeps, for the Host's own page only; a read sends no sync request and writes nothing. With scoped statistics on, the same path reads the session and the merged account from `app_state/stats_v2/`. `scoped/display.rs` looks up missing names, one video at a time, only when the Host's page asks. Contracts: `docs/user-sync.md`, `tests/fixtures/account_stats_v2/`. |
 | Exports / redaction | `playlist_export/`, `diagnostics.rs`; native adapters only save or share the prepared file. |
 | Updates | Desktop `update_installer/`, Android `HostUpdate.kt`, iOS `native_host/updates/ios_check.rs`; each platform keeps its own rights. |
 | iOS project | `scripts/ios.mjs`, `scripts/ios-branding.mjs`, `Info.ios.plist`, `tauri.ios.conf.json`. |
