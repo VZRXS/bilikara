@@ -5546,7 +5546,8 @@ function closeExpandedRequestWorkspace({ restoreFocus = true } = {}) {
 function trapDeveloperDialogFocus(event, dialog) {
   if (event.key !== "Tab") return;
   const controls = [...dialog.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')]
-    .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest("[inert]") && node.getClientRects().length);
+    .filter(node => !node.disabled && node.tabIndex >= 0 && !node.closest("[inert]") && node.getClientRects().length
+      && getComputedStyle(node).visibility !== "hidden");
   const first = controls[0], last = controls[controls.length - 1];
   if (!first) return;
   if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
@@ -7497,7 +7498,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
 
   const stars = document.createElement("div");
   stars.className = "rating-stars";
-  stars.setAttribute("role", "radiogroup");
+  stars.setAttribute("role", "group");
   stars.dataset.i18nAriaLabel = "rating.scoreLabel";
   stars.setAttribute("aria-label", t("rating.scoreLabel"));
   [1, 2, 3, 4, 5].forEach((score) => {
@@ -7557,7 +7558,8 @@ function openRatingPrompt(item, { manual = false } = {}) {
   document.body.appendChild(root);
   state.ratingPromptElement = root;
   renderRatingPromptContent();
-  closeButton.focus({ preventScroll: true });
+  // A prompt that opens by itself between songs leaves someone typing alone.
+  if (manual || !document.activeElement?.matches?.("input, textarea, [contenteditable]")) closeButton.focus({ preventScroll: true });
 }
 
 function maybeShowRatingPromptForProgress(item, currentTime, duration) {
@@ -10021,7 +10023,7 @@ function ensureBlacklistView() {
       <button type="button" class="toolbar-button" data-blacklist-refresh></button>
     </div>
     <form class="blacklist-search-form" data-blacklist-search>
-      <input type="search" class="host-text-input" data-blacklist-query autocomplete="off">
+      <input type="search" class="host-text-input" data-blacklist-query autocomplete="off" autocorrect="off" spellcheck="false">
       <button type="submit" class="next-button" data-blacklist-search-submit></button>
     </form>
     <div class="search-results pending-review-results hidden" data-blacklist-results></div>
@@ -17882,7 +17884,9 @@ function renderAudioVariantBar(currentItem, playbackMode) {
     button.dataset.page = String(variant.page || "");
     button.dataset.bound = String(Boolean(variant.bound));
     button.disabled = variant.bound ? buttonsDisabled : false;
-    button.classList.toggle("active", variant.bound && variant.id === selectedVariant?.id);
+    const active = Boolean(variant.bound && variant.id === selectedVariant?.id);
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
     button.classList.toggle("pending-bind", !variant.bound);
     list.appendChild(button);
   });
@@ -21228,6 +21232,10 @@ function openConfirm(intent) {
   };
   renderConfirmPopover();
   resumeBackupBannerTimer();
+  // The popover is the last element of the page. Start on its safe control: the
+  // keyboard reaches the choice, and a repeated Enter never confirms it.
+  const start = intent?.type === "export-history" ? elements.confirmClose : elements.confirmCancel;
+  start?.focus?.({ preventScroll: true });
 }
 
 // A late reply puts away the question it answers, never one opened since.
@@ -21564,7 +21572,10 @@ function renderConfirmPopover() {
 }
 
 function anchorPointForEvent(event, fallbackElement) {
-  if (typeof event.clientX === "number" && typeof event.clientY === "number") {
+  // A click from the keyboard or a screen reader carries no pointer: its zero
+  // coordinates would put the confirmation in the window corner.
+  const pointed = event.detail !== 0 || event.clientX !== 0 || event.clientY !== 0 || !fallbackElement?.isConnected;
+  if (pointed && typeof event.clientX === "number" && typeof event.clientY === "number") {
     return {
       x: event.clientX + 10,
       y: event.clientY + 10,
@@ -21831,6 +21842,7 @@ function openGatchaFavlistModal(uid, payload, { messageTarget = "gatcha" } = {})
     elements.gatchaFavlistOptions.appendChild(renderGatchaFavlistOption(folder));
   });
   elements.gatchaFavlistModal.classList.remove("hidden");
+  elements.gatchaFavlistModalClose?.focus({ preventScroll: true });
   return true;
 }
 
@@ -25661,7 +25673,6 @@ elements.playerFrame?.addEventListener("dblclick", (event) => {
 elements.nextButton.addEventListener("click", async () => {
   const button = elements.nextButton;
   if (button.disabled) return;
-  const focused = document.activeElement === button;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
   try {
@@ -25671,7 +25682,6 @@ elements.nextButton.addEventListener("click", async () => {
   } finally {
     button.removeAttribute("aria-busy");
     button.disabled = Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data));
-    if (focused && document.activeElement === document.body) button.focus({ preventScroll: true });
   }
 });
 
@@ -25721,7 +25731,7 @@ elements.modeSwitch?.addEventListener("click", async (event) => {
   }
 });
 
-window.BilikaraExportGuard.keepBusyWidth(document);
+window.BilikaraExportGuard.keepBusyPlace(document);
 const languageSwitchGuard = window.BilikaraExportGuard.createExportGuard(
   elements.languageSwitch?.querySelectorAll("button[data-language]") || [],
 );
@@ -25973,7 +25983,8 @@ elements.playlist.addEventListener("click", async (event) => {
   if (button.dataset.action === "remove") {
     event.stopPropagation();
     const point = anchorPointForEvent(event, button);
-    closeOpenMenus({ restoreFocus: false });
+    // The menu closes for good: what opened it gets the keyboard after the answer.
+    closeOpenMenus({ restoreFocus: true });
     openConfirm({
       type: "remove-item",
       queueVersion: state.data?.queue_mutation_version >= 1 ? (state.renderedQueue?.version || state.data.queue_version) : undefined,
@@ -26001,7 +26012,7 @@ elements.historyList.addEventListener("click", async (event) => {
     if (!key) {
       return;
     }
-    closeOpenMenus();
+    closeOpenMenus({ restoreFocus: true });
     openConfirm({
       type: "remove-history",
       key,
@@ -26031,8 +26042,12 @@ elements.historyList.addEventListener("click", async (event) => {
     button.removeAttribute("aria-busy");
     if (labelKey) button.dataset.i18n = labelKey;
     button.textContent = labelKey ? t(labelKey) : prevText;
+    // A question about this request keeps the keyboard until it is answered.
+    const asking = [state.confirmIntent, state.bindingIntent]
+      .find((intent) => intent?.source === "history" && intent.url === url);
+    if (asking) asking.focusElement = opener;
     // A menu opened while this request was on its way stays open.
-    if (state.openRowMenuTrigger === opener && state.rowMenuOpenings === opening) closeOpenMenus({ restoreFocus: true });
+    if (state.openRowMenuTrigger === opener && state.rowMenuOpenings === opening) closeOpenMenus({ restoreFocus: !asking });
   }
 });
 
@@ -26060,14 +26075,7 @@ elements.confirmExportBackdrop?.addEventListener("pointerdown", event => {
   event.stopPropagation();
   closeConfirm();
 });
-elements.confirmPopover?.addEventListener("keydown", event => {
-  if (!mobileExportModalLease || event.key !== "Tab") return;
-  const controls = [...elements.confirmPopover.querySelectorAll('button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex="0"]')]
-    .filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== "hidden");
-  const first = controls[0], last = controls[controls.length - 1];
-  if (event.shiftKey && document.activeElement === first) {event.preventDefault();last?.focus();}
-  else if (!event.shiftKey && document.activeElement === last) {event.preventDefault();first?.focus();}
-});
+elements.confirmPopover?.addEventListener("keydown", event => trapDeveloperDialogFocus(event, elements.confirmPopover));
 
 elements.confirmSecondary?.addEventListener("click", async () => {
   const intent = state.confirmIntent;
@@ -26111,6 +26119,10 @@ elements.bindingModalBackdrop?.addEventListener("click", () => {
 
 elements.bindingModalConfirm?.addEventListener("click", async () => {
   await confirmBindingModal();
+});
+
+elements.gatchaFavlistModal?.addEventListener("keydown", (event) => {
+  trapDeveloperDialogFocus(event, elements.gatchaFavlistModal);
 });
 
 elements.gatchaFavlistModalClose?.addEventListener("click", () => {
@@ -26220,6 +26232,10 @@ elements.developerModeTrigger?.addEventListener("click", openBilikaraSecretModal
 elements.bilikaraSecretForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
   await verifyBilikaraSecret();
+});
+
+elements.bilikaraSecretModal?.addEventListener("keydown", (event) => {
+  trapDeveloperDialogFocus(event, elements.bilikaraSecretModal);
 });
 
 elements.bilikaraSecretClose?.addEventListener("click", () => {
@@ -26518,7 +26534,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (state.confirmIntent) {
-    closeConfirm();
+    cancelConfirm();
     event.preventDefault();
     return;
   }
@@ -26545,7 +26561,9 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
-  if (!isPlayerPanelFullscreen() && [...sourceRemovalEditors.values()].some(editor => editor?.handleEscape())) {
+  if (!isPlayerPanelFullscreen() && [...sourceRemovalEditors.values(), state.sessionUserEditor].some(editor => editor?.handleEscape())) {
+    // Focus went back to the mode button; its help would take the next press.
+    closeCacheAdvancedInfo();
     event.preventDefault();
     event.stopImmediatePropagation();
     return;

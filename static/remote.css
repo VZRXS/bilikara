@@ -4119,6 +4119,9 @@ body.remote-identity-modal-open {
 }
 
 /* Remote playback dock and responsive bottom sheet */
+/* Keyboard focus and revealed controls stop above the dock, not behind it. */
+html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 0px))); }
+
 .remote-shell.has-playback-dock {
   padding-bottom: calc(96px + max(12px, env(safe-area-inset-bottom, 0px)));
 }

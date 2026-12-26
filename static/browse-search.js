@@ -27,6 +27,9 @@
     clear.innerHTML = closeIcon;
     input.before(field);
     field.append(input, clear);
+    // Titles and names are not dictionary words: no autocorrection or red underline.
+    input.spellcheck = false;
+    input.setAttribute("autocorrect", "off");
     // Keep a single owner on WebViews without :has(). Clear and submit
     // are independent controls even when they are inside the search shell.
     form.addEventListener("focusin", event => form.classList.toggle("has-focused-action", event.target !== input));

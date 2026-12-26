@@ -72,6 +72,9 @@ const KEY_HANDLERS = {
   // dispatcher captures the key first.
   'result-pagination.js': 1,
   'browse-search.js': 1,
+  // Keeps the Escape that an input method uses for its own candidates from
+  // reaching any layer; it never closes one.
+  'request-input.js': 1,
   // Listens only while the camera preview fills the screen, above every layer;
   // Escape then belongs to it and goes back to the dialog.
   'ktv-scanner.js': 1,

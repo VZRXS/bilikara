@@ -336,6 +336,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
 | Playback after a late reply, a lost connection or the next song | `app.js`, `remote.js`, `playback-restart.js` | `playback_recovery_browser` |
 | Requests, queue, confirmations and ratings while a reply is on its way | `app.js`, `remote.js`, `export-guard.js` | `request_flow_browser` |
+| Keyboard, screen reader, contrast themes | `app.js`, `remote.js`, `ui-surfaces.css` | `keyboard_focus_browser`, `mobile_focus_browser` |
 | Console, up-next screen, feedback cards | `host-desktop.css`, `presentation-renderer.js`, `presentation-feedback.js` | `desktop_run4_browser`, `cast_stage_browser`, `presentation_feedback` |
 
 † No CI job starts this file; `localOnly` in `tests/ci_tests.test.mjs` says why. Run it by hand when its piece changes.
@@ -431,8 +432,8 @@ An action that waits for the network, the Host or a native call:
 2. Rejects a second activation of the same action while the first is pending.
 3. Restores state and text in `finally`, never after a fixed time.
 4. Keeps the way to cancel it enabled.
-5. Keeps the width it was pressed at (`keepBusyWidth` in `static/export-guard.js`), so that a shorter
-   loading label does not move its neighbors.
+5. Keeps its width and takes back the focus that disabling dropped (`keepBusyPlace` in
+   `static/export-guard.js`).
 
 - A late reply closes the question, menu or details it belongs to, never one opened since.
 - Opening a panel or switching a tab needs no busy state.
@@ -441,6 +442,7 @@ An action that waits for the network, the Host or a native call:
 - Paint progress at most once per second. Never delay final states or playback controls.
 - Measure layout when content, size or fonts change, not on timers or playback ticks.
 - Translate labels in place without resetting forms or busy guards.
+- Fields for links, names and song searches turn autocorrection and spell checking off.
 - Session-user edits use stable IDs and a roster version. A stale batch is rejected as a whole, an
   interrupted drag commits nothing, and new users start unselected.
 - A rename changes future requests only. Songs, history and exports keep the name of their time; device
@@ -624,13 +626,18 @@ Choose a component by its role and reuse the shared definition. How to choose em
   show the 1px line only, inside the edge.
 - Exactly one owner paints focus: the field, or the shell around a wrapped field, or the visible switch
   track. Hide native paint only where that replacement is visible.
-- The color follows the theme and the actual surface; on a filled action it is the action's own foreground.
-  Correct contrast by color, never by a wider line. Focus changes nothing else: no size, position, fill or
-  resting shadow.
+- The color follows the theme and the actual surface; on a filled action it is the action's own foreground,
+  inside the fill. A check box and a radio button carry the line outside. Correct contrast by color, never by
+  a wider line. Focus changes nothing else: no size, position, fill or resting shadow.
 - Keep keyboard focus visible, also after a dialog closes. A pointer press leaves no ring and does not
   suppress later keyboard focus. Leave room for the halo at scroll edges; solve clipping there, not with an
   inset shadow for a whole client.
-- The legacy WebView keeps its fallback. Forced colors may use a stronger tested indicator.
+- An update that repaints a list leaves the focus on the row action it was on.
+- Escape ends one thing at a time: the candidates of an input method, a selection or an edit, then the layer.
+- The legacy WebView keeps its fallback.
+- Contrast themes drop author fills, gradients and shadows. One layer at the end of `ui-surfaces.css` gives
+  selection, switches, sliders, masked icons and button edges system colors, and focus 3px. A new control
+  whose state is only a fill joins it.
 
 ### 5.4 Interaction, gestures and motion
 
@@ -743,7 +750,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The confirming button names its action (`CONFIRM_ACTION_KEYS` in `static/app.js`).
 - The Remote asks in its own page, never with the browser's `confirm()`: a web view without dialogs answers
   that with no, and the button would do nothing.
-- An administrator's confirmation starts on Cancel. A review's Reject alone starts on Reject, where Enter
+- A confirmation starts on the harmless choice. A review's Reject alone starts on Reject, where Enter
   confirms by design.
 - Menus of the Host's top bar end at their trigger's right edge and stay 12px inside the window. Measure
   them without their animation. Phone access, Cast devices and runtime settings exclude each other; a dialog

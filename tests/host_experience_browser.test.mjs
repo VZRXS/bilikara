@@ -2720,7 +2720,7 @@ for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) 
         assert.equal(await menu.evaluate(n => document.activeElement === n.querySelector('button:not(:disabled)')), true);
         await skip.evaluate((n, value) => { n.disabled = value; }, wasDisabled);
         await menu.locator('.primary-button').focus();
-        await assertFocusBoundary(menu.locator('.primary-button'));
+        await assertFocusBoundary(menu.locator('.primary-button'), false, '-4px');
         assert.equal(await menu.locator('.primary-button').evaluate(n => {
           const css = getComputedStyle(n);
           return css.outlineColor === css.color && css.outlineColor !== css.backgroundColor;

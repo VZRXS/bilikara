@@ -39,7 +39,7 @@ async function checkSuppressionRow(page, prompt) {
         color:style.outlineColor,shadow:style.boxShadow,platform:document.documentElement.dataset.hostPlatform};
     });
     assert.ok(focus.active && focus.visible, language);
-    assert.deepEqual(focus.line, ['solid','1px','-1px'], language);
+    assert.deepEqual(focus.line, ['solid','1px','2px'], language);
     assert.notEqual(focus.color, 'rgba(0, 0, 0, 0)', language);
     assert.doesNotMatch(focus.shadow, /0px 0px 0px 3px/, language);
     await row.getByText(label, {exact:true}).click();

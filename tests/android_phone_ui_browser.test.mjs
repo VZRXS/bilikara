@@ -440,6 +440,18 @@ test('Android LAN mode switch is app-only, fits the toolbar and awaits cleanup',
   ]);
 });
 
+test('Back ends selecting users before it leaves the page', {timeout:60000,skip:!nativePhoneAvailable}, async t => {
+  const {page} = await open(t,chromium);
+  await go(page,'users');
+  await page.locator('[data-mode="select"]').click();
+  await page.locator('#session-user-list .session-user-badge').click();
+  const selecting = () => page.evaluate(()=>[state.sessionUserEditor.mode,state.sessionUserEditor.selected.size]);
+  assert.deepEqual(await selecting(),['select',1]);
+  assert.equal(await page.evaluate(()=>window.bilikaraHostBack()),true,'Back is taken by the selection');
+  assert.deepEqual(await selecting(),['',0]);
+  assert.equal(await page.evaluate(()=>window.bilikaraHostBack()),false,'the next one leaves the page');
+});
+
 test('an outstanding receiver receipt survives reload and needs explicit risk confirmation', {timeout:90000,skip:!nativePhoneAvailable}, async t => {
   const {page,host} = await open(t,chromium,{platformBridge:true});
   const ack = await host.api('/api/cast/disconnect',{});

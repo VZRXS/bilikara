@@ -161,6 +161,59 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
     }
   });
 
+// Solid fills and checked boxes share the line's own color, and a light line at a
+// fill's edge merges with a light page. Count painted pixels that differ from what
+// they cover and are not connected to the surface around the control.
+for(const engine of [chromium,webkit])for(const client of ['desktop','remote'])test(
+  `${engine.name()} ${client} focus lines stand apart from their fill and the page`,{timeout:60000},async t=>{
+    const browser=await engine.launch();t.after(()=>browser.close());
+    const page=await browser.newPage({viewport:{width:393,height:500}});
+    await page.route('http://focus-components.test/**',route=>new URL(route.request().url()).pathname==='/accent-palette.css'
+      ?route.fulfill({path:path.resolve('static/accent-palette.css'),contentType:'text/css'}):route.abort());
+    const remote=client==='remote';
+    await page.setContent(`<html ${remote?'data-ui-client="remote"':'data-host-platform="desktop"'}><head><base href="http://focus-components.test/"></head><body><aside id="focus-probe"></aside></body></html>`);
+    for(const file of [remote?'remote.css':'styles.css','source-removal.css','ui-surfaces.css'])await page.addStyleTag({path:path.resolve('static',file)});
+    await page.addStyleTag({content:'#focus-probe{position:fixed;left:40px;top:60px;padding:20px;background:var(--panel-strong,var(--panel))}#focus-probe *{transition:none!important}'});
+    const controls=[
+      ['primary','<button class="primary-button action-primary">Save</button>'],
+      ['selected track','<button class="audio-variant-button active">Track</button>'],
+      ['checked row','<label class="selection-option"><input type="checkbox" checked></label>'],
+      ['checked choice','<label class="selection-option"><input type="radio" checked></label>'],
+      ['checked source','<input type="checkbox" class="source-checkbox" checked style="position:static">'],
+      ...(remote?[['muted','<div id="remote-volume-panel"><button class="remote-mute-button is-muted">Mute</button></div>'],
+        ['play','<div class="player-control-row"><button class="primary-button player-transport-button player-play-toggle is-paused">Play</button></div>']]:[
+        ['muted','<button class="volume-mute-button is-muted">Mute</button>'],
+        ['add song','<form class="add-form compact-form"><button type="submit">Add</button></form>'],
+        ['stage controls','<button class="stage-controls-toggle">Controls</button>'],
+        ['add user','<form class="session-user-form"><button type="submit">Add</button></form>']]),
+    ];
+    for(const theme of ['light','dark','blue'])for(const [name,html] of controls){
+      await page.evaluate(({theme,html})=>{document.documentElement.dataset.theme=theme;document.getElementById('focus-probe').innerHTML=html;},{theme,html});
+      const target=page.locator('#focus-probe :is(button,input)'),box=await target.boundingBox();
+      const clip={x:Math.floor(box.x)-6,y:Math.floor(box.y)-6,width:Math.ceil(box.width)+12,height:Math.ceil(box.height)+12};
+      const idle=await page.screenshot({clip});
+      await page.keyboard.press('Tab');
+      if(!await target.evaluate(node=>node===document.activeElement))await target.focus();
+      const focused=await page.screenshot({clip});
+      const visible=await page.evaluate(async({images,size})=>{
+        const data=[];
+        for(const source of images){const image=new Image();image.src='data:image/png;base64,'+source;await image.decode();const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const context=canvas.getContext('2d');context.drawImage(image,0,0);data.push(context.getImageData(0,0,canvas.width,canvas.height).data);}
+        const light=(pixels,index)=>[.2126,.7152,.0722].reduce((sum,weight,channel)=>{const value=pixels[index+channel]/255;return sum+weight*(value<=.03928?value/12.92:((value+.055)/1.055)**2.4);},.05);
+        const differ=(first,second)=>Math.max(first,second)/Math.min(first,second);
+        const before=[],after=[];for(let index=0;index<data[0].length;index+=4){before.push(light(data[0],index));after.push(light(data[1],index));}
+        const outside=new Set([0]),pending=[0];
+        while(pending.length){
+          const at=pending.pop(),x=at%size.width;
+          for(const next of [x?at-1:-1,x<size.width-1?at+1:-1,at-size.width,at+size.width]){
+            if(next>=0&&next<after.length&&!outside.has(next)&&differ(after[next],after[0])<1.3){outside.add(next);pending.push(next);}
+          }
+        }
+        return after.filter((value,at)=>!outside.has(at)&&differ(before[at],value)>=1.8).length;
+      },{images:[idle,focused].map(image=>image.toString('base64')),size:clip});
+      assert.ok(visible>=box.width+box.height,`${theme} ${name}: ${visible} contrasting pixels around ${Math.round(box.width)}x${Math.round(box.height)}`);
+    }
+  });
+
 test('diagnostic export tools fit the phone and require Android bridge support in both stylesheets', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());

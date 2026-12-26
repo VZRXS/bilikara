@@ -69,5 +69,22 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} empty Remote doc
   await verify();
   await page.keyboard.press('Escape'); await sheet.waitFor({state:'hidden'});
   await dock.focus(); await page.keyboard.press('Enter'); await sheet.waitFor({state:'visible'});
+  await page.keyboard.press('Escape'); await sheet.waitFor({state:'hidden'});
+  // Keyboard focus scrolls a control clear of the fixed dock, never behind it.
+  await page.setViewportSize({width:393, height:420});
+  const stops = [];
+  for (let index = 0; index < 40; index++) {
+    await page.keyboard.press('Tab');
+    const stop = await page.evaluate(async () => {
+      for (let y = -1; y !== scrollY;) { y = scrollY; await new Promise(done => setTimeout(done, 60)); }
+      const node = document.activeElement, bar = document.getElementById('playback-dock');
+      if (node === document.body) return null;
+      return {name:node.id || node.className, inDock:bar.contains(node) || node === bar,
+        bottom:node.getBoundingClientRect().bottom, top:bar.getBoundingClientRect().top, y:scrollY};
+    });
+    if (stop) stops.push(stop);
+  }
+  assert.ok(stops.some(stop => stop.y > 0), 'the short page scrolls: ' + JSON.stringify(stops));
+  assert.deepEqual(stops.filter(stop => !stop.inDock && stop.bottom > stop.top), []);
   assert.deepEqual(errors, []); assert.deepEqual(commands, []);
 });

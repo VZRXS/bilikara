@@ -5716,6 +5716,10 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   animation: presentation-refresh-spin 900ms linear infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .presentation-refresh-button.is-loading svg { animation: none; }
+}
+
 @keyframes presentation-refresh-spin {
   to { transform: rotate(360deg); }
 }

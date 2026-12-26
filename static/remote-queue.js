@@ -121,6 +121,12 @@
     }
     state.queueRenderSignature = signature;
 
+    // Every row is rebuilt; a keyboard user stays on the same action.
+    const page = globalThis.document;
+    const focused = page?.documentElement?.dataset?.remoteInputModality === "keyboard"
+      && elements.queueList.contains?.(page.activeElement) ? page.activeElement : null;
+    const focusedId = focused?.closest("[data-id]")?.dataset.id;
+    const focusedAction = focused?.dataset.action;
     elements.queueList.replaceChildren();
     if (!playlist.length) {
       if (typeof createQueueEmptyNode === "function" && typeof t === "function") {
@@ -184,6 +190,12 @@
       const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
       if (openMenu) globalThis.BilikaraMediaList?.trackActions(openMenu, true);
     });
+    if (focusedId && focusedAction) {
+      const row = [...elements.queueList.children].find((node) => node.dataset.id === focusedId);
+      const actions = [...(row?.querySelectorAll("button[data-action]") || [])].filter((button) => button.getClientRects().length);
+      (actions.find((button) => button.dataset.action === focusedAction && !button.disabled)
+        || actions.find((button) => button.dataset.action === "toggle-menu"))?.focus({ preventScroll: true });
+    }
     syncQueueDragHandles();
   };
 

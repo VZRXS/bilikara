@@ -60,7 +60,6 @@
   margin: 0; padding: 0; border: 0; border-radius: 0;
   accent-color: var(--accent); box-shadow: none; cursor: inherit;
 }
-.source-checkbox:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 .source-removal-card.is-dragging { opacity: .5; }
 .source-drag-preview {
   position: fixed; z-index: var(--host-layer-modal, 80); opacity: .65;

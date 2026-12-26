@@ -50,7 +50,6 @@
   flex:0 0 18px; width:18px; height:18px; min-height:18px; margin:0; padding:0;
   accent-color:var(--accent); cursor:pointer;
 }
-#remote-names-suppress:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 #remote-names-error:empty { display:none; }
 #user-sync-category { margin:12px 0; }
 #user-sync-member-label:not([hidden]) { display:grid; gap:8px; margin-top:var(--panel-header-content-gap); }

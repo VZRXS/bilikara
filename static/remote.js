@@ -2895,7 +2895,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
 
   const stars = document.createElement("div");
   stars.className = "rating-stars";
-  stars.setAttribute("role", "radiogroup");
+  stars.setAttribute("role", "group");
   stars.dataset.i18nAriaLabel = "rating.scoreLabel";
   stars.setAttribute("aria-label", t("rating.scoreLabel"));
   [1, 2, 3, 4, 5].forEach((score) => {
@@ -7613,7 +7613,9 @@ function renderAudioVariantBar(currentItem, playbackMode) {
     button.dataset.page = String(variant.page || "");
     button.dataset.bound = String(Boolean(variant.bound));
     button.disabled = variant.bound ? buttonsDisabled : false;
-    button.classList.toggle("active", variant.bound && variant.id === selectedVariant?.id);
+    const active = Boolean(variant.bound && variant.id === selectedVariant?.id);
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
     button.classList.toggle("pending-bind", !variant.bound);
     list.appendChild(button);
   });
@@ -9526,13 +9528,15 @@ function renderHistory(history) {
   const signature = JSON.stringify({
     language: state.language,
     history: history || [],
-    openHistoryMenuId: state.openHistoryMenuId || "",
   });
   if (signature === state.historyRenderSignature) {
     return;
   }
   state.historyRenderSignature = signature;
 
+  // Every row is rebuilt; a keyboard user stays on the same action.
+  const focused = document.documentElement.dataset.remoteInputModality === "keyboard"
+    && elements.historyList.contains(document.activeElement) ? document.activeElement : null;
   elements.historyList.replaceChildren();
 
   if (!history.length) {
@@ -9572,6 +9576,11 @@ function renderHistory(history) {
     const openMenu = node.querySelector(".media-row-actions:not(.hidden)");
     if (openMenu) window.BilikaraMediaList?.trackActions(openMenu, true);
   });
+  if (focused?.dataset.action) {
+    [...elements.historyList.querySelectorAll("button[data-action]")]
+      .find((button) => button.dataset.url === focused.dataset.url && button.dataset.action === focused.dataset.action)
+      ?.focus({ preventScroll: true });
+  }
 }
 
 function formatHistoryTime(timestamp) {
@@ -11614,7 +11623,7 @@ window.BilikaraPlayStats?.install({ t, request: (url, signal) => fetch(url, { he
   closeInfo: () => closeRemoteContextualInfo(),
   modal: { register: registerRemoteModal, opened: remoteModalOpened, closed: remoteModalClosed } });
 
-window.BilikaraExportGuard.keepBusyWidth(document);
+window.BilikaraExportGuard.keepBusyPlace(document);
 window.BilikaraExportGuard.bindBackdropDismiss(elements.duplicateDialog, () => true);
 window.BilikaraCastRecovery?.install({
   t, remote: true,

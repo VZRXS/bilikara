@@ -181,7 +181,7 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
         'platform focus indicator remains fully visible: ' + JSON.stringify(primary));
       for (const owner of [field,primary]) {
         assert.equal(owner.outline,'solid');
-        assert.equal(owner.outlineOffset,-1);
+        assert.equal(owner.outlineOffset,owner===field?-1:-4,'a filled action keeps its line inside the fill');
         if(owner===field){
           assert.match(owner.shadow,/0px 0px 0px 3px/);
           assert.doesNotMatch(owner.shadow,/inset/);
@@ -347,6 +347,14 @@ for (const engine of [chromium,webkit]) test(engine.name()+' clear-history is a 
   await page.locator('#confirm-cancel').click();
   await page.locator('#confirm-popover').waitFor({state:'hidden'});
   assert.equal(requests,0,'Cancel never sends the mutation');
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#confirm-popover').waitFor();
+  const [button,popover] = await Promise.all([trigger.boundingBox(),page.locator('#confirm-popover').boundingBox()]);
+  assert.ok(popover.x < button.x+button.width && popover.x+popover.width > button.x && Math.abs(popover.y-button.y-button.height) < 40,
+    'a keyboard activation keeps the confirmation beside its button: '+JSON.stringify({button,popover}));
+  await page.keyboard.press('Escape');
+  await page.locator('#confirm-popover').waitFor({state:'hidden'});
   await trigger.click();
   await saveEvidence(page,'clear-history-'+engine.name());
   const failure = page.waitForResponse(response => new URL(response.url()).pathname === '/api/history/clear');
@@ -836,7 +844,7 @@ for (const [engine,platform] of [[chromium,'android'],[webkit,'ios'],[chromium,'
       });
       if(expected){
         assert.equal(paint.focused,true);
-        assert.deepEqual(paint.line,['solid','1px','-1px']);
+        assert.deepEqual(paint.line,['solid','1px',await locator.evaluate(n=>n.matches('.action-primary,.primary-button:not(.player-transport-button),.next-button'))?'-4px':'-1px']);
         if(await locator.evaluate(n=>n.classList.contains('search-input-wrap'))){
           assert.match(paint.shadow,/0px 0px 0px 3px/);
           assert.doesNotMatch(paint.shadow,/inset/);
@@ -891,8 +899,10 @@ for (const [engine,platform] of [[chromium,'android'],[webkit,'ios'],[chromium,'
     await indicator(page.locator('#shared-search-button'));
     if(engine===chromium){
       await page.emulateMedia({forcedColors:'active'});
+      await settled(page);
       const action=await readControl(page,'#shared-search-button');
-      assert.ok(action.focusVisible&&action.outline==='solid'&&action.outlineWidth===1);
+      // Every action is outlined under a contrast theme; the focused one is thicker.
+      assert.ok(action.focusVisible&&action.outline==='solid'&&action.outlineWidth===3);
       assert.notEqual(action.outlineColor,action.background);
     }
   });

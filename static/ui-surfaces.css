@@ -175,11 +175,15 @@
   --field-focus-shadow: 0 0 0 var(--focus-spread) var(--accent-soft-hover);
   --action-focus-outline: var(--field-focus-outline);
   --filled-action-focus-outline: 1px solid var(--primary-action-color);
+  /* Inside the fill: at its edge a light line would merge with a light page. */
+  --filled-action-focus-outline-offset: -4px;
 }
 @media (forced-colors: active) {
   :root {
-    --field-focus-outline: 1px solid Highlight;
-    --filled-action-focus-outline: 1px solid ButtonText;
+    /* Every action is outlined in this mode, so focus needs more than a color change. */
+    --field-focus-outline: 3px solid Highlight;
+    --filled-action-focus-outline: 3px solid ButtonText;
+    --filled-action-focus-outline-offset: -1px;
   }
 }
 .queue-order {
@@ -502,12 +506,14 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
-/* The filled action keeps that same fine geometry in its paired foreground. */
-:root :is(.action-primary, .next-button, .primary-button, .cast-primary,
-  .add-form button[type="submit"]):not(.action-destructive):focus-visible,
+/* The filled action keeps that same fine line in its paired foreground, set into
+   the fill. The Remote play button is a light surface, not a filled action. */
+:root :is(.action-primary, .next-button, .primary-button:not(.player-transport-button), .cast-primary, .audio-variant-button.active,
+  .stage-controls-toggle, .volume-mute-button.is-muted, .remote-mute-button.is-muted,
+  :is(.add-form, .compact-form, .session-user-form) button[type="submit"]):not(.action-destructive):focus-visible,
 :root .mode-switch:not(.theme-switch) .mode-button.active:focus-visible {
   outline: var(--filled-action-focus-outline);
-  outline-offset: var(--field-focus-outline-offset);
+  outline-offset: var(--filled-action-focus-outline-offset);
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .action-outline:not(:disabled):hover {
@@ -1021,11 +1027,14 @@ dialog { max-width: none; }
   margin-inline-end: var(--panel-header-control-offset);
 }
 
-:root :is(button, a[href], summary, [tabindex="0"], [role="button"], [role="tab"], [role="menuitem"],
+:root :is(button, a[href], summary, [tabindex="0"], .search-result-item, [role="button"], [role="tab"], [role="menuitem"],
   input[type="range"], input[type="checkbox"], input[type="radio"]):focus-visible {
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
+/* A box this small shares its edge, and once checked its fill, with the line's
+   own color, so the line stands just outside. */
+:root input:is([type="checkbox"], [type="radio"]):focus-visible { outline-offset: 2px; }
 
 @media (forced-colors: active) {
   :root .action-destructive { border-color: ButtonText; }
@@ -1446,13 +1455,6 @@ dialog { max-width: none; }
 }
 :root :is(.selection-option, .binding-option) > input[type="radio"]:checked {
   background-image: url("/pic/ui-radio.svg");
-}
-:root :is(.selection-option, .binding-option) > input:focus-visible {
-  outline: var(--action-focus-outline);
-  outline-offset: var(--field-focus-outline-offset);
-}
-:root :is(.selection-option, .binding-option) > input:checked:focus-visible {
-  outline: var(--filled-action-focus-outline);
 }
 :root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: default; }
 :root .song-detail-card {
@@ -2377,6 +2379,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .ktv-scan-settings {position:absolute;left:12px;bottom:12px;box-sizing:border-box;width:auto;min-width:0;max-width:calc(100% - 76px);min-height:44px;height:auto;padding:6px 14px;border:1px solid rgba(255,255,255,.4);border-radius:14px;background:#fff;color:#242424;font-family:inherit;font-size:var(--text-body);font-weight:400;line-height:var(--text-body-line);white-space:normal;overflow-wrap:anywhere;text-align:center;box-shadow:none;}
 .ktv-scan-view button:focus-visible {outline: var(--action-focus-outline);outline-offset: var(--field-focus-outline-offset);}
 .ktv-scan-view .ktv-scan-capture:focus-visible {outline-offset: var(--field-focus-outline-offset);}
+/* White in every theme: as on other solid actions, the line is their own ink, inside the fill. */
+:root .ktv-scan-view :is(.ktv-scan-gallery,.ktv-scan-expand,.ktv-scan-zoom,.ktv-scan-settings):focus-visible {outline-color: currentColor;outline-offset: var(--filled-action-focus-outline-offset);}
 .ktv-scan-view button:disabled {opacity:.5;}
 @media (max-height:480px) {.ktv-scan-view {min-height:140px;max-height:45vh;aspect-ratio:auto;}}
 
@@ -2978,3 +2982,52 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 
 /* While a finger holds a page of the Remote's Request card, the card is its window. */
 .request-panel[data-subtab-motion] { overflow: hidden !important; }
+
+/* Contrast themes (Windows) drop every author fill, gradient and shadow. Here
+   selection, switches, sliders and masked icons are fills, so each one names a
+   system color instead. Geometry stays the same: outlines replace borders. */
+@media (forced-colors: active) {
+  /* Help icons, drag badges and the sheet handle already draw a smaller shape inside their target. */
+  :root button:not(:focus-visible):not(.cache-advanced-info-button):not(.remote-info-button):not(.playback-sheet-collapse):not(.category-browser-tab),
+  :root .category-browser-tab:not(:focus-visible) { outline: var(--contrast-edge, 1px solid ButtonText); outline-offset: -1px; }
+  /* A heading that opens the rows below it has a chevron, and no padding for an edge. */
+  .internet-remote-disclosure, .cast-device-toggle { --contrast-edge: none; }
+  :root button:disabled:not(:focus-visible) { outline-color: GrayText; }
+  :root :is(button, [role="tab"]):is([aria-selected="true"], [aria-pressed="true"], [aria-checked="true"], [aria-current="page"], .active):not(.category-browser-tab),
+  :root .mode-switch:not(.theme-switch) .mode-button.active {
+    --action-focus-outline: var(--filled-action-focus-outline);
+    forced-color-adjust: none;
+    background-color: var(--contrast-selected-bg, Highlight);
+    color: var(--contrast-selected-color, HighlightText);
+  }
+  /* A star is its own shape: outlined until it is given, then filled. */
+  :root .rating-stars.rating-stars button {
+    --contrast-edge: none;
+    --contrast-selected-bg: transparent;
+    --contrast-selected-color: Highlight;
+    forced-color-adjust: none;
+    color: Canvas;
+    -webkit-text-stroke: 1px ButtonText;
+  }
+  :root .rating-stars.rating-stars button.active { -webkit-text-stroke-color: Highlight; }
+  :root .category-browser-tab.active { outline: 3px solid Highlight; outline-offset: -3px; }
+  /* The transparent bands of a segment reserve its touch height, not a border. */
+  :root :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .remote-request-tabs,
+    .remote-search-mode-tabs, .remote-discover-mode-tabs, .remote-sources-mode-tabs,
+    .gatcha-scope-tabs, .rating-tabs, .view-toggle) > button { border-color: Canvas; }
+  /* The drawn check mark is white; the system draws its own on any Canvas. */
+  :root :is(.selection-option, .binding-option) > input:is([type="radio"], [type="checkbox"]) { appearance: auto; -webkit-appearance: auto; }
+  :root :is(.cache-preview-switch, .cache-hires-switch) { forced-color-adjust: none; background: Canvas; box-shadow: inset 0 0 0 1px CanvasText; }
+  :root :is(.cache-preview-switch-thumb, .cache-hires-switch-thumb) { background: CanvasText; box-shadow: none; }
+  :root input:checked + :is(.cache-preview-switch, .cache-hires-switch) { background: Highlight; }
+  :root input:checked + :is(.cache-preview-switch, .cache-hires-switch) > :is(.cache-preview-switch-thumb, .cache-hires-switch-thumb) { background: HighlightText; }
+  :root input:disabled + :is(.cache-preview-switch, .cache-hires-switch) { box-shadow: inset 0 0 0 1px GrayText; }
+  :root .presentation-output-switch-thumb { forced-color-adjust: none; background: ButtonText; box-shadow: none; }
+  :root .presentation-output-switch:disabled > .presentation-output-switch-thumb { background: GrayText; }
+  :root .presentation-output-switch[aria-checked="true"] > .presentation-output-switch-thumb { background: HighlightText; }
+  :root input[type="range"] { forced-color-adjust: none; --accent: Highlight; --range-track-bg: GrayText; --line: GrayText; }
+  :root :is(.ui-icon, .export-preview-sheet)::before, :root .remote-menu-icon span { background-color: ButtonText; }
+  :is(#playlist, #history-list) > .queue-empty::after { background-color: CanvasText !important; }
+  /* Theme samples and the statistics posters are pictures of a color. */
+  :root :is(.theme-switch .mode-button, #play-stats .sc) { forced-color-adjust: none; }
+}

@@ -305,7 +305,7 @@
       else button.removeAttribute("aria-current");
     }
     for (const button of tools.querySelectorAll("[data-android-workspace]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.androidWorkspace === state.activeHostWorkspace));
+      if (button.getAttribute("role") !== "tab") button.setAttribute("aria-pressed", String(button.dataset.androidWorkspace === state.activeHostWorkspace));
     }
     syncRequestTabs();
     syncHostAccountPresentation();
@@ -787,8 +787,9 @@
     else if (event.key === "End") index = buttons.length - 1;
     else index = (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
     buttons[index]?.click();
-    const target = requestTabs.hidden
-      ? document.querySelector(".request-subview:not([hidden]) .request-mode-tabs [aria-selected='true']")
+    // A section with its own row of tabs replaces this one; stay on the row shown.
+    const target = sharedRequestTabs.hidden
+      ? requestTabs.querySelector(".request-mode-tabs [aria-selected='true']") || requestTabs.querySelector("[data-request-back]")
       : buttons[index];
     target?.focus();
   }, true);

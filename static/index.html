@@ -989,7 +989,7 @@
                 aria-expanded="false" aria-controls="settings-find-panel" data-i18n-aria-label="settings.find" aria-label="查找设置"></button>
               <div class="settings-find-panel" id="settings-find-panel" role="dialog" aria-label="查找设置"
                 data-i18n-aria-label="settings.find" hidden>
-                <input type="search" class="settings-find-input" id="settings-find-input" autocomplete="off" enterkeyhint="search"
+                <input type="search" class="settings-find-input" id="settings-find-input" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search"
                   placeholder="输入设置名称" aria-label="输入设置名称" aria-controls="settings-find-results"
                   data-i18n-placeholder="settings.findPlaceholder" data-i18n-aria-label="settings.findPlaceholder">
                 <div class="settings-find-results" id="settings-find-results"></div>
@@ -1447,11 +1447,11 @@
               <button type="button" class="toolbar-button" hidden id="user-sync-pick" data-i18n="userSync.past">选择以前用过的名称</button>
               <p id="user-sync-pick-capacity" role="status" data-i18n="userSync.capacity" hidden></p>
               <form id="add-form" class="add-form compact-form">
-                <select id="requester-select" name="requester_name"></select>
+                <select id="requester-select" name="requester_name" aria-label="点歌人" data-i18n-aria-label="settings.requesterGroup"></select>
                 <button type="button" id="requester-empty-button" class="secondary requester-empty-button" hidden
                   data-i18n="session.openUsers" aria-hidden="true" inert>先添加本场用户</button>
                 <input id="url-input" name="url" type="text" placeholder="Bilibili 链接 / BV / av / YouTube 链接"
-                  data-i18n-placeholder="request.urlPlaceholder" autocomplete="off" />
+                  data-i18n-placeholder="request.urlPlaceholder" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />
                 <button type="submit" data-i18n="request.submit">点歌</button>
                 <button type="button" id="queue-next-button" class="secondary"
                   data-i18n="request.next">顶歌</button>
@@ -1551,7 +1551,7 @@
                 role="tabpanel" data-discover-panel="artist" tabindex="0" hidden inert
                 aria-label="歌手浏览" data-i18n-aria-label="discover.artistResultsLabel"></section>
               <section class="request-mode-panel request-scroll-region catalog-advanced-view" id="catalog-advanced-view"
-                tabindex="0" hidden inert aria-label="高级曲库工具">
+                tabindex="0" hidden inert aria-label="高级曲库工具" data-i18n-aria-label="discover.advanced">
                 <button type="button" class="toolbar-button ghost catalog-advanced-back"
                   id="catalog-advanced-back" data-i18n="common.back">返回</button>
                 <div id="catalog-advanced-content"></div>
@@ -1581,7 +1581,7 @@
                 <div class="source-action-row">
                   <form id="modal-follow-uid-form" class="follow-search-form modal-uid-form source-uid-form">
                     <input type="text" id="modal-follow-uid-input" placeholder="UID 或 UP 主空间链接"
-                      data-i18n-placeholder="gatcha.uidPlaceholder" autocomplete="off">
+                      data-i18n-placeholder="gatcha.uidPlaceholder" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
                     <button type="submit" id="modal-add-follow-uid-button" class="next-button"
                       data-i18n="sources.addUid">添加 UID</button>
                     <button type="button" id="refresh-gatcha-cache-button" class="toolbar-button source-refresh-button"
@@ -1625,7 +1625,7 @@
                 <div class="source-action-row">
                   <form id="modal-favlist-pull-form" class="follow-search-form modal-uid-form source-uid-form">
                     <input type="text" id="modal-favlist-uid-input" placeholder="UID 或 UP 主空间链接"
-                      data-i18n-placeholder="gatcha.uidPlaceholder" autocomplete="off">
+                      data-i18n-placeholder="gatcha.uidPlaceholder" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
                     <button type="submit" id="modal-pull-favlist-button" class="next-button"
                       data-i18n="sources.fetchCollections">获取收藏夹</button>
                   </form>
@@ -1679,7 +1679,7 @@
           <p id="user-sync-roster-capacity" role="status" data-i18n="userSync.capacity" hidden></p>
           <form id="session-user-form" class="session-user-form">
             <input id="session-user-input" name="session_user" type="text" placeholder="输入用户名"
-              data-i18n-placeholder="session.namePlaceholder" autocomplete="off" />
+              data-i18n-placeholder="session.namePlaceholder" autocomplete="off" autocorrect="off" spellcheck="false" />
             <button type="submit" data-i18n="session.addUser">添加用户</button>
           </form>
           <div class="session-user-stage" id="session-user-stage">
@@ -2108,13 +2108,13 @@
     <div class="selection-modal-card" id="request-workspace-modal-card"></div>
   </div>
 
-  <div class="selection-modal hidden" id="binding-modal" role="dialog" aria-modal="true">
+  <div class="selection-modal hidden" id="binding-modal" role="dialog" aria-modal="true" aria-labelledby="binding-modal-title">
     <div class="selection-modal-backdrop" id="binding-modal-backdrop"></div>
     <div class="selection-modal-card">
       <div class="selection-modal-head host-peer-head">
         <div class="host-peer-heading">
           <div class="binding-modal-title-row cache-contextual-info-region">
-            <h2 data-i18n="binding.title">选择分 P</h2>
+            <h2 id="binding-modal-title" data-i18n="binding.title">选择分 P</h2>
             <span class="cache-advanced-info">
               <button type="button" class="cache-advanced-info-button" aria-expanded="false"
                 aria-describedby="binding-modal-help" data-i18n-aria-label="common.moreInfo"
@@ -2144,12 +2144,12 @@
     </div>
   </div>
 
-  <div class="selection-modal hidden" id="gatcha-favlist-modal" role="dialog" aria-modal="true">
+  <div class="selection-modal hidden" id="gatcha-favlist-modal" role="dialog" aria-modal="true" aria-labelledby="gatcha-favlist-modal-title">
     <div class="selection-modal-backdrop" id="gatcha-favlist-modal-backdrop"></div>
     <div class="selection-modal-card selection-modal-card-single">
       <div class="selection-modal-head host-peer-head">
         <div class="host-peer-heading">
-          <h2 data-i18n="favlist.title">选择收藏夹</h2>
+          <h2 id="gatcha-favlist-modal-title" data-i18n="favlist.title">选择收藏夹</h2>
         </div>
         <button type="button" id="gatcha-favlist-modal-close" class="banner-close" aria-label="关闭"
           data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
@@ -2170,12 +2170,12 @@
     </div>
   </div>
 
-  <div class="selection-modal hidden" id="gatcha-pool-config-modal" role="dialog" aria-modal="true">
+  <div class="selection-modal hidden" id="gatcha-pool-config-modal" role="dialog" aria-modal="true" aria-labelledby="gatcha-pool-config-modal-title">
     <div class="selection-modal-backdrop" id="gatcha-pool-config-modal-backdrop"></div>
     <div class="selection-modal-card gatcha-pool-config-card">
       <div class="selection-modal-head host-peer-head">
         <div class="host-peer-heading">
-          <h2 data-i18n="gatcha.poolConfigTitle">卡池设置</h2>
+          <h2 id="gatcha-pool-config-modal-title" data-i18n="gatcha.poolConfigTitle">卡池设置</h2>
         </div>
         <div class="pool-config-head-actions">
           <button type="button" id="gatcha-pool-config-modal-reset" class="toolbar-button ghost"
@@ -2184,7 +2184,7 @@
             data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
         </div>
       </div>
-      <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" hidden></div>
+      <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" aria-label="抽取范围" data-i18n-aria-label="gatcha.scope" hidden></div>
       <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
       <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
       <div class="pool-config-weight-row" data-gatcha-personal-pool>
@@ -2234,12 +2234,12 @@
     </div>
   </div>
 
-  <div class="selection-modal hidden" id="bilikara-secret-modal" role="dialog" aria-modal="true">
+  <div class="selection-modal hidden" id="bilikara-secret-modal" role="dialog" aria-modal="true" aria-labelledby="bilikara-secret-modal-title">
     <div class="selection-modal-backdrop" id="bilikara-secret-backdrop"></div>
     <div class="selection-modal-card selection-modal-card-single bilikara-secret-card">
       <div class="selection-modal-head host-peer-head">
         <div class="host-peer-heading">
-          <h2 data-i18n="secret.title">访问验证</h2>
+          <h2 id="bilikara-secret-modal-title" data-i18n="secret.title">访问验证</h2>
         </div>
         <button type="button" id="bilikara-secret-close" data-i18n-aria-label="common.close" class="banner-close" aria-label="关闭"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
@@ -2257,7 +2257,7 @@
     </div>
   </div>
 
-  <div class="selection-modal hidden" id="developer-tag-reset-modal" role="dialog" aria-modal="true">
+  <div class="selection-modal hidden" id="developer-tag-reset-modal" role="dialog" aria-modal="true" aria-labelledby="developer-tag-reset-title">
     <div class="selection-modal-backdrop" id="developer-tag-reset-backdrop"></div>
     <div class="selection-modal-card selection-modal-card-single developer-tag-reset-card">
       <div class="selection-modal-head host-peer-head">

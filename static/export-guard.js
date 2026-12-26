@@ -78,24 +78,31 @@
     });
   }
 
-  // A waiting label is often shorter than the action it replaces. The button
-  // keeps the width it was pressed at, so its neighbors stay where they are.
-  function keepBusyWidth(root) {
+  // A waiting label is often shorter than the action it replaces, and disabling
+  // the button drops its focus. The button keeps the width it was pressed at,
+  // so its neighbors stay where they are. A key press takes an unclaimed focus
+  // back, unless a pointer was used since: it would only leave a keyboard line.
+  function keepBusyPlace(root) {
     if (typeof MutationObserver === "undefined") return;
-    const widths = new WeakMap();
+    const presses = new WeakMap(), page = document.documentElement.dataset;
+    const pointer = () => (page.hostInputModality || page.remoteInputModality) === "pointer";
     root.addEventListener("click", event => {
       const button = event.target.closest?.("button");
-      if (button && button.getAttribute("aria-busy") !== "true") widths.set(button, button.getBoundingClientRect().width);
+      if (button && button.getAttribute("aria-busy") !== "true") {
+        presses.set(button, { width: button.getBoundingClientRect().width, focused: event.detail === 0 && document.activeElement === button });
+      }
     }, true);
     new MutationObserver(records => {
       for (const { target } of records) {
-        const width = widths.get(target);
-        if (!width) continue;
-        if (target.getAttribute("aria-busy") === "true") target.style.minWidth = `${width}px`;
-        else { target.style.removeProperty("min-width"); widths.delete(target); }
+        const press = presses.get(target);
+        if (!press) continue;
+        if (target.getAttribute("aria-busy") === "true") { target.style.minWidth = `${press.width}px`; continue; }
+        target.style.removeProperty("min-width");
+        presses.delete(target);
+        if (press.focused && !pointer() && !target.disabled && document.activeElement === document.body) target.focus({ preventScroll: true });
       }
     }).observe(root, { attributes: true, attributeFilter: ["aria-busy"], subtree: true });
   }
 
-  return { createExportGuard, bindBackdropDismiss, keepBusyWidth };
+  return { createExportGuard, bindBackdropDismiss, keepBusyPlace };
 }));

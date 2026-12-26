@@ -910,6 +910,8 @@
     if (name !== undefined) {
       input = document.createElement("input");
       input.className = "host-text-input";
+      input.spellcheck = false;
+      input.setAttribute("autocorrect", "off");
       input.value = name;
       row.classList.add("is-renaming");
       label.appendChild(input);

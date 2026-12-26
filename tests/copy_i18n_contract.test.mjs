@@ -10,6 +10,21 @@ const ROOT = root;
 import { contains, hasContent, iterableValues, concatenate, markupSummary, subtract } from './frontend_contract_support.mjs';
 async function checked(program, args, cwd) { const result = await runNative(program, args, process.env, 120000, cwd); assert.equal(result.status, 0, result.stdout + result.stderr); return result; }
 const STATIC = path.join(ROOT, "static");
+test('every dialog and tab row in the markup has a name in all languages', () => {
+  const catalogs = Object.values(JSON.parse(readFileSync(path.join(STATIC, 'i18n.json'), 'utf8')).languages);
+  for (const file of ['index.html', 'remote.html', 'controller.html']) {
+    const html = readFileSync(path.join(STATIC, file), 'utf8');
+    const attribute = (tag, name) => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
+    for (const [tag] of html.matchAll(/<dialog\b[^>]*>|<\w+\b[^>]*\srole="(?:dialog|tablist)"[^>]*>|<select id="requester-select"[^>]*>/g)) {
+      // The confirmation takes the title or the sentence of each question.
+      if (attribute(tag, 'id') === 'confirm-popover') continue;
+      const title = attribute(tag, 'aria-labelledby');
+      const key = title ? html.match(new RegExp(`\\sid="${title}"[^>]*?(?:>\\s*<span)?\\sdata-i18n="([^"]+)"`))?.[1] : attribute(tag, 'data-i18n-aria-label');
+      assert.ok(key && catalogs.every(words => words[key]), `${file}: ${tag} is named by ${key}`);
+    }
+  }
+});
+
 test('both clients format full and incremental UID pulls as complete localized sentences', () => {
   const {languages} = JSON.parse(readFileSync(path.join(STATIC, 'i18n.json'), 'utf8'));
   for (const file of ['app.js','remote.js']) {

@@ -997,7 +997,8 @@
     });
     pager.addEventListener("keydown", event => {
       if (event.key === "Escape" && editor.classList.contains("is-editing")) {
-        event.preventDefault(); closeEditor(); input.blur(); return;
+        // This Escape is spent on the page number, not on a selection behind it.
+        event.preventDefault(); event.stopPropagation(); closeEditor(); input.blur(); return;
       }
       if (event.target === input || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = { ArrowLeft: model.page - 1, ArrowRight: model.page + 1,

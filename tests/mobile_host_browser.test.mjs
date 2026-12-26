@@ -127,6 +127,29 @@ const go = async (page,name)=>{
     .flatMap(node=>node.getAnimations().map(animation=>animation.finished))));
 };
 
+test('Tab stays inside the favorites picker and the administrator prompt', {
+  skip: unavailable, timeout: 60000,
+}, async t => {
+  const {page} = await open(t, 'android');
+  const inside = async id => {
+    for (const key of ['Tab', 'Shift+Tab']) for (let index = 0; index < 14; index++) {
+      await page.keyboard.press(key);
+      assert.equal(await page.evaluate(id => document.getElementById(id).contains(document.activeElement), id), true, `${id} ${key} ${index}`);
+    }
+  };
+  await page.evaluate(() => {
+    openGatchaFavlistModal('1001', {folders: ['A', 'B', 'C'].map((title, index) => ({id: String(index + 1), title, media_count: 1}))},
+      {messageTarget: 'sources-favorites'});
+  });
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'gatcha-favlist-modal-close');
+  await inside('gatcha-favlist-modal');
+  await page.evaluate(() => {
+    closeGatchaFavlistModal();
+    elements.bilikaraSecretModal.classList.remove('hidden'); elements.bilikaraSecretInput.focus();
+  });
+  await inside('bilikara-secret-modal');
+});
+
 test('phone favorites picker keeps its close and footer controls fully reachable', {
   skip: unavailable, timeout: 60000,
 }, async t => {

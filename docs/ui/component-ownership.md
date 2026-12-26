@@ -14,7 +14,7 @@ owner. Client sheets add only the variants listed here.
 | Pill actions | `static/ui-surfaces.css` | One rule sizes every pill. Client sheets add color and place only; long names beside the phone QR code may take a second line. |
 | Top-bar triggers | `static/styles.css` | The chip around a trigger is its surface; one without a chip takes `.top-control-button`, which owns size, corners and feedback. `static/network-diagnostics.css` and `static/host-layout.css` add only padding, text and icon size. |
 | Compact touch targets | `static/ui-surfaces.css` | The control needs a positioned box; `position: relative` on a corner action must not replace its own absolute place. |
-| Field and action focus | `static/ui-surfaces.css`, field shells | Each wrapped field delegates to its shell, which draws the line once. |
+| Field and action focus | `static/ui-surfaces.css`, field shells | Each wrapped field delegates to its shell, which draws the line once. Filled actions use the paired foreground, set 3px into the fill so it never merges with a light page; checkboxes and radios carry the line 2px outside. |
 | Setting switches | `static/ui-surfaces.css` | One drawn switch on every platform. The external-screen switch, a button, shares track and thumb. |
 | Help buttons and bubbles | `static/ui-surfaces.css`, `static/help-text.js`, `static/styles.css`, `static/remote.css`, `static/app.js` | `--info-gap` and the targets are shared; each client positions its own bubble from the icon. Host adds hover for a fine pointer. |
 | Room above and below rows | The sheet of each card | Name a new card or a new hidden state in `tests/card_room_browser.test.mjs`. |
