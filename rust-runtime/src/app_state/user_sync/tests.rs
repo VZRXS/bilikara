@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(feature = "native-host")]
+mod same_name;
+
 #[test]
 fn remote_name_checkpoint_omits_each_default_preference() {
     let mut store = Store::default();
@@ -455,6 +458,10 @@ fn full_cloud_window_rolls_forward_and_all_new_songs_remain_uploadable() {
 #[test]
 fn backoff_disable_and_ambiguous_delete_recovery() {
     let mut a = Account::default();
+    a.restore(Rows {
+        singers: vec![singer(1)],
+        ..Default::default()
+    });
     a.record(Rows {
         singers: vec![singer(1)],
         songs: vec![song(0)],
@@ -463,11 +470,20 @@ fn backoff_disable_and_ambiguous_delete_recovery() {
     a.seal();
     a.failed(10, 60000);
     assert_eq!(a.retry_at, 60010);
+    assert_eq!(a.network_retry_at, 2010);
+    let saved = json!(a);
+    assert!(saved.get("network_retry_at").is_none());
+    let reopened: Account = serde_json::from_value(saved).unwrap();
+    assert_eq!(reopened.network_retry_at, 0);
+    assert_eq!(reopened.retry_at, 60010);
     a.prepare_delete(&singer(1).singer_id);
-    assert!(a.sealed.is_empty());
+    assert_eq!(a.sealed.len(), 1);
     let mut recovered: Account = serde_json::from_value(json!(a)).unwrap();
+    assert!(recovered.was_confirmed(&singer(1).singer_id));
+    recovered.finish_delete(true);
     recovered.restore(Rows::default());
     assert_eq!(recovered.view.count(), 0);
+    assert!(recovered.sealed.is_empty());
     assert!(recovered.pending_delete.is_none());
     recovered.record(Rows {
         singers: vec![singer(2)],
@@ -477,6 +493,327 @@ fn backoff_disable_and_ambiguous_delete_recovery() {
     recovered.seal();
     assert!(recovered.disabled && recovered.sealed.is_empty());
 }
+#[test]
+fn pending_delete_preserves_local_only_rows_across_restart() {
+    for target in ["", &singer(1).singer_id] {
+        let mut a = Account::default();
+        a.record(Rows {
+            singers: vec![singer(1)],
+            songs: vec![song(1)],
+            ..Default::default()
+        });
+        a.bindings.insert("member".into(), singer(1).singer_id);
+        a.seal();
+        assert!(a.rename(&singer(1).singer_id, "local", 2));
+        let original = a.clone();
+        a.prepare_delete(target);
+        let mut loaded: Account = serde_json::from_value(json!(a)).unwrap();
+        // A refusal, or a mirror that still lists the target, ends like this.
+        assert!(!loaded.was_confirmed(target));
+        loaded.finish_delete(false);
+        loaded.restore(Rows::default());
+        assert_eq!(loaded, original);
+    }
+}
+#[test]
+fn pending_delete_keeps_inflight_attribution_until_confirmation() {
+    let mut store = Store {
+        root: "https://example.invalid".into(),
+        ..Default::default()
+    };
+    store.login(Some("42".into()), "ready");
+    store.request("item", "member", "tester", 1);
+    let binding = store.items["item"].clone();
+    store
+        .account_mut()
+        .unwrap()
+        .prepare_delete(&binding.singer_id);
+    let mut store: Store = serde_json::from_value(json!(store.checkpoint())).unwrap();
+    store.root = "https://example.invalid".into();
+    store.login(Some("42".into()), "ready");
+    assert_eq!(store.items["item"], binding);
+    let entry = serde_json::from_value(json!({
+        "key":"key","item_id":"item","display_title":"","title":"","part_title":"",
+        "original_url":"","resolved_url":"","bvid":"BV1xx411c7mD","aid":1,"cid":2,
+        "page":1,"played_at":1,"threshold_reached":true
+    }))
+    .unwrap();
+    store.ended(&entry, 100);
+    let a = store.account_mut().unwrap();
+    assert_eq!(a.draft.songs.len(), 1);
+    assert_eq!(a.draft.songs[0].event_id, binding.event_id);
+    assert_eq!(a.bindings["member"], binding.singer_id);
+}
+#[test]
+fn requests_during_pending_delete_freeze_and_settle_across_restart() {
+    for clear in [false, true] {
+        for removed in [false, true] {
+            let mut store = Store {
+                root: "https://example.invalid".into(),
+                ..Default::default()
+            };
+            store.login(Some("42".into()), "ready");
+            store.request("earlier", "member", "tester", 1);
+            let id = store.items.remove("earlier").unwrap().singer_id;
+            store
+                .account_mut()
+                .unwrap()
+                .prepare_delete(if clear { "" } else { &id });
+            let member = if clear { "new" } else { "member" };
+            store.request("song", member, if clear { "guest" } else { "tester" }, 2);
+            let who = store
+                .items
+                .get("song")
+                .expect("new request attributed")
+                .clone();
+            store.ended(
+                &serde_json::from_value(json!({
+                    "key":"key","item_id":"song","display_title":"","title":"","part_title":"",
+                    "original_url":"","resolved_url":"","bvid":"BV1xx411c7mD","aid":1,"cid":2,
+                    "page":1,"played_at":1,"threshold_reached":true
+                }))
+                .unwrap(),
+                3,
+            );
+            let a = store.account_mut().unwrap();
+            assert_eq!(a.draft.songs[0].event_id, who.event_id);
+            let mut loaded: Store = serde_json::from_value(json!(store.checkpoint())).unwrap();
+            let a = Arc::make_mut(loaded.accounts.get_mut("42").unwrap());
+            assert!(a.pending_delete.is_some());
+            assert_eq!(a.bindings[member], who.singer_id);
+            a.finish_delete(removed);
+            if removed {
+                assert!(
+                    a.draft.songs.is_empty() && a.view.songs.is_empty() && a.bindings.is_empty()
+                );
+            } else {
+                assert_eq!(a.draft.songs[0].event_id, who.event_id);
+                assert_eq!(a.view.songs[0].singer_id, who.singer_id);
+                assert_eq!(a.bindings[member], who.singer_id);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "native-host")]
+#[test]
+fn cached_unsent_count_tracks_unique_unconfirmed_events_of_current_login() {
+    let mut s = Store {
+        root: "https://example.invalid".into(),
+        ..Default::default()
+    };
+    let project = |s: &Store| {
+        let mut value = json!({});
+        s.project_delete(&mut value);
+        value
+    };
+    assert_eq!(project(&s), json!({}));
+    s.login(Some("42".into()), "pending");
+    assert_eq!(project(&s), json!({"unsent_songs":0,"delete_id":0}));
+    let a = s.account_mut().unwrap();
+    a.draft.songs = (0..10000).map(song).collect();
+    a.seal();
+    a.draft.songs = vec![song(0), song(9999)];
+    assert_eq!(s.unsent.get(), None);
+    for _ in 0..100 {
+        assert_eq!(project(&s)["unsent_songs"], 10000);
+        assert_eq!(s.unsent.get(), Some(&10000));
+    }
+    let raw = serde_json::to_string(&s).unwrap();
+    assert!(!raw.contains("unsent") && !raw.contains("delete_id"));
+    let a = s.account_mut().unwrap();
+    let first = a.sealed[0].clone();
+    let expected = 10000 - first.songs.len() + 1;
+    a.acknowledge(&first);
+    assert_eq!(project(&s)["unsent_songs"], expected);
+    s.login(Some("43".into()), "pending");
+    assert_eq!(project(&s)["unsent_songs"], 0);
+    s.login(Some("42".into()), "pending");
+    assert_eq!(project(&s)["unsent_songs"], expected);
+    s.account_mut().unwrap().disable();
+    assert_eq!(project(&s), json!({}));
+}
+
+#[cfg(feature = "native-host")]
+#[test]
+fn a_clear_that_came_to_nothing_shows_the_service_and_keeps_what_was_sung_here() {
+    let mut s = Store::default();
+    s.login(Some("42".into()), "ready");
+    s.root = "https://fixture.invalid".into();
+    let song = |i: usize| Song {
+        singer_id: singer(i).singer_id,
+        ..song(i)
+    };
+    let all = Rows {
+        singers: (1..=4).map(singer).collect(),
+        songs: (1..=4).map(&song).collect(),
+        ..Rows::default()
+    };
+    s.account_mut().unwrap().restore(all);
+    // 1 has sung and 2 is singing, both asked in a session that has gone up.
+    // 3 does nothing here.
+    for i in [1, 2] {
+        let name = singer(i).display_name;
+        s.request(&format!("item {i}"), &format!("member {i}"), &name, 10);
+    }
+    let a = s.account_mut().unwrap();
+    a.draft = Rows::default();
+    let ended = |s: &mut Store, i: usize| {
+        let entry = serde_json::from_value(json!({
+            "key":"key","item_id":format!("item {i}"),"display_title":"","title":"","part_title":"",
+            "original_url":"","resolved_url":"","bvid":"BV1xx411c7mD","aid":1,"cid":2,
+            "page":1,"played_at":1,"threshold_reached":true
+        }));
+        s.ended(&entry.unwrap(), 11);
+    };
+    ended(&mut s, 1);
+    s.account_mut().unwrap().seal();
+    s.begin_delete("");
+    // The clear took effect. A late upload brought singer 4 back.
+    let cloud = Rows {
+        singers: vec![singer(4)],
+        songs: vec![song(4)],
+        ..Rows::default()
+    };
+    s.finish_delete(false);
+    s.keep_unsent(&cloud);
+    s.restore_account(cloud, Instant::now(), true);
+    ended(&mut s, 2);
+    let ids = |rows: &[Singer]| -> std::collections::BTreeSet<String> {
+        rows.iter().map(|p| p.singer_id.clone()).collect()
+    };
+    let expected = |i: &[usize]| ids(&i.iter().map(|i| singer(*i)).collect::<Vec<_>>());
+    let a = s.account_mut().unwrap();
+    assert_eq!(ids(&a.view.singers), expected(&[1, 2, 4]));
+    assert_eq!(a.view.songs.len(), 3);
+    a.seal();
+    let mut known = expected(&[4]);
+    let mut sent = 0;
+    for batch in &a.sealed {
+        known.extend(ids(&batch.singers));
+        sent += batch.songs.len();
+        assert!(
+            batch
+                .songs
+                .iter()
+                .all(|song| known.contains(&song.singer_id))
+        );
+    }
+    assert_eq!(sent, 2, "both performances go up, each after its singer");
+    // The next complete restore does not take them for deleted elsewhere.
+    let cloud = Rows {
+        singers: vec![singer(4)],
+        songs: vec![song(4)],
+        ..Rows::default()
+    };
+    s.restore_account(cloud, Instant::now(), false);
+    assert_eq!(s.accounts["42"].pending_songs().count(), 2);
+}
+
+#[cfg(feature = "native-host")]
+#[test]
+fn a_restore_drops_who_was_deleted_elsewhere_and_keeps_who_never_went_up() {
+    let mut s = Store::default();
+    s.login(Some("42".into()), "ready");
+    s.root = "https://fixture.invalid".into();
+    let rows = |ids: &[usize]| Rows {
+        singers: ids.iter().map(|i| singer(*i)).collect(),
+        ..Rows::default()
+    };
+    let sung = |i: usize| Rows {
+        singers: vec![singer(i)],
+        songs: vec![Song {
+            singer_id: singer(i).singer_id,
+            ..song(i)
+        }],
+        ..Rows::default()
+    };
+    s.account_mut().unwrap().restore(rows(&[1, 2]));
+    // 2 is known to the service, 5 and 6 only to this Host. 6 is singing.
+    let a = s.account_mut().unwrap();
+    a.record(sung(2));
+    a.record(sung(5));
+    s.request("item", "member", "new", 10);
+    let new = s.accounts["42"].bindings["member"].clone();
+    // Another device deletes 2 while the deletion of 1 comes to nothing.
+    s.begin_delete(&singer(1).singer_id);
+    s.finish_delete(false);
+    s.restore_account(rows(&[1]), Instant::now(), true);
+    let a = &s.accounts["42"];
+    let mut left: Vec<_> = a.view.singers.iter().map(|p| &p.singer_id).collect();
+    left.sort();
+    let mut expected = [singer(1).singer_id, singer(5).singer_id, new.clone()];
+    expected.sort();
+    assert!(left.into_iter().eq(expected.iter()));
+    assert!(
+        a.pending_songs()
+            .map(|song| &song.singer_id)
+            .eq([&singer(5).singer_id])
+    );
+    assert_eq!(a.bindings["member"], new);
+}
+
+#[cfg(feature = "native-host")]
+#[test]
+fn deleting_one_singer_keeps_retry_for_other_batches() {
+    let mut store = Store::default();
+    store.login(Some("42".into()), "retry");
+    let a = store.account_mut().unwrap();
+    a.record(Rows {
+        singers: vec![singer(1), singer(2)],
+        ..Default::default()
+    });
+    a.seal();
+    a.failed(100, 0);
+    a.prepare_delete(&singer(1).singer_id);
+    store.finish_delete(true);
+    assert_eq!(store.status, "retry");
+    let a = store.account_mut().unwrap();
+    assert_eq!(a.sealed[0].singers, vec![singer(2)]);
+    assert_eq!((a.failures, a.network_retry_at), (1, 2100));
+    a.prepare_delete(&singer(2).singer_id);
+    store.finish_delete(true);
+    assert_eq!(store.status, "ready");
+    assert_eq!(store.accounts["42"].failures, 0);
+}
+#[test]
+fn a_rename_is_newer_than_the_name_it_replaces_even_after_a_clock_rollback() {
+    let mut a = Account::default();
+    let mut known = singer(1);
+    known.name_updated_at = 1000;
+    a.record(Rows {
+        singers: vec![known],
+        ..Default::default()
+    });
+    assert!(a.rename(&singer(1).singer_id, "新名字", 10));
+    for rows in [&a.view, &a.draft] {
+        assert_eq!(rows.singers[0].display_name, "新名字");
+        assert_eq!(rows.singers[0].name_updated_at, 1001);
+    }
+}
+#[test]
+fn server_wait_is_bounded_even_for_extreme_retry_after() {
+    let mut a = Account::default();
+    a.failed(10, u64::MAX);
+    assert_eq!(a.retry_at, 3_600_010);
+}
+
+#[test]
+fn server_wait_does_not_grow_after_clock_rollback_or_relogin() {
+    let mut store = Store::default();
+    store.login(Some("42".into()), "ready");
+    store.account_mut().unwrap().retry_at = 99_060_000;
+    store.resume_retry_limits(99_000_000);
+    store.resume_retry_limits(1);
+    let a = store.account_mut().unwrap();
+    assert!((1..=60_000).contains(&a.server_wait(1)));
+    a.server_until = Some(Instant::now());
+    assert_eq!(a.server_wait(1), 0);
+    let checkpoint = json!(a);
+    assert!(checkpoint.get("server_until").is_none());
+    assert!(checkpoint.get("background_until").is_none());
+}
+
 #[test]
 fn one_session_one_batch_and_exact_encoding_limit() {
     let rows = Rows {

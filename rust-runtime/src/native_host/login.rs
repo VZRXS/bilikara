@@ -799,7 +799,7 @@ mod tests {
         let s = app.sync_runtime().unwrap();
         s.root = "https://example.invalid".into();
         s.login(Some("42".into()), "ready");
-        s.account_mut().unwrap().prepare_delete("");
+        s.begin_delete("");
         let generation = reserve_generation(app.native(), false).unwrap();
         app.native().cookie = "fixture".into();
         let version = app.native().login_checks.version.clone();
@@ -812,9 +812,10 @@ mod tests {
         s.root.clear();
         assert_eq!(s.label(), "unconfigured");
         s.root = "https://example.invalid".into();
-        assert_eq!(s.accounts["42"].pending_delete.as_deref(), Some(""));
+        assert_eq!(s.pending_target(), Some(""));
         s.login(Some("42".into()), "pending");
-        assert_eq!(s.accounts["42"].pending_delete.as_deref(), Some(""));
+        assert_eq!(s.pending_target(), Some(""));
+        assert_eq!(s.deletion.id, 1);
     }
 
     #[test]

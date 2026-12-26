@@ -182,6 +182,8 @@ impl AppState {
                 )
             };
         }
+        #[cfg(feature = "native-host")]
+        let opened_at = std::time::Instant::now();
         let (storage, loaded) = match NativeHostStorage::open(directory) {
             Ok(value) => value,
             Err(error) => return storage_error_response(error),
@@ -200,6 +202,8 @@ impl AppState {
             return execute_error_response(error);
         }
         restart_seed(&mut seed);
+        #[cfg(feature = "native-host")]
+        seed.user_sync.loaded_accounts(opened_at);
         #[cfg(feature = "native-host")]
         super::native_session::bound_saved_remote_state(&mut seed);
         self.native_storage = Some(storage);

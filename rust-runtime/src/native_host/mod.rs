@@ -55,7 +55,7 @@ pub mod lifecycle;
 mod listener;
 pub(crate) use library::{LibraryDiagnostic, SourceQueue};
 pub(crate) mod login;
-mod user_sync;
+pub(crate) mod user_sync;
 pub(crate) use login::LoginDiagnostic;
 mod admin;
 #[cfg(test)]
@@ -146,7 +146,7 @@ fn configure_media_companion(companion: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ApiError {
     pub status: u16,
     pub code: String,
@@ -381,6 +381,7 @@ impl Drop for NativeHost {
         network_diagnostics::configure(false);
         let _ = with_app(|app| {
             app.notify_analysis(true);
+            app.native().sync_reconcile = None;
             Ok(())
         });
         // Listener, async requests/SSE/media, and blocking HTTP work retire first.
@@ -793,6 +794,7 @@ fn start_observed(
         }
         Ok(())
     })?;
+    user_sync::start(&context)?;
     with_app(|app| {
         if app.sync_store()?.generation == 0 {
             user_sync::login(&context, app, sync_mid, false)?;

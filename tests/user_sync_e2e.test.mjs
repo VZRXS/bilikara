@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import http from 'node:http';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -44,7 +45,7 @@ test('login expiry pauses sync until a verified replacement', {timeout: 90000}, 
         return {code:0,data:{isLogin:true,mid:42}};
       }
       if (headers.cookie?.includes('SESSDATA=expired')) {
-        checks++;
+        if (++checks === 1) return {fixtureResponse:{status:503,data:{code:-101}}};
         return {code:0,data:{isLogin:false}};
       }
       if (probe !== null) {
@@ -89,7 +90,7 @@ test('login expiry pauses sync until a verified replacement', {timeout: 90000}, 
   const {stdout} = await promisify(execFile)(path.resolve(binary),
     ['--ignored','--nocapture','--exact','native_host::user_sync::tests::login_expiry'],{env,cwd:home,timeout:80000,windowsHide:true});
   assert.match(stdout,/1 passed/);
-  assert.equal(checks,1);
+  assert.equal(checks,2);
   assert.deepEqual(probes,['0','1','2','3']);
   assert.equal(downloads,1);
   assert.equal(confirmations,2);
@@ -97,23 +98,112 @@ test('login expiry pauses sync until a verified replacement', {timeout: 90000}, 
   assert.deepEqual(writes,[['/v1/users/42/merge',1]]);
 });
 
-test('two isolated native Hosts restore one archived batch from local D1', {
-  timeout: 120000
-}, async t => {
+test('a pending delete checks the mirror without any further user action', {timeout: 100000, concurrency: 3}, async t => {
+  const cases = {
+    gone: 'GDG', retry: 'GDGD', retry_after: 'GDG', delayed: 'GDGG',
+    refused: 'GD', retry_refused: 'GDGD', invalid: 'GDG', clear: 'GDG',
+    restart: 'GDG', off: 'GD', manual: 'GDG', limit: 'GDGDGDGDG',
+    manual_during_read: 'GDG', off_during_read: 'GDG', logout: 'GDG',
+    manual_refused: 'GDGD', during_write: 'GDGD',
+    resume_removed:'GDGP', resume_kept:'GDGP', resume_manual:'GDP', resume_failed:'GDGP',
+    resume_click_removed:'GDGP', resume_click_kept:'GDGDP', resume_click_other:'GDGDP',
+    needs_pull:'GDGG', retry_pull:'GDGDG', conflict:'GDGD', conflict_lost:'GDGD', refused_unsaved:'GDGDG', successive:'GDD',
+    busy:'GDG', busy_clear:'GDG', save_new:'GD', save_old:'GDG', save_after:'GD',
+    changed:'GD', diagnostic:'GDGGG',
+    names_normal:'GGP', names_restart:'GGP', names_check:'GDGP', names_followup:'GDGGP', names_kept:'GDGP', elsewhere:'GDGP', elsewhere_restore:'GDGP',
+    local_gone:'GDGP', local_late:'GPDGGGG', local_clear:'GDG', local_clear_kept:'GDG',
+  };
+  await Promise.all(Object.entries(cases).map(([name, expected]) => t.test(name, {timeout: 40000}, async t => {
+    const home = await mkdtemp(path.join(tmpdir(),'user-sync-auto-'));
+    t.after(()=>rm(home,{recursive:true,force:true}));
+    const calls = [];
+    const singer = {singer_id:'00000000-0000-4000-8000-000000000001',display_name:'tester',name_updated_at:1,last_used_at:1};
+    const other = {...singer,singer_id:'00000000-0000-4000-8000-000000000002',display_name:'other'};
+    const third = {...singer,singer_id:'00000000-0000-4000-8000-000000000004',display_name:'third'};
+    const posts = [];
+    const worker = await localServer(async (req,body) => {
+      calls.push([req.method, Date.now(), req.url]);
+      if (req.method === 'POST') {
+        posts.push(body);
+        return {status:['resume_failed','local_late'].includes(name)?503:200,data:{ok:true}};
+      }
+      if ((calls.length === 3 && ['manual_during_read','off_during_read','logout','manual_refused','conflict','conflict_lost'].includes(name))
+          || (calls.length === 2 && name === 'changed')
+          || (calls.length === 4 && name === 'during_write')) {
+        await writeFile(path.join(home,'reading'),'');
+        await new Promise(resolve=>setTimeout(resolve,900));
+      }
+      if (req.method === 'DELETE') {
+        if (name.startsWith('resume_click_')) {
+          if (calls.length === 2) req.socket.destroy();
+          return {status:200,data:{ok:true}};
+        }
+        if (name === 'save_after' || (name === 'refused_unsaved' && calls.length === 4)) {
+          await rename(path.join(home,'host-state.json'),path.join(home,'saved'));
+          await mkdir(path.join(home,'host-state.json'));
+        }
+        if (['resume_manual','successive','save_new','save_after','changed'].includes(name)
+            || (['conflict','retry_pull'].includes(name) && calls.length>2)) return {status:200,data:{ok:true}};
+        if (name === 'resume_kept' || /^(elsewhere|names_)/.test(name)) return {status:200,data:{}};
+        if (name === 'refused' || (['retry_refused','refused_unsaved','manual_refused','during_write'].includes(name) && calls.length > 2)) return {status:400,data:{}};
+        if (name === 'retry' && calls.length > 2) return {status:200,data:{ok:true}};
+        if (name === 'invalid') return {status:200,data:{}};
+        if (name === 'retry_after') return {status:503,headers:{'Retry-After':'3'},data:{}};
+        return {status:503,data:{}};
+      }
+      if (name === 'delayed' && calls.length === 3) return {status:503,data:{}};
+      if (calls.length===3 && name.startsWith('busy')) return {status:429,headers:{'Retry-After':'60'},data:{}};
+      if (name==='diagnostic' && [3,4].includes(calls.length)) return {status:503,data:{}};
+      const gone = calls.length > 1 && ['gone','manual','manual_during_read','delayed','retry_after','resume_removed','resume_click_removed','resume_failed','needs_pull','diagnostic'].includes(name);
+      const favlists = name==='local_clear_kept' || (name==='local_clear' && calls.length===1) ? [{media_id:'7654321',imported_at:1}] : [];
+      const singers = name.startsWith('local_clear') ? [] : name.startsWith('names_') && calls.length > 1 ? [singer,{...third,display_name:other.display_name}]
+        : name.startsWith('conflict') || (name.startsWith('elsewhere') && calls.length===1) ? [singer,other] : name==='resume_click_other' ? [singer,third]
+        : gone || (name==='retry_pull' && calls.length===5) ? [] : [singer];
+      // This list still shows who is there, but it is no complete restore.
+      if (name==='names_followup' && calls.length===3) singers[0] = {...singer,display_name:''};
+      return {status:200,data:{singers, songs:[],favlists,sources:[]}};
+    });
+    t.after(()=>worker.close());
+    const env={...isolatedEnvironment(home),NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',
+      BILIKARA_TEST_SYNC_HOME:home,BILIKARA_USER_SYNC_URL:worker.base,BILIKARA_TEST_RECONCILE_CASE:name};
+    const {stdout}=await promisify(execFile)(path.resolve(binary),['--ignored','--exact','native_host::user_sync::tests::automatic_reconciliation','--nocapture'],{env,cwd:home,timeout:35000,windowsHide:true});
+    assert.match(stdout,/1 passed/);
+    assert.deepEqual(calls.map(([method])=>method),[...expected].map(c=>({G:'GET',D:'DELETE',P:'POST'})[c]));
+    for (const [i,[method,,url]] of calls.entries()) {
+      const clear = ['clear','busy_clear','local_clear','local_clear_kept'].includes(name) || (name==='successive' && i===2);
+      const target = name.startsWith('local_') || (i===3 && name.startsWith('conflict')) ? other : i===3 && name==='resume_click_other' ? third : singer;
+      assert.equal(url,'/v1/users/42'+(method==='POST'?'/merge':method==='DELETE' && !clear ? '/singers/'+target.singer_id : ''));
+    }
+    if (name==='local_gone') assert.ok(!JSON.stringify(posts).includes(other.singer_id), 'the deleted singer is not uploaded');
+    if (name==='local_late') assert.deepEqual(posts.map(p=>p.songs.map(s=>s.singer_id)),[[other.singer_id]]);
+    else if (expected.includes('P')) assert.deepEqual(posts.map(p=>p.songs.map(s=>s.event_id)),[['00000000-0000-4000-8000-000000000003']]);
+    if (name.startsWith('elsewhere')) assert.ok(!JSON.stringify(posts).includes(other.singer_id), 'deleted on another device');
+    if (name.startsWith('names_')) {
+      const owner = name==='names_normal' ? third.singer_id : other.singer_id;
+      assert.deepEqual(posts[0].singers.map(s=>s.singer_id),[owner]);
+      assert.equal(posts[0].songs[0].singer_id,owner);
+    }
+    if (name === 'gone') assert.ok(calls[2][1] - calls[1][1] >= 1950);
+    if (name === 'retry_after') assert.ok(calls[2][1] - calls[1][1] >= 2950);
+    if (name === 'delayed') assert.ok(calls[3][1] - calls[2][1] >= 9950);
+  })));
+});
+async function localService(t) {
   const require = createRequire(path.resolve(fixture, 'package.json'));
   const {Miniflare} = require('miniflare');
   const ts = require('typescript');
   const {unstable_splitSqlQuery} = require('wrangler');
   const config = JSON.parse(await readFile(path.join(fixture,'wrangler.jsonc')));
   assert.equal(config.d1_databases[0].remote, false);
-  const modules = await Promise.all(['index','storage','validation'].map(async name => ({
+  const names = ['index','storage','validation'];
+  const modules = await Promise.all(names.map(async name => ({
     path:name, type:'ESModule',
     contents:ts.transpileModule(await readFile(path.join(fixture,'src',name+'.ts'),'utf8'), {
       compilerOptions:{ target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.ESNext }
     }).outputText
   })));
   const mf = new Miniflare({ modules, compatibilityDate:config.compatibility_date,cf:false,
-    host:'127.0.0.1', d1Databases:['USER_SYNC_DB'],d1Persist:false,
+    host:'127.0.0.1', port:0, d1Databases:['USER_SYNC_DB'],d1Persist:false,
     ratelimits:Object.fromEntries(config.ratelimits.map(({name,simple})=>[name,{simple}])),
     outboundService:() => {throw Error('outbound request');}
   });
@@ -123,14 +213,138 @@ test('two isolated native Hosts restore one archived batch from local D1', {
     const sql = await readFile(path.join(fixture,'migrations',name),'utf8');
     await db.batch(unstable_splitSqlQuery(sql).map(q => db.prepare(q)));
   }
+  return {mf, db};
+}
+
+// A proxy in front of the service may turn a request without a body into one
+// with an empty body. A service that refuses this must not look like a success.
+for (const framing of ['none','length','chunked']) test('rename, delete and clear against the local service, empty body: '+framing, {timeout: 100000}, async t => {
+  const {mf, db} = await localService(t), base = await mf.ready;
+  const shape = framing === 'length' ? {'content-length':'0'} : framing === 'chunked' ? {'transfer-encoding':'chunked'} : {};
+  // dispatchFetch normalizes an empty body, so forward the bytes instead.
+  const forward = (method, url, headers, body) => new Promise((resolve, reject) => {
+    const request = http.request(new URL(url, base), {method, agent:false,
+      headers:{...headers, host:base.host, ...(method === 'DELETE' ? shape : {})}}, async response => {
+      const chunks = [];
+      for await (const chunk of response) chunks.push(chunk);
+      resolve({status:response.statusCode, rawBody:Buffer.concat(chunks)});
+    });
+    request.on('error', reject);
+    request.end(body);
+  });
+  const id = n => '00000000-0000-4000-8000-'+String(n).padStart(12,'0'), at = Date.now()-100000;
+  const seeded = await mf.dispatchFetch('http://local.test/v1/users/42/merge', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+    singers:[1,2,3].map(n=>({singer_id:id(n),display_name:'singer '+n,name_updated_at:at,last_used_at:at})),
+    songs:[1,2,3].map(n=>({event_id:id(10+n),singer_id:id(n),bvid:'BV1xx411c7mD',page:1,ended_at:at}))})});
+  assert.equal(seeded.status, 200, await seeded.text());
+  const probe = await forward('DELETE', '/v1/users/43', {});
+  if (framing === 'none') assert.equal(probe.status, 200);
+  else assert.ok(probe.status === 200 || JSON.parse(probe.rawBody).error === 'unexpected_body', String(probe.rawBody));
+  const refused = probe.status !== 200;
+  t.diagnostic(refused ? 'this service refuses an empty body' : 'this service accepts the request');
+  const calls = [];
+  const proxy = await localServer(async (req, body) => {
+    calls.push([req.method, req.url]);
+    if (req.method === 'DELETE') assert.equal(req.headers['content-length'] ?? req.headers['transfer-encoding'], undefined);
+    const data = body && JSON.stringify(body);
+    return forward(req.method, req.url, data ? {'content-type':'application/json','content-length':Buffer.byteLength(data)} : {}, data);
+  });
+  t.after(()=>proxy.close());
+  const home = await mkdtemp(path.join(tmpdir(),'user-sync-service-'));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const env = {...isolatedEnvironment(home),NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',
+    BILIKARA_TEST_SYNC_HOME:home,BILIKARA_USER_SYNC_URL:proxy.base,...(refused ? {BILIKARA_TEST_DELETE_REFUSED:'1'} : {})};
+  const {stdout} = await promisify(execFile)(path.resolve(binary),['--ignored','--exact','native_host::user_sync::tests::management_with_the_local_service','--nocapture'],{env,cwd:home,timeout:90000,windowsHide:true});
+  assert.match(stdout,/1 passed/);
+  assert.deepEqual(calls.map(([method])=>method), ['GET','POST','DELETE','DELETE','GET'], 'each deletion is sent once');
+  assert.deepEqual(calls.filter(([method])=>method==='DELETE').map(([,url])=>url), ['/v1/users/42/singers/'+id(2), '/v1/users/42']);
+  const {results} = await db.prepare("SELECT display_name FROM singers WHERE uid='42' ORDER BY singer_id").all();
+  const songs = await db.prepare("SELECT count(*) AS n FROM songs WHERE uid='42'").first();
+  assert.deepEqual(results.map(row=>row.display_name), refused ? ['renamed','singer 2','singer 3'] : []);
+  assert.equal(songs.n, refused ? 3 : 0);
+});
+
+// The Host sees a broken connection, but the service still gets the upload,
+// after the deletion. The deletion is only called done when that is over.
+test('an upload that arrives after a deletion does not make it untrue', {timeout: 100000, concurrency: 3}, async t => {
+  const cases = {
+    new_ok: 'GPDGD', new_lost: 'GPDGGD', known_ok: 'GPDGD', known_lost: 'GPDGGD', repeated: 'GPPDGD',
+    clear_ok: 'GPDGPP', clear_lost: 'GPDGGP', restart: 'GPDGGP', repeated_restart: 'GPPDGG', slow: 'GPDGD',
+  };
+  await Promise.all(Object.entries(cases).map(([name, expected]) => t.test(name, {timeout: 80000}, async t => {
+    const {mf, db} = await localService(t);
+    const home = await mkdtemp(path.join(tmpdir(),'user-sync-late-'));
+    t.after(()=>rm(home,{recursive:true,force:true}));
+    const id = n => '00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+    const service = async (method, url, body) => {
+      const response = await mf.dispatchFetch('http://local.test'+url, {method, headers:{'Content-Type':'application/json'}, body:body && JSON.stringify(body)});
+      assert.equal(response.status, 200, method);
+      return {status:200, data:await response.json()};
+    };
+    await service('POST', '/v1/users/42/merge', {singers:[1,2].map(n=>({singer_id:id(n),display_name:'singer '+n,name_updated_at:1,last_used_at:1})),
+      songs:[1,2].map(n=>({event_id:id(10+n),singer_id:id(n),bvid:'BV1xx411c7mD',page:1,ended_at:1}))});
+    const calls = [];
+    let late = Promise.resolve();
+    const worker = await localServer(async (req, body) => {
+      const first = !calls.includes(req.method);
+      calls.push(req.method);
+      if (req.method === 'POST' && first) {
+        req.socket.destroy();
+        late = (async () => {
+          for (let i = 0; i < 1500 && !existsSync(path.join(home,'deliver')); ++i) await new Promise(resolve => setTimeout(resolve,40));
+          await service(req.method, req.url, body);
+          await writeFile(path.join(home,'arrived'),'');
+        })();
+        return {status:200,data:{}};
+      }
+      const reply = await service(req.method, req.url, body);
+      if (req.method === 'DELETE' && first && name.endsWith('_lost')) req.socket.destroy();
+      if (req.method === 'DELETE' && first && name === 'slow') {
+        await writeFile(path.join(home,'deleted'),'');
+        for (let i = 0; i < 1500 && !existsSync(path.join(home,'answer')); ++i) await new Promise(resolve => setTimeout(resolve,40));
+      }
+      return reply;
+    });
+    t.after(()=>worker.close());
+    const env = {...isolatedEnvironment(home),NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',
+      BILIKARA_TEST_SYNC_HOME:home,BILIKARA_USER_SYNC_URL:worker.base,BILIKARA_TEST_RECONCILE_CASE:name};
+    const {stdout} = await promisify(execFile)(path.resolve(binary),['--ignored','--exact','native_host::user_sync::tests::a_late_upload_around_a_deletion','--nocapture'],{env,cwd:home,timeout:70000,windowsHide:true});
+    assert.match(stdout,/1 passed/);
+    await late;
+    assert.equal(calls.map(method=>method[0]).join(''), expected);
+    const {results} = await db.prepare("SELECT singer_id FROM singers WHERE uid='42' ORDER BY singer_id").all();
+    const left = name === 'clear_ok' ? [1,7] : name === 'clear_lost' ? [7] : name.startsWith('known') ? [1] : name.endsWith('restart') ? [1,2,7] : [1,2];
+    assert.deepEqual(results.map(row=>row.singer_id), left.map(id));
+    const songs = await db.prepare("SELECT count(*) AS n FROM songs WHERE uid='42'").first();
+    assert.equal(songs.n, left.length, 'one song each');
+  })));
+});
+
+test('two isolated native Hosts restore one archived batch from local D1', {
+  timeout: 120000
+}, async t => {
+  const {mf, db} = await localService(t);
   const home = await mkdtemp(path.join(tmpdir(),'user-sync-e2e-'));
   t.after(()=>rm(home,{recursive:true,force:true}));
-  const calls=[];
-  let retry=false, failedBatch;
+  const calls=[], unexpected=[];
+  let retry=false, failedBatch, management, restoredBatch;
+  const attempts=[];
   const worker = await localServer(async (req,body)=>{
+    if (!req.url.startsWith('/v1/users/42')) unexpected.push(req.method);
     assert.ok(!req.headers.cookie && !req.headers.authorization);
     assert.ok(req.url.startsWith('/v1/users/42'));
     calls.push(req.method);
+    if (management) {
+      const [method, reply] = management.shift();
+      assert.equal(req.method, method);
+      if (reply.restored) restoredBatch=body;
+      if (reply.attempt) attempts.push(body);
+      if (reply.stall) {
+        req.socket.write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{');
+        await new Promise(resolve => req.socket.once('close',resolve));
+      }
+      return reply;
+    }
     if (retry && req.method==='POST') {
       assert.ok(existsSync(path.join(home,'retry','archiving')), 'an active draft must survive login without uploading');
       if(!failedBatch){failedBatch=body;return {status:429,headers:{'Retry-After':'3'},data:{error:'rate_limited'}};}
@@ -174,4 +388,97 @@ test('two isolated native Hosts restore one archived batch from local D1', {
   calls.length=0;retry=true;
   await runCase("retry_after_restart");
   assert.deepEqual(calls,["GET","GET","POST","GET","POST"]);
+  const singer = {singer_id:'00000000-0000-4000-8000-000000000001',display_name:'tester',name_updated_at:1,last_used_at:1};
+  const cloud = {singers:[singer],songs:[],favlists:[],sources:[]};
+  const refused = {status:400,data:{error:'must-not-leak'}};
+  management = [
+    ['GET',{status:200,data:cloud}],
+    ['DELETE',refused],
+    ['DELETE',refused],
+    ['DELETE',{status:503,data:{error:'must-not-leak'}}],
+    ['GET',{status:200,headers:{Link:'</page/2>; rel="next"'},data:{...cloud,singers:[]}}],
+    ['GET',{status:206,data:{...cloud,singers:[]}}],
+    ['GET',{status:200,data:{...cloud,singers:[],has_more:true}}],
+    // A different profile remains, but a song still references the missing target.
+    ['GET',{status:200,data:{...cloud,
+      singers:[{...singer,singer_id:'00000000-0000-4000-8000-000000000002'}],
+      songs:[{singer_id:singer.singer_id,event_id:'10000000-0000-4000-8000-000000000001',bvid:'BV1xx411c7mD',page:1,ended_at:2}]}}],
+    // A complete ID list is enough for reconciliation. Don't install bad rows.
+    ['GET',{status:200,data:{...cloud,singers:[{...singer,name_updated_at:0}]}}],
+    ['DELETE',{status:200,data:{ok:true}}],
+    ['DELETE',{status:429,headers:{'Retry-After':'60'},data:{error:'limited'}}],
+  ];
+  for (let i=0; i<2; ++i) {
+    management.push(
+      ['GET',{status:200,data:cloud}],
+      ['DELETE',{status:200,rawBody:Buffer.from('{"ok":')}],
+      // After the restart: at the login, when the wait is over, and the restore.
+      ...Array(i ? 3 : 1).fill(['GET',{status:200,data:{...cloud,singers:[]}}]),
+    );
+  }
+  await runCase('management_failures');
+  assert.deepEqual(management, []);
+  const ready = ['GET',{status:200,data:cloud}];
+  management = [
+    ['GET',{status:403,data:{error:'rejected'}}],
+    ready, ['GET',{status:429,data:{error:'limited'}}],
+    ready, ['GET',{status:200,data:{...cloud,singers:[{...singer,name_updated_at:0}]}}],
+    ready, ['POST',refused], ['DELETE',{status:200,data:{ok:true}}],
+    ['GET',{status:200,data:{...cloud,singers:[]}}], ['POST',{status:200,data:{ok:true}}],
+  ];
+  const before = calls.length;
+  await runCase('background_failures_without_wait');
+  assert.deepEqual(calls.slice(before), ['GET','GET','GET','GET','GET','GET','POST','DELETE','GET','POST']);
+  assert.deepEqual(management, []);
+  management = [
+    ready, ['GET',{stall:true}],
+    ['DELETE',{status:429,headers:{'Retry-After':'31536000'},data:{error:'limited'}}],
+  ];
+  await runCase('bounded_retry_and_stalled_response');
+  assert.deepEqual(management, []);
+  const prior = {...singer,display_name:'小梅'};
+  const oldPlay = {event_id:'10000000-0000-4000-8000-000000000001',singer_id:prior.singer_id,bvid:'BV1xx411c7mD',page:1,ended_at:1};
+  const previous = ['GET',{status:200,data:{...cloud,singers:[prior],songs:[oldPlay]}}];
+  const offline = ['GET',{status:503,data:{}}];
+  management=[offline,previous,previous,offline,previous,['POST',{restored:true,data:{ok:true}}]];
+  await runCase('same_name_restore');
+  assert.deepEqual(management,[]);
+  assert.equal(restoredBatch.singers.length,1);
+  assert.equal(restoredBatch.songs.length,1);
+  assert.equal(restoredBatch.singers[0].singer_id,prior.singer_id);
+  assert.equal(restoredBatch.singers[0].name_updated_at,prior.name_updated_at);
+  assert.equal(restoredBatch.songs[0].singer_id,prior.singer_id);
+  // Replay both arrival orders against v1's actual ON CONFLICT rule.
+  // An independent cloud rename between the GET and POST must also survive.
+  const local = {...prior,singer_id:'00000000-0000-4000-8000-000000000002',name_updated_at:10};
+  const empty = ['GET',{status:200,data:{...cloud,singers:[]}}];
+  const ok = ['POST',{attempt:true,status:200,data:{ok:true}}];
+  management=[empty,['POST',{attempt:true,stall:true}],previous,ok,
+    empty,['POST',{attempt:true,status:422,data:{}}],previous,ok];
+  await runCase('same_name_after_upload');
+  assert.deepEqual(management,[]);
+  assert.deepEqual(attempts.map(b=>b.singers[0].singer_id),
+    [local.singer_id,local.singer_id,local.singer_id,prior.singer_id]);
+  assert.deepEqual(attempts[0],attempts[1]);
+  assert.equal(attempts[2].songs[0].event_id,attempts[3].songs[0].event_id);
+  assert.equal(attempts[3].songs[0].singer_id,prior.singer_id);
+  const late = {singers:[local],songs:[{...restoredBatch.songs[0],singer_id:local.singer_id}]};
+  for (const oldFirst of [false,true]) {
+    const url='http://local.test/v1/users/'+(oldFirst?'101':'102');
+    const merge=async rows=>{
+      const res=await mf.dispatchFetch(url+'/merge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(rows)});
+      assert.equal(res.status,200,await res.text());
+    };
+    await merge({singers:[prior],songs:[oldPlay]});
+    await merge({singers:[{...prior,display_name:'小梅改名',name_updated_at:2}]});
+    for (const rows of oldFirst ? [late,restoredBatch] : [restoredBatch,late]) await merge(rows);
+    const remote=await (await mf.dispatchFetch(url)).json();
+    assert.equal(remote.singers.length,2);
+    assert.equal(remote.singers.find(s=>s.singer_id===prior.singer_id).display_name,'小梅改名');
+    assert.equal(remote.songs.length,2);
+    assert.equal(remote.songs.filter(s=>s.singer_id===prior.singer_id).length,oldFirst?1:2);
+    assert.equal(remote.songs.filter(s=>s.singer_id===local.singer_id).length,oldFirst?1:0);
+    assert.deepEqual(new Set(remote.songs.map(s=>s.event_id)),new Set([oldPlay.event_id,late.songs[0].event_id]));
+  }
+  assert.deepEqual(unexpected, [], 'every request belongs to this account');
 });

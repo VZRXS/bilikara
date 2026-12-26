@@ -3,6 +3,49 @@ use crate::app_state::{execute_app_state, initialize_native_host};
 use std::path::Path;
 
 #[test]
+fn deletion_evidence_requires_a_complete_unambiguous_id_list() {
+    let id = "00000000-0000-4000-8000-000000000001";
+    let row = json!({"singer_id":id,"name_updated_at":0});
+    let cloud =
+        json!({"singers":[row],"songs":[{"singer_id":id,"page":0}],"favlists":[],"sources":[]});
+    let proof = Evidence::parse(&serde_json::to_vec(&cloud).unwrap()).unwrap();
+    assert!(!proof.absent(id));
+    assert!(!proof.absent(""));
+    assert!(proof.absent("00000000-0000-4000-8000-000000000002"));
+    for song in [
+        json!({"singer_id":"00000000-0000-4000-8000-000000000002"}),
+        json!({}),
+        json!([id]),
+        Value::Null,
+    ] {
+        let mut broken = cloud.clone();
+        broken["songs"].as_array_mut().unwrap().push(song);
+        assert!(Evidence::parse(&serde_json::to_vec(&broken).unwrap()).is_none());
+    }
+    for singers in [
+        json!([{}]),
+        json!([row, row]),
+        json!([{"singer_id":"BAD"}]),
+        Value::Null,
+    ] {
+        let mut broken = cloud.clone();
+        broken["singers"] = singers;
+        assert!(Evidence::parse(&serde_json::to_vec(&broken).unwrap()).is_none());
+    }
+    for document in [
+        r#"[[],[],[],[]]"#,
+        r#"{"singers":[],"songs":[{}],"favlists":[],"sources":[]}"#,
+        r#"{"singers":[["00000000-0000-4000-8000-000000000001"]],"songs":[],"favlists":[],"sources":[]}"#,
+        r#"{"singers":[],"songs":[],"favlists":[]}"#,
+        r#"{"singers":[],"songs":[],"favlists":[],"sources":[]"#,
+        r#"{"singers":[],"songs":[],"favlists":[],"sources":[],"next":null}"#,
+        r#"{"singers":[{}],"singers":[],"songs":[],"favlists":[],"sources":[]}"#,
+    ] {
+        assert!(Evidence::parse(document.as_bytes()).is_none());
+    }
+}
+
+#[test]
 fn extract_uid_across_login_entries_and_pause_conflicts() {
     for (cookie, nav, expected) in [
         (
@@ -77,12 +120,27 @@ fn host(directory: &Path) -> NativeHost {
     }
     open_host(directory)
 }
+// A data directory of its own, removed after the Host that uses it.
+struct Home(PathBuf);
+impl Home {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self(std::env::temp_dir().join(format!("user-sync-test-{}-{n}", std::process::id())))
+    }
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 fn open_host(directory: &Path) -> NativeHost {
     let seed = serde_json::from_value(
         json!({"session_started_at":1,"updated_at":1,"session_played_file":"native.json"}),
     )
     .unwrap();
-    assert!(initialize_native_host(directory, seed).error().is_none());
+    let response = initialize_native_host(directory, seed);
+    assert!(response.error().is_none(), "{:?}", response.error());
     NativeHost::start(directory, Arc::new(|_| None)).unwrap()
 }
 #[test]
@@ -112,6 +170,14 @@ fn login_expiry() {
     let path = directory.join("bilibili-login.json");
     let saved = json!({"schema_version":1,"cookie":"SESSDATA=expired; bili_jct=test"}).to_string();
     fs::write(&path, &saved).unwrap();
+    // An unclear check leaves the login and the owner of requested songs alone.
+    let h = open_host(&directory);
+    wait(|| api(&h, "/api/user-sync", None)["status"] == "conflict");
+    assert_eq!(api(&h, "/api/state", None)["bbdown"]["logged_in"], true);
+    let items = with_app(|app| Ok(json!(app.sync_store()?)["items"].clone())).unwrap();
+    assert_eq!(items[current.as_str().unwrap()]["uid"], "42");
+    drop(h);
+    command(json!({"command":"shutdown"}));
     let h = open_host(&directory);
     let sync = || api(&h, "/api/user-sync", None);
     let login = || api(&h, "/api/state", None)["bbdown"].clone();
@@ -245,6 +311,1039 @@ fn wait(mut f: impl FnMut() -> bool) {
         thread::sleep(Duration::from_millis(40));
     }
 }
+// The next look at an open deletion is only due when no upload can arrive.
+fn held() -> bool {
+    let soon = std::time::Instant::now() + Duration::from_secs(60);
+    with_app(|app| Ok(app.sync_store()?.deletion.next.is_some_and(|t| t > soon))).unwrap()
+}
+// Two minutes later. Only the age of the test's own upload changes.
+fn after_the_wait() {
+    with_app(|app| {
+        app.sync_runtime()?.age_uploads(Duration::from_secs(121));
+        network_recovered(app);
+        Ok(())
+    })
+    .unwrap();
+}
+#[test]
+#[ignore = "requires the scripted loopback responses in tests/user_sync_e2e.test.mjs"]
+fn automatic_reconciliation() {
+    let directory = PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap());
+    let case = std::env::var("BILIKARA_TEST_RECONCILE_CASE").unwrap();
+    let h = host(&directory);
+    wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+    let state = api(&h, "/api/user-sync", None);
+    assert!(state.get("delete_state").is_none());
+    let snapshot = |h: &NativeHost| api(h, "/api/state", None)["user_sync"].clone();
+    assert!(snapshot(&h).get("delete_state").is_none());
+    assert_eq!(state["delete_id"], 0);
+    assert_eq!(snapshot(&h)["delete_id"], 0);
+    let epoch = api(&h, "/api/state", None)["state_epoch"].clone();
+    let action = if matches!(case.as_str(), "clear" | "busy_clear") {
+        "clear"
+    } else {
+        "delete"
+    };
+    let g = state["generation"].as_u64().unwrap();
+    let request = |action: &str, index: usize| NativeJsonRequest {
+        method: "POST".into(),
+        path: "/api/user-sync".into(),
+        client_id: "sync-e2e".into(),
+        body: Some(json!({"action":action,"generation":g,
+            "singer_id":state["view"]["singers"][index]["singer_id"]})),
+    };
+    let send = |action: &str| h.json_client().execute(request(action, 0)).unwrap().body;
+    let archive = || {
+        change(g, |s| {
+            let a = s.account_mut().unwrap();
+            a.record(serde_json::from_value(json!({
+                "singers":[{"singer_id":"00000000-0000-4000-8000-000000000002","display_name":"other","name_updated_at":1,"last_used_at":1}],
+                "songs":[{"singer_id":"00000000-0000-4000-8000-000000000002","event_id":"00000000-0000-4000-8000-000000000003","bvid":"BV1xx411c7mD","page":1,"ended_at":1}]
+            })).unwrap());
+            a.seal();
+            Ok(())
+        }).unwrap();
+    };
+    // The same provisional profile is a valid match on a normal restore.
+    // A restart with an uncertain batch or either deletion read must keep it.
+    if case.starts_with("names_") {
+        archive();
+        let h = match case.as_str() {
+            "names_restart" => {
+                // A completed login pull left needs_pull=false on disk. Only
+                // Host startup can mark this head batch as potentially sent.
+                assert!(!with_app(|app| Ok(app.sync_store()?.accounts["42"].needs_pull)).unwrap());
+                drop(h);
+                command(json!({"command":"shutdown"}));
+                host(&directory)
+            }
+            "names_normal" => {
+                dispatch(g, "restore").unwrap();
+                h
+            }
+            "names_check" | "names_followup" | "names_kept" => {
+                change(g, |s| {
+                    let a = s.account_mut().unwrap();
+                    if case == "names_check" {
+                        // Keep the timer out of the manual check.
+                        a.background_until =
+                            Some(std::time::Instant::now() + Duration::from_secs(60));
+                    } else {
+                        a.needs_pull = true;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(send("delete")["code"], "user_sync_delete_pending");
+                if case == "names_check" {
+                    with_app(|app| {
+                        app.sync_runtime()?.account_mut().unwrap().network_retry_at = 0;
+                        Ok(())
+                    })
+                    .unwrap();
+                    dispatch(g, "restore").unwrap();
+                }
+                h
+            }
+            _ => unreachable!(),
+        };
+        wait(|| {
+            let data = api(&h, "/api/user-sync", None);
+            data["status"] == "ready" && data["unsent_songs"] == 0
+        });
+        let data = api(&h, "/api/user-sync", None);
+        if !matches!(case.as_str(), "names_normal" | "names_restart") {
+            assert_eq!(data["delete_state"], "kept");
+        }
+        let view = &data["view"];
+        let normal = case == "names_normal";
+        assert_eq!(
+            view["singers"].as_array().unwrap().len(),
+            if normal { 2 } else { 3 },
+            "{case}: unexpected merge"
+        );
+        assert_eq!(view["songs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            view["songs"][0]["singer_id"],
+            if normal {
+                "00000000-0000-4000-8000-000000000004"
+            } else {
+                "00000000-0000-4000-8000-000000000002"
+            }
+        );
+        return;
+    }
+    if case.starts_with("elsewhere") {
+        // Both have a song that was not uploaded. Another device deletes the
+        // one that the service knew; the other has never been there.
+        const NEW: &str = "00000000-0000-4000-8000-000000000009";
+        change(g, |s| {
+            let a = s.account_mut().unwrap();
+            for (id, event) in [("00000000-0000-4000-8000-000000000002", 4), (NEW, 3)] {
+                a.record(serde_json::from_value(json!({
+                    "singers":[{"singer_id":id,"display_name":id,"name_updated_at":1,"last_used_at":1}],
+                    "songs":[{"singer_id":id,"event_id":format!("00000000-0000-4000-8000-{event:012}"),"bvid":"BV1xx411c7mD","page":1,"ended_at":1}]
+                })).unwrap());
+            }
+            a.seal();
+            Ok(())
+        })
+        .unwrap();
+        let first = send("delete");
+        assert_eq!(first["code"], "user_sync_delete_pending", "{first}");
+        if case == "elsewhere_restore" {
+            // A restore settles the deletion before the background check does.
+            with_app(|app| {
+                app.sync_runtime()?.account_mut().unwrap().network_retry_at = 0;
+                Ok(())
+            })
+            .unwrap();
+            dispatch(g, "restore").unwrap();
+        }
+        let state = || api(&h, "/api/user-sync", None);
+        wait(|| state()["status"] == "ready" && state()["unsent_songs"] == 0);
+        let result = state();
+        assert_eq!(result["delete_state"], "kept");
+        let mut ids: Vec<_> = result["view"]["singers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect();
+        ids.sort_by_key(|row| row["singer_id"].to_string());
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[1]["singer_id"], NEW);
+        assert_eq!(result["view"]["songs"].as_array().unwrap().len(), 1);
+        return;
+    }
+    if case.starts_with("local_") {
+        // The target has never been seen on the service, and the answer to its
+        // deletion is lost.
+        const NEW: &str = "00000000-0000-4000-8000-000000000002";
+        let clear = case.starts_with("local_clear");
+        let click = |clear: bool| {
+            let body =
+                json!({"action":if clear {"clear"} else {"delete"},"generation":g,"singer_id":NEW});
+            let client = h.json_client();
+            client
+                .execute(NativeJsonRequest {
+                    method: "POST".into(),
+                    path: "/api/user-sync".into(),
+                    client_id: "sync-e2e".into(),
+                    body: Some(body),
+                })
+                .unwrap()
+                .body
+        };
+        if !clear {
+            change(g, |s| {
+                let a = s.account_mut().unwrap();
+                let mut rows = json!({
+                    "singers":[{"singer_id":NEW,"display_name":"new","name_updated_at":1,"last_used_at":1}],
+                    "songs":[{"singer_id":NEW,"event_id":"00000000-0000-4000-8000-000000000005","bvid":"BV1xx411c7mD","page":1,"ended_at":1}]
+                });
+                if case == "local_gone" {
+                    rows["songs"].as_array_mut().unwrap().push(json!({"singer_id":"00000000-0000-4000-8000-000000000001",
+                        "event_id":"00000000-0000-4000-8000-000000000003","bvid":"BV1xx411c7mD","page":1,"ended_at":1}));
+                }
+                a.record(serde_json::from_value(rows).unwrap());
+                a.seal();
+                Ok(())
+            })
+            .unwrap();
+        }
+        if case == "local_late" {
+            // This upload has no answer either, so it may arrive at any time.
+            assert_eq!(deliver(g, false).unwrap_err().code, "user_sync_network");
+        }
+        let first = click(clear);
+        assert_eq!(first["code"], "user_sync_delete_pending", "{first}");
+        assert_eq!(first["delete_id"], 1);
+        if case == "local_late" {
+            wait(held);
+            // The network comes back during the wait: nothing is read for it.
+            with_app(|app| {
+                app.sync_runtime()?.account_mut().unwrap().network_retry_at = 0;
+                network_recovered(app);
+                Ok(())
+            })
+            .unwrap();
+            thread::sleep(Duration::from_millis(300));
+            assert!(held());
+            let now = snapshot(&h);
+            assert_eq!(now["delete_state"], "pending");
+            assert_eq!(now["unsent_songs"], 1);
+            let same = click(false);
+            assert_eq!(same["code"], "user_sync_delete_pending", "{same}");
+            assert_eq!(same["delete_id"], 1);
+            let other = click(true);
+            assert_eq!(other["code"], "user_sync_delete_busy", "{other}");
+            assert!(other.get("delete_id").is_none());
+            assert_eq!(snapshot(&h)["delete_state"], "pending");
+            after_the_wait();
+        }
+        wait(|| snapshot(&h)["delete_state"] != "pending");
+        drop(DELIVERY.lock().unwrap());
+        let kept = case == "local_clear_kept";
+        let result = api(&h, "/api/user-sync", None);
+        assert_eq!(result["delete_id"], 1);
+        assert_eq!(
+            result["delete_state"],
+            if kept { "kept" } else { "removed" }
+        );
+        assert_eq!(result["status"], "ready");
+        assert_eq!(result["unsent_songs"], 0);
+        assert_eq!(
+            result["view"]["favlists"].as_array().unwrap().len(),
+            usize::from(kept)
+        );
+        let singers = result["view"]["singers"].as_array().unwrap();
+        assert_eq!(singers.len(), usize::from(!clear));
+        assert!(singers.iter().all(|row| row["singer_id"] != NEW));
+        return;
+    }
+    if case == "changed" {
+        let client = h.json_client();
+        let req = request(action, 0);
+        let join = thread::spawn(move || client.execute(req).unwrap().body);
+        wait(|| directory.join("reading").exists());
+        api(
+            &h,
+            "/api/user-sync",
+            Some(json!({"action":"toggle","generation":g,"enabled":false})),
+        );
+        let err = join.join().unwrap();
+        assert_eq!(err["code"], "user_sync_changed");
+        assert_eq!(err["delete_id"], 1);
+        assert!(snapshot(&h).get("delete_id").is_none());
+        return;
+    }
+    if case == "resume_manual" {
+        archive();
+    }
+    if case.starts_with("save_") {
+        with_app(|app| {
+            app.sync_runtime()?.account_mut().unwrap().background_until =
+                Some(std::time::Instant::now() + Duration::from_secs(60));
+            Ok(())
+        })
+        .unwrap();
+    }
+    let first = send(action);
+    if case.starts_with("save_") {
+        let file = directory.join("host-state.json");
+        let saved = directory.join("saved");
+        let err = if case == "save_after" {
+            first
+        } else {
+            std::fs::rename(&file, &saved).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            send("clear")
+        };
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(saved, file).unwrap();
+        assert_eq!(err["code"], "user_sync_save_failed", "{err}");
+        assert_eq!(
+            err.get("delete_id"),
+            (case == "save_after").then_some(&json!(1))
+        );
+        let now = snapshot(&h);
+        assert_eq!(now["delete_id"], 1);
+        assert_eq!(
+            now["delete_state"],
+            if case == "save_new" {
+                "removed"
+            } else {
+                "pending"
+            }
+        );
+        return;
+    }
+    if matches!(case.as_str(), "resume_manual" | "successive") {
+        assert_eq!(first["data"]["delete_id"], 1, "{first}");
+        assert_eq!(first["data"]["status"], "ready");
+        if case == "successive" {
+            let clear = send("clear");
+            assert_eq!(clear["data"]["delete_id"], 2);
+            assert_eq!(snapshot(&h)["delete_id"], 2);
+        }
+        return;
+    }
+    assert_eq!(first["delete_id"], 1, "{first}");
+    if case.starts_with("busy") {
+        let other = send(if action == "clear" { "delete" } else { "clear" });
+        assert_eq!(other["code"], "user_sync_delete_busy");
+        assert!(other.get("delete_id").is_none());
+        assert!(other["retry_after_seconds"].as_u64().unwrap() > 0);
+        let same = send(action);
+        assert_eq!(same["code"], "user_sync_delete_pending");
+        assert_eq!(same["delete_id"], 1);
+        assert_eq!(snapshot(&h)["delete_state"], "pending");
+        return;
+    }
+    if case == "refused_unsaved" {
+        // The automatic repeat is refused while the checkpoint cannot be
+        // written. The question stays open, but nothing may be sent again.
+        let saved = directory.join("saved");
+        wait(|| saved.exists());
+        let lock = DELIVERY.lock().unwrap();
+        let file = directory.join("host-state.json");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(saved, file).unwrap();
+        with_app(|app| {
+            let s = app.sync_runtime()?;
+            assert_eq!(
+                s.pending_target(),
+                Some("00000000-0000-4000-8000-000000000001")
+            );
+            s.account_mut().unwrap().network_retry_at = 0;
+            network_recovered(app);
+            Ok(())
+        })
+        .unwrap();
+        drop(lock);
+        wait(|| snapshot(&h)["delete_state"] == "kept");
+        assert_eq!(api(&h, "/api/user-sync", None)["view"], state["view"]);
+        return;
+    }
+    if case.starts_with("conflict") {
+        let client = h.json_client();
+        let b = request("delete", 1);
+        let join = thread::spawn(move || client.execute(b).unwrap().body);
+        wait(|| directory.join("reading").exists());
+        let a = send("delete");
+        let b = join.join().unwrap();
+        if case == "conflict_lost" {
+            // The other deletion is open now. This click asked about the
+            // first one, so it neither checks nor deletes anything.
+            assert_eq!(b["code"], "user_sync_delete_pending", "{b}");
+            assert_eq!(b["delete_id"], 2);
+            assert_eq!(a["code"], "user_sync_changed", "{a}");
+            assert_eq!(snapshot(&h)["delete_id"], 2);
+            return;
+        }
+        assert_eq!(b["data"]["delete_id"], 2);
+        assert_eq!(a["code"], "user_sync_changed", "{a}");
+        assert_ne!(a["delete_id"], 2);
+        let after = api(&h, "/api/user-sync", None);
+        assert_eq!(after["delete_id"], 2);
+        assert_eq!(
+            after["view"]["singers"],
+            json!([state["view"]["singers"][0]])
+        );
+        return;
+    }
+    if case.starts_with("resume_") {
+        archive();
+        deliver(g, false).unwrap();
+        assert_eq!(snapshot(&h)["unsent_songs"], 1);
+        if case.starts_with("resume_click_") {
+            // Settle by a manual click while the failed DELETE's network
+            // deadline still blocks automatic delivery. The song belongs to
+            // neither of the two deletion targets.
+            assert_eq!(first["code"], "user_sync_delete_pending");
+            assert!(
+                with_app(|app| Ok(app.sync_store()?.accounts["42"].network_retry_at > ms()))
+                    .unwrap()
+            );
+            let index = usize::from(case == "resume_click_other");
+            let reply = h
+                .json_client()
+                .execute(request("delete", index))
+                .unwrap()
+                .body;
+            let data = &reply["data"];
+            assert_eq!(data["delete_state"], "removed", "{reply}");
+            assert_eq!(
+                data["delete_id"],
+                if case == "resume_click_removed" { 1 } else { 2 }
+            );
+            assert_eq!(data["status"], "ready");
+            assert_eq!(data["unsent_songs"], 0);
+            assert_eq!(snapshot(&h)["unsent_songs"], 0);
+            return;
+        }
+    }
+    if matches!(case.as_str(), "needs_pull" | "retry_pull") {
+        change(g, |s| {
+            s.account_mut().unwrap().needs_pull = true;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let pending =
+        || with_app(|app| Ok(app.sync_store()?.accounts["42"].pending_delete.is_some())).unwrap();
+    if case == "refused" {
+        assert_eq!(first["code"], "user_sync_rejected");
+        assert!(!pending());
+        thread::sleep(Duration::from_millis(2300));
+    } else {
+        assert_eq!(first["code"], "user_sync_delete_pending");
+        assert!(pending());
+        assert_eq!(api(&h, "/api/user-sync", None)["delete_state"], "pending");
+        assert_eq!(snapshot(&h)["delete_state"], "pending");
+    }
+    if matches!(
+        case.as_str(),
+        "off_during_read" | "manual_during_read" | "manual_refused" | "during_write" | "logout"
+    ) {
+        wait(|| directory.join("reading").exists());
+    }
+    let h = match case.as_str() {
+        "restart" => {
+            drop(h);
+            command(json!({"command":"shutdown"}));
+            let h = host(&directory);
+            assert_ne!(api(&h, "/api/state", None)["state_epoch"], epoch);
+            assert_eq!(snapshot(&h)["generation"], g);
+            h
+        }
+        "off" | "off_during_read" | "logout" => {
+            if case == "logout" {
+                with_app(|app| {
+                    app.native().cookie.clear();
+                    login(&h.context, app, None, false)
+                })
+                .unwrap();
+                assert!(
+                    api(&h, "/api/user-sync", None)
+                        .get("delete_state")
+                        .is_none()
+                );
+            } else {
+                let off = api(
+                    &h,
+                    "/api/user-sync",
+                    Some(json!({"action":"toggle","generation":g,"enabled":false})),
+                );
+                assert!(off.get("delete_state").is_none());
+            }
+            thread::sleep(Duration::from_millis(2400));
+            assert!(pending());
+            assert!(snapshot(&h).get("delete_state").is_none());
+            assert!(snapshot(&h).get("delete_id").is_none());
+            assert!(snapshot(&h).get("unsent_songs").is_none());
+            drop(h);
+            command(json!({"command":"shutdown"}));
+            return;
+        }
+        "manual_refused" | "during_write" => {
+            let reply = h
+                .json_client()
+                .execute(NativeJsonRequest {
+                    method: "POST".into(),
+                    path: "/api/user-sync".into(),
+                    client_id: "sync-e2e".into(),
+                    body: Some(json!({"action":"delete","generation":g,
+                    "singer_id":state["view"]["singers"][0]["singer_id"]})),
+                })
+                .unwrap();
+            assert_eq!(reply.body["code"], "user_sync_rejected");
+            assert_eq!(reply.body["delete_id"], 1);
+            h
+        }
+        "manual" | "manual_during_read" => {
+            api(
+                &h,
+                "/api/user-sync",
+                Some(json!({"action":"delete","generation":g,
+                "singer_id":state["view"]["singers"][0]["singer_id"]})),
+            );
+            thread::sleep(Duration::from_millis(2300));
+            h
+        }
+        "limit" | "diagnostic" => {
+            // Expire only test-owned local deadlines after each actual write.
+            // No test-specific scheduler or retry policy in production.
+            for failures in 1..=if case == "limit" { 4 } else { 3 } {
+                wait(|| {
+                    with_app(|app| Ok(app.sync_store()?.accounts["42"].failures >= failures))
+                        .unwrap()
+                });
+                let _lock = DELIVERY.lock().unwrap();
+                with_app(|app| {
+                    app.sync_runtime()?.account_mut().unwrap().network_retry_at = 0;
+                    network_recovered(app);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            h
+        }
+        "retry_after" => {
+            for _ in 0..12 {
+                with_app(|app| {
+                    network_recovered(app);
+                    Ok(())
+                })
+                .unwrap();
+                deliver(g, false).unwrap();
+            }
+            h
+        }
+        _ => h,
+    };
+    wait(|| !pending());
+    drop(DELIVERY.lock().unwrap());
+    let result = api(&h, "/api/user-sync", None);
+    assert_eq!(result["delete_id"], 1);
+    assert_eq!(snapshot(&h)["delete_id"], 1);
+    if case == "diagnostic" {
+        with_app(|app| {
+            let history = &app.native().sync_failures;
+            assert_eq!(history.len(), 2);
+            assert_eq!(history[1].count, 2);
+            Ok(())
+        })
+        .unwrap();
+    }
+    if case.starts_with("resume_") {
+        let failed = case == "resume_failed";
+        assert_eq!(result["unsent_songs"], usize::from(failed));
+        assert_eq!(
+            result["delete_state"],
+            if case == "resume_kept" {
+                "kept"
+            } else {
+                "removed"
+            }
+        );
+        assert_eq!(result["status"], if failed { "retry" } else { "ready" });
+        return;
+    }
+    if matches!(case.as_str(), "retry_refused" | "needs_pull" | "retry_pull") {
+        assert_eq!(result["status"], "ready");
+    }
+    assert_eq!(snapshot(&h)["delete_state"], result["delete_state"]);
+    let removed = matches!(
+        case.as_str(),
+        "gone"
+            | "retry_after"
+            | "retry"
+            | "manual"
+            | "manual_during_read"
+            | "delayed"
+            | "needs_pull"
+            | "retry_pull"
+            | "diagnostic"
+    );
+    assert_eq!(
+        result["view"]["singers"].as_array().unwrap().is_empty(),
+        removed
+    );
+    assert_eq!(
+        result["delete_state"],
+        if removed { "removed" } else { "kept" }
+    );
+    assert!(with_app(|app| Ok(app.sync_store()?.deletion.next.is_none())).unwrap());
+    drop(h);
+    command(json!({"command":"shutdown"}));
+}
+
+#[test]
+#[ignore = "requires the scripted loopback responses in tests/user_sync_e2e.test.mjs"]
+fn management_failures() {
+    let directory =
+        PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap()).join("manage");
+    let h = host(&directory);
+    wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+    let initial = api(&h, "/api/user-sync", None);
+    let id = &initial["view"]["singers"][0]["singer_id"];
+    let g = &initial["generation"];
+    let perform = |action: &str, status, code: &str| {
+        let r = h
+            .json_client()
+            .execute(NativeJsonRequest {
+                method: "POST".into(),
+                path: "/api/user-sync".into(),
+                client_id: "sync-e2e".into(),
+                body: Some(json!({"action":action,"generation":g,"singer_id":id})),
+            })
+            .unwrap();
+        assert_eq!(r.status, status, "{}", r.body);
+        assert_eq!(r.body["code"], code);
+        let text = r.body.to_string();
+        assert!(
+            !text.contains("must-not-leak")
+                && !text.contains("uid")
+                && !text.contains(id.as_str().unwrap())
+        );
+        r.body
+    };
+    let account = || with_app(|app| Ok(app.sync_store()?.accounts["42"].clone())).unwrap();
+    api(
+        &h,
+        "/api/user-sync",
+        Some(json!({"action":"rename","generation":g,"singer_id":id,"name":"local"})),
+    );
+    let before = account();
+    for action in ["delete", "clear"] {
+        perform(action, 502, "user_sync_rejected");
+        assert_eq!(account(), before);
+        assert_eq!(api(&h, "/api/user-sync", None)["status"], "ready");
+    }
+    perform("delete", 503, "user_sync_delete_pending");
+    assert!(account().pending_delete.is_some());
+    change(g.as_u64().unwrap(), |s| {
+        let a = s.account_mut().unwrap();
+        a.record(before.view.clone());
+        a.seal();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!account().sealed.is_empty());
+    assert!(
+        perform("restore", 429, "backoff")["retry_after_seconds"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    // The timer owns the check and must not POST the frozen batch. A paged
+    // answer is not evidence. A burst of archives cannot bypass its wait.
+    wait(|| {
+        with_app(|app| {
+            Ok(app
+                .native()
+                .sync_failures
+                .iter()
+                .any(|e| e.action == "reconcile" && e.code == "user_sync_invalid_data"))
+        })
+        .unwrap()
+    });
+    for _ in 0..10 {
+        deliver(g.as_u64().unwrap(), false).unwrap();
+    }
+    assert!(account().pending_delete.is_some() && !account().sealed.is_empty());
+    for _ in 0..3 {
+        assert_eq!(
+            perform("delete", 503, "user_sync_delete_pending")["delete_id"],
+            3
+        );
+        let a = account();
+        assert!(a.pending_delete.is_some());
+        assert!(!a.sealed.is_empty());
+        assert_eq!(a.view, before.view);
+    }
+    let after = api(
+        &h,
+        "/api/user-sync",
+        Some(json!({"action":"delete","generation":g,"singer_id":id})),
+    );
+    assert_eq!(after["status"], "ready");
+    assert_eq!(account().failures, 0);
+    assert!(account().pending_delete.is_none() && account().view.singers.is_empty());
+    for _ in 0..11 {
+        let r = perform("clear", 429, "user_sync_rate_limited");
+        assert!(r["retry_after_seconds"].as_u64().unwrap() > 0);
+        assert!(account().pending_delete.is_none());
+        assert_eq!(account().failures, 0);
+    }
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let diagnostics =
+        with_app(|app| Ok(app.native_diagnostics()["user_sync_failures"].clone())).unwrap();
+    let request = serde_json::from_value(json!({
+        "app_home":directory,"log_dir":directory.join("logs"),"system":{},"tools_and_tasks":{},"cache_policy":{},
+        "runtime_state":{"diagnostics":{"user_sync_failures":diagnostics}},"connectivity_override":{}
+    })).unwrap();
+    let package = crate::diagnostics::build_diagnostic_artifact(&request).unwrap();
+    let runtime: Value = serde_json::from_slice(
+        &STANDARD
+            .decode(&package.files["runtime-state.json"])
+            .unwrap(),
+    )
+    .unwrap();
+    let events = runtime["diagnostics"]["user_sync_failures"]
+        .as_array()
+        .unwrap();
+    assert_eq!(events.len(), 8);
+    assert!(
+        events
+            .iter()
+            .any(|e| e["action"] == "delete" && e["http_status"] == 503)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["phase"] == "reconcile" && e["code"] == "user_sync_invalid_data")
+    );
+    assert_eq!(events[7]["action"], "clear");
+    assert_eq!(events[7]["count"], 10);
+    assert_eq!(events[6]["http_status"], 429);
+    assert!(events[7]["retry_after_seconds"].as_u64().unwrap() > 0);
+    for needle in [
+        "uid",
+        "singer_id",
+        "must-not-leak",
+        "tester",
+        "BV1xx411c7mD",
+        id.as_str().unwrap(),
+    ] {
+        assert!(!runtime.to_string().contains(needle));
+    }
+    drop(h);
+    command(json!({"command":"shutdown"}));
+
+    let restarted = host(&directory);
+    let state = api(&restarted, "/api/user-sync", None);
+    let blocked = restarted
+        .json_client()
+        .execute(NativeJsonRequest {
+            method: "POST".into(),
+            path: "/api/user-sync".into(),
+            client_id: "sync-e2e".into(),
+            body: Some(json!({"action":"clear","generation":state["generation"]})),
+        })
+        .unwrap();
+    assert_eq!(blocked.body["code"], "user_sync_rate_limited");
+    drop(restarted);
+    command(json!({"command":"shutdown"}));
+
+    // Lost reply. The script has no second DELETE: a complete empty mirror
+    // settles a previously confirmed ID. After a restart only when no earlier
+    // upload can arrive.
+    for restart in [false, true] {
+        let home = Home::new();
+        let h = host(&home.0);
+        wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+        let state = api(&h, "/api/user-sync", None);
+        let body = json!({"action":"delete","generation":state["generation"],"singer_id":id});
+        let reply = h
+            .json_client()
+            .execute(NativeJsonRequest {
+                method: "POST".into(),
+                path: "/api/user-sync".into(),
+                client_id: "sync-e2e".into(),
+                body: Some(body.clone()),
+            })
+            .unwrap();
+        assert_eq!(reply.body["code"], "user_sync_delete_pending");
+        assert!(account().pending_delete.is_some());
+        let h = if restart {
+            drop(h);
+            command(json!({"command":"shutdown"}));
+            let reopened = open_host(&home.0);
+            wait(held);
+            assert!(account().pending_delete.is_some());
+            after_the_wait();
+            wait(|| api(&reopened, "/api/user-sync", None)["status"] == "ready");
+            reopened
+        } else {
+            api(&h, "/api/user-sync", Some(body));
+            h
+        };
+        assert!(account().view.singers.is_empty() && account().pending_delete.is_none());
+        assert_eq!(account().failures, 0);
+        drop(h);
+        command(json!({"command":"shutdown"}));
+    }
+}
+#[test]
+#[ignore = "requires the local service and the slow connection in tests/user_sync_e2e.test.mjs"]
+fn a_late_upload_around_a_deletion() {
+    let directory = PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap());
+    let case = std::env::var("BILIKARA_TEST_RECONCILE_CASE").unwrap();
+    let clear = case.starts_with("clear");
+    let id = if case.starts_with("known") {
+        "00000000-0000-4000-8000-000000000002"
+    } else {
+        "00000000-0000-4000-8000-000000000007"
+    };
+    let h = host(&directory);
+    let state = |h: &NativeHost| api(h, "/api/user-sync", None);
+    wait(|| state(&h)["status"] == "ready");
+    let g = state(&h)["generation"].as_u64().unwrap();
+    change(g, |s| {
+        let a = s.account_mut().unwrap();
+        a.record(serde_json::from_value(json!({
+            "singers":[{"singer_id":id,"display_name":"target","name_updated_at":1,"last_used_at":1}],
+            "songs":[{"singer_id":id,"event_id":"00000000-0000-4000-8000-000000000017","bvid":"BV1xx411c7mD","page":1,"ended_at":1}]
+        })).unwrap());
+        a.seal();
+        Ok(())
+    })
+    .unwrap();
+    // The connection breaks. The service gets this batch when the test says so.
+    assert_eq!(deliver(g, false).unwrap_err().code, "user_sync_network");
+    if case.starts_with("repeated") {
+        with_app(|app| {
+            app.sync_runtime()?.account_mut().unwrap().network_retry_at = 0;
+            Ok(())
+        })
+        .unwrap();
+        deliver(g, false).unwrap();
+        assert_eq!(state(&h)["unsent_songs"], 0);
+    }
+    let body = json!({"action":if clear {"clear"} else {"delete"},"generation":g,"singer_id":id});
+    let client = h.json_client();
+    let click = thread::spawn(move || {
+        client
+            .execute(NativeJsonRequest {
+                method: "POST".into(),
+                path: "/api/user-sync".into(),
+                client_id: "sync-e2e".into(),
+                body: Some(body),
+            })
+            .unwrap()
+            .body
+    });
+    let slow = case == "slow";
+    if slow {
+        // The upload arrives and its two minutes end while the answer to the
+        // deletion is on its way.
+        wait(|| directory.join("deleted").exists());
+        std::fs::write(directory.join("deliver"), "").unwrap();
+        wait(|| directory.join("arrived").exists());
+        with_app(|app| {
+            app.sync_runtime()?.end_wait();
+            Ok(())
+        })
+        .unwrap();
+        thread::sleep(Duration::from_millis(20));
+        std::fs::write(directory.join("answer"), "").unwrap();
+    }
+    let reply = click.join().unwrap();
+    assert_eq!(reply["code"], "user_sync_delete_pending", "{reply}");
+    assert_eq!(reply["delete_id"], 1);
+    let restart = case.ends_with("restart");
+    let h = if restart {
+        drop(h);
+        command(json!({"command":"shutdown"}));
+        host(&directory)
+    } else {
+        h
+    };
+    if !slow {
+        wait(held);
+        assert_eq!(state(&h)["delete_state"], "pending");
+        if case == "clear_ok" {
+            // Somebody the service knew sings on during the wait.
+            change(g, |s| {
+                let a = s.account_mut().unwrap();
+                a.record(
+                    serde_json::from_value(json!({"songs":[{
+                        "singer_id":"00000000-0000-4000-8000-000000000001",
+                        "event_id":"00000000-0000-4000-8000-000000000018",
+                        "bvid":"BV1xx411c7mD","page":1,"ended_at":2}]
+                    }))
+                    .unwrap(),
+                );
+                a.seal();
+                Ok(())
+            })
+            .unwrap();
+        }
+        std::fs::write(directory.join("deliver"), "").unwrap();
+        wait(|| directory.join("arrived").exists());
+        assert_eq!(state(&h)["delete_state"], "pending");
+        after_the_wait();
+    }
+    wait(|| state(&h)["delete_state"] != "pending");
+    wait(|| state(&h)["status"] == "ready" && state(&h)["unsent_songs"] == 0);
+    let result = state(&h);
+    // Neither a clear nor a question from before a restart is sent again.
+    let kept = clear || restart;
+    assert_eq!(
+        result["delete_state"],
+        if kept { "kept" } else { "removed" }
+    );
+    assert_eq!(result["delete_id"], 1);
+    assert_eq!(result["unsent_songs"], 0);
+    let singers = result["view"]["singers"].as_array().unwrap();
+    assert_eq!(singers.iter().any(|row| row["singer_id"] == id), kept);
+    // The list is what the service has now, not what it had before.
+    let count = match case.as_str() {
+        "clear_ok" => 2,
+        "clear_lost" | "known_ok" | "known_lost" => 1,
+        _ if restart => 3,
+        _ => 2,
+    };
+    assert_eq!(singers.len(), count);
+    assert_eq!(result["view"]["songs"].as_array().unwrap().len(), count);
+}
+#[test]
+#[ignore = "requires the scripted loopback responses in tests/user_sync_e2e.test.mjs"]
+fn background_failures_without_wait() {
+    let directory =
+        PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap()).join("background");
+    let h = host(&directory);
+    let state = || api(&h, "/api/user-sync", None);
+    let account = || with_app(|app| Ok(app.sync_store()?.accounts["42"].clone())).unwrap();
+    let retry = || {
+        assert_eq!(state()["status"], "retry");
+        let a = account();
+        assert_eq!((a.failures, a.network_retry_at, a.retry_at), (0, 0, 0));
+    };
+    // A refused login pull must transition from pending to retry.
+    wait(|| with_app(|app| Ok(!app.native().sync_failures.is_empty())).unwrap());
+    retry();
+    let g = state()["generation"].as_u64().unwrap();
+    let restore = || {
+        api(
+            &h,
+            "/api/user-sync",
+            Some(json!({"generation":g,"action":"restore"})),
+        )
+    };
+    for _ in 0..10 {
+        assert_eq!(deliver(g, true).unwrap_err().code, "backoff");
+    }
+    for code in ["user_sync_rate_limited", "user_sync_invalid_data"] {
+        restore();
+        assert_eq!(state()["status"], "ready");
+        let error = deliver(g, true).unwrap_err();
+        assert_eq!(error.code, code);
+        let blocked = deliver(g, true).unwrap_err();
+        assert_eq!(blocked.code, "backoff");
+        if code == "user_sync_rate_limited" {
+            assert!((55..=60).contains(&blocked.extra["retry_after_seconds"].as_u64().unwrap()));
+        }
+        retry();
+    }
+    restore();
+    with_app(|app| imported(app, &json!({"uid":"3145040"}), false)).unwrap();
+    change(g, |s| {
+        s.account_mut().unwrap().seal();
+        Ok(())
+    })
+    .unwrap();
+    let batch = account().sealed.clone();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(state()["status"], "ready");
+    assert_eq!(deliver(g, false).unwrap_err().code, "user_sync_rejected");
+    retry();
+    assert_eq!(account().sealed, batch);
+    for _ in 0..8 {
+        assert_eq!(deliver(g, false).unwrap_err().code, "backoff");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let id = state()["view"]["singers"][0]["singer_id"].clone();
+    api(
+        &h,
+        "/api/user-sync",
+        Some(json!({"generation":g,"action":"delete","singer_id":id})),
+    );
+    retry();
+    assert_eq!(account().sealed, batch);
+    restore();
+    assert_eq!(state()["status"], "ready");
+    assert!(account().sealed.is_empty());
+    drop(h);
+    command(json!({"command":"shutdown"}));
+}
+
+#[test]
+#[ignore = "requires the scripted loopback responses in tests/user_sync_e2e.test.mjs"]
+fn bounded_retry_and_stalled_response() {
+    let directory =
+        PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap()).join("delays");
+    let h = host(&directory);
+    wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+    let g = api(&h, "/api/user-sync", None)["generation"]
+        .as_u64()
+        .unwrap();
+    let pull = Operation {
+        g,
+        action: "restore",
+    };
+    let err = pull
+        .read(
+            &Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap(),
+            false,
+            MirrorUse::Restore,
+        )
+        .unwrap_err();
+    assert_eq!((err.status, err.code.as_str()), (504, "user_sync_timeout"));
+    let op = Operation { g, action: "clear" };
+    let err = op
+        .write("delete", client().unwrap().delete(op.endpoint().unwrap()))
+        .unwrap_err();
+    assert_eq!(err.code, "user_sync_rate_limited");
+    assert_eq!(err.extra["retry_after_seconds"], 3600);
+    let legacy = || {
+        change(g, |s| {
+            s.account_mut().unwrap().retry_at = ms() + 31_536_000_000;
+            Ok(())
+        })
+        .unwrap()
+    };
+    legacy();
+    assert!(
+        op.endpoint().unwrap_err().extra["retry_after_seconds"]
+            .as_u64()
+            .unwrap()
+            <= 3600
+    );
+    legacy();
+    drop(h);
+    command(json!({"command":"shutdown"}));
+    let reopened = host(&directory);
+    let deadline = with_app(|app| Ok(app.sync_store()?.accounts["42"].retry_at)).unwrap();
+    assert!((ms() + 3_500_000..=ms() + 3_600_000).contains(&deadline));
+    drop(reopened);
+    command(json!({"command":"shutdown"}));
+}
 
 fn perform_first_song(host: &NativeHost) {
     api(host, "/api/session-users/add", Some(json!({"name":"小梅"})));
@@ -268,6 +1367,268 @@ fn perform_first_song(host: &NativeHost) {
             json!({"expected_queue_version":state["queue_version"],"playback_generation":state["playback_generation"]}),
         ),
     );
+}
+
+#[test]
+#[ignore = "requires the local video and account fixtures in tests/user_sync_e2e.test.mjs"]
+fn same_name_restore() {
+    crate::http_client::TEST_ROOT
+        .set(
+            reqwest::Certificate::from_pem(include_bytes!(
+                "../../../../tests/fixtures/video_service/ca.pem"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    let root = PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap());
+    let mut counts = vec![];
+    for restart in [false, true] {
+        let dir = root.join(if restart {
+            "overnight"
+        } else {
+            "before_restore"
+        });
+        let h = host(&dir);
+        wait(|| api(&h, "/api/user-sync", None)["status"] == "retry");
+        perform_first_song(&h);
+        let saved = || with_app(|app| Ok(json!(app.sync_store()?))).unwrap();
+        let before = saved();
+        let view = &before["accounts"]["42"]["view"];
+        let old = &view["singers"][0]["singer_id"];
+        assert_eq!(view["songs"].as_array().unwrap().len(), 1);
+        assert_eq!(view["songs"][0]["singer_id"], *old);
+        let item = api(&h, "/api/state", None)["current_item"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(before["items"][&item]["singer_id"], *old);
+        let g = api(&h, "/api/user-sync", None)["generation"]
+            .as_u64()
+            .unwrap();
+        let h = if restart {
+            change(g, |s| {
+                s.account_mut().unwrap().seal();
+                Ok(())
+            })
+            .unwrap();
+            drop(h);
+            command(json!({"command":"shutdown"}));
+            let h = host(&dir);
+            wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+            h
+        } else {
+            with_app(|app| {
+                app.sync_runtime()?.account_mut().unwrap().network_retry_at = 0;
+                Ok(())
+            })
+            .unwrap();
+            // A failed checkpoint publishes no partial reassignment.
+            let file = dir.join("host-state.json");
+            let path = dir.join("previous");
+            let raw = std::fs::read(&file).unwrap();
+            std::fs::rename(&file, &path).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            let err = dispatch(g, "restore").unwrap_err();
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(path, &file).unwrap();
+            assert_eq!(err.code, "user_sync_save_failed");
+            assert_eq!(std::fs::read(file).unwrap(), raw);
+            assert_eq!(saved(), before);
+            dispatch(g, "restore").unwrap();
+            h
+        };
+        drop(DELIVERY.lock().unwrap());
+        let after = saved();
+        let a = &after["accounts"]["42"];
+        let singers = a["view"]["singers"].as_array().unwrap();
+        counts.push(singers.len());
+        let target = "00000000-0000-4000-8000-000000000001";
+        let songs = a["view"]["songs"].as_array().unwrap();
+        assert_eq!(songs.len(), 2);
+        if singers.len() == 1 {
+            assert!(songs.iter().all(|s| s["singer_id"] == target));
+            assert!(
+                songs
+                    .iter()
+                    .any(|s| s["event_id"] == view["songs"][0]["event_id"])
+            );
+            assert_eq!(after["items"][&item]["singer_id"], target);
+            assert_eq!(
+                after["items"][&item]["event_id"],
+                before["items"][&item]["event_id"]
+            );
+            assert_eq!(singers[0]["name_updated_at"], 1);
+            assert!(
+                a["bindings"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .all(|id| id == target)
+            );
+            assert_eq!(
+                api(&h, "/api/user-sync", None)["unsent_songs"],
+                usize::from(!restart)
+            );
+        }
+        drop(h);
+        command(json!({"command":"shutdown"}));
+    }
+    assert_eq!(
+        counts,
+        [1, 1],
+        "profiles after live restore and overnight restart"
+    );
+}
+
+#[test]
+#[ignore = "requires the local account fixture in tests/user_sync_e2e.test.mjs"]
+fn same_name_after_upload() {
+    let root = PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap());
+    for (name, code, count) in [
+        ("unknown", "user_sync_timeout", 2),
+        ("rejected", "user_sync_rejected", 1),
+    ] {
+        let dir = root.join(name);
+        let h = host(&dir);
+        let state = || api(&h, "/api/user-sync", None);
+        wait(|| state()["status"] == "ready");
+        let g = state()["generation"].as_u64().unwrap();
+        let id = "00000000-0000-4000-8000-000000000002";
+        change(g, |s| {
+            let a = s.account_mut().unwrap();
+            a.record(serde_json::from_value(json!({
+                "singers":[{"singer_id":id,"display_name":"小梅","name_updated_at":10,"last_used_at":10}],
+                "songs":[{"event_id":"10000000-0000-4000-8000-000000000002","singer_id":id,
+                    "bvid":"BV1xx411c7mD","page":1,"ended_at":10}],
+                "favlists":[],"sources":[]
+            })).unwrap());
+            a.seal();
+            Ok(())
+        }).unwrap();
+        let restored = last_synced();
+        assert!(restored.is_some());
+        assert_eq!(dispatch(g, "archive").unwrap_err().code, code);
+        assert_eq!(state()["unsent_songs"], 1);
+        assert_eq!(last_synced(), restored, "a failed upload is no sync");
+        with_app(|app| {
+            app.sync_runtime()?.account_mut().unwrap().network_retry_at = 0;
+            Ok(())
+        })
+        .unwrap();
+        dispatch(g, "restore").unwrap();
+        let data = state();
+        let view = &data["view"];
+        assert_eq!(view["singers"].as_array().unwrap().len(), count);
+        let songs = view["songs"].as_array().unwrap();
+        assert_eq!(songs.len(), 2);
+        assert_eq!(
+            songs.iter().filter(|e| e["singer_id"] == id).count(),
+            count - 1
+        );
+        assert_eq!(data["unsent_songs"], 0);
+        drop(h);
+        command(json!({"command":"shutdown"}));
+    }
+}
+
+// Renames, deletes and clears against the actual service. Its answer decides
+// what the Host may say. The caller counts the requests and reads the database.
+#[test]
+#[ignore = "requires the local service in tests/user_sync_e2e.test.mjs"]
+fn management_with_the_local_service() {
+    let dir = PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap()).join("host");
+    let refused = std::env::var_os("BILIKARA_TEST_DELETE_REFUSED").is_some();
+    let id = |n: u64| format!("00000000-0000-4000-8000-{n:012}");
+    let names = |state: &Value| -> Vec<String> {
+        let rows = state["view"]["singers"].as_array().unwrap();
+        let mut names: Vec<_> = rows
+            .iter()
+            .map(|s| s["display_name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let h = host(&dir);
+    let state = || api(&h, "/api/user-sync", None);
+    wait(|| state()["status"] == "ready");
+    let g = state()["generation"].as_u64().unwrap();
+    // A rename waits for the delivery in progress.
+    let delivery = DELIVERY.lock().unwrap();
+    let client = h.json_client();
+    let body = json!({"action":"rename","generation":g,"singer_id":id(1),"name":"renamed"});
+    let rename = thread::spawn(move || {
+        client
+            .execute(NativeJsonRequest {
+                method: "POST".into(),
+                path: "/api/user-sync".into(),
+                client_id: "sync-e2e".into(),
+                body: Some(body),
+            })
+            .unwrap()
+    });
+    thread::sleep(Duration::from_millis(300));
+    assert!(!rename.is_finished());
+    assert_eq!(names(&state()), ["singer 1", "singer 2", "singer 3"]);
+    drop(delivery);
+    assert_eq!(rename.join().unwrap().status, 200);
+    change(g, |s| {
+        s.account_mut().unwrap().seal();
+        Ok(())
+    })
+    .unwrap();
+    let restored = last_synced();
+    std::thread::sleep(Duration::from_millis(5));
+    dispatch(g, "archive").unwrap();
+    assert!(last_synced() > restored && restored.is_some());
+    assert_eq!(names(&state()), ["renamed", "singer 2", "singer 3"]);
+    for (body, left) in [
+        (
+            json!({"action":"delete","generation":g,"singer_id":id(2)}),
+            vec!["renamed", "singer 3"],
+        ),
+        (json!({"action":"clear","generation":g}), vec![]),
+    ] {
+        let reply = h
+            .json_client()
+            .execute(NativeJsonRequest {
+                method: "POST".into(),
+                path: "/api/user-sync".into(),
+                client_id: "sync-e2e".into(),
+                body: Some(body),
+            })
+            .unwrap();
+        let after = state();
+        if refused {
+            assert_eq!(reply.body["code"], "user_sync_rejected", "{}", reply.body);
+            assert_ne!(after["delete_state"], "removed");
+            assert_eq!(names(&after), ["renamed", "singer 2", "singer 3"]);
+            assert_eq!(after["view"]["songs"].as_array().unwrap().len(), 3);
+        } else {
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            assert_eq!(after["delete_state"], "removed");
+            assert_eq!(names(&after), left);
+        }
+        with_app(|app| {
+            assert_eq!(app.sync_store()?.pending_target(), None);
+            Ok(())
+        })
+        .unwrap();
+    }
+    drop(h);
+    command(json!({"command":"shutdown"}));
+    let h = open_host(&dir);
+    wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
+    // Longer than the first background check of an unsettled deletion.
+    std::thread::sleep(Duration::from_secs(3));
+    let kept = if refused { 3 } else { 0 };
+    assert_eq!(names(&api(&h, "/api/user-sync", None)).len(), kept);
+    drop(h);
+    command(json!({"command":"shutdown"}));
+}
+
+// When the statistics say the records were last in step with the cloud.
+fn last_synced() -> Option<u64> {
+    with_app(|app| Ok(app.sync_store()?.synced.get("42").copied())).unwrap()
 }
 
 fn assert_room_names(host: &NativeHost) {
@@ -359,7 +1720,10 @@ fn retry_after_restart() {
     let g = api(&h, "/api/user-sync", None)["generation"]
         .as_u64()
         .unwrap();
-    assert_eq!(deliver(g, true).unwrap_err().status, 429);
+    let blocked = deliver(g, true).unwrap_err();
+    assert_eq!(blocked.status, 429);
+    assert_eq!(blocked.code, "user_sync_rate_limited");
+    assert!(blocked.extra["retry_after_seconds"].as_u64().unwrap() > 0);
     drop(h);
     command(json!({"command":"shutdown"}));
     wait(|| ms() >= deadline);
@@ -420,7 +1784,8 @@ fn two_hosts_with_local_d1() {
     wait(|| with_app(|app| Ok(app.sync_store()?.accounts["42"].sealed.is_empty())).unwrap());
     drop(a);
     command(json!({"command":"shutdown"}));
-    let b = host(&directory.join("B"));
+    let second = Home::new();
+    let b = host(&second.0);
     wait(|| api(&b, "/api/user-sync", None)["status"] == "ready");
     let v = api(&b, "/api/user-sync", None);
     assert_eq!(v["view"]["songs"][0]["bvid"], "BV1xx411c7mD");
@@ -480,7 +1845,7 @@ fn two_hosts_with_local_d1() {
     );
     drop(b);
     command(json!({"command":"shutdown"}));
-    let b = host(&directory.join("B"));
+    let b = host(&second.0);
     assert_eq!(api(&b, "/api/user-sync", None)["status"], "disabled");
     assert_sync_denied(&b);
     drop(b);
