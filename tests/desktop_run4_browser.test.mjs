@@ -551,7 +551,9 @@ for (const kind of ['desktop', 'remote']) test(`${kind} local library search sho
   for (const expected of [['visible', 0], ['', 1]]) {
     await page.locator('#search-query').fill('一');
     await page.locator('#search-button').click();
-    await page.waitForTimeout(450);
+    // The outlines appear by a delayed animation, so a busy machine shows them later; none may appear over earlier results.
+    if (expected[0]) await page.waitForFunction(() => [...document.querySelectorAll('.search-wait')].some(node => node.checkVisibility({visibilityProperty: true})));
+    else await page.waitForTimeout(450);
     assert.deepEqual(await read(), expected, 'earlier results stay on screen instead');
     release();
     await page.waitForFunction(() => !document.getElementById('search-button').disabled);

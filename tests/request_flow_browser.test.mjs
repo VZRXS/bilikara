@@ -547,6 +547,7 @@ test('the Host history keeps an open menu and its keyboard when another song end
       expanded: row?.querySelector('.menu-toggle').getAttribute('aria-expanded'), inside: Boolean(at && at.top >= box.top - 1 && at.bottom <= box.bottom + 1),
       rows: [...document.querySelectorAll('#history-list .history-item')].map(item => `${item.querySelector('.history-title').textContent} ${item.querySelector('.history-count').textContent.match(/\d+/)}`)}; });
   await page.waitForTimeout(250);
+  await page.evaluate(() => Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)));
   const before = await look();
   assert.deepEqual(before.focus, ['Song 2', 'history-next']);
   // A new song ends, then song 3 is played again and moves up.

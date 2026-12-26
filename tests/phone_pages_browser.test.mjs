@@ -194,6 +194,7 @@ test('a song detail fits short phone windows with its picture beside the facts a
     const box = await page.evaluate(async () => {
       searchDetailController.open({bvid: 'BV17x411w7KC', title: innerWidth > innerHeight ? 'Landscape detail' : 'A title that takes two lines of a narrow window', owner_name: 'Uploader', url: 'https://www.bilibili.com/video/BV17x411w7KC'});
       await Promise.all([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 300))]);
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const card = rect('.song-detail-card'), cover = rect('.song-detail-cover'), owner = rect('.song-detail-owner'), actions = rect('.song-detail-actions'), hero = rect('.song-detail-hero');
       const {scrollHeight, clientHeight} = document.querySelector('.song-detail-hero');
@@ -212,6 +213,7 @@ test('a song detail fits short phone windows with its picture beside the facts a
     const box = await page.evaluate(async () => {
       searchDetailController.open({bvid: 'BV17x411w7KC', title: '【4K60帧】残酷な天使のテーゼ 新世纪福音战士 OP 完整版 高桥洋子 '.repeat(2) + '中日字幕', owner_name: 'An uploader with a rather long name', url: 'https://www.bilibili.com/video/BV17x411w7KC'});
       await Promise.all([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 300))]);
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const rect = selector => document.querySelector(selector).getBoundingClientRect(), hero = document.querySelector('.song-detail-hero');
       const fixed = () => ['.song-detail-title', '.song-detail-actions'].map(selector => Math.round(rect(selector).top));
       const before = fixed(), hidden = hero.scrollHeight - hero.clientHeight;
@@ -292,7 +294,10 @@ test('the rating dialog keeps its save action on short landscape phones and its 
       document.documentElement.dataset.theme = theme;
       setLanguage(language);
       openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: '【4K60帧】残酷な天使のテーゼ 新世纪福音战士 OP 完整版 高桥洋子 中日字幕 卡拉OK双音轨修复版', owner_name: 'Uploader', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
-      await Promise.all([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 350))]);
+      // The dialog grows into place from the next frame on; the sizes count from its end.
+      await document.fonts.ready;
+      for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const card = document.querySelector('.rating-card').getBoundingClientRect(), actions = document.querySelector('.rating-actions').getBoundingClientRect();
       const add = document.querySelector('[data-rating-add-up]'), range = document.createRange(), text = add.firstChild, lines = [];
       for (let index = 0; index < text.length; index += 1) {
@@ -329,6 +334,7 @@ for (const entry of ['/', '/remote']) test(`${entry}: the rating dialog keeps it
       const root = state.ratingPromptElement, rect = selector => root.querySelector(selector).getBoundingClientRect();
       root.querySelector('.rating-message').textContent = ''; // a song this client may rate has no reason to give
       await document.fonts.ready; await new Promise(resolve => setTimeout(resolve, 250));
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const card = rect('.rating-card'), song = rect('[data-rating-content]'), stars = rect('.rating-stars'), actions = rect('.rating-actions'), save = rect('[data-rating-submit]');
       return {top: card.top, bottom: innerHeight - card.bottom, stars: song.bottom - stars.bottom, apart: actions.top - song.bottom, save: card.bottom - save.bottom, right: song.right - stars.right};
     }, language);
@@ -342,6 +348,7 @@ for (const entry of ['/', '/remote']) test(`${entry}: the rating dialog keeps it
       const root = state.ratingPromptElement, rect = selector => root.querySelector(selector).getBoundingClientRect();
       root.querySelector('.rating-message').textContent = '';
       await document.fonts.ready; await new Promise(resolve => setTimeout(resolve, 250));
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const fixed = () => ['.rating-tabs', '.rating-actions'].map(selector => Math.round(rect(selector).top)), before = fixed(), under = rect('.rating-stars').bottom - rect('[data-rating-content]').bottom;
       root.querySelector('.song-detail-hero').scrollTop = 1000;
       const card = rect('.rating-card'), song = rect('[data-rating-content]'), stars = rect('.rating-stars');

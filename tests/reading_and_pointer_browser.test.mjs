@@ -339,6 +339,7 @@ for (const platform of ['android', 'ios']) test(`${platform} Host shows the whol
       document.querySelector('.rating-modal')?.remove();
       openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: '【4K60帧】残酷な天使のテーゼ 新世纪福音战士 OP 完整版 高桥洋子 中日字幕 卡拉OK双音轨修复版', owner_name: 'Uploader', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
       await Promise.all([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 350))]);
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const body = document.querySelector('.rating-body'), song = body.querySelector('[data-rating-content]');
       body.querySelector('.rating-message')?.remove(); // Why this fixture cannot be rated; it takes a line of its own.
       const rect = selector => body.querySelector(selector).getBoundingClientRect(), actions = rect('.rating-actions');
@@ -468,7 +469,7 @@ test('the mouse pointer tells usable, unavailable and busy controls apart, and s
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
       await page.mouse.move(1, 1); await page.waitForTimeout(240);
       const read = () => tab.evaluate(node => { const box = node.getBoundingClientRect(), probe = document.body.appendChild(document.createElement('i')); probe.style.color = 'var(--ink)'; const ink = getComputedStyle(probe).color; probe.remove(); return {color: getComputedStyle(node).color, ink, box: [box.x, box.y, box.width, box.height]}; });
-      const rest = await read(); await tab.hover(); await page.waitForTimeout(240); const hover = await read();
+      const rest = await read(); await tab.hover(); await page.waitForTimeout(240); await tab.evaluate(node => Promise.allSettled(node.getAnimations({subtree: true}).map(a => a.finished))); const hover = await read();
       assert.notEqual(rest.color, hover.color, `${theme}: a waiting segment answers the pointer`);
       assert.equal(hover.color, hover.ink, theme); assert.deepEqual(hover.box, rest.box, `${theme}: without moving`);
     }
@@ -556,6 +557,7 @@ test('waiting songs keep the current song\'s badge size and title inset in a nar
       document.querySelector('.app-shell').classList.remove('host-tool-sheet-closed');
       activateHostWorkspace('queue');
       await new Promise(resolve => setTimeout(resolve, 300));
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const at = (badge, title) => { const b = document.querySelector(badge).getBoundingClientRect(), t = document.querySelector(title).getBoundingClientRect(); return [b.left, b.width, b.height, t.left]; };
       return {current: at('#queue-current-progress-badge, .queue-current-progress-badge', '.queue-current-title'), waiting: at('.song-item .song-progress-badge', '.song-item .song-title')};
     });
@@ -574,6 +576,7 @@ test('compact Back keeps 8px from the selected request tab in English and Japane
     const row = await page.evaluate(async language => {
       await setLanguage(language); document.querySelector('[data-remote-request-view="search"]').click();
       await document.fonts.ready; await new Promise(resolve => setTimeout(resolve, 300));
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
       const back = document.querySelector('#remote-request-secondary-back'), range = document.createRange(); range.selectNodeContents(back.querySelector('span'));
       const tabs = [...document.querySelectorAll('#remote-request-secondary-slot [role="tab"]')].filter(n => n.getClientRects().length).map(n => n.getBoundingClientRect());
       return {gap: tabs[0].left - range.getBoundingClientRect().right, right: tabs.at(-1).right, limit: document.querySelector('#remote-request-secondary-nav').getBoundingClientRect().right};
@@ -710,6 +713,7 @@ test('evenly wrapped text leaves one-line labels on one line', {skip, timeout: 9
     setLanguage('ja');
     openGatchaFavlistModal('42', {uid: '42', public_folder_count: 1, folders: [{id: 7, title: 'KTV', media_count: 3, matches_keywords: true}]});
     await new Promise(resolve => setTimeout(resolve, 400));
+    await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished));
     const lines = ['cancel', 'confirm'].map(name => {
       const range = document.createRange(); range.selectNodeContents(document.getElementById(`gatcha-favlist-modal-${name}`));
       return new Set([...range.getClientRects()].filter(rect => rect.width).map(rect => Math.round(rect.top))).size;

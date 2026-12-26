@@ -33,6 +33,7 @@ for (const engine of [chromium, webkit]) for (const name of ['android-alpha', 'i
     assert.deepEqual({...first, details: new Set(first.details)}, {brand: true, status: true, details: new Set([false]), scrolls: false, wide: false});
     // Too long, or a script that never ran: the guidance comes by itself.
     await quiet.waitForFunction(() => getComputedStyle(document.querySelector('.startup-brand')).visibility === 'hidden', null, {timeout: 8000});
+    await quiet.evaluate(() => Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)));
     assert.ok((await details(quiet)).every(Boolean), JSON.stringify(await view(quiet)));
     // No shell answers here, which the page reports as a failed start at once.
     const failed = await open(true);

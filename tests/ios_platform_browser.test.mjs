@@ -53,6 +53,8 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
     assert.equal(await page.locator('vite-error-overlay,nextjs-portal,webpack-dev-server-client-overlay').count(), 0);
     await page.evaluate(() => {
       state.eventSource?.close();
+      // The answer to an earlier request would put the Host's own login state back.
+      acceptHostStateSnapshot = () => false;
       window.loginRefreshes = 0;
       pollHostState = async options => {
         if (options?.replace) loginRefreshes++;

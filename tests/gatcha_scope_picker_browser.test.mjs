@@ -79,6 +79,9 @@ async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop'
       const tabs = document.querySelector('[data-gatcha-scope-tabs]');
       return tabs && !tabs.hidden && !tabs.querySelector('button').disabled;
     });
+    // The dialog starts to grow into place on the next frame; a size taken before the end is a smaller one.
+    await page.evaluate(async () => { for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame);
+      await Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)); });
   };
   await openSettings();
   return {page, saves, openSettings, holdSaves: () => { let release; saveGate = new Promise(r => { release = r; }); return release; },
