@@ -11,6 +11,8 @@ use super::theme::{
 };
 use super::{Card, Labels, Rect, screen::Count};
 use crate::experimental_libav::live_audio::composite::Panel;
+use crate::qr_image::encode_qr;
+use qrcode::QrCode;
 
 /// CSS pixels of the reference viewport's height.
 const VIEWPORT: f32 = 720.;
@@ -194,6 +196,7 @@ pub(super) enum Piece {
     Feedback(Feedback),
     Status(Status),
     Alert(Alert),
+    Invite(Invite),
 }
 impl Piece {
     pub fn of(fonts: &mut Fonts, card: &Card, labels: &Labels, theme: Theme, at: Scale) -> Self {
@@ -201,7 +204,11 @@ impl Piece {
         let wide = at.width - at.px(56.);
         match card {
             Card::Next { .. } => unreachable!("the up-next screen has its own time"),
-            Card::Empty => {
+            Card::Empty { address } => {
+                let code = address.as_deref().and_then(|url| encode_qr(url).ok());
+                if let (Some(url), Some(code)) = (address, code) {
+                    return Self::Invite(Invite::new(fonts, url, &code, labels, at));
+                }
                 let style = Style::new(at.vw(17., 2.2, 28.), 700);
                 let text = Text::fit(fonts, &labels.empty, style, wide, 3);
                 status(vec![(text, STAGE_INK)], None)
@@ -236,6 +243,7 @@ impl Piece {
             Self::Feedback(piece) => piece.card,
             Self::Status(piece) => piece.area,
             Self::Alert(piece) => piece.card,
+            Self::Invite(piece) => piece.area,
         }
     }
     /// The CSS `backdrop-filter` of a floating surface.
@@ -243,7 +251,7 @@ impl Piece {
         let (at, bounds, corner, [sigma, saturation]) = match self {
             Self::Toast(p) => (p.at, p.card, p.radius(), TOAST_FILTER),
             Self::Feedback(p) => (p.at, p.card, p.at.px(CARD_RADIUS), SURFACE_FILTER),
-            Self::Status(_) | Self::Alert(_) => return None,
+            Self::Status(_) | Self::Alert(_) | Self::Invite(_) => return None,
         };
         Some(Panel {
             bounds,
@@ -260,6 +268,7 @@ impl Piece {
             Self::Feedback(piece) => piece.draw(fonts, canvas),
             Self::Status(piece) => piece.draw(fonts, canvas),
             Self::Alert(piece) => piece.draw(fonts, canvas),
+            Self::Invite(piece) => piece.draw(fonts, canvas),
         }
     }
 }
@@ -508,6 +517,103 @@ impl Status {
                 let bar = snap([bar[0], top, filled, height]);
                 canvas.rounded(bar, bar[2].min(bar[3]) / 2., self.palette.accent);
             }
+        }
+    }
+}
+
+/// `.presentation-idle-invite`: the Remote's QR and what to do with it.
+/// On this dark stage a camera finds the code by the light margin around it:
+/// the four modules of the standard.
+const QUIET: usize = 4;
+pub(super) struct Invite {
+    at: Scale,
+    /// The white square with its margin.
+    pub code: [f32; 4],
+    /// SVG path data with one unit per module.
+    dark: String,
+    modules: f32,
+    pub lines: Vec<(Text, Color, f32)>,
+    left: f32,
+    area: [f32; 4],
+}
+impl Invite {
+    fn new(fonts: &mut Fonts, url: &str, qr: &QrCode, labels: &Labels, at: Scale) -> Self {
+        let modules = qr.width() + 2 * QUIET;
+        // Whole pixels per module, or its edges blur.
+        let module = (at.vh(150., 38., 520.) / modules as f32).floor().max(1.);
+        let side = module * modules as f32;
+        let (columns, rows) = (at.vw(20., 3., 56.), at.vh(8., 1.4, 16.));
+        let wide = at.width * 0.44;
+        let size = at.vw(24., 3.4, 64.);
+        let title = Style::new(size, 700).line(size * 1.25);
+        let size = at.vw(17., 2.2, 42.);
+        let text = Style::new(size, 700).line(size * 1.4);
+        const INK: Color = Color([255, 255, 255], 1.);
+        let mut below = 0.;
+        let lines: Vec<_> = [
+            (labels.invite.as_str(), title, INK, 2),
+            (labels.invite_hint.as_str(), text, STAGE_INK, 3),
+            (url, text, INK, 2),
+        ]
+        .map(|(value, style, ink, lines)| {
+            let line = Text::fit(fonts, value, style, wide, lines);
+            let top = below;
+            below += line.height + rows;
+            (line, ink, top)
+        })
+        .into();
+        let text_height = below - rows;
+        let text_width = lines.iter().map(|(line, ..)| line.width).fold(0., f32::max);
+        let width = side + columns + text_width;
+        let x = ((at.width - width) / 2.).round();
+        let code = [x, ((at.height - side) / 2.).round(), side, side];
+        // One subpath for every dark run of a row.
+        let mut dark = String::new();
+        for y in 0..qr.width() {
+            let mut x = 0;
+            while x < qr.width() {
+                let run = (x..qr.width())
+                    .take_while(|x| qr[(*x, y)] == qrcode::Color::Dark)
+                    .count();
+                if run > 0 {
+                    dark += &format!("M{x} {y}h{run}v1h-{run}z");
+                }
+                x += run + 1;
+            }
+        }
+        let middle = at.height / 2.;
+        let lines = lines
+            .into_iter()
+            .map(|(line, ink, top)| (line, ink, middle - text_height / 2. + top))
+            .collect();
+        let (high, margin) = (side.max(text_height), at.px(8.));
+        let area = [
+            x - margin,
+            middle - high / 2. - margin,
+            width + 2. * margin,
+            high + 2. * margin,
+        ];
+        Self {
+            at,
+            code,
+            dark,
+            modules: qr.width() as f32,
+            lines,
+            left: x + side + columns,
+            area,
+        }
+    }
+    fn draw(&self, fonts: &mut Fonts, canvas: &mut Canvas) {
+        let corner = self.at.px(TOAST_RADIUS);
+        canvas.rounded(self.code, corner, Color([255, 255, 255], 1.));
+        let [x, y, side, _] = self.code;
+        let module = side / (self.modules + 2. * QUIET as f32);
+        let margin = module * QUIET as f32;
+        let at = [x + margin, y + margin, module * self.modules];
+        canvas.path(&self.dark, self.modules, at, None, Color([0, 0, 0], 1.));
+        for (line, ink, top) in &self.lines {
+            let width = self.at.width - self.left;
+            line.draw(fonts, canvas, [self.left, *top, width], 0., *ink);
         }
     }
 }
@@ -847,7 +953,7 @@ impl Backdrop {
     pub fn of(card: &Card, theme: Theme) -> Option<Self> {
         match card {
             Card::Next { .. } => Some(Self::UpNext(theme)),
-            Card::Empty | Card::Status { .. } => Some(Self::Stage),
+            Card::Empty { .. } | Card::Status { .. } => Some(Self::Stage),
             // The video that failed leaves its frame black.
             Card::Broken => None,
         }

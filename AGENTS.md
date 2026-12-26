@@ -1012,6 +1012,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The idle stage shows the local QR code with its full link, only without a current song and with an empty
   queue. Its button opens the one phone access menu; never build a second code or controller. While a song
   is cached the compact status stays instead.
+- The idle audience window and the idle TV picture show the same code and address. Rust takes the address from
+  its own access state, never from the page, and neither shows the password of a public room.
 - The note about the mobile app stands only in the full phone access menu, as plain text with its own help
   button, last in the column beside the code.
 - The help of the public section also explains the lifetime, because a button beside that field would share
@@ -1020,7 +1022,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   the panel.
 - Compact cards and the Remote's own cards leave out scan hints and help; local links always show the whole
   address with its protocol.
-- All QR cards have one white frame; do not draw another one in the SVG.
+- All QR cards have one white frame; do not draw another one in the SVG. The idle screens keep the code's own
+  light margin instead.
 - The count means connected Remotes: several tabs of one phone are one, Host and audience are none. The full
   menu says it in words, at the right edge of its row; compact cards show an icon and the number at the
   right edge of their column.

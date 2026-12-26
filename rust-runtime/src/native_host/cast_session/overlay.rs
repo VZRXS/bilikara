@@ -105,6 +105,9 @@ pub(crate) struct Labels {
     pub countdown: String,
     pub untitled: String,
     pub empty: String,
+    /// Beside the Remote's QR while nobody requested a song.
+    pub invite: String,
+    pub invite_hint: String,
     pub broken: String,
     /// Until the page's own text about a song arrives.
     pub pending: String,
@@ -121,6 +124,8 @@ impl Default for Labels {
             countdown: "{n}s".into(),
             untitled: "未命名歌曲".into(),
             empty: "暂无歌曲".into(),
+            invite: "扫码点歌".into(),
+            invite_hint: "手机连上同一个 Wi-Fi，歌会在这里播放。".into(),
             broken: "视频画面加载失败。".into(),
             pending: "待缓存".into(),
             caching: "缓存中".into(),
@@ -128,7 +133,7 @@ impl Default for Labels {
         }
     }
 }
-const LABEL_KEYS: [&str; 11] = [
+const LABEL_KEYS: [&str; 13] = [
     "next",
     "later",
     "later_empty",
@@ -136,6 +141,8 @@ const LABEL_KEYS: [&str; 11] = [
     "countdown",
     "untitled",
     "empty",
+    "invite",
+    "invite_hint",
     "broken",
     "pending",
     "caching",
@@ -154,8 +161,9 @@ pub(crate) enum Card {
         later: Vec<Song>,
         songs: usize,
     },
-    /// Nobody requested a song.
-    Empty,
+    /// Nobody requested a song: how to, with the Remote's `address` on this
+    /// network.
+    Empty { address: Option<String> },
     /// The current song is not cached. The page's own `detail` takes over
     /// once it names this `item`.
     Status {
@@ -241,8 +249,8 @@ impl Model {
                     .ok_or_else(|| ApiError::invalid("Invalid cast overlay labels"))?;
                 let mut labels = Labels::default();
                 for (key, _) in entries {
-                    // One of them is a whole sentence.
-                    let long = key == "later_empty";
+                    // Two of them are whole sentences.
+                    let long = matches!(key.as_str(), "later_empty" | "invite_hint");
                     let text = bounded(value, key, if long { 80 } else { 40 })?;
                     *match key.as_str() {
                         "next" => &mut labels.next,
@@ -252,6 +260,8 @@ impl Model {
                         "countdown" => &mut labels.countdown,
                         "untitled" => &mut labels.untitled,
                         "empty" => &mut labels.empty,
+                        "invite" => &mut labels.invite,
+                        "invite_hint" => &mut labels.invite_hint,
                         "broken" => &mut labels.broken,
                         "pending" => &mut labels.pending,
                         "caching" => &mut labels.caching,
@@ -1551,7 +1561,7 @@ mod tests {
                 802,
                 None,
                 vec![entry("延迟", "-150 ms", 2000)],
-                Some(Card::Empty),
+                Some(Card::Empty { address: None }),
             ),
             (803, None, vec![], None),
         ];
@@ -2153,6 +2163,60 @@ mod tests {
         assert_eq!(stream.got[moving + 1..], [(true, whole)], "no motion");
     }
 
+    /// Read off the picture by a decoder, in every language and size.
+    #[test]
+    fn the_idle_stage_shows_a_code_that_opens_the_remote() {
+        let translations: Value =
+            serde_json::from_str(include_str!("../../../../static/i18n.json")).unwrap();
+        for size in [(1280, 720), (1920, 1080), (960, 720)] {
+            for language in ["zh", "en", "ja"] {
+                let words = &translations["languages"][language];
+                let word = |key: &str| words[key].as_str().unwrap().to_owned();
+                let labels = Labels {
+                    invite: word("player.idleInviteTitle"),
+                    invite_hint: word("player.idleInviteHint"),
+                    ..Labels::default()
+                };
+                let url = "http://192.168.100.200:65535/remote";
+                let card = Card::Empty {
+                    address: Some(url.into()),
+                };
+                let what = format!("{language} {size:?}");
+                let hub = Arc::new(Hub::default());
+                hub.set(Model {
+                    labels: Some(labels.clone()),
+                    ..Model::default()
+                });
+                let view =
+                    View::with_clock(hub, Arc::new(|_| None), size.0, size.1, Box::new(|| 0));
+                view.begin_segment(Some(card.clone()), None);
+                let picture = view.refresh(0).unwrap().unwrap().1;
+                let luma = picture.chunks_exact(4).map(|pixel| pixel[1]).collect();
+                let read = rxing::helpers::detect_multiple_in_luma_with_hints(
+                    luma,
+                    size.0,
+                    size.1,
+                    &mut Default::default(),
+                )
+                .unwrap_or_default();
+                let read: Vec<_> = read.iter().map(|code| code.getText()).collect();
+                assert_eq!(read, [url], "{what}");
+                let mut fonts = fonts(&(Arc::new(|_: &str| None) as AssetSource))
+                    .unwrap()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let at = Scale::of(size);
+                let piece = Piece::of(&mut fonts, &card, &labels, Theme::Dark, at);
+                let [x, y, w, h] = piece.area();
+                assert!(x >= 0. && y >= 0. && x + w <= size.0 as f32 && y + h <= size.1 as f32);
+                let Piece::Invite(invite) = piece else {
+                    panic!("an address invites");
+                };
+                assert!(invite.lines.iter().all(|(line, ..)| !line.cut), "{what}");
+            }
+        }
+    }
+
     #[test]
     fn the_up_next_screen_keeps_words_whole_and_shows_only_whole_rows() {
         let translations: Value =
@@ -2523,13 +2587,14 @@ mod tests {
 
         // The empty and cache screens spell their colors out for every theme.
         let status = &page["status"];
-        let css = |Color(rgb, alpha): Color| {
+        let rgba = |Color(rgb, alpha): Color| {
             let [r, g, b] = rgb;
             match alpha {
                 1. => format!("rgb({r}, {g}, {b})"),
                 _ => format!("rgba({r}, {g}, {b}, {alpha})"),
             }
         };
+        let css = rgba;
         let [center, edge] = theme::STAGE.map(|rgb| css(Color(rgb, 1.)));
         let background = format!("radial-gradient(circle, {center}, {edge} 72%)");
         for (key, ours) in [
@@ -2597,6 +2662,31 @@ mod tests {
         kind(&alert.text, &page["status"]["alert_text"], "alert text");
         let css = &page["lengths"]["toast"];
         kind(&toast.label, &css["label"], "toast label");
+        // Its modules are whole pixels, so the code may be a little smaller.
+        let card = Card::Empty {
+            address: Some("http://192.0.2.7:8080/remote".into()),
+        };
+        let piece = Piece::of(&mut fonts, &card, &Labels::default(), Theme::Light, at);
+        let Piece::Invite(invite) = piece else {
+            panic!("an address invites");
+        };
+        let idle = &page["invite"];
+        let (ours, theirs) = (invite.code[2], number(&idle["code"]));
+        assert!(ours <= theirs && ours > theirs * 0.86, "{ours} {theirs}");
+        assert_eq!(idle["margin"], 11);
+        assert_eq!(idle["wide"], 0.44);
+        assert_eq!(idle["radius"], format!("{}px", stage::TOAST_RADIUS));
+        let labels = Labels::default();
+        let words = json!([
+            labels.invite,
+            labels.invite_hint,
+            "http://192.0.2.7:8080/remote"
+        ]);
+        assert_eq!(idle["words"], words);
+        for ((line, ink, _), key) in invite.lines.iter().zip(["title", "hint", "url"]) {
+            kind(line, &idle[key], key);
+            assert_eq!(idle["inks"][key], rgba(*ink), "{key}");
+        }
         let long = "很长的标题".repeat(40);
         let long = stage::Toast::new(&mut fonts, "新点歌", &long, Theme::Light, at);
         let limit: f32 = (css["max_width"].as_str().unwrap().trim_end_matches("px"))
@@ -2719,7 +2809,9 @@ mod tests {
                         songs: number(&card["total"]) as usize,
                     })
                 }
-                Some("empty") => Some(Card::Empty),
+                Some("empty") => Some(Card::Empty {
+                    address: card["address"].as_str().map(str::to_owned),
+                }),
                 Some("status") => Some(Card::Status {
                     item: text(&card["item"]),
                     title: text(&card["title"]),

@@ -69,6 +69,7 @@ for (const engine of [chromium, webkit]) {
                 event: { listen: async (name, callback) => { listeners.set(name, callback); return () => listeners.delete(name); } },
               };
               window.emitMaster = payload => listeners.get('bilikara-presentation-output-state')({ payload });
+              window.emitSession = payload => listeners.get('bilikara-presentation-state')({ payload });
             }
           }, { session, native });
           await page.goto(origin + '/controller.html?presentationGeneration=42');
@@ -79,11 +80,11 @@ for (const engine of [chromium, webkit]) {
           await page.addScriptTag({ url: '/qr-decoder.js' });
 
           let sequence = 0;
-          const send = async (access, remoteMenuVisible = false, internetRemote) => page.evaluate(({ access, sequence, remoteMenuVisible, internetRemote }) => {
+          const send = async (access, remoteMenuVisible = false, internetRemote, language = 'en') => page.evaluate(({ access, sequence, remoteMenuVisible, internetRemote, language }) => {
             window.emitMaster(BilikaraPresentationSync.makeEnvelope('master-state', {
-              scene: { generation: 42 }, clock: {}, language: 'en', remoteAccess: access, remoteMenuVisible, internetRemote,
+              scene: { generation: 42 }, clock: {}, language, remoteAccess: access, remoteMenuVisible, internetRemote,
             }, { senderId: 'fixture-host', sequence, sentAt: Date.now() }));
-          }, { access, sequence: ++sequence, remoteMenuVisible, internetRemote });
+          }, { access, sequence: ++sequence, remoteMenuVisible, internetRemote, language });
           const imgSelector = '#controller-remote-qr-image';
           const qr = page.locator(imgSelector);
           const exit = page.locator('#controller-exit');
@@ -131,8 +132,24 @@ for (const engine of [chromium, webkit]) {
           await page.waitForFunction(src => document.querySelector('#controller-remote-qr-image').getAttribute('src') === src, hostSvg);
           assert.equal(await decode(), replacement);
 
+          // The idle screen offers the same code and address, and takes them back with the address.
+          const invitation = () => page.evaluate(() => {
+            const invite = document.querySelector('#controller-idle-invite');
+            return [invite.hidden, invite.querySelector('#controller-idle-qr').getAttribute('src'), invite.querySelector('#controller-idle-url').textContent];
+          });
+          assert.deepEqual(await invitation(), [false, hostSvg, 'http://192.168.40.12:18080/remote']);
+          // It follows the language while a song keeps it out of the document.
+          const idle = await page.evaluateHandle(() => { const node = document.querySelector('#controller-empty'); node.remove(); return node; });
+          const words = () => idle.evaluate(node => [...node.querySelectorAll('[data-i18n]')].map(n => [n.dataset.i18n, n.textContent]));
+          await send({ preferred_url: replacement, qr_image: hostSvg }, false, undefined, 'ja');
+          for (const [key, text] of await words()) assert.equal(text, languages.ja[key], key);
+          await send({ preferred_url: replacement, qr_image: hostSvg });
+          for (const [key, text] of await words()) assert.equal(text, languages.en[key], key);
+          await idle.evaluate(node => document.querySelector('#controller-stage-frame').prepend(node));
+
           await send({});
           await page.waitForFunction(() => !document.querySelector('#controller-remote-url-link').hasAttribute('href'));
+          assert.equal((await invitation())[0], true, 'no address, no invitation');
           await staleLoad.evaluate(callback => callback());
           await staleLoad.dispose();
           assert.equal(await qr.getAttribute('src'), null);
@@ -144,6 +161,11 @@ for (const engine of [chromium, webkit]) {
             room.push(await page.locator('#controller-internet-remote-qr-placeholder').evaluate(node => node.classList.contains('hidden') ? '' : node.textContent));
           }
           assert.deepEqual(room, [languages.en['remote.qrLoading'], languages.en['remote.qrFailed'], ''], 'a room whose code cannot be drawn says so');
+          // A window that has given up its screen no longer invites anyone.
+          await send({ preferred_url: replacement, qr_image: hostSvg });
+          await page.waitForFunction(() => !document.querySelector('#controller-idle-invite').hidden);
+          await page.evaluate(() => { window.emitSession?.({ mode: 'unknown' }); });
+          if (!native) assert.equal((await invitation())[0], true, 'an unusable window takes the code back');
           assert.deepEqual(external, []);
           assert.deepEqual(pageErrors, []);
         } finally {

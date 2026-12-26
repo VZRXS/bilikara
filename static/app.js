@@ -1179,9 +1179,10 @@ function publishCastOverlay() {
     labels: Object.fromEntries(Object.entries({
       next: t("player.upNext"), later: t("player.followingQueue"), later_empty: t("player.followingQueueEmpty"),
       total: t("player.totalSongs"), countdown: "{n}s",
-      untitled: t("player.untitledSong"), empty: t("controller.noSong"), broken: t("controller.outputVideoFailed"),
+      untitled: t("player.untitledSong"), empty: t("controller.noSong"),
+      invite: t("player.idleInviteTitle"), invite_hint: t("player.idleInviteHint"), broken: t("controller.outputVideoFailed"),
       pending: t("status.pendingCache"), caching: t("status.caching"), cache_failed: t("cache.failed"),
-    }).map(([key, label]) => [key, castOverlayText(label, key === "later_empty" ? 80 : 40)])),
+    }).map(([key, label]) => [key, castOverlayText(label, ["later_empty", "invite_hint"].includes(key) ? 80 : 40)])),
     language: state.language,
     theme: state.theme,
     motion: !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
@@ -13735,8 +13736,10 @@ function hostCacheDetailTextForItem(item) {
       || localizedCacheMessageLines(item.cache_message, item.cache_status)
       || t("status.caching");
   }
-  return localizedCacheMessageLines(item.cache_message, item.cache_status)
-    || (item.cache_status === "failed" ? t("cache.failed") : t("status.pendingCache"));
+  const reason = localizedCacheMessageLines(item.cache_message, item.cache_status);
+  if (item.cache_status === "failed") return reason || t("cache.failed");
+  // A plain wait tells the room what comes next.
+  return !reason || reason === t("status.pendingCache") ? t("cache.nextStep") : reason;
 }
 
 function queueCurrentCacheDetailForItem(item, currentState) {

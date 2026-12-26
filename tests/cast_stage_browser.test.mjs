@@ -50,6 +50,7 @@ async function audience(browser) {
       scene: {generation: 42, language: 'zh', ...scene, overlay: scene.overlay
         && {...scene.overlay, deadline: Date.now() + 60_000, durationMs: 60_000}},
       clock: {}, language: 'zh', incomingRequest: later(extra.toast) || null,
+      remoteAccess: extra.remoteAccess,
       actionFeedback: feedback.length ? {...feedback.at(-1), entries: feedback} : null,
     }, {senderId: 'host', sequence, sentAt: Date.now()}));
   }, {scene, extra, sequence: ++sequence});
@@ -205,6 +206,16 @@ function status() {
     bar: box('.presentation-download-status progress'), empty: type('.presentation-output-empty p'), empty_ink: css('.presentation-output-empty p').color,
     empty_background: css('.presentation-output-empty').backgroundImage};
 }
+/** Nothing to play: the Remote's QR beside what to do with it. */
+function invite() {
+  const css = selector => getComputedStyle(document.querySelector(`.presentation-idle-invite ${selector}`));
+  const type = selector => { const s = css(selector); return [Math.round(parseFloat(s.fontSize) * 1000) / 1000, Number(s.fontWeight), Math.round(parseFloat(s.lineHeight) * 1000) / 1000]; };
+  const code = css('.presentation-idle-qr'), image = css('.presentation-idle-qr > img');
+  return {code: parseFloat(code.width), margin: Math.round((1 - parseFloat(image.width) / parseFloat(code.width)) * 50), radius: code.borderRadius,
+    wide: Math.round(parseFloat(css('> div').maxWidth) / innerWidth * 100) / 100, gaps: [getComputedStyle(document.querySelector('.presentation-idle-invite')).columnGap, css('> div').rowGap].map(v => Math.round(parseFloat(v) * 100) / 100),
+    title: type('strong'), hint: type('span:not(.presentation-idle-qr)'), url: type('b'), inks: {title: css('strong').color, hint: css('div > span').color, url: css('b').color},
+    words: [...document.querySelectorAll('.presentation-idle-invite div > *')].map(node => node.textContent)};
+}
 function alert() {
   const node = document.querySelector('.presentation-output-error'), s = getComputedStyle(node), box = node.getBoundingClientRect();
   const width = parseFloat(s.lineHeight);
@@ -222,7 +233,7 @@ function contrast(a, b) {
 async function pageStage(browser) {
   const page = await audience(browser);
   const row = (title, cacheStatus) => ({title, requester: 'A', duration: '4:21', cacheStatus});
-  const result = {viewport, themes: {}, tokens: {}, lengths: null, status: null};
+  const result = {viewport, themes: {}, tokens: {}, lengths: null, status: null, invite: null};
   for (const theme of ['light', 'dark', 'blue']) {
     await page.send({theme, currentItemIdentity: 'song', overlay: {visible: true, heading: '即将播放', ...row('曲', 'ready'), queueHeading: '后续',
       rows: [row('一', 'pending'), row('二', 'ready'), row('三', 'failed'), row('四', ''), row('五', '')], totalText: '共 5 首'}},
@@ -245,6 +256,9 @@ async function pageStage(browser) {
     displayMetadata: {cacheStatus: 'downloading', cacheDetail: '缓存中 42%', cacheProgress: 42}});
   await page.waitForFunction(() => document.querySelector('.presentation-download-status:not([hidden])'));
   result.status = await page.evaluate(status);
+  await page.send({theme: 'light'}, {remoteAccess: {preferred_url: 'http://192.0.2.7:8080/remote'}});
+  await page.waitForFunction(() => document.querySelector('.presentation-idle-invite')?.checkVisibility());
+  result.invite = await page.evaluate(invite);
   // A video that cannot be loaded: its frame stays black under one line.
   await page.send({theme: 'light', currentItemIdentity: 'song', title: '曲', videoUrl: `${origin}/broken.mp4`});
   await page.waitForFunction(() => document.querySelector('.presentation-output-error:not(.hidden)'));

@@ -20,6 +20,14 @@
     <div class="presentation-output-frame" id="controller-stage-frame">
       <div class="presentation-output-empty" id="controller-empty">
         <p id="controller-status" role="status" aria-live="polite" data-i18n="controller.connecting">正在连接 Host…</p>
+        <div class="presentation-idle-invite" id="controller-idle-invite" hidden>
+          <span class="presentation-idle-qr"><img id="controller-idle-qr" alt="手机访问二维码" data-i18n-alt="remote.qrAlt"></span>
+          <div>
+            <strong data-i18n="player.idleInviteTitle">扫码点歌</strong>
+            <span data-i18n="player.idleInviteHint">手机连上同一个 Wi-Fi，歌会在这里播放。</span>
+            <b id="controller-idle-url"></b>
+          </div>
+        </div>
       </div>
     </div>
     <div class="fullscreen-request-toast hidden" id="controller-request-toast" aria-live="polite"></div>

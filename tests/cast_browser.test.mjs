@@ -848,7 +848,8 @@ test('the cast overlay carries the page\'s own up-next words, operation, languag
     // Complete sentences and placeholders reach the television unshortened.
     assert.deepEqual(body.labels,{next:words['player.upNext'],later:words['player.followingQueue'],later_empty:words['player.followingQueueEmpty'],
       total:words['player.totalSongs'],countdown:'{n}s',untitled:words['player.untitledSong'],
-      empty:words['controller.noSong'],broken:words['controller.outputVideoFailed'],pending:words['status.pendingCache'],
+      empty:words['controller.noSong'],invite:words['player.idleInviteTitle'],invite_hint:words['player.idleInviteHint'],
+      broken:words['controller.outputVideoFailed'],pending:words['status.pendingCache'],
       caching:words['status.caching'],cache_failed:words['cache.failed']});
     assert.equal(body.status,null,'no song, nothing to say about its cache');
     assert.match(body.labels.total,/\{count\}/);

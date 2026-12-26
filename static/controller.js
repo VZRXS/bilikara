@@ -108,15 +108,18 @@
       || state.translationCatalog.zh
       || {};
     document.documentElement.lang = nextLanguage === "zh" ? "zh-CN" : nextLanguage;
-    document.querySelectorAll("[data-i18n]").forEach((element) => {
+    // The idle screen is out of the document while a song plays.
+    const all = (selector) => [...document.querySelectorAll(selector),
+      ...(elements.empty.isConnected ? [] : elements.empty.querySelectorAll(selector))];
+    all("[data-i18n]").forEach((element) => {
       const translated = state.translations[element.dataset.i18n];
       if (translated) element.textContent = translated;
     });
-    document.querySelectorAll("[data-i18n-aria-label]").forEach((element) => {
+    all("[data-i18n-aria-label]").forEach((element) => {
       const translated = state.translations[element.dataset.i18nAriaLabel];
       if (translated) element.setAttribute("aria-label", translated);
     });
-    document.querySelectorAll("[data-i18n-alt]").forEach((element) => {
+    all("[data-i18n-alt]").forEach((element) => {
       const translated = state.translations[element.dataset.i18nAlt];
       if (translated) element.setAttribute("alt", translated);
     });
@@ -229,12 +232,14 @@
       if (state.localQrSource !== source) return;
       elements.remoteQrImage.classList.remove("hidden");
       elements.remoteQrPlaceholder.classList.add("hidden");
+      renderIdleInvite();
     };
     elements.remoteQrImage.onerror = () => {
       if (state.localQrSource !== source) return;
       elements.remoteQrImage.classList.add("hidden");
       elements.remoteQrPlaceholder.textContent = t("remote.qrImageFailed");
       elements.remoteQrPlaceholder.classList.remove("hidden");
+      renderIdleInvite();
     };
     elements.remoteQrImage.src = qrUrl;
   }
@@ -284,6 +289,20 @@
       elements.internetRemoteQrPlaceholder.classList.remove("hidden");
     };
     elements.internetRemoteQrImage.src = qrImage;
+  }
+
+  // Nothing to play: the largest screen in the room asks for the next song.
+  function renderIdleInvite() {
+    const invite = elements.empty.querySelector("#controller-idle-invite");
+    const source = elements.remoteQrImage.getAttribute("src");
+    const idle = elements.status?.dataset.i18n === "controller.noSong"
+      && Boolean(source) && !elements.remoteQrImage.classList.contains("hidden");
+    invite.hidden = !idle;
+    elements.empty.classList.toggle("is-inviting", idle);
+    if (!idle) return;
+    const image = invite.querySelector("#controller-idle-qr");
+    if (image.getAttribute("src") !== source) image.src = source;
+    invite.querySelector("#controller-idle-url").textContent = elements.remoteUrlLink.textContent;
   }
 
   function setRemoteQrPinned(pinned) {
@@ -342,6 +361,7 @@
       elements.status.dataset.i18n = "controller.unavailable";
       elements.status.textContent = elements.unavailable.textContent;
     }
+    renderIdleInvite();
     if (message) setError(message, key);
   }
 
@@ -377,6 +397,7 @@
         : "controller.statusActivating";
       elements.status.textContent = t(elements.status.dataset.i18n);
     }
+    renderIdleInvite();
   }
 
   function applySession(candidate) {
@@ -478,6 +499,7 @@
       elements.status.dataset.i18n = key;
       elements.status.textContent = t(key);
     }
+    renderIdleInvite();
     preserveOverlayAndReplace(elements.empty);
     state.video = null;
   }
@@ -796,6 +818,8 @@
     if (remoteAccessKey !== state.remoteAccessKey) {
       state.remoteAccessKey = remoteAccessKey;
       renderRemoteAccess(candidate.payload?.remoteAccess);
+      // An address that went away or changed takes its invitation with it.
+      renderIdleInvite();
     }
     const internetRemoteKey = JSON.stringify([language, candidate.payload?.internetRemote]);
     if (internetRemoteKey !== state.internetRemoteKey) {
