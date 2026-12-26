@@ -775,7 +775,7 @@ assert.deepEqual(res["enAction"], "Continue previous session");
 assert.deepEqual(res["jaAction"], "前回のセッションを続ける");
 assert.deepEqual(res["autoRestore"]["mode"], "auto_restored");
 assert.deepEqual(res["autoRestore"]["action"], "清空备份");
-assert.deepEqual(res["autoRestore"]["text"], "已自动恢复上次歌单，共 3 首。");
+assert.deepEqual(res["autoRestore"]["text"], "已恢复上次的点歌列表，共 3 首。");
 },
 async test_previous_session_action_prevents_duplicate_click_and_restores_state() {
 let res;

@@ -533,7 +533,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote catalog load
   const artist=page.locator('#remote-discover-artist-panel');
   await atRest(page);await artist.locator('[data-letter="Y"]').click();
   await page.waitForFunction(()=>state.d1BrowseModes.artist.loading);
-  assert.match(await artist.locator('[data-d1-browse-tags]').innerText(),/正在读取浏览索引/);
+  assert.match(await artist.locator('[data-d1-browse-tags]').innerText(),/正在读取列表/);
   assert.equal(await artist.locator('[data-d1-browse-back]').isEnabled(),true);
   await artist.locator('[data-d1-browse-back]').click();
   await reply(1,{...empty,tags:[{tag:'Late artist',count:1}]});

@@ -147,7 +147,7 @@ return JSON.parse(completed.stdout);
 async test_pre_ready_tauri_html_keeps_loading_then_valid_state_initializes() {
 let result;
 result = (await this.run_state_sequence([{["url"]: "http://tauri.localhost/api/state", ["status"]: 200, ["contentType"]: "text/html; charset=utf-8", ["jsonError"]: "Unexpected token '<'"}, {["url"]: "http://127.0.0.1:43123/api/state", ["status"]: 200, ["contentType"]: "application/json; charset=utf-8", ["payload"]: {["ok"]: true, ["data"]: {["state_revision"]: 1, ["revision"]: 1, ["playback_generation"]: 1, ["playback_program"]: null, ["current_item"]: null, ["playlist"]: []}}}]));
-assert.deepEqual(result["firstError"], {["message"]: "Backend returned a non-JSON response", ["kind"]: "non_json_response", ["status"]: 200, ["contentType"]: "text/html; charset=utf-8", ["backendNotReady"]: true});
+assert.deepEqual(result["firstError"], {["message"]: "The reply could not be read. Try again.", ["kind"]: "non_json_response", ["status"]: 200, ["contentType"]: "text/html; charset=utf-8", ["backendNotReady"]: true});
 assert.equal(result["afterFirst"]["data"], null);
 assert.ok(!hasContent(result["afterFirst"]["ready"]));
 assert.deepEqual(result["afterFirst"]["messages"], []);
@@ -169,7 +169,7 @@ assert.ok(hasContent(result["afterFirst"]["ready"]));
 assert.deepEqual(result["secondError"]["kind"], "non_json_response");
 assert.deepEqual(result["remoteAccessFailure"], {["kind"]: "http", ["status"]: 502});
 assert.ok(!hasContent(result["secondError"]["backendNotReady"]));
-assert.deepEqual(result["messages"], [{["message"]: "Backend returned a non-JSON response", ["isError"]: true}]);
+assert.deepEqual(result["messages"], [{["message"]: "The reply could not be read. Try again.", ["isError"]: true}]);
 assert.ok(!contains("Unexpected token", result["messages"][0]["message"]));
 assert.ok(!contains("DOCTYPE", result["messages"][0]["message"]));
 assert.deepEqual(result["jsonCalls"], 1);

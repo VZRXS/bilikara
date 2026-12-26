@@ -135,7 +135,7 @@
     if (window.isSecureContext === false || !window.crypto?.subtle) {
       return tr("internetRemote.insecureContext", "当前页面不能使用建房所需的加密功能。请在这台电脑上通过 127.0.0.1 或 localhost 打开 Host 后重试。");
     }
-    return state.available ? "" : tr("internetRemote.unavailable", "当前浏览器不支持 WebRTC");
+    return state.available ? "" : tr("internetRemote.unavailable", "当前浏览器不支持公网房间");
   }
 
   function publishInternetRemoteDisplay() {
@@ -198,7 +198,7 @@
     elements.publicMeta.textContent = creationProblem && state.available
       ? tr("internetRemote.environmentUnavailable", "当前页面无法建房")
       : !state.available
-      ? tr("internetRemote.unavailableShort", "WebRTC 不可用")
+      ? tr("internetRemote.unavailableShort", "浏览器不支持")
       : state.busy
       ? roomBusyLabel()
       : state.expired
@@ -253,7 +253,7 @@
       elements.qr.removeAttribute("src");
       elements.qrPlaceholder.textContent = state.qrError
         ? tr("remote.qrFailed", "二维码生成失败，请稍后重试")
-        : tr("remote.qrLoading", "正在生成二维码...");
+        : tr("remote.qrLoading", "正在生成二维码…");
       elements.qrPlaceholder.classList.toggle("hidden", !roomResultAvailable);
     }
     publishInternetRemoteDisplay();
@@ -396,7 +396,7 @@
       const transportFailure = stage === "transport";
       capturePeerDiagnostic(peer, "failed", transportFailure ? "transport_timeout" : "auth_timeout");
       setStatus(transportFailure
-        ? tr("internetRemote.transportFailed", "无法建立与 Remote 的传输连接；网络可能限制直连，请检查中继配置。")
+        ? tr("internetRemote.transportFailed", "设备连接失败。请检查网络，或换个网络后重试。")
         : tr("internetRemote.authTimeout", "Remote 房间密码验证超时"), "bad");
       closePeer(peer.id, true, peer);
     }, milliseconds);
@@ -481,12 +481,12 @@
       let messages;
       try { messages = peer.decoders[lane].consume(event.data); }
       catch (error) {
-        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
       if (peer.messageTimes.length + messages.length > 180 || peer.queuedMessages + messages.length > 64) {
-        setStatus("Remote 消息频率过高", "bad");
+        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr("internetRemote.tooManyOperations", "操作过于频繁，请稍后再试")}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
@@ -501,7 +501,7 @@
           }
         }
       } catch (error) {
-        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
@@ -515,7 +515,7 @@
         }
       }).catch((error) => {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(tr("transport.rejected", "Remote 消息被拒绝：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
       });
     });
@@ -581,7 +581,7 @@
 
   function admitRequest(peer, kind, now = Date.now()) {
     peer.requestTimes = recentFailures(peer.requestTimes, now);
-    if (peer.requestTimes.length >= 120) throw new Error("Remote 请求频率过高");
+    if (peer.requestTimes.length >= 120) throw new Error("操作过于频繁，请稍后再试");
     peer.requestTimes.push(now);
     if ([
       "catalog.search",
@@ -597,7 +597,7 @@
       peer.catalogRequests = recentFailures(peer.catalogRequests, now);
       state.catalogRequests = recentFailures(state.catalogRequests, now);
       if (peer.catalogRequests.length >= 12 || state.catalogRequests.length >= 60) {
-        throw new Error("搜索过于频繁，请稍后再试");
+        throw new Error("搜索或浏览过于频繁，请稍后再试");
       }
       peer.catalogRequests.push(now);
       state.catalogRequests.push(now);
@@ -617,7 +617,7 @@
       peer.gatchaNetworkRequests = peer.gatchaNetworkRequests.filter((value) => now - value < 600_000);
       state.gatchaNetworkRequests = state.gatchaNetworkRequests.filter((value) => now - value < 600_000);
       if (peer.gatchaNetworkRequests.length >= 6 || state.gatchaNetworkRequests.length >= 20) {
-        throw new Error("Gatcha 请求过于频繁，请十分钟后再试");
+        throw new Error("拉取过于频繁，请十分钟后再试");
       }
       peer.gatchaNetworkRequests.push(now);
       state.gatchaNetworkRequests.push(now);
@@ -665,7 +665,7 @@
         }
       } catch (error) {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(tr("transport.sendFailed", "Remote 发送失败：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        setStatus(tr("transport.sendFailed", "没能发送给手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
         closePeer(peer.id, true, peer);
       } finally {
         peer.stateSending = false;
@@ -961,15 +961,15 @@
         try { iceProvisioning.accept(message.payload); }
         catch (error) {
           recordDiagnostic("ice.provision", "failed", { errorCode: error.code || "internet_remote_ice_invalid" });
-          setStatus(tr("internetRemote.relayConfigurationFailed", "中继配置无效或已过期，请联系房间管理员。"), "bad");
+          setStatus(tr("internetRemote.relayConfigurationFailed", "公网房间的连接设置无效或已过期，请重建房间。"), "bad");
         }
       } else if (message.type === "peer.join" && typeof message.peer_id === "string") {
         createPeer(message.peer_id).catch((error) => {
           if (state.socket !== socket) return;
           recordDiagnostic("peer.transport", "failed", { errorCode: error.code || "offer_failed" });
           setStatus(error.code?.startsWith("internet_remote_ice_")
-            ? tr("internetRemote.relayConfigurationFailed", "中继配置无效或已过期，请联系房间管理员。")
-            : tr("internetRemote.transportFailed", "无法建立与 Remote 的传输连接；网络可能限制直连，请检查中继配置。"), "bad");
+            ? tr("internetRemote.relayConfigurationFailed", "公网房间的连接设置无效或已过期，请重建房间。")
+            : tr("internetRemote.transportFailed", "设备连接失败。请检查网络，或换个网络后重试。"), "bad");
         });
       } else if (message.type === "answer" && typeof message.from === "string") {
         const peer = peers.get(message.from);
@@ -994,7 +994,7 @@
     socket.addEventListener("error", () => {
       if (state.socket !== socket) return;
       recordDiagnostic("signaling.connect", "error", { errorCode: "websocket_error" });
-      setStatus(tr("internetRemote.signalingRetry", "信令暂时不可用，正在重连"), "bad");
+      setStatus(tr("internetRemote.signalingRetry", "公网房间服务暂时断开，正在重连"), "bad");
     });
   }
 
@@ -1155,9 +1155,9 @@
       const message = tr("internetRemote.createFailed", "创建失败：{error}", {
         error: httpStatus ? `HTTP ${httpStatus} · ${failure.errorMessage}`
           : ["TimeoutError", "AbortError"].includes(error.name)
-            ? tr("internetRemote.createTimeout", "信令服务响应超时，请稍后重试。")
+            ? tr("internetRemote.createTimeout", "公网房间服务响应超时，请稍后重试。")
             : error.name === "TypeError"
-              ? tr("internetRemote.createNetworkFailed", "无法连接信令服务，请检查网络、代理或 DNS。浏览器未提供更具体原因。")
+              ? tr("internetRemote.createNetworkFailed", "无法连接公网房间服务，请检查网络、代理或 DNS。浏览器未提供更具体原因。")
               : failure.errorMessage,
       });
       setStatus(message, "bad");
@@ -1314,7 +1314,7 @@
     window.addEventListener("beforeunload", () => void stopRoom(false));
     setStatus(state.available
       ? ""
-      : tr("internetRemote.unavailable", "当前浏览器不支持 WebRTC"), state.available ? "" : "bad");
+      : tr("internetRemote.unavailable", "当前浏览器不支持公网房间"), state.available ? "" : "bad");
     render();
   }
 
@@ -1331,7 +1331,7 @@
             ? state.expired
               ? tr("internetRemote.expired", "公网房间已过期，请重建房间")
               : ""
-            : tr("internetRemote.unavailable", "当前浏览器不支持 WebRTC"), state.available ? "" : "bad");
+            : tr("internetRemote.unavailable", "当前浏览器不支持公网房间"), state.available ? "" : "bad");
         }
         render();
       }

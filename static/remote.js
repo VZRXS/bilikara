@@ -628,6 +628,8 @@ function localizedApiMessage(message) {
   if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
+  const refusal = globalThis.BilikaraPartSelector?.hostMessage?.(raw);
+  if (refusal) return refusal;
   const bbdownMessage = localizedBBDownLoginMessage(raw);
   if (bbdownMessage && bbdownMessage !== raw) {
     return bbdownMessage;
@@ -641,6 +643,15 @@ function localizedApiMessage(message) {
     return cacheMessage;
   }
   return raw;
+}
+
+// The Host words its failures in Chinese. Elsewhere an unlisted one is
+// replaced by the general sentence.
+function nativeFailureText(error, fallback) {
+  // A desktop shell names the step that failed in front of the sentence: "[write_file] …".
+  const raw = window.BilikaraExportDownload.normalizedErrorMessage(error, fallback).replace(/^\[[a-z_]+\]\s*/, "");
+  const text = localizedApiMessage(raw);
+  return text === raw && state.language !== "zh" && /[\u4e00-\u9fff]/.test(raw) ? fallback : text;
 }
 
 function renderOwnerBadgeLabel(element, ownerName) {
@@ -724,7 +735,10 @@ function t(key, replacements = {}) {
   const source = Object.prototype.hasOwnProperty.call(activeMessages, key)
     ? activeMessages[key]
     : fallbackMessages[key] || key;
-  return String(source).replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) => (
+  // "{count|song|songs}" picks the word for a counted noun.
+  return String(source).replace(/\{(\w+)\|([^|{}]*)\|([^|{}]*)\}/g, (match, name, one, other) => (
+    Number(replacements[name]) === 1 ? one : other
+  )).replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name) => (
     Object.prototype.hasOwnProperty.call(replacements, name) ? String(replacements[name]) : match
   ));
 }
@@ -830,7 +844,7 @@ function setLanguage(language) {
     render();
   }
   syncBilikaraSearchView();
-  remoteResultPagers.get(elements.searchResults)?.localize(state.language);
+  localizeLocalSearchResults();
   renderCategoryBrowseView();
   renderD1BrowseView("name");
   renderD1BrowseView("artist");
@@ -859,25 +873,31 @@ function renderThemeSwitch() {
 async function fetchTranslations() {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt) await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    // Only the wait for an answer is limited: a slow file still arrives whole.
+    const unanswered = new AbortController(), limit = setTimeout(() => unanswered.abort(), 5000);
     try {
-      const response = await fetch("/i18n.json", { cache: "no-store" });
+      const response = await fetch("/i18n.json", { cache: "no-store", signal: unanswered.signal });
+      clearTimeout(limit);
       if (response.ok) return await response.json();
-    } catch { /* asked again below */ }
+    } catch { /* asked again below */ } finally { clearTimeout(limit); }
   }
   return {};
 }
 
-async function loadTranslations(again = false) {
+async function loadTranslations(waited = 0) {
   state.language = normalizeLanguage(readLocalString(storageKeys.language, state.language));
   state.translations = await fetchTranslations();
   state.translationsLoaded = true;
   const loaded = Boolean(state.translations.languages);
   // Without the words the markup keeps its own until the file arrives.
   if (loaded) applyStaticI18n();
-  else setTimeout(() => { void loadTranslations(true); }, 5000);
+  else {
+    const wait = Math.min(60000, waited * 2 || 5000);
+    setTimeout(() => { void loadTranslations(wait); }, wait);
+  }
   globalThis.BilikaraFirstPaint?.ready();
   renderLanguageSwitch();
-  if (loaded && again) {
+  if (loaded && waited) {
     invalidateLanguageSensitiveRenderCache();
     if (state.data) render();
   }
@@ -1832,58 +1852,7 @@ function setMessageForSource(source, message, isError = false) {
 }
 
 function localizedCacheMessage(message, cacheStatus = "") {
-  let raw = String(message || "").trim();
-  if (raw.includes("\n")) {
-    raw = raw.split("\n")[0].trim();
-  }
-  const extraction = globalThis.BilikaraPartSelector?.extractionMessage?.(raw);
-  if (extraction) return extraction;
-  const loginRequired = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);
-  if (loginRequired) return t("cache.downloadLoginRequired", { source: loginRequired[1] });
-  const status = String(cacheStatus || "").trim();
-  if (!raw) {
-    return "";
-  }
-  if (raw === "已缓存" || raw === "缓存已完成" || raw.includes("缓存完成")) {
-    return t("cache.ready");
-  }
-  if (raw === "等待缓存" || raw === "等待缓存队列" || raw.includes("等待优先缓存")) {
-    return t("status.pendingCache");
-  }
-  if (raw === "正在校验缓存") {
-    return t("status.checking");
-  }
-  const progressMatch = raw.match(/^缓存中\s*([0-9.]+)%$/);
-  if (progressMatch) {
-    return `${t("status.caching")} ${progressMatch[1]}%`;
-  }
-  if (raw.startsWith("缓存失败:")) {
-    if (/media access was forbidden/.test(raw)) return `${t("cache.failed")}: ${t("cache.refused")}`;
-    const detail = raw.slice("缓存失败:".length).trim();
-    return detail ? `${t("cache.failed")}: ${detail}` : t("cache.failed");
-  }
-  if (raw.includes("开始缓存视频") || raw.includes("正在缓存")) {
-    return t("cache.caching");
-  }
-  if (status === "failed" && raw === "缓存失败") {
-    return t("cache.failed");
-  }
-  let localized = raw;
-  if (localized.includes("视频轨")) {
-    localized = localized.replace(/视频轨/g, t("cache.videoTrack"));
-  }
-  if (localized.includes("音轨")) {
-    localized = localized.replace(/音轨/g, t("cache.audioTrack"));
-  }
-  if (localized.includes("（校验中）") || localized.includes("(校验中)")) {
-    localized = localized.replace(/（校验中）|\(校验中\)/g, `(${t("status.validating")})`);
-  } else if (localized === "校验中") {
-    localized = t("status.validating");
-  }
-  if (localized !== raw) {
-    return localized;
-  }
-  return raw;
+  return globalThis.BilikaraPartSelector?.cacheMessage(message, cacheStatus) ?? String(message || "").trim();
 }
 
 function duplicateConfirmMessage(duplicateItem, sessionEntry, activeItem) {
@@ -2299,7 +2268,7 @@ function submitSongRating(item, score, trigger = null) {
   }).then(async (response) => {
     const result = await response.json();
     if (!response.ok || result?.ok !== true || result?.success === false || result?.data?.success !== true) {
-      throw new Error(result?.error || t("error.requestFailed"));
+      throw new Error(localizedApiMessage(result?.error) || t("error.requestFailed"));
     }
     if (submissionKey) {
       if (result?.data?.queued) state.ratingQueuedKeys.add(submissionKey);
@@ -3261,7 +3230,7 @@ async function exportHistory(format) {
         : t("history.imageDownloadStarted", { source: sourceLabel }));
     } catch (error) {
       setHistoryExportMessage(
-        window.BilikaraExportDownload.normalizedErrorMessage(error, t("history.exportFailed")),
+        nativeFailureText(error, t("history.exportFailed")),
         true,
       );
     }
@@ -4276,7 +4245,9 @@ function syncGatchaTaskTerminalMessage() {
       : ["remove_source", "remove_sources"].includes(operation)
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
-    const detail = task.last_error ? `${message} ${task.last_error}` : message;
+    // The cause arrives in the Host's own words, and may only repeat the outcome.
+    const cause = task.last_error ? nativeFailureText({message: task.last_error}, "") : "";
+    const detail = cause && cause !== message ? `${message} ${cause}` : message;
     if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
       setGatchaUidMessage(detail, status !== "success");
     }
@@ -4342,24 +4313,6 @@ function firstSearchResultValue(item, keys) {
 function searchResultCoverUrl(item) {
   const coverUrl = firstSearchResultValue(item, ["cover_url", "cover", "pic", "pic_url", "thumbnail"]);
   return window.BilikaraSongDetail?.normalizeBilibiliImageUrl?.(coverUrl) || coverUrl;
-}
-
-function formatCompactCount(value) {
-  const raw = String(value ?? "").trim();
-  if (!raw) {
-    return "";
-  }
-  const numeric = Number(raw.replace(/,/g, ""));
-  if (!Number.isFinite(numeric)) {
-    return raw;
-  }
-  if (numeric >= 100000000) {
-    return `${Number((numeric / 100000000).toFixed(numeric >= 1000000000 ? 0 : 1))}亿`;
-  }
-  if (numeric >= 10000) {
-    return `${Number((numeric / 10000).toFixed(numeric >= 100000 ? 0 : 1))}万`;
-  }
-  return String(Math.round(numeric));
 }
 
 function formatSearchDuration(value) {
@@ -4465,6 +4418,13 @@ function renderSearchResults(items) {
   renderSearchResultItems(elements.searchResults, items, t("search.empty"));
 }
 
+// A pending request owns its button; the cards follow once it settles.
+function localizeLocalSearchResults() {
+  const container = elements.searchResults;
+  if (localLibrarySearch.loading || container.classList.contains("hidden") || container.querySelector('button[aria-busy="true"]')) return;
+  renderSearchResults(localLibrarySearch.failed ? [] : localLibrarySearch.data.items);
+}
+
 function renderSharedSearchResults(items) {
   renderSearchResultItems(elements.sharedSearchResults, items, t("search.sharedNoResults"));
 }
@@ -4548,7 +4508,7 @@ function createSearchResultCover(item, { eagerCover = false } = {}) {
 
   const stats = document.createElement("div");
   stats.className = "search-result-cover-stats";
-  const playCount = formatCompactCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
+  const playCount = window.BilikaraSongDetail.formatPlayCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
   if (playCount) {
     const plays = document.createElement("span");
     plays.className = "search-result-plays";
@@ -8495,12 +8455,13 @@ async function confirmBindingSheet() {
   setAppMessage(intent.position === "next" ? t("remote.bindingAddingNext") : t("remote.bindingAddingTail"));
 
   const button = elements.bindingSheetConfirm;
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   try {
@@ -8539,7 +8500,8 @@ async function confirmBindingSheet() {
     state.submitting = false;
     if (button) {
       button.disabled = false;
-      button.textContent = originalText;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
       button.removeAttribute("aria-busy");
     }
   }
@@ -9599,7 +9561,10 @@ function formatHistoryTime(timestamp) {
   if (!timestamp) {
     return t("history.justNow");
   }
-  return new Date(timestamp * 1000).toLocaleString(activeLocale(), {
+  const time = new Date(timestamp * 1000);
+  return time.toLocaleString(activeLocale(), {
+    // The year only when it is not this one, so an old entry never reads as recent.
+    ...(time.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -9624,12 +9589,13 @@ async function submitRequest(position) {
     : elements.requestForm?.querySelector('button[type="submit"]');
   if (button?.disabled) return;
   setFormMessage(position === "next" ? t("remote.addingNext") : t("remote.addingTail"));
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   const release = await requestTurn();
@@ -9664,8 +9630,9 @@ async function submitRequest(position) {
     release();
     if (button) {
       button.disabled = false;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
       button.removeAttribute("aria-busy");
-      button.textContent = originalText;
     }
   }
 }
@@ -9852,13 +9819,14 @@ async function sendPlayerControl(action, controlValue = 0) {
     currentItem,
     expectedPlaybackGeneration,
   );
-  const message = action === "toggle-play"
-    ? t("remote.controlSentToggle")
+  // Worded when the reply arrives: the language can change meanwhile.
+  const messageKey = action === "toggle-play"
+    ? "remote.controlSentToggle"
     : action === "seek-absolute"
-      ? t("remote.controlSentSeek")
+      ? "remote.controlSentSeek"
       : numericControlValue > 0
-        ? t("remote.controlSentForward")
-        : t("remote.controlSentBack");
+        ? "remote.controlSentForward"
+        : "remote.controlSentBack";
 
   let controlSync = null;
   try {
@@ -9880,7 +9848,7 @@ async function sendPlayerControl(action, controlValue = 0) {
       if (typeof clearRemoteIssue === "function") {
         clearRemoteIssue(issueSignature);
       }
-      setFormMessage(message);
+      setFormMessage(t(messageKey));
     } else {
       clearPlayerControlStatusSync(controlSync);
       renderAfterPlayerControlStatusSync();
@@ -10087,15 +10055,17 @@ elements.searchResults.addEventListener("click", async (event) => {
   }
   const originalText = button.textContent;
   const wasDisabled = button.disabled;
+  const language = state.language;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
-  button.textContent = t("search.adding") || "添加中...";
+  button.textContent = t("search.adding") || "添加中…";
   try {
     await addByUrl(String(button.dataset.url || ""), "tail", "search");
   } finally {
     button.disabled = wasDisabled;
     button.removeAttribute("aria-busy");
     button.textContent = originalText;
+    if (state.language !== language) localizeLocalSearchResults();
   }
 });
 
@@ -10159,7 +10129,7 @@ elements.favlistSongResults?.addEventListener("click", async (event) => {
     wasDisabled = button.disabled;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.textContent = t("search.adding") || "添加中...";
+    button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await addByUrl(url, "tail", "favorites");
@@ -10341,7 +10311,7 @@ elements.remoteRequestDiscoverPanel?.addEventListener("click", async (event) => 
     wasDisabled = button.disabled;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.textContent = t("search.adding") || "添加中...";
+    button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await addByUrl(url, "tail", owner);
@@ -10375,7 +10345,7 @@ elements.sharedSearchResults?.addEventListener("click", async (event) => {
   const wasDisabled = button.disabled;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
-  button.textContent = t("search.adding") || "添加中...";
+  button.textContent = t("search.adding") || "添加中…";
   try {
     await addByUrl(String(button.dataset.url || ""), "tail", "shared");
   } finally {
@@ -10450,7 +10420,7 @@ elements.sourcesFollowResults?.addEventListener("click", async (event) => {
     wasDisabled = button.disabled;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.textContent = t("search.adding") || "添加中...";
+    button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await addByUrl(url, "tail", "uids");

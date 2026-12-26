@@ -310,7 +310,7 @@
     const lists = rows.map(([name, value]) => {
       const [label, text] = labels[name] || ["internetRemote.sourceList", "来源目录"];
       return `${translatedCopy(label, text)} ${value.shown}/${value.total}`;
-    }).join("、");
+    }).join(document.documentElement?.lang === "en" ? ", " : "、");
     notifyOperation(translatedCopy(key, fallback).replaceAll("{lists}", lists)
       .replaceAll("{shown}", String(rows[0][1].shown)).replaceAll("{total}", String(rows[0][1].total)), false);
   }
@@ -319,7 +319,8 @@
     const raw = state.connectionMessage;
     const key = Object.hasOwn(connectionMessageKeys, raw) ? connectionMessageKeys[raw] : lowLevel?.errorCopyKey?.(raw);
     const message = raw === "remote.waitingHost" ? translatedCopy(raw, "正在等待 Host 恢复…（已等待 {n} 分钟）")
-      .replace("{n}", String(Math.floor((Date.now() - recoveryStartedAt) / 60_000))) : key ? translatedCopy(key, raw) : raw;
+      .replace("{n}", String(Math.floor((Date.now() - recoveryStartedAt) / 60_000))) : key ? translatedCopy(key, raw)
+        : global.BilikaraPartSelector?.hostMessage?.(raw) || raw;
     const reason = state.overlay?.querySelector?.("[data-room-error]");
     if (reason) {
       reason.hidden = !state.connectionIsError;
@@ -1370,7 +1371,7 @@
       return `youtube:${youtubeId}`;
     }
     const match = text.match(/(BV[0-9A-Za-z]{10})/u);
-    if (!match) throw new Error("请输入 BV 号、Bilibili 视频链接或 YouTube 链接");
+    if (!match) throw new Error("请输入 BV 号、包含 BV 号的 Bilibili 链接或 YouTube 链接；公网版不支持 av 号和 b23.tv 短链接");
     let page = Number(selectedPage || 0);
     if (!page) {
       try { page = Number(new URL(text).searchParams.get("p") || 1); } catch { page = 1; }
@@ -1520,7 +1521,7 @@
         const requestedName = String(body.name || "").trim();
         const rename = url.pathname.endsWith("/rename");
         if (rename && !(state.remoteState?.session_user_edit_version >= 1)) {
-          return jsonResponse({ ok: false, code: "session_user_edit_unavailable", error: "此 Host 尚不支持保留点歌记录的改名，请先更新 Host。" }, 409);
+          return jsonResponse({ ok: false, code: "session_user_edit_unavailable", error: "这台 Host 的版本还不能改名，请先更新 Host" }, 409);
         }
         const previousIdentity = state.identity;
         response = await request(rename ? "session.rename" : "session.set_identity", rename ? {
@@ -1912,6 +1913,8 @@
     } else armJoinDeadline();
   });
   document.documentElement.dataset.remoteTransport = "internet-pending";
+  // The room carries BV and YouTube IDs only.
+  document.getElementById?.("url-input")?.setAttribute("data-i18n-placeholder", "internetRemote.urlPlaceholder");
   global.fetch = fetchInternet;
   global.EventSource = InternetStateSource;
   // Read-only sharing of the invitation already supplied to this client.

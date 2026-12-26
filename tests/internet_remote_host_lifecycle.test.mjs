@@ -198,7 +198,7 @@ test('a failed pong reports the translated transport error and closes its peer',
   f.owner.state.messages = JSON.parse(readFileSync(new URL('../static/i18n.json', import.meta.url), 'utf8')).languages.ja;
   f.transport.send = () => { throw new Error('DataChannel is not open'); };
   peer.control.dispatchEvent(Object.assign(new Event('message'), {data: JSON.stringify({type: 'ping'})}));
-  assert.deepEqual({...f.statuses.at(-1)}, {message: 'Remote のメッセージが拒否されました：データチャネルが開いていません。', tone: 'bad'});
+  assert.deepEqual({...f.statuses.at(-1)}, {message: 'スマートフォンとの接続を切断しました：インターネット接続が切れています。再接続してください。', tone: 'bad'});
   assert.equal(f.owner.peers.has(f.peerId), false);
 });
 

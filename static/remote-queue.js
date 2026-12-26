@@ -319,17 +319,17 @@
       remove: {
         url: "/api/playlist/remove",
         payload: { item_id: itemId },
-        message: typeof t === "function" ? t("list.removedSong") : "list.removedSong",
+        messageKey: "list.removedSong",
       },
       "move-next": {
         url: "/api/playlist/move-next",
         payload: { item_id: itemId },
-        message: typeof t === "function" ? t("remote.movedNext") : "remote.movedNext",
+        messageKey: "remote.movedNext",
       },
       "play-now": {
         url: "/api/playlist/play-now",
         payload: { item_id: itemId },
-        message: typeof t === "function" ? t("remote.playNowSuccess") : "remote.playNowSuccess",
+        messageKey: "remote.playNowSuccess",
       },
       "retry-cache": {
         url: "/api/cache/retry",
@@ -338,7 +338,7 @@
           expected_item_incarnation_id: itemIncarnationId,
           force: true,
         },
-        message: typeof t === "function" ? t("cache.retryStarted") : "cache.retryStarted",
+        messageKey: "cache.retryStarted",
       },
     };
 
@@ -379,12 +379,12 @@
         const outcome = await apiPostExactStateCommand(target.url, target.payload);
         render();
         if (outcome.commandApplied) {
-          setFormMessage(target.message);
+          setFormMessage(typeof t === "function" ? t(target.messageKey) : target.messageKey);
         }
         return;
       }
       applyStateSnapshot(await apiPost(target.url, target.payload), { forceRender: true });
-      setFormMessage(target.message);
+      setFormMessage(typeof t === "function" ? t(target.messageKey) : target.messageKey);
       render();
     } catch (error) {
       setFormMessage(error.message, true);

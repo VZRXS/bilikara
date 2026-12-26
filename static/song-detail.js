@@ -178,22 +178,22 @@
       : `${minutes}:${remainder}`;
   }
 
-  function formatCompactCount(value) {
+  // Play counts on the cards and in the detail follow the interface language: 1.2亿, 1.2億 or 120M.
+  function formatPlayCount(value, language = document.documentElement.lang) {
     const raw = stringValue(value);
-    if (!raw) {
-      return "—";
-    }
     const numeric = Number(raw.replace(/,/g, ""));
-    if (!Number.isFinite(numeric)) {
+    if (!raw || !Number.isFinite(numeric)) {
       return raw;
     }
-    if (numeric >= 100000000) {
-      return `${Number((numeric / 100000000).toFixed(numeric >= 1000000000 ? 0 : 1))}亿`;
+    const units = /^en/i.test(language)
+      ? [[1e9, "B"], [1e6, "M"], [1e4, "k", 1e3]]
+      : [[1e8, /^ja/i.test(language) ? "億" : "亿"], [1e4, "万"]];
+    const unit = units.find(([from]) => numeric >= from);
+    if (!unit) {
+      return String(Math.round(numeric));
     }
-    if (numeric >= 10000) {
-      return `${Number((numeric / 10000).toFixed(numeric >= 100000 ? 0 : 1))}万`;
-    }
-    return String(Math.round(numeric));
+    const scaled = numeric / (unit[2] || unit[0]);
+    return `${Number(scaled.toFixed(scaled >= 10 ? 0 : 1))}${unit[1]}`;
   }
 
   function ratingValue(item) {
@@ -334,7 +334,7 @@
       elements.title.textContent = stringValue(item?.title) || stringValue(item?.bvid) || "Bilibili";
       renderOwnerLabel(elements.owner, item, firstValue(item, ["owner_name", "author"]) || translate("search.detailOwnerUnknown"), [], translate);
       activeBilibiliUrl = renderBilibiliMetadata(elements, item, translate);
-      elements.plays.textContent = formatCompactCount(firstValue(item, ["played_count", "play_count", "play", "view", "views"]));
+      elements.plays.textContent = formatPlayCount(firstValue(item, ["played_count", "play_count", "play", "view", "views"])) || "—";
       const rating = ratingValue(item);
       elements.rating.textContent = rating == null ? "—" : `${Number(rating.toFixed(1))} / 5`;
       setBusy(false);
@@ -476,6 +476,7 @@
   global.BilikaraSongDetail = {
     canonicalBilibiliUrl,
     createSongDetailController,
+    formatPlayCount,
     normalizeBilibiliImageUrl,
     normalizedBvid,
     ownerAvatarFromCachedOwners,

@@ -534,7 +534,7 @@
     if (hidden) {
       return;
     }
-    const countText = String(translate("history.exportPreviewCount") || "{count}")
+    const countText = String(translate("history.exportPreviewCount", {count: model.count}) || "{count}")
       .replace("{count}", String(model.count));
     const count = preview.querySelector(".export-preview-count");
     if (count && count.textContent !== countText) count.textContent = countText;

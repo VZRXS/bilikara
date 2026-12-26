@@ -1119,6 +1119,11 @@ for(const android of [false,true])test(`${android?'touch portrait shared Android
   assert.equal(await page.evaluate(()=>state.confirmIntent?.type),'remove-sources');
   await page.keyboard.press('Escape');await page.locator('#confirm-popover').waitFor({state:'hidden'});assert.equal(requests.mutations.length,calls);
   assert.equal(await footer.locator('.source-select-mode').getAttribute('aria-pressed'),'true');
+  const named=await page.evaluate(()=>['en','ja','zh'].map(language=>{
+    setLanguage(language);[...sourceRemovalEditors.values()].find(editor=>editor.active).askRemoval();
+    const text=document.querySelector('#confirm-text').textContent.split('\n')[0];closeConfirm();return text;
+  }));
+  assert.deepEqual(named.map(text=>[text.includes('、'),text.includes(', ')]),[[false,true],[true,false],[true,false]],JSON.stringify(named));
   // A rejected attempt preserves selections and the authoritative list.
   let attempts=0;
   await page.route('**/api/gatcha/sources/edit',route=>{attempts++;return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({ok:false,code:'library_busy',error:'Fixture busy rejection'})});});

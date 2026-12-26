@@ -14,3 +14,12 @@ test('canonical Bilibili video handoff validates BV IDs and optional positive mu
   for(const item of [{bvid:'BV1'},{bvid:'BV<script>'},{url:'https://example.test/video/BV1yyjzzCEQn'},{url:'https://youtube.com/watch?v=abcdef'}])assert.equal(canonical(item),'');
   assert.equal(canonical({bvid:'BV1yyjzzCEQn'}),base);
 });
+
+test('play counts use the units of the interface language',()=>{
+  const context=vm.createContext({window:{},URL,document:{documentElement:{lang:'zh-CN'}}});vm.runInContext(source,context);
+  const format=context.window.BilikaraSongDetail.formatPlayCount;
+  const values=['',0,3702,'15,000',234500,120000000,2.5e9,'n/a'];
+  assert.deepEqual(values.map(value=>format(value)),['','0','3702','1.5万','23万','1.2亿','25亿','n/a']);
+  assert.deepEqual(values.map(value=>format(value,'ja')),['','0','3702','1.5万','23万','1.2億','25億','n/a']);
+  assert.deepEqual(values.map(value=>format(value,'en')),['','0','3702','15k','235k','120M','2.5B','n/a']);
+});

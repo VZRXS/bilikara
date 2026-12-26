@@ -64,7 +64,7 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
       const extract = strings['cache.durl_extract'].replace('{page}','2');
       assert.deepEqual(result,{dash:false,durl:false,part:true,length:'1:40',selectable:true,notifier:false,
         blocked:strings['binding.unavailable'],conditional:true,status:extract,
-        trackLine:remote ? null : `${extract}：5 B / 10 B`,
+        trackLine:remote ? null : `${extract}${strings['cache.colon']}5\u00a0B / 10\u00a0B`,
         failure:strings['cache.durl_segmented'].replace('{page}','2'),fits:true});
     }
   });
@@ -268,7 +268,7 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     render();render();
   });
   assert.equal(await button.getAttribute('data-audio-cache'),'failed','worker failure must remain visible after the spinner stops');
-  assert.match(await button.getAttribute('title'),/HTTP 403/);
+  assert.equal(await button.getAttribute('title'),'P2 伴奏: cache.refused','the reason is put in the reader\'s language');
   assert.equal(await button.isEnabled(),true,'a terminal failure allows an explicit retry');
   assert.equal(await button.getAttribute('aria-busy'),null);
   assert.equal(await page.evaluate(()=>messages.filter(m=>m.error).length),1,'one failure notification per attempt, despite progress paints');

@@ -1830,7 +1830,8 @@ async function hostedRoomPage(t, initialPath, entryStatus, browserOnly = false, 
                       kind==='session.resume'?{name:'Singer'}:
                       kind==='session.set_identity'?{name:body.name}:{connection_id:'fixture-connection'};
                     if(kind==='ktv.presence') presences.push(body);
-                      const acknowledge=()=>wire.send(channel,{type:'response',request_id:id,accepted:true,data});
+                      const refusal=kind==='session.set_identity' && window.identityRefusal;
+                      const acknowledge=()=>wire.send(channel,{type:'response',request_id:id,...refusal?{accepted:false,error:refusal}:{accepted:true,data}});
                       if(kind==='ktv.presence' && body.leaving) window.acknowledgeDeparture=acknowledge;
                       else acknowledge();
                   }
@@ -2000,6 +2001,18 @@ test('public Remote explains a live session change and forgets the room on expli
     await form.waitFor({state:'hidden'});
   };
   const key = 'bilikara.internetRemote.room.' + room;
+  // The Host words a refusal in Chinese; the form gives it in the language of the page.
+  await page.evaluate(() => { window.identityRefusal = '请先在 Host 选择继续上一场或开启新一场'; });
+  await form.locator('[name=identity]').fill('Singer');
+  await password.fill('room-password');
+  await form.locator('[type=submit]').click();
+  const refused = form.locator('[data-room-error]');
+  await refused.waitFor({state:'visible'});
+  for (const lang of ['en', 'ja', 'zh']) {
+    await page.evaluate(lang => setLanguage(lang), lang);
+    assert.equal(await refused.innerText(), await page.evaluate(() => t('hostError.sessionChoicePending')), lang);
+  }
+  await page.evaluate(() => { window.identityRefusal = ''; });
   await join();
   await page.evaluate(() => sendRoomState({state_revision:2,session_generation:2,playlist:[]}));
   await form.waitFor({state:'visible'});
@@ -3501,7 +3514,7 @@ test('Android page title shows the ellipsis alone when one glyph and the ellipsi
   assert.deepEqual(await view(360,'zh').then(v=>[v.fit,v.fits]),[null,true],'360px Chinese keeps the complete title');
   assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'导出');
   await view(412,'ja');
-  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'書き出し');
+  assert.equal(await page.locator('#history-export-button').evaluate(n=>[...n.children].filter(c=>getComputedStyle(c).display!=='none').map(c=>c.textContent).join('')),'出力');
   assert.deepEqual(await view(393,'en').then(v=>[v.fit,v.fits]),[null,true],'393px English keeps the complete title');
 });
 test('Android network-output stage keeps the next-song list inside a tight stage, in fullscreen and after a scene render', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{

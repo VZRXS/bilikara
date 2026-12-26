@@ -197,7 +197,7 @@ async function render(invoke) {
   const success = await render(async name => { calls++; assert.equal(name, "android_alpha_status"); return valid; });
   assert.equal(calls, 1);
   assert.equal(success.destination, valid.bootstrap_url);
-  assert.match(success["bootstrap-status"].textContent, /Rust Host 已就绪/);
+  assert.match(success["bootstrap-status"].textContent, /^Host 已就绪/);
   assert.ok(!success["bootstrap-status"].textContent.includes("a".repeat(43)));
   let readinessChecks = 0;
   const delayed = await render(async () => ({...valid,window_controls_ready: ++readinessChecks > 1}));

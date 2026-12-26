@@ -16,7 +16,7 @@
   <script src="/webview83.js"></script>
 </head>
 <body>
-  <main class="presentation-output-shell" id="controller-shell" aria-label="bilikara 副屏播放窗口" data-i18n-aria-label="controller.outputLabel">
+  <main class="presentation-output-shell" id="controller-shell" aria-label="bilikara 观众屏窗口" data-i18n-aria-label="controller.outputLabel">
     <div class="presentation-output-frame" id="controller-stage-frame">
       <div class="presentation-output-empty" id="controller-empty">
         <p id="controller-status" role="status" aria-live="polite" data-i18n="controller.connecting">正在连接 Host…</p>
@@ -64,7 +64,7 @@
                 <img id="controller-remote-qr-image" class="presentation-output-qr-image hidden"
                   alt="手机访问二维码" data-i18n-alt="remote.qrAlt">
                 <div id="controller-remote-qr-placeholder" class="presentation-output-qr-placeholder remote-access-qr-placeholder"
-                  data-i18n="remote.qrLoading">正在生成二维码...</div>
+                  data-i18n="remote.qrLoading">正在生成二维码…</div>
               </div>
               <div class="presentation-output-remote-copy remote-access-details">
                 <p class="remote-access-copy-title" data-i18n="internetRemote.localScanTitle">扫码连接</p>
@@ -98,7 +98,7 @@
                 <img id="controller-internet-remote-qr-image" class="presentation-output-qr-image hidden"
                   alt="公网 Remote 二维码" data-i18n-alt="internetRemote.publicQrAlt">
                 <div id="controller-internet-remote-qr-placeholder" class="presentation-output-qr-placeholder remote-access-qr-placeholder"
-                  data-i18n="remote.qrLoading">正在生成二维码...</div>
+                  data-i18n="remote.qrLoading">正在生成二维码…</div>
               </div>
               <div class="presentation-output-remote-copy remote-access-details">
                 <p class="remote-access-copy-title" data-i18n="internetRemote.publicScanTitle">扫码后输入房间密码</p>
@@ -114,7 +114,7 @@
     </div>
     <p class="presentation-output-error hidden" id="controller-error" role="alert"></p>
     <p class="presentation-output-error hidden" id="controller-unavailable" role="alert"
-      data-i18n="controller.unavailable">副屏播放窗口不可用，请回到 Host 窗口。</p>
+      data-i18n="controller.unavailable">观众屏窗口不可用，请回到 Host 窗口。</p>
   </main>
   <script src="/presentation-scene.js"></script>
   <script src="/presentation-renderer.js"></script>

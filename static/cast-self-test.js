@@ -34,7 +34,7 @@
   }
   function create(adapter) {
     const triggers = () => document.querySelectorAll("[data-cast-compatibility-test]");
-    const labelText = key => adapter.translate(`cast.test.${key}`);
+    const labelText = (key, values) => adapter.translate(`cast.test.${key}`, values);
     const snapshot = () => adapter.snapshot()?.cast || {};
     const current = () => snapshot().self_test || {};
     const dialog = document.createElement("dialog");
@@ -84,7 +84,7 @@
       el('[data-test-countdown]').hidden = !active;
       if (!active) { clearInterval(countdownTimer); countdownTimer = null; countdownBucket = null; return; }
       const seconds = Math.max(0, Math.ceil((test.question_deadline_ms - Date.now()) / 1000));
-      const text = labelText('remaining').replace('{seconds}', String(seconds));
+      const text = labelText('remaining', { seconds });
       el('[data-test-countdown-text]').textContent = text;
       const bucket = seconds <= 5 ? (seconds === 0 ? 0 : 1) : Math.ceil(seconds / 15) + 1;
       if (bucket !== countdownBucket) { countdownBucket = bucket; el('[data-test-countdown-live]').textContent = text; }

@@ -23,10 +23,11 @@ const summary = {ok: true, data: {scope: 'device', range: 'all', generated_at: 1
   tag_coverage: 1, tag_unavailable: false, night_owl: {singer: 'Night', latest_local_time: '02:10', latest_at: 1765300000, night_minutes: 130, song, late_night_count: 2},
   karaoke_king: [{rank: 1, singer: 'King', count: 7, distinct_songs: 5, favorite_song: {...song, count: 3}, share: .6}]}};
 
-async function open(t, engine, fail = () => false) {
+async function open(t, engine, fail = () => false, hang = () => false) {
   const missing = [], server = createServer((req, res) => {
     const name = new URL(req.url, 'http://fixture').pathname.slice(1), file = path.resolve('static', name);
     if (fail(name)) return res.writeHead(503).end();
+    if (hang(name)) return;
     if (name.startsWith('api/')) return name === 'api/stats/summary' ? res.setHeader('Content-Type', 'application/json').end(JSON.stringify(summary)) : res.writeHead(404).end();
     if (!existsSync(file) || !types[path.extname(file)]) { missing.push(name); return res.writeHead(404).end(); }
     if (name === 'remote.html' && !req.url.includes('?open')) res.setHeader('Content-Security-Policy', policy);
@@ -176,6 +177,21 @@ test('a word list lost on the way is asked for again before the page speaks', {t
   await page.waitForFunction(() => state.translationsLoaded, null, {timeout: 10_000});
   assert.deepEqual(await keys(), []);
   assert.equal(await page.evaluate(() => t('request.submit')), '点歌');
+});
+
+test('a word list that never answers does not hold the page, and is asked for less and less often', {timeout: 60_000}, async t => {
+  let hang = true;
+  const asked = [], {page} = await open(t, chromium, () => false, name => name === 'i18n.json' && (asked.push(1), hang));
+  await page.waitForFunction(() => state.translationsLoaded, null, {timeout: 30_000});
+  assert.equal(asked.length, 3);
+  const waits = await page.evaluate(async () => {
+    const waits = [], later = window.setTimeout; let next = null;
+    window.setTimeout = (run, wait) => String(run).includes('loadTranslations') ? (waits.push(wait), next = run, 0) : later(run, wait === 1000 || wait === 2000 ? 1 : wait);
+    window.fetch = async () => { throw new TypeError('offline'); };
+    await loadTranslations(); for (let i = 0; i < 6; i++) { next(); await new Promise(resolve => later(resolve, 60)); }
+    return waits;
+  });
+  assert.deepEqual(waits, [5000, 10000, 20000, 40000, 60000, 60000, 60000]);
 });
 
 test('no style the Remote loads carries its pictures inline', () => {

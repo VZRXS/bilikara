@@ -332,7 +332,7 @@ assert.ok(contains(`normalizeBilibiliImageUrl(
       firstValue(item`, detail));
 for (const source_path of iterableValues(["static/app.js", "static/remote.js"])) {
 source = readFileSync(path.join(ROOT, source_path), "utf8");
-helper = (await this.function_source(source, "searchResultCoverUrl", "formatCompactCount"));
+helper = (await this.function_source(source, "searchResultCoverUrl", "formatSearchDuration"));
 assert.ok(contains("BilikaraSongDetail?.normalizeBilibiliImageUrl?.(coverUrl)", helper));
 assert.ok(!contains("coverUrl.startsWith(\"//\")", helper));
 }
@@ -353,6 +353,7 @@ let host, host_handler, host_result, remote, remote_add, remote_result;
 host = readFileSync(path.join(path.join(ROOT, "static"), "app.js"), "utf8");
 host_handler = host.slice(sourceIndex(host, "elements.searchResults.addEventListener(\"click\""), sourceIndex(host, "async function handleSharedSearchSubmit", sourceIndex(host, "elements.searchResults.addEventListener(\"click\"")));
 host_result = (await this.run_node((`
+const state = { language: "zh" };
 const listeners = {};
 const elements = {
   searchResults: {

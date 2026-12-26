@@ -94,7 +94,8 @@ pub(crate) struct Model {
     pub motion: Option<bool>,
 }
 
-/// Localized card text. `{n}` and `{count}` are replaced when drawn.
+/// Localized card text. `{n}`, `{count}` and `{count|song|songs}` are replaced
+/// when drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Labels {
     pub next: String,
@@ -120,7 +121,7 @@ impl Default for Labels {
             countdown: "{n}s".into(),
             untitled: "未命名歌曲".into(),
             empty: "暂无歌曲".into(),
-            broken: "副屏视频加载失败。".into(),
+            broken: "视频画面加载失败。".into(),
             pending: "待缓存".into(),
             caching: "缓存中".into(),
             cache_failed: "缓存失败".into(),
@@ -1450,9 +1451,9 @@ mod tests {
                             assert!(text.width <= width - at.px(14.), "{label} {value}");
                             assert!(text.style.size >= low * floor);
                         }
-                        // The longest label takes a second line, not a wider card.
-                        if language == "ja" && kind == Some(Icon::DelayLock) {
-                            assert_eq!(card.label.lines, 2);
+                        // A label without spaces would leave one character on a second line.
+                        if language != "en" {
+                            assert_eq!(card.label.lines, 1, "{label}");
                         }
                         assert_eq!(width, at.px(112.));
                         assert_eq!(left + width, size.0 as f32 - at.px(16.));
@@ -1972,6 +1973,26 @@ mod tests {
             drop(stream);
             std::mem::take(&mut *log.lock().unwrap())
         }
+    }
+
+    #[test]
+    fn counted_labels_follow_the_pages_plural_form() {
+        let translations: Value =
+            serde_json::from_str(include_str!("../../../../static/i18n.json")).unwrap();
+        let text = |language: &str, key: &str, count| {
+            let label = translations["languages"][language][key].as_str().unwrap();
+            stage::counted(label, count)
+        };
+        let total = |count| text("en", "player.totalSongs", count);
+        assert_eq!([total(1), total(9)], ["Total 1 song", "Total 9 songs"]);
+        for language in ["zh", "en", "ja"] {
+            for count in [1, 12] {
+                let text = text(language, "player.totalSongs", count);
+                assert!(!text.contains(['{', '|', '}']), "{language} {text}");
+                assert!(text.contains(&count.to_string()), "{language} {text}");
+            }
+        }
+        assert_eq!(stage::counted("{count|open", 2), "{count|open");
     }
 
     #[test]

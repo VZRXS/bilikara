@@ -1415,7 +1415,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.equal(await popup.locator('[data-feedback-category^=user]').count(), 0);
     assert.equal(await page.evaluate(() => state.presentationActionFeedback.key), renamed, 'User edits remain Host toast operations');
     await page.waitForFunction(() => document.querySelector('#presentation-feedback').classList.contains('hidden'), null, { timeout: 4000 });
-    const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '音声・映像の遅延ロック' };
+    const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '補正ロック' };
     const compactGeometry = [];
     await useShippedFont(page);
     for (const [language, label] of Object.entries(localizedLabels)) {
@@ -1445,7 +1445,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
             node.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color;
           });
           return { category: node.dataset.feedbackCategory, width: box.width, height: box.height,
-            label: label.textContent, labelFont: getComputedStyle(label).fontSize, icon: [icon.width, icon.height],
+            label: label.textContent, labelFont: getComputedStyle(label).fontSize,
+            labelLines: Math.round(label.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(label).lineHeight)), icon: [icon.width, icon.height],
             balancedEdges: Math.abs((content[0].top - box.top) - (box.bottom - content.at(-1).bottom)) <= 0.1,
             iconColor: getComputedStyle(node.querySelector('.presentation-feedback-icon')).color,
             labelColor: getComputedStyle(label).color,
@@ -1459,6 +1460,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
           document.body.append(reference); const color = getComputedStyle(reference).backgroundColor; reference.remove(); return color;
         });
         assert.equal(measured.find(card => card.category === 'delay-lock')?.label, label);
+        assert.ok(measured.every(card => card.labelLines === 1), `Short labels keep one line: ${JSON.stringify(measured)}`);
         for (const card of measured) {
           assert.equal(card.width, 112); assert.equal(card.height, 112);
           assert.equal(card.labelFont, '14px'); assert.deepEqual(card.icon, [32, 32]);
@@ -2593,6 +2595,52 @@ test('actual local-library HTTP search counts and renders unique videos across o
   assert.equal(await page.locator('#search-results .search-result-item').count(), 3);
 });
 
+for (const role of ['host', 'remote']) test(`${role} search results follow a language switch, play counts included`, {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, chromium, role);
+  let items = [3702, 15000, 120000000].map((played_count, index) => ({bvid: `BV0000000000${index}`.slice(0, 12), title: `Song ${index}`, played_count}));
+  await page.route('**/api/gatcha/search?**', route => route.fulfill({json: {ok: true, data: {items, matched_count: items.length, has_more: false}}}));
+  const search = () => page.evaluate(async () => {
+    elements.searchQuery.value = 'Song'; elements.searchForm.requestSubmit();
+    await new Promise(done => setTimeout(done, 400));
+  });
+  const counts = async language => page.evaluate(async language => {
+    setLanguage(language); await new Promise(done => setTimeout(done, 100));
+    return [...elements.searchResults.querySelectorAll('.search-result-plays')].map(node => node.textContent);
+  }, language);
+  await search();
+  assert.deepEqual(await counts('en'), ['3702', '15k', '120M']);
+  assert.deepEqual(await counts('ja'), ['3702', '1.5万', '1.2億']);
+  assert.deepEqual(await counts('zh'), ['3702', '1.5万', '1.2亿']);
+  items = [];
+  await search();
+  const status = () => page.evaluate(() => [elements.searchResults, elements.searchMessage]
+    .map(node => node?.textContent.trim()).filter(Boolean).join());
+  assert.equal(await status(), role === 'host' ? '本地曲库里没有匹配结果。' : '没有匹配结果。');
+  await page.evaluate(() => setLanguage('en'));
+  assert.equal(await status(), role === 'host' ? 'No matching results in the local library.' : 'No matching results.');
+  // A request on its way keeps its busy button; the cards change language once it settles.
+  items = [{bvid: 'BV1xx411c7mD', title: 'Song', url: 'https://www.bilibili.com/video/BV1xx411c7mD', played_count: 3}];
+  await search();
+  const button = () => page.evaluate(() => {
+    const node = elements.searchResults.querySelector('button[data-url]');
+    return [node === window.__pressed, node.disabled, node.textContent];
+  });
+  await page.evaluate(role => {
+    const pending = () => { window.__requests = (window.__requests || 0) + 1; return new Promise(done => { window.__settle = done; }); };
+    if (role === 'host') handleAddByUrl = pending; else addByUrl = pending;
+    window.__pressed = elements.searchResults.querySelector('button[data-url]');
+    __pressed.click(); setLanguage('zh'); __pressed.click();
+    elements.searchResults.querySelector('button[data-url]').click();
+  }, role);
+  assert.deepEqual((await button()).slice(0, 2), [true, true]);
+  assert.equal(await page.evaluate(() => window.__requests), 1);
+  await page.evaluate(() => window.__settle());
+  await page.waitForFunction(() => elements.searchResults.querySelector('button[data-url]') !== window.__pressed);
+  assert.deepEqual(await button(), [false, false, await page.evaluate(key => t(key), role === 'host' ? 'search.add' : 'search.detail')]);
+});
+
 for(const [name,engine] of Object.entries({chromium,webkit}))test(`${name} desktop Settings source options fit translated labels in their visible layout`,{
   skip:nativeLimit,timeout:60000,
 },async t=>{
@@ -2676,8 +2724,8 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} failed downloads
   // The longest reason of each language is still read whole.
   const longest = await page.evaluate(() => ['zh', 'en', 'ja'].map(language => {
     setLanguage(language);
-    const reason = Object.keys(state.translations.zh).filter(key => key === 'cache.refused' || key.startsWith('cache.durl_'))
-      .map(key => t(key, { page: 12 })).sort((a, b) => b.length - a.length)[0];
+    const reason = Object.keys(state.translations.zh).filter(key => key === 'cache.refused' || key.startsWith('cache.durl_') || key.startsWith('cache.reason.'))
+      .map(key => t(key, { page: 12, code: 503, count: 3, source: 'DownKyi' })).sort((a, b) => b.length - a.length)[0];
     renderPlaylist([{ id: `long-${language}`, display_title: '晴天', requester_name: '小满', cache_status: 'failed', cache_message: '缓存失败: media access was forbidden' }], null, state.data.cache_policy);
     const note = elements.playlist.querySelector('.song-item .song-note');
     note.textContent = reason;
@@ -2964,7 +3012,7 @@ for (const role of ['host', 'remote']) {
     const { languages } = JSON.parse(readFileSync(path.join(root, 'static/i18n.json'), 'utf8'));
     // Every catalog wording of the retired explanation, in all three languages.
     // Compared case-insensitively: the retired English hint began with "No separate track".
-    const phrases = { zh: '无独立音轨', en: 'no separate track', ja: '独立音声なし' };
+    const phrases = { zh: '无独立音轨', en: 'no separate track', ja: '独立した音声がない' };
     for (const [language, phrase] of Object.entries(phrases)) {
       assert.ok(languages[language]['cache.durl_extract'].toLowerCase().includes(phrase), `${language} catalog still names extraction`);
     }

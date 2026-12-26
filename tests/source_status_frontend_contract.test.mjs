@@ -40,7 +40,7 @@ test('Remote UID addition uses the specific loading label and preserves pulling 
     gatchaTaskBusy:()=>state.sourceBusy,gatchaSourceBusy:()=>state.sourceBusy,
     hideRemoteResultPager(){},renderRemoteGridPages(){},renderSourceCardPage(){},setSourcesFollowBrowseMessage(){},syncRemoteRequestPanelSizeTier(){}};
   vm.runInNewContext(readFileSync(path.join(ROOT,'static/source-status.js'),'utf8')+'\n'+remote.slice(start,end),context);
-  for(const [language,adding,pulling] of [['en','Adding…','Pulling'],['zh','添加中...','拉取中'],['ja','追加中…','取得中']]) {
+  for(const [language,adding,pulling] of [['en','Adding…','Fetching…'],['zh','添加中…','拉取中…'],['ja','追加中…','取得中…']]) {
     state.language=language;
     for(const [saving,busy,label] of [[false,false,translations[language]['gatcha.add']],[true,false,adding],[true,true,pulling],[false,true,pulling],[false,false,translations[language]['gatcha.add']]]) {
       Object.assign(state,{gatchaUidSaving:saving,sourceBusy:busy});
@@ -51,7 +51,7 @@ test('Remote UID addition uses the specific loading label and preserves pulling 
       assert.equal(attributes.has('aria-busy'),saving||busy);
     }
   }
-  assert.equal(translations.en['gatcha.adding'],'Processing','generic processing labels retain their existing meaning');
+  assert.equal(translations.en['gatcha.adding'],'Processing…','generic processing labels retain their existing meaning');
 });
 
 test('Remote retains a favorite version change while its previous read is pending',()=>{

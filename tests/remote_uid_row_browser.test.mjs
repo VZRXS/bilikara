@@ -340,8 +340,8 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote UID rows kee
     }
     // Real busy states rendered by the Remote itself at the narrowest row.
     // The UID Add action shows search.adding in all three languages.
-    const adding={en:'Adding…',zh:'添加中...',ja:'追加中…'};
-    const sharedAdding={en:'Processing',zh:'处理中',ja:'処理中'};
+    const adding={en:'Adding…',zh:'添加中…',ja:'追加中…'};
+    const sharedAdding={en:'Processing…',zh:'处理中…',ja:'処理中…'};
     await page.setViewportSize({width:360,height:740});
     for(const language of ['en','zh','ja']){
       await page.evaluate(language=>setLanguage(language),language);

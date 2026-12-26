@@ -49,7 +49,7 @@ function phoneHost() {
 
 function openExternalUrl(url) {
   if (document.documentElement?.dataset?.hostPlatform === "desktop") {
-    globalThis.BilikaraDesktopPlatform?.openExternal(url).catch((error) => setAppMessage(error.message, true));
+    globalThis.BilikaraDesktopPlatform?.openExternal(url).catch(() => setAppMessage(t("qr.openFailed"), true));
     return;
   }
   if (phoneHost()) {
@@ -1310,6 +1310,11 @@ function t(key, values = {}) {
   const active = state.translations?.[state.language] || {};
   const fallback = state.translations?.zh || {};
   let text = active[normalizedKey] || fallback[normalizedKey] || normalizedKey;
+  // "{count|song|songs}" picks the word for a counted noun; without a count the
+  // pattern stays for whoever fills it in later (the composited TV picture).
+  text = text.replace(/\{(\w+)\|([^|{}]*)\|([^|{}]*)\}/g, (match, name, one, other) => (
+    values?.[name] === undefined ? match : Number(values[name]) === 1 ? one : other
+  ));
   Object.entries(values || {}).forEach(([name, value]) => {
     text = text.split(`{${name}}`).join(String(value ?? ""));
   });
@@ -1416,6 +1421,7 @@ function setLanguage(language) {
   renderLanguageSwitch();
   render();
   syncRemoteAccessRows();
+  localizeSearchResults();
   if (state.catalogAdvancedTool === "maintenance") {
     renderMaintenanceView();
   }
@@ -1514,7 +1520,7 @@ async function loadTranslations() {
       zh: {
         "top.language": "语言",
         "top.mobileRemote": "手机点歌",
-        "remote.qrLoading": "正在生成二维码...",
+        "remote.qrLoading": "正在生成二维码…",
         "player.empty": "把 Bilibili 视频链接加入点歌列表后，这里会开始播放。",
         "player.startPlayback": "开始播放",
         "player.waitingToStart": "音视频准备中…",
@@ -2524,7 +2530,7 @@ async function applyPresentationComposition(candidate) {
   } catch (error) {
     state.presentationHostReadyKey = "";
     setAppMessage(t("display.presentationReadyFailed", {
-      message: error?.message || String(error),
+      message: presentationFailureReason(error),
     }), true, "display.presentationReadyFailed");
     return false;
   }
@@ -2686,6 +2692,14 @@ function applyPresentationDisplayInfo(candidate) {
   return info;
 }
 
+// The shell gives its reasons in English for its own log. The two a person can
+// do something about are worded here; the rest stay as they are for a report.
+function presentationFailureReason(error) {
+  const raw = String(error?.message || error || "");
+  if (/topology changed|changed (?:before|during)|display is unavailable|display must be selected|display identity/.test(raw)) return t("display.reason.changed");
+  return /in flight|still active|already active|stale|interrupted|unavailable during presentation|must finish recovery/.test(raw) ? t("display.reason.busy") : raw;
+}
+
 async function refreshPresentationDisplays({ announceError = false } = {}) {
   const invoke = tauriInvoke("presentation");
   if (state.presentationDisplayRefreshTimer !== null) {
@@ -2703,7 +2717,7 @@ async function refreshPresentationDisplays({ announceError = false } = {}) {
     state.presentationDisplayError = error?.message || String(error);
     if (announceError) {
       setAppMessage(t("display.presentationDiscoveryFailed", {
-        message: state.presentationDisplayError,
+        message: presentationFailureReason(error),
       }), true, "display.presentationDiscoveryFailed");
     }
     return null;
@@ -2746,7 +2760,7 @@ async function showPresentationDisplayIdentifiers({ announceError = false } = {}
   } catch (error) {
     if (announceError) {
       setAppMessage(t("display.identificationFailed", {
-        message: error?.message || String(error),
+        message: presentationFailureReason(error),
       }), true, "display.identificationFailed");
     }
     return false;
@@ -3419,7 +3433,7 @@ async function toggleLocalPresentation() {
     }
   } catch (error) {
     setAppMessage(t("display.presentationTransitionFailed", {
-      message: error?.message || String(error),
+      message: presentationFailureReason(error),
     }), true, "display.presentationTransitionFailed");
   } finally {
     state.presentationControlBusy = false;
@@ -6879,10 +6893,13 @@ function localizedApiMessage(message) {
   if (raw === "这个范围暂时没有歌曲") return t("gatcha.scopeEmpty");
   if (raw === "Invalid YouTube video link") return t("request.youtubeInvalid");
   if (raw === "Multiple YouTube videos found; paste one video link") return t("request.youtubeMultiple");
+  // The login's own list first: a shared word such as "已登录" names more than one text.
   const bbdownMessage = localizedBBDownLoginMessage(raw);
   if (bbdownMessage && bbdownMessage !== raw) {
     return bbdownMessage;
   }
+  const refusal = globalThis.BilikaraPartSelector?.hostMessage?.(raw);
+  if (refusal) return refusal;
   const gatchaMessage = localizedGatchaTaskMessage(raw);
   if (gatchaMessage && gatchaMessage !== raw) {
     return gatchaMessage;
@@ -6892,6 +6909,15 @@ function localizedApiMessage(message) {
     return cacheMessage;
   }
   return raw;
+}
+
+// The shells word their failures in Chinese. Elsewhere an unlisted one is
+// replaced by the general sentence; the diagnostics keep the original.
+function nativeFailureText(error, fallback) {
+  // A desktop shell names the step that failed in front of the sentence: "[write_file] …".
+  const raw = window.BilikaraExportDownload.normalizedErrorMessage(error, fallback).replace(/^\[[a-z_]+\]\s*/, "");
+  const text = localizedApiMessage(raw);
+  return text === raw && state.language !== "zh" && /[\u4e00-\u9fff]/.test(raw) ? fallback : text;
 }
 
 async function parseApiResponse(response, requestUrl = "") {
@@ -7053,7 +7079,7 @@ function submitSongRating(item, score, trigger = null) {
   }).then(async (response) => {
     const result = await response.json();
     if (!response.ok || result?.ok !== true || result?.success === false || result?.data?.success !== true) {
-      throw new Error(result?.error || t("error.requestFailed"));
+      throw new Error(localizedApiMessage(result?.error) || t("error.requestFailed"));
     }
     if (submissionKey) {
       if (result?.data?.queued) state.ratingQueuedKeys.add(submissionKey);
@@ -8659,24 +8685,6 @@ function searchResultCoverUrl(item) {
   return window.BilikaraSongDetail?.normalizeBilibiliImageUrl?.(coverUrl) || coverUrl;
 }
 
-function formatCompactCount(value) {
-  const raw = String(value ?? "").trim();
-  if (!raw) {
-    return "";
-  }
-  const numeric = Number(raw.replace(/,/g, ""));
-  if (!Number.isFinite(numeric)) {
-    return raw;
-  }
-  if (numeric >= 100000000) {
-    return `${Number((numeric / 100000000).toFixed(numeric >= 1000000000 ? 0 : 1))}亿`;
-  }
-  if (numeric >= 10000) {
-    return `${Number((numeric / 10000).toFixed(numeric >= 100000 ? 0 : 1))}万`;
-  }
-  return String(Math.round(numeric));
-}
-
 function formatSearchDuration(value) {
   const raw = String(value ?? "").trim();
   if (!raw) {
@@ -8925,7 +8933,7 @@ function createSearchResultItem(item, options = {}) {
 
   const stats = document.createElement("div");
   stats.className = "search-result-cover-stats";
-  const playCount = formatCompactCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
+  const playCount = window.BilikaraSongDetail.formatPlayCount(firstSearchResultValue(item, ["played_count", "play_count", "play", "view", "views"]));
   if (playCount) {
     const plays = document.createElement("span");
     plays.className = "search-result-plays";
@@ -9168,6 +9176,28 @@ function appendSearchResultItems(container, items) {
     const row = createSearchResultItem(item, { requestOrigin });
     container.appendChild(row);
   });
+}
+
+// Shown results are not part of the snapshot render: repaint their cards and
+// status in the new language, keeping the reader's place.
+function localizeSearchResults() {
+  for (const [mode, container, setMessage, emptyKey] of [
+    ["local", elements.searchResults, setSearchMessage, "search.localNotFound"],
+    ["shared", elements.sharedSearchResults, setSharedSearchMessage, "search.sharedNoResults"],
+  ]) {
+    const modeState = state.searchModeState[mode];
+    if (modeState.loading) continue;
+    // A pending request owns its button; the cards follow once it settles.
+    if (container.querySelector('button[aria-busy="true"]')) continue;
+    if (modeState.items?.length) {
+      const top = container.scrollTop;
+      renderSearchResultItems(container, modeState.items);
+      container.scrollTop = top;
+    } else if (modeState.message) {
+      modeState.message = t(modeState.error ? "search.failedRetry" : emptyKey);
+      setMessage(modeState.message);
+    }
+  }
 }
 
 function renderSearchResults(items) {
@@ -9973,7 +10003,7 @@ function createBlacklistResultItem(item) {
     const audit = document.createElement("div");
     audit.className = "blacklist-result-audit";
     const rejectedAt = Number(item?.rejected_at || 0);
-    const rejectedText = rejectedAt > 0 ? new Date(rejectedAt * 1000).toLocaleString() : "";
+    const rejectedText = rejectedAt > 0 ? new Date(rejectedAt * 1000).toLocaleString(activeLocale()) : "";
     audit.textContent = [
       rejectedText,
       String(item?.rejected_by || "").trim(),
@@ -11206,58 +11236,7 @@ function setSharedSearchMessage(message, isError = false) {
 }
 
 function localizedCacheMessage(message, cacheStatus = "") {
-  let raw = String(message || "").trim();
-  if (raw.includes("\n")) {
-    raw = raw.split("\n")[0].trim();
-  }
-  const extraction = globalThis.BilikaraPartSelector?.extractionMessage?.(raw);
-  if (extraction) return extraction;
-  const loginRequired = raw.match(/(BBDown|DownKyi\/aria2c) 下载需要登录 Bilibili/);
-  if (loginRequired) return t("cache.downloadLoginRequired", { source: loginRequired[1] });
-  const status = String(cacheStatus || "").trim();
-  if (!raw) {
-    return "";
-  }
-  if (raw === "已缓存" || raw === "缓存已完成" || raw.includes("缓存完成")) {
-    return t("cache.ready");
-  }
-  if (raw === "等待缓存" || raw === "等待缓存队列" || raw.includes("等待优先缓存")) {
-    return t("status.pendingCache");
-  }
-  if (raw === "正在校验缓存") {
-    return t("status.checking");
-  }
-  const progressMatch = raw.match(/^缓存中\s*([0-9.]+)%$/);
-  if (progressMatch) {
-    return `${t("status.caching")} ${progressMatch[1]}%`;
-  }
-  if (raw.startsWith("缓存失败:")) {
-    if (/media access was forbidden/.test(raw)) return `${t("cache.failed")}: ${t("cache.refused")}`;
-    const detail = raw.slice("缓存失败:".length).trim();
-    return detail ? `${t("cache.failed")}: ${detail}` : t("cache.failed");
-  }
-  if (raw.includes("开始缓存视频") || raw.includes("正在缓存")) {
-    return t("cache.caching");
-  }
-  if (status === "failed" && raw === "缓存失败") {
-    return t("cache.failed");
-  }
-  let localized = raw;
-  if (localized.includes("视频轨")) {
-    localized = localized.replace(/视频轨/g, t("cache.videoTrack"));
-  }
-  if (localized.includes("音轨")) {
-    localized = localized.replace(/音轨/g, t("cache.audioTrack"));
-  }
-  if (localized.includes("（校验中）") || localized.includes("(校验中)")) {
-    localized = localized.replace(/（校验中）|\(校验中\)/g, `(${t("status.validating")})`);
-  } else if (localized === "校验中") {
-    localized = t("status.validating");
-  }
-  if (localized !== raw) {
-    return localized;
-  }
-  return raw;
+  return globalThis.BilikaraPartSelector?.cacheMessage(message, cacheStatus) ?? String(message || "").trim();
 }
 
 function localizedCacheMessageLines(message, cacheStatus = "") {
@@ -11384,7 +11363,9 @@ function syncGatchaTaskTerminalMessage() {
       : ["remove_source", "remove_sources"].includes(operation)
         ? t(status === "partial" ? "sources.removedCleanupPending" : "sources.removedLocal")
         : localizedGatchaTaskMessage(task.last_message, status) || fallback;
-    const detail = task.last_error ? `${message} ${task.last_error}` : message;
+    // The cause arrives in the Host's own words, and may only repeat the outcome.
+    const cause = task.last_error ? nativeFailureText({message: task.last_error}, "") : "";
+    const detail = cause && cause !== message ? `${message} ${cause}` : message;
     if (!window.BilikaraSourceStatus.showSharingResult(elements.favlistBrowseMessage, detail, task.last_result, t)) {
       setGatchaUidMessage(detail, status !== "success");
     }
@@ -12521,6 +12502,43 @@ function appUpdateStatus() {
   return state.data?.app_update || {};
 }
 
+// Rust words update results in Chinese, some of them for a developer. The page
+// shows its own sentence; without one, English and Japanese show a general one.
+function localizedUpdateMessage(update) {
+  const raw = String(update?.error || update?.message || "").trim();
+  // Every client reads this one; the Host's own wording names Android on all of them.
+  if (raw === "无法读取 Android 发布信息，请检查网络后重试") return t("service.updateNetworkFailed");
+  if (!raw) return raw;
+  const key = {
+    "无法读取发布信息，请检查网络后重试": "service.updateNetworkFailed",
+    "正在下载并校验 APK；完成后由系统确认安装": "service.updateApkDownloading",
+    "系统安装器已打开；取消后可重新点击更新": "service.updateInstallerOpened",
+    "请允许安装此来源的应用，再返回点击更新": "service.updateAllowSource",
+    "APK 下载、校验或安装未完成，可重试；已安装的测试版不能直接升级为正式版": "service.updateApkFailed",
+    "发现 Android 更新；当前是测试签名包，请使用本地测试 APK 更新。正式签名包启用应用内安装。": "service.updateTestBuild",
+    "发现桌面更新。下载后将校验原生包结构与完整性；旧 Python 包无法安装。确认更新后应用将重新启动。": "service.desktopUpdateFound",
+    "正在下载更新；验证原生包后将关闭并重新启动应用": "service.updateStarting",
+    "正在验证并准备原生桌面包": "service.updateVerifying",
+    "原生更新包已验证，等待桌面重启": "service.updateRestarting",
+    "正在等待独立更新程序就绪": "service.updateRestarting",
+    "没有找到可用的 Release。": "service.noUpdateAvailable",
+    "没有找到可用的正式版。": "service.noUpdateAvailable",
+  }[raw];
+  if (key) return t(key);
+  if (!["en", "ja"].includes(state.language)) return raw;
+  if (update?.state === "up_to_date") return t("service.upToDate");
+  if (!update?.error && update?.state !== "failed") return "";
+  return t(["", "check"].includes(String(update?.operation ?? "")) ? "service.updateFailed" : "service.updateIncomplete");
+}
+
+// An Android install that stopped halfway leaves the version available. What is
+// left to do stays on the card: the toast is gone by the time the user is back.
+function unfinishedUpdateText(update) {
+  const text = localizedUpdateMessage(update);
+  return text && ["service.updateInstallerOpened", "service.updateAllowSource", "service.updateApkFailed"]
+    .some((key) => t(key) === text) ? text : "";
+}
+
 function isAppUpdateBusy(update = appUpdateStatus()) {
   return Boolean(state.updateInstallRequestInFlight || state.updateReleaseOpenInFlight) || ["checking", "downloading", "installing", "prepared", "restarting"].includes(String(update?.state || ""));
 }
@@ -12642,7 +12660,7 @@ function maybeReportManualUpdateCheckOutcome(update) {
     ? selectedUpdateChannel()
     : "";
   if (String(update?.state || "") === "failed") {
-    setAppMessage(update?.error || update?.message || t("service.updateFailed"), true);
+    setAppMessage(localizedUpdateMessage(update) || t("service.updateFailed"), true);
     return;
   }
   if (update?.requires_recheck) return;
@@ -12672,7 +12690,7 @@ function renderUpdatePreviewControl() {
   const update = appUpdateStatus();
   maybeReportLastInstall(update);
   if (update.state === "prepared") {
-    globalThis.BilikaraHostUpdates?.applyPrepared?.(update).catch((error) => setAppMessage(error.message, true));
+    globalThis.BilikaraHostUpdates?.applyPrepared?.(update).catch(() => setAppMessage(t("service.updateIncomplete"), true));
   }
   if (update.state === "downloading") {
     // The Host's own status names a failure; an operation that is over needs none.
@@ -12705,16 +12723,19 @@ function renderUpdatePreviewControl() {
     setElementTitle(
       elements.updateCheckButton,
       appUpdateMatchesSelectedChannel(update)
-        ? update?.message || update?.error || t("service.checkUpdateTitle")
+        ? localizedUpdateMessage(update) || t("service.checkUpdateTitle")
         : t("service.checkUpdateTitle"),
     );
   }
   syncUpdateIndicator(elements.settingsUpdateIndicator, eligible, accessibleText);
   if (elements.updateVersionBadge) {
-    setClassToggle(elements.updateVersionBadge, "hidden", !eligible);
+    // The version stays named while it is being fetched and installed.
+    const named = eligible || Boolean(update?.latest_version)
+      && ["downloading", "installing", "prepared", "restarting"].includes(String(update?.state || ""));
+    setClassToggle(elements.updateVersionBadge, "hidden", !named);
     setTextContent(
       elements.updateVersionBadge,
-      eligible
+      named
         ? t("service.newVersionBadge", { version: String(update?.latest_version || "") })
         : "",
     );
@@ -12727,7 +12748,7 @@ function renderUpdatePreviewControl() {
   if (elements.appUpdateStatus) {
     let statusText = "";
     if (eligible) {
-      statusText = update?.manual_download_only ? t("service.iosUpdateManualHint") : "";
+      statusText = update?.manual_download_only ? t("service.iosUpdateManualHint") : unfinishedUpdateText(update);
     } else if (!state.updateAutomaticEnabled && !state.manualUpdateCheck) {
       statusText = "";
     } else if (state.updateCheckRequestInFlight || update.state === "checking"
@@ -12737,8 +12758,8 @@ function renderUpdatePreviewControl() {
     } else {
       statusText = ["android", "ios"].includes(globalThis.document?.documentElement?.dataset?.hostPlatform) && !update?.error
         ? update?.state === "up_to_date" ? t("service.noUpdateAvailable")
-          : update?.supported === false ? t("service.featureUnavailable") : String(update?.message || "")
-        : String(update?.error || update?.message || "");
+          : update?.supported === false ? t("service.featureUnavailable") : localizedUpdateMessage(update)
+        : localizedUpdateMessage(update);
     }
     setTextContent(elements.appUpdateStatus, statusText);
   }
@@ -13660,10 +13681,12 @@ function normalizedCacheDownloadTracks(item) {
 function cacheProgressBytesLabel(currentBytes, targetBytes) {
   const current = Math.max(0, Number(currentBytes || 0));
   const target = Math.max(0, Number(targetBytes || 0));
+  // A narrow stage may wrap at the slash, never between a number and its unit.
+  const size = (value) => formatBytes(value).replace(" ", "\u00a0");
   if (target > 0) {
-    return `${formatBytes(Math.min(current, target))} / ${formatBytes(target)}`;
+    return `${size(Math.min(current, target))} / ${size(target)}`;
   }
-  return `${formatBytes(current)} / ${t("cache.estimating")}`;
+  return `${size(current)} / ${t("cache.estimating")}`;
 }
 
 function cacheTrackDetailTextForItem(item) {
@@ -13688,14 +13711,14 @@ function cacheTrackDetailTextForItem(item) {
   });
 
   const lines = [
-    `${t("cache.total")}：${allTargetsKnown && totalTarget > 0
+    `${t("cache.total")}${t("cache.colon")}${allTargetsKnown && totalTarget > 0
       ? `${formatBytes(totalCurrent)} / ${formatBytes(totalTarget)}`
       : `${formatBytes(totalCurrent)} / ${t("cache.estimating")}`}`,
   ];
   tracks.forEach((track, index) => {
     const label = track.audio_extraction_page ? t("cache.durl_extract", {page: track.audio_extraction_page})
-      : String(track.label || `Track ${index + 1}`).trim() || `Track ${index + 1}`;
-    lines.push(`${label}：${cacheProgressBytesLabel(track.current_bytes, track.target_bytes)}`);
+      : globalThis.BilikaraPartSelector?.cacheTrackLabel(track.label) || `Track ${index + 1}`;
+    lines.push(`${label}${t("cache.colon")}${cacheProgressBytesLabel(track.current_bytes, track.target_bytes)}`);
   });
   return lines.join("\n");
 }
@@ -13915,9 +13938,11 @@ function formatDurationSeconds(seconds) {
   if (!normalizedSeconds) {
     return "—";
   }
-  const minutes = Math.floor(normalizedSeconds / 60);
-  const restSeconds = normalizedSeconds % 60;
-  return `${minutes}:${String(restSeconds).padStart(2, "0")}`;
+  // The same clock as search results, Remote and the native cast stage.
+  const hours = Math.floor(normalizedSeconds / 3600);
+  const minutes = Math.floor((normalizedSeconds % 3600) / 60);
+  const restSeconds = String(normalizedSeconds % 60).padStart(2, "0");
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${restSeconds}` : `${minutes}:${restSeconds}`;
 }
 
 function escapeRegExpText(text) {
@@ -19018,6 +19043,19 @@ function remountCurrentHostPlaybackSession(session = state.hostPlaybackSession, 
   return true;
 }
 
+// Native reasons are codes for diagnostics (`data-engine-reason`, playback
+// trace). The status line says which part of playback they concern.
+function mediaEngineReason(code) {
+  const reason = String(code || "");
+  const kind = /disabled/.test(reason) ? "disabled"
+    : /companion|not-qualified|(?:host|worker|gstreamer|^native)-unavailable/.test(reason) || !reason ? "missing"
+      : /stall|timeout|unresponsive/.test(reason) ? "stalled"
+        : /audio/.test(reason) ? "audio"
+          : /video|render|surface|stage|backdrop/.test(reason) ? "video"
+            : "unknown";
+  return t(`playbackEngine.reason.${kind}`);
+}
+
 function renderMediaEngineSettings() {
   const row = document.getElementById("playback-engine-row");
   const select = document.getElementById("playback-engine-select");
@@ -19076,7 +19114,7 @@ function renderMediaEngineSettings() {
   } else if (!available) {
     const reason = status[platformEngine]?.reason;
     text = platformEngine !== "gstreamer"
-      ? t("playbackEngine.unavailableNative").replace("{engine}", engineName(platformEngine)).replace("{reason}", reason || "unavailable")
+      ? t("playbackEngine.unavailableNative").replace("{engine}", engineName(platformEngine)).replace("{reason}", mediaEngineReason(reason))
       : reason === "runtime-plugins-missing"
         ? t("playbackEngine.unavailableRuntime")
         : reason === "webview-renderer-unsupported"
@@ -19085,7 +19123,7 @@ function renderMediaEngineSettings() {
   } else if (state.mediaEngineFallback) {
     text = t("playbackEngine.fallbackStatus")
       .replace("{engine}", engineName(configured === "legacy" ? platformEngine : configured))
-      .replace("{reason}", state.mediaEngineFallback.reason);
+      .replace("{reason}", mediaEngineReason(state.mediaEngineFallback.reason));
   } else if (configured !== "legacy" && active !== configured) {
     text = (networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
       : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
@@ -19098,6 +19136,7 @@ function renderMediaEngineSettings() {
   row.dataset.activeEngine = active;
   row.dataset.configuredEngine = configured;
   row.dataset.fallback = state.mediaEngineFallback ? "true" : "false";
+  row.dataset.engineReason = state.mediaEngineFallback?.reason || (available ? "" : status?.[platformEngine]?.reason || "");
 }
 
 function bindMediaEngineSettings() {
@@ -19128,7 +19167,8 @@ async function changeMediaEnginePreference(engine) {
       remountCurrentHostPlaybackSession(session, { reason: "switch" });
     }
   } catch (error) {
-    setAppMessage(String(error?.message || error || t("playbackEngine.switchFailed")), true);
+    recordPlaybackTrace("native-preference", String(error?.message || error || "failed").slice(0, 120));
+    setAppMessage(t("playbackEngine.switchFailed"), true);
   } finally {
     state.mediaEngineSwitchInFlight = false;
     select?.removeAttribute("aria-busy");
@@ -20812,7 +20852,10 @@ function formatHistoryTime(timestamp) {
   if (!timestamp) {
     return t("history.justNow");
   }
-  return new Date(timestamp * 1000).toLocaleString(activeLocale(), {
+  const time = new Date(timestamp * 1000);
+  return time.toLocaleString(activeLocale(), {
+    // The year only when it is not this one, so an old entry never reads as recent.
+    ...(time.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -22271,12 +22314,13 @@ async function confirmBindingModal() {
   }
 
   const button = elements.bindingModalConfirm;
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   try {
@@ -22352,7 +22396,8 @@ async function confirmBindingModal() {
     if (button) {
       button.disabled = false;
       button.removeAttribute("aria-busy");
-      button.textContent = originalText;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
     }
   }
 }
@@ -22371,12 +22416,13 @@ async function handleAdd(position, anchorPoint) {
   const button = position === "next"
     ? elements.queueNextButton
     : elements.addForm?.querySelector('button[type="submit"]');
-  let originalText = "";
+  // Under its key, the label also follows a language chosen meanwhile.
+  const labelKey = button?.dataset.i18n;
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    originalText = button.textContent;
-    button.textContent = t("search.adding") || "添加中...";
+    button.dataset.i18n = "search.adding";
+    button.textContent = t("search.adding") || "添加中…";
   }
 
   setFormMessage(t("request.parsing"));
@@ -22423,7 +22469,8 @@ async function handleAdd(position, anchorPoint) {
     if (button) {
       button.disabled = false;
       button.removeAttribute("aria-busy");
-      button.textContent = originalText;
+      button.dataset.i18n = labelKey;
+      button.textContent = t(labelKey);
     }
   }
 }
@@ -22513,7 +22560,7 @@ async function continuePreviousSession() {
     setAppMessage(t("backup.previousSessionContinued"));
     render();
   } catch (error) {
-    const message = String(error.message || "").trim() === "没有可继续的上一场记录"
+    const message = String(error.payload?.error || "").trim() === "没有可继续的上一场记录"
       ? t("backup.previousSessionUnavailable")
       : error.message;
     setAppMessage(message, true);
@@ -22799,7 +22846,7 @@ async function downloadHistoryExport(format, source = "played", pageSize = 200) 
         throw error;
       }
     }
-    if (!window.BilikaraAndroidExport) throw new Error("Android 系统保存功能不可用，请更新系统 WebView 后重试");
+    if (!window.BilikaraAndroidExport) throw new Error(t("nativeError.exportWebview"));
     return window.BilikaraAndroidExport.saveHistory(normalizedFormat, normalizedSource, normalizedPageSize);
   }
   const params = new URLSearchParams({
@@ -22848,7 +22895,7 @@ async function exportHistory(format, source = "played", pageSize = 200) {
         : t("history.imageDownloadStarted", { source: sourceLabel }));
     } catch (error) {
       setAppMessage(
-        window.BilikaraExportDownload.normalizedErrorMessage(error, t("history.exportFailed")),
+        nativeFailureText(error, t("history.exportFailed")),
         true,
       );
     }
@@ -22970,7 +23017,7 @@ async function diagnosticResponse(path) {
     let message = t("service.diagnosticsFailed");
     try {
       const payload = await response.json();
-      message = payload.error || message;
+      message = localizedApiMessage(payload.error) || message;
     } catch {
       // Keep the generic message for non-JSON failures.
     }
@@ -23112,10 +23159,7 @@ async function copyDiagnosticsMarkdown() {
     }
   } catch (error) {
     setAppMessage(
-      window.BilikaraExportDownload.normalizedErrorMessage(
-        error,
-        t("service.diagnosticsFailed"),
-      ),
+      nativeFailureText(error, t("service.diagnosticsFailed")),
       true,
     );
   } finally {
@@ -23196,10 +23240,7 @@ async function downloadDiagnosticsPackage() {
     setAppMessage(t("service.diagnosticsDownloaded"));
   } catch (error) {
     setAppMessage(
-      window.BilikaraExportDownload.normalizedErrorMessage(
-        error,
-        t("service.diagnosticsFailed"),
-      ),
+      nativeFailureText(error, t("service.diagnosticsFailed")),
       true,
     );
   } finally {
@@ -23344,8 +23385,9 @@ async function installAppUpdate(includePreview = false) {
     renderUpdatePreviewControl();
     const stateValue = String(updateStatus?.state || "");
     setAppMessage(
-      updateStatus?.message || t("service.updateStarting"),
-      stateValue === "failed" || stateValue === "unsupported",
+      localizedUpdateMessage(updateStatus) || t("service.updateStarting"),
+      stateValue === "failed" || stateValue === "unsupported"
+        || localizedUpdateMessage(updateStatus) === t("service.updateApkFailed"),
     );
   } catch (error) {
     setAppMessage(error?.message || t("service.updateFailed"), true);
@@ -23367,7 +23409,7 @@ async function checkAppUpdate(event) {
 
   if (!update?.auto_update_supported) {
     if (globalThis.BilikaraHostUpdates?.manualRelease === false) {
-      setAppMessage(update.message || "当前测试包暂不支持正式签名包覆盖更新。");
+      setAppMessage(localizedUpdateMessage(update) || t("service.updateTestBuild"));
       return;
     }
     const releaseUrl = safeHttpUrl(update?.release_url);
@@ -23424,7 +23466,8 @@ async function addSessionUser() {
     return;
   }
   button.disabled = true; button.setAttribute("aria-busy", "true");
-  const originalText = button.textContent;
+  const labelKey = button.dataset.i18n;
+  button.dataset.i18n = "remoteIdentity.saving";
   button.textContent = t("remoteIdentity.saving");
   try {
     await apiPostStateSnapshot("/api/session-users/add", { name });
@@ -23434,7 +23477,8 @@ async function addSessionUser() {
   } catch (error) {
     setAppMessage(error.message, true);
   } finally {
-    button.disabled = false; button.removeAttribute("aria-busy"); button.textContent = originalText;
+    button.disabled = false; button.removeAttribute("aria-busy");
+    button.dataset.i18n = labelKey; button.textContent = t(labelKey);
   }
 }
 
@@ -24360,11 +24404,12 @@ elements.searchResults.addEventListener("click", async (event) => {
   }
 
   let originalText = "";
+  const language = state.language;
   if (target.button) {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "search");
@@ -24374,6 +24419,7 @@ elements.searchResults.addEventListener("click", async (event) => {
       target.button.removeAttribute("aria-busy");
       target.button.textContent = originalText;
     }
+    if (state.language !== language) localizeSearchResults();
   }
 });
 
@@ -24518,11 +24564,12 @@ elements.sharedSearchResults?.addEventListener("click", async (event) => {
     return;
   }
   let originalText = "";
+  const language = state.language;
   if (target.button) {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "shared");
@@ -24532,6 +24579,7 @@ elements.sharedSearchResults?.addEventListener("click", async (event) => {
       target.button.removeAttribute("aria-busy");
       target.button.textContent = originalText;
     }
+    if (state.language !== language) localizeSearchResults();
   }
 });
 
@@ -25144,7 +25192,7 @@ elements.bbdownLoginLink?.addEventListener("click", async event => {
     } else if (desktop) {
       await window.BilikaraDesktopPlatform.openBilibiliLogin();
     } else window.open(url, "_blank", "noopener,noreferrer");
-  } catch (error) { setAppMessage(desktop && typeof error === "string" ? localizedBBDownLoginMessage(error) : t("service.loginLinkUnavailable"), true); }
+  } catch (error) { setAppMessage(desktop && typeof error === "string" ? nativeFailureText(error, t("service.loginLinkUnavailable")) : t("service.loginLinkUnavailable"), true); }
   finally {
     if (desktop) state.bbdownWebLoginRequesting = false;
     syncBBDownLoginControls();
@@ -27221,7 +27269,7 @@ elements.requestWorkspace?.addEventListener("click", async (event) => {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "discover");
@@ -27371,7 +27419,7 @@ elements.followSongResults?.addEventListener("click", async (event) => {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "modalFollow");
@@ -27454,7 +27502,7 @@ elements.favlistSongResults?.addEventListener("click", async (event) => {
     target.button.disabled = true;
     target.button.setAttribute("aria-busy", "true");
     originalText = target.button.textContent;
-    target.button.textContent = t("search.adding") || "添加中...";
+    target.button.textContent = t("search.adding") || "添加中…";
   }
   try {
     await handleAddByUrl(target.url, "tail", anchorPointForEvent(event, target.anchor), "modalFavlist");

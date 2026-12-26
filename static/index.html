@@ -107,7 +107,7 @@
                   <img id="remote-popover-qr-image" class="remote-qr-image hidden" alt="手机访问二维码"
                     data-i18n-alt="remote.qrAlt" />
                   <div id="remote-popover-qr-placeholder" class="remote-qr-placeholder remote-access-qr-placeholder" data-i18n="remote.qrLoading">
-                    正在生成二维码...
+                    正在生成二维码…
                   </div>
                 </div>
                 <div class="internet-remote-share-details remote-access-details">
@@ -219,7 +219,7 @@
                     <img id="internet-remote-qr" class="remote-qr-image hidden" alt="公网 Remote 二维码"
                       data-i18n-alt="internetRemote.publicQrAlt">
                     <div id="internet-remote-qr-placeholder" class="remote-qr-placeholder remote-access-qr-placeholder"
-                      data-i18n="remote.qrLoading">正在生成二维码...</div>
+                      data-i18n="remote.qrLoading">正在生成二维码…</div>
                   </div>
                   <div class="internet-remote-share-details remote-access-details">
                     <p class="internet-remote-share-title remote-access-copy-title" data-i18n="internetRemote.publicScanTitle">
@@ -454,7 +454,7 @@
               </div>
               <div class="cache-double-col" id="advance-delay-field" data-i18n-title="service.advanceDelayHint" title="切歌过渡界面的显示时长">
                 <div class="cache-double-header">
-                  <span class="cache-panel-label" id="advance-delay-label" data-i18n="service.advanceDelay">切歌延迟</span>
+                  <span class="cache-panel-label" id="advance-delay-label" data-i18n="service.advanceDelay">切歌延迟（秒）</span>
                 </div>
                 <div class="cache-slider-block">
                   <input id="advance-delay-slider" class="cache-limit-slider" type="range" aria-labelledby="advance-delay-label" min="1" max="5" step="1"
@@ -486,7 +486,7 @@
               <label class="cache-quality-field" for="default-audio-track">
                 <span class="cache-panel-label" data-i18n="service.defaultAudioTrack">新点歌曲默认音轨</span>
                 <span class="runtime-settings-select-shell"><select id="default-audio-track" class="cache-quality-select" disabled>
-                  <option value="default" data-i18n="service.audioTrackDefault">现有默认</option>
+                  <option value="default" data-i18n="service.audioTrackDefault">默认</option>
                   <option value="prefer_off_vocal" data-i18n="service.audioTrackOff">优先伴唱</option>
                   <option value="prefer_on_vocal" data-i18n="service.audioTrackOn">优先原唱</option>
                 </select></span>
@@ -510,7 +510,7 @@
                   </button>
                   <div class="bbdown-login-qr-details">
                     <div class="bbdown-login-options">
-                    <p id="bbdown-login-message" class="bbdown-login-message" data-i18n="service.qrPreparing">正在准备二维码...</p>
+                    <p id="bbdown-login-message" class="bbdown-login-message" data-i18n="service.qrPreparing">正在准备二维码…</p>
                     <span id="bbdown-login-alternative" class="bbdown-login-alternative" data-i18n="service.loginAlternative" hidden>或</span>
                     <a id="bbdown-login-link" class="bbdown-login-link" target="_blank" rel="noopener noreferrer" hidden>
                       <span data-i18n="service.openLoginLink">打开登录页面</span>
@@ -546,7 +546,7 @@
           <span id="network-status-detail" class="cache-advanced-tooltip" role="tooltip">
             <strong data-i18n="network.title">网络诊断</strong>
             <span id="network-status-readings"></span>
-            <span data-i18n="network.scope">↑ Host 发送，↓ Host 接收。RTT 为最近最多 10 次投放查询的往返时延中位数，超时率按请求计算。数据仅在本机处理。</span>
+            <span data-i18n="network.scope">↑ Host 发送，↓ Host 接收。RTT 为最近最多 10 次投屏查询的往返时延中位数，超时率按请求计算。数据仅在本机处理。</span>
             <span id="network-status-advice" data-i18n="network.advice" hidden>接收端响应较慢或多次超时。可以更换网络，或让投屏设备和手机都连接 Host 的热点，Host 再用 Wi-Fi 下载。</span>
           </span>
         </div>
@@ -569,7 +569,7 @@
       <section class="backup-banner hidden" id="native-session-choice" aria-labelledby="native-session-choice-title" aria-live="polite" aria-hidden="true" inert>
         <div class="backup-copy">
           <p class="backup-title" id="native-session-choice-title" data-i18n="mobile.sessionChoiceTitle">要继续上一场吗？</p>
-          <p class="backup-text" data-i18n="mobile.sessionChoiceHint">已保留上次的用户、队列和本场歌单。关闭或倒计时结束将开启新一场，历史记录、登录和设置会保留。</p>
+          <p class="backup-text" data-i18n="mobile.sessionChoiceHint">已保留上次的用户、点歌列表和已唱歌曲。关闭或倒计时结束将开启新一场，历史记录、登录和设置会保留。</p>
           <p id="native-session-choice-error" role="alert"></p>
         </div>
         <div class="backup-actions">
@@ -694,7 +694,7 @@
                           <img id="player-fullscreen-remote-qr-image" class="remote-qr-image hidden"
                             alt="手机访问二维码" data-i18n-alt="remote.qrAlt" />
                           <div id="player-fullscreen-remote-qr-placeholder" class="remote-qr-placeholder remote-access-qr-placeholder"
-                            data-i18n="remote.qrLoading">正在生成二维码...</div>
+                            data-i18n="remote.qrLoading">正在生成二维码…</div>
                         </div>
                         <div class="internet-remote-share-details remote-access-details">
                           <p class="internet-remote-share-title remote-access-copy-title"
@@ -730,7 +730,7 @@
                           <img id="player-fullscreen-public-qr-image" class="remote-qr-image hidden"
                             alt="公网 Remote 二维码" data-i18n-alt="internetRemote.publicQrAlt" />
                           <div id="player-fullscreen-public-qr-placeholder" class="remote-qr-placeholder remote-access-qr-placeholder"
-                            data-i18n="remote.qrLoading">正在生成二维码...</div>
+                            data-i18n="remote.qrLoading">正在生成二维码…</div>
                         </div>
                         <div class="internet-remote-share-details remote-access-details">
                           <p class="internet-remote-share-title remote-access-copy-title"
@@ -753,7 +753,7 @@
               <div class="stage-invite" id="stage-invite">
                 <div class="stage-invite-qr">
                   <img id="stage-invite-qr-image" class="hidden" alt="手机访问二维码" data-i18n-alt="remote.qrAlt" />
-                  <span id="stage-invite-qr-placeholder" data-i18n="remote.qrLoading">正在生成二维码...</span>
+                  <span id="stage-invite-qr-placeholder" data-i18n="remote.qrLoading">正在生成二维码…</span>
                 </div>
                 <div class="stage-invite-copy">
                   <h3 data-i18n="player.idleInviteTitle">扫码点歌</h3>
@@ -1190,10 +1190,10 @@
                   <input id="pool-contributor-key" class="host-text-input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="none" aria-describedby="pool-contributor-status">
                   <div class="settings-action-group">
                     <button class="toolbar-button action-primary settings-field-button" type="submit" id="pool-contributor-save" disabled>
-                      <span data-i18n="poolContributor.save">保存密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中...</span>
+                      <span data-i18n="poolContributor.save">保存密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中…</span>
                     </button>
                     <button class="toolbar-button settings-field-button" type="button" id="pool-contributor-clear" disabled>
-                      <span data-i18n="poolContributor.clear">清除密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中...</span>
+                      <span data-i18n="poolContributor.clear">清除密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中…</span>
                     </button>
                   </div>
                 </div>
@@ -1269,11 +1269,13 @@
                     </div>
                     <div class="cache-panel-actions cache-update-actions">
                       <button type="button" class="toolbar-button hidden settings-tool-button cache-retry-current-button" id="announcements-button" data-i18n="announcements.title">更新公告</button>
-                    <button type="button" class="toolbar-button cache-update-button cache-retry-current-button" id="update-check-button"
-                      title="检查 bilikara 新版本" data-i18n-title="service.checkUpdateTitle">
-                      <span data-i18n="service.checkUpdate">检查更新</span>
-                    </button>
-                    <button type="button" id="update-cancel-button" class="toolbar-button settings-tool-button" data-i18n="common.cancel" hidden>取消</button>
+                      <span class="cache-update-run">
+                        <button type="button" class="toolbar-button cache-update-button cache-retry-current-button" id="update-check-button"
+                          title="检查 bilikara 新版本" data-i18n-title="service.checkUpdateTitle">
+                          <span data-i18n="service.checkUpdate">检查更新</span>
+                        </button>
+                        <button type="button" id="update-cancel-button" class="toolbar-button settings-tool-button cache-retry-current-button" data-i18n="common.cancel" hidden>取消</button>
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1286,7 +1288,7 @@
                           aria-describedby="cache-advanced-repair-info" data-i18n-aria-label="common.moreInfo"
                           aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
                         <span class="cache-advanced-tooltip" id="cache-advanced-repair-info" role="tooltip"
-                          data-i18n="service.playbackRepairHint">本地播放出错时重新缓存或重置播放器</span>
+                          data-i18n="service.playbackRepairHint">本地播放出错时，重新缓存或重置播放器。</span>
                       </span>
                     </div>
                   </div>
@@ -1329,7 +1331,7 @@
                           aria-describedby="cache-advanced-cleanup-info" data-i18n-aria-label="common.moreInfo"
                           aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
                         <span class="cache-advanced-tooltip" id="cache-advanced-cleanup-info" role="tooltip"
-                          data-i18n="service.dataCleanupScope">清空当前点歌列表、用户、历史记录和缓存；保留已唱归档与来源数据</span>
+                          data-i18n="service.dataCleanupScope">清空当前点歌列表、用户、历史记录和缓存；保留已唱归档与来源数据。</span>
                       </span>
                     </div>
                   </div>
@@ -1347,7 +1349,7 @@
                           aria-describedby="cache-advanced-diagnostics-info" data-i18n-aria-label="common.moreInfo"
                           aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
                         <span class="cache-advanced-tooltip" id="cache-advanced-diagnostics-info" role="tooltip"
-                          data-i18n="service.diagnosticsHint">不含登录凭据和点歌人姓名，含歌名和已添加的 UP 主</span>
+                          data-i18n="service.diagnosticsHint">不含登录凭据和点歌人姓名，含歌名和已添加的 UP 主。</span>
                       </span>
                     </div>
                     <div class="cache-panel-actions diagnostic-panel-actions">
@@ -1440,7 +1442,7 @@
           </header>
 
           <p class="request-session-user-notice" id="request-session-user-notice" role="status"
-            data-i18n="session.empty" hidden>先添加本场用户，服务端和客户端才能开始点歌。</p>
+            data-i18n="session.empty" hidden>先添加本场用户，才能从 Host 或 Remote 点歌。</p>
 
           <div class="request-workspace-body">
             <section class="request-subview request-quick-view" id="request-quick-panel" role="tabpanel"
@@ -1703,7 +1705,7 @@
               <div class="remote-qr-wrap">
                 <img id="remote-qr-image" class="remote-qr-image hidden" alt="手机访问二维码" data-i18n-alt="remote.qrAlt" />
                 <div id="remote-qr-placeholder" class="remote-qr-placeholder" data-i18n="remote.qrLoading">
-                  正在生成二维码...
+                  正在生成二维码…
                 </div>
               </div>
               <div class="remote-copy">
@@ -1729,13 +1731,13 @@
               <div class="gatcha-head-actions">
                 <button type="button" id="gatcha-pool-config-toggle"
                   class="toolbar-button ghost gatcha-pool-config-toggle" data-i18n="gatcha.poolConfig">
-                  自定义卡池
+                  卡池设置
                 </button>
               </div>
             </div>
 
             <div id="gatcha-stage" class="gatcha-stage" tabindex="0"
-              aria-label="随机点歌内容；局部滚动区域" data-i18n-aria-label="gatcha.scrollLabel">
+              aria-label="试试运气，可滚动" data-i18n-aria-label="gatcha.scrollLabel">
               <div class="gatcha-stage-inner">
                 <div id="gatcha-main-view" class="gatcha-main-view">
                   <div id="gatcha-dice" class="gatcha-dice" aria-hidden="true">
@@ -1754,7 +1756,7 @@
                     hidden inert aria-hidden="true">
                     <div class="gatcha-result-copy">
                       <p class="gatcha-label" data-i18n="gatcha.resultLabel">运气不错，抽到了：</p>
-                      <h3 id="gatcha-candidate-title" data-i18n="gatcha.titleLoading">歌曲标题加载中...</h3>
+                      <h3 id="gatcha-candidate-title" data-i18n="gatcha.titleLoading">歌曲标题加载中…</h3>
                       <div id="gatcha-candidate-card" class="search-card-surface" hidden></div>
                     </div>
                   </section>
@@ -1768,7 +1770,7 @@
                     <p class="request-session-user-notice" id="gatcha-login-notice" role="status"
                       data-i18n="gatcha.loginRequired" hidden>请登录 Bilibili 账号</p>
                     <p class="request-session-user-notice" id="gatcha-session-user-notice" role="status"
-                      data-i18n="session.empty" hidden>先添加本场用户，服务端和客户端才能开始点歌。</p>
+                      data-i18n="session.empty" hidden>先添加本场用户，才能从 Host 或 Remote 点歌。</p>
                   </div>
                   <p class="gatcha-message message-surface" id="gatcha-message" role="status" aria-live="polite"></p>
                   <div class="gatcha-actions">
@@ -1846,7 +1848,7 @@
                   <p class="queue-current-requester requester-meta hidden" id="queue-current-requester"></p>
                   <div class="queue-current-actions">
                     <button type="button" class="toolbar-button settings-tool-button queue-current-rating" id="open-rating-button" disabled
-                      data-i18n="rating.rate">评价</button>
+                      data-i18n="rating.rate">评分</button>
                     <button type="button" class="next-button settings-tool-button queue-current-next" id="next-button"
                       data-i18n="list.nextSong" data-i18n-aria-label="player.nextSong" aria-label="切歌">切歌</button>
                   </div>
@@ -2085,7 +2087,7 @@
       <label for="confirm-page-size" data-i18n="history.exportPageSizeLabel">图片每页歌曲数</label>
       <span class="cache-advanced-info">
         <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="confirm-page-size-note" data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-        <span id="confirm-page-size-note" class="cache-advanced-tooltip" role="tooltip" data-i18n="history.exportPageSizeNote">仅影响图片分页，CSV会导出完整列表</span>
+        <span id="confirm-page-size-note" class="cache-advanced-tooltip" role="tooltip" data-i18n="history.exportPageSizeNote">仅影响图片分页，CSV 会导出完整列表</span>
       </span>
     </div>
     <select id="confirm-page-size" class="confirm-page-size hidden" aria-label="图片每页歌曲数"

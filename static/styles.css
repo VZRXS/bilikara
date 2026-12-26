@@ -1836,8 +1836,10 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   margin: -10px;
 }
 
+/* The heading shares its line with the preview switch; the status text below
+   takes the whole width. */
 .cache-app-update-copy {
-  min-width: 0;
+  display: contents;
 }
 
 .cache-update-upper-field {
@@ -1849,7 +1851,10 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  align-self: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
   min-height: 24px;
 }
 
@@ -1881,12 +1886,20 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 }
 
 .app-update-status {
-  margin-top: 5px;
+  grid-column: 1 / -1;
+  order: 1;
+  margin: -4px 0 0;
   line-height: 1.45;
 }
 
 .app-update-status:empty {
   display: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .app-update-status { margin-top: -10px; }
+  /* A version on a second line keeps clear of the status below it. */
+  .cache-app-update-heading { padding-bottom: 6px; padding-top: 6px; }
 }
 
 .cache-panel-danger-row {
@@ -1990,11 +2003,12 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 }
 .cache-update-control {
   grid-column: 1 / -1;
+  order: 2;
   display: inline-flex;
   width: 100%;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 12px 8px;
 }
 
 .cache-update-preferences {
@@ -12454,6 +12468,11 @@ html .volume-adjust-popover::backdrop {
   grid-template-rows: minmax(min-content, 1fr);
 }
 .cache-update-actions { gap: 8px; }
+/* The running update and its Cancel wrap together. */
+.cache-update-run { display: inline-flex; }
+.cache-update-run > * + * { margin-left: 8px; }
+/* The running update reports its progress in its own label. */
+:root .cache-update-run > #update-check-button[aria-busy="true"]:disabled { opacity: 1; }
 
 .confirm-manual-update { margin: 12px 0 0; font-size: var(--text-help); line-height: var(--text-help-line); color: var(--muted); }
 .confirm-manual-update a { color: var(--accent-text); text-decoration: underline; }

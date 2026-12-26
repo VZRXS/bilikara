@@ -668,7 +668,7 @@ test('Remote export actions keep both labels inside their equal columns in three
 test('the desktop runtime sliders have names', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await page.locator('#cache-settings-toggle').click();
-  for (const [language, names] of Object.entries({zh: ['缓存数量', '切歌延迟'], en: ['Cache count', 'Skip delay'], ja: ['キャッシュ数', 'スキップ遅延']})) {
+  for (const [language, names] of Object.entries({zh: ['缓存数量', '切歌延迟（秒）'], en: ['Cache count', 'Skip delay (s)'], ja: ['キャッシュ数', 'スキップ遅延（秒）']})) {
     await page.evaluate(language => setLanguage(language), language);
     for (const name of names) assert.equal(await page.getByRole('slider', {name, exact: true}).count(), 1, `${language} ${name}`);
   }

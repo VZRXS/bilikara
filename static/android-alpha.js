@@ -18,7 +18,7 @@
     diagnostics.setAttribute("aria-busy", "true");
     try {
       const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
-      if (typeof invoke !== "function") throw startupError("startup.android.entry", "原生入口未就绪，请重新打开 bilikara。");
+      if (typeof invoke !== "function") throw startupError("startup.android.entry", "启动没有完成，请重新打开 bilikara。");
       await invoke("android_webview_diagnostics");
     } catch (error) { showStatus(error && error.copyKey, (error && error.message) || String(error)); }
     finally { diagnostics.disabled = false; diagnostics.removeAttribute("aria-busy"); }
@@ -82,14 +82,14 @@
         || typeof crypto !== 'object' || crypto === null || typeof crypto.getRandomValues !== 'function'
         || typeof ResizeObserver !== 'function') {
         needsDiagnostics = true;
-        throw startupError("startup.android.context", "当前启动页缺少安全上下文或必要 API，请打开 WebView 兼容性自检。无需清除应用数据。");
+        throw startupError("startup.android.context", "系统的 WebView 缺少启动需要的功能。请打开“WebView 兼容性自检”查看原因；无需清除应用数据。");
       }
       const hint = /(?:Chrome|Chromium)\/(\d+)/.exec(navigator.userAgent);
-      if (legacy && hint && Number(hint[1]) < 83) throw startupError("startup.android.legacyVersion", "当前 UA 内核提示低于兼容模式基线，请复制 WebView 自检信息。无需清除应用数据。");
+      if (legacy && hint && Number(hint[1]) < 83) throw startupError("startup.android.legacyVersion", "系统的 WebView 太旧，兼容模式也不能用。请复制“WebView 兼容性自检”的信息反馈；无需清除应用数据。");
       if (legacy && (typeof AbortController !== "function" || typeof crypto !== "object"
         || typeof crypto.getRandomValues !== "function" || typeof Promise.allSettled !== "function"
         || typeof ResizeObserver !== "function")) {
-        throw startupError("startup.android.legacyApi", "当前内核未满足兼容模式的 WebView 83 能力要求，请复制自检信息。无需清除应用数据。");
+        throw startupError("startup.android.legacyApi", "系统的 WebView 缺少兼容模式需要的功能。请复制“WebView 兼容性自检”的信息反馈；无需清除应用数据。");
       }
       // Keep this bootstrap parseable by older WebViews so an unsupported engine
       // gets an actionable message before loading the shared modern Host scripts.
@@ -99,13 +99,13 @@
         || typeof Array.prototype.at !== "function" || typeof String.prototype.replaceAll !== "function"
         || typeof Promise.allSettled !== "function")) {
         needsDiagnostics = true;
-        throw startupError("startup.android.modernJs", "Android System WebView 过旧，缺少标准模式所需的 JavaScript 能力（要求 Chromium 111 及以上能力）。请打开“WebView 兼容性自检”，复制实际提供程序及缺失能力信息，符合兼容模式要求时可选择“进入兼容模式”。无需清除应用数据。");
+        throw startupError("startup.android.modernJs", "Android System WebView 太旧，不能用标准模式（需要 Chromium 111 或更高）。请打开“WebView 兼容性自检”查看原因，符合条件时可以选择“进入兼容模式”。无需清除应用数据。");
       }
       if (!legacy && (!("inert" in document.createElement("div")) || typeof CSS === "undefined"
         || !CSS.supports("selector(:has(*))") || !CSS.supports("height: 100dvh")
         || !CSS.supports("color: color-mix(in srgb, black, white)"))) {
         needsDiagnostics = true;
-        throw startupError("startup.android.modernCss", "当前 WebView 缺少标准模式所需能力（Chromium 111 及以上能力基线）。请点击“WebView 兼容性自检”，复制诊断信息；符合兼容模式要求时可选择“进入兼容模式”；无需清除应用数据。");
+        throw startupError("startup.android.modernCss", "系统的 WebView 缺少标准模式需要的功能（需要 Chromium 111 或更高）。请打开“WebView 兼容性自检”查看原因，符合条件时可以选择“进入兼容模式”。无需清除应用数据。");
       }
       const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
       if (typeof invoke !== "function") {
@@ -115,7 +115,7 @@
       // Cold launch and return from Remote use the same bootstrap. Only the
       // explicit setup-in-progress signal is transient; preserve other errors.
       const setupDeadline = clock() + 12000;
-      const setupTimeout = () => startupError("startup.android.timeout", "等待原生 Host 初始化超时，请打开 WebView 兼容性自检。");
+      const setupTimeout = () => startupError("startup.android.timeout", "启动用时太久，没有完成。请重新打开 bilikara，或打开“WebView 兼容性自检”。");
       async function readStatus() {
         const remaining = setupDeadline - clock();
         if (remaining <= 0) throw setupTimeout();
@@ -183,17 +183,17 @@
       if (!result || result.schema_version !== 3 || result.stage !== "native-host-alpha" || result.backend !== "rust"
         || !Number.isSafeInteger(result.revision) || result.revision < 0
         || result.host_api_ready !== true || result.persistence_ready !== true || result.playback_ready !== true) {
-        throw startupError("startup.android.response", "原生启动检查返回了不兼容的数据。");
+        throw startupError("startup.android.response", "启动检查收到的内容不对，请重新打开 bilikara。");
       }
-      if (result.window_controls_ready !== true) throw startupError("startup.android.bridge", "WebView 网络隔离或原生消息桥未就绪，请打开“WebView 兼容性自检”检查提供程序。");
+      if (result.window_controls_ready !== true) throw startupError("startup.android.bridge", "没能连上应用里的 Host。请重新打开 bilikara；仍然不行时打开“WebView 兼容性自检”。");
       const destination = new URL(result.bootstrap_url);
       if (destination.protocol !== "http:" || destination.hostname !== "127.0.0.1"
         || !destination.port || destination.username || destination.password
         || !/^\/bootstrap\/[A-Za-z0-9_-]{43}$/.test(destination.pathname)
         || destination.search || destination.hash) {
-        throw startupError("startup.android.origin", "原生 Host 返回了不安全的启动地址。");
+        throw startupError("startup.android.origin", "启动地址不安全，已停止打开。请重新打开 bilikara。");
       }
-      showStatus("startup.android.ready", "Rust Host 已就绪，正在打开点歌和播放界面…");
+      showStatus("startup.android.ready", "Host 已就绪，正在打开点歌和播放界面…");
       // The one-process Host credential is not displayed or logged. The local
       // entry document exchanges it for an HttpOnly cookie before loading shared UI.
       if (legacy) destination.searchParams.set("webviewMode", "legacy");
@@ -212,7 +212,7 @@
         if (reply && reply.vpn === true && generation === current) {
           // Tauri's own message is appended as is; keyed errors (no IPC) are
           // already described by the localized guidance itself.
-          showStatus("startup.android.vpn", "启动检查未能与原生 Host 通信，同时检测到正在使用 VPN。请关闭 VPN，或在 VPN 的分应用代理中把 bilikara 设为直连（绕过），然后重新打开 bilikara。", true,
+          showStatus("startup.android.vpn", "没能连上应用里的 Host，而且手机正在使用 VPN。请关闭 VPN，或在 VPN 的分应用代理中把 bilikara 设为直连（绕过），然后重新打开 bilikara。", true,
             typeof error === "string" ? " [" + error + "]" : "");
         }
       }

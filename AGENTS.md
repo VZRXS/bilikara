@@ -820,6 +820,12 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - A toast stays for as long as its text takes to read (`toastTime` in `static/part-selector.js`) and never
   takes a tap from what it covers.
 - A failed download has the red mark and the reason in the row, on both clients.
+- The Host words its refusals and failures in Chinese or English. A page looks them up in
+  `localizedApiMessage` and then among the entries of `i18n.json` with the same Chinese text
+  (`hostError.*`, `cache.reason.*`, `nativeError.*` for the shells), so a new refusal needs an entry in all
+  three languages.
+- English nouns after a number are written `{count|song|songs}`. The statistics keep a second `…One` entry
+  instead.
 
 ### 5.8 Request navigation, search and list layout
 

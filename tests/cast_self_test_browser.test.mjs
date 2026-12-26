@@ -6,6 +6,8 @@ import { chromium } from 'playwright';
 
 const read = name => readFileSync(new URL(`../static/${name}`, import.meta.url), 'utf8');
 const dictionary = JSON.parse(read('i18n.json')).languages;
+// The Host's own formatter, so plural and value templates read here as they do in the app.
+const hostText = /\nfunction t\(key[\s\S]*?\r?\n\}/.exec(read('app.js'))[0];
 test('cast and compatibility translations retain Unicode and intentional question marks', () => {
   const codecLabels = {'cast.capability.ts':'MPEG-TS','cast.capability.h264':'H.264','cast.capability.mpeg2':'MPEG-2','cast.capability.mp4':'MP4','cast.frames.value':'{count} fps','cast.frames.each':'{count} fps'};
   for (const language of ['zh', 'en', 'ja']) for (const [key, value] of Object.entries(dictionary[language])) {
@@ -28,14 +30,15 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
   const trigger = '<button type="button" class="toolbar-button cast-action" data-cast-compatibility-test>Test</button>';
   await page.setContent(`<style>${read('accent-palette.css')}\n${read('styles.css')}\n${read('ui-surfaces.css')}\n${read('cast-ui.css')}</style><div class="cast-device">${trigger}<button id="cast-close">Close</button></div><button id="cast-open">Manage</button><video id="retained-video"></video>`);
   await page.addScriptTag({ content: read('cast-self-test.js') });
-  await page.evaluate(({ dictionary, language, share, save }) => {
+  await page.addScriptTag({ content: `globalThis.hostText = (state => { ${hostText}; return t; })(${JSON.stringify({ language, translations: dictionary })});` });
+  await page.evaluate(({ language, share, save }) => {
     const state = { cast: { phase: 'idle', renderers: [{ device_key: 'one', label: 'Living room' }], self_test: {} } };
     const calls = [], pending = new Map(), errors = [], rejections = new Map(), translations = [];
     let copied = '', saved = false;
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => { copied = text; return new Promise(resolve => pending.set('copy', resolve)); } } });
     const report = { diagnostics: { cast_self_test: { schema_version: 1, conclusion: { decision_row: 2 }, cells: [] } }, text: 'Safe diagnostic summary' };
     const controller = BilikaraCastSelfTest.create({
-      snapshot: () => state, translate: key => { translations.push(key); return dictionary[language][key] || key; },
+      snapshot: () => state, translate: (key, values) => { translations.push(key); return hostText(key, values); },
       externalScreenChanging: () => false, castBusy: () => false, closeExternalScreen: async () => {}, disconnect: async () => {},
       refresh: async () => controller.render(), error: message => errors.push(message),
       post: async (path, payload) => { calls.push({ path, payload }); return new Promise((resolve, reject) => { pending.set(path.split('/').at(-1), resolve); rejections.set(path.split('/').at(-1), reject); }); },
@@ -54,7 +57,7 @@ async function open(t, width = 700, language = 'zh', hasTouch = true, share = fa
       copied: () => copied, saved: () => saved,
       timeout() { setTimeout(() => { this.update({ cell: 'file_b', question: true }); }, 60000); },
     };
-  }, { dictionary, language, share, save });
+  }, { language, share, save });
   await page.locator('[data-cast-compatibility-test]').click();
   return page;
 }
@@ -458,17 +461,23 @@ test('a connection-only self-test explains why it never played media', async t =
   assert.equal(await page.locator('[data-test-platform]').isVisible(), true);
 });
 
+const remaining = {
+  zh: n => `还剩 ${n} 秒，未回答将自动继续。`, ja: n => `残り ${n} 秒。未回答の場合は自動で進みます。`,
+  en: n => `${n} ${n === 1 ? 'second' : 'seconds'} left. Unanswered questions continue automatically.`,
+};
 for (const language of ['zh', 'en', 'ja']) test(`short question deadline and handoff choice ${language}`, async t => {
   const page = await open(t, 700, language);
   await page.clock.install();
   await page.evaluate(() => fixture.update({ generation: 2, running: true, stage: 's6', cell: 'file_b', question_id: 9, question: true, question_deadline_ms: Date.now() + 3000 }));
-  assert.equal(await page.locator('[data-test-countdown-text]').textContent(), dictionary[language]['cast.test.remaining'].replace('{seconds}', '3'));
+  assert.equal(await page.locator('[data-test-countdown-text]').textContent(), remaining[language](3));
   const announcement = await page.locator('[data-test-countdown-live]').textContent();
   await page.clock.fastForward(1000);
-  assert.equal(await page.locator('[data-test-countdown-text]').textContent(), dictionary[language]['cast.test.remaining'].replace('{seconds}', '2'));
+  assert.equal(await page.locator('[data-test-countdown-text]').textContent(), remaining[language](2));
   assert.equal(await page.locator('[data-test-countdown-live]').textContent(), announcement, 'polite announcement does not update every second');
-  await page.clock.fastForward(2000);
-  assert.equal(await page.locator('[data-test-countdown-text]').textContent(), dictionary[language]['cast.test.remaining'].replace('{seconds}', '0'));
+  await page.clock.fastForward(1000);
+  assert.equal(await page.locator('[data-test-countdown-text]').textContent(), remaining[language](1));
+  await page.clock.fastForward(1000);
+  assert.equal(await page.locator('[data-test-countdown-text]').textContent(), remaining[language](0));
   assert.deepEqual(await page.evaluate(() => fixture.calls), []);
   await page.evaluate(() => fixture.update({ question: false, stage: 's7', handoff_available: true }));
   assert.equal(await page.locator('[data-test-countdown]').isVisible(), false);

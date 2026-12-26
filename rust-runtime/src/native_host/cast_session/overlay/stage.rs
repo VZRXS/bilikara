@@ -118,9 +118,14 @@ pub(crate) enum Cache {
 }
 impl Song {
     fn duration(&self) -> String {
-        match self.seconds {
-            0 => "—".into(),
-            n => format!("{}:{:02}", n / 60, n % 60),
+        match (
+            self.seconds / 3600,
+            self.seconds / 60 % 60,
+            self.seconds % 60,
+        ) {
+            (0, 0, 0) => "—".into(),
+            (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
+            (hours, minutes, seconds) => format!("{hours}:{minutes:02}:{seconds:02}"),
         }
     }
     fn requester(&self) -> &str {
@@ -129,6 +134,22 @@ impl Song {
             name => name,
         }
     }
+}
+
+/// A label with its count: `{count}`, and `{count|song|songs}` as the pages
+/// resolve it.
+pub(super) fn counted(label: &str, count: usize) -> String {
+    let (mut text, mut rest) = (String::new(), label);
+    while let Some((before, (words, after))) = rest
+        .split_once("{count|")
+        .and_then(|(before, after)| Some((before, after.split_once('}')?)))
+    {
+        let (one, other) = words.split_once('|').unwrap_or((words, words));
+        text += before;
+        text += if count == 1 { one } else { other };
+        rest = after;
+    }
+    (text + rest).replace("{count}", &count.to_string())
 }
 
 /// CSS lengths in output pixels.
@@ -594,7 +615,7 @@ impl UpNext {
         let style = Style::new(at.vw(14., 1.56, 30.), 700);
         let note = (rows.is_empty())
             .then(|| Text::fit(fonts, &labels.later_empty, style, width - px(48.), 1));
-        let total = labels.total.replace("{count}", &songs.to_string());
+        let total = counted(&labels.total, *songs);
         let total = Style::new(at.vw(14., 1.45, 28.), 700).fit(fonts, &total, width);
         let chip_height = total.height + px(12.);
         let fixed = head + px(4.) + later.height + chip_height + 4. * gap;
@@ -861,5 +882,25 @@ impl Backdrop {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_over_an_hour_is_written_like_the_audience_page() {
+        let written = |seconds| {
+            Song {
+                seconds,
+                ..Song::default()
+            }
+            .duration()
+        };
+        assert_eq!(
+            [0, 59, 261, 3599, 3600, 3725].map(written),
+            ["—", "0:59", "4:21", "59:59", "1:00:00", "1:02:05"]
+        );
     }
 }

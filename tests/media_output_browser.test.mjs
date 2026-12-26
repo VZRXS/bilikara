@@ -87,7 +87,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     await goSettings();const settings=page.locator('#cast-settings');
     assert.equal(await settings.locator('.media-output-status').isVisible(),false,'ordinary local/authorized state does not add a redundant caption row');
     await page.evaluate(()=>{state.data.media_output.status='unverified';state.data.media_output.last_error='purek_protocol_info';render();});
-    for(const [language,label] of [['zh','媒体能力待验证'],['en','Media support unverified'],['ja','メディア対応は未検証']]){
+    for(const [language,label] of [['zh','还不确定能否播放'],['en','Playback support unknown'],['ja','再生できるか未確認']]){
       await page.evaluate(language=>setLanguage(language),language);
       assert.equal(await settings.locator('.media-output-status').innerText(),label);
       assert.equal(await settings.locator('.media-output-toggle').isEnabled(),true,'unknown capability permits an explicit trial');

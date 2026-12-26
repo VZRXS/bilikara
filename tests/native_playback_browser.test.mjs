@@ -233,8 +233,12 @@ test('native session executes claimed programs while Rust AppState owns every tr
     await page.evaluate(()=>{const s=state.hostPlaybackSession;__fakeEngine.emit(s.mediaBackend.program,'error',{code:'pipeline-error',fatal:true,detail:'test'});});
     await page.waitForFunction(g=>state.mediaEngineFallback&&state.hostPlaybackSession?.engine!=='gstreamer'&&state.hostPlaybackSession?.playbackGeneration===g,before,{timeout:30000});
     const fallback=await page.evaluate(()=>({reason:state.mediaEngineFallback.reason,row:document.getElementById('playback-engine-row').dataset.fallback,
-      text:document.getElementById('playback-engine-status').textContent,loads:__fakeEngine.log.filter(e=>e.command==='load').length}));
-    assert.equal(fallback.reason,'pipeline-error');assert.equal(fallback.row,'true');assert.match(fallback.text,/pipeline-error/);
+      code:document.getElementById('playback-engine-row').dataset.engineReason,text:document.getElementById('playback-engine-status').textContent,loads:__fakeEngine.log.filter(e=>e.command==='load').length}));
+    assert.equal(fallback.reason,'pipeline-error');assert.equal(fallback.row,'true');assert.equal(fallback.code,'pipeline-error');assert.doesNotMatch(fallback.text,/pipeline-error/);
+    for(const [language,words] of [['en',/\(internal error\)/],['zh',/（内部错误）/]]){
+      await page.evaluate(language=>setLanguage(language),language);
+      assert.match(await page.locator('#playback-engine-status').textContent(),words,language);
+    }
     await page.waitForTimeout(1500);
     const loadsLater=await page.evaluate(()=>__fakeEngine.log.filter(e=>e.command==='load').length);
     assert.equal(loadsLater,fallback.loads,'fallback never retries the native engine by itself');
