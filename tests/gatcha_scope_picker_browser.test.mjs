@@ -207,6 +207,8 @@ for (const role of ['host', 'remote']) {
     assert.equal(saves[0].uid_weight, 50);
 
     // Reopening starts on the saved scope's own view, with that cover visible.
+    // The pointer leaves the cover it pressed, whose hover lift would move it past the edge.
+    await page.mouse.move(0, 0);
     await openSettings();
     assert.equal(await tab(page, 'category').getAttribute('aria-selected'), 'true');
     assert.equal(await option(page, 'category:vocaloid').getAttribute('aria-pressed'), 'true');
