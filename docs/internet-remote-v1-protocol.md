@@ -137,7 +137,8 @@ directory, and there must be none without a PAKE or an equivalent low-entropy pa
 After both ordered reliable DataChannels open, the Remote leaves signaling, while the Host socket
 stays connected for further Remotes and recovery. Search and state use the bulk channel, playback
 controls the control channel, with independent ordered queues, so that a long browse cannot block
-controls or heartbeats. Stage deadlines, `ice.config`, TURN and local tests are described in
+controls or heartbeats. The Host remembers for each Remote the state it was last sent; what one of them
+received never counts as sent to another. Stage deadlines, `ice.config`, TURN and local tests are described in
 [network diagnosis and TURN](internet-remote-network.md). A room does not guarantee connectivity
 through every NAT or firewall.
 
@@ -168,6 +169,9 @@ When the connection is lost, the Remote retries for up to 15 minutes with growin
 a new connection and epoch, authenticates again and resumes its user ID after reading the Host's
 capabilities and state. This follows a renamed user and never recreates a deleted one. Callbacks of
 an old connection are identity-checked and cannot close or change its replacement.
+
+A playback command pressed while the connection is away fails at once: held until the room returned, it
+would reach another song. Song requests wait for the room.
 
 Room creation and expiry use Worker time. The Host schedules the returned lifetime as a duration and
 treats close code 4003 as authoritative, so a skewed clock cannot create an expired room or extend

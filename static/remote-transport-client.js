@@ -2,6 +2,11 @@
   "use strict";
 
   const nativeFetch = global.fetch.bind(global);
+  // Reading the property throws where the browser refuses storage to the page.
+  // The room then lives in this document alone.
+  let localStorage;
+  try { localStorage = global.localStorage; } catch { /* refused */ }
+  if (!localStorage) localStorage = { length: 0, key: () => null, getItem: () => null, setItem() {}, removeItem() {} };
   const fragment = new URLSearchParams(global.location.hash.slice(1));
   const roomId = fragment.get("room") || "";
   const joinToken = fragment.get("join") || "";
@@ -1227,6 +1232,9 @@
         item_id: current.id,
         playback_generation: Number(remoteState.playback_generation || 0),
         is_paused: !status.playing,
+        // The room sends no phase. A song that plays, or stopped part of the way,
+        // has loaded, which is what restarting from the beginning needs to know.
+        ...(Number(status.duration_seconds || 0) > 0 && (status.playing || Number(status.position_seconds || 0) > 0) ? { observed_phase: status.playing ? "playing" : "paused" } : {}),
         current_time: Number(status.position_seconds || 0),
         duration: Number(status.duration_seconds || 0),
         updated_at: Date.now() / 1000,
@@ -1239,6 +1247,13 @@
 
   function identitySessionId() {
     return `internet-${roomId}-${state.remoteState?.state_epoch || ""}-${state.remoteState?.session_generation || 0}`;
+  }
+
+  // The reconnect form keeps following the name in use until it is edited.
+  function followIdentity(previous) {
+    if (state.identityInput && state.identity && String(state.identityInput.value).trim() === previous) {
+      state.identityInput.value = state.identity;
+    }
   }
 
   function rememberIdentity() {
@@ -1292,11 +1307,13 @@
     };
     if (state.identityUserId && state.remoteState.session_user_edit_version >= 1) {
       const user = state.remoteState.session_user_entries?.find(user => user.id === state.identityUserId);
+      const previous = state.identity;
       if (user) state.identity = user.name;
       else {
         state.identity = ""; state.identityUserId = "";
         localStorage.removeItem(identityUserStorageKey);
       }
+      followIdentity(previous);
       localStorage.setItem(identityStorageKey, state.identity);
     }
     if (!notifyListeners) return;
@@ -1379,6 +1396,11 @@
       return nativeFetch(input, init);
     }
     if(init.signal?.aborted)throw Object.assign(new Error("Request canceled"),{name:"AbortError"});
+    // A playback command means the moment it was pressed. Held until the room
+    // returns, or sent before its state has, it would reach another song.
+    if (hasBeenReady && !state.sessionReady && url.pathname.startsWith("/api/player/") && String(init.method || "GET").toUpperCase() === "POST") {
+      return jsonResponse({ ok: false, code: "remote_disconnected", error: translatedCopy("internetRemote.notConnected", "尚未连接 Host") }, 503);
+    }
     if (!state.authorized) {
       if(!init.signal)await ready();
       else await new Promise((resolve,reject)=>{
@@ -1499,6 +1521,7 @@
         if (rename && !(state.remoteState?.session_user_edit_version >= 1)) {
           return jsonResponse({ ok: false, code: "session_user_edit_unavailable", error: "此 Host 尚不支持保留点歌记录的改名，请先更新 Host。" }, 409);
         }
+        const previousIdentity = state.identity;
         response = await request(rename ? "session.rename" : "session.set_identity", rename ? {
           name: requestedName, user_id: body.user_id || state.identityUserId,
           expected_name: body.expected_name || state.identity,
@@ -1511,6 +1534,7 @@
         state.identity = user?.name || String(response.data?.name || requestedName).trim();
         state.identityUserId = user?.id || userId;
         if (state.remoteState?.session_user_edit_version >= 1 && !user) { state.identity = ""; state.identityUserId = ""; }
+        followIdentity(previousIdentity);
         rememberIdentity();
         return jsonResponse({ ok: true, data: { registered: Boolean(state.identity), name: state.identity, user_id: state.identityUserId, session_id: identitySessionId() } });
       }

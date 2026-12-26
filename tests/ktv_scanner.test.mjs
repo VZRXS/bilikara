@@ -826,12 +826,13 @@ test('the scanner scripts parse unchanged for the Android WebView 83 compatibili
 
 function remoteScanFixture(t, reply=(_request,view)=>({ok:true,data:view})) {
  const {context,scanner}=environment();
- const nodes=new Map(),requests=[];
+ const nodes=new Map(),requests=[],messages=[],deadlines=[],schedule=context.setTimeout;
+ context.setTimeout=(run,ms)=>{if(ms===25000)deadlines.push(run);return schedule(run,ms);};
  const node=id=>{
   if(!nodes.has(id))nodes.set(id,{
    attrs:new Map(),dataset:{},children:[],classList:{add(){},remove(){},toggle(){}},
    hasAttribute(key){return this.attrs.has(key);},setAttribute(key,value){this.attrs.set(key,value);},
-   removeAttribute(key){this.attrs.delete(key);},addEventListener(){},querySelector:()=>node('footer'),querySelectorAll:()=>[],
+   removeAttribute(key){this.attrs.delete(key);},addEventListener(type,listener){this[`on${type}`]=listener;},querySelector:()=>node('footer'),querySelectorAll:()=>[],
   });
   return nodes.get(id);
  };
@@ -843,18 +844,40 @@ function remoteScanFixture(t, reply=(_request,view)=>({ok:true,data:view})) {
  Object.assign(context.document,{getElementById:node,addEventListener(){}});
  context.document.documentElement.classList={remove(){}};
  Object.assign(context,{t:key=>key,addEventListener(){},MutationObserver:class{observe(){}},AbortController,TextEncoder,
-  clientHeaders:value=>value,closeRemoteContextualInfo(){},setFormMessage(){},
-  async fetch(path,{body}){
+  clientHeaders:value=>value,closeRemoteContextualInfo(){},setFormMessage:text=>messages.push(text),
+  async fetch(path,{body,signal}){
    const request=JSON.parse(body).request;
    requests.push({path,...request});
-   const payload=reply(request,view);
+   const payload=await reply(request,view,signal);
    return {ok:payload.ok,json:async()=>payload};
   }});
  vm.runInNewContext(readFileSync(new URL('../static/ktv-remote.js',import.meta.url),'utf8'),context);
  context.BilikaraKtvRemote.presence(view);
  t.after(()=>context.BilikaraKtvRemote.disconnected());
- return {node,requests,decode,view,presence:context.BilikaraKtvRemote.presence};
+ return {node,requests,decode,view,messages,deadlines,presence:context.BilikaraKtvRemote.presence};
 }
+
+test('Remote assistance that could not be ended stays on the phone, to be ended there',async t=>{
+ const canceled=view=>({ok:true,data:{...view,revision:9,session:{...view.session,status:'canceled'}}});
+ let answer='fail';
+ const f=remoteScanFixture(t,(_request,view,signal)=>answer==='fail'?{ok:false,code:'ktv_http'}
+  :answer==='hang'?new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason))):canceled(view));
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,5)),cancel=f.node('ktv-cancel-session');
+ const accepted=revision=>f.presence({...f.view,revision});
+ cancel.onclick();await settle();
+ assert.deepEqual(f.messages,['ktv.error.cancel']);
+ f.presence({...f.view,revision:2,session:{...f.view.session,status:'approval_pending'}});
+ assert.equal(f.node('ktv-session-status').textContent,'ktv.session.approval_pending','its later states are followed again');
+ assert.equal(cancel.hidden,false);
+ answer='hang';cancel.onclick();
+ accepted(3);assert.equal(f.requests.length,2);
+ f.deadlines.at(-1)();await settle();
+ assert.deepEqual(f.messages,['ktv.error.cancel','ktv.error.cancel'],'a Host that never answers has not ended it either');
+ answer='done';cancel.onclick();await settle();
+ assert.equal(cancel.hidden,true);
+ accepted(10);assert.equal(cancel.hidden,true,'late frames of an ended assistance stay ignored');
+ assert.equal(f.messages.length,2);
+});
 
 test('Remote home pairing only offers a connection check',t=>{
  const f=remoteScanFixture(t);

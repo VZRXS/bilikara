@@ -79,11 +79,11 @@ for (const engine of [chromium, webkit]) {
           await page.addScriptTag({ url: '/qr-decoder.js' });
 
           let sequence = 0;
-          const send = async (access, remoteMenuVisible = false) => page.evaluate(({ access, sequence, remoteMenuVisible }) => {
+          const send = async (access, remoteMenuVisible = false, internetRemote) => page.evaluate(({ access, sequence, remoteMenuVisible, internetRemote }) => {
             window.emitMaster(BilikaraPresentationSync.makeEnvelope('master-state', {
-              scene: { generation: 42 }, clock: {}, language: 'en', remoteAccess: access, remoteMenuVisible,
+              scene: { generation: 42 }, clock: {}, language: 'en', remoteAccess: access, remoteMenuVisible, internetRemote,
             }, { senderId: 'fixture-host', sequence, sentAt: Date.now() }));
-          }, { access, sequence: ++sequence, remoteMenuVisible });
+          }, { access, sequence: ++sequence, remoteMenuVisible, internetRemote });
           const imgSelector = '#controller-remote-qr-image';
           const qr = page.locator(imgSelector);
           const exit = page.locator('#controller-exit');
@@ -137,6 +137,13 @@ for (const engine of [chromium, webkit]) {
           await staleLoad.dispose();
           assert.equal(await qr.getAttribute('src'), null);
           assert.equal(await qr.evaluate(image => image.classList.contains('hidden')), true);
+          const room = [];
+          for (const internetRemote of [{ active: true }, { active: true, qr_error: true }, { active: true, qr_error: true, qr_image: hostSvg }]) {
+            await send({}, false, internetRemote);
+            if (internetRemote.qr_image) await page.waitForFunction(() => !document.querySelector('#controller-internet-remote-qr-image').classList.contains('hidden'));
+            room.push(await page.locator('#controller-internet-remote-qr-placeholder').evaluate(node => node.classList.contains('hidden') ? '' : node.textContent));
+          }
+          assert.deepEqual(room, [languages.en['remote.qrLoading'], languages.en['remote.qrFailed'], ''], 'a room whose code cannot be drawn says so');
           assert.deepEqual(external, []);
           assert.deepEqual(pageErrors, []);
         } finally {

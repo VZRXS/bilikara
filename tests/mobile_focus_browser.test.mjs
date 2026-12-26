@@ -6,6 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 import {chromium, webkit} from 'playwright';
 
+// The stylesheets fetch the palette and their glyphs; everything else stays unreachable.
+const shippedAsset=(route,name)=>name==='/accent-palette.css'
+  ?route.fulfill({path:path.resolve('static/accent-palette.css'),contentType:'text/css'})
+  :/^\/pic\/ui-[a-z-]+\.svg$/.test(name)?route.fulfill({path:path.resolve('static',name.slice(1)),contentType:'image/svg+xml'}):route.abort();
+
 for (const engine of [chromium, webkit]) test(`${engine.name()} focused fields remain reachable when focus changes with the keyboard open [P0-UI-2]`,
   {timeout:60000}, async t => {
     const browser = await engine.launch(); t.after(() => browser.close());
@@ -81,8 +86,7 @@ for(const engine of [chromium,webkit])for(const client of ['desktop','android','
     const page=await browser.newPage({viewport:{width:393,height:852}}),errors=[],samples=[];
     page.on('pageerror',error=>errors.push(error.message));
     page.on('console',message=>{if(['error','warning'].includes(message.type()))errors.push(message.text());});
-    await page.route('http://focus-components.test/**',route=>new URL(route.request().url()).pathname==='/accent-palette.css'
-      ?route.fulfill({path:path.resolve('static/accent-palette.css'),contentType:'text/css'}):route.abort());
+    await page.route('http://focus-components.test/**',route=>shippedAsset(route,new URL(route.request().url()).pathname));
     const remote=client==='remote',mobile=client!=='desktop';
     const attributes=remote?'data-ui-client="remote"':`data-host-platform="${client}" data-host-layout="${mobile?'portrait':'landscape'}"`;
     await page.setContent(`<html ${attributes}><head><base href="http://focus-components.test/"><title>Shipped field focus components</title></head><body><aside id="focus-probe"></aside></body></html>`);

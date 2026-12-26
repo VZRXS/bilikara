@@ -1042,10 +1042,10 @@ dialog { max-width: none; }
 
 /* One closed-field chevron. The select still opens the platform picker. */
 :root {
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%2388817b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("/pic/ui-chevron.svg");
 }
 :root:is([data-theme="dark"], [data-theme="blue"]) {
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23aab8c8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round' d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("/pic/ui-chevron-dark.svg");
 }
 :root select:not([multiple]):not([size]) {
   appearance: none;
@@ -1442,10 +1442,10 @@ dialog { max-width: none; }
   background-color: var(--accent);
   background-position: center;
   background-repeat: no-repeat;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='m4 10 4 4 8-8' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("/pic/ui-check.svg");
 }
 :root :is(.selection-option, .binding-option) > input[type="radio"]:checked {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='4' fill='white'/%3E%3C/svg%3E");
+  background-image: url("/pic/ui-radio.svg");
 }
 :root :is(.selection-option, .binding-option) > input:focus-visible {
   outline: var(--action-focus-outline);
@@ -2835,12 +2835,12 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
    keeps each glyph outside the label text, which busy states and localization
    replace, and the glyph takes the control's own text color in every theme. */
 :root {
-  --ui-icon-queue: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 5h17M3 12h9M3 19h7M16 11l6 4-6 4z%22/%3E%3C/svg%3E");
-  --ui-icon-next: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22m4 5 11 7-11 7zM19 5v14%22/%3E%3C/svg%3E");
-  --ui-icon-link: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M9 15l6-6M10 7l2-2a4 4 0 0 1 6 6l-2 2M14 17l-2 2a4 4 0 0 1-6-6l2-2%22/%3E%3C/svg%3E");
-  --ui-icon-cloud: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M6 18a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 1 1 0 8H6ZM9 13l3-3 3 3m-3-3v8%22/%3E%3C/svg%3E");
-  --ui-icon-sheet: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M4 3h16v18H4zM4 9h16M4 15h16M10 9v12%22/%3E%3C/svg%3E");
-  --ui-icon-photo: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 4h18v16H3zM3 16l5-5 5 5 3-3 5 5M15 8v.1%22/%3E%3C/svg%3E");
+  --ui-icon-queue: url("/pic/ui-queue.svg");
+  --ui-icon-next: url("/pic/ui-next.svg");
+  --ui-icon-link: url("/pic/ui-link.svg");
+  --ui-icon-cloud: url("/pic/ui-cloud.svg");
+  --ui-icon-sheet: url("/pic/ui-sheet.svg");
+  --ui-icon-photo: url("/pic/ui-photo.svg");
 }
 .ui-icon-queue { --ui-icon: var(--ui-icon-queue); }
 .ui-icon-next { --ui-icon: var(--ui-icon-next); }
@@ -2848,7 +2848,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 .ui-icon-cloud { --ui-icon: var(--ui-icon-cloud); }
 .ui-icon-sheet { --ui-icon: var(--ui-icon-sheet); }
 .ui-icon-photo { --ui-icon: var(--ui-icon-photo); }
-:root { --ui-icon-search: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Ccircle cx=%2210.5%22 cy=%2210.5%22 r=%226.5%22/%3E%3Cpath d=%22m15.5 15.5 5 5%22/%3E%3C/svg%3E"); }
+:root { --ui-icon-search: url("/pic/ui-search.svg"); }
 .ui-icon-search { --ui-icon: var(--ui-icon-search); }
 .ui-icon::before {
   content: "";
@@ -2866,8 +2866,8 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 .ui-icon:empty::before { margin-inline-end: 0; }
 /* Export range check (Host confirmation and Remote dialog). The sheet is
    decoration; the count and first entries follow the export order. */
-:root { --ui-icon-mic: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M8 6a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8%22/%3E%3C/svg%3E"); }
-:root { --ui-icon-note: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.8%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M9 17V5l11-2v12M9 9l11-2M9 17a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0m11-2a3 2.5 0 1 1-6 0 3 2.5 0 1 1 6 0%22/%3E%3C/svg%3E"); }
+:root { --ui-icon-mic: url("/pic/ui-mic.svg"); }
+:root { --ui-icon-note: url("/pic/ui-note.svg"); }
 .export-preview {
   grid-column: 1 / -1;
   display: flex;

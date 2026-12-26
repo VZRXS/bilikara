@@ -2,6 +2,8 @@
 (() => {
   "use strict";
 
+  const SEEK_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"];
+
   async function restart({ context, isCurrent, post }) {
     const body = { item_id: context.itemId, playback_generation: context.generation, delta_seconds: 0 };
     if (!isCurrent()) throw new Error("stale");
@@ -515,5 +517,35 @@
     return { refresh, close, isOpen: () => Boolean(captured), destroy() { destroyed = true; window.clearTimeout(hoverTimer); close({ immediate: true }); listeners.abort(); popup.remove(); bubble.remove(); group.before(anchor); group.remove(); anchor.removeAttribute("data-playback-restart-anchor"); anchor.removeAttribute("aria-haspopup"); anchor.removeAttribute("aria-controls"); anchor.removeAttribute("aria-expanded"); anchor.removeAttribute("aria-description"); } };
   }
 
-  globalThis.BilikaraPlaybackRestart = Object.freeze({ create, restart, firstUseStore });
+  // A drag, or a key held down, on a seek slider belongs to the song it began on:
+  // once another plays it seeks nothing. No other key begins or changes one.
+  function seekGesture(range, currentSong) {
+    let song = "", key = "", drag = null;
+    const settle = () => { if (!drag && !key) song = ""; };
+    const drop = () => { drag?.abort(); drag = null; };
+    range?.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      drop();
+      drag = new AbortController();
+      song = currentSong();
+      const options = { capture: true, signal: drag.signal };
+      // The slider may lose the pointer, or be disabled, before it is let go.
+      for (const name of ["pointerup", "pointercancel"]) window.addEventListener(name, drop, options);
+      window.addEventListener("pointermove", move => { if (!move.buttons) drop(); }, options);
+    });
+    range?.addEventListener("keydown", event => {
+      if (drag || event.repeat || !SEEK_KEYS.includes(event.key)) return;
+      key = event.key;
+      song = currentSong();
+    });
+    window.addEventListener("keyup", event => { if (event.key === key) { key = ""; settle(); } }, true);
+    range?.addEventListener("blur", settle);
+    return {
+      stale: () => Boolean(song && song !== currentSong()),
+      settle,
+      cancel() { drop(); song = "cancelled"; },
+    };
+  }
+
+  globalThis.BilikaraPlaybackRestart = Object.freeze({ create, restart, firstUseStore, seekGesture });
 })();

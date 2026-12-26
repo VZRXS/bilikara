@@ -174,7 +174,9 @@
   const qrIds = ["remote-qr-image", "remote-popover-qr-image", "remote-mini-qr-image", "player-fullscreen-remote-qr-image", "stage-invite-qr-image"];
 
   function retryFailedQr() {
-    let retry = false;
+    // A picture that failed also hides its address, which leaves no failed image to find.
+    let retry = Boolean(state.remoteAccessQrFailure);
+    state.remoteAccessQrFailure = "";
     for (const id of qrIds) {
       const image = byId(id);
       if (!image || !["failed", "missing-source", "invalid-source"].includes(image.dataset.qrState)) continue;

@@ -258,15 +258,15 @@
       || candidateQr.startsWith("data:image/svg+xml;base64,"))
       ? candidateQr
       : "";
+    if (!qrImage) {
+      elements.internetRemoteQrPlaceholder.textContent = t(!active ? "internetRemote.notCreated" : candidate?.qr_error ? "remote.qrFailed" : "remote.qrLoading");
+      elements.internetRemoteQrPlaceholder.classList.toggle("hidden", !active);
+    }
     if (elements.internetRemoteQrImage.__bilikaraQrImage === qrImage) return;
     elements.internetRemoteQrImage.__bilikaraQrImage = qrImage;
     elements.internetRemoteQrImage.classList.add("hidden");
     if (!qrImage) {
       elements.internetRemoteQrImage.removeAttribute("src");
-      elements.internetRemoteQrPlaceholder.textContent = active
-        ? t("remote.qrImageFailed")
-        : t("internetRemote.notCreated");
-      elements.internetRemoteQrPlaceholder.classList.toggle("hidden", !active);
       return;
     }
     elements.internetRemoteQrPlaceholder.textContent = t("remote.qrLoading");

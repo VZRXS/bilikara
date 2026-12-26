@@ -38,7 +38,7 @@ function fixture() {
     location: {protocol:'http:',hostname:'127.0.0.1'},
     setTimeout(fn, ms) { const timer = {fn,ms,cleared:false}; timers.push(timer); return timer; },
     clearTimeout(timer) { if (timer) timer.cleared = true; },
-    document: {readyState:'loading',addEventListener(){}},
+    document: Object.assign(new EventTarget(),{readyState:'loading'}),
     async fetch(url, options) {
       const body = options?.body ? JSON.parse(options.body) : null;
       requests.push({url:String(url),body});
@@ -67,7 +67,7 @@ function fixture() {
   sandbox.BilikaraInternetTransport = transport;
   const source = readFileSync(new URL('../static/internet-remote-host.js',import.meta.url),'utf8');
   vm.runInContext(source.replace(/\}\)\(\);\s*$/u,
-    'render = () => {}; setStatus = (message,tone) => window.statuses.push({message,tone}); window.owner = {state,peers,createPeer,closePeer,handlePeerMessage,connectSignaling}; })();'),context);
+    'render = () => {}; setStatus = (message,tone) => window.statuses.push({message,tone}); window.owner = {state,peers,createPeer,closePeer,handlePeerMessage,connectSignaling,publishState}; })();'),context);
   sandbox.statuses = statuses;
   const {owner} = sandbox;
   Object.assign(owner.state,{stopped:false,roomId:'R'.repeat(27),hostToken:'H'.repeat(43),hostPeerId:'P'.repeat(22),password:'1234'});
@@ -103,6 +103,84 @@ async function createOpened(f) {
   for (const lane of ['control','bulk']) peer[lane].readyState='open';
   return peer;
 }
+
+test('a phone that has just joined takes nothing from the state the others are due', async () => {
+  const f = fixture(), peers = [];
+  for (const id of ['A', 'B']) {
+    await f.owner.createPeer(id.repeat(22));
+    const peer = f.owner.peers.get(id.repeat(22));
+    for (const lane of ['control', 'bulk']) peer[lane].readyState = 'open';
+    peer.authorized = true; peers.push(peer);
+  }
+  let revision = 1, playing = false;
+  f.sandbox.fetch = async () => ({ok: true, status: 200, json: async () => ({ok: true, data: {
+    state_epoch: 'fixture', state_revision: revision, player_status: {item_id: 'a', is_paused: !playing, current_time: 3, duration: 60}}})});
+  const sent = peer => peer.bulk.frames.filter(frame => frame.type === 'state').map(frame => [frame.data.state_revision, !frame.data.player_status.is_paused].join());
+  await f.owner.publishState(); await tick();
+  revision = 2; playing = true;
+  await f.owner.publishState(peers[1]); await tick();
+  await f.owner.publishState(); await tick();
+  assert.deepEqual(sent(peers[0]), ['1,false', '2,true']);
+  assert.equal(sent(peers[1]).at(-1), '2,true');
+});
+
+test('a state read before others never replaces the one still waiting for a phone', async () => {
+  const f = fixture(), peer = await createOpened(f), replies = [];
+  peer.authorized = true;
+  f.sandbox.fetch = () => new Promise(resolve => replies.push(position => resolve({ok: true, status: 200, json: async () => ({ok: true, data: {
+    state_epoch: 'fixture', state_revision: 5, player_status: {item_id: 'a', playing: true, position_seconds: position, duration_seconds: 60}}})})));
+  let release; f.transport.waitForBufferedAmount = () => new Promise(resolve => { release = resolve; });
+  // The phone's own first copy is asked for before the broadcast and answered after it.
+  void f.owner.publishState(peer); replies[0](1); await tick();
+  void f.owner.publishState(peer); void f.owner.publishState(); replies[2](40); await tick(); replies[1](2); await tick();
+  f.transport.waitForBufferedAmount = async () => {}; release(); await tick();
+  assert.deepEqual(peer.bulk.frames.filter(frame => frame.type === 'state').map(frame => frame.data.player_status.position_seconds), [1, 40]);
+});
+
+test('a later revision reaches every phone whichever read brought it', async () => {
+  const f = fixture(), replies = [], phones = [];
+  for (const id of ['A', 'B']) {
+    await f.owner.createPeer(id.repeat(22));
+    const peer = f.owner.peers.get(id.repeat(22));
+    for (const lane of ['control', 'bulk']) peer[lane].readyState = 'open';
+    peer.authorized = true; phones.push(peer);
+  }
+  f.sandbox.fetch = () => new Promise(resolve => replies.push((revision, playing = false, epoch = 'fixture') => resolve({ok: true, status: 200, json: async () => ({ok: true, data: {
+    state_epoch: epoch, state_revision: revision, player_status: {item_id: 'a', playing, position_seconds: 3, duration_seconds: 60}}})})));
+  const ask = async count => { const from = replies.length; for (let n = 0; n < count; n++) void f.owner.publishState(); return replies.slice(from); };
+  const sent = peer => peer.bulk.frames.filter(frame => frame.type === 'state').map(({data}) => `${data.state_epoch} ${data.state_revision} ${data.player_status.playing}`);
+  // The second read answers first with the older revision; the third repeats the newer one.
+  const [first, second] = await ask(2); second(5); await tick(); first(6); await tick();
+  const [third] = await ask(1); third(6); await tick();
+  const expected = ['fixture 5 false', 'fixture 6 false'];
+  for (const peer of phones) assert.deepEqual(sent(peer), expected);
+  // A read that began earlier must not hide the change that really comes next.
+  const [stale, playing] = await ask(2); playing(6, true); await tick(); stale(6, false); await tick();
+  const [paused] = await ask(1); paused(6, false); await tick();
+  expected.push('fixture 6 true', 'fixture 6 false');
+  for (const peer of phones) assert.deepEqual(sent(peer), expected);
+  // While a send is still waiting, only the newest of what follows is kept.
+  let release; f.transport.waitForBufferedAmount = () => new Promise(resolve => { release = resolve; });
+  phones.pop(); f.owner.closePeer('B'.repeat(22), false);
+  const [seven, nine, eight] = await ask(3); seven(7); await tick(); nine(9); await tick(); eight(8); await tick();
+  f.transport.waitForBufferedAmount = async () => {}; release(); await tick();
+  assert.deepEqual(sent(phones[0]), [...expected, 'fixture 7 false', 'fixture 9 false']);
+  // A new Host process counts from the start again; the old one's late answer is dropped.
+  const [old, fresh] = await ask(2); fresh(1, false, 'next'); await tick(); old(10); await tick();
+  assert.equal(sent(phones[0]).at(-1), 'next 1 false');
+});
+
+test('the code of a public room that could not be drawn is drawn again when the menu opens', async () => {
+  const f = fixture(), {state} = f.owner; let fail = true, asked = 0;
+  f.sandbox.fetch = async url => { if (url !== '/api/internet-remote/qr') return {ok: true, status: 200, json: async () => ({ok: true, data: {}})};
+    asked += 1; return {ok: !fail, status: fail ? 500 : 200, json: async () => ({ok: !fail, error: 'fixture', data: {image: 'data:image/png;base64,QQ=='}})}; };
+  const menu = expanded => { f.sandbox.document.dispatchEvent(Object.assign(new Event('bilikara:remote-access-menu'), {detail: {expanded}})); };
+  Object.assign(state, {mode: 'internet', remoteUrl: 'https://rtc.kevinx96.icu/remote.html#room=x', qrError: true, qrLoading: false});
+  menu(true); await tick(); assert.deepEqual([asked, state.qrError, state.qrImage], [1, true, '']);
+  fail = false; menu(false); await tick(); assert.equal(asked, 1);
+  menu(true); await tick(); assert.deepEqual([asked, state.qrError, state.qrImage], [2, false, 'data:image/png;base64,QQ==']);
+  menu(true); await tick(); assert.equal(asked, 2, 'a code that is shown stays');
+});
 
 test('a queued failure from a retired Host peer cannot close its replacement',async()=>{
   const f=fixture(),old=await createOpened(f);

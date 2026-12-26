@@ -293,6 +293,34 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     assert.deepEqual(errors, []);
   });
 
+  test(`actual ${name} Remote registration keeps a press that a refresh lands in`, {
+    skip: process.platform !== 'linux' && 'Linux browser interactions; native mobile devices remain separate',
+    timeout: 60000,
+  }, async t => {
+    const directory = ownedDirectory('Remote identity press 中文 &');
+    removeAfterHosts(t, directory);
+    const host = await RunningHost.start(alpha, directory,
+      [directory, path.join(root, 'static')], isolatedEnvironment(directory), true);
+    t.after(() => host.close());
+    const browser = await engine.launch({ headless: true });
+    t.after(() => browser.close());
+    const context = await browser.newContext({ viewport: { width: 440, height: 956 }, reducedMotion: 'reduce' });
+    await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
+    const page = await context.newPage();
+    await page.goto(host.base + '/remote');
+    await page.waitForFunction(() => typeof state !== 'undefined' && state.data && !state.remoteIdentityChecking);
+    // The snapshots of this test are its own.
+    await page.evaluate(() => { state.eventSource?.close(); fetchState = async () => false; });
+    await page.locator('#remote-identity-input').fill('VZRXS');
+    const box = await page.locator('#remote-identity-submit').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => render());
+    await page.mouse.up();
+    await page.waitForFunction(() => state.remoteIdentity.name === 'VZRXS', null, { timeout: 5000 });
+    assert.deepEqual((await host.api('/api/state')).session_users, ['VZRXS']);
+  });
+
   test(`actual ${name} Host popovers preserve compact bounds and ordinary field geometry`, {
     skip: process.platform !== 'linux' && 'Linux browser geometry; native platform windows remain separate',
     timeout: 60000,

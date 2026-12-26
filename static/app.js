@@ -2231,6 +2231,7 @@ function publishPresentationOutputState(session = state.hostPlaybackSession, { f
         || internetQrImage.startsWith("data:image/svg+xml;base64,"))
         ? internetQrImage.slice(0, 524_288)
         : "",
+      qr_error: Boolean(state.internetRemoteDisplay?.qr_error),
     },
   };
   // Only the media clock needs periodic transport. Metadata and explicit
@@ -3914,6 +3915,9 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
       || busy;
     elements.presentationHostProgress.setAttribute("aria-label",t(network?"mediaOutput.seek":"controller.seek"));
   }
+  // A drag ends with the song it began on, or once the slider can no longer be used.
+  if (state.presentationHostProgressScrubbing && !busy
+    && (elements.presentationHostProgress?.disabled || hostSeekIsStale())) state.presentationHostProgressScrubbing = false;
   if (!state.presentationHostProgressScrubbing) {
     paintPresentationHostProgress(
       playback.currentTimeSeconds,
@@ -3921,7 +3925,8 @@ function renderPresentationHostSurface(session = state.hostPlaybackSession) {
     );
   }
   if (elements.presentationHostNext) {
-    elements.presentationHostNext.disabled = !active
+    // Whoever sees this row may skip, a single-screen native engine included.
+    elements.presentationHostNext.disabled = !showTransport
       || !playback.canSkip
       || busy;
   }
@@ -4499,7 +4504,7 @@ async function handlePresentationHostControl(action, button) {
     return;
   }
   if (
-    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !["android", "ios", "macos", "windows"].includes(state.hostPlaybackSession?.engine))
+    (!network && !presentationCompositionActive() && !usesIosApplicationTransport() && !NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine))
     || state.presentationHostControlBusy
     || Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
     || (network && (state.data.media_output.busy || globalThis.BilikaraMediaOutput?.busy?.()))
@@ -11988,6 +11993,8 @@ function renderProvidedRemoteQr(source, { image, placeholder }, emptyMessage = "
   }
   const normalizedSource = String(source || "").trim();
   if (image.__bilikaraQrImage === normalizedSource) {
+    // Without a picture its reason can still change: being drawn, then failed.
+    if (!normalizedSource) setTextContent(placeholder, emptyMessage || t("remote.noAddress"));
     return;
   }
   image.__bilikaraQrImage = normalizedSource;
@@ -12020,6 +12027,7 @@ function renderPlayerFullscreenRemoteAccess({
   localHint,
   internetActive,
   internetQrImage,
+  internetQrError,
   internetPassword,
   internetConnectedCount,
 }) {
@@ -12067,7 +12075,7 @@ function renderPlayerFullscreenRemoteAccess({
       image: elements.playerFullscreenPublicQrImage,
       placeholder: elements.playerFullscreenPublicQrPlaceholder,
     },
-    internetActive ? t("remote.qrLoading") : t("internetRemote.notCreated"),
+    t(!internetActive ? "internetRemote.notCreated" : internetQrError ? "remote.qrFailed" : "remote.qrLoading"),
   );
 }
 
@@ -12152,6 +12160,7 @@ function renderRemoteAccess(remoteAccess) {
       && internetDisplay?.url,
   );
   const internetQrImage = internetActive ? String(internetDisplay?.qr_image || "") : "";
+  const internetQrError = Boolean(internetActive && internetDisplay?.qr_error);
   const internetPassword = internetActive ? String(internetDisplay?.password || "") : "";
   const internetConnectedCount = internetActive
     ? Math.max(0, Math.trunc(Number(internetDisplay?.connected_count) || 0))
@@ -12163,6 +12172,7 @@ function renderRemoteAccess(remoteAccess) {
     shareableUrl,
     internetActive,
     internetQrImage,
+    internetQrError,
     internetPassword,
     internetConnectedCount,
     localConnectedCount,
@@ -12231,6 +12241,7 @@ function renderRemoteAccess(remoteAccess) {
     localHint: displayHint,
     internetActive,
     internetQrImage,
+    internetQrError,
     internetPassword,
     internetConnectedCount,
   });
@@ -12313,6 +12324,7 @@ document.addEventListener("bilikara:internet-remote-display", (event) => {
     active: Boolean(detail.active),
     url: String(detail.url || "").slice(0, 4096),
     qr_image: String(detail.qr_image || "").slice(0, 1_000_000),
+    qr_error: Boolean(detail.qr_error),
     password: String(detail.password || "").slice(0, 32),
     connected_count: Math.max(0, Math.trunc(Number(detail.connected_count) || 0)),
     hint: String(detail.hint || "").slice(0, 512),
@@ -14421,7 +14433,8 @@ function updateLocalAdvanceDelayOverlay(session = state.hostPlaybackSession) {
     now: countdownNow,
   });
   if (state.localAdvanceDelayDeadline > 0) {
-    setPlayerDelayOverlayVisible(overlay);
+    // A finished countdown is fading out, and the song starts when it is gone.
+    if (now < state.localAdvanceDelayDeadline || !overlay.classList.contains("is-leaving")) setPlayerDelayOverlayVisible(overlay);
   } else {
     hidePlayerDelayOverlay();
   }
@@ -15030,8 +15043,13 @@ async function handleSplitAudioEnded(currentItem, video, audio, reportStatus) {
     video.pause();
   }
   reportStatus();
-  await handleLocalPlaybackEnded("media-ended", endingSession);
+  if (await handleLocalPlaybackEnded("media-ended", endingSession) === false) allowPlaybackEndAgain(endingSession);
   return true;
+}
+
+// Without an advance the same song stays: sung again, its next end counts too.
+function allowPlaybackEndAgain(session) {
+  if (state.hostPlaybackSession === session) state.localPlaybackEndHandled = false;
 }
 
 function holdVideoForAudio(video) {
@@ -15139,6 +15157,8 @@ function commitHostPlaybackSessionReadyPaused(session, video, audio, { applyInte
   session.readyCommitCount += 1;
   setHostPlaybackSessionPhase(session, "ready-paused");
   clearSplitPlaybackStartupWatchdog(session);
+  // An earlier failure stopped the periodic sync; every late readiness needs it.
+  session.startSyncTimer?.();
   syncTauriMediaSessionState(video, { forcePosition: true });
   publishPresentationPlaybackState(session).catch(() => {});
   if (applyIntent) applyInitialHostPlaybackIntent(session, video, audio);
@@ -17151,7 +17171,8 @@ async function setLocalPlayerKeyShift(keyShift) {
     renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
     return;
   }
-  const boundedKeyShift = Math.max(-6, Math.min(6, Number(keyShift || 0)));
+  const boundedKeyShift = Math.max(-6, Math.min(6, Math.round(Number(keyShift)) || 0));
+  if (elements.keyShiftInput) elements.keyShiftInput.value = String(boundedKeyShift);
   const requestSeq = markLocalVolumeWrite();
   state.pendingPlayerKeyShift = {value: boundedKeyShift, seq: requestSeq};
 
@@ -17184,6 +17205,9 @@ async function setLocalPlayerKeyShift(keyShift) {
       if (requestSeq === state.volumeSaveSeq) state.playerSettingsEchoSuppressUntil = 0;
       const {audio} = activeLocalPlayerElements();
       if (audio) applyKeyShiftToAudio(audio);
+      if (elements.keyShiftInput?.value === String(boundedKeyShift)) {
+        elements.keyShiftInput.value = String(state.data?.player_settings?.key_shift ?? 0);
+      }
       renderKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode));
       setAppMessage(error.message, true);
     }
@@ -18161,8 +18185,16 @@ function beginHostPlaybackSessionOwnershipClaim(session) {
     return false;
   }
   session.ownershipClaimStarted = true;
+  // A lost connection answers nothing: ask again before giving the song up. A
+  // refusal from the Host (it carries a status) is final.
+  const claim = (retries = 0) => apiPost("/api/player/claim-program", identity).catch(async (error) => {
+    if (error?.status || retries >= 2) throw error;
+    await new Promise((resolve) => window.setTimeout(resolve, 1000 * (retries + 1)));
+    if (!isCurrentHostPlaybackSession(session, session.video, session.audio)) throw error;
+    return claim(retries + 1);
+  });
   session.ownershipClaimRequest = Promise.resolve()
-    .then(() => apiPost("/api/player/claim-program", identity))
+    .then(() => claim())
     .then(
       (result) => {
         if (result?.claimed !== true) {
@@ -18230,8 +18262,12 @@ function renderPreparingHostPlaybackState(currentItem) {
 }
 
 function captureHostPlaybackRestoreForReplacement(session, nextProgram, currentItem) {
+  // A track switch keeps the moment it was asked for; the song went on while
+  // the Host answered, and may have been paused or moved since.
+  const asked = state.pendingPlaybackRestore;
   if (
-    state.pendingPlaybackRestore
+    (asked && !(asked.untilReplaced && asked.itemIncarnationId === nextProgram?.item_incarnation_id
+      && asked.variantId === nextProgram?.selected_audio_variant_id))
     || !session
     || !session.readyCommitted
     || session.phase === "retiring"
@@ -18701,6 +18737,9 @@ function commitNativeHostPlaybackReady(session) {
     void session.native.pause();
   } else {
     state.localShouldBePlaying = Boolean(session.logicalPlayIntent);
+    // The engine was loaded paused when a countdown still held the song; one
+    // that ended before this readiness asked for playback only here.
+    if (state.localShouldBePlaying && !session.native.intentPlaying()) void session.native.play().catch(() => {});
   }
   publishPresentationPlaybackState(session, { force: true }).catch(() => {});
   if (Number(state.data?.player_control_command?.seq) > Number(state.lastAppliedPlayerControlSeq || 0)) {
@@ -18780,7 +18819,7 @@ async function handleNativePlaybackEnded(session) {
   state.localShouldBePlaying = false;
   session.seekResumePending = false;
   reportPlayerStatus(session.video.dataset.playerItemId || "", session.video, session);
-  await handleLocalPlaybackEnded("media-ended", session);
+  if (await handleLocalPlaybackEnded("media-ended", session) === false) allowPlaybackEndAgain(session);
   return true;
 }
 
@@ -19160,6 +19199,16 @@ function reconcileHostPlaybackSession(currentItem) {
   ) ? state.manualTransitionHoldGeneration : 0;
   const mountData = hostPlaybackMountData(currentItem, playbackProgram);
   retireHostPlaybackSession(existing, { preserveAdvanceDelayOverlay });
+  if (!mountData.mountable && hasLocalAdvanceDelayOverlay()) {
+    // This song is still downloading, so no countdown can run for it. The old
+    // session's timers are dead and its frozen number would cover the download
+    // progress; the song's own countdown starts once it can be mounted.
+    const { manualTransitionHoldItemId, manualTransitionHoldGeneration } = state;
+    clearLocalAdvanceDelay({ resetInFlight: true });
+    if (hasPendingSongTransitionOverlayForItem(currentItem)) {
+      Object.assign(state, { manualTransitionHoldItemId, manualTransitionHoldGeneration });
+    }
+  }
 
   const session = createHostPlaybackSession(playbackGeneration, playbackProgram);
   state.hostPlaybackSession = session;
@@ -23779,7 +23828,7 @@ async function setAvOffset(offsetMs) {
   if (!Number.isFinite(numeric)) {
     return;
   }
-  await dispatchAvDelayAction({ type: "set_effective", effective_delay_ms: Math.round(numeric) });
+  await dispatchAvDelayAction({ type: "set_effective", effective_delay_ms: Math.max(-5000, Math.min(5000, Math.round(numeric))) });
 }
 
 function dispatchAvDelayAction(action) {
@@ -24798,7 +24847,8 @@ function hostRestartContext(requirePresentation = true) {
   const network = networkOutputOwnsPlayback();
   return { key: `${item?.id}:${item?.item_incarnation_id}:${generation}`,
     itemId: item?.id, generation, title: item?.display_title || item?.title,
-    enabled: Boolean(item && (!requirePresentation || network || presentationCompositionActive() || usesIosApplicationTransport()) && !state.presentationHostControlBusy && !Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
+    enabled: Boolean(item && (!requirePresentation || network || presentationCompositionActive() || usesIosApplicationTransport()
+        || NATIVE_AUDIENCE_ENGINES.includes(state.hostPlaybackSession?.engine)) && !state.presentationHostControlBusy && !Boolean(globalThis.BilikaraMediaOutput?.handoffHeld?.(state.data))
       && (network ? !state.data.media_output.busy && !globalThis.BilikaraMediaOutput?.busy?.()
         : state.hostPlaybackSession?.readyCommitted && isCurrentHostPlaybackSession(state.hostPlaybackSession))) };
 }
@@ -24837,7 +24887,22 @@ document.querySelectorAll("[data-presentation-host-action]").forEach((button) =>
   });
 });
 
+const hostSeek = globalThis.BilikaraPlaybackRestart?.seekGesture(elements.presentationHostProgress, () => hostRestartContext(false).key);
+const hostSeekIsStale = () => Boolean(hostSeek?.stale());
+
+// A cancelled drag seeks nothing, whatever the slider still reports for it.
+elements.presentationHostProgress?.addEventListener("pointercancel", () => {
+  if (state.presentationHostControlBusy) return;
+  hostSeek?.cancel();
+  endPresentationHostScrub();
+});
+elements.presentationHostProgress?.addEventListener("blur", () => {
+  if (state.presentationHostControlBusy) return;
+  endPresentationHostScrub();
+});
+
 elements.presentationHostProgress?.addEventListener("input", () => {
+  if (hostSeekIsStale()) { state.presentationHostProgressScrubbing = true; endPresentationHostScrub(); return; }
   state.presentationHostProgressScrubbing = true;
   paintPresentationHostProgress(
     Number(elements.presentationHostProgress?.value || 0),
@@ -24846,6 +24911,9 @@ elements.presentationHostProgress?.addEventListener("input", () => {
 });
 
 elements.presentationHostProgress?.addEventListener("change", () => {
+  const stale = hostSeekIsStale();
+  hostSeek?.settle();
+  if (stale) { state.presentationHostProgressScrubbing = true; endPresentationHostScrub(); return; }
   handlePresentationHostControl("seek", elements.presentationHostProgress)
     .catch((error) => setAppMessage(error?.message || String(error), true));
 });
@@ -25132,14 +25200,17 @@ elements.volumeMuteButton?.addEventListener("click", () => {
   toggleLocalPlayerMute();
 });
 
+// A step counts from the key on screen, also while the last one is being saved.
+function currentHostKeyShift() {
+  return Number(state.pendingPlayerKeyShift?.value ?? state.data?.player_settings?.key_shift ?? 0);
+}
+
 elements.keyShiftDecButton?.addEventListener("click", (event) => {
-  const currentKey = Number(state.data?.player_settings?.key_shift ?? 0);
-  applyKeyShiftControl(event.currentTarget, currentKey - 1);
+  applyKeyShiftControl(event.currentTarget, currentHostKeyShift() - 1);
 });
 
 elements.keyShiftIncButton?.addEventListener("click", (event) => {
-  const currentKey = Number(state.data?.player_settings?.key_shift ?? 0);
-  applyKeyShiftControl(event.currentTarget, currentKey + 1);
+  applyKeyShiftControl(event.currentTarget, currentHostKeyShift() + 1);
 });
 
 elements.keyShiftResetButton?.addEventListener("click", (event) => {
@@ -25676,6 +25747,7 @@ async function selectHostAudioVariant(nextVariantId) {
     currentTime: video ? Number(video.currentTime || 0) : 0,
     // Buffering/clock recovery can hold video without changing play intent.
     wasPlaying: Boolean(playbackSession.logicalPlayIntent),
+    untilReplaced: true,
   };
   if (pendingRestore) state.pendingPlaybackRestore = pendingRestore;
   try {
@@ -26413,6 +26485,8 @@ function handleFullscreenChange() {
   }
   renderPlayerFullscreenButton();
   renderCurrentPresentationScene();
+  // Announcements wait for the picture to leave fullscreen, which the window itself does not report.
+  if (!isFullscreen) void globalThis.BilikaraAnnouncements?.sync();
 }
 
 document.addEventListener("fullscreenchange", handleFullscreenChange);

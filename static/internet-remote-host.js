@@ -42,8 +42,6 @@
     expiryTimer: null,
     roomDeadline: 0,
     stopped: true,
-    stateRevision: 0,
-    playbackStatus: null,
     authFailures: [],
     catalogRequests: [],
     gatchaNetworkRequests: [],
@@ -162,6 +160,7 @@
         active,
         url: active ? state.remoteUrl : "",
         qr_image: active ? state.qrImage : "",
+        qr_error: active && state.qrError,
         password: active ? state.password : "",
         connected_count: active ? connectedCount : 0,
         hint,
@@ -427,6 +426,7 @@
       queues: { control: Promise.resolve(), bulk: Promise.resolve() },
       outbound: { control: Promise.resolve(), bulk: Promise.resolve() },
       pendingState: null,
+      lastState: null,
       stateSending: false,
       stateTooLarge: false,
     };
@@ -624,7 +624,26 @@
     }
   }
 
-  function queueState(peer, remoteState) {
+  // Reads can answer out of order. The revision tells which state is later, and
+  // within one revision the read that began later does. Each phone keeps its own
+  // record, so what one of them was sent or refused says nothing about another.
+  let stateReads = 0;
+  function queueState(peer, remoteState, read, onlyChanges = false) {
+    const last = peer.lastState;
+    const revision = Number(remoteState.state_revision || 0);
+    if (last && last.epoch === state.stateEpoch) {
+      if (revision < last.revision || (revision === last.revision && read < last.read)) return;
+      // Play/pause, duration and seek observations leave the core revision
+      // unchanged; the phone still needs them for its transport controls.
+      if (onlyChanges && revision === last.revision
+        && !playbackStatusChanged(remoteState.player_status, last.playback)) {
+        last.read = read;
+        return;
+      }
+    }
+    peer.lastState = {
+      epoch: state.stateEpoch, revision, read, playback: playbackStatusBaseline(remoteState.player_status),
+    };
     peer.pendingState = remoteState;
     if (peer.stateSending) return;
     peer.stateSending = true;
@@ -815,9 +834,8 @@
   }
 
   // A seek is a jump away from the position predicted from the last push.
-  function playbackStatusChanged(status) {
+  function playbackStatusChanged(status, previous) {
     const next = playbackStatusBaseline(status);
-    const previous = state.playbackStatus;
     if (!next || !previous) return Boolean(next) !== Boolean(previous);
     const predicted = previous.position + (previous.playing ? (next.at - previous.at) / 1000 : 0);
     return next.playing !== previous.playing
@@ -833,6 +851,7 @@
   async function publishState(target = null) {
     // Permission envelopes are private, exact-peer control messages. They are
     // never part of the public snapshot or the signaling channel.
+    const read = stateReads += 1;
     const response = await fetch("/api/internet-remote/state", { cache: "no-store" });
     const payload = await response.json();
     if (!response.ok || !payload.ok) return;
@@ -852,19 +871,10 @@
       if (!state.retiredStateEpochs) state.retiredStateEpochs = new Set();
       if (state.stateEpoch) state.retiredStateEpochs.add(state.stateEpoch);
       state.stateEpoch = nextEpoch;
-      state.stateRevision = -1;
     }
-    const nextRevision = Number(remoteState.state_revision || 0);
-    // Play/pause, duration and seek observations leave the core revision
-    // unchanged; the phone still needs them for its transport controls.
-    const playbackChanged = playbackStatusChanged(remoteState.player_status);
-    if (!target && nextRevision <= state.stateRevision && !playbackChanged) return;
-    state.stateRevision = Math.max(state.stateRevision, nextRevision);
-    state.playbackStatus = playbackStatusBaseline(remoteState.player_status);
-    const targets = target ? [target] : [...peers.values()];
-    for (const peer of targets) {
+    for (const peer of target ? [target] : peers.values()) {
       if (peer.authorized && peer.bulk?.readyState === "open") {
-        queueState(peer, remoteState);
+        queueState(peer, remoteState, read, !target);
       }
     }
   }
@@ -1007,6 +1017,29 @@
     ].includes(String(code || ""));
   }
 
+  // Returns why the code of the present room could not be drawn, if it could not.
+  async function drawRoomQr() {
+    const { remoteUrl } = state;
+    state.qrError = false;
+    state.qrLoading = true;
+    render();
+    let failure = null;
+    try {
+      const image = String((await localPost("/api/internet-remote/qr", { url: remoteUrl })).image || "");
+      if (!image) throw new Error("empty QR response");
+      if (state.remoteUrl === remoteUrl) state.qrImage = image;
+    } catch (error) {
+      failure = diagnosticError(error);
+      recordDiagnostic("room.qr", "failed", failure);
+    }
+    // Another room, or none, has replaced this one meanwhile.
+    if (state.remoteUrl !== remoteUrl) return null;
+    state.qrError = Boolean(failure);
+    state.qrLoading = false;
+    render();
+    return failure;
+  }
+
   async function startRoom() {
     if (state.busy || roomCreationProblem()) return;
     state.internetExpanded = true;
@@ -1093,8 +1126,6 @@
       const remoteUrl = `${SIGNAL_ORIGIN}/remote.html#room=${encodeURIComponent(state.roomId)}&join=${encodeURIComponent(state.joinToken)}&expires=${encodeURIComponent(state.expiresAt)}`;
       state.remoteUrl = remoteUrl;
       state.qrImage = "";
-      state.qrError = false;
-      state.qrLoading = true;
       state.roomDeadline = performance.now() + workerLifetime;
       state.expiryTimer = setTimeout(expireRoom, workerLifetime + 1_000);
       recordDiagnostic("room.create", "created", {
@@ -1102,24 +1133,15 @@
         elapsedMs: performance.now() - startedAt,
       });
       connectSignaling();
-      render();
-      try {
-        const qr = await localPost("/api/internet-remote/qr", { url: remoteUrl });
-        const qrImage = String(qr.image || "");
-        if (!qrImage) throw new Error("empty QR response");
-        state.qrImage = qrImage;
-        notifyAction(wasRebuild
-          ? tr("internetRemote.rebuilt", "公网房间已重建")
-          : tr("internetRemote.created", "公网房间已创建"));
-      } catch (error) {
-        const failure = diagnosticError(error);
-        state.qrError = true;
-        recordDiagnostic("room.qr", "failed", failure);
+      const failure = await drawRoomQr();
+      if (failure) {
         notifyAction(tr("internetRemote.qrFailed", "房间已创建，但二维码生成失败：{error}", {
           error: failure.errorMessage,
         }), true);
-      } finally {
-        state.qrLoading = false;
+      } else if (state.remoteUrl === remoteUrl) {
+        notifyAction(wasRebuild
+          ? tr("internetRemote.rebuilt", "公网房间已重建")
+          : tr("internetRemote.created", "公网房间已创建"));
       }
     } catch (error) {
       const failure = diagnosticError(error);
@@ -1318,6 +1340,8 @@
 
   document.addEventListener("bilikara:remote-access-menu", (event) => {
     state.internetExpanded = Boolean(event.detail?.expanded);
+    // Opening the menu draws a code again that could not be drawn.
+    if (state.internetExpanded && state.qrError && !state.qrLoading && !state.expired) void drawRoomQr();
     if (elements) render();
   });
 

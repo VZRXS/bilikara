@@ -1172,11 +1172,15 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     const cards = existingCards.length ? "" : types.map((type,i) => card(type,i,types.length,data,range,allHasPlays)).join("");
     body.className = phone ? "stats-body deck-wrap" + (types.length===1?" single":"") : "stats-body desk-scroll";
     const many = types.length > 1;
-    body.innerHTML = phone ? `<div class="progress" ${many?"":"hidden"}>
+    const markup = phone ? `<div class="progress" ${many?"":"hidden"}>
       ${types.map((_,i)=>`<button type="button" data-go="${i}" aria-label="${i+1} / ${types.length}"></button>`).join("")}</div>
       <div class="deck" tabindex="0" role="region" aria-roledescription="carousel" aria-label="${esc(tr("title"))}">${cards}</div>
       <span class="sr-only" aria-live="polite"></span>
       ${many ? `<span class="deck-hint" aria-hidden="true"><svg viewBox="0 0 18 18"><path class="hint-trail" d="M2.25 6.75h2.25M1.5 11.25h3"/><path class="hint-chevron" d="m7.5 3.75 5.25 5.25-5.25 5.25"/></svg></span>` : ""}` : cards;
+    // The public page's policy drops style attributes in markup, so the posters'
+    // positions and sizes are set through the element instead.
+    body.innerHTML = markup.replace(/ style="/g, ' data-css="');
+    for (const el of body.querySelectorAll("[data-css]")) { el.style.cssText = el.dataset.css; el.removeAttribute("data-css"); }
     if (!phone) {
       for (const el of existingCards) {
         el.classList.remove("is-active");

@@ -334,6 +334,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Lists that failed to load; Back on the Remote | `browse-search.js`; `remote-back.js` | `browse_retry_browser`; `remote_back_browser` |
 | Casting menu, device dialog, compatibility test | `media-output.js`, `cast-ui.js`, `cast-self-test.js` | `cast_menu_layout_browser`, `cast_browser`, `cast_self_test_browser` |
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
+| Playback after a late reply, a lost connection or the next song | `app.js`, `remote.js`, `playback-restart.js` | `playback_recovery_browser` |
 | Console, up-next screen, feedback cards | `host-desktop.css`, `presentation-renderer.js`, `presentation-feedback.js` | `desktop_run4_browser`, `cast_stage_browser`, `presentation_feedback` |
 
 † No CI job starts this file; `localOnly` in `tests/ci_tests.test.mjs` says why. Run it by hand when its piece changes.
@@ -878,6 +879,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Do not draw a second transport over the video. On iOS the system's overlay serves the single screen after
   a deliberate touch; only the opt-in native engine, which has none, uses the application's own: a tap shows
   it, a double tap plays or pauses, a horizontal swipe seeks.
+- A drag of a seek bar, or a key held on it, belongs to the song it began on: once the next one plays,
+  letting go seeks nothing (`seekGesture` in `playback-restart.js`).
 - Hide only the top edge effect of our own iOS scroll view, through the public API; no device has confirmed
   it yet.
 - Pages on an iPhone may stay portrait. Fullscreen may turn to landscape and restores the former rule; it is
@@ -980,7 +983,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   320px. Where the label names the page size, the options are short (`200 per page`).
 - Below the range stand the number of songs and the first two titles in the export's own order, taken from
   the client's snapshot. Archived sessions are not in it and show none.
-- Small icons are `.ui-icon` masks, so that a busy label or a translation cannot remove them.
+- Small icons are `.ui-icon` masks, so that a busy label or a translation cannot remove them. Sheets the
+  Remote loads keep their pictures as files in `static/pic/`: the hosted page refuses `data:` pictures, and
+  also `style` attributes in markup.
 - The Cast devices button is one television whose picture is the state: outline off, dashed on its way,
   filled in use; waves for casting, the play sign for an external screen, an exclamation mark for a failure.
   One sign at a time, no dot. Its name says the state in words.

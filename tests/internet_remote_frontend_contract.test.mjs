@@ -299,11 +299,11 @@ script = (`
 const assert = require('node:assert/strict');
 let now = 0;
 const performance = { now: () => now };
-const state = { playbackStatus: null };
+let sent = null;
 ` + String(functions) + `
 const push = status => {
-  const changed = playbackStatusChanged(status);
-  if (changed) state.playbackStatus = playbackStatusBaseline(status);
+  const changed = playbackStatusChanged(status, sent);
+  if (changed) sent = playbackStatusBaseline(status);
   return changed;
 };
 const status = (playing, position) => ({ playing, position_seconds: position, duration_seconds: 240 });
@@ -321,8 +321,7 @@ assert.equal(push(null), false);
 result = (await runNative("node", ["-e", script], process.env, 10 * 1000, ROOT));
 assert.deepEqual(result.status, 0, result.stderr);
 publish = this.host_js.slice(sourceIndex(this.host_js, "  async function publishState("), undefined);
-assert.ok(contains("nextRevision <= state.stateRevision && !playbackChanged", publish));
-assert.ok(contains("state.playbackStatus = playbackStatusBaseline(remoteState.player_status)", publish));
+assert.ok(contains("queueState(peer, remoteState, read, !target)", publish));
 },
 async test_remote_public_card_shows_only_the_room_password() {
 let card, remote;
@@ -408,15 +407,13 @@ result = (await runNative(node, ["-e", program], process.env, 20 * 1000, ROOT));
 assert.deepEqual(result.status, 0, concatenate(result.stdout, result.stderr));
 },
 async test_public_qr_failure_keeps_the_valid_room_result() {
-let end, outer_catch, qr_catch, qr_try, source, start;
-start = sourceIndex(this.host_js, "async function startRoom");
-end = sourceIndex(this.host_js, "function expireRoom", start);
-source = this.host_js.slice(start, end);
-qr_try = sourceIndex(source, "localPost(\"/api/internet-remote/qr\"");
-qr_catch = sourceIndex(source, "} catch (error) {", qr_try);
-outer_catch = sourceIndex(source, "} catch (error) {", concatenate(qr_catch, 1));
-assert.ok(contains("state.qrError = true", source.slice(qr_catch, outer_catch)));
-assert.ok(!contains("stopRoom", source.slice(qr_catch, outer_catch)));
+const start = sourceIndex(this.host_js, "async function drawRoomQr");
+const draw = this.host_js.slice(start, sourceIndex(this.host_js, "async function ", start + 1));
+const qr_catch = sourceIndex(draw, "} catch (error) {", sourceIndex(draw, "localPost(\"/api/internet-remote/qr\""));
+assert.ok(contains("state.qrError = Boolean(failure)", draw.slice(qr_catch)));
+assert.ok(!contains("stopRoom", draw));
+const room = sourceIndex(this.host_js, "async function startRoom");
+assert.ok(contains("await drawRoomQr()", this.host_js.slice(room, sourceIndex(this.host_js, "function expireRoom", room))));
 },
 async test_internet_remote_exposes_only_sanitized_bounded_diagnostics() {
 let record_end, record_source, record_start;
@@ -688,7 +685,7 @@ async test_public_state_maps_history_and_host_transport_revision() {
 assert.ok(contains("function localHistoryItem", this.remote_transport));
 assert.ok(contains("history: (remoteState.history || []).map(localHistoryItem).filter(Boolean)", this.remote_transport));
 assert.ok(contains("remoteState.state_revision ?? remoteState.revision", this.remote_transport));
-assert.ok(contains("nextRevision <= state.stateRevision", this.host_js));
+assert.ok(contains("revision < last.revision", this.host_js));
 },
 async test_public_items_preserve_authoritative_part_binding_metadata() {
 let end, field, source, start;
@@ -704,7 +701,7 @@ assert.ok(contains("variant.page", source));
 },
 async test_public_state_never_rolls_back_to_an_older_transport_revision() {
 assert.ok(contains("nextRevision < currentRevision", this.remote_transport));
-assert.ok(contains("nextRevision <= state.stateRevision", this.host_js));
+assert.ok(contains("revision < last.revision", this.host_js));
 },
 async test_revision_bound_remote_mutations_are_serialized_before_reading_revision() {
 assert.ok(contains("revisionMutationTail: Promise.resolve()", this.remote_transport));

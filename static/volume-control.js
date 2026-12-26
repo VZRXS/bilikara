@@ -504,6 +504,9 @@
       input.value = String(percent);
       errorMessage.hidden = true;
       if (getValue() !== null && percent === bounded(getValue()) && (receiver || !(getAutomatic?.()?.enabled && getAutomatic?.()?.calibrated))) {
+        // The value stands as it is: nothing is left to hand in on closing.
+        draftDirty = false;
+        renderAutomatic();
         reset.disabled = manualResetDisabled(percent);
         return;
       }

@@ -854,19 +854,29 @@ function renderThemeSwitch() {
   });
 }
 
-async function loadTranslations() {
+async function fetchTranslations() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    try {
+      const response = await fetch("/i18n.json", { cache: "no-store" });
+      if (response.ok) return await response.json();
+    } catch { /* asked again below */ }
+  }
+  return {};
+}
+
+async function loadTranslations(again = false) {
   state.language = normalizeLanguage(readLocalString(storageKeys.language, state.language));
-  try {
-    const response = await fetch("/i18n.json", { cache: "no-store" });
-    if (response.ok) {
-      state.translations = await response.json();
-    }
-  } catch {
-    state.translations = {};
-  } finally {
-    state.translationsLoaded = true;
-    applyStaticI18n();
-    renderLanguageSwitch();
+  state.translations = await fetchTranslations();
+  state.translationsLoaded = true;
+  const loaded = Boolean(state.translations.languages);
+  // Without the words the markup keeps its own until the file arrives.
+  if (loaded) applyStaticI18n();
+  else setTimeout(() => { void loadTranslations(true); }, 5000);
+  renderLanguageSwitch();
+  if (loaded && again) {
+    invalidateLanguageSensitiveRenderCache();
+    if (state.data) render();
   }
 }
 
@@ -1993,9 +2003,9 @@ function renderRemoteIdentity() {
   const renameMode = registered && state.remoteIdentityModalMode === "rename";
   const modalOpen = (!registered && (window.BilikaraRemoteTransport?.mode !== "internet" || state.data?.session_user_edit_version >= 1)) || renameMode;
 
-  if (elements.remoteIdentityName) {
-    elements.remoteIdentityName.textContent = registered ? identity.name : "—";
-  }
+  // Safari drops a press when its button is rewritten before the release.
+  const write = (element, text) => { if (element && element.textContent !== text) element.textContent = text; };
+  write(elements.remoteIdentityName, registered ? identity.name : "—");
   if (elements.remoteIdentityRename) {
     const unavailable = window.BilikaraRemoteTransport?.mode === "internet" && !(state.data?.session_user_edit_version >= 1);
     elements.remoteIdentityRename.disabled = !registered || state.remoteIdentitySaving || unavailable;
@@ -2035,14 +2045,8 @@ function renderRemoteIdentity() {
     retireTransientPlaybackModalForModal();
   }
   syncRemoteShellInert();
-  if (elements.remoteIdentityTitle) {
-    elements.remoteIdentityTitle.textContent = t(renameMode ? "remoteIdentity.renameTitle" : "remoteIdentity.registerTitle");
-  }
-  if (elements.remoteIdentityDescription) {
-    elements.remoteIdentityDescription.textContent = t(
-      renameMode ? "remoteIdentity.renameDescription" : "remoteIdentity.registerDescription",
-    );
-  }
+  write(elements.remoteIdentityTitle, t(renameMode ? "remoteIdentity.renameTitle" : "remoteIdentity.registerTitle"));
+  write(elements.remoteIdentityDescription, t(renameMode ? "remoteIdentity.renameDescription" : "remoteIdentity.registerDescription"));
   if (elements.remoteIdentityCancel) {
     elements.remoteIdentityCancel.classList.toggle("hidden", !renameMode);
   }
@@ -2050,13 +2054,13 @@ function renderRemoteIdentity() {
   document.getElementById("remote-identity-mode-exit")
     ?.classList.toggle("hidden", renameMode || !state.remoteModeExitAvailable);
   if (elements.remoteIdentitySubmit) {
-    elements.remoteIdentitySubmit.textContent = t(
+    write(elements.remoteIdentitySubmit, t(
       state.remoteIdentitySaving
         ? "remoteIdentity.saving"
         : renameMode
           ? "remoteIdentity.renameSubmit"
           : "remoteIdentity.registerSubmit",
-    );
+    ));
     elements.remoteIdentitySubmit.disabled = state.remoteIdentityChecking || state.remoteIdentitySaving;
     if (state.remoteIdentitySaving) elements.remoteIdentitySubmit.setAttribute("aria-busy", "true");
     else elements.remoteIdentitySubmit.removeAttribute("aria-busy");
@@ -3700,6 +3704,13 @@ function applyStateSnapshot(snapshot, { forceRender = false } = {}) {
     state.remoteSettingsEchoSuppressUntil = 0;
     state.remoteLocalVolumePercent = null;
     state.remoteLocalMuted = null;
+  }
+  if (songChanged) {
+    // The Host starts every song at its own pitch: neither the value just
+    // pressed nor its late reply belongs to this one.
+    state.remoteKeyShiftSaveSeq += 1;
+    state.remoteKeyShiftEchoSuppressUntil = 0;
+    state.remoteLocalKeyShift = null;
   }
   if (localSongChanged) {
     volumeControl?.resetForSong(elements.remoteVolumeSlider, snapshot.player_settings.volume_percent);
@@ -7634,12 +7645,13 @@ async function setRemoteKeyShift(keyShift) {
     renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
     return;
   }
-  const boundedKeyShift = Math.max(-6, Math.min(6, Number(keyShift || 0)));
+  // Hosts take whole steps only, and an Internet room drops a client that sends
+  // anything else. A focused field keeps its draft, so show the value in use.
+  const boundedKeyShift = Math.max(-6, Math.min(6, Math.round(Number(keyShift)) || 0));
   const currentValue = currentRemoteKeyShift();
-  if (boundedKeyShift === currentValue) {
-    markRemoteKeyShiftWrite(boundedKeyShift);
-    return;
-  }
+  if (elements.remoteKeyShiftInput) elements.remoteKeyShiftInput.value = String(boundedKeyShift);
+  // Nothing to send. A request on its way for this value still answers for it.
+  if (boundedKeyShift === currentValue) return;
 
   const requestSeq = markRemoteKeyShiftWrite(boundedKeyShift);
   renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
@@ -7658,6 +7670,9 @@ async function setRemoteKeyShift(keyShift) {
     }
     state.remoteLocalKeyShift = null;
     state.remoteKeyShiftEchoSuppressUntil = 0;
+    if (elements.remoteKeyShiftInput?.value === String(boundedKeyShift)) {
+      elements.remoteKeyShiftInput.value = String(currentRemoteKeyShift());
+    }
     setFormMessage(remotePlaybackWriteMessage(error), true);
     renderRemoteKeyShiftControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   }
@@ -8488,7 +8503,7 @@ async function setRemoteAvOffset(offsetMs) {
   if (!Number.isFinite(numeric)) {
     return;
   }
-  await dispatchRemoteAvDelayAction({ type: "set_effective", effective_delay_ms: Math.round(numeric) });
+  await dispatchRemoteAvDelayAction({ type: "set_effective", effective_delay_ms: Math.max(-5000, Math.min(5000, Math.round(numeric))) });
 }
 
 async function dispatchRemoteAvDelayAction(action) {
@@ -8588,12 +8603,12 @@ async function setRemoteVolumeSettings({ volumePercent, isMuted } = {}, options 
     return;
   }
 
-  if (receiver) {
-    payload.expected_receiver_connection = volumeControl.receiverConnection(output);
-    if (state.remoteVolumeCommitTimer && payload.volume_percent === undefined && state.remoteLocalVolumePercent !== null) {
-      payload.volume_percent = state.remoteLocalVolumePercent;
-    }
+  // A mute replaces a volume step that is still waiting to be sent: carry it.
+  if (state.remoteVolumeCommitTimer && payload.volume_percent === undefined && state.remoteLocalVolumePercent !== null) {
+    payload.volume_percent = state.remoteLocalVolumePercent;
+    if (!receiver) payload.expected_item_incarnation_id = state.data?.current_item?.item_incarnation_id || "";
   }
+  if (receiver) payload.expected_receiver_connection = volumeControl.receiverConnection(output);
   const requestSeq = markRemoteVolumeWrite(payload);
   renderRemoteVolumeControls(frontendPlaybackMode(state.data?.playback_mode), state.data?.player_settings);
   if (options.debounce) {
@@ -11410,12 +11425,14 @@ elements.playerControlPanel.addEventListener("click", async (event) => {
 });
 
 let playbackSeekRevealOnly = false;
+const playbackSeek = globalThis.BilikaraPlaybackRestart?.seekGesture(elements.playbackSheetSeek, () => remoteRestartContext().key);
+const playbackSeekIsStale = () => Boolean(playbackSeek?.stale());
 elements.playerControlPanel.addEventListener("input", (event) => {
   const seek = event.target.closest('input[data-control-action="seek-absolute"]');
   if (!seek || seek.disabled) {
     return;
   }
-  if (playbackSeekRevealOnly) {
+  if (playbackSeekRevealOnly || playbackSeekIsStale()) {
     state.playbackSheetSeekScrubbing = false;
     paintPlaybackClockSurfaces();
     return;
@@ -11469,7 +11486,9 @@ elements.playerControlPanel.addEventListener("change", async (event) => {
   if (!seek || seek.disabled || state.playerControlPendingAction) {
     return;
   }
-  if (playbackSeekRevealOnly) {
+  const stale = playbackSeekIsStale();
+  playbackSeek?.settle();
+  if (playbackSeekRevealOnly || stale) {
     state.playbackSheetSeekScrubbing = false;
     paintPlaybackClockSurfaces();
     return;

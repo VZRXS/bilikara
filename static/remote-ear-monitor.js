@@ -844,6 +844,10 @@
         this.catalogVersion++;
         this.abortRequests("tracks");
         this.loading = null;
+        if (this.probing) {
+          // The answer about a failed sound no longer applies: load it afresh, so a failure is asked about again.
+          this.abortRequests("probe"); this.probing = null; this.stopAudio(true);
+        }
         this.loadedCatalog = null;
         this.catalogKey = catalogKey;
         this.tracksRetryAt = 0;
@@ -976,6 +980,7 @@
         return;
       }
       const interval = Math.max(limits.prepareIntervalMs, finite(track.retry_after_ms) ? track.retry_after_ms : 0);
+      const next = Math.max(this.lastTracksAt + interval, this.tracksRetryAt || 0);
       this.preparationTimer = this.later(() => {
         this.preparationTimer = null;
         if (!this.enabled || !this.connected || this.destroyed) return;
@@ -983,7 +988,7 @@
         else void this.refreshTracks().finally(() => {
           if (this.preparation?.key === key && !this.preparationTimer && this.enabled && this.connected && this.available() && !this.destroyed) this.waitForTrack(track);
         });
-      }, Math.min(remaining, Math.max(0, this.lastTracksAt + interval - this.now())));
+      }, Math.min(remaining, Math.max(0, next - this.now())));
     }
 
     prefetchNext(items) {
@@ -1591,6 +1596,8 @@
 
     invalidateActivation() {
       this.activationVersion++;
+      // The press this unlock came from is spent: only another one can start the sound.
+      if (this.enabled && this.activating && !this.unlocked) this.resumeRequired = true;
       this.cancelUnlock?.();
     }
 
@@ -1614,7 +1621,13 @@
 
     activate({ automatic = false } = {}) {
       if (this.activating) return this.activating;
-      if (!this.available() || !this.connected || this.destroyed || this.pageHidden) { this.reconcile(); return Promise.resolve(); }
+      if (!this.available() || !this.connected || this.destroyed || this.pageHidden) {
+        // This press could not unlock the sound and a reconnection cannot
+        // either: ask for another press then, instead of aligning forever.
+        if (!automatic && this.enabled && !this.unlocked) this.resumeRequired = true;
+        this.reconcile();
+        return Promise.resolve();
+      }
       this.ensureAudio();
       const version = ++this.activationVersion;
       this.activationBackground = this.hidden();

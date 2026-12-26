@@ -625,7 +625,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
         assert.equal(style.tag,'SELECT');assert.equal(style.hidden,false);
         assert.equal(style.height,34);assert.ok(style.radius>=17);
         assert.equal(style.appearance,'none');
-        assert.match(style.chevron,/m6 9 6 6 6-6/);
+        assert.match(style.chevron,theme==='light'?/ui-chevron\.svg/:/ui-chevron-dark\.svg/);
         assert.equal(style.nativeHeight,platform==='ios'?44:34);
         if(platform==='ios') {
           assert.match(style.shadow,/inset/);assert.match(style.shadow,/0px 0px 0px 1px/,'the shell retains its 1px theme-aware outline');

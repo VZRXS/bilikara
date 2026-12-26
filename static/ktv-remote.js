@@ -25,7 +25,7 @@
     if(room?.room_kind==="home"&&code==="purek_authorization")return t("purek.homeAuthorizationFailed");
     if(code==="purek_qr_unchanged")return t("cast.receiverError.qr_unchanged");
     if(code?.startsWith("purek_")&&["qr_invalid","description_invalid","authorization","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6)))return t(`cast.receiverError.${code.slice(6)}`);
-    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","camera_busy","camera_granted","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected","away_expired","host_cancelled","session_ended"].includes(key)?key:"failed"}`);
+    const key=String(code||"").replace(/^ktv_/,"");return t(`ktv.error.${["busy","offline","stale","scan_required","resume_unavailable","secure_transport_required","camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","camera_busy","camera_granted","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard","receiver_connected","away_expired","host_cancelled","session_ended","cancel"].includes(key)?key:"failed"}`);
   }
   function showError(error){if(error?.name==="AbortError")return;const text=message(error?.code);byId("ktv-remote-error").textContent=text;byId("ktv-remote-error").hidden=false;if(!dialog.open)setFormMessage(text,true);}
   function clearPrivate(){officialUrl="";byId("ktv-authorization-url").value="";byId("ktv-open-wechat").removeAttribute("href");byId("ktv-room-url").value="";scanner.stop();}
@@ -136,12 +136,14 @@
   }
   async function post(operation,fields={},signal,connection=view?.connection_id){
     const controller=signal?null:new AbortController();if(controller)controllers.add(controller);
-    const timer=controller?setTimeout(()=>controller.abort(),25000):null;
+    let late=false;const timer=controller?setTimeout(()=>{late=true;controller.abort();},25000):null;
     try{
       const response=await fetch("/api/ktv/remote",{method:"POST",credentials:"same-origin",cache:"no-store",headers:clientHeaders({"Content-Type":"application/json"}),
         body:JSON.stringify({connection_id:connection||"",request:{operation,...fields},...(lan()?{presence_seq:presenceSeq}:{})}),signal:signal||controller.signal});
       const payload=await response.json();if(!response.ok||!payload.ok)throw Object.assign(new Error("KTV request failed"),{code:payload.code});
       return payload.data;
+      // Closing the page abandons a request; a Host that never answers has failed it.
+    }catch(error){throw late?Object.assign(new Error("KTV request timed out"),{code:"ktv_timeout"}):error;
     }finally{if(controller)controllers.delete(controller);clearTimeout(timer);}
   }
   function exit(notify=true){
@@ -149,7 +151,12 @@
     const bound=binding(),status=view?.session?.status;
     if(notify&&bound&&active(status))remember(closedRequests,bound.request_id);
     const wasOpen=dialog.open;if(wasOpen){ignoredCloses++;dialog.close();}cleanupModal(wasOpen);closing=false;
-    if(notify&&bound&&active(status))void post(status==="pending"?"ktv.scan.decline":"ktv.scan.cancel",bound).then(presence).catch(()=>{});
+    if(notify&&bound&&active(status))void post(status==="pending"?"ktv.scan.decline":"ktv.scan.cancel",bound).then(presence).catch(error=>{
+      // The Host may still hold this assistance: follow it again, so it can be ended here.
+      if(endings[error?.code]||error?.code==="ktv_stale")return;
+      closedRequests.delete(bound.request_id);
+      if(error?.name!=="AbortError"&&binding()?.request_id===bound.request_id&&active(view.session.status))showError({code:"ktv_cancel"});
+    });
   }
   // Rust's explicit answers that a LAN page's connection is gone, and the
   // reason shown for an active assistance. Nothing else retires a LAN view.
@@ -324,7 +331,7 @@
     const ticket=life,connection=view?.connection_id;
     try{const next=await post("ktv.status.get");if(ticket===life)presence(next);}
     catch(error){
-      if(error?.name==="AbortError"||ticket!==life||view?.connection_id!==connection)return;
+      if(error?.name==="AbortError"||error?.code==="ktv_timeout"||ticket!==life||view?.connection_id!==connection)return;
       if(!lan()&&!window.BilikaraRemoteTransport?.supportsKtvPresence?.()){disconnected();return;}
       // LAN: a network error, 503 or bad reply never retires the connection, in
       // any order with the stream; the private stream remains the authority.
