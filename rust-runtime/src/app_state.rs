@@ -18,15 +18,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(feature = "native-host")]
+mod account_history;
 pub(crate) mod automatic_volume;
 mod native_persistence;
 pub use automatic_volume::{AutomaticVolumePreference, AutomaticVolumeSnapshot};
-#[cfg(feature = "native-host")]
-mod account_history;
 mod queue_diagnostics;
 #[cfg(test)]
 mod session_user_tests;
 mod session_users;
+pub(crate) mod stats_v2;
 pub(crate) mod user_sync;
 #[cfg(feature = "native-host")]
 mod user_sync_host;
@@ -339,6 +340,10 @@ impl Default for PlayerSettingsSeed {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AppStateSeed {
+    // Only the private ninth record may populate this. Never accept it
+    // inline, even through the JSON Initialize adapter.
+    #[serde(skip)]
+    pub(crate) stats_v2: Option<stats_v2::Store>,
     #[serde(default, skip_serializing_if = "user_sync::Store::is_empty")]
     pub(crate) user_sync: user_sync::Store,
     #[serde(default)]
@@ -1209,6 +1214,7 @@ impl AppStateResponse {
 
 #[derive(Debug, Clone, PartialEq)]
 struct AppStateData {
+    stats_v2: Option<stats_v2::Store>,
     user_sync: user_sync::Store,
     cast: cast::Preferences,
     cast_pacing: cast::pacing::Preference,
@@ -1266,6 +1272,9 @@ pub struct AppState {
     /// owned AppState drops them at once, in the same order.
     retired_native: Vec<RetiredNative>,
     defer_retired: bool,
+    /// The login whose library the next `initialize_native` may upgrade.
+    #[cfg(feature = "native-host")]
+    upgrade_account: Option<String>,
     // Process-local startup transaction, completed at Ready or discarded on Shutdown.
     native_startup_pending: bool,
     next_cache_attempt_token: u64,
@@ -1330,6 +1339,8 @@ impl Default for AppState {
             defer_retired: false,
             #[cfg(feature = "native-host")]
             cast_session_ends: None,
+            #[cfg(feature = "native-host")]
+            upgrade_account: None,
             native_startup_pending: false,
             next_cache_attempt_token: 0,
             next_item_incarnation_id: 0,
@@ -2051,8 +2062,21 @@ fn validate_backup(backup: &BackupSeed) -> Result<(), ExecuteError> {
     Ok(())
 }
 
+/// The same library with empty records for account statistics. Songs of the
+/// evening before the upgrade are not in them.
+#[cfg(any(test, feature = "native-host"))]
+pub(crate) fn upgraded(old: &AppStateSeed) -> AppStateSeed {
+    let mut seed = old.clone();
+    seed.stats_v2.get_or_insert_default().initialize(true);
+    seed
+}
+
+pub(crate) fn validate_upgrade(seed: &AppStateSeed) -> Result<(), ()> {
+    validate_seed(seed).map_err(|_| ())
+}
+
 fn validate_seed(seed: &AppStateSeed) -> Result<(), ExecuteError> {
-    if !seed.user_sync.validate() {
+    if !seed.user_sync.validate() || seed.stats_v2.as_ref().is_some_and(|v| !v.valid()) {
         return Err(rejected(
             "invalid_initial_state",
             "invalid account sync checkpoint",
@@ -2170,7 +2194,9 @@ impl AppStateData {
             .filter(|value| *value <= MAX_SAFE_JSON_INTEGER)
             .ok_or_else(|| rejected("invalid_initial_state", "playback generation exhausted"))?;
         let legacy_roster = seed.session_join_order.is_none();
+        seed.user_sync.upgraded = seed.stats_v2.is_some();
         let mut data = Self {
+            stats_v2: seed.stats_v2,
             user_sync: seed.user_sync,
             cast: Default::default(),
             cast_pacing: Default::default(),
@@ -2214,6 +2240,22 @@ impl AppStateData {
             active_cache_attempts: HashMap::new(),
         };
         data.sync_user_ids(namespace)?;
+        if let Some(stats) = &mut data.stats_v2 {
+            stats.retain_previous(data.previous_session.as_ref());
+            if data.backup.is_none() {
+                stats.backup(false);
+            }
+            stats.initialize(!data.session_played.is_empty());
+            for item in data.current_item.iter().chain(&data.playlist) {
+                if !data.requester_user_ids.contains_key(&item.id) {
+                    stats.mark_unbound(&item.id);
+                }
+            }
+            if let Some(backup) = &data.backup {
+                stats.protect_legacy_backup(backup, &data.requester_user_ids);
+            }
+            stats.rebind(data.current_item.as_ref(), data.playback_generation);
+        }
         // Once migrated, a missing requester ID means a non-member. Never
         // claim their request on restart just because a namesake has joined.
         if legacy_roster {
@@ -2675,6 +2717,19 @@ fn record_session_played(
     now: f64,
 ) -> Result<(), ExecuteError> {
     let key = duplicate_decision(data, item, false, &[])?.identity_key;
+    if let Some(stats) = &mut data.stats_v2 {
+        stats.start(
+            &data.user_sync,
+            data.requester_user_ids
+                .get(&item.id)
+                .filter(|m| data.session_user_ids.values().any(|id| id == *m))
+                .map(String::as_str),
+            item,
+            &key,
+            data.playback_generation,
+            now,
+        );
+    }
     data.session_played.push(SessionPlayedEntry {
         key,
         item_id: item.id.clone(),
@@ -2699,7 +2754,8 @@ fn record_session_played(
     Ok(())
 }
 
-fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) -> bool {
+fn mark_session_played_ended(data: &mut AppStateData, item: &PlaylistItem, now: f64) -> bool {
+    let item_id = item.id.as_str();
     if let Some(entry) = data
         .session_played
         .iter_mut()
@@ -2707,7 +2763,12 @@ fn mark_session_played_ended(data: &mut AppStateData, item_id: &str, now: f64) -
         .find(|entry| entry.item_id == item_id && entry.ended_at.is_none())
     {
         entry.ended_at = Some(now);
-        data.user_sync.ended(entry, (now * 1000.0) as u64);
+        if let Some(stats) = &mut data.stats_v2 {
+            stats.finish(&data.user_sync, item, data.playback_generation, now);
+            data.user_sync.items.remove(item_id);
+        } else {
+            data.user_sync.ended(entry, (now * 1000.0) as u64);
+        }
         return true;
     }
     false
@@ -2735,7 +2796,7 @@ fn archive_current(data: &mut AppStateData, now: f64) -> Result<(), ExecuteError
     let Some(item) = data.current_item.clone() else {
         return Ok(());
     };
-    mark_session_played_ended(data, &item.id, now);
+    mark_session_played_ended(data, &item, now);
     if !data.current_item_started {
         return Ok(());
     }
@@ -2802,6 +2863,9 @@ fn sanitize_backup_item(mut item: PlaylistItem) -> PlaylistItem {
 }
 
 fn update_backup_from_state(data: &mut AppStateData) {
+    if let Some(stats) = &mut data.stats_v2 {
+        stats.backup(data.current_item.is_some() || !data.playlist.is_empty());
+    }
     if data.current_item.is_none() && data.playlist.is_empty() {
         data.backup = None;
         return;
@@ -3372,8 +3436,15 @@ fn apply_mutation(
             item.selected_audio_variant_id = selected_audio_variant_id;
             let user_id =
                 requester_user_id.unwrap_or_else(|| data.session_user_ids[&requester].clone());
-            data.user_sync
-                .request(&item.id, &user_id, &requester, (now * 1000.0) as u64);
+            if let Some(stats) = &mut data.stats_v2 {
+                data.user_sync.items.remove(&item.id);
+                data.user_sync
+                    .remember_requester(&user_id, &requester, (now * 1000.0) as u64);
+                stats.admitted(&item.id);
+            } else {
+                data.user_sync
+                    .request(&item.id, &user_id, &requester, (now * 1000.0) as u64);
+            }
             data.requester_user_ids.insert(item.id.clone(), user_id);
             item.requester_name = requester;
             item.queue_slot_type = if position == "next" {
@@ -3486,6 +3557,9 @@ fn apply_mutation(
             data.history.retain(|entry| entry.key != key);
             data.session_history.retain(|entry| entry.key != key);
             data.session_played.retain(|entry| entry.key != key);
+            if let Some(stats) = &mut data.stats_v2 {
+                stats.remove_key(key);
+            }
             let changed = before
                 != (
                     data.history.len(),
@@ -3562,7 +3636,7 @@ fn apply_mutation(
             let mut deferred = data.current_item.take().expect("validated current item");
             // This is a suspended request, not a completed/removed request. End
             // its playback segment without inflating the history request count.
-            mark_session_played_ended(data, &deferred.id, now);
+            mark_session_played_ended(data, &deferred, now);
             data.promote_waiting_head();
             data.current_item_started = false;
             data.player_settings.key_shift = 0;
@@ -4095,6 +4169,9 @@ fn apply_mutation(
             } else {
                 data.session_played.clear();
             }
+            if let Some(stats) = &mut data.stats_v2 {
+                stats.restore_backup(!data.session_played.is_empty());
+            }
             data.previous_session = None;
             increment_session_generation(data)?;
             data.normalize_cycle_cursor();
@@ -4106,6 +4183,13 @@ fn apply_mutation(
                 data.backup.is_some() || data.current_item.is_some() || !data.playlist.is_empty();
             reset_current_identity(data);
             if existed {
+                if let Some(stats) = &mut data.stats_v2 {
+                    stats.rotate(
+                        &data.session_played_file,
+                        false,
+                        !new_session.items.is_empty(),
+                    );
+                }
                 replace_session_archive(data, &new_session);
                 increment_session_generation(data)?;
             }
@@ -4142,6 +4226,9 @@ fn apply_mutation(
                 return Ok(MutationResult::changed(mutation_value(false), false));
             }
             replace_session_archive(data, &archive);
+            if let Some(stats) = &mut data.stats_v2 {
+                stats.restore_previous(&archive.file_name);
+            }
             data.session_archives
                 .retain(|closed| closed.file_name != archive.file_name);
             increment_session_generation(data)?;
@@ -4149,6 +4236,13 @@ fn apply_mutation(
         }
         AppStateRequest::BeginSession { new_session, .. } => {
             validate_archive(&new_session)?;
+            if let Some(stats) = &mut data.stats_v2 {
+                stats.rotate(
+                    &data.session_played_file,
+                    false,
+                    !new_session.items.is_empty(),
+                );
+            }
             reset_current_identity(data);
             data.session_history.clear();
             replace_session_archive(data, &new_session);
@@ -4186,6 +4280,13 @@ fn apply_mutation(
                         session_started_at: data.session_started_at,
                         items: data.session_played.clone(),
                     });
+                }
+                if let Some(stats) = &mut data.stats_v2 {
+                    stats.rotate(
+                        &data.session_played_file,
+                        !data.session_played.is_empty(),
+                        !new_session.items.is_empty(),
+                    );
                 }
                 reset_current_identity(data);
                 data.session_history.clear();
@@ -4317,6 +4418,9 @@ fn apply_mutation(
                 duration > 0.0 && current_time / duration >= PLAYER_STATUS_THRESHOLD_RATIO;
             let mut threshold_changed = false;
             if threshold_reached {
+                if let (Some(stats), Some(item)) = (&mut data.stats_v2, &data.current_item) {
+                    threshold_changed |= stats.qualify(item, data.playback_generation);
+                }
                 for entry in &mut data.session_played {
                     if entry.item_id == normalized_item_id && !entry.threshold_reached {
                         entry.threshold_reached = true;
@@ -4362,10 +4466,10 @@ fn apply_mutation(
                     "Playback changed before EOS",
                 ));
             }
-            let Some(item_id) = data.current_identity().map(str::to_owned) else {
+            let Some(item) = data.current_item.clone() else {
                 return Ok(MutationResult::unchanged(mutation_value(false)));
             };
-            if mark_session_played_ended(data, &item_id, now) {
+            if mark_session_played_ended(data, &item, now) {
                 Ok(MutationResult::changed(mutation_value(true), false))
             } else {
                 Ok(MutationResult::unchanged(mutation_value(false)))
@@ -4373,6 +4477,12 @@ fn apply_mutation(
         }
         AppStateRequest::MarkSessionPlayedThreshold { item_id, .. } => {
             let mut changed = false;
+            if let (Some(stats), Some(item)) = (
+                &mut data.stats_v2,
+                data.current_item.as_ref().filter(|i| i.id == item_id),
+            ) {
+                changed |= stats.qualify(item, data.playback_generation);
+            }
             for entry in &mut data.session_played {
                 if entry.item_id == item_id && !entry.threshold_reached {
                     entry.threshold_reached = true;
@@ -4511,37 +4621,48 @@ fn apply_mutation(
 }
 
 impl AppState {
-    fn shared_names(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.data.iter().flat_map(|data| {
-            data.user_sync
-                .shared_account()
-                .into_iter()
-                .flat_map(move |account| {
-                    // One entry per previous name (see Rows::past_names); its
-                    // requester is the present member bound to that very
-                    // profile, so choosing it keeps the profile shown.
-                    let member = move |singer: &user_sync::Singer| {
-                        account
-                            .bindings
-                            .iter()
-                            .filter(|(_, profile)| **profile == singer.singer_id)
-                            .find_map(|(id, _)| data.user_name_for_id(id))
-                    };
-                    account
-                        .view
-                        .past_names(move |singer| member(singer).is_some())
-                        .into_iter()
-                        .map(move |singer| {
-                            let requester = member(singer).unwrap_or(&singer.display_name);
-                            (singer.display_name.as_str(), requester)
-                        })
-                })
-        })
+    /// The names that Remotes may choose, with the member who has them.
+    fn shared_names(&self) -> Vec<(&str, &str)> {
+        let shared = self.data.as_ref().and_then(|data| {
+            let account = data.user_sync.shared_account()?;
+            Some((data, account))
+        });
+        let Some((data, account)) = shared else {
+            return vec![];
+        };
+        #[cfg(feature = "native-host")]
+        if let Some(names) = self.merged_names() {
+            let requester = |id| data.user_name_for_id(id);
+            return names
+                .iter()
+                .map(|n| (n.name, n.member.and_then(requester).unwrap_or(n.name)))
+                .collect();
+        }
+        // One entry per previous name (see Rows::past_names); its
+        // requester is the present member bound to that very
+        // profile, so choosing it keeps the profile shown.
+        let member = |singer: &user_sync::Singer| {
+            account
+                .bindings
+                .iter()
+                .filter(|(_, profile)| **profile == singer.singer_id)
+                .find_map(|(id, _)| data.user_name_for_id(id))
+        };
+        account
+            .view
+            .past_names(|singer| member(singer).is_some())
+            .into_iter()
+            .map(|singer| {
+                let requester = member(singer).unwrap_or(&singer.display_name);
+                (singer.display_name.as_str(), requester)
+            })
+            .collect()
     }
 
     pub(crate) fn remote_past_names(&self) -> Value {
         Value::Array(
             self.shared_names()
+                .into_iter()
                 .map(|(name, requester)| json!({ "name": name, "requester": requester }))
                 .collect(),
         )
@@ -6085,6 +6206,11 @@ impl AppState {
                 }))
             }
             AppStateRequest::Shutdown { .. } => {
+                if let Some(storage) = &mut self.native_storage
+                    && let Err(error) = storage.verify_all()
+                {
+                    return storage_error_response(error);
+                }
                 #[cfg(feature = "native-host")]
                 self.notify_analysis(true);
                 let was_initialized = self.data.take().is_some();
@@ -6205,6 +6331,13 @@ impl AppState {
                     }
                     next.user_sync.items.retain(|id, _| live.contains_key(id));
                     if current.session_played_file != next.session_played_file {
+                        if closes_session
+                            && let Some(stats) = &mut next.stats_v2
+                            && stats.seal_active(&next.user_sync).is_err()
+                        {
+                            // Leave drafts recoverable without blocking the room transition.
+                            stats.error = Some(stats_v2::Problem::RandomUnavailable);
+                        }
                         for account in next.user_sync.accounts.values_mut() {
                             let account = std::sync::Arc::make_mut(account);
                             if closes_session {
@@ -6212,12 +6345,19 @@ impl AppState {
                             }
                             account.bindings.clear();
                         }
+                        if let Some(stats) = &mut next.stats_v2 {
+                            stats.retain_bindings(|_| false);
+                        }
                     }
                     if current.session_user_ids != next.session_user_ids {
                         for account in next.user_sync.accounts.values_mut() {
                             std::sync::Arc::make_mut(account)
                                 .bindings
                                 .retain(|id, _| next.session_user_ids.values().any(|v| v == id));
+                        }
+                        if let Some(stats) = &mut next.stats_v2 {
+                            let members = &next.session_user_ids;
+                            stats.retain_bindings(|id| members.values().any(|v| v == id));
                         }
                     }
                     if current.session_generation != next.session_generation {
@@ -6257,6 +6397,9 @@ impl AppState {
                             );
                         };
                         next.playback_generation = generation;
+                        if let Some(stats) = &mut next.stats_v2 {
+                            stats.rebind(next.current_item.as_ref(), generation);
+                        }
                     }
                     if let Some(now) = now {
                         next.updated_at = now;
@@ -6285,6 +6428,12 @@ impl AppState {
                             effects.delete_backup = true;
                         }
                     }
+                    if let Some(stats) = &mut next.stats_v2 {
+                        if next.backup.is_none() {
+                            stats.backup(false);
+                        }
+                        stats.retain_previous(next.previous_session.as_ref());
+                    }
                     let live_ids: HashSet<_> = next
                         .current_item
                         .iter()
@@ -6296,6 +6445,9 @@ impl AppState {
                         .collect();
                     next.requester_user_ids
                         .retain(|id, _| live_ids.contains(id));
+                    if let Some(stats) = &mut next.stats_v2 {
+                        stats.retain_unbound(&live_ids);
+                    }
                     next.normalize_cycle_cursor();
                     queue_diagnostics::record(
                         current,
@@ -6318,6 +6470,8 @@ impl AppState {
                     if let Err(error) = self.persist_native(&next) {
                         return storage_error_response(error);
                     }
+                    #[cfg(feature = "native-host")]
+                    self.observe_stats(&next);
                     #[cfg(feature = "native-host")]
                     self.note_account_records(&next);
                     // Revoke retired LAN singer bindings at the shared commit
@@ -6787,6 +6941,16 @@ pub fn initialize_native_host(directory: &Path, initial: AppStateSeed) -> AppSta
     state.initialize_native(directory, initial)
 }
 
+/// Says before a Host opens its library that it may upgrade it, if this
+/// account is in it. Nobody else who opens a library does so.
+#[cfg(feature = "native-host")]
+pub(crate) fn allow_upgrade(account: Option<String>) {
+    let state = APP_STATE.get_or_init(|| Mutex::new(AppState::default()));
+    if let Ok(mut state) = state.lock() {
+        state.upgrade_account = account;
+    }
+}
+
 /// Mobile startup owns no usable Host yet. Keep its checkpoint unchanged until
 /// recovery and worker creation succeed; AppState remains the only authority.
 #[cfg(feature = "native-host")]
@@ -6985,6 +7149,7 @@ mod tests {
 
     fn seed() -> AppStateSeed {
         AppStateSeed {
+            stats_v2: None,
             user_sync: Default::default(),
             last_playback_generation: 0,
             queue_departures: Vec::new(),

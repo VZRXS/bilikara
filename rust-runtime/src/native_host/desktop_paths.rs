@@ -1,5 +1,6 @@
 //! Trusted desktop launch facts. No request body can choose these paths.
 use super::*;
+use crate::native_host_storage::upgrade::unfinished;
 use std::ffi::OsString;
 
 pub(super) fn resource_root(executable: &Path) -> Result<PathBuf, String> {
@@ -116,6 +117,7 @@ pub(super) fn data_root(
     if implicit
         && platform != "windows"
         && !data.join("host-state.json").is_file()
+        && !unfinished(&data)
         && !data.join(MARKER).is_file()
         && (base.join("data").exists() || base.join("state.json").exists())
     {
@@ -187,7 +189,7 @@ pub(in crate::native_host) fn import_data_root(
 fn compatible_data_root(base: &Path) -> PathBuf {
     let data = base.join("data");
     let previous = base.join("native");
-    if !data.join("host-state.json").exists() && previous.exists() {
+    if !data.join("host-state.json").exists() && !unfinished(&data) && previous.exists() {
         previous
     } else {
         data
@@ -279,6 +281,19 @@ mod tests {
             std::fs::read(root.join("data/host-state.json")).unwrap(),
             b"preserved checkpoint"
         );
+        // A power loss during an upgrade can leave data/ without a checkpoint.
+        std::fs::create_dir(root.join("native")).unwrap();
+        std::fs::remove_file(root.join("data/host-state.json")).unwrap();
+        std::fs::write(root.join("data/host-state.upgrade"), b"pre-stats").unwrap();
+        assert_eq!(compatible_data_root(&root), root.join("data"));
+        let env = |key: &str| (key == "XDG_DATA_HOME").then(|| root.clone().into_os_string());
+        let base = root.join("bilikara");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::rename(root.join("data"), base.join("data")).unwrap();
+        let open = || data_root(None, &root.join("host"), "linux", env);
+        assert_eq!(open().unwrap(), base.join("data"));
+        std::fs::remove_file(base.join("data/host-state.upgrade")).unwrap();
+        assert!(open().unwrap_err().contains("Legacy desktop records"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

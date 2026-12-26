@@ -21,7 +21,7 @@ pub(crate) fn uuid4(s: &str) -> bool {
             _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
         })
 }
-fn id() -> Option<String> {
+pub(crate) fn id() -> Option<String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).ok()?;
     b[6] = (b[6] & 15) | 64;
@@ -290,6 +290,31 @@ pub(crate) struct Account {
     pub(super) confirmed_singers: std::collections::BTreeSet<String>,
 }
 impl Account {
+    // In checkpoint v5 the historical songs and sealed batches have dedicated
+    // segments. Do not clone their payload on a previous-name update.
+    pub(crate) fn without_song_parts(&self) -> Self {
+        Self {
+            disabled: self.disabled,
+            allow_remote_names: self.allow_remote_names,
+            view: Rows {
+                singers: self.view.singers.clone(),
+                favlists: self.view.favlists.clone(),
+                sources: self.view.sources.clone(),
+                songs: Vec::new(),
+            },
+            draft: self.draft.clone(),
+            sealed: Default::default(),
+            bindings: self.bindings.clone(),
+            retry_at: self.retry_at,
+            network_retry_at: self.network_retry_at,
+            server_until: self.server_until,
+            background_until: self.background_until,
+            failures: self.failures,
+            pending_delete: self.pending_delete.clone(),
+            needs_pull: self.needs_pull,
+            confirmed_singers: self.confirmed_singers.clone(),
+        }
+    }
     pub fn seal(&mut self) {
         self.sealed
             .extend(std::mem::take(&mut self.draft).batches());
@@ -504,17 +529,20 @@ pub(crate) struct Store {
     pub(super) items: BTreeMap<String, Attribution>,
     #[serde(skip)]
     pub active: Option<String>,
-    /// Milliseconds of the last successful sync per account, in this process only.
-    #[serde(skip)]
-    pub synced: BTreeMap<String, u64>,
     #[serde(skip)]
     pub login_expired: bool,
     #[serde(skip)]
     pub generation: u64,
     #[serde(skip)]
     pub root: String,
+    /// The library has the account statistics, so v1 learns no new names.
+    #[serde(skip)]
+    pub(super) upgraded: bool,
     #[serde(skip)]
     pub status: String,
+    // Last successfully installed v1 image or acknowledged upload, in memory only.
+    #[serde(skip)]
+    pub history_sync: BTreeMap<String, u64>,
 }
 impl Store {
     pub(crate) fn is_empty(&self) -> bool {
@@ -554,9 +582,9 @@ impl Store {
             && self.suppress_remote_names_prompt == other.suppress_remote_names_prompt
     }
     #[cfg(feature = "native-host")]
-    pub fn note_synced(&mut self, now: u64) {
+    pub fn note_history_sync(&mut self, now: u64) {
         if let Some(uid) = &self.active {
-            self.synced.insert(uid.clone(), now);
+            self.history_sync.insert(uid.clone(), now);
         }
     }
     #[cfg(feature = "native-host")]
@@ -733,12 +761,27 @@ impl Store {
             self.status = "retry".into();
         }
     }
-    pub(super) fn request(&mut self, item: &str, member: &str, name: &str, now: u64) {
+    /// The previous name that this room member uses.
+    pub(super) fn member_name(&self, uid: &str, member: &str) -> Option<&str> {
+        let a = self.accounts.get(uid)?;
+        let id = a.bindings.get(member)?;
+        let singer = a.view.singers.iter().find(|s| s.singer_id == *id)?;
+        Some(&singer.display_name)
+    }
+    // Previous names remain in v1. This records no play. After the upgrade the
+    // statistics know who sang. A new name here could only bring somebody back
+    // who was deleted in the meantime, or take one of the 30 places.
+    pub(super) fn remember_requester(
+        &mut self,
+        member: &str,
+        name: &str,
+        now: u64,
+    ) -> Option<String> {
         if !self.records_locally() {
-            return;
+            return None;
         }
-        let uid = self.active.clone().unwrap();
-        let a = self.account_mut().unwrap();
+        let upgraded = self.upgraded;
+        let a = self.account_mut()?;
         let name = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name.trim());
         let existing = a
             .bindings
@@ -750,10 +793,10 @@ impl Store {
             s.last_used_at = s.last_used_at.max(now);
             s
         } else {
-            if !name_ok(&name) || a.view.singers.len() >= 30 {
-                return;
+            if upgraded || !name_ok(&name) || a.view.singers.len() >= 30 {
+                return None;
             }
-            let Some(singer_id) = id() else { return };
+            let singer_id = id()?;
             Singer {
                 singer_id,
                 display_name: name.into_owned(),
@@ -766,12 +809,18 @@ impl Store {
         a.bindings.insert(member.into(), singer.singer_id.clone());
         a.draft.singer(&singer);
         a.view.singer(&singer);
+        Some(singer.singer_id)
+    }
+    pub(super) fn request(&mut self, item: &str, member: &str, name: &str, now: u64) {
+        let Some(singer_id) = self.remember_requester(member, name, now) else {
+            return;
+        };
         if let Some(event_id) = id() {
             self.items.insert(
                 item.into(),
                 Attribution {
-                    uid,
-                    singer_id: singer.singer_id,
+                    uid: self.active.clone().unwrap(),
+                    singer_id,
                     event_id,
                 },
             );

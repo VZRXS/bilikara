@@ -50,7 +50,7 @@ impl AppState {
         let sync = self.sync_store()?;
         let uid = sync.active.as_deref().filter(|_| sync.enabled());
         let account = uid.and_then(|id| sync.accounts.get(id));
-        let synced = uid.and_then(|id| sync.synced.get(id)).copied();
+        let synced = uid.and_then(|id| sync.history_sync.get(id)).copied();
         let label = sync.label();
         let deleting = account.and_then(|a| a.pending_delete.as_deref());
         let status = match label {
@@ -112,7 +112,7 @@ impl AppState {
         if before.active != after.active
             || before.status != after.status
             || after.active.as_ref().is_some_and(|uid| {
-                before.synced.get(uid) != after.synced.get(uid)
+                before.history_sync.get(uid) != after.history_sync.get(uid)
                     || !same_records(before.accounts.get(uid), after.accounts.get(uid))
             })
         {

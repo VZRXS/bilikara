@@ -15,6 +15,7 @@ const MAX_PEER_ID_BYTES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PeerSession {
+    incarnation: u64,
     epoch: String,
     profile: RemoteProfile,
     session_name: Option<String>,
@@ -46,6 +47,7 @@ pub(crate) struct PlaylistAddBindingSelection<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct InternetRemotePeers {
     peers: HashMap<String, PeerSession>,
+    next_incarnation: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -150,9 +152,11 @@ impl InternetRemotePeers {
         if !self.peers.contains_key(peer_id) && self.peers.len() >= MAX_INTERNET_REMOTE_PEERS {
             return Err(InternetRemoteError::TooManyPeers);
         }
+        self.next_incarnation = self.next_incarnation.wrapping_add(1);
         self.peers.insert(
             peer_id.to_owned(),
             PeerSession {
+                incarnation: self.next_incarnation,
                 epoch: epoch.to_owned(),
                 profile,
                 session_name: None,
@@ -162,6 +166,14 @@ impl InternetRemotePeers {
             },
         );
         Ok(())
+    }
+
+    // A fresh connection can reuse both the peer ID and wire epoch.
+    #[cfg(feature = "native-host")]
+    pub(crate) fn stats_binding(&self, id: &str) -> Option<(u64, String, Option<String>)> {
+        self.peers
+            .get(id)
+            .map(|p| (p.incarnation, p.epoch.clone(), p.session_name.clone()))
     }
 
     pub(crate) fn close(&mut self, peer_id: &str) -> bool {
@@ -799,6 +811,7 @@ mod tests {
         let response = state.execute(AppStateRequest::Initialize {
             schema_version: 1,
             state: Box::new(AppStateSeed {
+                stats_v2: None,
                 user_sync: Default::default(),
                 last_playback_generation: 0,
                 queue_departures: Vec::new(),

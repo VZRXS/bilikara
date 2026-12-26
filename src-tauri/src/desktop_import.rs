@@ -560,7 +560,10 @@ fn needs_startup_inspection(
     };
     let data = base.join("data");
     let previous = base.join("native");
-    let data = if !data.join("host-state.json").exists() && previous.exists() {
+    // The Host repairs a library whose upgrade was cut off, also one whose
+    // checkpoint is missing. Nothing may be converted or created over it.
+    let unfinished = std::fs::symlink_metadata(data.join("host-state.upgrade")).is_ok();
+    let data = if !unfinished && !data.join("host-state.json").exists() && previous.exists() {
         previous
     } else {
         data
@@ -571,7 +574,8 @@ fn needs_startup_inspection(
     if std::fs::symlink_metadata(base.join(pending)).is_ok() {
         return Ok(true);
     }
-    Ok(!has_native_envelope(&data.join("host-state.json")))
+    let unfinished = std::fs::symlink_metadata(data.join("host-state.upgrade")).is_ok();
+    Ok(!unfinished && !has_native_envelope(&data.join("host-state.json")))
 }
 
 pub(crate) fn gate_startup(
@@ -1098,6 +1102,20 @@ mod tests {
             std::fs::write(base.join("host-state.json"),
                 br#"{"schema_version":1,"state":{"session_started_at":1,"session_played_file":"test.json","updated_at":1}}"#).unwrap();
             assert!(!needs_startup_inspection(&executable, platform, env).unwrap());
+            // An upgrade was cut off there, with or without a checkpoint. The
+            // Host repairs it.
+            for file in ["native/host-state.json", "data/host-state.json"] {
+                let checkpoint = root.join(relative).join(file);
+                std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
+                std::fs::write(&checkpoint, b"torn").unwrap();
+                assert!(needs_startup_inspection(&executable, platform, env).unwrap());
+                let journal = checkpoint.with_file_name("host-state.upgrade");
+                std::fs::write(&journal, b"pre-stats").unwrap();
+                assert!(!needs_startup_inspection(&executable, platform, env).unwrap());
+                std::fs::remove_file(&checkpoint).unwrap();
+                assert!(!needs_startup_inspection(&executable, platform, env).unwrap());
+                std::fs::remove_file(&journal).unwrap();
+            }
         }
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -98,6 +98,14 @@ lifecycle, menus, windows and platform UI stay in the shell.
   AppData or installation root. The offline command keeps sources unless cleanup is requested.
 - Keep validation, the active-Host lock and interruption recovery. Inspection and conversion
   must not start the Host or download media.
+- A library of schema 3 or 4 becomes schema 5 (scoped statistics) only while it is opened, under its lock,
+  and only for a service named in `native_host/user_sync/service.rs` that declared
+  the statistics in a complete v1 reply (`X-Bilikara-Stats`, kept in `stats-service.json`). An upgraded
+  library never goes back to v1; a closed or unlisted service leaves songs and deletions waiting. The copy
+  from before stays in `upgrade-backups/` for 30 days. `host-state.upgrade` marks a library whose upgrade is
+  unfinished: a start repairs it from that copy or refuses, and never begins an empty one. Any failure puts
+  the older checkpoint back. Opening a library elsewhere, in tools or tests, keeps its format
+  ([user sync](docs/user-sync.md)).
 - `BILIKARA_NATIVE_DATA_DIR` selects data, never another backend.
 - Windows and macOS updates use the shared Rust installer and the private shell lifecycle.
   Mobile packages never go through it.

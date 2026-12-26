@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_state::{
-    AppState,
+    AppState, stats_v2,
     user_sync::{Favlist, Rows, Source, Store, decimal, uuid4},
 };
 use reqwest::blocking::Client;
@@ -8,6 +8,7 @@ use std::io::Read;
 
 mod delivery;
 mod reconcile;
+pub(super) mod service;
 #[cfg(test)]
 use delivery::Evidence;
 use delivery::{MirrorUse, Operation};
@@ -29,6 +30,12 @@ pub(crate) struct SyncFailure {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+thread_local! {
+    // Exercise a commit in the unlocked window without racing a timer.
+    pub(super) static AFTER_SETTINGS_COUNT: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
 
 // Serialize outbox delivery and destructive management. AppState is unlocked during HTTP.
 static DELIVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -81,7 +88,7 @@ pub(super) fn root(config: &str, desktop: bool) -> String {
         .flatten();
     valid_root(override_url.as_deref().unwrap_or(config)).unwrap_or_default()
 }
-fn valid_root(s: &str) -> Option<String> {
+pub(super) fn valid_root(s: &str) -> Option<String> {
     let u = url::Url::parse(s.trim()).ok()?;
     let dev = cfg!(debug_assertions)
         && matches!(u.host_str(), Some("127.0.0.1" | "[::1]"))
@@ -144,9 +151,7 @@ pub(super) fn login(
     let cookie = app.native().cookie.clone();
     let user = extract(&cookie, nav.as_deref());
     // Credentials have already committed. Fence the previous account even if saving the new outbox fails.
-    let runtime = app.sync_runtime()?;
-    runtime.active = None;
-    runtime.status = "conflict".into();
+    app.fence_sync_identity(user.as_ref().ok().and_then(|uid| uid.as_deref()))?;
     reconcile::wake(app);
     let (generation, resolve, run) = app.sync_change(|s| {
         let resolve = !cookie.is_empty() && user == Ok(None) && !s.root.is_empty();
@@ -238,7 +243,7 @@ fn change<T>(g: u64, f: impl FnOnce(&mut Store) -> Result<T, ApiError>) -> Resul
         })
     })
 }
-fn retry_delay(value: &str, now: u64) -> Option<u64> {
+pub(crate) fn retry_delay(value: &str, now: u64) -> Option<u64> {
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(seconds.saturating_mul(1000));
     }
@@ -261,7 +266,7 @@ fn prepare_pull(s: &mut Store) {
     }
 }
 
-fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
+pub(super) fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
     dispatch(g, if pull_first { "login" } else { "archive" })
 }
 fn dispatch(g: u64, action: &'static str) -> Result<(), ApiError> {
@@ -295,7 +300,10 @@ fn deliver_locked(op: Operation, mode: MirrorUse) -> Result<(), ApiError> {
         let s = app.sync_store()?;
         check(s, g)?;
         let a = &s.accounts[s.active.as_ref().unwrap()];
-        Ok((a.pending_delete.is_some(), a.needs_pull))
+        Ok((
+            a.pending_delete.is_some(),
+            a.needs_pull || s.names_need_pull(),
+        ))
     })?;
     if pending && !pull_first {
         // Archive bursts cannot advance the timer or drain frozen batches.
@@ -336,7 +344,8 @@ fn deliver_locked(op: Operation, mode: MirrorUse) -> Result<(), ApiError> {
                 return Err(stale());
             }
             a.acknowledge(&batch);
-            s.note_synced(ms());
+            s.names_sent(&batch);
+            s.note_history_sync(ms());
             s.upload_resolved();
             s.status = "ready".into();
             Ok(())
@@ -387,13 +396,58 @@ fn handle(
     body: &Value,
 ) -> Result<Value, ApiError> {
     let current = || {
-        with_app(|app| {
+        let capture = |app: &AppState| {
+            let mut result = summary(app.sync_store()?, &|member| app.sync_member_present(member));
+            let snapshot = app
+                .stats_enabled()
+                .then(|| app.stats_settings_snapshot(&mut result))
+                .transpose()?;
+            if let Some(names) = app.host_past_names() {
+                result["past_names"] = names;
+            }
+            Ok((result, snapshot))
+        };
+        let (mut value, mut pending) = with_app(|app| {
             app.native_authorize(identity, true)?;
-            let app = &*app;
-            Ok(summary(app.sync_store()?, &|member| {
-                app.sync_member_present(member)
-            }))
-        })
+            capture(app)
+        })?;
+        let mut can_refresh = true;
+        while let Some(snapshot) = pending {
+            snapshot.count(&mut value);
+            #[cfg(test)]
+            if let Some(commit) = AFTER_SETTINGS_COUNT.take() {
+                commit();
+            }
+            let replacement = with_app(|app| {
+                app.native_authorize(identity, true)?;
+                // The command is done, and nobody sends it again for the sake
+                // of its reply. Nothing can change while the lock is held.
+                if *method == Method::POST {
+                    if snapshot.data_changed(app).is_ok_and(|changed| !changed) {
+                        return Ok(None);
+                    }
+                    let (mut latest, snapshot) = capture(app)?;
+                    if let Some(snapshot) = snapshot {
+                        snapshot.count(&mut latest);
+                    }
+                    return Ok(Some((latest, None)));
+                }
+                // Check the original identity and retake both views under the
+                // same lock. The second count must pass a strict check.
+                if !can_refresh {
+                    snapshot.check(app)?;
+                } else if snapshot.data_changed(app)? {
+                    return capture(app).map(Some);
+                }
+                Ok(None)
+            })?;
+            let Some(next) = replacement else {
+                break;
+            };
+            (value, pending) = next;
+            can_refresh = false;
+        }
+        Ok(value)
     };
     if *method == Method::GET {
         return current();
@@ -428,6 +482,21 @@ fn handle(
         }
         Ok((waiting, flight))
     })?;
+    if (action.starts_with("stats_") || action == "remote_account_records")
+        && with_app(|app| {
+            if !app.stats_enabled() {
+                return Ok(false);
+            }
+            app.native_authorize(identity, true)?;
+            app.stats_manage(g, action, body, ms())?;
+            if action == "stats_erase" {
+                app.stats_arm_drain(super::host_mono_ms() as u64);
+            }
+            Ok(true)
+        })?
+    {
+        return current();
+    }
     if action == "remote_names" {
         let allow = body["enabled"].as_bool().ok_or_else(stale)?;
         let suppress = body
@@ -447,6 +516,12 @@ fn handle(
         });
     }
     if action == "restore" {
+        with_app(|app| {
+            if app.stats_enabled() {
+                let _ = app.stats_manual(g);
+            }
+            Ok(())
+        })?;
         dispatch(g, "restore")?;
         return current();
     }
@@ -456,6 +531,7 @@ fn handle(
     } else {
         Some(DELIVERY.lock().map_err(|_| unavailable())?)
     };
+    with_app(|app| app.stats_refuse_v1(action, id))?;
     match action {
         "toggle" => {
             let enabled = body["enabled"].as_bool().ok_or_else(stale)?;
@@ -498,12 +574,12 @@ fn handle(
         })?,
         "bind" => with_app(|app| {
             check(app.sync_store()?, g)?;
-            app.sync_bind(
-                id,
-                body["version"].as_str().unwrap_or(""),
-                body["member"].as_str(),
-                ms(),
-            )
+            let version = body["version"].as_str().unwrap_or("");
+            let member = body["member"].as_str();
+            match body["name"].as_str().filter(|_| id.is_empty()) {
+                Some(name) => app.sync_bind_name(name, version, member, ms()),
+                None => app.sync_bind(id, version, member, ms()),
+            }
         })?,
         "reimport" | "readd" => {
             let key = body["id"].as_str().unwrap_or("");
@@ -647,6 +723,106 @@ fn remove(op: Operation, c: &Client, url: &str, target: &str) -> Result<(), ApiE
     op.write("delete", c.delete(url))?;
     // Another Host may have added to the account since: clear it only once.
     op.deleted(sent, if target.is_empty() { 0 } else { 3 })
+}
+
+/// Why the v1 half of a deletion goes on later.
+#[derive(Debug)]
+pub(super) struct Unfinished {
+    pub error: ApiError,
+    /// Nothing failed. The service could still undo a deletion, and the error
+    /// says how long that lasts.
+    pub waits: bool,
+}
+impl From<ApiError> for Unfinished {
+    fn from(error: ApiError) -> Self {
+        Self {
+            error,
+            waits: false,
+        }
+    }
+}
+
+/// The v1 half of a deletion in the account statistics: every previous name
+/// that reads the same, or the whole account. Each step is saved, so that a
+/// restart goes on where it stopped. Repeating a deletion changes nothing.
+pub(super) fn erase_names(i: &stats_v2::cloud::Identity) -> Result<(), Unfinished> {
+    let g = i.generation;
+    let saved = |r: Result<(), &str>| {
+        r.map_err(|e| match e {
+            "account_changed" => stale(),
+            _ => unavailable(),
+        })
+    };
+    let next = || with_app(|app| app.stats_legacy_next(i).map_err(|_| stale()));
+    let _lock = DELIVERY.lock().map_err(|_| unavailable())?;
+    let _arm = reconcile::Rearm(g);
+    let c = client()?;
+    let mut op = Operation {
+        g,
+        action: "delete",
+    };
+    let pending = || {
+        with_app(|app| {
+            let s = app.sync_store()?;
+            check(s, g)?;
+            Ok(s.pending_target().map(str::to_owned))
+        })
+    };
+    // The next deletion would take the place of one that is still open.
+    let settled = || match with_app(|app| Ok(reconcile::due(app.sync_store()?)))? {
+        Some(wait) => Err(Unfinished {
+            error: delivery::undecided(wait),
+            waits: true,
+        }),
+        None => Ok(()),
+    };
+    // This Host may never have read or written the v1 account.
+    change(g, |s| {
+        s.account_mut();
+        Ok(())
+    })?;
+    let first = next()?;
+    if let Some(open) = pending()?
+        && first != Some(None)
+        && first.flatten() != Some(open)
+        && with_app(|app| Ok(app.sync_store()?.deletion.retries_left > 0))?
+    {
+        // The Host still repeats this one for somebody else.
+        settled()?;
+    }
+    if next()?.is_none() {
+        // Another Host may have added the name since the last read.
+        op.read(&c, pending()?.is_some(), MirrorUse::Restore)?;
+        settled()?;
+        with_app(|app| saved(app.stats_legacy_found(i)))?;
+    }
+    while let Some(target) = next()?.flatten() {
+        if target.is_empty() {
+            op.action = "clear";
+        }
+        let url = op.endpoint()?;
+        // A deletion whose reply was lost comes first, whoever started it.
+        if pending()?.is_some() {
+            let gone = op.read(&c, true, MirrorUse::CheckOnly)?;
+            settled()?;
+            if gone.is_some() {
+                // The list no longer names it.
+                continue;
+            }
+        }
+        change(g, |s| Ok(s.begin_delete(&target)))?;
+        if let Err(e) = remove(op, &c, &url, &target) {
+            // Done, but an upload without an answer may still arrive.
+            if with_app(|app| Ok(app.sync_store()?.deletion.next.is_some()))? {
+                settled()?;
+            }
+            return Err(e.into());
+        }
+        with_app(|app| saved(app.stats_legacy_gone(i, Some(&target))))?;
+    }
+    with_app(|app| saved(app.stats_legacy_gone(i, None)))?;
+    resume_after_delete(g);
+    Ok(())
 }
 
 pub(super) fn imported(app: &mut AppState, value: &Value, folders: bool) -> Result<(), ApiError> {

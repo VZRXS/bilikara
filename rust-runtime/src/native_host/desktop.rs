@@ -54,7 +54,9 @@ pub(super) fn preview_root(path: &Path) -> Result<PathBuf, String> {
         );
     }
     // The checkpoint's strict schema validation runs before any Host services.
-    if path.join("host-state.json").exists() {
+    if path.join("host-state.json").exists()
+        || crate::native_host_storage::upgrade::unfinished(&path)
+    {
         return Ok(path);
     }
     let marker = path.join(MARKER);
@@ -353,6 +355,7 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), String> {
         .set(admitted.filter(|installation| installation.permits_data_directory(&directory)));
     let seed: AppStateSeed = serde_json::from_value(json!({"session_started_at":now(),
         "session_played_file":format!("played-native-{}.json", (now()*1000.0) as u64),"updated_at":now()})).map_err(|e| e.to_string())?;
+    crate::app_state::allow_upgrade(user_sync::service::upgrade_account(&directory, true));
     let initialized = initialize_native_host(&directory, seed);
     if let Some(error) = initialized.error() {
         return Err(error.message.clone());
@@ -495,6 +498,9 @@ mod tests {
         assert_eq!(preview_root(&root).unwrap(), canonical_root);
         assert_eq!(preview_root(&root).unwrap(), canonical_root);
         assert!(preview_root(Path::new("relative")).is_err());
+        // The storage repairs a library whose upgrade was cut off.
+        std::fs::write(root.join("host-state.upgrade"), b"pre-stats").unwrap();
+        assert_eq!(preview_root(&root).unwrap(), canonical_root);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

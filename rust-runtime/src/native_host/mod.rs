@@ -46,7 +46,10 @@ mod diagnostics;
 pub(crate) mod ear_monitor;
 mod environment;
 mod exports;
+#[cfg(test)]
+pub(crate) use exports::stats_test_csv;
 mod stats;
+mod stats_sync;
 pub use exports::{NativePlaylistExporter, PreparedPlaylistExport, render_rust_export};
 mod files;
 mod internet;
@@ -381,6 +384,7 @@ impl Drop for NativeHost {
         network_diagnostics::configure(false);
         let _ = with_app(|app| {
             app.notify_analysis(true);
+            app.native().stats = Default::default();
             app.native().sync_reconcile = None;
             Ok(())
         });
@@ -602,6 +606,7 @@ fn start_observed(
                 "原生 Host 服务已启动",
             ));
         }
+        let upgrade_notice = app.upgrade_notice();
         let session = app.native();
         session.desktop = desktop;
         session.announcements = saved_announcements;
@@ -623,6 +628,10 @@ fn start_observed(
                 .startup_warning
                 .push_str(" 曲库来源配置损坏，已备份原文件并恢复默认来源");
         }
+        if let Some(notice) = upgrade_notice {
+            session.startup_warning.push(' ');
+            session.startup_warning.push_str(notice);
+        }
         session.cache_policy = saved_preferences.cache;
         session.user_sync_base_url = saved_preferences.user_sync_base_url;
         session.ui_language = saved_preferences.language;
@@ -634,6 +643,7 @@ fn start_observed(
         session.cast.profiles = profiles;
         let root = user_sync::root(&session.user_sync_base_url, desktop);
         app.sync_runtime()?.root = root;
+        user_sync::service::admit(app);
         Ok(())
     })?;
     progress.enter(Stage::ExportCleanup);
@@ -801,6 +811,7 @@ fn start_observed(
         }
         Ok(())
     })?;
+    stats_sync::start(&context)?;
     progress.enter(Stage::Ready);
     network::ready(&context);
     let catalog_context = context.clone();

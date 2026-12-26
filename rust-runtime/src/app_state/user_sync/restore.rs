@@ -13,6 +13,8 @@ pub(crate) struct Guards {
     /// Every upload that got no answer, also when a repeat of it went through.
     unanswered: Vec<(Instant, BTreeSet<String>)>,
     renamed: BTreeSet<String>,
+    /// Renames that the cloud has not confirmed.
+    renaming: BTreeSet<String>,
     deleted: BTreeSet<String>,
 }
 
@@ -53,6 +55,11 @@ impl Store {
                 a.view
                     .singers
                     .iter()
+                    .filter(|p| p.name_updated_at > p.last_used_at)
+                    .map(|p| p.singer_id.clone()),
+            );
+            state.renaming.extend(
+                a.unsent_singers()
                     .filter(|p| p.name_updated_at > p.last_used_at)
                     .map(|p| p.singer_id.clone()),
             );
@@ -130,7 +137,74 @@ impl Store {
             return false;
         }
         self.guards().renamed.insert(id.into());
+        self.guards().renaming.insert(id.into());
         true
+    }
+
+    /// The cloud has the names of this batch.
+    pub(crate) fn names_sent(&mut self, batch: &Rows) {
+        let view = &self.accounts[self.active.as_ref().unwrap()].view;
+        let newer = |s: &Singer| {
+            let now = view.singers.iter().find(|v| v.singer_id == s.singer_id);
+            now.is_some_and(|v| v.name_updated_at > s.name_updated_at)
+        };
+        let sent: Vec<_> = batch.singers.iter().filter(|s| !newer(s)).collect();
+        let guards = self.guards();
+        for s in sent {
+            guards.renaming.remove(&s.singer_id);
+        }
+    }
+
+    /// Previous names can only follow a rename of the account statistics when
+    /// they are read and nothing else is being changed.
+    pub(crate) fn names_settled(&self) -> bool {
+        let Some(uid) = &self.active else {
+            return false;
+        };
+        self.accounts.get(uid).is_some_and(|a| {
+            a.pending_delete.is_none()
+                && !a.needs_pull
+                && !self.restore_guards.get(uid).is_some_and(|g| {
+                    a.unsent_singers()
+                        .any(|s| g.renaming.contains(&s.singer_id))
+                })
+        })
+    }
+
+    pub(crate) fn names(&self) -> BTreeSet<String> {
+        let a = self.active.as_ref().and_then(|uid| self.accounts.get(uid));
+        let singers = a.into_iter().flat_map(|a| &a.view.singers);
+        singers.map(|s| past_name_key(&s.display_name)).collect()
+    }
+
+    /// Renames every singer of this name. They get a batch of their own,
+    /// because the draft waits for the end of the session.
+    pub(crate) fn rename_all(&mut self, from: &str, to: &str, now: u64) {
+        let Some(a) = self.account_mut() else {
+            return;
+        };
+        let mut rows = Rows::default();
+        for s in &a.view.singers {
+            if past_name_key(&s.display_name) == from {
+                rows.singers.push(Singer {
+                    display_name: to.into(),
+                    name_updated_at: now.max(s.name_updated_at + 1),
+                    ..s.clone()
+                });
+            }
+        }
+        if rows.singers.is_empty() {
+            return;
+        }
+        for s in &rows.singers {
+            a.view.singer(s);
+        }
+        a.sealed.push_back(rows.clone());
+        let guards = self.guards();
+        for s in rows.singers {
+            guards.renamed.insert(s.singer_id.clone());
+            guards.renaming.insert(s.singer_id);
+        }
     }
 
     pub(super) fn remember_deleted(&mut self) {
@@ -184,11 +258,39 @@ impl Store {
                 }
             }
         }
-        self.account_mut().unwrap().restore(cloud);
+        let upgraded = self.upgraded;
+        let a = self.account_mut().unwrap();
+        if upgraded {
+            a.drop_new_names(&cloud);
+        }
+        a.restore(cloud);
+    }
+
+    /// After the upgrade a name goes up only to a service that has just listed
+    /// it. Otherwise it would bring back who was deleted on another device.
+    pub(crate) fn names_need_pull(&self) -> bool {
+        let a = self.active.as_ref().and_then(|uid| self.accounts.get(uid));
+        self.upgraded && a.is_some_and(|a| a.sealed.iter().any(|b| !b.singers.is_empty()))
     }
 }
 
 impl Account {
+    fn unsent_singers(&self) -> impl Iterator<Item = &Singer> {
+        let batches = self.sealed.iter().chain([&self.draft]);
+        batches.flat_map(|b| &b.singers)
+    }
+
+    /// Drops waiting names that `cloud` does not have. Only the songs from
+    /// before the upgrade still make a singer there.
+    fn drop_new_names(&mut self, cloud: &Rows) {
+        let songs = self.pending_songs().map(|song| &song.singer_id);
+        let listed = cloud.singers.iter().map(|p| &p.singer_id);
+        let keep: BTreeSet<_> = songs.chain(listed).cloned().collect();
+        for batch in self.sealed.iter_mut().chain([&mut self.draft]) {
+            batch.singers.retain(|p| keep.contains(&p.singer_id));
+        }
+    }
+
     fn keep_unsent(&mut self, cloud: &Rows, mut ids: BTreeSet<String>) {
         ids.extend(self.pending_songs().map(|song| song.singer_id.clone()));
         for p in &cloud.singers {

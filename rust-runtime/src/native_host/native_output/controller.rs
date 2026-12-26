@@ -176,8 +176,8 @@ impl Controller {
             // Host-only stable stage/code; Remote keeps the shared code only.
             "failure":if host {room.diagnostics.output_failure()} else {Value::Null}})
     }
-    pub(crate) fn observation(&self, item: &str, generation: u64, room: &LocalOutput) -> Value {
-        let phase = if self.error.is_some() {
+    pub(crate) fn observed_phase(&self, room: &LocalOutput) -> &'static str {
+        if self.error.is_some() {
             "failed"
         } else if !self.playing || !self.selected {
             "paused"
@@ -190,7 +190,10 @@ impl Controller {
             "playing"
         } else {
             "starting"
-        };
+        }
+    }
+    pub(crate) fn observation(&self, item: &str, generation: u64, room: &LocalOutput) -> Value {
+        let phase = self.observed_phase(room);
         json!({"item_id":item,"playback_generation":generation,"status_sequence":self.status_sequence.max(1),
             "observed_phase":phase,"is_paused":phase!="playing","current_time":self.position,"duration":self.duration,
             "position_source":"sender_estimate"})
@@ -431,6 +434,12 @@ pub(crate) fn leave_background(app: &mut AppState) {
         // we return in case the phone locks again before the page reports.
         let (playing, position, duration) = (c.playing, c.position_at(Instant::now()), c.duration);
         app.native_returned_from_background(playing, position, duration);
+        if app.stats_enabled()
+            && let Ok(input) = app.current_program()
+            && input.current_item.is_some()
+        {
+            app.native().stats.background_return = Some((input.playback_generation, playing));
+        }
         request_local(app);
         app.native().revision += 1;
     }
@@ -936,6 +945,7 @@ fn resume_pending_stays_retired_after_native_output_returns_to_web() {
 
 #[cfg(test)]
 pub(crate) fn test_background_switch(app: &mut AppState, manual: bool) {
+    use bilikara_rust::account_stats::Playback::{Playing, Unknown};
     assert!(enter_background(app));
     let first = plan(app, Instant::now(), true).unwrap().unwrap();
     assert_eq!(first.action, Action::Start);
@@ -999,6 +1009,13 @@ pub(crate) fn test_background_switch(app: &mut AppState, manual: bool) {
         .unwrap();
     assert_eq!(wait.action, Action::Wait);
     let s = app.native_snapshot(true).unwrap();
+    assert_eq!(
+        app.stats_output(),
+        Unknown,
+        "started={}, position={}",
+        s["current_item_started"],
+        s["media_output"]["position"]
+    );
     assert_eq!(s["current_item_started"], false);
     assert_eq!(s["media_output"]["position"], 0.);
     assert_eq!(s["media_output"]["duration"], 0.);
@@ -1019,6 +1036,7 @@ pub(crate) fn test_background_switch(app: &mut AppState, manual: bool) {
     c.started = Some(new.clone());
     background_sound(app, &new, BackgroundSound::Started(120.));
     plan(app, Instant::now() + Duration::from_secs(1), true).unwrap();
+    assert_eq!(app.stats_output(), Playing);
     assert_eq!(
         app.native_snapshot(true).unwrap()["current_item_started"],
         true
@@ -1026,8 +1044,45 @@ pub(crate) fn test_background_switch(app: &mut AppState, manual: bool) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_background_playback(app: &mut AppState) {
+    assert!(enter_background(app));
+    let first = plan(app, Instant::now(), true).unwrap().unwrap();
+    assert!(matches!(first.action, Action::Start));
+    let program = first.program.unwrap();
+    let c = &mut app.native().local_output.controller;
+    c.background.as_mut().unwrap().active = true;
+    c.started = Some(program.clone());
+    c.anchor = c.position;
+    background_sound(app, &program, BackgroundSound::Started(120.));
+    plan(app, Instant::now() + Duration::from_secs(5), true).unwrap();
+}
+
+#[cfg(test)]
 mod ear_monitor_tests {
     use super::*;
+
+    #[test]
+    fn stats_native_background_requires_a_live_sound_clock_and_rejects_stale_callbacks() {
+        use bilikara_rust::account_stats::Playback::{Idle, Playing, Unknown};
+        let (mut app, _) = crate::app_state::native_session::ear_monitor_tests::setup();
+        let current = output::signature(&mut app, true).unwrap();
+        let c = &mut app.native().local_output.controller;
+        c.owns_playback = true;
+        c.selected = true;
+        c.playing = true;
+        c.background = Some(BackgroundOutput { active: true });
+        c.started = Some(current.clone());
+        c.program = c.started.clone();
+        assert_eq!(app.stats_output(), Unknown);
+        background_sound(&mut app, "previous", BackgroundSound::Started(120.));
+        assert_eq!(app.stats_output(), Unknown);
+        background_sound(&mut app, &current, BackgroundSound::Started(120.));
+        assert_eq!(app.stats_output(), Playing);
+        background_sound(&mut app, &current, BackgroundSound::Lost);
+        assert_eq!(app.stats_output(), Unknown);
+        app.native().local_output.controller.playing = false;
+        assert_eq!(app.stats_output(), Idle);
+    }
 
     #[test]
     fn local_output_anchor_is_stamped_on_observation_commit_only() {

@@ -49,6 +49,12 @@ impl Cause {
     }
 }
 
+/// The answer for a deletion without a result, and when to ask again.
+pub(super) fn undecided(wait: Duration) -> ApiError {
+    // Never "at once", or whoever asks would not stop asking.
+    Cause::Unknown.error((wait.as_millis() as u64).max(1))
+}
+
 // v1 has exactly one non-paginated response. Deserialize directly from the
 // bounded bytes so duplicate fields, missing arrays and trailing data fail.
 #[derive(Deserialize)]
@@ -498,7 +504,12 @@ impl Operation {
         }
     }
 
-    fn exchange(self, phase: &'static str, request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
+    /// The body, and whether the service declares the new statistics.
+    fn exchange(
+        self,
+        phase: &'static str,
+        request: RequestBuilder,
+    ) -> Result<(Vec<u8>, bool), ApiError> {
         let response = request.send().map_err(|error| {
             let cause = if error.is_connect() {
                 Cause::Connect
@@ -531,6 +542,7 @@ impl Operation {
         if let Some(cause) = cause {
             return Err(self.failed(phase, cause, Some(status), after));
         }
+        let declares = service::declares(response.headers());
         let mut bytes = Vec::new();
         response
             .take(2_000_001)
@@ -551,7 +563,7 @@ impl Operation {
         if bytes.len() > 2_000_000 {
             return Err(self.failed(phase, Cause::Invalid, Some(status), after));
         }
-        Ok(bytes)
+        Ok((bytes, declares))
     }
 
     pub fn write(self, phase: &'static str, request: RequestBuilder) -> Result<(), ApiError> {
@@ -559,7 +571,7 @@ impl Operation {
         struct Receipt {
             ok: bool,
         }
-        let bytes = self.exchange(phase, request)?;
+        let (bytes, _) = self.exchange(phase, request)?;
         if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
             || !serde_json::from_slice::<Receipt>(&bytes).is_ok_and(|r| r.ok)
         {
@@ -598,9 +610,10 @@ impl Operation {
     }
 
     fn mirror(self, client: &Client, phase: &'static str) -> Result<(Vec<u8>, Evidence), ApiError> {
-        let bytes = self.exchange(phase, client.get(self.endpoint()?))?;
+        let (bytes, declares) = self.exchange(phase, client.get(self.endpoint()?))?;
         let proof = Evidence::parse(&bytes)
             .ok_or_else(|| self.failed(phase, Cause::Invalid, Some(200), 0))?;
+        service::heard(self.g, declares);
         Ok((bytes, proof))
     }
 
@@ -652,7 +665,7 @@ impl Operation {
                         s.keep_unsent(&cloud);
                     }
                     s.restore_account(cloud, started, true);
-                    s.note_synced(ms());
+                    s.note_history_sync(ms());
                 }
                 s.settled_status();
             }
@@ -697,7 +710,7 @@ impl Operation {
                     reconcile || matches!(mode, MirrorUse::AfterDelete),
                 );
                 s.settled_status();
-                s.note_synced(ms());
+                s.note_history_sync(ms());
             }
             Ok(removed)
         })?;

@@ -90,7 +90,7 @@ pub(super) fn install(app: &mut AppState) {
             songs: vec![song(A, 1, now - 1000), song(B, 2, now - 31 * DAY)],
             ..Rows::default()
         });
-        s.note_synced(now - 1000);
+        s.note_history_sync(now - 1000);
         s.status = "ready".into();
     });
     record(app, vec![song(A, 3, now)]);
@@ -431,7 +431,7 @@ fn the_mark_follows_songs_and_played_names_but_not_requests() {
     });
     let renamed = mark(&app);
     assert_ne!(renamed, sung);
-    change(&mut app, |s| s.note_synced(100));
+    change(&mut app, |s| s.note_history_sync(100));
     assert_ne!(mark(&app), renamed);
 }
 

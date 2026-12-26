@@ -2022,7 +2022,73 @@ fn estimated_elapsed(began: Instant, at: Instant, body: Option<Duration>) -> Dur
     body.map_or(elapsed, |media| elapsed.min(media))
 }
 
+#[cfg(test)]
+pub(super) fn test_receiver_poll(
+    app: &mut crate::app_state::AppState,
+    operation: u64,
+    anchor: f64,
+) -> Result<(), ApiError> {
+    let snap = app.current_program()?;
+    let out = test_output(snap.current_item.unwrap(), snap.playback_generation, anchor);
+    out.observe_playback(app, operation)
+}
+
+#[cfg(test)]
+fn test_output(item: PlaylistItem, playback_generation: u64, anchor: f64) -> Output {
+    let now = Instant::now();
+    Output {
+        hold: None,
+        reopen: FileReopen::default(),
+        consumption: ConsumptionWatch::default(),
+        track: Track {
+            uri: String::new(),
+            alias: None,
+        },
+        id: 1,
+        generation: 1,
+        item,
+        playback_generation,
+        live: None,
+        complete_file: None,
+        l1: false,
+        baked: None,
+        regenerate: None,
+        regenerating: false,
+        began: now,
+        start: 0.,
+        receiver_origin: 0.,
+        duration: 120.,
+        paused: false,
+        seen_playing: true,
+        seek_settles: now,
+        last_position: None,
+        receiver_position: None,
+        loss_anchor: anchor,
+        live_handback: LiveHandback::default(),
+        end_progress: EndProgress::default(),
+        last_poll_start: None,
+        receiver_duration: None,
+        position_advanced: now,
+        position_usable: false,
+        clock_running: true,
+        intentional_stop: false,
+    }
+}
+
 impl Output {
+    fn observe_playback(
+        &self,
+        app: &mut crate::app_state::AppState,
+        operation: u64,
+    ) -> Result<(), ApiError> {
+        // The display position may be extrapolated past the handback clock.
+        app.native_cast_observation_at(
+            operation,
+            self.playback_generation,
+            self.loss_position(false).map(|(position, _)| position),
+        )
+    }
+
     fn loss_position(&self, unreachable: bool) -> Option<(f64, HandbackSource)> {
         if self.paused {
             // Only the pause fallback may have issued Stop on our behalf.
@@ -3618,7 +3684,7 @@ async fn play_session(
                         app.native().cast.last_live_relative =
                             Some((last.position - out.receiver_origin, last.seen));
                     }
-                    app.native_cast_observation(id, out.playback_generation)
+                    out.observe_playback(app, id)
                 })
                     && error.code != "stale_player" {
                     return Err(error);

@@ -148,12 +148,14 @@ pub(super) fn valid_source(source: &str) -> bool {
 }
 
 fn selected_rows(
-    app: &crate::app_state::AppState,
+    app: &mut crate::app_state::AppState,
     source: &str,
 ) -> Result<(u64, Vec<ExportRow>), ApiError> {
     if !valid_source(source) {
         return Err(ApiError::invalid("无效的导出场次"));
     }
+    app.verify_export_checkpoint()
+        .map_err(|e| ApiError::new(503, e.kind, e.message))?;
     let snapshot = app.native_core_snapshot()?;
     let rows = if ["played", "history"].contains(&source) {
         project(&snapshot.history, &snapshot.session_played, source)?
@@ -435,6 +437,16 @@ mod tests {
         assert!(encoded[0].get("key").is_none());
         assert!(encoded[0].get("cookie").is_none());
     }
+}
+
+#[cfg(test)]
+pub(crate) fn stats_test_csv(played: &[SessionPlayedEntry]) -> String {
+    let dir = crate::native_host_storage::upgrade::Fixture::new();
+    let output = dir.dir().join("played.csv");
+    let rows = project(&[], played, "played").unwrap();
+    let spec = json!({"format":"csv", "data":{"rows":rows}});
+    render_rust_export(&spec.to_string(), &output, Path::new(""), "test").unwrap();
+    std::fs::read_to_string(output).unwrap()
 }
 
 /// Trusted shell rendering adapter shared by desktop and iOS. All rows already

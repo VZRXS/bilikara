@@ -553,8 +553,7 @@ fn requests_during_pending_delete_freeze_and_settle_across_restart() {
                 ..Default::default()
             };
             store.login(Some("42".into()), "ready");
-            store.request("earlier", "member", "tester", 1);
-            let id = store.items.remove("earlier").unwrap().singer_id;
+            let id = store.remember_requester("member", "tester", 1).unwrap();
             store
                 .account_mut()
                 .unwrap()
