@@ -493,8 +493,8 @@ for (const role of ['host', 'remote']) {
       assert.ok(moon.x + moon.width <= clock.x || moon.y + moon.height <= clock.y);
       assert.ok(await panel.locator('.sc--intro').evaluate(card => {
         const eyebrow = card.querySelector('.sc-eb').getBoundingClientRect();
-        const star = card.querySelectorAll('.twinkle')[1].getBoundingClientRect();
-        return star.bottom <= eyebrow.top || star.top >= eyebrow.bottom;
+        const stars = [...card.querySelectorAll('.twinkle')].map(star => star.getBoundingClientRect());
+        return stars.length > 0 && stars.every(star => star.bottom <= eyebrow.top || star.top >= eyebrow.bottom);
       }));
       await page.setViewportSize({width:700,height:760});
       await page.waitForSelector('.app-shell[data-narrow-tool-layout=overlay] #play-stats');

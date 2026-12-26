@@ -17,9 +17,12 @@ const posts=Array.from({length:612},(_,i)=>({bvid:'BV'+String(i+1).padStart(10,'
 async function settlePager(page) {
   await page.evaluate(async()=>{
     await document.fonts.ready;
-    await Promise.all(document.getAnimations().filter(animation=>animation.effect?.getTiming().iterations!==Infinity)
-      .map(animation=>animation.finished.catch(()=>{})));
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    // On a slow machine a slide can start while the one before it is awaited.
+    const moving=()=>document.getAnimations().filter(animation=>animation.effect?.getTiming().iterations!==Infinity&&animation.playState!=='finished');
+    do{
+      await Promise.all(moving().map(animation=>animation.finished.catch(()=>{})));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    }while(moving().length);
   });
 }
 
