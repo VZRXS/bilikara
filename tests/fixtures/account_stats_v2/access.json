@@ -1,0 +1,34 @@
+{
+  "columns": ["actor","account_ready","shared","session_http","account_http","settings_http","initial_scope","initial_range"],
+  "rows": [
+    ["host",true,false,200,200,200,"account","all"],
+    ["host",true,true,200,200,200,"account","all"],
+    ["host",false,false,200,503,200,"device","all"],
+    ["lan",true,false,200,403,403,"session",null],
+    ["lan",true,true,200,200,403,"session",null],
+    ["lan",false,false,200,403,403,"session",null],
+    ["peer",true,false,200,403,403,"session",null],
+    ["peer",true,true,200,200,403,"session",null],
+    ["peer",false,false,200,403,403,"session",null],
+    ["unadmitted",true,true,403,403,403,null,null],
+    ["audience",true,true,403,403,403,null,null]
+  ],
+  "queries": [
+    {"query":"?scope=session","status":200,"range":null},
+    {"query":"?scope=account&range=all","status":200,"range":"all"},
+    {"query":"?scope=account&range=30d","status":200,"range":"30d"},
+    {"query":"?scope=session&range=all","status":400,"code":"invalid_stats_query"},
+    {"query":"?scope=session&singer=x","status":400,"code":"invalid_stats_query"},
+    {"query":"?scope=account","status":400,"code":"invalid_stats_query"},
+    {"query":"?scope=account&range=all&range=30d","status":400,"code":"invalid_stats_query"},
+    {"query":"?scope=account&range=all&uid=42","status":400,"code":"invalid_stats_query"},
+    {"query":"","status":426,"code":"stats_upgrade_required"},
+    {"query":"?range=all","status":426,"code":"stats_upgrade_required"},
+    {"query":"?range=30d","status":426,"code":"stats_upgrade_required"}
+  ],
+  "locale_keys": {
+    "stats.v2.session":["本场","This session","今回のセッション"],
+    "stats.v2.account":["本账号","This account","このアカウント"],
+    "stats.v2.share":["允许 Remote 查看账号统计","Allow Remote to view account statistics","Remote でアカウントの統計を表示"]
+  }
+}

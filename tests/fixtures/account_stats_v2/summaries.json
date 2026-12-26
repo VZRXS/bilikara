@@ -1,0 +1,244 @@
+{
+  "session": {
+    "schema": 2,
+    "revision": "9",
+    "access_revision": "2",
+    "to": 1793491200,
+    "generated_at": 1793491200,
+    "timezone": "Asia/Tokyo",
+    "utc_offset_minutes": 540,
+    "availability": {
+      "top_tags": "no_catalog"
+    },
+    "coverage": {
+      "trimmed": false,
+      "partial_30d": false,
+      "partial_since_upgrade": false
+    },
+    "top_tags": [],
+    "tag_coverage": 0,
+    "tag_unavailable": true,
+    "night_owl": {
+      "singer": "テスト甲",
+      "latest_local_time": "04:59",
+      "latest_at": 1793476740,
+      "night_minutes": 1439,
+      "song": {
+        "bvid": "BV0000000001",
+        "title": "Song 1",
+        "cover_url": ""
+      },
+      "late_night_count": 1
+    },
+    "scope": "session",
+    "range": null,
+    "from": 1793476740,
+    "totals": {
+      "plays": 3,
+      "distinct_songs": 2,
+      "distinct_singers": 1,
+      "unnamed_plays": 1,
+      "sessions": null,
+      "nights": 1
+    },
+    "top_songs": [
+      { "rank":1, "bvid":"BV0000000001", "title":"Song 1", "cover_url":"", "owner_name":"", "count":2, "last_played_at":1793476800, "top_singer":"テスト甲" },
+      { "rank":2, "bvid":"BV0000000004", "title":"Song 4", "cover_url":"", "owner_name":"", "count":1, "last_played_at":1793476860, "top_singer":null }
+    ],
+    "karaoke_king": [
+      {
+        "rank": 1,
+        "singer": "テスト甲",
+        "count": 2,
+        "distinct_songs": 1,
+        "share": 0.6666666666666666,
+        "favorite_song": {
+          "bvid": "BV0000000001",
+          "title": "Song 1",
+          "cover_url": "",
+          "count": 2
+        }
+      }
+    ]
+  },
+  "all": {
+    "schema": 2,
+    "revision": "9",
+    "access_revision": "2",
+    "to": 1793491200,
+    "generated_at": 1793491200,
+    "timezone": "Asia/Tokyo",
+    "utc_offset_minutes": 540,
+    "availability": {
+      "top_tags": "no_catalog"
+    },
+    "coverage": {
+      "trimmed": false,
+      "partial_30d": false,
+      "partial_since_upgrade": false
+    },
+    "top_tags": [],
+    "tag_coverage": 0,
+    "tag_unavailable": true,
+    "night_owl": {
+      "singer": "テスト甲",
+      "latest_local_time": "04:59",
+      "latest_at": 1793476740,
+      "night_minutes": 1439,
+      "song": {
+        "bvid": "BV0000000001",
+        "title": "Song 1",
+        "owner_name": "Artist 1",
+        "cover_url": "https://i0.hdslb.com/fixture.jpg"
+      },
+      "late_night_count": 1
+    },
+    "scope": "account",
+    "range": "all",
+    "from": 1790899139.999,
+    "totals": {
+      "plays": 6,
+      "distinct_songs": 3,
+      "distinct_singers": 2,
+      "unnamed_plays": 0,
+      "sessions": 4,
+      "nights": 1
+    },
+    "top_songs": [
+      { "rank":1, "bvid":"BV0000000001", "title":"Song 1", "cover_url":"https://i0.hdslb.com/fixture.jpg", "owner_name":"Artist 1", "count":3, "last_played_at":1793476800, "top_singer":"テスト甲" },
+      { "rank":2, "bvid":"BV0000000002", "title":"Song 2", "cover_url":"", "owner_name":"", "count":2, "last_played_at":1793404800, "top_singer":"Test B" },
+      { "rank":3, "bvid":"BV0000000003", "count":1, "last_played_at":1790899200, "top_singer":"Test B" }
+    ],
+    "karaoke_king": [
+      {
+        "rank": 1,
+        "singer": "Test B",
+        "count": 4,
+        "distinct_songs": 3,
+        "share": 0.6666666666666666,
+        "favorite_song": {
+          "bvid": "BV0000000002",
+          "title": "Song 2",
+          "cover_url": "",
+          "count": 2
+        }
+      },
+      {
+        "rank": 2,
+        "singer": "テスト甲",
+        "count": 2,
+        "distinct_songs": 1,
+        "share": 0.3333333333333333,
+        "favorite_song": {
+          "bvid": "BV0000000001",
+          "title": "Song 1",
+          "owner_name": "Artist 1",
+          "cover_url": "https://i0.hdslb.com/fixture.jpg",
+          "count": 2
+        }
+      }
+    ],
+    "profiles": [
+      { "handle":"profile-a", "label":"テスト甲" },
+      { "handle":"profile-b", "label":"Test B" }
+    ],
+    "sync": {
+      "as_of": 1793491200,
+      "pending": 0,
+      "offline": false
+    },
+    "lifetime": {
+      "confirmed_plays": 6
+    }
+  },
+  "30d": {
+    "schema": 2,
+    "revision": "9",
+    "access_revision": "2",
+    "to": 1793491200,
+    "generated_at": 1793491200,
+    "timezone": "Asia/Tokyo",
+    "utc_offset_minutes": 540,
+    "availability": {
+      "top_tags": "no_catalog"
+    },
+    "coverage": {
+      "trimmed": false,
+      "partial_30d": false,
+      "partial_since_upgrade": false
+    },
+    "top_tags": [],
+    "tag_coverage": 0,
+    "tag_unavailable": true,
+    "night_owl": {
+      "singer": "テスト甲",
+      "latest_local_time": "04:59",
+      "latest_at": 1793476740,
+      "night_minutes": 1439,
+      "song": {
+        "bvid": "BV0000000001",
+        "title": "Song 1",
+        "owner_name": "Artist 1",
+        "cover_url": "https://i0.hdslb.com/fixture.jpg"
+      },
+      "late_night_count": 1
+    },
+    "scope": "account",
+    "range": "30d",
+    "from": 1790899200,
+    "totals": {
+      "plays": 5,
+      "distinct_songs": 3,
+      "distinct_singers": 2,
+      "unnamed_plays": 0,
+      "sessions": 4,
+      "nights": 1
+    },
+    "top_songs": [
+      { "rank":1, "bvid":"BV0000000001", "title":"Song 1", "cover_url":"https://i0.hdslb.com/fixture.jpg", "owner_name":"Artist 1", "count":3, "last_played_at":1793476800, "top_singer":"テスト甲" },
+      { "rank":2, "bvid":"BV0000000002", "title":"Song 2", "cover_url":"", "owner_name":"", "count":1, "last_played_at":1793404800, "top_singer":"Test B" },
+      { "rank":3, "bvid":"BV0000000003", "count":1, "last_played_at":1790899200, "top_singer":"Test B" }
+    ],
+    "karaoke_king": [
+      {
+        "rank": 1,
+        "singer": "Test B",
+        "count": 3,
+        "distinct_songs": 3,
+        "share": 0.6,
+        "favorite_song": {
+          "bvid": "BV0000000002",
+          "title": "Song 2",
+          "cover_url": "",
+          "count": 1
+        }
+      },
+      {
+        "rank": 2,
+        "singer": "テスト甲",
+        "count": 2,
+        "distinct_songs": 1,
+        "share": 0.4,
+        "favorite_song": {
+          "bvid": "BV0000000001",
+          "title": "Song 1",
+          "owner_name": "Artist 1",
+          "cover_url": "https://i0.hdslb.com/fixture.jpg",
+          "count": 2
+        }
+      }
+    ],
+    "profiles": [
+      { "handle":"profile-a", "label":"テスト甲" },
+      { "handle":"profile-b", "label":"Test B" }
+    ],
+    "sync": {
+      "as_of": 1793491200,
+      "pending": 0,
+      "offline": false
+    },
+    "lifetime": {
+      "confirmed_plays": 6
+    }
+  }
+}

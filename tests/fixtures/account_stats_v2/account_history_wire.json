@@ -1,0 +1,114 @@
+{
+  "capability": {
+    "access_revision": "7682893762557481310",
+    "account": true,
+    "account_revision": "993a9a222bd7119ece763fe7f6339c37",
+    "status": "ready"
+  },
+  "lan": [
+    503,
+    "stats_unavailable",
+    "统计暂不可用",
+    {}
+  ],
+  "peer": [
+    503,
+    "stats_unavailable",
+    "统计暂不可用",
+    {}
+  ],
+  "summary": {
+    "access_revision": "7682893762557481310",
+    "account_revision": "993a9a222bd7119ece763fe7f6339c37",
+    "availability": {
+      "sessions": "unavailable",
+      "streak": "unavailable",
+      "top_tags": "no_catalog"
+    },
+    "counting": {
+      "day_boundary_local": "05:00",
+      "merge_pages": true,
+      "threshold_only": true
+    },
+    "coverage": {
+      "partial_30d": false,
+      "partial_since_upgrade": false,
+      "trimmed": false
+    },
+    "from": 1704078000.0,
+    "generated_at": 1798153634.439,
+    "karaoke_king": [
+      {
+        "count": 1,
+        "distinct_songs": 1,
+        "favorite_song": {
+          "bvid": "BV0000000001",
+          "count": 1,
+          "title": "From this Host"
+        },
+        "rank": 1,
+        "share": 1.0,
+        "singer": "Alice"
+      }
+    ],
+    "legacy": {
+      "capped": false,
+      "songs": 1,
+      "songs_in_range": 1
+    },
+    "lifetime": {
+      "confirmed_plays": 1
+    },
+    "night_owl": {
+      "late_night_count": 0,
+      "latest_at": 1704078000.0,
+      "latest_local_time": "12:00",
+      "night_minutes": 420,
+      "singer": "Alice",
+      "song": {
+        "bvid": "BV0000000001",
+        "title": "From this Host"
+      }
+    },
+    "profiles": [
+      {
+        "handle": "4550fdaa36afa9351a3f24ed4edbe9e18d28bf92f3980494495fb6f532b4ffe2",
+        "label": "Alice"
+      }
+    ],
+    "range": "all",
+    "revision": "1",
+    "schema": 2,
+    "scope": "account",
+    "sync": {
+      "as_of": 1710000000.0,
+      "offline": false,
+      "pending": 0
+    },
+    "tag_coverage": 0.0,
+    "tag_unavailable": true,
+    "timezone": "Asia/Tokyo",
+    "to": 1798153634.439,
+    "top_songs": [
+      {
+        "bvid": "BV0000000001",
+        "count": 1,
+        "last_played_at": 1704078000.0,
+        "rank": 1,
+        "title": "From this Host",
+        "top_singer": "Alice"
+      }
+    ],
+    "top_tags": [],
+    "totals": {
+      "distinct_singers": 1,
+      "distinct_songs": 1,
+      "nights": 0,
+      "plays": 1,
+      "sessions": null,
+      "streak": null,
+      "unnamed_plays": 0
+    },
+    "utc_offset_minutes": 540
+  }
+}
