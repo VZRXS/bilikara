@@ -156,7 +156,7 @@ function card(type, i, n, d, range, allHasPlays) {
     case "intro": {
       const sub = periodText(d);
       return `<article class="sc sc--intro" ${aria}><div class="sc-deco" style="color:#fff">${rings(40, -20, 320)}${rings(-30, 55, 240, .12)}${sparkle()}</div>
-        <div class="sc-inner" style="align-content:center;min-height:100%">
+        <div class="sc-inner" style="align-content:safe center;min-height:100%">
           ${head(tr("eb"), titleFor, sub)}
           ${R(2, `<p class="sc-p">${esc(tr("introLead"))}</p>`)}
           <div class="big rise" style="--i:2">${num(d.totals.plays)}<span class="u">${esc(unit("reqUnit", d.totals.plays))}</span></div>
@@ -289,7 +289,7 @@ function install({t, request, songDisplay, bindInfo, closeInfo, workspace, modal
     <div class="seg" role="group"><button type="button" data-range="all" data-key="all"></button><button type="button" data-range="30d" data-key="month"></button></div>
     </header><div class="stats-body"></div>`;
   const body = panel.querySelector(".stats-body");
-  const remotePhone = workspace ? null : matchMedia("(max-width: 700px)");
+  const remotePhone = workspace ? null : matchMedia("(max-width: 700px), (max-height: 480px)");
   const phoneMode = () => remotePhone ? remotePhone.matches : document.documentElement.dataset.hostLayout === "portrait";
   let active = "intro", range = "all", data = null, allHasPlays = false, pending = null, failed = false;
   let observer, layoutObserver, rangeSwipe, frame, generation = 0;

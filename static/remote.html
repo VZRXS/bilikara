@@ -252,7 +252,7 @@
               id="url-input"
               name="url"
               type="text"
-              placeholder="Bilibili 链接 / BV / av / YouTube 链接"
+              placeholder="Bilibili / YouTube 链接 / BV / av"
               data-i18n-placeholder="request.urlPlaceholder"
               autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
             />
@@ -661,6 +661,7 @@
           <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" aria-label="抽取范围" data-i18n-aria-label="gatcha.scope" hidden></div>
           <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
           <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
+          <div class="pool-config-body">
           <section class="binding-sheet-section pool-config-section" data-gatcha-personal-pool>
             <div id="gatcha-pool-weight-label" class="pool-weight-scale">
               <span class="pool-weight-side" data-pool-weight-side="uid"><span class="pool-weight-swatch" aria-hidden="true"></span><span data-pool-weight-text>UID 50%</span></span>
@@ -690,6 +691,7 @@
             </div>
             <div id="gatcha-pool-favlist-options" class="binding-option-list pool-config-option-list"></div>
           </section>
+          </div>
           <p class="gatcha-scope-summary" data-gatcha-scope-summary aria-live="polite" hidden></p>
           <div class="binding-sheet-actions">
             <button type="button" id="gatcha-pool-config-sheet-cancel" class="ghost-button" data-i18n="common.cancel">取消</button>
@@ -1175,7 +1177,10 @@
     <div id="remote-identity-modal" class="remote-identity-modal hidden" role="dialog" aria-modal="true" aria-labelledby="remote-identity-title">
       <div class="remote-identity-backdrop" id="remote-identity-backdrop"></div>
       <div class="remote-identity-card">
-        <h2 id="remote-identity-title" data-i18n="remoteIdentity.registerTitle">添加点歌用户</h2>
+        <div class="binding-sheet-head">
+          <h2 id="remote-identity-title" data-i18n="remoteIdentity.registerTitle">添加点歌用户</h2>
+          <button type="button" id="remote-identity-close" class="binding-sheet-close hidden" aria-label="关闭" data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
+        </div>
         <p id="remote-identity-description" class="remote-identity-description" data-i18n="remoteIdentity.registerDescription">首次使用须填写用户名，登记后本设备将始终使用该身份点歌。</p>
         <form id="remote-identity-form" class="remote-identity-form">
           <input id="remote-identity-input" name="remote_identity" type="text"  required autocomplete="nickname" autocorrect="off" spellcheck="false" aria-label="用户名" data-i18n-aria-label="remoteIdentity.inputLabel" data-i18n-placeholder="remoteIdentity.inputPlaceholder" placeholder="输入用户名" />
@@ -1238,8 +1243,7 @@
             <button type="button" class="remote-info-button" aria-expanded="false" aria-describedby="ktv-transport-info" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
             <span class="remote-tooltip-bubble" id="ktv-transport-info" role="tooltip">
               <span data-i18n="ktv.remoteGuide"></span>
-              <span id="ktv-connection-detail"></span>
-              <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。仅在你信任的网络中使用；图片不会上传。</span>
+              <span id="ktv-secure-fallback" data-i18n="ktv.secureFallback" hidden>本地 HTTP 连接未加密，二维码中的授权信息会经局域网传给 Host。仅在你信任的网络中使用。</span>
             </span>
           </span>
         </div>
@@ -1282,7 +1286,7 @@
       <div class="ktv-actions">
         <button type="button" id="ktv-cancel-session" class="ghost-button" data-i18n="ktv.cancelSession">取消本次协助</button>
         <button type="button" id="ktv-check" class="primary-button" data-i18n="ktv.check" hidden>检查连接</button>
-        <button type="button" id="ktv-rescan" class="ghost-button settings-tool-button" data-i18n="ktv.rescan" hidden>重新扫码</button>
+        <button type="button" id="ktv-rescan" class="ghost-button" data-i18n="ktv.rescan" hidden>重新扫码</button>
       </div>
     </dialog>
     <script src="/internet-remote-transport.js" defer></script>

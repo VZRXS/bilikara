@@ -9,5 +9,6 @@ main {
   font-size: 16px;
   line-height: 24px;
 }
+p { text-wrap: pretty; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 20px; }
-button { min-height: 44px; padding: 8px 16px; border-radius: 14px; font: inherit; cursor: pointer; }
+button { min-height: 44px; padding: 8px 16px; border: 1px solid rgba(128, 118, 108, 0.55); border-radius: 14px; color: inherit; background: rgba(128, 118, 108, 0.12); font: inherit; cursor: pointer; }

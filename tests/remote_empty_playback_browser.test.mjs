@@ -86,5 +86,15 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} empty Remote doc
   }
   assert.ok(stops.some(stop => stop.y > 0), 'the short page scrolls: ' + JSON.stringify(stops));
   assert.deepEqual(stops.filter(stop => !stop.inDock && stop.bottom > stop.top), []);
+  // The dock is as wide as the cards, on a phone and in a wide window.
+  for (const width of [360, 393, 700, 721, 744, 768, 1180, 1440]) {
+    await page.setViewportSize({width, height:844});
+    const edges = await page.evaluate(() => ['.playback-dock', '.request-panel'].map(name => {
+      const box = document.querySelector(name).getBoundingClientRect(); return [box.left, box.right];
+    }));
+    const [[left, right], [cardLeft, cardRight]] = edges;
+    const past = [cardLeft - left, right - cardRight];
+    assert.ok(past.every(gap => Math.abs(gap) < 1), `${width}: ${JSON.stringify(edges)}`);
+  }
   assert.deepEqual(errors, []); assert.deepEqual(commands, []);
 });

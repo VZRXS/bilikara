@@ -1451,7 +1451,7 @@
                 <select id="requester-select" name="requester_name" aria-label="点歌人" data-i18n-aria-label="settings.requesterGroup"></select>
                 <button type="button" id="requester-empty-button" class="secondary requester-empty-button" hidden
                   data-i18n="session.openUsers" aria-hidden="true" inert>先添加本场用户</button>
-                <input id="url-input" name="url" type="text" placeholder="Bilibili 链接 / BV / av / YouTube 链接"
+                <input id="url-input" name="url" type="text" placeholder="Bilibili / YouTube 链接 / BV / av"
                   data-i18n-placeholder="request.urlPlaceholder" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" />
                 <button type="submit" data-i18n="request.submit">点歌</button>
                 <button type="button" id="queue-next-button" class="secondary"
@@ -1991,7 +1991,10 @@
       <div class="song-main">
         <h3 class="song-title"></h3>
         <div class="song-meta-row">
-          <span class="song-requester requester-meta hidden"></span>
+          <div class="song-meta-info">
+            <span class="song-requester requester-meta hidden"></span>
+            <p class="song-note hidden"></p>
+          </div>
           <div class="song-actions-wrap">
             <div class="song-actions media-row-actions menu-content hidden" role="menu" aria-orientation="horizontal">
               <button type="button" data-action="move-up" class="icon-button secondary-button queue-move-button"
@@ -2019,7 +2022,6 @@
             </button>
           </div>
         </div>
-        <p class="song-note hidden"></p>
       </div>
     </article>
   </template>
@@ -2029,9 +2031,11 @@
       <div class="history-main">
         <h3 class="history-title"></h3>
         <div class="history-meta-row">
-          <span class="history-time"></span>
-          <span class="history-count"></span>
-          <span class="history-requester requester-meta hidden"></span>
+          <div class="history-meta-info">
+            <span class="history-time"></span>
+            <span class="history-count"></span>
+            <span class="history-requester requester-meta hidden"></span>
+          </div>
           <div class="history-actions-wrap">
             <div class="history-actions media-row-actions menu-content hidden" role="menu" aria-orientation="horizontal">
               <button type="button" data-action="history-tail" class="primary-button" role="menuitem"
@@ -2188,6 +2192,7 @@
       <div class="gatcha-scope-tabs" data-gatcha-scope-tabs role="tablist" aria-label="抽取范围" data-i18n-aria-label="gatcha.scope" hidden></div>
       <select id="gatcha-pool-scope" class="gatcha-scope-select" hidden tabindex="-1" aria-hidden="true"></select>
       <div class="gatcha-scope-panel" data-gatcha-scope-panel hidden></div>
+      <div class="pool-config-body">
       <div class="pool-config-weight-row" data-gatcha-personal-pool>
         <div id="gatcha-pool-weight-label" class="pool-weight-scale">
           <span class="pool-weight-side" data-pool-weight-side="uid"><span class="pool-weight-swatch" aria-hidden="true"></span><span data-pool-weight-text>UID 50%</span></span>
@@ -2223,6 +2228,7 @@
           </div>
           <div id="gatcha-pool-favlist-options" class="selection-option-list"></div>
         </section>
+      </div>
       </div>
       <p class="gatcha-message" id="gatcha-pool-config-message" role="status"></p>
       <p class="gatcha-scope-summary" data-gatcha-scope-summary aria-live="polite" hidden></p>

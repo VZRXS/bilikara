@@ -11,6 +11,7 @@ import { buildNativeAlpha, buildNativeHost } from './native_runtime_artifacts.mj
 import { RunningHost, isolatedEnvironment, removeAfterHosts } from './native_host_support.mjs';
 import { watchStateReload } from './browser_state_reload.mjs';
 import { atRest, inputSeen, watchInput } from './browser/input.mjs';
+import { useShippedFont } from './browser/native_page.mjs';
 
 const require = createRequire(import.meta.url);
 const ratingDialog = require('./browser/remote_rating_dialog.cjs');
@@ -226,6 +227,39 @@ test('Remote rating card and backdrop honor reduced motion on their first frame 
     }
     await page.locator('.rating-modal .rating-close').click();
     await page.locator('.rating-modal').waitFor({ state: 'hidden' });
+  }
+});
+
+test('Remote rating keeps its save action on one line beside a long secondary action', {
+  skip: nativeLimit, timeout: 60000,
+}, async t => {
+  const { page } = await open(t, chromium, 'remote');
+  await page.locator('#playback-dock').click();
+  await page.waitForFunction(() => !playbackSheetGesture.active);
+  for (const width of [320, 360, 393]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const language of ['zh', 'en', 'ja']) {
+      const actions = await page.evaluate(async language => {
+        await setLanguage(language);
+        const item = { id: 'rating-actions', bvid: 'BV0000000001', owner_mid: 42, owner_uid: 42, display_title: 'Fixture song' };
+        state.data.current_item = item;
+        renderCurrentItem(item);
+        openRatingPrompt(item, { manual: true });
+        await new Promise(requestAnimationFrame);
+        const root = document.querySelector('.rating-modal:not(.closing)');
+        const add = root.querySelector('[data-rating-add-up]');
+        add.textContent = t('rating.addUp');
+        const lines = node => { const range = document.createRange(); range.selectNodeContents(node); return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size; };
+        const save = root.querySelector('[data-rating-submit]');
+        const result = { lines: lines(save), clipped: [save, add].some(node => node.scrollWidth > node.clientWidth + 1), height: save.offsetHeight, inside: save.parentElement.scrollWidth <= save.parentElement.clientWidth + 1 };
+        closeRatingPrompt({ submit: false });
+        return result;
+      }, language);
+      const name = `${width}px ${language} ${JSON.stringify(actions)}`;
+      assert.equal(actions.lines, 1, name);
+      assert.ok(!actions.clipped && actions.inside && actions.height >= 44, name);
+      await page.waitForFunction(() => !document.querySelector('.rating-modal'));
+    }
   }
 });
 
@@ -525,7 +559,7 @@ for (const role of ['host', 'remote']) {
       };
       // Open in desktop mode and reach the final poster without navigating a phone deck.
       await panel.locator('[data-act=close]').click();
-      await page.setViewportSize({width:701,height:360});
+      await page.setViewportSize({width:701,height:600});
       await entry.click();
       const desktopList = panel.locator('.desk-scroll');
       await desktopList.locator('.sc--summary').waitFor({state:'attached'});
@@ -1374,6 +1408,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     await page.waitForFunction(() => document.querySelector('#presentation-feedback').classList.contains('hidden'), null, { timeout: 4000 });
     const localizedLabels = { zh: '音画延迟锁定', en: 'A/V delay lock', ja: '音声・映像の遅延ロック' };
     const compactGeometry = [];
+    await useShippedFont(page);
     for (const [language, label] of Object.entries(localizedLabels)) {
       for (const [index, theme] of ['light', 'dark', 'blue'].entries()) {
         await page.evaluate(async ({language, index, theme}) => {
@@ -2597,6 +2632,49 @@ for(const engine of [chromium,webkit])for(const role of ['host','remote'])test(`
     await page.screenshot({path:path.join(evidence,`toast-${role}-${engine.name()}.png`)});}
   await page.evaluate(()=>setAppMessage('完成'));
   assert.ok((await toast.boundingBox()).width<150,'short notices retain their natural width');
+});
+
+for (const engine of [chromium, webkit]) test(`${engine.name()} failed downloads keep their queue row height and show the whole reason`, {
+  timeout: 60000, skip: nativeLimit,
+}, async t => {
+  const { page } = await open(t, engine, 'host', {}, true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#work-rail-queue').click();
+  const rows = (language, requester, cache_message) => page.evaluate(async ([language, requester, cache_message]) => {
+    // A state still on its way must not paint over the rows below.
+    state.eventSource?.close(); fetchState = async () => false; setLanguage(language); render = () => {};
+    const song = (id, extra) => ({ id, display_title: '晴天', requester_name: requester, cache_status: 'queued', ...extra });
+    const paint = async second => {
+      renderPlaylist([song('a'), song('b', second), song('c')], null, state.data.cache_policy);
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const row = elements.playlist.querySelectorAll('.song-item')[1], note = row.querySelector('.song-note');
+      const lines = Math.round(note.clientHeight / Number.parseFloat(getComputedStyle(note).lineHeight));
+      return { height: row.offsetHeight, note: note.textContent, lines, hidden: note.scrollHeight - note.clientHeight };
+    };
+    return { pending: await paint({}), failed: await paint({ cache_status: 'failed', cache_message }), ready: await paint({ cache_status: 'ready' }) };
+  }, [language, requester, cache_message]);
+  for (const [language, requester] of [['zh', '小满'], ['en', 'Leo'], ['ja', 'ひなた']]) {
+    const { pending, failed, ready } = await rows(language, requester, '媒体下载失败，请查看诊断或重试');
+    assert.ok(failed.note, language);
+    // Two lines fit the row. A third one, for Japanese or for English in a wide font, may add its last two pixels and no more.
+    assert.ok(failed.height - pending.height <= (failed.lines > 2 ? 2 : 0), `${language} row grew to ${failed.height} with ${failed.lines} lines`);
+    assert.equal(ready.height, pending.height, language);
+    assert.ok(failed.hidden <= 1, `${language} reason cut by ${failed.hidden}px`);
+  }
+  // A long singer name leaves too little beside it: the reason moves below, never out of sight.
+  const { failed } = await rows('ja', 'Alexandra Montgomery-Wellington the Third', '媒体下载失败，请查看诊断或重试');
+  assert.ok(failed.hidden <= 1, `reason cut by ${failed.hidden}px`);
+  // The longest reason of each language is still read whole.
+  const longest = await page.evaluate(() => ['zh', 'en', 'ja'].map(language => {
+    setLanguage(language);
+    const reason = Object.keys(state.translations.zh).filter(key => key === 'cache.refused' || key.startsWith('cache.durl_'))
+      .map(key => t(key, { page: 12 })).sort((a, b) => b.length - a.length)[0];
+    renderPlaylist([{ id: `long-${language}`, display_title: '晴天', requester_name: '小满', cache_status: 'failed', cache_message: '缓存失败: media access was forbidden' }], null, state.data.cache_policy);
+    const note = elements.playlist.querySelector('.song-item .song-note');
+    note.textContent = reason;
+    return [language, note.scrollHeight - note.clientHeight <= 1];
+  }));
+  assert.deepEqual(longest, [['zh', true], ['en', true], ['ja', true]]);
 });
 
 for (const engine of [chromium, webkit]) for (const role of ['host', 'remote']) {

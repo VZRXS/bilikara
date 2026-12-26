@@ -5,6 +5,8 @@
   /* Controls retain app pressed/focus feedback instead of WebKit's tap tint. */
   -webkit-tap-highlight-color: transparent;
   --request-song-grid-gap: 8px;
+  /* Phone layouts keep two song cards per row and add one per further 200px (tablets, unfolded phones). */
+  --request-phone-song-columns: repeat(auto-fill, minmax(min(200px, 45%), 1fr));
   --request-compact-grid-gap: 10px;
   --settings-group-bg: #ffffff;
   --queue-order-bg: rgba(255, 255, 255, 0.96);
@@ -716,14 +718,17 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    titles readable; wrap the action group as a unit when translation needs it. */
 :root .pool-config-list-head {
   flex-wrap: wrap;
-  gap: 6px 8px;
+  align-content: flex-start;
+  gap: 2px 8px;
 }
 :root .pool-config-list-head > h3 {
   /* The title and its selected count stay on one line; the bulk tools wrap
      below them first when the head is narrow. */
   flex: 1 0 auto;
   max-width: 100%;
-  margin: 0;
+  /* Level with the 32px tools beside it, and close above them once they wrap. */
+  align-self: flex-start;
+  margin: 4px 0 0;
   font-size: var(--text-body);
   font-weight: 700;
   line-height: var(--text-body-line);
@@ -736,9 +741,10 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   white-space: nowrap;
 }
 :root .pool-config-count[hidden] { display: none; }
-@media (max-width: 359.98px) {
-  /* Below the common 360px phone width the head shows only the numbers, so
-     the title, count and bulk tools keep their one-line rhythm. */
+@media (max-width: 359.98px), (max-height: 480px) and (min-width: 600px) {
+  /* Below the common 360px phone width, and in the half-width columns of a
+     landscape phone, the head shows only the numbers, so the title, count and
+     bulk tools keep their one-line rhythm. */
   :root .pool-config-count-label {
     position: absolute;
     width: 1px;
@@ -827,27 +833,46 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 
 /* Only the source list gives up space when the Host dialog reaches its height limit. */
-:root .gatcha-pool-config-card {
+:root .gatcha-pool-config-card,
+:root .pool-config-body {
   display: flex;
   flex-direction: column;
 }
-:root .gatcha-pool-config-card > :not(.pool-config-source-list) {
+:root .gatcha-pool-config-card > :not(.pool-config-body),
+:root .pool-config-body > .pool-config-weight-row {
   flex: 0 0 auto;
 }
+:root .pool-config-body {
+  flex: 0 1 auto;
+  min-height: 0;
+}
 :root [data-gatcha-personal-pool][hidden],
+:root .gatcha-scope-panel:not([hidden]) + .pool-config-body,
 :root #gatcha-pool-config-message:empty { display: none; }
 :root #gatcha-pool-config-message { margin-top: 12px; }
 
-/* Mobile Host uses Remote's unframed pool sections. */
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-weight-row { margin-top: 18px; }
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list {
+/* Mobile Host uses Remote's unframed pool sections. The draw weight keeps its
+   full height and the two source lists share what is left, each up to its own
+   content, so neither list nor the slider can be squeezed away. */
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+  display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, max-content) minmax(0, max-content);
   gap: 18px;
-  margin-top: 18px;
+  margin-top: 6px; /* With the tabs' own 12px, the gap between the groups. */
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-body > .pool-config-weight-row { margin-top: 0; }
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list:not([hidden]) { display: contents; }
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body > .pool-config-section {
+  margin-top: 0;
   padding-right: 0;
+  overflow: visible;
+}
+:root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) :is(.pool-config-column, .pool-config-section) {
+  min-height: 0;
+  grid-template-rows: auto minmax(0, auto);
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-column {
-  grid-template-rows: auto auto;
   gap: 10px;
   padding: 0;
   border: 0;
@@ -856,7 +881,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
   :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) {
-  max-height: clamp(130px, 22vh, 230px);
+  max-height: none;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 4px;
@@ -865,10 +890,36 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
      list reached its cap (WebKit), so a two-line row overflowed its card. */
   grid-auto-rows: max-content;
 }
-/* The two pool sections are sized by content as well, never squeezed into
-   overlapping rows by the shrinkable source list. */
-:root:is([data-host-platform="android"], [data-host-platform="ios"]) .selection-modal-grid.pool-config-source-list {
-  grid-auto-rows: max-content;
+/* Too short for two usable lists: the whole body becomes the only scroller. */
+@media (max-height: 779px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-right: 4px;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow: visible; padding-right: 0; }
+}
+/* A tablet has the width for both lists beside each other, each with its own
+   scroll, like the desktop dialog. */
+@media (min-width: 600px) and (min-height: 481px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto minmax(0, max-content);
+    grid-auto-rows: auto;
+    align-items: stretch;
+    overflow: visible;
+    padding-right: 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body > [data-gatcha-personal-pool]:first-child {
+    grid-column: 1 / -1;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow-y: auto; padding-right: 4px; }
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-option {
   border-radius: 18px;
@@ -894,6 +945,86 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   height: 44px;
   min-height: 44px;
   font-size: var(--text-body);
+}
+
+/* A landscape phone also gives up the footer's second line and puts the two
+   lists side by side, so sources are visible without scrolling. */
+@media (max-height: 480px) and (min-width: 600px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+    max-height: calc(calc(var(--legacy-vh, 1vh) * 100) - 24px);
+    max-height: calc(100dvh - 24px);
+    padding-block: 16px;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > * { grid-column: 1 / -1; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > :is(.pool-config-body, .gatcha-scope-panel) { grid-row: 3; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > #gatcha-pool-config-message { grid-row: 4; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel) > .gatcha-scope-summary {
+    grid-column: 1;
+    grid-row: 5;
+    align-self: center;
+    margin: 12px 0 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(.gatcha-pool-config-card .selection-modal-actions, .pool-config-sheet .binding-sheet-actions) {
+    grid-column: 2;
+    grid-row: 5;
+    grid-template-columns: repeat(2, minmax(120px, auto));
+    margin-top: 12px;
+    padding: 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 12px 16px;
+    margin-top: 0;
+  }
+  /* The draw weight takes one line, slider between its two ends, so the first
+     sources show above the footer. */
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body > [data-gatcha-personal-pool]:first-child {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 12px;
+    margin-top: 0;
+  }
+  :root .pool-config-body > [data-gatcha-personal-pool]:first-child[hidden] { display: none; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-weight-scale { display: contents; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-weight-caption { order: -1; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-weight-side[data-pool-weight-side="favlist"] { order: 1; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body #gatcha-pool-weight-slider { grid-column: auto; }
+}
+
+/* Side by side, both list heads share one row: a head whose tools wrap does not
+   start its list lower than the other. */
+@supports (grid-template-rows: subgrid) {
+  @media (min-width: 601px) {
+    :root:not([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-source-list { grid-template-rows: auto auto; }
+    :root:not([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-source-list > .pool-config-column {
+      grid-row: span 2;
+      grid-template-rows: subgrid;
+    }
+  }
+  @media (min-width: 600px) {
+    :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body
+      :is(.pool-config-column, .pool-config-section:not(:first-child)) {
+      grid-row: span 2;
+      grid-template-rows: subgrid;
+    }
+  }
+  @media (min-width: 600px) and (min-height: 481px) {
+    :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+      grid-template-rows: auto auto minmax(0, max-content);
+    }
+  }
 }
 
 /* Header pills and close controls reuse ordinary secondary-button colors.
@@ -933,7 +1064,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   }
   /* Low specificity on purpose: absolutely placed corner actions keep their
      own rule, and no target layer may escape to an ancestor. */
-  .banner-close, .binding-sheet-close, .ktv-close, .icon-close, .current-cache-retry { position: relative; }
+  .banner-close, .binding-sheet-close, .ktv-close, .icon-close, .queue-retry-button, .current-cache-retry { position: relative; }
   :root :is(.settings-tool-button, .cache-mode-toggle, .cache-retry-current-button, .cache-update-button, .cache-data-reset-button,
     .bbdown-login-badge, .presentation-identify-button, .presentation-output-switch, .internet-remote-disclosure,
     .remote-reconnect-button, .pool-config-bulk-actions > button, .catalog-advanced > summary)::after {
@@ -942,7 +1073,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     inset: calc(50% - 22px) 0;
   }
   :root :is(.banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close, .ktv-close, #play-stats .icon-close,
-    .presentation-refresh-button, .theme-switch .mode-button, .cache-retry-button, .current-cache-retry)::after {
+    .presentation-refresh-button, .theme-switch .mode-button, .cache-retry-button, .queue-retry-button, .current-cache-retry)::after {
     content: "";
     position: absolute;
     inset: calc(50% - 22px);
@@ -961,7 +1092,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   /* Room for 44px targets side by side. */
   :root :is(.theme-switch, .language-switch) { gap: 12px !important; }
   :root .av-sync-step-button { min-width: 44px; }
-  :root :is(#cache-usage-row, #bbdown-status-row) { min-height: 44px; align-items: center; }
+  :root :is(#cache-usage-row, #bbdown-status-row) { flex-shrink: 0; min-height: 44px; align-items: center; }
   /* The phone login card is itself 44px high: its row stays compact. */
   :root #android-account-slot #bbdown-status-row { min-height: 0; }
   :root [data-catalog-tool] { min-height: 44px; }
@@ -1362,17 +1493,17 @@ dialog { max-width: none; }
   box-shadow: none;
   cursor: pointer;
 }
-/* iOS keeps the real select as its sole hit/focus/event owner. Paint the
+/* Phones and tablets keep the real select as sole hit/focus/event owner. Paint the
    existing 34px closed pill on its shell, with a 44px native target extending
    5px at each edge. Appearance changes only the closed field, not the system
    picker. No overlaid button, duplicate input or custom popup is involved. */
-:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell {
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .cache-quality-field > .runtime-settings-select-shell {
   position: relative;
   overflow: visible;
   background: var(--input-bg);
   box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
 }
-:root[data-host-platform="ios"] .cache-quality-field > .runtime-settings-select-shell > select {
+:root:is([data-host-platform="android"], [data-host-platform="ios"]) .cache-quality-field > .runtime-settings-select-shell > select {
   position: absolute;
   top: -5px;
   left: 0;
@@ -2061,16 +2192,18 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   border-radius: var(--request-inner-card-radius);
 }
 
-/* Compact entries keep two title lines above one metadata line. */
+/* Compact entries keep two title lines above one metadata line. Android's
+   system font size enlarges text and line height but not px or em lengths, so
+   boxes that clip text count lines (lh); older engines keep the px value. */
 :root :is(#host-workspace-request, .request-workspace, .request-panel, .selection-modal, .binding-sheet)
   :is(.follow-up-button, .tag-browser-tag) {
   box-sizing: border-box;
-  height: 72px;
+  height: auto;
   min-height: 72px;
   padding: 10px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 32px 16px;
+  grid-template-rows: auto auto;
   align-content: start;
   gap: 2px;
   text-align: left;
@@ -2080,7 +2213,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   margin: 0;
   min-width: 0;
   height: 32px;
-  min-height: 32px;
+  height: 2lh;
+  min-height: 0;
   font-size: var(--text-card-title);
   font-weight: 700;
   line-height: var(--text-card-title-line);
@@ -2095,13 +2229,23 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   margin: 0;
   min-width: 0;
   height: 16px;
+  height: 1lh;
   display: block;
-  white-space: nowrap;
+  /* A count too long for the line loses its unit word, never a digit. */
+  white-space: normal;
   overflow: hidden;
-  text-overflow: ellipsis;
   font-size: var(--text-caption);
   font-weight: 400;
   line-height: var(--text-caption-line);
+}
+/* A fetch status shares the line with the count, or takes it when only one fits:
+   the wrapped status is the row that stays inside the box. */
+:root :is(#host-workspace-request, .request-workspace, .request-panel, .selection-modal, .binding-sheet)
+  .source-card-noted .follow-up-count {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-content: flex-end;
+  white-space: nowrap;
 }
 :root :is(#host-workspace-request, .request-workspace, .request-panel, .selection-modal, .binding-sheet)
   .follow-up-button:is(:has(.follow-up-avatar), :where([data-legacy-has~="r2"])) .follow-up-count {
@@ -2130,7 +2274,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
   .search-result-url {
   height: 16px;
-  min-height: 16px;
+  height: 1lh;
+  min-height: 0;
   line-height: var(--text-caption-line);
 }
 :root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
@@ -2141,8 +2286,9 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root :is(#host-workspace-request, .request-workspace, .search-card-surface, .remote-search-browser-view)
   .search-result-title {
   height: 40px;
-  min-height: 40px;
-  max-height: 40px;
+  height: 2lh;
+  min-height: 0;
+  max-height: none;
   font-size: var(--text-help);
   font-weight: 700;
   line-height: var(--text-help-line);
@@ -2156,6 +2302,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   overflow-wrap: anywhere;
   line-height: var(--text-help-line);
   max-height: 52px;
+  max-height: calc(2lh + 12px);
 }
 
 .request-card-title-line {
@@ -2163,6 +2310,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   flex: none;
   box-sizing: content-box;
   height: 16px;
+  height: 1lh;
   line-height: var(--text-caption-line);
   /* Keep the 16px text rhythm, but leave ink room for emoji/diacritics.
      The matching negative margins preserve both title and metadata positions. */
@@ -2277,6 +2425,22 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   font-weight: 400;
   line-height: var(--text-help-line);
   text-align: center;
+}
+/* A hint longer than its field ends in an ellipsis, not halfway through a glyph. */
+:root input:placeholder-shown { text-overflow: ellipsis; }
+/* Phone and Remote lists say they are empty in plain text, like Session Users;
+   the desktop Host keeps its icon version in host-desktop.css. */
+:root[data-theme]:is([data-ui-client="remote"], [data-host-layout="portrait"], [data-host-platform="android"], [data-host-platform="ios"]) .queue-empty {
+  padding: 16px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+}
+:root[data-theme]:is([data-ui-client="remote"], [data-host-layout="portrait"], [data-host-platform="android"], [data-host-platform="ios"]) .queue-empty > p:first-child {
+  color: var(--accent-text);
+  font-weight: 700;
 }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .browse-search-bar:not(.is-open) .browse-search-form:not([aria-busy="true"]):hover,
@@ -2534,6 +2698,22 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   font-weight: 700;
   line-height: var(--text-caption-line);
 }
+/* A list title that cannot share its line with the whole count keeps the line; the
+   count follows the small line (fitListCount in media-list.js). It stays readable
+   for assistive technology in the heading. */
+:root [data-count-below] > :is(.queue-count, .list-count) { position: absolute; clip-path: inset(50%); }
+:root [data-list-count] { white-space: nowrap; overflow: hidden; }
+:root [data-list-count]::after {
+  content: attr(data-list-count);
+  content: attr(data-list-count) / "";
+  margin-inline-start: 6px;
+  color: var(--muted);
+  font-size: var(--text-caption);
+  letter-spacing: 0;
+  text-transform: none;
+}
+:root [data-list-count-only] { font-size: 0; }
+:root [data-list-count-only]::after { margin: 0; vertical-align: top; }
 .requester-style-field {
   display: flex;
   width: 100%;
@@ -2559,14 +2739,14 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Keep the native select's intrinsic text width and 44px activation box.
    The shell owns the compact surface, including its single focus line. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
-  :is(.requester-style-field, .cast-field) > .runtime-settings-select-shell {
+  :is(.requester-style-field, .cast-field, .media-output-mode) > .runtime-settings-select-shell {
   overflow: visible;
   background: var(--input-bg);
   box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
   grid-template-rows: 34px;
 }
 :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
-  :is(.requester-style-field, .cast-field) .runtime-settings-select {
+  :is(.requester-style-field, .cast-field, .media-output-mode) .runtime-settings-select {
   height: 44px;
   min-height: 44px;
   background-color: transparent;
@@ -2576,13 +2756,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
 @media (pointer: coarse) {
   :root .settings-requester-group :is(.requester-color-field, .requester-display-field) { min-height: 44px; }
-  :root :is(.requester-style-field, .cast-field) > .runtime-settings-select-shell {
+  :root :is(.requester-style-field, .cast-field, .media-output-mode) > .runtime-settings-select-shell {
     overflow: visible;
     background: var(--input-bg);
     box-shadow: var(--select-focus-shadow, inset 0 0 0 1px var(--line));
     grid-template-rows: 34px;
   }
-  :root :is(.requester-style-field, .cast-field) .runtime-settings-select {
+  :root :is(.requester-style-field, .cast-field, .media-output-mode) .runtime-settings-select {
     background-color: transparent;
     border-color: transparent;
     height: 44px;
@@ -2658,6 +2838,13 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   max-width: var(--row-menu-action-size);
   padding: 0;
 }
+/* Two rows: the ordering pair, then playback and removal, in DOM order. Labels too
+   wide to share a row with removal put the first of them beside the pair. */
+:root .media-row-actions.menu-content[data-menu-rows] button:not(.queue-move-button):not(.danger-button) { flex: 1 1 auto; }
+:root .media-row-actions.menu-content[data-menu-rows="two"] .queue-move-button {
+  flex: 1 0 calc(50% - 4px);
+  max-width: none;
+}
 :root .media-row-actions.menu-content .icon-button svg {
   width: 16px;
   height: 16px;
@@ -2681,6 +2868,30 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Below the current song, the tabs or a heading the first title has the distance
    that the others have below their divider: the gap above the list is enough. */
 :root :is(.song-item, .queue-item, .history-item):first-child { padding-top: 0; }
+/* Queue and history metadata stay inside their own column; long singer names
+   or English counts never push the row menu onto another line. */
+:root :is(.song-meta-row, .queue-meta-row, .history-meta-row, .history-meta) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+}
+/* A failure reason sits beside the singer, so a failed download does not push
+   the songs below it; it takes its own line only when too little is left. */
+:root .song-meta-info { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
+:root .song-meta-info > .requester-meta { margin-inline-end: 8px; }
+:root .song-meta-info > .song-note { flex: 1 1 120px; width: auto; margin-block: 0; -webkit-line-clamp: 5; line-clamp: 5; }
+:root :is(.song-meta-row, .queue-meta-row) > :is(.song-actions-wrap, .queue-actions-wrap) { grid-column: 2; }
+/* A title may be one long word (a file name, underscores): break it rather than widen the page. */
+:root :is(.queue-title, .queue-current-title, .song-title, .history-title) { overflow-wrap: anywhere; }
+:root .history-meta-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+:root .history-meta-info > * { max-width: 100%; }
 :root { --row-toggle-size: 32px; --row-toggle-hit: 32px; }
 :root[data-host-layout="portrait"] { --row-toggle-size: 28px; --row-toggle-hit: 44px; }
 @media (pointer: coarse) {
@@ -2703,6 +2914,11 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   height: var(--row-toggle-size);
   min-height: var(--row-toggle-size);
   padding: 0;
+}
+/* Beside a retry icon the row menu keeps its column and its whole touch target. */
+:root .queue-actions-wrap > .queue-retry-button:not(.hidden) ~ .menu-toggle {
+  margin-right: calc((var(--row-toggle-hit) - var(--row-toggle-size)) / 2);
+  margin-left: calc((var(--row-toggle-hit) - var(--row-toggle-size)) / 2 + 2px);
 }
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle::before {
   content: "";
@@ -2754,7 +2970,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   bottom: 22px;
   transform: translateX(-50%);
   padding: 11px 16px;
-  border-radius: 999px;
+  /* Half of one line's height: a wrapped message keeps its corners clear. */
+  border-radius: 22px;
   background: var(--toast-bg);
   border: var(--toast-border);
   box-shadow: var(--toast-shadow);

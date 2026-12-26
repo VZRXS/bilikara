@@ -164,7 +164,10 @@
 
 .queue-state {
   grid-area: 2 / 1;
-  width: 100%;
+  justify-self: center;
+  width: max-content;
+  /* One line at the normal size; enlarged text wraps before it reaches the singer. */
+  max-width: 54px;
   min-height: 12px;
   padding: 0;
   border-radius: 0;
@@ -173,7 +176,8 @@
   font-size: var(--text-caption);
   line-height: var(--text-caption-line);
   text-align: center;
-  white-space: nowrap;
+  text-wrap: balance;
+  white-space: normal;
 }
 
 .current-cache-state {
@@ -501,10 +505,6 @@
 .history-meta-info {
   flex: 0 1 auto;
   max-width: 100%;
-}
-
-.history-meta-info {
-  display: contents;
 }
 
 

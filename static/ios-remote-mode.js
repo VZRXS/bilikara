@@ -176,6 +176,7 @@
   let target="", ticket=0, active=false, recovering=false, initialState=true, attempt=null, presented=false;
   const scope=documentScope(()=>platform.remoteMode.documentId());
   warning.dataset.i18n="remoteMode.ios.warning";
+  const heading = key => {const title=byId("title");title.dataset.i18n=key;title.textContent=t(key);};
   const message = key => {if(key)status.dataset.i18n=key;else delete status.dataset.i18n;status.textContent=key?t(key):"";};
   const read = async () => {
     const response=await fetchHostApi("/api/state",{cache:"no-store",headers:clientHeaders()});
@@ -243,7 +244,7 @@
     if(!code?.target){message("remoteMode."+(code?.kind||"invalid"));return;}
     if(window.BilikaraInternetRemoteHost?.ownsInvitation?.(code.target)){message("remoteMode.self");return;}
     if(!dialog.open || current!==ticket)return;
-    target=code.target;scanner.stop();surface.hidden=true;confirm.hidden=warning.hidden=false;
+    target=code.target;scanner.stop();surface.hidden=true;confirm.hidden=warning.hidden=false;heading("remoteMode.enter");
     delete status.dataset.i18n;status.textContent=new URL(target).origin;confirm.focus();
   }
   const scanner=window.BilikaraKtvScanner.surface({root:surface,prefix:"remote-mode",translate:t,onDecode:decode,onError:scannerError,
@@ -257,7 +258,7 @@
   button.addEventListener("click",()=>{
     if(dialog.open||active||recovering)return;
     if(state.data?.remote_mode?.active || state.iosRemoteSuspended){void recover(state.data);return;}
-    target="";surface.hidden=false;warning.hidden=confirm.hidden=force.hidden=true;
+    target="";heading("remoteMode.scan");surface.hidden=false;warning.hidden=confirm.hidden=force.hidden=true;
     confirm.dataset.i18n="remoteMode.enter";confirm.textContent=t("remoteMode.enter");message("");dialog.showModal();
     if(window.isSecureContext&&navigator.mediaDevices?.getUserMedia)void acquire(surface.querySelector(".ktv-scan-capture"),()=>scanner.open());
   });

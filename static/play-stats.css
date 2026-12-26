@@ -332,6 +332,35 @@
     max(8px, var(--ios-safe-left, env(safe-area-inset-left, 0px)));
   width: auto; height: auto;
 }
+/* A landscape phone keeps the title, source and range on one line and gives the
+   height to the poster. A choice of scopes takes rows of its own, and so does the
+   range in a split-screen window too narrow for the title beside it. */
+@media (max-height: 480px) and (min-width: 560px) {
+  #play-stats.phone-mode:not([data-choice]) .stats-head { grid-template-columns: minmax(0, 1fr) minmax(224px, 280px) auto; align-items: center; padding: 10px 20px 0; }
+  /* One scope alone has no range. What explains it keeps a row below. */
+  #play-stats.phone-mode[data-scoped]:not([data-choice]) .stats-head { grid-template-columns: minmax(0, 1fr) auto; }
+  #play-stats.phone-mode[data-scoped]:not([data-choice]) .stats-notes { order: 2; grid-column: 1 / -1; }
+  #play-stats.phone-mode:not([data-choice]) .stats-title-row { display: contents; }
+  #play-stats.phone-mode:not([data-choice]) .stats-title-row .t { display: flex; align-items: center; min-width: 0; }
+  #play-stats.phone-mode:not([data-choice]) .stats-title { flex: none; margin-right: 12px; }
+  /* One line high: a period without room wraps out of sight as a whole, the first poster names it. */
+  #play-stats.phone-mode:not([data-choice]) .stats-meta { flex: 1; flex-wrap: wrap; height: 30px; margin-top: 0; overflow: hidden; }
+  #play-stats.phone-mode:not([data-choice]) .stats-meta .stats-sub { height: 30px; line-height: 30px; }
+  #play-stats.phone-mode:not([data-choice]) .scope-chip { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  #play-stats.phone-mode:not([data-choice]) .scope-chip svg { flex: none; }
+  #play-stats.phone-mode:not([data-choice]) .scope-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #play-stats.phone-mode:not([data-choice]) .stats-title-row .icon-close { order: 1; margin: 0 -4px 0 0; }
+}
+@media (max-height: 480px) {
+  #play-stats.phone-mode:not([data-choice]) .deck-wrap { padding-bottom: 12px; }
+  #play-stats.phone-mode:not([data-choice]) .progress button { height: 28px; }
+  #play-stats.phone-mode:not([data-choice]) .deck { padding-top: 0; }
+}
+@media (max-height: 480px) and (min-width: 560px) and (max-width: 600px) {
+  /* No room beside the title and a range: the source stays for assistive technology and
+     the first poster names the period. */
+  #play-stats.phone-mode:not([data-scoped]) .stats-meta { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 #play-stats::backdrop { background: var(--modal-dim-bg, rgba(0,0,0,.44)); }
 html.stats-modal-open, html.stats-modal-open body { overflow: hidden; }
 #play-stats .stats-skeleton { margin: 0 20px 20px; border-radius: 16px; background: var(--remote-segmented-control-bg); }

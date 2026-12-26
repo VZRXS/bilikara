@@ -267,6 +267,8 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     await page.evaluate(() => openRemoteIdentityRename());
     await page.locator('#remote-identity-input').fill('Unsent draft');
     await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'remote-identity-close');
+    await page.keyboard.press('Shift+Tab');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'remote-identity-submit');
     await page.keyboard.press('Escape');
     await page.locator('#remote-identity-modal').waitFor({ state: 'hidden' });
@@ -359,9 +361,9 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
       await openHostSettingControl(page,selector.slice(1));
       assert.deepEqual(await page.locator(selector).evaluate(select => {
         const style = getComputedStyle(select);
-        return { height: select.getBoundingClientRect().height, font: style.fontSize,
+        return { height: select.closest('.runtime-settings-select-shell').getBoundingClientRect().height, target: select.getBoundingClientRect().height, font: style.fontSize,
           weight: style.fontWeight, radius: style.borderRadius, appearance: style.appearance };
-      }), { height: 34, font: '12px', weight: '700', radius: '999px', appearance: 'none' });
+      }), { height: 34, target: 44, font: '12px', weight: '700', radius: '999px', appearance: 'none' });
     }
     const track = page.locator('#default-audio-track');
     assert.equal(await track.inputValue(), 'default');

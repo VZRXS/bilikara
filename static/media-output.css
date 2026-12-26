@@ -59,7 +59,7 @@
 .media-output-mode {display:flex;align-items:center;min-width:0;}
 .media-output-mode > label {min-width:0;color:var(--muted);font-size:var(--text-caption);font-weight:700;line-height:var(--text-caption-line);}
 .media-output-mode > :is(.cache-advanced-info,.info-trigger-wrap) {flex:none;}
-.media-output-mode > .runtime-settings-select-shell {flex:none;width:auto;max-width:100%;margin-inline-start:auto;}
+.media-output-mode > .runtime-settings-select-shell {display:grid;align-items:center;flex:none;width:auto;max-width:100%;margin-inline-start:auto;}
 .media-output-mode select {width:auto;max-width:100%;}
 [data-media-output-latency] {font-size:var(--text-help);line-height:var(--text-help-line);}
 @media (hover:hover) and (pointer:fine) {

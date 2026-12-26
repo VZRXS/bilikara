@@ -59,7 +59,6 @@
   function paint(){
     const s=view?.session,status=s?.status,home=room?.room_kind==="home";
     const label=view?.connection_id?` · ${t(view.transport==="internet"||(!view.transport&&view.confidential)?"ktv.internet":"ktv.lan")}`:"";
-    byId("ktv-connection-detail").textContent=view?.connection_id?view.connection_id.slice(0,6):"";
     byId("ktv-room-status").textContent=t(view?(home&&room.status==="authorization_pending"?"purek.homeReady":`ktv.room.${room?.status||"disconnected"}`):"ktv.room.unavailable")+label;
     const locked=busy||restoring||reconnecting,owned=ownsCandidate();
     byId("ktv-session-status").textContent=notice?t(notice):reconnecting&&active(status)?t("ktv.session.reconnecting")

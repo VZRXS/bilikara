@@ -18,7 +18,7 @@ const catalog = JSON.parse(readFileSync(path.join(root, 'static/catalog-categori
 let alpha;
 before(async () => { if (!skip) alpha = alphaBinary || await buildNativeAlpha(); }, {timeout: 300000});
 
-async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop', viewport} = {}) {
+async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop', viewport, sources = 1} = {}) {
   mkdirSync(path.join(root, '.tmp'), {recursive: true});
   const home = mkdtempSync(path.join(root, '.tmp/Gacha scope 中文 & '));
   let host, browser;
@@ -54,8 +54,9 @@ async function open(t, role, {theme = 'light', lang = 'zh', platform = 'desktop'
         await saveGate;
         saved = {...saved, ...saves.at(-1)};
       } else await loadGate;
-      return route.fulfill({json: {ok: true, data: {...saved, uid_options: [{uid: '123', name: 'Fixture UP', count: 4}],
-        favlist_folder_options: [{id: '456', title: 'Fixture folder', count: 2}]}}});
+      return route.fulfill({json: {ok: true, data: {...saved,
+        uid_options: Array.from({length: sources}, (_, i) => ({uid: String(123 + i), name: 'Fixture UP', count: 4})),
+        favlist_folder_options: Array.from({length: sources}, (_, i) => ({id: String(456 + i), title: 'Fixture folder', count: 2}))}}});
     }
     return route.continue();
   });
@@ -357,6 +358,56 @@ for (const role of ['host', 'remote']) {
     assert.ok((await personalVisible(page)).every(Boolean), 'the reset personal pool is visible');
     assert.equal(await slider.inputValue(), '50');
     assert.equal(await page.locator('input[name="gatcha-pool-uid"]').isChecked(), true);
+  });
+}
+
+// A long pool never squeezes the draw weight away: the slider keeps its touch
+// height, and both source lists stay readable or reachable in one scroller.
+for (const [role, platform, width, height, lang] of [['remote', 'desktop', 393, 852, 'zh'], ['remote', 'desktop', 360, 740, 'en'],
+  ['remote', 'desktop', 852, 393, 'zh'], ['remote', 'desktop', 820, 1180, 'ja'], ['host', 'android', 393, 852, 'zh'], ['host', 'android', 360, 740, 'en'],
+  ['host', 'ios', 852, 393, 'ja'], ['host', 'ios', 1024, 768, 'ja'], ['host', 'desktop', 700, 600, 'ja']]) {
+  test(`${role} ${platform} ${width}x${height} long pool keeps its slider and both lists`, {skip, timeout: 60000}, async t => {
+    const {page} = await open(t, role, {platform, lang, sources: 14, viewport: {width, height}});
+    const measured = await page.evaluate(async () => {
+      const slider = document.querySelector('#gatcha-pool-weight-slider'), panel = document.querySelector('.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel');
+      const frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const scrollers = node => { const out = []; for (let n = node.parentElement; n && n !== panel; n = n.parentElement)
+        if (/auto|scroll/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 1) out.push(n); return out; };
+      const shown = node => { let r = node.getBoundingClientRect(), top = r.top, bottom = r.bottom;
+        for (let n = node.parentElement; panel.contains(n); n = n.parentElement) if (n.getClientRects().length && getComputedStyle(n).overflowY !== 'visible') { const c = n.getBoundingClientRect(); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom); }
+        return Math.max(0, bottom - top); };
+      await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => {}))); await frames();
+      const caption = document.querySelector('.pool-weight-scale, #gatcha-pool-weight-label').getBoundingClientRect();
+      const result = {slider: shown(slider), sliderHeight: slider.offsetHeight, lists: [], tops: [],
+        under: caption.top - document.querySelector('[data-gatcha-scope-tabs]').getBoundingClientRect().bottom};
+      for (const id of ['gatcha-pool-uid-options', 'gatcha-pool-favlist-options']) { const list = document.getElementById(id);
+        result.tops.push({list: list.getBoundingClientRect().top, left: list.getBoundingClientRect().left, head: list.previousElementSibling.querySelector('h3').getBoundingClientRect().top}); }
+      for (const id of ['gatcha-pool-uid-options', 'gatcha-pool-favlist-options']) {
+        const list = document.getElementById(id), first = list.firstElementChild, last = list.lastElementChild;
+        first.scrollIntoView({block: 'nearest'}); await frames();
+        const start = shown(first) / first.getBoundingClientRect().height;
+        last.scrollIntoView({block: 'nearest'}); await frames();
+        result.lists.push({rows: [...list.children].filter(row => shown(row) > row.getBoundingClientRect().height - 1).length, start, end: shown(last) / last.getBoundingClientRect().height, scrollers: scrollers(first).length});
+      }
+      return result;
+    });
+    const detail = JSON.stringify(measured);
+    assert.ok(measured.slider >= measured.sliderHeight - 1 && (platform === 'desktop' && role === 'host' || measured.sliderHeight >= 44), detail);
+    // One gap under the tabs, as between the groups below: the lists need the height.
+    if (width < 600) assert.ok(measured.under >= 12 && measured.under <= 20, detail);
+    // Where the dialog has the width, both lists stand side by side from one line.
+    const [uid, favorites] = measured.tops;
+    if (width >= 600) assert.ok(uid.head === favorites.head && uid.list === favorites.list && uid.left < favorites.left, detail);
+    if (width >= 800 && height >= 700) for (const list of measured.lists) assert.ok(list.rows >= 3, 'a tablet shows several sources of each kind ' + detail);
+    for (const list of measured.lists) {
+      assert.ok(list.start > .98 && list.end > .98, 'every source can be shown whole ' + detail);
+      assert.equal(list.scrollers, 1, 'one scroller at a time ' + detail);
+    }
+    // Browsing categories hands the whole space to the covers: no personal list
+    // stays, and nothing invisible lies over a cover.
+    await tab(page, 'category').click();
+    assert.ok((await personalVisible(page)).every(visible => !visible), 'categories hide the personal lists');
+    assert.equal(await page.locator('.gatcha-scope-card').first().evaluate(card => { const r = card.getBoundingClientRect(); return card.contains(document.elementFromPoint(r.x + r.width / 2, r.y + 12)); }), true, 'a cover takes its own tap');
   });
 }
 

@@ -412,6 +412,7 @@ const elements = {
   remoteIdentityDescription: document.getElementById("remote-identity-description"),
   remoteIdentityInput: document.getElementById("remote-identity-input"),
   remoteIdentityCancel: document.getElementById("remote-identity-cancel"),
+  remoteIdentityClose: document.getElementById("remote-identity-close"),
   remoteIdentitySubmit: document.getElementById("remote-identity-submit"),
   urlInput: document.getElementById("url-input"),
   searchForm: document.getElementById("search-form"),
@@ -1680,6 +1681,8 @@ function renderRemoteQr(url, targets = []) {
 }
 
 window.addEventListener("remote-connection-message", (event) => {
+  // A failed first join is stated in the join form, next to its own retry.
+  if (event.detail?.isError && event.detail.firstJoin) return setAppMessage("");
   setAppMessage(event.detail?.message, event.detail?.isError, event.detail?.recovering || Boolean(state.finishManualReconnect));
 });
 
@@ -2049,9 +2052,8 @@ function renderRemoteIdentity() {
   syncRemoteShellInert();
   write(elements.remoteIdentityTitle, t(renameMode ? "remoteIdentity.renameTitle" : "remoteIdentity.registerTitle"));
   write(elements.remoteIdentityDescription, t(renameMode ? "remoteIdentity.renameDescription" : "remoteIdentity.registerDescription"));
-  if (elements.remoteIdentityCancel) {
-    elements.remoteIdentityCancel.classList.toggle("hidden", !renameMode);
-  }
+  // A new device cannot skip its name; renaming can be left.
+  for (const button of [elements.remoteIdentityCancel, elements.remoteIdentityClose]) button?.classList.toggle("hidden", !renameMode);
   // The registration modal covers the header exit inside Android Remote mode.
   document.getElementById("remote-identity-mode-exit")
     ?.classList.toggle("hidden", renameMode || !state.remoteModeExitAvailable);
@@ -3160,6 +3162,7 @@ function openHistoryExportDialog() {
   remoteModalOpened("historyExport");
   lockPlaybackSheetDocumentScroll();
   syncHistoryExportPreview();
+  positionVisibleDialog(dialog);
   elements.historyExportClose.focus({ preventScroll: true });
   void loadHistoryExportSessions();
 }
@@ -3286,12 +3289,14 @@ function setRequestedMessage(message) {
 }
 
 let duplicateRequestPending = false;
-function positionDuplicateDialog() {
+function positionVisibleDialogs() {
   positionVisibleDialog(elements.duplicateDialog);
   positionVisibleDialog(elements.castRecoveryDialog);
+  positionVisibleDialog(elements.historyExportDialog);
 }
 
-// Confine a modal to the visible viewport above the playback dock.
+// Confine a modal to the visible viewport above the playback dock. One too tall for
+// that, on a phone held sideways, may cover the dock: its actions stay in view.
 function positionVisibleDialog(dialog) {
   if (!dialog?.open) return;
   const viewport = window.visualViewport;
@@ -3303,6 +3308,9 @@ function positionVisibleDialog(dialog) {
   dialog.style.setProperty("--visible-height", (limit - top) + "px");
   dialog.style.setProperty("--visible-left", (viewport?.offsetLeft || 0) + "px");
   dialog.style.setProperty("--visible-width", (viewport?.width || innerWidth) + "px");
+  if (limit < bottom && dialog.scrollHeight > dialog.clientHeight) {
+    dialog.style.setProperty("--visible-height", (bottom - top) + "px");
+  }
 }
 
 function confirmDuplicateRequest(message) {
@@ -3325,7 +3333,7 @@ function confirmRemoteAction({ title, message, action, danger = false }) {
   dialog.showModal();
   remoteModalOpened("duplicate");
   duplicateRequestPending = true;
-  positionDuplicateDialog();
+  positionVisibleDialogs();
   return new Promise(resolve => {
     dialog.addEventListener("close", () => {
       duplicateRequestPending = false;
@@ -9115,7 +9123,7 @@ function queueStateLabel(item) {
     if (progressPercent !== null) {
       return `${progressPercent}%`;
     }
-    return t("status.caching");
+    return t("status.rowCaching");
   }
   if (item.cache_status === "failed") {
     return t("status.failed");
@@ -11169,6 +11177,7 @@ elements.remoteKeyShiftInput?.addEventListener("keydown", async (event) => {
 
 elements.remoteIdentityRename?.addEventListener("click", openRemoteIdentityRename);
 elements.remoteIdentityCancel?.addEventListener("click", closeRemoteIdentityRename);
+elements.remoteIdentityClose?.addEventListener("click", closeRemoteIdentityRename);
 elements.remoteIdentityBackdrop?.addEventListener("click", closeRemoteIdentityRename);
 elements.remoteIdentityForm?.addEventListener("submit", submitRemoteIdentity);
 
@@ -11646,9 +11655,9 @@ window.BilikaraCastRecovery?.install({
 // Buttons, programmatic close, cancel, native close and pagehide all end in
 // the close event; a rapid reopen keeps the layer (it is still open).
 elements.castRecoveryDialog?.addEventListener("close", () => remoteModalClosed("castRecovery"));
-window.addEventListener("resize", positionDuplicateDialog);
-window.visualViewport?.addEventListener("resize", positionDuplicateDialog);
-window.visualViewport?.addEventListener("scroll", positionDuplicateDialog);
+window.addEventListener("resize", positionVisibleDialogs);
+window.visualViewport?.addEventListener("resize", positionVisibleDialogs);
+window.visualViewport?.addEventListener("scroll", positionVisibleDialogs);
 window.addEventListener("pagehide", () => {
   if (elements.duplicateDialog.open) elements.duplicateDialog.close("cancel");
   window.BilikaraCastRecovery?.close();

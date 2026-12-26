@@ -285,6 +285,9 @@ function check(value,{twoLine,englishMinimum}) {
       assert.ok(sample.lines>=1&&sample.lines<=(twoLine?2:1),(twoLine?'at most two lines: ':'single line: ')+detail);
       const [scrollWidth,clientWidth,scrollHeight,clientHeight]=sample.scroll;
       assert.ok(scrollWidth<=clientWidth&&scrollHeight<=clientHeight,'label does not overflow its control: '+detail);
+      // Only a busy word on the narrowest two-action row may use the 4px inset.
+      const clear=twoLine&&!['Add','Manual update','Fetch favorites'].includes(sample.label)?3.5:6;
+      assert.ok(sample.text.left-sample.box.left>=clear&&sample.box.right-sample.text.right>=clear,'words keep clear of the control edge: '+detail);
       assert.ok(sample.text.left>=sample.box.left-0.5&&sample.text.right<=sample.box.right+0.5
         &&sample.text.top>=sample.box.top-0.5&&sample.text.bottom<=sample.box.bottom+0.5,'text box stays inside the control: '+detail);
     }
@@ -311,6 +314,7 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote UID rows kee
     const page=await open(t,engine);
     const scenarios=[
       {width:360,language:'en',twoLine:true,englishMinimum:true},
+      {width:375,language:'en',twoLine:true,englishMinimum:true},
       {width:393,language:'en',twoLine:false,englishMinimum:true},
       {width:520,language:'en',twoLine:false,englishMinimum:true},
       {width:1024,language:'en',twoLine:false,englishMinimum:true},

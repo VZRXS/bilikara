@@ -95,9 +95,15 @@
     else if (tab.left < left) strip.scrollLeft -= Math.ceil(left - tab.left);
   }
   function syncStripEdges(strip) {
-    const maximum = strip.scrollWidth - strip.clientWidth;
-    strip.toggleAttribute("data-scroll-start", strip.scrollLeft > 1);
-    strip.toggleAttribute("data-scroll-end", maximum - strip.scrollLeft > 1);
+    // An edge fades only where it cuts the first or the last tab. scrollWidth also
+    // counts the row's padding, and the selected block that slides between tabs and
+    // can stand past the row while labels change size. Layout offsets leave out the
+    // entry slide: nothing measures again once it ends.
+    const tabs = Array.from(strip.children).filter(tab => tab.matches("button") && tab.offsetWidth);
+    const first = tabs[0], last = tabs[tabs.length - 1];
+    const left = strip.scrollLeft + (first?.offsetParent === strip ? 0 : strip.offsetLeft + strip.clientLeft);
+    strip.toggleAttribute("data-scroll-start", Boolean(first) && left - first.offsetLeft > 1);
+    strip.toggleAttribute("data-scroll-end", Boolean(last) && last.offsetLeft + last.offsetWidth - left - strip.clientWidth > 1);
   }
   for (const strip of requestStrips) {
     strip.addEventListener("scroll", () => syncStripEdges(strip), {passive: true});

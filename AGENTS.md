@@ -473,6 +473,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 - Do not add another size or a fractional line height. One-line text in a control of fixed height names only
   the size; the control centers it.
+- A box for a fixed number of text lines gives its height in `lh`, after a px value for older engines.
+  Android WebView scales text with the system font size, but no px or em length.
 - Icons, brand marks, rail and dock labels, text on covers, posters and scaled screens keep their own sizes.
   Only the posters use heavier weights.
 
@@ -747,6 +749,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - On a phone the title, its divider, tabs, fields and cards of a page end at one edge, 14px from the screen.
   Large dialogs do too, the statistics 8px. This holds on both clients: compare where parts end against
   their neighbors, not only the parts themselves.
+- In a window too short for a whole card only the picture and the facts scroll; title, tabs and actions stay.
+  No sticky action lies over the text of a translucent panel.
 - A dialog has one close icon, in the upper right corner. It and its neighbors center on the first line of
   the title, not on a wrapped block, and move as one group.
 - Body and footer have no line between them. A removed line leaves no room behind.
@@ -788,6 +792,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   title and its line stand at one place in all tools of the desktop.
   Navigation labels, playback status and names of controls are no such pairs. Settings groups have one
   language.
+- A list title keeps its line; a count that does not fit beside it moves to the small line (`fitListCount` in
+  `static/media-list.js`).
 - A narrow phone title may end in an ellipsis; the DOM keeps the full text.
 - Loading, hints and empty results are one plain muted line at the start of the list, not a card, not at the
   bottom of a tall panel and not repeated in a footer.
@@ -831,8 +837,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 **Grids**
 
 - Song cards are at least 200px wide on the Host; only inside an admitted two-column workspace may two of
-  them share less. Add columns before cards grow too large. Entries for names, artists, UPs and favorites
-  are compact cards.
+  them share less. Add columns before cards grow too large. The phone Host and the Remote take their columns
+  from `--request-phone-song-columns`. Entries for names, artists, UPs and favorites are compact cards.
 - The desktop keeps wider gaps than phones, tablets and the Remote. The platform markers decide this, not
   the width; an unmarked Web Host counts as desktop. Do not unify the values.
 - Host pages fit whole rows into the measured space, on phones at least three rows of songs. A page never
@@ -956,7 +962,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The current title uses two lines if it fits them whole, else one scrolling line. Cache progress takes the
   uploader's line without adding height.
 - The part dialog says “选择分 P”, “视频画面（选一个）” and “音频轨道（至少选一个）”. A shorter label keeps the whole condition in
-  its help.
+  its help. On a phone held sideways the two lists stand side by side and scroll on their own, so that each
+  shows at least one whole part.
 
 **Console and up-next screen**
 

@@ -12245,7 +12245,10 @@ function renderRemoteAccess(remoteAccess) {
     link.setAttribute("aria-disabled", String(!displayUrl));
     link.tabIndex = displayUrl ? 0 : -1;
     link.dataset.shareable = String(Boolean(displayUrl));
-    link.textContent = displayUrl || t("remote.noAddress");
+    // Narrow places break the address before its port or path, not inside a number or word.
+    const parts = displayUrl && displayUrl.match(/^(\w+:\/\/.+?)(:\d+)?(\/[^/]*)$/);
+    if (parts) link.replaceChildren(parts[1], document.createElement("wbr"), parts[2] || "", document.createElement("wbr"), parts[3]);
+    else link.textContent = displayUrl || t("remote.noAddress");
     link.title = displayUrl || displayHint;
   }
   setTextContent(elements.remoteUrlHint, displayHint);
@@ -13624,9 +13627,9 @@ function currentStatusForItem(item) {
     return { state: "caching", label: formatCompactBytes(size) };
   }
   if (item.cache_status === "downloading") {
-    return { state: "caching", label: t("status.caching") };
+    return { state: "caching", label: t("status.rowCaching") };
   }
-  return { state: "pending", label: t("status.pendingCache") };
+  return { state: "pending", label: t("status.rowPending") };
 }
 
 function normalizedCacheDownloadTracks(item) {
@@ -20905,12 +20908,9 @@ function cacheSizeLabelForItem(item) {
     return t("status.failed");
   }
   if (item.cache_status === "downloading") {
-    return t("status.caching");
+    return t("status.rowCaching");
   }
-  if (item.cache_status === "queued" || item.cache_status === "pending") {
-    return t("status.pendingCache");
-  }
-  return t("status.pendingCache");
+  return t("status.rowPending");
 }
 
 function formatBytes(value) {

@@ -636,24 +636,22 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
         assert.equal(await field.isVisible(),true);
         assert.equal(await field.count(),1,'the original select is the only input for its setting');
         await field.scrollIntoViewIfNeeded();
-        const style=await field.evaluate((node,ios)=>{
-          const owner=ios?node.parentElement:node,s=getComputedStyle(owner);
+        const style=await field.evaluate(node=>{
+          const owner=node.parentElement,s=getComputedStyle(owner);
           const select=getComputedStyle(node);
           return {tag:node.tagName,hidden:node.hidden,height:owner.getBoundingClientRect().height,
-            nativeHeight:node.getBoundingClientRect().height,border:s.borderTopWidth,shadow:s.boxShadow,
-            color:ios?s.boxShadow.match(/rgba?\([^)]+\)/)?.[0]:s.borderTopColor,
+            nativeHeight:node.getBoundingClientRect().height,shadow:s.boxShadow,
+            color:s.boxShadow.match(/rgba?\([^)]+\)/)?.[0],
             background:s.backgroundColor,radius:parseFloat(s.borderRadius),
             chevron:select.backgroundImage,appearance:select.appearance};
-        },platform==='ios');
+        });
         assert.equal(style.tag,'SELECT');assert.equal(style.hidden,false);
         assert.equal(style.height,34);assert.ok(style.radius>=17);
         assert.equal(style.appearance,'none');
         assert.match(style.chevron,theme==='light'?/ui-chevron\.svg/:/ui-chevron-dark\.svg/);
-        assert.equal(style.nativeHeight,platform==='ios'?44:34);
-        if(platform==='ios') {
-          assert.match(style.shadow,/inset/);assert.match(style.shadow,/0px 0px 0px 1px/,'the shell retains its 1px theme-aware outline');
-          assert.equal(await page.locator('.runtime-select-trigger,.runtime-select-menu').count(),0,'iOS uses the system Picker');
-        } else assert.equal(style.border,'1px');
+        assert.equal(style.nativeHeight,44);
+        assert.match(style.shadow,/inset/);assert.match(style.shadow,/0px 0px 0px 1px/,'the shell retains its 1px theme-aware outline');
+        assert.equal(await page.locator('.runtime-select-trigger,.runtime-select-menu').count(),0,'phones use the system picker');
         assert.ok(style.color,'the themed outline has a resolved color');
         assert.notEqual(style.color,style.background);
         await field.focus();
@@ -664,7 +662,7 @@ for(const [platform,channel] of [['android',''],['ios',''],['ios','stable']])tes
         });
         assert.equal(focus.active,true,'focus belongs to the native select');assert.equal(focus.label,id);
         await assertFocusBoundary(field, true);
-        if(platform==='ios') assert.deepEqual(focus.edges,[true,true],'the real select owns the 44px hit region around the 34px pill');
+        assert.deepEqual(focus.edges,[true,true],'the real select owns the 44px hit region around the 34px pill');
       }
       assert.deepEqual(await page.evaluate(()=>mobileRuntimeSelects.map(node=>node.value)),saved,'themes do not reset native values');
       assert.equal(await page.evaluate(()=>mobileRuntimeSelects.every(node=>document.getElementById(node.id)===node)),true,'theme changes retain the original nodes');
@@ -1703,8 +1701,9 @@ test('Host roster checkbox names follow language without losing selection or foc
 test('phone Host request tab labels fit or reveal a scrolling cue at the clipped edge', {skip: unavailable}, async t => {
   const {page}=await open(t,'android');
   await go(page,'request');
-  for (const width of [360,393]) {
-    await page.setViewportSize({width,height:width === 360 ? 740 : 844});
+  const cuts = new Set();
+  for (const width of [320,360,393]) {
+    await page.setViewportSize({width,height:width === 393 ? 844 : 740});
     for (const lang of ['en','ja']) {
       await page.evaluate(lang=>setLanguage(lang),lang);
       for (const mode of ['primary','search']) {
@@ -1718,22 +1717,25 @@ test('phone Host request tab labels fit or reveal a scrolling cue at the clipped
             const tab=end ? tabs.at(-1) : tabs[0], range=document.createRange();
             range.selectNodeContents(tab);
             const rect=n.getBoundingClientRect(),ink=range.getBoundingClientRect(),style=getComputedStyle(n);
-            return {overflow:n.scrollWidth-n.clientWidth,mask:style.maskImage,
+            return {before:rect.left-tabs[0].getBoundingClientRect().left,after:tabs.at(-1).getBoundingClientRect().right-rect.right,mask:style.maskImage,
               start:parseFloat(style.getPropertyValue('--tab-fade-start'))||0,end:parseFloat(style.getPropertyValue('--tab-fade-end'))||0,
               fits:ink.left>=rect.left-1 && ink.right<=rect.right+1,hit:tab.contains(document.elementFromPoint(ink.x+ink.width/2,ink.y+ink.height/2)),
               font:getComputedStyle(tab).fontSize,height:tab.getBoundingClientRect().height};
           },end);
 
           assert.ok(edges.fits && edges.hit && edges.height>=44 && edges.font==='16px', JSON.stringify(edges));
-          if (edges.overflow>1) {
-            assert.match(edges.mask,/linear-gradient/);
-            assert.ok((end ? edges.start : edges.end)>0 && (end ? edges.end : edges.start)===0);
-          }
+          // The row fades where it cuts a tab, and nowhere else once the tabs have slid in.
+          const cut=[edges.before>1,edges.after>1], at=[width,lang,mode,end,JSON.stringify(edges)].join(' ');
+          assert.deepEqual([edges.start>0,edges.end>0],cut,at);
+          assert.equal(cut[end ? 1 : 0],false,at);
+          assert.equal(edges.mask!=='none',cut.includes(true),at);
+          cuts.add(cut.join());
         }
       }
       await page.locator('[data-request-back]:visible').click();
     }
   }
+  assert.deepEqual([...cuts].sort(),['false,false','false,true','true,false']);
 });
 
 test('English phone current requester remains legible beside reachable queue actions', {skip:unavailable}, async t => {
@@ -1964,7 +1966,12 @@ test('Selected phone Request tab stays fully visible when labels or viewport dim
   const selected = page.locator('#android-request-random');
   const strip = page.locator('#android-request-tabs .request-subview-tabs');
   await page.evaluate(() => setLanguage('zh'));
+  // The selected block is still sliding when the labels and the width change.
+  await strip.evaluate(node => new MutationObserver(() => {
+    for (const block of node.querySelectorAll('.tab-motion-block')) for (const motion of block.getAnimations()) {motion.pause(); motion.currentTime = 200;}
+  }).observe(node, {childList: true}));
   await selected.click();
+  await strip.locator('.tab-motion-block').waitFor({state: 'attached'});
   async function measure() {
     await page.evaluate(async () => {
       await document.fonts.ready;
@@ -1991,11 +1998,28 @@ test('Selected phone Request tab stays fully visible when labels or viewport dim
     assert.ok(sample.left >= -1 && sample.right >= -1 && sample.textRight >= 0, JSON.stringify(sample));
     assert.ok(sample.hit && !sample.more, JSON.stringify(sample));
   }
+  assert.equal(await strip.locator('.tab-motion-block').count(), 1, 'both samples were taken during the slide');
+  await strip.evaluate(node => {for (const block of node.querySelectorAll('.tab-motion-block')) for (const motion of block.getAnimations()) motion.finish();});
   // Reading earlier tabs must survive an unrelated roster snapshot.
   await strip.evaluate(node => {node.scrollLeft = 0;});
   await host.api('/api/session-users/add', {name: 'Tab geometry observer'});
   await page.waitForFunction(() => state.data.session_users.includes('Tab geometry observer'));
   assert.equal(await strip.evaluate(node => node.scrollLeft), 0);
+  // An edge fades only where it cuts a tab, not for the few pixels of padding behind the last one.
+  const ends = async width => {
+    await page.setViewportSize({width, height: 740});
+    const both = [];
+    for (const left of [0, 9999]) {
+      await strip.evaluate((node, left) => {node.scrollLeft = left;}, left);
+      await measure();
+      both.push(await strip.evaluate(node => ({travel: node.scrollWidth - node.clientWidth, start: node.hasAttribute('data-scroll-start'), end: node.hasAttribute('data-scroll-end')})));
+    }
+    return both;
+  };
+  const [first, last] = await ends(320), {travel} = first;
+  assert.ok(travel > 8, `${travel}`);
+  assert.deepEqual([first, last], [{travel, start: false, end: true}, {travel, start: true, end: false}]);
+  assert.deepEqual(await ends(320 + travel - 3), Array(2).fill({travel: 3, start: false, end: false}));
 });
 
 

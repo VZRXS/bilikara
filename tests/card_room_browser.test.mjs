@@ -167,7 +167,7 @@ const HOST_DIALOGS = {
     '#player-fullscreen-remote-popover .remote-access-card', {insets: true}],
 };
 const REMOTE_DIALOGS = {
-  export: [modal('history-export-dialog'), '#history-export-dialog', {title: 'h2'}],
+  export: [modal('history-export-dialog') + `positionVisibleDialog(document.getElementById('history-export-dialog'));`, '#history-export-dialog', {title: 'h2'}],
   parts: [`openBindingSheet({}, ${parts});`, '#binding-sheet .binding-sheet-panel', {title: 'h2'}],
   folders: [`openGatchaFavlistSheet('1', ${folders});`, '#gatcha-favlist-sheet .binding-sheet-panel', {title: 'h2'}],
   'new order': [`openReorderConfirmSheet({itemId: 'a', targetIndex: 0, title: 'Song'});`, '#reorder-confirm-sheet .binding-sheet-panel', {title: 'h2'}],

@@ -32,7 +32,7 @@ const summary = range => ({ok: true, data: {scope: 'device', range, generated_at
   karaoke_king: [{rank: 1, singer: 'King', count: 7, distinct_songs: 5, favorite_song: {...SONG, count: 3}, share: 0.6}]}});
 const CARDS = ['intro', 'song', 'tag', 'night', 'king', 'summary'];
 
-async function open(t, kind, width, {reducedMotion = 'no-preference'} = {}) {
+async function open(t, kind, width, {reducedMotion = 'no-preference', height = 844} = {}) {
   const home = mkdtempSync(path.join(tmpdir(), 'bilikara-stats-swipe-'));
   let host, browser;
   t.after(async () => {
@@ -41,7 +41,7 @@ async function open(t, kind, width, {reducedMotion = 'no-preference'} = {}) {
   host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
   await host.api('/api/session-users/add', {name: 'Singer'});
   browser = await chromium.launch({headless: true});
-  const context = await browser.newContext({viewport: {width, height: 844}, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion});
+  const context = await browser.newContext({viewport: {width, height}, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion});
   if (kind === 'host') await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
   await context.addInitScript(() => localStorage.setItem('bilikara.update.automatic', 'false'));
   await context.route('**/*', route => new URL(route.request().url()).origin === host.base ? route.continue() : route.abort());
@@ -257,6 +257,46 @@ for (const kind of ['host', 'remote']) {
     await landed(page, 'intro');
   });
 }
+
+test('a landscape phone gives the statistics poster most of the screen', {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, 'remote', 667, {height: 375, reducedMotion: 'reduce'});
+  for (const [width, height, language] of [[667, 375, 'zh'], [667, 375, 'en'], [568, 320, 'ja'], [844, 390, 'en']]) {
+    await page.setViewportSize({width, height});
+    const fit = await page.evaluate(async language => {
+      await setLanguage(language); await document.fonts.ready;
+      for (let i = 0; i < 4; i += 1) await new Promise(requestAnimationFrame);
+      const rect = node => node.getBoundingClientRect(), panel = document.querySelector('#play-stats'), seg = rect(panel.querySelector('.seg')), close = rect(panel.querySelector('.icon-close'));
+      const lead = [...panel.querySelectorAll('.stats-title, .scope-chip, .stats-sub')].filter(node => node.closest('.stats-meta')?.clientWidth !== 1).map(rect);
+      // The source and the period are there whole, or not at all.
+      const meta = panel.querySelector('.stats-meta'), row = rect(meta), parts = meta.clientWidth === 1 ? [] : [meta.querySelector('.scope-chip span'), meta.querySelector('.stats-sub')];
+      const whole = parts.every(node => node.scrollWidth <= node.clientWidth + 1 || rect(node).top >= row.bottom);
+      return {whole, phone: panel.classList.contains('phone-mode'), poster: rect(panel.querySelector('.sc.is-active')).height / innerHeight,
+        clear: lead.every(box => box.right <= seg.left + 0.5) && seg.right <= close.left, level: Math.abs((seg.top + seg.bottom) / 2 - (close.top + close.bottom) / 2)};
+    }, language);
+    assert.ok(fit.whole && fit.phone && fit.poster >= 0.55 && fit.clear && fit.level <= 1, JSON.stringify({width, language, ...fit}));
+  }
+});
+
+for (const kind of ['host', 'remote']) test(`${kind}: the statistics title never runs under the range in a short window, and the first poster starts at its top`, {skip, timeout: 90000}, async t => {
+  const {page} = await open(t, kind, 360, {height: 400, reducedMotion: 'reduce'});
+  // Two split-screen windows, both sides of the one-line limit, and the narrowest landscape phone.
+  for (const [width, height] of [[360, 400], [393, 440], [559, 400], [560, 400], [568, 320]]) for (const language of ['zh', 'en', 'ja']) {
+    await page.setViewportSize({width, height});
+    const at = await page.evaluate(async language => {
+      await setLanguage(language); await document.fonts.ready;
+      for (let i = 0; i < 4; i += 1) await new Promise(requestAnimationFrame);
+      const panel = document.querySelector('#play-stats'), rect = node => { const {left, right, top, bottom} = node.getBoundingClientRect(); return {left, right, top, bottom}; };
+      const line = document.createRange(); line.selectNodeContents(panel.querySelector('.stats-title'));
+      const [title, seg, close, poster] = [line, ...['.seg', '.icon-close', '.sc.is-active'].map(name => panel.querySelector(name))].map(rect);
+      const apart = (a, b) => a.right <= b.left - 8 || a.bottom <= b.top;
+      return {phone: panel.classList.contains('phone-mode'), clear: apart(title, seg) && apart(title, close) && (seg.right <= close.left || close.bottom <= seg.top),
+        oneLine: title.bottom > seg.top, poster: (poster.bottom - poster.top) / innerHeight, inside: title.left >= 0 && seg.right <= innerWidth && poster.bottom <= innerHeight, title, seg, close,
+        // Taller than its card, a centred poster would put its first lines where no scroll reaches them.
+        lead: rect(panel.querySelector('.sc--intro .sc-eb')).top - rect(panel.querySelector('.sc--intro')).top};
+    }, language);
+    assert.ok(at.phone && at.clear && at.inside && at.lead >= 0 && at.oneLine === width >= 560 && at.poster >= 0.4, JSON.stringify({width, height, language, ...at}));
+  }
+});
 
 test('the six-card fixture renders the expected deck order', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, 'remote', 390);

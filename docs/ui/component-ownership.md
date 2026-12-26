@@ -29,6 +29,7 @@ owner. Client sheets add only the variants listed here.
 | Request tabs, rating and gacha scope tabs | `static/request-tabs.css` | Client rating drafts, eligibility and submission guards stay with the client dialogs. |
 | Grid gaps | `static/ui-surfaces.css` | Song and compact gaps with scoped desktop values. Client sheets only read the tokens. |
 | Song-grid columns | `static/styles.css` | The measured two-column admission alone allows the narrower minimum. |
+| List title and count | `static/media-list.js` (`fitListCount`), `static/ui-surfaces.css` | Measured on content, size and font changes, on every Host layout and the Remote. English and Japanese phone pages always have the count on the small line (`static/host-layout.css`). |
 | Song-card rows | `static/ui-surfaces.css` | Equal cover, title and metadata rows, also without an owner name. |
 | Page capacity, pager and scroll inset | `static/result-pagination.js`, `static/styles.css` | Native panels fit measured rows; Remote uses the fixed budgets of `documentPageSize`. The pager's parts look the same on the phone Host and the Remote. `static/remote.css` hides the outer arrows earlier than the Host. |
 | Gesture ownership | `static/result-pagination.js`, `static/subtab-swipe.js` | The pager owns every free place of a view while it shows cards (`data-has-cards`); without cards the resolver changes the tab. `host-subtab-swipe.js` and `remote.js` commit the route and name in `stage()` the page, its neighbor, both tabs and the box that clips them. |

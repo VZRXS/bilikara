@@ -341,7 +341,8 @@
       }
     }
     if (message) global.dispatchEvent(new CustomEvent("remote-connection-message", {
-      detail: { message, isError: state.connectionIsError, recovering: recoveryStartedAt !== null || autoRetryStopped },
+      detail: { message, isError: state.connectionIsError, recovering: recoveryStartedAt !== null || autoRetryStopped,
+        firstJoin: !hasBeenReady },
     }));
     if (state.connectButton) {
       const busy = state.connectButton.hasAttribute("aria-busy") && !state.connectionIsError;

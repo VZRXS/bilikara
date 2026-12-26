@@ -183,6 +183,11 @@
     },
   };
   let target = "", ticket = 0;
+  function heading(key) {
+    const title = byId("title");
+    title.dataset.i18n = key;
+    title.textContent = t(key);
+  }
   function message(key) {
     if (key) status.dataset.i18n = key;
     else delete status.dataset.i18n;
@@ -209,6 +214,7 @@
     scanner.stop();
     surface.hidden = true;
     confirm.hidden = warning.hidden = false;
+    heading("remoteMode.enter");
     delete status.dataset.i18n;
     status.textContent = code.kind === "public" ? new URL(target).origin : target;
     confirm.focus();
@@ -230,6 +236,7 @@
   button.addEventListener("click", () => {
     if (dialog.open) return;
     target = "";
+    heading("remoteMode.scan");
     surface.hidden = false;
     warning.hidden = confirm.hidden = force.hidden = true;
     riskConfirmed = false;
