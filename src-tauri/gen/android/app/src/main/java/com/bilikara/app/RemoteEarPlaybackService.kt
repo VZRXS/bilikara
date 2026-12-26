@@ -123,7 +123,7 @@ class RemoteEarPlaybackService : Service() {
     wakePolicy.update(page)
     val toggle = if (page.paused) PlaybackState.ACTION_PLAY else PlaybackState.ACTION_PAUSE
     session?.setPlaybackState(PlaybackState.Builder().setActions(toggle or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP)
-      .addCustomAction(STOP, getString(R.string.ear_stop), android.R.drawable.ic_media_pause)
+      .addCustomAction(STOP, getString(R.string.ear_stop), R.drawable.ic_stop)
       .setState(state, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (page.playing) 1f else 0f).build())
   }
 
@@ -137,7 +137,7 @@ class RemoteEarPlaybackService : Service() {
     if (ticket != null) {
       val stop = PendingIntent.getService(this, 0, Intent(this, RemoteEarPlaybackService::class.java)
         .setAction(STOP).setData(Uri.parse("bilikara-ear:/stop/$ticket")), PendingIntent.FLAG_IMMUTABLE)
-      builder.addAction(android.R.drawable.ic_media_pause, getString(R.string.ear_stop), stop)
+      builder.addAction(R.drawable.ic_stop, getString(R.string.ear_stop), stop)
         .setStyle(Notification.MediaStyle().setMediaSession(session!!.sessionToken).setShowActionsInCompactView(0))
     }
     return builder.build()

@@ -92,7 +92,7 @@ function syncRequestSubviewSelection() {}
 function restoreRequestScrollPosition() {}
 `, workspace_source), `
 `), body);
-completed = (await runNative(this.node, ["-e", script], process.env, 10 * 1000, root));
+completed = (await runNative(this.node, ["-"], process.env, 10 * 1000, root, "utf8", script));
 assert.deepEqual(completed.status, 0, completed.stderr);
 return JSON.parse(completed.stdout);
 },

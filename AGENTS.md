@@ -326,7 +326,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Closing by a press beside | `BilikaraExportGuard.bindBackdropDismiss` | `dialog_outside_browser` |
 | Toast and fonts | `.app-toast`, `--font-*` in `ui-surfaces.css` | `ui_toast_ownership`, `request_toast_browser` |
 | Columns, stage and phone picture | `data-host-columns`; `fitPersistentStage`, `fitPhoneStageFrame` in `app.js` | `desktop_tablet_layout_browser`, `shared_host_layout_browser` |
-| Phone pages, Web dock, native iOS dock | `host-layout.css`, `host-layout.js`, `ios-host.js` | `mobile_host_browser`, `android_phone_ui_browser` |
+| Phone pages, Web dock, native iOS dock | `host-layout.css`, `host-layout.js`, `ios-host.js` | `mobile_host_browser`, `android_phone_ui_browser`, `mobile_shell_browser` |
 | Scroll owners and gutters | `host-layout.css`, `result-pagination.css` | `scroll_contract_frontend`, `scroll_contract_browser` |
 | Request bars, grids, cards, page capacity | `request-tabs.css`, `--request-*`, `result-pagination.js` | `request_topslot_contract`, `source_pagination_browser`, `request_grid_contract_browser` |
 | Swipes between tabs and pages | `subtab-swipe.js`, `result-pagination.js` | `subtab_swipe`, `subtab_swipe_browser`, `source_pagination_browser` |
@@ -336,6 +336,7 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 | Volume, Remote playback sheet, restart | `volume-control.css`, `playback-sheet-gestures.js`, `playback-restart.js` | `remote_volume_steps_browser`, `playback_sheet_columns_browser`, `playback_restart_browser`† |
 | Playback after a late reply, a lost connection or the next song | `app.js`, `remote.js`, `playback-restart.js` | `playback_recovery_browser` |
 | Requests, queue, confirmations and ratings while a reply is on its way | `app.js`, `remote.js`, `export-guard.js` | `request_flow_browser` |
+| The page before its first snapshot | `first-paint.js`, `loadTranslations` | `first_paint_browser` |
 | Keyboard, screen reader, contrast themes | `app.js`, `remote.js`, `ui-surfaces.css` | `keyboard_focus_browser`, `mobile_focus_browser` |
 | Console, up-next screen, feedback cards | `host-desktop.css`, `presentation-renderer.js`, `presentation-feedback.js` | `desktop_run4_browser`, `cast_stage_browser`, `presentation_feedback` |
 
@@ -437,6 +438,9 @@ An action that waits for the network, the Host or a native call:
 
 - A late reply closes the question, menu or details it belongs to, never one opened since.
 - Opening a panel or switching a tab needs no busy state.
+- `static/first-paint.js` is the blocking head script of Host, Remote and the audience page: it applies the
+  saved theme and language before anything is painted and hides the Chinese markup until the catalog arrives.
+- Claim no state, such as signed out or no singers, before the first snapshot.
 - Keep the check of snapshot order. A new revision or timestamp alone must not repaint a workspace.
 - Live lists keep their nodes, open menus and pending actions when unchanged content arrives.
 - Paint progress at most once per second. Never delay final states or playback controls.

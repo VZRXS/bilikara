@@ -55,6 +55,16 @@ After Android reclaims the process, the launcher restores the Remote task; remov
 Recents makes the next launch open Host. A page that fails to load can be retried or scanned again.
 In an emulator scan the computer's LAN address, not `10.0.2.2`. Rotation keeps the WebView.
 
+What the App draws around the page (the strips and icons of the system bars, the return button, the
+error page and dialogs) uses the App's theme and language, not the phone's. A change made inside the
+bundled Remote reaches it through the `appearance` message, which carries only those two values. A
+native dialog calls `paintPanel` after it is shown, for the page's panel and action roles. The
+WebView diagnosis has no page to ask and follows the system's light or dark.
+
+The soft keyboard shortens the Remote page instead of covering it, also in a page that an older Host
+serves: dialogs, the playback sheet and the focused field stay above it. The Host page keeps its
+fixed dock and avoids the keyboard itself.
+
 ### Exports, photos and links
 
 The Remote WebView has no download path. A LAN Remote saves a history export through the

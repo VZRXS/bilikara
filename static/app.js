@@ -1520,6 +1520,7 @@ async function loadTranslations() {
   }
   state.translationsLoaded = true;
   applyStaticI18n();
+  globalThis.BilikaraFirstPaint?.ready();
   announceStaticI18n();
   renderLanguageSwitch();
   if (languageLoadFailed) setAppMessage(t("settings.languageLoadFailed"), true);
@@ -5288,7 +5289,7 @@ function renderHostWorkspaceSelection({ measureNarrowLayout = true } = {}) {
       button.removeAttribute?.("aria-expanded");
     }
     button.tabIndex = workspace === focusedWorkspace ? 0 : -1;
-    button.classList.toggle("needs-attention", workspace === "users" && !sessionUsersAvailable);
+    button.classList.toggle("needs-attention", workspace === "users" && Boolean(state.data) && !sessionUsersAvailable);
   });
   elements.hostWorkspacePanels?.forEach((panel) => {
     const workspace = normalizeHostWorkspaceName(panel.dataset.hostWorkspacePanel, "");
@@ -5958,7 +5959,8 @@ function closeOrdinaryPopoverForEscape() {
   }
   if (state.playerFullscreenRemotePinned) {
     const origin = stageInviteMenu === elements.playerFullscreenRemotePopover && visiblePhoneAccessControl(elements.stageInviteRemoteButton)
-      ? elements.stageInviteRemoteButton : elements.playerFullscreenButton;
+      ? elements.stageInviteRemoteButton
+      : [elements.androidFullscreenRemoteButton, elements.playerFullscreenButton].find(visiblePhoneAccessControl);
     setPlayerFullscreenRemotePinned(false);
     origin?.focus({ preventScroll: true });
     return true;
@@ -6720,6 +6722,7 @@ function initializeHostShell() {
   renderHostWorkspaceSelection();
   renderGatchaWorkspace();
   initializeWindowChrome();
+  renderPlayerFullscreenButton();
   initializePersistentStageFitting();
   if (typeof syncRequestSubviewSelection === "function") {
     syncRequestSubviewSelection();
@@ -26466,6 +26469,12 @@ document.addEventListener("click", (event) => {
 
   if (!event.target.closest(".cache-advanced-info-button, .cache-advanced-tooltip")) {
     closeCacheAdvancedInfo();
+  }
+
+  // A tap lands on the backdrop; the keyboard and the native iOS dock do not.
+  const path = event.composedPath();
+  if (state.audioVariantBarExpanded && !path.includes(elements.audioVariantAnchor) && !path.includes(elements.audioVariantPopover)) {
+    setAudioVariantPopoverOpen(false);
   }
 
   const clickedInsideRemoteQr = Boolean(event.target.closest("#remote-mini-control"));

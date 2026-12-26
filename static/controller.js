@@ -162,7 +162,8 @@
     } catch {
       state.translationCatalog = {};
     }
-    applyLanguage(preferredLanguage());
+    applyLanguage(globalThis.BilikaraFirstPaint?.language || preferredLanguage());
+    globalThis.BilikaraFirstPaint?.ready();
   }
 
   function normalizedHttpUrl(value) {

@@ -14,6 +14,10 @@
   --queue-ready-border-color: rgba(43, 123, 96, 0.4);
   --queue-ready-shadow: 0 0 0 3px rgba(43, 123, 96, 0.07);
 }
+/* The markup is Chinese. Until the saved language is read (first-paint.js),
+   its words stay unpainted; surfaces and icons already show. */
+:root[data-awaiting-language] body { -webkit-text-fill-color: transparent; }
+:root[data-awaiting-language] :is(.remote-brand-wordmark, .host-brand h1) { -webkit-text-fill-color: currentColor; }
 /* Text styles (AGENTS.md §5.3). A rule names a style, never a number: the size
    and the line height of one style belong together, in whole pixels. Text of
    one line in a control of fixed height names the size only, and the control

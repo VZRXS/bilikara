@@ -165,6 +165,9 @@ assert.ok(contains(".setInsets(handled, Insets.NONE)", source));
 assert.ok(contains("ViewCompat.requestApplyInsets(content)", source));
 assert.ok(contains("publishKeyboard(view, keyboard)", source));
 assert.ok(contains("bilikara:ime", source));
+// Remote documents have no dock contract: the keyboard shortens their viewport.
+assert.match(source, /if \(resizeForKeyboard\) \{\s*view\.setPadding\(safe\.left, safe\.top, safe\.right, safe\.bottom \+ keyboard\)\s*\} else \{/);
+assert.ok(contains("HostWindowInsets.install(frame, resizeForKeyboard = true)", readFileSync(path.join(TAURI, "gen/android/app/src/main/java/com/bilikara/app/RemoteModeActivity.kt"), "utf8")));
 },
 async test_bootstrap_page_reports_native_success_failure_and_wrong_schema() {
 let node, program, result;

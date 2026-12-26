@@ -754,7 +754,11 @@
   });
   window.addEventListener("bilikara:ios-dock-select", event => {
     const button = dock.querySelectorAll("[data-android-page]")[event.detail?.index];
-    if (root.dataset.hostPlatform === "ios" && portrait && button && !dock.hidden) navigate(button.dataset.androidPage);
+    if (root.dataset.hostPlatform !== "ios" || !portrait || !button || dock.hidden) return;
+    // A tap on the native bar never reaches this page: repeat it on the Web
+    // button, so whatever closes on an outside tap closes here as well.
+    button.dispatchEvent(new PointerEvent("pointerdown", {bubbles: true}));
+    button.click();
   });
   dock.addEventListener("click", (event) => {
     const button = event.target.closest("[data-android-page]");

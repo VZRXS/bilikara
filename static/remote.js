@@ -874,6 +874,7 @@ async function loadTranslations(again = false) {
   // Without the words the markup keeps its own until the file arrives.
   if (loaded) applyStaticI18n();
   else setTimeout(() => { void loadTranslations(true); }, 5000);
+  globalThis.BilikaraFirstPaint?.ready();
   renderLanguageSwitch();
   if (loaded && again) {
     invalidateLanguageSensitiveRenderCache();
@@ -6107,7 +6108,8 @@ function renderGatchaCover(candidate) {
 function renderGatchaView() {
   const loggedIn = gatchaLoggedIn();
   const notice = document.getElementById("gatcha-login-notice");
-  if (notice) notice.hidden = loggedIn;
+  // Before the first snapshot nobody knows whether the Host is signed in.
+  if (notice) notice.hidden = loggedIn || !state.data;
   const hasCandidate = Boolean(state.gatchaCandidate);
   if (elements.gatchaCandidateTitle && state.gatchaCandidate?.title) {
     elements.gatchaCandidateTitle.textContent = state.gatchaCandidate.title;

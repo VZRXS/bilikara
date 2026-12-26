@@ -2,7 +2,7 @@
 // remote.html itself and inserts remote-builtin.js before remote.js; this test
 // applies the same document change (RemoteBuiltin.document) at the route layer.
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test, {before} from 'node:test';
@@ -124,6 +124,36 @@ test('the bundled page runs on a current Host without falling back and follows t
   assert.equal(reply.action.body.code, 'remote_feature_unavailable');
   assert.equal(reply.action.body.error, await page.evaluate(() => t('remote.featureUnavailable')));
   assert.notEqual(reply.action.body.error, 'remote.featureUnavailable');
+  assert.deepEqual(await fallbacks(page), []);
+  // The App's own strips, error page and dialogs learn a theme or language
+  // chosen inside the Remote, and its primary button uses the page's pair.
+  const kotlin = readFileSync(path.join(root,
+    'src-tauri/gen/android/app/src/main/java/com/bilikara/app/RemoteBuiltin.kt'), 'utf8');
+  const native = (name, theme) => {
+    const body = kotlin.slice(kotlin.indexOf(`fun ${name}(theme`)).split(/\n\n|\n  fun /)[0];
+    const own = body.match(new RegExp(`"${theme}"(?: ->|\\)) 0xFF([0-9A-F]{6})`));
+    return (own || body.match(/else(?: ->)? 0xFF([0-9A-F]{6})/))[1].toLowerCase();
+  };
+  for (const [theme, language] of [['light', 'zh'], ['blue', 'en'], ['dark', 'ja']]) {
+    await page.evaluate(([theme, language]) => {
+      document.querySelector(`#theme-switch button[data-theme="${theme}"]`).click();
+      document.querySelector(`#language-switch button[data-language="${language}"]`).click();
+    }, [theme, language]);
+    await page.waitForFunction(value => JSON.stringify(modeMessages.filter(m => m.action === 'appearance').at(-1)) === value,
+      JSON.stringify({action: 'appearance', theme, language}), {timeout: 5000});
+    const pair = await page.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.cssText = 'background:var(--primary-action-bg);color:var(--primary-action-color)';
+      const hex = value => value.match(/\d+/g).slice(0, 3).map(part => Number(part).toString(16).padStart(2, '0')).join('');
+      const style = getComputedStyle(probe), result = [hex(style.backgroundColor), hex(style.color)];
+      probe.remove();
+      return result;
+    });
+    assert.deepEqual([native('primary', theme), native('onPrimary', theme)], pair, theme);
+  }
+  // Only the bundled document speaks for the App; a peer's own page keeps its hands off.
+  assert.match(readFileSync(path.join(root, 'src-tauri/gen/android/app/src/main/java/com/bilikara/app/RemoteModeActivity.kt'), 'utf8'),
+    /onAppearance = \{ nextTheme, nextLanguage ->\s+(?:\/\/.*\s+)?if \(page === view && !exiting && builtin && documentGate\.bundled &&/);
   assert.deepEqual(await fallbacks(page), []);
 });
 
