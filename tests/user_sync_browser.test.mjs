@@ -2019,7 +2019,7 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
         assert.deepEqual(await heard(), [], 'the same state is not said again');
         gone(); const sent = requests.length;
         await tell('removed');
-        const shownAt = Date.now();
+        const shownAt = performance.now();
         await page.waitForFunction(() => document.querySelectorAll('#user-sync-list .user-sync-row').length === 2);
         assert.equal(await feedback.textContent(), zh('checkedGone', name));
         assert.equal(await check.isVisible(), false);
@@ -2027,7 +2027,7 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
         await page.waitForTimeout(3000);
         for (let i = 0; i < 3; i++) await tell('removed');
         await page.waitForFunction(() => !document.querySelector('#user-sync-feedback').textContent);
-        const lasted = Date.now() - shownAt;
+        const lasted = Math.round(performance.now() - shownAt);
         assert.ok(lasted > 5000 && lasted < 8500, `shown for ${lasted}ms`);
         await tell('removed');
         assert.deepEqual(await heard(), [zh('checkedGone', name), '']);

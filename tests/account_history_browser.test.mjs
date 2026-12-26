@@ -43,7 +43,7 @@ async function open(t, role, viewport, {phone = false} = {}) {
     try { await browser?.close(); }
     finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true}); } }
     // Whatever was answered, closed or changed: no two questions within a second.
-    // They are timed where they arrive, hence the tenth.
+    // They are timed where they arrive, hence the tenth, by a clock that never jumps.
     const gaps = asked.slice(1).map((a, i) => a.at - asked[i].at);
     assert.ok(gaps.every(gap => gap >= 900), `questions too close: ${gaps}`);
   });
@@ -61,7 +61,7 @@ async function open(t, role, viewport, {phone = false} = {}) {
     if (url.origin !== host.base || url.pathname === '/api/events') return hold.image?.(url) ? route.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"/>'}) : route.abort();
     if (url.pathname === display.path) {
       const body = route.request().postDataJSON(), {access_revision, account_revision} = body;
-      asked.push({...body, at: Date.now(), method: route.request().method()});
+      asked.push({...body, at: performance.now(), method: route.request().method()});
       const reply = await hold.names?.(body, asked.length) ?? {};
       if (reply.status) return route.fulfill({status: reply.status, json: {ok: false, error: 'fixture', code: reply.code}}).catch(() => {});
       return route.fulfill({json: {ok: true, data: {access_revision, account_revision, songs: [], pending: [], retry_after_ms: 0, ...reply}}}).catch(() => {});
