@@ -61,7 +61,8 @@ val prepareMedia = tasks.register("prepareBilikaraMedia") {
         }
     }
 }
+// Lint reads the assets too, but only in a release build.
 tasks.matching { it.name.startsWith("merge") &&
-    (it.name.endsWith("JniLibFolders") || it.name.endsWith("Assets")) }.configureEach {
+    (it.name.endsWith("JniLibFolders") || it.name.endsWith("Assets")) || it.name.contains("lint", ignoreCase = true) }.configureEach {
     dependsOn(prepareMedia)
 }

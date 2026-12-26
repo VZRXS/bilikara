@@ -357,9 +357,10 @@ pub(crate) enum UiLanguage {
     Ja,
 }
 
-/// Where a release build syncs. `user_sync/service.rs` names it too.
+/// The service of every build, because test packages of the phones are debug builds. `user_sync/service.rs`
+/// names it too. Tests of a whole Host turn it off with an empty `BILIKARA_USER_SYNC_URL`.
 pub(super) const RELEASE_USER_SYNC_BASE_URL: &str = "https://sync.kevinx96.icu";
-pub(super) const DEFAULT_USER_SYNC_BASE_URL: &str = if cfg!(any(debug_assertions, test)) {
+pub(super) const DEFAULT_USER_SYNC_BASE_URL: &str = if cfg!(test) {
     ""
 } else {
     RELEASE_USER_SYNC_BASE_URL

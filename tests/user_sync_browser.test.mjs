@@ -49,6 +49,23 @@ async function checkSuppressionRow(page, prompt) {
   }
 }
 
+// Without an account nothing is sent, so the real address can stand here.
+test('every Host knows the sync service without a setting, debug builds too, and an empty address turns it off', {timeout: 60000}, async t => {
+  for (const phone of [false, true]) for (const off of [false, true]) {
+    const home = await mkdtemp(path.join(tmpdir(), 'user-sync-address-')), data = path.join(home, 'data');
+    t.after(() => rm(home, {recursive: true, force: true})); await mkdir(data);
+    const env = isolatedEnvironment(home);
+    assert.equal(env.BILIKARA_USER_SYNC_URL, '', 'the tests of a whole Host never use the real service');
+    if (!off) delete env.BILIKARA_USER_SYNC_URL;
+    const host = await RunningHost.start(phone ? android : desktop, home, phone ? [data, path.join(root, 'static')] :
+      ['--headless', '--port', '0', '--data-dir', data, '--static-dir', path.join(root, 'static')], env, phone);
+    try {
+      const {status, enabled} = (await host.api('/api/state')).user_sync;
+      assert.deepEqual([status, enabled], [off ? 'unconfigured' : 'signedOut', false], JSON.stringify({phone, off}));
+    } finally { await host.close(); }
+  }
+});
+
 test('desktop and Android share private sync settings, singer selection and management', {
   timeout:120000
 },async t=>{
@@ -452,13 +469,15 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
       profiles:status === 'ready' || busy() ? people.map(({id, ...person}) => ({handle:handle({id}), ...(flags.bare ? {} : {ref:`ref-${run}-${id}`}), profile_rev:'rev-' + id, legacy_rename:null, ...person,
         deletion:going.includes(id) ? going[0] === id ? 'running' : 'waiting' : null, ...(flags.unread ? {plays:null} : {})})) : []}, stats_v2_full:Boolean(flags.full)})};
     const busy = () => status === 'deleting' || status === 'blocked';
-    const publish = (change = {}) => page.evaluate(([capability, change]) => {
+    const publish = (change = {}, epoch = null) => page.evaluate(([capability, change, epoch]) => {
+      // One snapshot brings all of it: another run never comes in two parts.
+      if (epoch) state.data.state_epoch = epoch;
       state.data.capabilities = {...state.data.capabilities, stats_v2:capability};
       Object.assign(syncMeta, change);
       state.data.user_sync = {...syncMeta};
       // A state that redraws nothing reaches the page this way alone.
       BilikaraUserSync.followStats();
-    }, [{session:true, account:status === 'ready', access_revision:String(access), session_revision:'s', ...(status === 'ready' ? {account_revision:'a' + account} : {})}, {stats_v2_status:status, ...change}]);
+    }, [{session:true, account:status === 'ready', access_revision:String(access), session_revision:'s', ...(status === 'ready' ? {account_revision:'a' + account} : {})}, {stats_v2_status:status, ...change}, epoch]);
     const reset = async () => {
       if (await dialog.isVisible()) await close();
       access = 1; account = 1; run = 1; status = 'ready'; flags = {}; going = []; seed(); generation++; requests.length = 0; replies.length = 0;
@@ -697,7 +716,7 @@ for (const [engine, type, platform, width, height] of [[chromium, 'desktop', 128
       await start(); await publish(); await settled(); status = 'ready'; access = 900; run = 2;
       await page.evaluate(() => { state.data.user_sync = {...syncMeta, stats_v2_status:'ready'}; BilikaraUserSync.followStats(); }); await settled();
       assert.equal(await message.textContent(), '');
-      await publish(); await page.evaluate(() => { state.data.state_epoch = 'another'; BilikaraUserSync.sync(); });
+      await publish({}, 'another'); await page.evaluate(() => BilikaraUserSync.sync());
       await unknown();
       await inspect(message, language => say(language, 'eraseUnknown'));
       // Another account.

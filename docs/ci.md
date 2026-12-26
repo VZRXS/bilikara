@@ -106,7 +106,8 @@ A manual Bundle is independent of CI, builds all six packages by default and nev
 The Android job also uploads the libav source kit, the corresponding source of the libraries in the
 APK; the APK binds it by file name and SHA-256. **ios_adhoc** adds a signed IPA for registered
 devices, see [iOS Host](ios-host.md#optional-ad-hoc-distribution). The unsigned IPA is always built
-and normally needs signing before it can be installed.
+and normally needs signing before it can be installed. Releases publish this same IPA, so it is a release
+build in every Bundle; an APK is one only on a release tag.
 
 Release accepts tags `vMAJOR.MINOR.PATCH` and `vMAJOR.MINOR.PATCH-preview.N`. It requires exactly
 the six packages and the Android source kit from the same run and commit, verifies them, adds
@@ -192,6 +193,15 @@ prove that two trees match.
 
 The end of Settings shows the first seven characters of the source commit; the diagnostic report has
 the full SHA and its origin, `declared` or `checkout`.
+
+## Test packages
+
+**A Bundle of a branch is built like a release**: the same build types, optimization, shrinking and defaults on all
+six platforms. Whoever tests it learns what the release will do. Only what lets both stand beside each other differs:
+the package name, the key and the version name of the Android APK, and the missing signature of the iOS IPA.
+
+The two inputs below break that on purpose, to look at one unconfirmed path. Never hand out such a package as a test
+of the release, and never leave a switch on in one of the two only.
 
 ## GPU cast test builds
 

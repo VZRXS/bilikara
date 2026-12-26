@@ -348,7 +348,8 @@ mod tests {
                 _ => None,
             })
             .expect("this native listener test requires an assigned non-loopback IPv4 interface");
-        let listeners = bind_listeners(address, 0).unwrap();
+        // As a start does: a port that is free here can be taken on loopback.
+        let (listeners, _) = select_port(address, 0, None).unwrap();
         assert_eq!(listeners.len(), 2);
         assert_eq!(listeners[0].local_addr().unwrap().ip(), address);
         assert_eq!(

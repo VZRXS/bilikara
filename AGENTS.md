@@ -193,7 +193,8 @@ commands. Read it before changing casting.
   (`BmFrame` in the companion). A new hardware path adds a storage kind with its
   owner, readable and reusable rules and counts its explicit copies in `counters.copies`.
 - The companion's GPU path (`media-libav/composite_gpu.h`) is off unless `BILIKARA_CAST_GPU` or a
-  test build asks for it. **Never enable the default in a release build.** Rust passes the choice; C
+  test build asks for it. **Never enable the default in a release build**, nor in a package that is
+  to show what a release does. Rust passes the choice; C
   never reads the environment. A platform adds one backend file behind that header.
   `rust/src/composite_ladder.rs` alone decides which level replaces a failed part, and an output
   never goes back up. An output texture stays referenced until its packet is out.
@@ -1095,6 +1096,8 @@ recipe, packaging, a cache, a workflow or a test that starts Windows tools. In s
   into an accepted one, and never strip a path prefix to repair a tool call.
 - Never clean an installation, a real `runtime/`, unrelated artifacts, the checkout or a whole Cargo
   target tree.
+- A Bundle of a branch is compiled and configured like a release ([test packages](docs/ci.md#test-packages)); only
+  the id, key and version name of the APK differ. Never add a debug build or a switch for testers.
 - Packages contain no user data, Python payload or private test program, and keep their license,
   source and rebuild materials. Change nothing in a macOS bundle after its final seal.
 - Media and tool pins change only by a validated update; product preparation never fetches an

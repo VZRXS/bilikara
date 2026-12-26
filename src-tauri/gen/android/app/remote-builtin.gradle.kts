@@ -57,6 +57,9 @@ val prepareRemoteBuiltin = tasks.register("prepareBilikaraRemoteBuiltin") {
 extensions.configure<ApplicationExtension> {
     sourceSets.getByName("main").assets.srcDir(remoteBuiltinAssets)
 }
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+// Lint reads the assets too, but only in a release build.
+tasks.matching {
+    it.name.startsWith("merge") && it.name.endsWith("Assets") || it.name.contains("lint", ignoreCase = true)
+}.configureEach {
     dependsOn(prepareRemoteBuiltin)
 }

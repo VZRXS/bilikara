@@ -322,12 +322,14 @@ test('a paused disconnect the page only sees in its final snapshot still remount
   // changes); it next sees only the final local one.
   await page.context().setOffline(true);
   await host.api('/api/cast/disconnect', {});
-  const drained = await waitFor(async () => {
+  // The replaced operation drains first and hands back too. For a moment the
+  // session then looks idle although the disconnect itself has not drained: the
+  // handback the page finally sees belongs to that last operation.
+  await waitFor(async () => {
     const s = await host.api('/api/state');
-    return s.media_output.target === 'local' && !s.cast.owns_playback && s.cast.resume && s.cast.phase === 'idle' && !s.cast.busy && s;
-  }, 'the disconnect has drained', 20000);
-  // The handback the page finally sees belongs to the last (disconnect) operation.
-  assert.equal(drained.cast.resume.operation_id, drained.cast.operation_id);
+    return s.media_output.target === 'local' && !s.cast.owns_playback && s.cast.phase === 'idle' && !s.cast.busy
+      && s.cast.resume?.operation_id === s.cast.operation_id;
+  }, 'the disconnect has drained and handed back itself', 20000);
   await page.context().setOffline(false);
   await remountedAfterHandback(host, page, 'final snapshot only');
   await page.waitForTimeout(6000);

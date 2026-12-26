@@ -1129,7 +1129,8 @@ impl Receiver {
                                                     let mut state = shared.lock().unwrap();
                                                     state.bytes += n as u64;
                                                     if let Some(ts) = &mut state.captured_ts {
-                                                        assert!(ts.len() + n <= 16 * 1024 * 1024);
+                                                        // The stand-in's memory, not a rate: a stream has 10 Mbit/s.
+                                                        assert!(ts.len() + n <= 32 * 1024 * 1024);
                                                         ts.extend_from_slice(&data[..n]);
                                                     }
                                                     if std::mem::take(&mut state.cut_pull) {
@@ -4049,20 +4050,28 @@ fn scan_authorization_rows_survive_preparation_and_failure_and_merge_after_pairi
     host.post("/api/cast/disconnect", json!({})).unwrap();
     let idle = host.wait(|s| s["cast"]["phase"] == "idle" && s["cast"]["busy"] == false);
     assert_eq!(keys(&idle), ["gated-other"]);
-    let report = api::dispatch(
-        &host.context,
-        &host.identity,
-        true,
-        &Method::GET,
-        "/api/cast/report",
-        "",
-        json!({}),
-    )
-    .unwrap();
-    let ends = report["diagnostics"]["cast"]["previous_sessions"]
-        .as_array()
+    // The report closes a session after the snapshot already says idle.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ends = loop {
+        let report = api::dispatch(
+            &host.context,
+            &host.identity,
+            true,
+            &Method::GET,
+            "/api/cast/report",
+            "",
+            json!({}),
+        )
         .unwrap();
-    assert_eq!(ends.last().unwrap()["end_mechanism"], "user");
+        let ends = report["diagnostics"]["cast"]["previous_sessions"].clone();
+        if ends.as_array().unwrap().len() > 1 || Instant::now() >= deadline {
+            break ends;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let ends = ends.as_array().unwrap();
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[1]["end_mechanism"], "user");
     let receiver = receiver.state.lock().unwrap();
     assert!(
         receiver

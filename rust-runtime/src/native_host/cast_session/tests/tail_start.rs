@@ -334,7 +334,18 @@ fn a_reconnect_near_the_end() {
     // The Seek after the reconnect is not followed. The file begins at most two
     // seconds before its target, so the receiver just plays these as well.
     let song = Song::new("file", false);
-    song.play_until(4.0);
+    // The receiver tells whole seconds and a file begins at an even one, where
+    // nothing would be left to seek. So it is lost once it told the 25th twice.
+    song.play_until(4.5);
+    let asked = |tv: &mut ReceiverState| {
+        tv.media.as_mut().unwrap().position = END - 4.5;
+        tv.actions
+            .iter()
+            .filter(|a| *a == "GetPositionInfo")
+            .count()
+    };
+    let before = song.tv(asked);
+    song.until(10.0, |_| song.tv(asked) >= before + 2);
     song.tv(|tv| tv.offline = true);
     song.until(30.0, |s| !s["cast"]["auto_reconnect"].is_null());
     song.tv(|tv| {

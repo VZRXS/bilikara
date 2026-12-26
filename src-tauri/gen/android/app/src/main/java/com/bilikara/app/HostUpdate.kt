@@ -39,7 +39,7 @@ internal class HostUpdate(private val activity: AppCompatActivity) {
       reply(result?.let { JSONObject().put("result", it) }, error)
       waiting.toList().also { waiting.clear() }.forEach { it(last) }
     }
-    if (BuildConfig.DEBUG || !Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
+    if (testPackage || !Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
       complete(null, "当前测试签名或设备架构不支持正式包覆盖更新，请使用对应的测试 APK"); return
     }
     val bytes = input.optLong("bytes")
@@ -109,6 +109,8 @@ internal class HostUpdate(private val activity: AppCompatActivity) {
   }
 
   companion object {
+    /** Under its own id and key: a release cannot replace it. */
+    val testPackage = BuildConfig.DEBUG || BuildConfig.APPLICATION_ID != "com.bilikara.app"
     const val MAX_BYTES = 256L * 1024 * 1024
     /** All sources: a slow network may take its time, silence ends a source after 30 s.
      * The page waits five minutes longer (installUpdate in android-platform.js) and

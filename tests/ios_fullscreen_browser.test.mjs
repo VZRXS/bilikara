@@ -45,6 +45,10 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
         } else if (request.action === 'native-media') {
           // The shell answers every native-media request; this is its reply without a native stage.
           queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:true,data:{accepted:false,code:'native-unavailable',retirement_pending:false}}));
+        } else if (request.action === 'background-playback') {
+          // Sent whenever what plays changes, also between two presses. Without
+          // the shell's answer it would time out and be cancelled.
+          queueMicrotask(() => BilikaraIosPlatform._receive({...request,ok:true,data:{}}));
         } else if (request.id > 0) iosNativeRequests.push(request);
       }}}};
       // Prove the in-app path works when arbitrary-container fullscreen is absent.
@@ -124,7 +128,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
         window.systemControlObserver = true;
         for (const type of ['play','pause','seeking','seeked']) document.addEventListener(type, event => {
           if (event.target !== state.hostPlaybackSession?.video || systemControlEvents.length >= 128) return;
-          systemControlEvents.push({type,paused:event.target.paused,marker:event.target.dataset.bilikaraInternalPause,
+          systemControlEvents.push({type,at:performance.now(),paused:event.target.paused,marker:event.target.dataset.bilikaraInternalPause,
             seekPending:state.hostPlaybackSession.seekResumePending,seeking:event.target.seeking,
             phase:state.hostPlaybackSession.phase,intent:state.localShouldBePlaying});
         },true);
@@ -132,7 +136,7 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
       const before = await page.evaluate(() => iosNativeRequests.length);
       await button.click();
       await page.evaluate(() => elements.playerFullscreenButton.click());
-      assert.equal(await page.evaluate(() => iosNativeRequests.length), before + 1);
+      assert.deepEqual(await page.evaluate(before => iosNativeRequests.slice(before).map(request => request.action), before), ['set-player-fullscreen'], 'two presses ask once');
       assert.equal(await button.isDisabled(), true);
       await respond();
       await page.waitForFunction(() => isPlayerPanelFullscreen());
@@ -180,6 +184,9 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS immersive fu
       await page.waitForFunction(before => {
         if(window.nativePlayError)throw Error(window.nativePlayError);
         const session=state.hostPlaybackSession;
+        // The app corrects sound against picture right after a start or a seek. A press
+        // in the very moment of such a hold cannot be told from it.
+        if(performance.now()-(systemControlEvents.at(-1)?.at??0)<400)return false;
         if(session.phase !== 'playing' || session.video.paused || session.video.seeking || session.seekSettling || session.seekResumePending || state.localVideoHeldForAudio) return false;
         if(session.video.currentTime <= before.time+.1 || (session.video.getVideoPlaybackQuality?.().totalVideoFrames ?? session.video.webkitDecodedFrameCount ?? 0) <= before.frames+1)return false;
         session.video.pause(); return true;

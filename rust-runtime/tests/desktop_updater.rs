@@ -260,8 +260,16 @@ fn replace_and_report(handshake: bool, special_path: bool) {
                 .unwrap(),
         );
     }
-    owner.wait().unwrap();
     let result = plan.reports.join("last-result.txt");
+    loop {
+        // In this order: a result seen before an owner that still runs came too early.
+        let finished = result.is_file();
+        if owner.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(!finished, "it waited for the owner");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     while !result.is_file() {
         assert!(
             started.elapsed() < Duration::from_secs(60),
@@ -290,10 +298,6 @@ fn replace_and_report(handshake: bool, special_path: bool) {
     assert_eq!(
         marker,
         "operation=update-bin\nresult=installed\nrelaunch=failed\n"
-    );
-    assert!(
-        started.elapsed() >= Duration::from_millis(1500),
-        "it waited for the owner"
     );
     assert_eq!(
         fs::read_to_string(destination.join("new-only.txt")).unwrap(),

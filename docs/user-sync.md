@@ -8,7 +8,7 @@ Host 登录 B 站账号后，可以把点歌者名称、演唱记录、收藏夹
 
 ## 服务地址
 
-在数据目录的 `native-preferences.json` 顶层设置 `user_sync_base_url`，保留其他设置。正式构建默认为 `https://sync.kevinx96.icu`，调试构建默认留空。空字符串停用同步，设置页显示「未配置」。桌面和调试构建可用 `BILIKARA_USER_SYNC_URL` 覆盖。只接受没有路径的 HTTPS 地址，调试构建另可使用回环 HTTP 地址。更改后重启 Host。
+在数据目录的 `native-preferences.json` 顶层设置 `user_sync_base_url`，保留其他设置。所有构建都默认为 `https://sync.kevinx96.icu`，手机测试包是调试构建，也一样。空字符串停用同步，设置页显示「未配置」。桌面和调试构建可用 `BILIKARA_USER_SYNC_URL` 覆盖，开发或测试时设为空就不会连到真实服务；`tests/native_host_support.mjs` 的隔离环境已这样设置。只接受没有路径的 HTTPS 地址，调试构建另可使用回环 HTTP 地址。更改后重启 Host。
 
 ## 升级到新统计
 

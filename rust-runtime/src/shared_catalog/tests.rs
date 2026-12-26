@@ -1,12 +1,19 @@
 use super::*;
 use std::sync::{
-    Mutex,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
 
-// Only this suite touches catalog cache state; other tests use pure normalization.
-static CACHE_TEST: Mutex<()> = Mutex::new(());
+/// The catalog lives in the one AppState of the process, which the tests of the
+/// Host replace and put back: whoever counts on its content has to wait for them too.
+#[cfg(feature = "native-host")]
+use crate::app_state::native_session::GLOBAL_APP_TEST_LOCK as CACHE_TEST;
+#[cfg(not(feature = "native-host"))]
+static CACHE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    CACHE_TEST.lock().unwrap_or_else(|p| p.into_inner())
+}
 fn request(query: &str) -> CatalogRequest {
     CatalogRequest {
         base_url: "http://127.0.0.1:1".into(),
@@ -35,7 +42,7 @@ fn clear() {
 
 #[test]
 fn primary_success_empty_cache_expiry_backoff_and_authorization() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     clear();
     let r = request("q=fixture");
     let count = AtomicUsize::new(0);
@@ -127,7 +134,7 @@ fn eligibility_is_explicit_and_never_used_for_mutations() {
 
 #[test]
 fn bounded_concurrency_releases_lock_and_invalidated_inflight_data_cannot_return() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     clear();
     let (started, observed) = mpsc::channel();
     let (release, ready) = mpsc::channel();
@@ -171,7 +178,7 @@ fn bounded_concurrency_releases_lock_and_invalidated_inflight_data_cannot_return
 
 #[test]
 fn distinct_catalog_reads_wait_and_identical_reads_share_the_result() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     clear();
     let calls = AtomicUsize::new(0);
     let active = AtomicUsize::new(0);
@@ -283,7 +290,7 @@ fn sheets_csv_contract_quotes_unicode_duplicates_missing_fields_and_malformed_in
 }
 #[test]
 fn fallback_only_for_eligible_search_and_reuses_snapshot_across_keywords() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     clear();
     let r = sheets_request("q=日本語");
     let downloads = AtomicUsize::new(0);
@@ -362,7 +369,7 @@ fn fallback_only_for_eligible_search_and_reuses_snapshot_across_keywords() {
 }
 #[test]
 fn sheets_expiry_refresh_failure_backoff_and_known_removal_exclusions() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     clear();
     let r = sheets_request("q=歌曲");
     let outage = |_: &CloudflareServiceRequest| Err(raw_error(503));
@@ -407,7 +414,7 @@ fn sheets_expiry_refresh_failure_backoff_and_known_removal_exclusions() {
 }
 #[test]
 fn sheets_concurrent_refresh_is_bounded_and_invalidation_rejects_old_snapshot() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     clear();
     let (started, observed) = mpsc::channel();
     let (release, ready) = mpsc::channel();
@@ -450,7 +457,7 @@ fn sheets_concurrent_refresh_is_bounded_and_invalidation_rejects_old_snapshot() 
 
 #[test]
 fn approve_review_refresh_is_optional_and_defaults_to_snapshot() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     let bvid = "BV1tPC2BEEjq";
     for refresh in [Some(false), None, Some(true)] {
         let mut req = request("");
@@ -493,7 +500,7 @@ fn approve_review_refresh_is_optional_and_defaults_to_snapshot() {
 
 #[test]
 fn review_pages_reuse_snapshot_keys_and_skip_concurrent_removals() {
-    let _guard = CACHE_TEST.lock().unwrap();
+    let _guard = alone();
     let mut req = request("");
     req.operation = CatalogOperation::PendingReview {
         secret: "admin".into(),

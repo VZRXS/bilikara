@@ -209,7 +209,7 @@ test('songs pass through a composited stream unchanged',{timeout:180000,skip:pro
     await run(['-f','lavfi','-i',`sine=frequency=${frequency}:sample_rate=48000:duration=30`,'-ac','2',...codec,env[key]]);
   }
   env.BILIKARA_TEST_CAST_HOME=path.join(home,'cast-data');mkdirSync(env.BILIKARA_TEST_CAST_HOME);
-  Object.assign(env,{BILIKARA_TEST_CAST_L1:'1',BILIKARA_TEST_CAST_COMPOSITED:'1',BILIKARA_TEST_CAST_PASSING:'1',BILIKARA_TEST_CAST_PASSING_BREAKS_US:'11000000',BILIKARA_TEST_CAST_X264:'1',BILIKARA_TEST_FIXTURE_FFMPEG:ffmpeg,
+  Object.assign(env,{BILIKARA_TEST_CAST_L1:'1',BILIKARA_TEST_CAST_COMPOSITED:'1',BILIKARA_TEST_CAST_PASSING:'1',BILIKARA_TEST_CAST_PASSING_BREAKS_US:'17000000',BILIKARA_TEST_CAST_X264:'1',BILIKARA_TEST_FIXTURE_FFMPEG:ffmpeg,
     BILIKARA_TEST_CAST_SHOW_SIZE:'320x180',BILIKARA_TEST_NODE:process.execPath,BILIKARA_CF_API_URL:'',BILIKARA_CATALOG_SHEETS_URL:''});
   const cast=await runNative(binary,['--exact','native_host::node_receiver_tests::node_receiver_live_output_integration','--ignored','--nocapture'],env,120000,root);
   assert.equal(cast.status,0,cast.stdout+cast.stderr);assert.match(cast.stdout,/1 passed; 0 failed; 0 ignored/);

@@ -1016,6 +1016,8 @@ for(const [engine,nativeOutput] of [[chromium,false],[webkit,false],[chromium,tr
   await page.locator(engine===chromium?'#ktv-capture':'#ktv-import').click();
   await (await choosing).setFiles({name:'private-image.svg',mimeType:'image/svg+xml',buffer:Buffer.from(code.createSvgTag({cellSize:4,margin:24,scalable:false}))});
   await page.locator('#ktv-authorization').waitFor({state:'visible'});
+  // The live state can show this part before the answer with the link is there.
+  await page.locator('#ktv-authorization-url').waitFor({state:'visible'});
   assert.equal(await page.locator('#ktv-authorization-url').inputValue(),roomQr(tv.base));
   assert.equal((await roomState(server)).connected,false);
   assert.equal((await client.request('/api/purek/prepare',{url:roomQr(tv.base)})).status,403);

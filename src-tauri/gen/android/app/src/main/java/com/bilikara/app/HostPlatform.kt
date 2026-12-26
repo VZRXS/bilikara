@@ -223,7 +223,7 @@ internal class HostPlatform(private val activity: AppCompatActivity,
       .put("version_name", BuildConfig.VERSION_NAME).put("version_code", BuildConfig.VERSION_CODE)
       .put("webview_package", webView?.packageName ?: "unknown")
       .put("webview_version", webView?.versionName ?: "unknown")
-      .put("debug_build", BuildConfig.DEBUG).put("diagnostics_export", true)
+      .put("debug_build", HostUpdate.testPackage).put("diagnostics_export", true)
   }
 
   companion object {

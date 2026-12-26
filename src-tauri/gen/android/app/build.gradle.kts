@@ -47,7 +47,8 @@ android {
         versionName = System.getenv("BILIKARA_ANDROID_VERSION_NAME") ?: "0.8.0-preview.0"
     }
     // No signing material lives in the repository. A tag build must supply all
-    // four secrets; manual/PR builds remain clearly marked .alpha test packages.
+    // four secrets. Every other build is the same one under the id and key of the
+    // test package, so that it shows what a release does and stands beside it.
     // Trusted manual CI restores a separate, pinned beta signer. Local/PR
     // builds retain default debug signing and receive no beta secret.
     val betaSigningPath = System.getenv("ANDROID_BETA_KEYSTORE_PATH")
@@ -84,7 +85,12 @@ android {
             // this does not change Rust behavior or disable WebView debugging.
         }
         getByName("release") {
-            if (!signingPath.isNullOrBlank()) signingConfig = signingConfigs.getByName("release")
+            if (!signingPath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                applicationIdSuffix = ".alpha"
+                signingConfig = signingConfigs.named("debug").get()
+            }
             isMinifyEnabled = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }

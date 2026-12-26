@@ -309,7 +309,21 @@ impl Process {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command.spawn()?;
+        // A fork elsewhere can briefly inherit the open copy of the program. No
+        // child exists then: try only that again, for a second at the most.
+        let started = Instant::now();
+        let mut child = loop {
+            match command.spawn() {
+                Err(error)
+                    if cfg!(unix)
+                        && error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && started.elapsed() < Duration::from_secs(1) =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => break result?,
+            }
+        };
         #[cfg(windows)]
         let job = match Job::new(&child) {
             Ok(job) => job,

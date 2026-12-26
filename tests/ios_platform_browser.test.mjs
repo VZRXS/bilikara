@@ -63,7 +63,10 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} iOS login uses b
       state.data.bbdown.login = {state: 'waiting', logged_in: false, message: 'fixture',
         login_url: 'https://account.bilibili.com/login?fixture=1',
         qr_image: 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="white"/></svg>')};
-      renderBBDownLogin(state.data.bbdown.login, {startIfNeeded: false});
+      // A snapshot that was already on its way must not put the real login back.
+      const render = renderBBDownLogin, login = state.data.bbdown.login;
+      renderBBDownLogin = (_, options) => render(login, options);
+      renderBBDownLogin(login, {startIfNeeded: false});
     });
     await page.locator('[data-android-page="my"]').click();
     const link = page.locator('#bbdown-login-link'); await link.waitFor({state: 'visible'});

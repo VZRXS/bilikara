@@ -1182,8 +1182,8 @@ for (const platform of ['desktop','android','ios']) test(`${platform} part selec
     for(let attempt=0;attempt<2;attempt++){
       await button.click();await page.locator('#binding-modal').waitFor({state:'visible'});
       await page.locator('#binding-modal .selection-modal-card').evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
-      const hit=await page.locator('#binding-modal-cancel').evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
-      assert.equal(hit,true,'part dialog must receive input above its still-open detail dialog');
+      const over=await page.locator('#binding-modal-cancel').evaluate(n=>{const r=n.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return n.contains(hit)?'':`${hit?.outerHTML.slice(0,160)} at ${JSON.stringify(r)}`;});
+      assert.equal(over,'','part dialog must receive input above its still-open detail dialog');
       const hints=page.locator('#binding-modal .part-audio-hint');
       assert.equal(await hints.count(),0,'a part whose audio is extracted from the full video carries no explanatory hint');
       assert.equal(await page.locator('#binding-audio-options input[value="2"]').count(),1,'the extracted part stays selectable');

@@ -16,7 +16,9 @@ import path from 'node:path';
 const TEST_TIMEOUT=120000;
 
 // Draws one code on a large noisy photo and imports it while a 10 ms interval
-// measures the longest main-thread stall.
+// measures the longest main-thread stall: of the whole import in maxGap, and in
+// waitingGap only since the photo was last handed to a decoder. Decoding the
+// picture and painting it come before that and are the page's own work.
 async function importPhoto(page,text,{spread=128,base=96}={}){
   return page.evaluate(async({text,spread,base})=>{
     const width=3000,height=2200,canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
@@ -29,13 +31,16 @@ async function importPhoto(page,text,{spread=128,base=96}={}){
     const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.9));
     const file=new File([blob],'photo.jpg',{type:'image/jpeg'});
     let decoded=null,last=performance.now(),maxGap=0;
-    const interval=setInterval(()=>{const now=performance.now();maxGap=Math.max(maxGap,now-last);last=now;},10);
+    let waitingGap=null,handed=0;
+    const stall=now=>{maxGap=Math.max(maxGap,now-last);if(handed)waitingGap=Math.max(waitingGap??0,now-Math.max(last,handed));last=now;};
+    const post=Worker.prototype.postMessage;Worker.prototype.postMessage=function(...message){post.apply(this,message);handed=performance.now();waitingGap=0;};
+    const interval=setInterval(()=>stall(performance.now()),10);
     const scanner=BilikaraKtvScanner.create({video:document.createElement('video'),onDecode:value=>{decoded=value;},onError:()=>{}});
     const started=performance.now();let failed=null;
     try{await scanner.file(file);}catch(error){failed=error.code||String(error);}
     // Include the stretch from the last tick to settlement.
-    clearInterval(interval);maxGap=Math.max(maxGap,performance.now()-last);
-    return {decoded,code:failed,elapsed:performance.now()-started,maxGap,workers:window.__workers,deadline:BilikaraKtvScanner.limits.IMPORT_MS};
+    clearInterval(interval);stall(performance.now());Worker.prototype.postMessage=post;
+    return {decoded,code:failed,elapsed:performance.now()-started,maxGap,waitingGap,waited:performance.now()-handed,workers:window.__workers,deadline:BilikaraKtvScanner.limits.IMPORT_MS};
   },{text,spread,base});
 }
 
@@ -73,7 +78,8 @@ test(`a decoder that never returns is terminated at the hard deadline with an ex
   // Import decoding now ends at the import deadline rather than a separate
   // 4 s cap, so the hung worker is terminated there (500 ms for scheduling).
   assert.ok(result.elapsed<result.deadline+500,`terminated on time (${Math.round(result.elapsed)} ms)`);
-  assert.ok(result.maxGap<400,`page never blocked by the hung decoder (longest stall ${Math.round(result.maxGap)} ms)`);
+  assert.ok(result.waited>2000,`the decoder had the photo while it hung (${Math.round(result.waited)} ms)`);
+  assert.ok(result.waitingGap!==null&&result.waitingGap<400,`page never blocked by the hung decoder (longest stall ${Math.round(result.waitingGap)} ms)`);
 });
 
 // Production entry: real image Blobs through scanner.file(). Codes are drawn

@@ -49,7 +49,9 @@ try {
   assert.notEqual(notices, songs);
   await delay(1000);
   await f.client.api('/api/cast/overlay', {toast: {key: 'k', label: '新点歌', title: 'Passing fixture', expires_at: Date.now() + 1500}, feedback: []});
-  await delay(8500); // long enough for the place where the file breaks off
+  // At 17 seconds: a slow machine is still before it when this show begins.
+  await waitFor(async () => (await report()).composite_pipeline.not_passed?.broke, 'the place where the file breaks off', 40000);
+  await delay(1500); // and some of what follows it
   captured.composited = (await report()).composite_pipeline;
   assert.equal(f.registrations, 1);
   await f.disconnect();

@@ -133,7 +133,7 @@ runs:
         cache-workspace-crates: false
         save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
         cache-targets: false
-        shared-key: ${{ format('android-apk-arm64-api36-ndk27.0.12077973-{0}-v1', startsWith(github.ref, 'refs/tags/v') && 'release' || 'debug') }}
+        shared-key: ${{ format('android-apk-arm64-api36-ndk27.0.12077973-{0}-v2', startsWith(github.ref, 'refs/tags/v') && 'release' || 'test') }}
 
     - name: Cache iOS Rust builds
       if: inputs.platform == 'iOS'
@@ -148,7 +148,7 @@ runs:
         cache-workspace-crates: false
         save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/build/next-ci') }}
         cache-targets: false
-        shared-key: ${{ format('ios-app-{0}-{1}-debug-v1', inputs.rust_target, steps.ios-environment.outputs.sdk-key) }}
+        shared-key: ${{ format('ios-app-{0}-{1}-release-v1', inputs.rust_target, steps.ios-environment.outputs.sdk-key) }}
 
     - name: Resolve Android libav C cache
       if: inputs.platform == 'Android'
@@ -221,12 +221,13 @@ runs:
       run: |
         df -h "$GITHUB_WORKSPACE"
         chmod +x src-tauri/gen/android/gradlew
+        # The build of a release on every branch: only the id and the key differ.
         if [ "$RELEASE_APK" = "true" ]; then
           npm exec -- tauri android build --apk --target "${{ inputs.tauri_target }}" --ci
         else
           features=()
           if [ "${BILIKARA_BUILD_CAST_SKIA:-}" = on ]; then features=(--features cast-skia); fi
-          npm exec -- tauri android build --debug --apk --target "${{ inputs.tauri_target }}" --ci "${features[@]}"
+          npm exec -- tauri android build --apk --target "${{ inputs.tauri_target }}" --ci "${features[@]}"
         fi
         df -h "$GITHUB_WORKSPACE"
 
@@ -242,13 +243,10 @@ runs:
       if: inputs.platform == 'Android'
       env:
         APK_NAME: ${{ steps.android.outputs.apk }}
-        RELEASE_APK: ${{ steps.android.outputs.release }}
         APK_SIGNING_MODE: ${{ steps.android.outputs.signing }}
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
       run: |
-        variant=debug
-        if [ "$RELEASE_APK" = "true" ]; then variant=release; fi
-        mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*${variant}.apk")
+        mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name "*release.apk")
         test "${#apks[@]}" = 1
         apk="$(realpath "${apks[0]}")"
         kit="$GITHUB_WORKSPACE/src-tauri/gen/android/app/build/generated/bilikara-media/arm64-v8a/sources/bilikara-android-libav-9.0.1-arm64-v8a-source-kit.zip"
@@ -306,7 +304,8 @@ runs:
       env:
         IOS_TAURI_TARGET: ${{ inputs.tauri_target }}
       shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
-      run: node scripts/ios.mjs build --debug --target "$IOS_TAURI_TARGET" --no-sign --ci
+      # Releases publish this same IPA, so it is optimized like every other package.
+      run: node scripts/ios.mjs build --target "$IOS_TAURI_TARGET" --no-sign --ci
 
     - name: Stage iOS test artifact
       if: inputs.platform == 'iOS'

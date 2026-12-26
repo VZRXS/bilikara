@@ -30,6 +30,8 @@ export function isolatedEnvironment(home) {
   // Snapshot tests explicitly opt into their loopback providers.
   environment.BILIKARA_GATCHA_SNAPSHOT_ENABLED = '0';
   environment.BILIKARA_CATALOG_SHEETS_URL = '';
+  // A fixture account must never reach the real service.
+  environment.BILIKARA_USER_SYNC_URL = '';
   for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) environment[key] = 'http://127.0.0.1:1';
   environment.NO_PROXY = environment.no_proxy = '127.0.0.1,localhost';
   if (process.env.BILIKARA_TEST_LIBAV_COMPANION) environment.BILIKARA_LIBAV_COMPANION = process.env.BILIKARA_TEST_LIBAV_COMPANION;

@@ -24,8 +24,8 @@ test("Android preview/stable versionCodes increase without colliding with prior 
   }
 });
 test("only tag APKs use the installable release name", () => {
-  const debug = buildMetadata({ GITHUB_REF_TYPE: "branch", GITHUB_REF_NAME: "codex/android-beta" });
-  assert.equal(debug.release, false); assert.match(debug.apk, /-debug\.apk$/);
+  const branch = buildMetadata({ GITHUB_REF_TYPE: "branch", GITHUB_REF_NAME: "codex/android-beta" });
+  assert.equal(branch.release, false); assert.match(branch.apk, /-test\.apk$/);
   for (const [tag, code] of [["v0.8.0-preview.1", 8000001], ["v0.8.0", 8009999]]) {
     const tagEnv = { GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: tag };
     for (const env of [tagEnv, { ...tagEnv, BILIKARA_SOURCE_COMMIT: declaredCommit }]) {
@@ -41,7 +41,7 @@ test("manual Bundle uses automatic naming and never accepts an embedded-version 
   const env = {GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'feature/ios', GITHUB_EVENT_NAME: 'workflow_dispatch',
     BILIKARA_SOURCE_COMMIT: declaredCommit};
   const original = buildMetadata(env);
-  assert.equal(original.apk, 'bilikara-feature-ios-0123456-android-arm64-debug.apk');
+  assert.equal(original.apk, 'bilikara-feature-ios-0123456-android-arm64-test.apk');
   assert.deepEqual(buildMetadata({...env, BILIKARA_BUNDLE_VERSION: 'v99.0.0'}), original);
   assert.equal(original.release, false);
 });
@@ -57,7 +57,7 @@ test("APK metadata separates the declared or checked-out commit from the applica
     const meta = buildMetadata({ ...env, ...overrides }, "0.9.0");
     assert.equal(meta.sourceCommit, commit);
     assert.equal(meta.sourceCommitOrigin, origin);
-    assert.equal(meta.apk, `bilikara-feature-ios-${commit.slice(0, 7)}-android-arm64-ephemeral-debug.apk`);
+    assert.equal(meta.apk, `bilikara-feature-ios-${commit.slice(0, 7)}-android-arm64-ephemeral-test.apk`);
     assert.deepEqual(meta.version, { name: "0.9.0-dev", code: 9000000 });
   }
 });
@@ -163,7 +163,7 @@ test("manual beta builds fail closed without a stable signer; PRs use clearly di
   assert.equal(fs.existsSync(path.join(directory, "github-output")), false);
   const pr = isolatedCli(directory, { GITHUB_EVENT_NAME: "pull_request", ANDROID_BETA_KEYSTORE_BASE64: "must-not-be-read" });
   assert.equal(pr.status, 0, pr.stderr);
-  assert.match(fs.readFileSync(path.join(directory, "github-output"), "utf8"), /signing=ephemeral\napk=.*-ephemeral-debug\.apk/);
+  assert.match(fs.readFileSync(path.join(directory, "github-output"), "utf8"), /signing=ephemeral\napk=.*-ephemeral-test\.apk/);
   assert.doesNotMatch(fs.readFileSync(path.join(directory, "github-env"), "utf8"), /KEYSTORE/);
   assert.equal(fs.existsSync(path.join(directory, "bilikara-android-beta.p12")), false);
 });

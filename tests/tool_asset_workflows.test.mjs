@@ -377,11 +377,11 @@ test('one CI entry tests only; manual Bundle uses selected matrices without full
   includes(bundle, ['node scripts/ci_tests.mjs shared']);
   includes(read('scripts/ci_targets.mjs'), ["platform: 'Android'", "rust_target: 'aarch64-linux-android'", "tauri_target: 'aarch64'"]);
   includes(packages, [
-    'apksigner', 'zipalign', "format('android-apk-arm64-api36-ndk27.0.12077973-{0}-v1'", "&& 'release' || 'debug'"]);
+    'apksigner', 'zipalign', "format('android-apk-arm64-api36-ndk27.0.12077973-{0}-v2'", "&& 'release' || 'test'"]);
   // The action ignores `key` alongside shared-key; pin identity in the actual
   // prefix used for both exact hits and partial restores.
   includes(checks, ["format('ios-check-aarch64-apple-ios-{0}-v1'", 'steps.ios-environment.outputs.sdk-key', './src-tauri -> target', './xtask -> target']);
-  includes(packages, ["format('ios-app-{0}-{1}-debug-v1'", "format('ios-adhoc-aarch64-apple-ios-{0}-release-v1'"]);
+  includes(packages, ["format('ios-app-{0}-{1}-release-v1'", "format('ios-adhoc-aarch64-apple-ios-{0}-release-v1'"]);
   for (const cache of android.split(/^      - name:/m).filter(block => block.includes('uses: Swatinem/rust-cache@v2'))) {
     excludes(cache, ['\n          key:']);
   }
@@ -390,6 +390,8 @@ test('one CI entry tests only; manual Bundle uses selected matrices without full
   includes(step(packages, 'Prepare Android runner SDK space'), ["if: inputs.platform == 'Android'", 'ci_sdk_space.mjs android']);
   includes(step(packages, 'Cache Rust builds'), ['CARGO_PROFILE_DEV_DEBUG: line-tables-only']);
   includes(step(packages, 'Build APK'), ['CARGO_PROFILE_DEV_DEBUG: line-tables-only', 'df -h "$GITHUB_WORKSPACE"']);
+  // Every branch gets the build of a release, or a test of it says nothing about one.
+  excludes(step(packages, 'Build APK'), ['--debug']);includes(step(packages, 'Stage and verify APK'), ['"*release.apk"']);
   excludes(packages, ['cargo test --manifest-path', 'npm run test:frontend']);
   assert.ok(packages.indexOf('npm ci') < packages.indexOf('npm exec -- tauri android build'));
   const toolchain = read('.github/actions/rust-toolchain/action.yml');
@@ -409,7 +411,8 @@ test('iOS mobile lane builds the device IPA without entering Android signing or 
   excludes(packages, ['aarch64-apple-ios-sim', 'aarch64-sim', 'arm64-sim', 'simulator-arm64', 'IOSSIMULATOR']);
   const build = step(packages, 'Build iOS without signing credentials');
   includes(build, ["if: inputs.platform == 'iOS'", '--no-sign --ci', 'node scripts/ios.mjs build']);
-  excludes(build, ['secrets.', 'APPLE_CERTIFICATE', 'APPLE_DEVELOPMENT_TEAM', 'ANDROID_']);
+  // The published IPA is this one: never a debug build.
+  excludes(build, ['secrets.', 'APPLE_CERTIFICATE', 'APPLE_DEVELOPMENT_TEAM', 'ANDROID_', '--debug']);
   for (const name of ['Setup Java', 'Setup Android SDK', 'Resolve Android libav C cache',
     'Restore Android libav C cache', 'Build actual Android media output', 'Verify actual Android media libraries and cache', 'Validate Android signing contract',
     'Use runner CPU count for Cargo', 'Install Android Rust target', 'Compile Android Runtime feature groups and shell with clippy']) {

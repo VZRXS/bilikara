@@ -1,8 +1,8 @@
 # Android Host
 
 The launcher name is **bilikara**. There are two builds with different package names and signers:
-signed releases use `com.bilikara.app`; local and manual Bundle builds are debug **test APKs** with
-`com.bilikara.app.alpha`. Updating in place needs the same package, the same signing certificate and
+signed releases use `com.bilikara.app`; every other build is a **test APK** with
+`com.bilikara.app.alpha`, compiled like a release in every Bundle. Updating in place needs the same package, the same signing certificate and
 a versionCode that is not lower. Data does not move between the two packages.
 
 Related guides: [adaptive layout](android-layout.md), [Android libav](android-libav.md), [playback
@@ -195,7 +195,8 @@ bridges.
 [Bundle](ci.md) builds the ARM64 APK and checks its native libraries, package and signature. CI
 builds no APK and receives no signing keys.
 
-Manual builds are debug test APKs. They restore the fixed test key from
+Manual builds are test APKs: the release build type with optimized Rust and R8, and only the package
+name, the key and the version name differ. They restore the fixed test key from
 `ANDROID_BETA_KEYSTORE_BASE64`; the certificate and the final APK must match the public pin in
 `scripts/android_release.mjs`, and missing or mismatched material fails the build. Keep the private
 key backed up outside Git and build caches, and do not regenerate it between runs or branches: APKs
@@ -203,7 +204,7 @@ with different signers cannot update each other, and uninstalling deletes the lo
 builds use the developer's debug signer unless `ANDROID_BETA_KEYSTORE_PATH` names a keystore.
 
 Tags need all four release secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and never fall back to a debug package: without them
+`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and never fall back to a test package: without them
 the Android job fails and the release waits instead of publishing an incomplete set. The libav
 source kit is published beside the APK. The versionCode mapping keeps preview-to-stable upgrades
 possible.
