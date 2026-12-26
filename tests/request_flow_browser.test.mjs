@@ -283,6 +283,21 @@ test('a rating dialog that takes no rating says why', {skip, timeout: 90000}, as
   }
 });
 
+test('a new song loses its tint on time in a list that is hidden meanwhile', {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'desktop');
+  const seen = await page.evaluate(async () => {
+    const list = document.createElement('ol'), row = list.appendChild(document.createElement('li')), added = BilikaraMediaList.additions();
+    document.body.append(list); added.sync([{id: 'a'}]); added.sync([{id: 'a'}, {id: 'b'}]); added.paint(row, 'b');
+    list.hidden = true;
+    const start = row.classList.contains('is-just-added');
+    await new Promise(done => setTimeout(done, 3000));
+    list.hidden = false;
+    const end = row.classList.contains('is-just-added'); list.remove();
+    return {start, end};
+  });
+  assert.deepEqual(seen, {start: true, end: false});
+});
+
 test('dragging a queued song toward the dock scrolls down even when little of the list shows', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, chromium, 'remote', {remote: true});
   await page.setViewportSize({width: 393, height: 640});

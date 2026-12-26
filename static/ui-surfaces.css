@@ -3043,6 +3043,21 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Below the current song, the tabs or a heading the first title has the distance
    that the others have below their divider: the gap above the list is enough. */
 :root :is(.song-item, .queue-item, .history-item):first-child { padding-top: 0; }
+/* A newly requested song's row is tinted, then settles into the list. */
+:root :is(.song-item, .queue-item).is-just-added:not(.drop-before):not(.drop-after):not(.defer-drop-before):not(.defer-drop-after)::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  z-index: -1;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  animation: queue-row-added 2600ms var(--added-easing, ease-out) var(--added-elapsed, 0ms) both;
+}
+:root :is(.song-item, .queue-item).is-just-added { position: relative; isolation: isolate; }
+@keyframes queue-row-added { 0%, 45% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  :root :is(.song-item, .queue-item).is-just-added { --added-easing: steps(1, end); }
+}
 /* Queue and history metadata stay inside their own column; long singer names
    or English counts never push the row menu onto another line. */
 :root :is(.song-meta-row, .queue-meta-row, .history-meta-row, .history-meta) {

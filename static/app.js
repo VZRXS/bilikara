@@ -20451,6 +20451,8 @@ function syncSongCover(container, coverUrl) {
 
 function renderPlaylist(playlist, currentItem, cachePolicy) {
   state.renderedQueue = { playlist, version: state.data?.queue_version || "" };
+  if (!state.queueAdditions) state.queueAdditions = window.BilikaraMediaList?.additions?.();
+  if (state.data) state.queueAdditions?.sync(playlist);
   if (!playlist.length) {
     const signature = `${state.data?.current_item ? "empty-with-current" : "empty"}|${state.language}`;
     if (signature === state.playlistEmptyRenderSignature) {
@@ -20566,6 +20568,7 @@ function renderPlaylist(playlist, currentItem, cachePolicy) {
       setClassToggle(note, "hidden", !noteText);
     }
     syncRetryButton(retryButton, item);
+    state.queueAdditions?.paint(node, item.id);
     if (moveUpButton) {
       moveUpButton.disabled = index === 0;
       moveUpButton.dataset.targetIndex = String(index - 1);

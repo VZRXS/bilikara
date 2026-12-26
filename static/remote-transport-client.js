@@ -550,6 +550,7 @@
     if (!/^[A-Za-z0-9_-]{27}$/u.test(roomId) || !/^[A-Za-z0-9_-]{43}$/u.test(joinToken)) {
       setConnectionStatus("房间链接无效，请重新扫描 Host 二维码。", true);
       state.connectButton.disabled = true;
+      showDeadEnd(true);
       return;
     }
     joining = true;
@@ -1735,6 +1736,16 @@
     }
   }
 
+  // This link can never work again: only a new code helps, so offer just that.
+  function showDeadEnd(ended) {
+    const { overlay } = state, page = global.document;
+    overlay?.toggleAttribute?.("data-dead-end", ended);
+    // The field or button that had the keyboard is gone with the form.
+    if (ended && (page?.activeElement === page?.body || overlay?.contains?.(page.activeElement))) {
+      overlay?.querySelector?.(".android-room-actions > .ghost-button:nth-child(2)")?.focus?.({preventScroll: true});
+    }
+  }
+
   function fail(error) {
     clearForegroundWindow();
     autoRetryStopped = true;
@@ -1759,7 +1770,9 @@
     reportJoinLayer();
     state.connectButton && (state.connectButton.disabled = false);
     state.connectButton?.removeAttribute("aria-busy");
+    // The first failure in a browser adds the button for a new scan.
     setConnectionStatus(configurationMessage || String(error?.message || error || "连接失败"), true);
+    showDeadEnd(code === "room_expired");
     global.dispatchEvent(new Event("remote-connection-failed"));
   }
 

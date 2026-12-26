@@ -85,6 +85,7 @@
   let renderedQueue = [];
   let renderedQueueVersion = "";
   let dragQueue = null;
+  const additions = globalThis.BilikaraMediaList?.additions?.();
 
   renderQueue = function renderQueueWithActions(playlist) {
     if (state.dragItemId) {
@@ -120,6 +121,7 @@
       return;
     }
     state.queueRenderSignature = signature;
+    if (state.data) additions?.sync(playlist);
 
     // Every row is rebuilt; a keyboard user stays on the same action.
     const page = globalThis.document;
@@ -146,6 +148,7 @@
         applyStaticI18n(node);
       }
       node.dataset.id = item.id;
+      additions?.paint(node, item.id);
       node.classList.toggle("ready", item.cache_status === "ready");
       const label = node.querySelector(".queue-badge-label");
       if (label) label.textContent = String(index + 1);

@@ -2,6 +2,8 @@
   "use strict";
   const status = document.getElementById("bootstrap-status");
   function showStatus(key, fallback, failed, detail = "") {
+    const root = document.documentElement;
+    if (failed && root) root.className = "startup-failed";
     if (window.BilikaraStartupCopy) window.BilikaraStartupCopy.show(key, fallback, failed, detail);
     else status.textContent = (failed ? "启动检查失败：" : "") + fallback + detail;
   }

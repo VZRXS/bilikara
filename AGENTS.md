@@ -442,6 +442,8 @@ An action that waits for the network, the Host or a native call:
 - Opening a panel or switching a tab needs no busy state.
 - `static/first-paint.js` is the blocking head script of Host, Remote and the audience page: it applies the
   saved theme and language before anything is painted and hides the Chinese markup until the catalog arrives.
+- The startup page of the phone apps shows only the name until a start fails or takes long. CSS alone brings
+  up the checks then, because a script that never ran cannot.
 - Claim no state, such as signed out or no singers, before the first snapshot.
 - Keep the check of snapshot order. A new revision or timestamp alone must not repaint a workspace.
 - Live lists keep their nodes, open menus and pending actions when unchanged content arrives.
@@ -550,6 +552,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   stand under the play badge of the current song, and the menu circle ends where that song's buttons end.
   The numbers stand free, so that the list looks no wider than its heading.
 - Remote shows the current song in its dock and keeps the insets of the phone Host.
+- The row of a newly requested song is tinted for a moment, because it joins at its singer's turn. A first,
+  restored or reordered list tints nothing.
 - Row menus keep their node and anchor through the exit. Host's closes after its motion and reopens cleanly;
   Remote's closes at once and does not animate again when a snapshot restores it.
 
@@ -1031,6 +1035,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   button, last in the column beside the code.
 - The help of the public section also explains the lifetime, because a button beside that field would share
   its touch target with the heading.
+- On a dark card the white frame of an access or login code is about two modules wide (`--qr-frame-padding`),
+  or cameras lose the code.
 - Show the password in use, also while a new one is being typed. A long password scrolls and never widens
   the panel.
 - Compact cards and the Remote's own cards leave out scan hints and help; local links always show the whole

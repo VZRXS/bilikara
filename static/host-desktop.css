@@ -1,6 +1,7 @@
 /* Desktop Host visual refinements (UI loop-3, user-approved items).
    Every rule is scoped to the desktop Host: portrait, Android and iOS Hosts
-   keep their own layouts, and Remote does not load this stylesheet.
+   keep their own layouts (tablets share the queue covers), and Remote does not
+   load this stylesheet.
    Font sizes, weights and families are deliberately left to their owners. */
 
 /* Roster and stage names consume the same identity palette as queue metadata.
@@ -68,6 +69,39 @@
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-card-head[data-heading-tight="more"] .toolbar-button { padding-inline: 6px; }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current-title {
   color: var(--ink);
+}
+
+/* A one-column tablet row is as wide as a desktop one, so it shows the same
+   cover. Phones and the narrow list beside a two-column stage keep that width
+   for the title; an uncovered image is never fetched. */
+@media (min-width: 700px) and (min-height: 500px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"]):not([data-host-columns="two"]) :is(.song-item, .queue-current) {
+    grid-template-columns: var(--queue-badge-column-width) 96px minmax(0, 1fr);
+    column-gap: 12px;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"]):not([data-host-columns="two"]) .song-item { align-items: center; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"]):not([data-host-columns="two"]) :is(.song-cover, .queue-current-cover) {
+    display: block;
+    height: 54px;
+    overflow: hidden;
+    border-radius: 10px;
+    background: var(--song-item-bg);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"]):not([data-host-columns="two"]) :is(.song-cover, .queue-current-cover) img:not([hidden]) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  /* The one-column page lays the card's parts on its own grid. */
+  :root:is([data-host-platform="android"], [data-host-platform="ios"])[data-host-layout="portrait"]:not([data-host-columns="two"]) .queue-current {
+    grid-template-columns: var(--queue-badge-column-width) 96px minmax(0, 1fr) auto;
+  }
+  :root[data-host-layout="portrait"] .queue-current-cover { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+  :root[data-host-layout="portrait"] .queue-current :is(.queue-current-title, .queue-current-cache-detail) { grid-column: 3 / 5; }
+  :root[data-host-layout="portrait"] .queue-current .queue-current-requester { grid-column: 3; }
+  :root[data-host-layout="portrait"] .queue-current .queue-current-actions { grid-column: 4; grid-row: 2; }
 }
 
 /* -------------------------------------------- stage: who is singing, what's next
@@ -197,8 +231,8 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   /* 41% of the page, or of the narrower frame that a low window leaves. */
   width: min(176px, calc(var(--stage-frame-inline-size, 100vw) * 0.41));
   height: min(176px, calc(var(--stage-frame-inline-size, 100vw) * 0.41));
-  padding: 3px;
-  border-radius: 6px;
+  padding: 8px;
+  border-radius: var(--qr-frame-radius);
   box-shadow: none;
 }
 :root[data-host-layout="portrait"] .stage-invite-copy {

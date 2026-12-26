@@ -767,8 +767,9 @@ test('initial join overall deadline survives an offline wait and terminates a re
 test('a replacement during the initial join still stops on a handshake timeout or terminal room close', () => {
   for (const [closeCode, expected] of [[null,'host_offline'],[4003,'room_expired'],[4004,'protocol_error']]) {
     const {owner, sandbox} = ownerFixture('remote');
-    const state = owner.state;
+    const state = owner.state, dead = [];
     state.password = 'test-only';
+    state.overlay = {classList:{add(){},remove(){}},toggleAttribute:(name,on)=>dead.push([name,on])};
     state.socket.dispatchEvent(event('close', {code:1006}));
     state.reconnectTimer.fn();
     if (closeCode) {
@@ -780,6 +781,7 @@ test('a replacement during the initial join still stops on a handshake timeout o
     }
     sandbox.dispatchEvent(new Event('online'));
     assert.equal(sandbox.BilikaraInternetRemoteDiagnostics.getSnapshot().failure_code, expected);
+    assert.deepEqual(dead, [['data-dead-end', closeCode === 4003]], 'only an expired room asks for a new code; a missing one keeps Retry');
     assert.equal(state.reconnectTimer, null);
     assert.equal(state.socket, null);
   }

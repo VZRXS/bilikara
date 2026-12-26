@@ -1144,7 +1144,7 @@ test('phone and landscape Users keep the form, add action and badges together wi
       const g=await page.evaluate(sync=>{
         state.data.user_sync={...(state.data.user_sync||{}),enabled:sync!=='off',status:sync==='off'?'unconfigured':'ready',generation:1,singer_capacity_reached:sync==='capacity'};
         window.BilikaraUserSync.sync();
-        const box=s=>{const n=document.querySelector(s);if(!n||!n.getClientRects().length)return null;const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};
+        const box=s=>{const n=document.querySelector(s);if(!n||!n.getClientRects().length)return null;const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height};};
         return {layout:document.documentElement.dataset.hostLayout,panel:box('#session-users-panel'),roster:box('#user-sync-roster'),capacity:box('#user-sync-roster-capacity'),
           form:box('#session-user-form'),input:box('#session-user-input'),add:box('#session-user-form button'),badge:box('.session-user-badge'),tools:box('.session-user-tools')};
       },sync);
@@ -1153,7 +1153,7 @@ test('phone and landscape Users keep the form, add action and badges together wi
       if(viewport.width<1000){
         assert.equal(g.layout,'portrait',label);
         assert.ok(Math.abs((g.roster||g.form).top-g.panel.top)<=1,'the first visible control starts the unframed page: '+label);
-        assert.ok(g.add.top-g.input.bottom>=8&&g.add.top-g.input.bottom<=12,'the add action follows its field: '+label);
+        assert.ok(Math.abs(g.add.top-g.input.top)<1&&g.add.left-g.input.right>=8,'the phone form keeps its field and action on one row: '+label);
       }else assert.ok(Math.abs(g.add.top-g.input.top)<1,'the wide form keeps its field and action on one row: '+label);
       assert.ok(g.form.height<=g.add.bottom-g.input.top+1,'the form owns no spare height: '+label);
       assert.ok(g.badge.top-g.add.bottom>=8&&g.badge.top-g.add.bottom<=24,'the badges follow the form: '+label);
@@ -2075,6 +2075,28 @@ async function failedRoomForm(page, entry) {
   await button.waitFor({state:'visible'});
   return {form, button};
 }
+
+test('an expired room hands the keyboard to the new scan, the one action left', async t => {
+  for (const browserOnly of [true, false]) {
+    const {page, entry} = await hostedRoomPage(t, '/remote.html', 200, browserOnly);
+    await page.goto(entry);
+    const form = page.locator('.internet-remote-join-overlay form');
+    await form.locator('[name=identity]').fill('Singer');
+    await page.evaluate(() => { window.WebSocket = class extends EventTarget {
+      static OPEN = 1;
+      constructor() { super(); this.readyState = 1; queueMicrotask(() => { this.dispatchEvent(new Event('open')); this.close(4003); }); }
+      send() {}
+      close(code) { this.readyState = 3; this.dispatchEvent(new CloseEvent('close', {code})); }
+    }; });
+    await form.locator('[name=password]').fill('room-password');
+    await page.keyboard.press('Enter');
+    await page.locator('.internet-remote-join-overlay[data-dead-end]').waitFor();
+    await page.waitForTimeout(100); // the focus of a field that is gone is dropped with the next frame
+    const seen = await page.evaluate(() => ({focus: document.activeElement.textContent.trim(), scan: t('remoteMode.rescan'),
+      fields: [...document.querySelectorAll('.internet-remote-join-overlay :is(input, [type=submit])')].filter(node => node.checkVisibility()).length}));
+    assert.deepEqual(seen, {focus: seen.scan, scan: seen.scan, fields: 0}, browserOnly ? 'browser' : 'app');
+  }
+});
 
 test('the public join form states a failure once, in readable red, with whole action labels', async t => {
   for (const browserOnly of [true, false]) {
@@ -3438,6 +3460,34 @@ test('A row menu goes from one line straight to two whole rows as the phone narr
   }
   assert.equal(wide.at(-1)[1][0],'3+2',JSON.stringify(wide));
   assert.deepEqual(wide.filter(([,[rows,inside]])=>!inside||!['5','2+3','3+2'].includes(rows)),[],'wide labels still take two rows');
+});
+for(const [platform,viewport] of [['android',{width:800,height:1280}],['ios',{width:744,height:1133}]])
+test(`a one-column tablet queue shows covers and a phone or two-column list keeps the title width, ${platform}`,{timeout:60000,skip:!nativePhoneAvailable},async t=>{
+  const {page}=await open(t,chromium,{viewport,platform});
+  await page.evaluate(()=>{
+    state.eventSource?.close();fetchState=async()=>{};
+    const song=(id,display_title)=>({id,item_incarnation_id:id,display_title,requester_name:'Leo',cache_status:'ready'});
+    state.data.current_item=song('now','现在这首');state.data.playlist=[song('a','短歌名'),song('b','一首名字很长很长的歌'.repeat(6))];
+    render();activateHostWorkspace('queue');
+  });
+  const layout=()=>page.evaluate(()=>[document.getElementById('queue-current'),...document.querySelectorAll('.song-item')].map(row=>{
+    const box=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
+    const cover=row.querySelector('.song-cover,.queue-current-cover'),title=row.querySelector('.song-title,.queue-current-title');
+    return {row:box(row),cover:cover.checkVisibility()?box(cover):null,title:box(title)};
+  }));
+  await settle(page);
+  const rows=await layout();
+  assert.equal(rows.length,3);
+  for(const {row,cover,title} of rows){
+    assert.ok(cover,JSON.stringify(rows));
+    assert.ok(Math.abs(cover.width-96)<1&&Math.abs(cover.height-54)<1,JSON.stringify(cover));
+    assert.ok(cover.top>=row.top&&cover.bottom<=row.bottom&&cover.right<=title.left,JSON.stringify({row,cover,title}));
+    assert.ok(Math.abs(cover.left-rows[1].cover.left)<14,'covers share the column of the current card');
+  }
+  for(const size of [{width:1280,height:800},{width:393,height:852}]){
+    await page.setViewportSize(size);await settle(page);await page.evaluate(()=>activateHostWorkspace('queue'));await settle(page);
+    assert.deepEqual((await layout()).map(row=>row.cover),[null,null,null],JSON.stringify(size));
+  }
 });
 for(const [platform,viewport] of [['android',{width:360,height:800}],['ios',{width:375,height:812}],['desktop',{width:1024,height:768}]])
 test(`Queue and history rows keep their status, metadata and menu actions together, ${platform} ${viewport.width}px`,{timeout:90000,skip:!nativePhoneAvailable},async t=>{

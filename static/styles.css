@@ -10738,8 +10738,7 @@ body.is-presentation-stage-only .left-column {
 
 @media (max-width: 520px) {
   .source-action-row,
-  .source-action-row .modal-uid-form,
-  .session-user-form {
+  .source-action-row .modal-uid-form {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -12610,8 +12609,9 @@ html .volume-adjust-popover::backdrop {
 #gatcha-favlist-modal .selection-option-list { margin-top: 0; }
 #gatcha-favlist-modal .selection-option { background: var(--settings-group-bg); }
 
-/* QR on the left; guidance and the browser action share the right column. */
-.bbdown-login-qr-code:not(.toolbar-button) { display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: var(--qr-frame-padding); border: 0; border-radius: 0; background: white; color: var(--ink); box-shadow: none; cursor: pointer; }
+/* QR on the left; guidance and the browser action share the right column. A
+   login code has about 49 modules, so two of them are 7px on a dark card. */
+.bbdown-login-qr-code:not(.toolbar-button) { --qr-frame-padding: 7px; display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: min(var(--qr-frame-padding), var(--qr-frame-cap)); border: 0; border-radius: var(--qr-frame-radius); background: white; color: var(--ink); box-shadow: none; cursor: pointer; }
 /* Without a code its place holds an ordinary button that asks for one. */
 .bbdown-login-qr-code.toolbar-button { justify-self: start; max-width: 100%; min-height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 14px; font-size: var(--text-body); font-weight: 400; white-space: nowrap; }
 .bbdown-login-qr-code:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);

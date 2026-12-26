@@ -140,7 +140,13 @@ assert.ok(!contains("import qrcode", this.server_source));
 qr_rule = splitOnce(firstMatch(Array.from(Array.from(iterableValues(this.remote_access_css.split(".remote-access-qr {").slice(1, undefined))) .filter((rule) => (contains("width: var(--qr-size, 160px)", splitOnce(rule, "}")[0])))).map((rule) => rule)), "}")[0];
 assert.ok(contains("width: var(--qr-size, 160px)", qr_rule));
 assert.ok(contains("height: var(--qr-size, 160px)", qr_rule));
-assert.ok(contains("padding: var(--qr-frame-padding)", qr_rule));
+assert.ok(contains("padding: min(var(--qr-frame-padding), var(--qr-frame-cap))", qr_rule));
+// Two of a LAN address's 29 modules on every side of a 160px code on a dark
+// card; a light card is the margin itself and keeps the modules larger.
+const [, frame, cap] = this.remote_access_css.match(/:root \{ --qr-frame-padding: (\d+)px; --qr-frame-cap: (\d+)px/).map(Number);
+assert.ok(frame / ((160 - 2 * frame) / 29) >= 2);
+assert.equal(cap, 3);
+assert.match(this.remote_access_css, /:root:is\(\[data-theme="dark"\], \[data-theme="blue"\]\) \{ --qr-frame-cap: 100px; \}/);
 assert.ok(!contains(".remote-access-entry--public .remote-access-qr img", this.remote_access_css));
 local_qr_rule = this.remote_access_css.match(new RegExp("\\.remote-access-entry--local \\.remote-access-qr\\s*\\{([^}]*)\\}",""))[1];
 assert.ok(contains("justify-self: start", local_qr_rule));

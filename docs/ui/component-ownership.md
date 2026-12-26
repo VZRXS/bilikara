@@ -44,7 +44,7 @@ owner. Client sheets add only the variants listed here.
 | --- | --- | --- |
 | Requester identity and appearance | `static/media-list.js`, `static/ui-surfaces.css` | One tone resolver for Host, local and public Remote. Color supplements the name and is never an authorization or identity key. |
 | Row actions | `static/media-list.js`, `static/ui-surfaces.css` | Geometry follows the trigger, stays inside the visible list and above the dock, and never replaces row or action nodes. Host animates in `app.js`; Remote enters through CSS and closes at once. Arrow keys, Home and End skip disabled actions; Escape closes the row menu before its workspace. |
-| Current and pending rows | `static/styles.css`, `static/host-layout.css`, `static/host-desktop.css` | Covers and dividers on desktop, compact rows on phones. Stage and playback-sheet headings have their own roles. |
+| Current and pending rows | `static/styles.css`, `static/host-layout.css`, `static/host-desktop.css` | Covers and dividers on desktop, the same covers on one-column tablets, compact rows on phones. Stage and playback-sheet headings have their own roles. |
 
 ## Host layout and settings
 

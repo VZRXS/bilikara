@@ -1,4 +1,5 @@
-:root { font-family: system-ui, sans-serif; color-scheme: light dark; }
+:root { font-family: system-ui, sans-serif; color-scheme: light dark; background: #f7f1e8; color: #29231f; }
+@media (prefers-color-scheme: dark) { :root { background: #221e1b; color: #f7f1e8; } }
 body { margin: 0; }
 main {
   max-width: 40rem;
@@ -12,3 +13,14 @@ main {
 p { text-wrap: pretty; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 20px; }
 button { min-height: 44px; padding: 8px 16px; border: 1px solid rgba(128, 118, 108, 0.55); border-radius: 14px; color: inherit; background: rgba(128, 118, 108, 0.12); font: inherit; cursor: pointer; }
+/* A normal start only shows the name, as on desktop. The checks and guidance
+   replace it on a failure, or by themselves once a start takes four seconds;
+   that needs no script, so a broken one cannot hide them. */
+.startup-brand { margin: 0; padding-top: 36vh; font-size: 28px; font-weight: 600; text-align: center; animation: startup-brand 1ms 4s both; }
+.startup-detail { animation: startup-detail 1ms 4s both; }
+#bootstrap-status { animation: startup-status 1ms 4s both; }
+@keyframes startup-brand { to { visibility: hidden; padding-top: 0; font-size: 0; line-height: 0; } }
+@keyframes startup-detail { from { visibility: hidden; max-height: 0; min-height: 0; margin: 0; padding-top: 0; padding-bottom: 0; border-width: 0; } to { max-height: 100rem; } }
+@keyframes startup-status { from { text-align: center; opacity: 0.72; } }
+.startup-failed .startup-brand { display: none; }
+.startup-failed .startup-detail, .startup-failed #bootstrap-status { animation: none; }

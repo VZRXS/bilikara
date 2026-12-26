@@ -857,6 +857,9 @@ function applyTheme(theme) {
   const nextTheme = normalizeTheme(theme);
   state.theme = nextTheme;
   document.documentElement.setAttribute("data-theme", nextTheme);
+  // Phone browsers color their own bar from this.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content",
+    getComputedStyle(document.documentElement).getPropertyValue("--bg-top").trim());
   writeLocalPreference(storageKeys.theme, nextTheme);
   renderThemeSwitch();
 }
@@ -11910,6 +11913,7 @@ function trapFocusWithin(root, event, preferredElement = null) {
     && !element.classList.contains("hidden")
     && !element.closest?.("[hidden], .hidden, [inert]")
     && element.getAttribute("aria-hidden") !== "true"
+    && element.getClientRects?.().length !== 0
   ));
   if (!focusable.length) {
     event.preventDefault();
@@ -12084,7 +12088,8 @@ registerRemoteModal("identity", {rank: 11, isOpen: () => remoteIdentityModalIsOp
 const internetJoinOverlay = () => document.querySelector(".internet-remote-join-overlay");
 registerRemoteModal("internetJoin", {rank: 14,
   isOpen: () => Boolean(internetJoinOverlay() && !internetJoinOverlay().classList.contains("hidden")),
-  root: () => internetJoinOverlay(), initialFocus: () => document.getElementById("internet-join-identity"),
+  root: () => internetJoinOverlay(), initialFocus: () => document.querySelector(".internet-remote-join-overlay[data-dead-end] .ghost-button")
+    || document.getElementById("internet-join-identity"),
   escape: () => {}});
 // The volume editor (volume-control.js), the phone play statistics sheet
 // (play-stats.js) and the song detail (song-detail.js) register themselves

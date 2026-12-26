@@ -738,3 +738,16 @@ test('a Remote queue state wraps before enlarged text reaches the singer', {skip
   await enlarge(page);
   assert.deepEqual(await state(), {clear: true, rows: 2});
 });
+
+test("a phone browser's own bar takes the color of the Remote theme", {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'remote', {remote: true});
+  for (const theme of ['dark', 'blue', 'light']) {
+    const [bar, top] = await page.evaluate(theme => {
+      applyTheme(theme);
+      const probe = document.createElement('i'); document.body.append(probe);
+      const color = value => { probe.style.color = value; return getComputedStyle(probe).color; };
+      return [color(document.querySelector('meta[name="theme-color"]').content), color(getComputedStyle(document.documentElement).getPropertyValue('--bg-top'))];
+    }, theme);
+    assert.equal(bar, top, theme);
+  }
+});

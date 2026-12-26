@@ -319,5 +319,32 @@
     for (const heading of listHeadings) { resized.observe(heading); changed.observe(heading, { characterData: true, childList: true, subtree: true }); }
     document.fonts?.addEventListener?.("loadingdone", fitListCounts);
   }
-  window.BilikaraMediaList = Object.freeze({ renderRequester, requestedSong, showRequested, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
+  // A song joins at its singer's turn, often in the middle of the queue. Its row
+  // is tinted for a moment, so the room sees where it went. The first list, a
+  // reorder and more than three songs at once (a restored session) stay plain.
+  const ADDED_MS = 2600;
+  function additions() {
+    let known = null;
+    const since = new Map();
+    return {
+      sync(items) {
+        const ids = items.map(item => String(item.id || "")), now = performance.now();
+        const fresh = known ? ids.filter(id => id && !known.has(id)) : [];
+        known = new Set(ids);
+        for (const [id, at] of since) if (now - at >= ADDED_MS || !known.has(id)) since.delete(id);
+        if (fresh.length <= 3) for (const id of fresh) since.set(id, now);
+      },
+      paint(node, id) {
+        const elapsed = performance.now() - (since.get(String(id || "")) ?? -Infinity), added = elapsed < ADDED_MS;
+        if (added && !node.classList.contains("is-just-added")) {
+          node.style.setProperty("--added-elapsed", `-${Math.round(elapsed)}ms`);
+          // Also in a list that is hidden meanwhile, where no animation runs.
+          setTimeout(() => node.classList.remove("is-just-added"), ADDED_MS - elapsed);
+        }
+        node.classList.toggle("is-just-added", added);
+      },
+    };
+  }
+
+  window.BilikaraMediaList = Object.freeze({ additions, renderRequester, requestedSong, showRequested, applyNameTone, setMembers, toneFor, trackActions, trashIcon });
 })();

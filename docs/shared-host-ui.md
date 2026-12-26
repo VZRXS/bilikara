@@ -59,10 +59,12 @@ command the banner stays for a retry and does not retry by itself.
 ## Desktop refinements and appearance
 
 `host-desktop.css` holds the desktop-only refinements. Its rules exclude portrait, Android and
-iOS Hosts, and Remote does not load it.
+iOS Hosts, except for the queue covers of tablets, and Remote does not load it.
 
 - Queue rows show the cover between the badge column and the title; the current song adds its
-  cover on a neutral surface. Empty queue and history lists show an icon.
+  cover on a neutral surface. A one-column tablet, Android or iOS, shows the same 96px covers;
+  phones and the narrow list beside a two-column stage keep that width for the title.
+- Empty queue and history lists show an icon.
 - The stage's Now Playing tag is followed by the singer and the next song.
 - The optional **Playback ambience** in Appearance is off by default and exists on the desktop
   Host only. It adds covers to the console's following list and covers with a tinted backdrop
