@@ -42,10 +42,18 @@
 /* A scrolling card row keeps its padding and scrollbar below the cards. Center
    the search actions on the card track (at least the context's 44px), not on
    the whole scrolling box. */
-.browse-search-bar > .category-browser-tabs ~ :is(.browse-search-form, .browse-search-cancel) {
+.browse-search-bar > .category-browser-nav ~ :is(.browse-search-form, .browse-search-cancel) {
   top: calc(var(--browse-track-inset, 0px) + (max(var(--category-browser-tab-height, 44px), 44px) - 44px) / 2);
   bottom: auto;
   margin: 0;
+}
+/* Back stays beside the strip on the same card track; only the covers scroll. */
+.category-browser-nav { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.category-browser-nav > .category-browser-tabs { flex: 1 1 0; }
+.category-browser-nav > .tag-browser-back {
+  flex: 0 0 auto;
+  margin: calc(var(--browse-track-inset, 0px) + (max(var(--category-browser-tab-height, 44px), 44px) - 44px) / 2) 0 0;
+  white-space: nowrap;
 }
 .browse-search-bar.is-open .browse-search-form {
   width: calc(100% - 52px);
@@ -111,7 +119,7 @@
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .search-input-wrap > .search-clear-button:hover { color: var(--ink); }
 }
-.search-input-wrap > .search-clear-button:disabled { opacity: .55; cursor: default; }
+.search-input-wrap > .search-clear-button:disabled { opacity: .55; cursor: not-allowed; }
 .search-input-wrap > .search-clear-button:focus-visible { outline: var(--action-focus-outline); outline-offset: var(--field-focus-outline-offset); }
 .search-input-wrap > .search-clear-button svg { width: 17px; height: 17px; }
 .icon-search-form > button[type="submit"] {
@@ -173,7 +181,7 @@
 }
 .browse-search-bar .browse-search-cancel[hidden] { display: none; }
 .browse-search-bar.is-open .browse-search-form > button { color: var(--accent-text); }
-.browse-search-bar button:disabled { opacity: .55; cursor: default; }
+.browse-search-bar button:disabled { opacity: .55; cursor: not-allowed; }
 .browse-search-bar button:active:not(:disabled) { background: var(--remote-segmented-control-bg, var(--btn-secondary-bg)); }
 .browse-search-bar button:focus-visible {
   outline: var(--action-focus-outline);

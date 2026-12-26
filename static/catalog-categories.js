@@ -206,6 +206,17 @@
     summary.replaceChildren(before, strong, after);
   }
 
+  // Choosing a shorter list keeps the dialog's frame, so its tabs, summary and
+  // actions stay where they were pressed. The list takes the difference and
+  // still gives way when the window gets smaller; each opening starts afresh.
+  function holdFrame(picker, change) {
+    const card = picker.tabs.parentElement, body = card.querySelector(".pool-config-body"), frame = card.offsetHeight;
+    for (const list of [picker.panel, body]) if (list) list.style.flexBasis = "";
+    change();
+    const list = picker.panel.hidden ? body : picker.panel, missing = frame - card.offsetHeight;
+    if (frame && list && missing > 0) list.style.flexBasis = `${list.offsetHeight + missing}px`;
+  }
+
   function sync(select) {
     const picker = pickers.get(select);
     if (!picker) return;
@@ -217,18 +228,23 @@
       button.tabIndex = active ? 0 : -1;
       button.disabled = disabled;
     }
-    const viewChanged = picker.shownView !== picker.view;
+    const viewChanged = picker.shownView !== picker.view, changed = viewChanged || picker.shownValue !== value;
     picker.shownView = picker.view;
-    picker.panel.hidden = picker.view === "pool";
-    picker.grid.hidden = picker.view !== "category";
-    picker.tagList.hidden = picker.view !== "tag";
+    picker.shownValue = value;
+    const show = () => {
+      picker.panel.hidden = picker.view === "pool";
+      picker.grid.hidden = picker.view !== "category";
+      picker.tagList.hidden = picker.view !== "tag";
+      updatePoolVisibility(select, value);
+      // A long name takes a second line, which is part of the frame.
+      renderSummary(picker, value);
+    };
+    if (changed) holdFrame(picker, show); else show();
     picker.panel.setAttribute("aria-labelledby", picker.tabButtons.get(picker.view)?.id || "");
     for (const [key, { button }] of picker.buttons) {
       button.setAttribute("aria-pressed", String(key === value));
       button.disabled = disabled;
     }
-    renderSummary(picker, value);
-    updatePoolVisibility(select, value);
     // A newly shown list starts at its top, or at the chosen item it contains.
     if (viewChanged && !picker.panel.hidden) {
       picker.panel.scrollTop = 0;
@@ -284,7 +300,9 @@
   // Opening the dialog starts from the saved scope's own view.
   function resetScopeView(select) {
     const picker = select && pickers.get(select);
-    if (picker) picker.lastValue = undefined;
+    if (!picker) return;
+    picker.lastValue = undefined;
+    for (const list of [picker.panel, picker.tabs.parentElement.querySelector(".pool-config-body")]) if (list) list.style.flexBasis = "";
   }
 
   // Discover's compact category strip is rebuilt on every render, which

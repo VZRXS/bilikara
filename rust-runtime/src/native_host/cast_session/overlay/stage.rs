@@ -399,7 +399,7 @@ impl Feedback {
             .draw(fonts, canvas, [x, top, w], 0.5, faded(palette.ink));
         if let Some(value) = &self.value {
             top += self.label.height + gap;
-            value.draw(fonts, canvas, [x, top, w], 0.5, faded(palette.accent));
+            value.draw(fonts, canvas, [x, top, w], 0.5, faded(palette.accent_text));
         }
     }
 }

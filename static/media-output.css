@@ -23,7 +23,7 @@
 .media-output-capabilities {display:block;margin-top:6px;white-space:pre-line;color:var(--muted);}
 .media-output-capabilities[hidden] {display:none;}
 .media-output-targets {min-height:44px;flex:none;margin-inline-start:auto;}
-.media-output-targets:is(:has(input:disabled), :where([data-legacy-has~="r28"])) {cursor:default;opacity:.55;}
+.media-output-targets:is(:has(input:disabled), :where([data-legacy-has~="r28"])) {cursor:not-allowed;opacity:.55;}
 .media-output-card button:not(.media-output-help):not(.settings-tool-button) {
   min-height:44px;
   min-width:0;
@@ -42,8 +42,8 @@
   cursor:pointer;
   transition:background-color 120ms,border-color 120ms,transform 120ms;
 }
-.media-output-card button:disabled,.media-output-card select:disabled {opacity:.55;cursor:default;}
-.media-output-card button:not(.media-output-help):not(.settings-tool-button):active {background:var(--host-control-pressed-bg, var(--btn-secondary-bg));transform:none;}
+.media-output-card button:disabled,.media-output-card select:disabled {opacity:.55;cursor:not-allowed;}
+.media-output-card button:not(.media-output-help):not(.settings-tool-button):active {--press-tint:transparent;background:var(--host-control-pressed-bg, var(--btn-secondary-bg));transform:none;}
 .media-output-card :is(button:not(.media-output-help):not(.settings-tool-button),input):focus-visible {outline: var(--action-focus-outline, 1px solid var(--accent));outline-offset: var(--field-focus-outline-offset, -1px);
 }
 /* Keep the pipeline test a compact tool. The shared settings-tool owner gives

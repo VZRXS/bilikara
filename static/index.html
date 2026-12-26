@@ -438,10 +438,10 @@
             <div class="cache-panel-row cache-panel-row-double" id="cache-capacity-row">
               <div class="cache-double-col" data-i18n-title="service.applyImmediately" title="调整后立即生效">
                 <div class="cache-double-header">
-                  <span class="cache-panel-label" data-i18n="service.cacheCount">缓存数量</span>
+                  <span class="cache-panel-label" id="cache-limit-label" data-i18n="service.cacheCount">缓存数量</span>
                 </div>
                 <div class="cache-slider-block">
-                  <input id="cache-limit-slider" class="cache-limit-slider" type="range" min="1" max="5" step="1"
+                  <input id="cache-limit-slider" class="cache-limit-slider" type="range" aria-labelledby="cache-limit-label" min="1" max="5" step="1"
                     value="3" />
                   <div class="cache-limit-scale" id="cache-limit-scale">
                     <span>1</span>
@@ -454,10 +454,10 @@
               </div>
               <div class="cache-double-col" id="advance-delay-field" data-i18n-title="service.advanceDelayHint" title="切歌过渡界面的显示时长">
                 <div class="cache-double-header">
-                  <span class="cache-panel-label" data-i18n="service.advanceDelay">切歌延迟</span>
+                  <span class="cache-panel-label" id="advance-delay-label" data-i18n="service.advanceDelay">切歌延迟</span>
                 </div>
                 <div class="cache-slider-block">
-                  <input id="advance-delay-slider" class="cache-limit-slider" type="range" min="1" max="5" step="1"
+                  <input id="advance-delay-slider" class="cache-limit-slider" type="range" aria-labelledby="advance-delay-label" min="1" max="5" step="1"
                     value="3" />
                   <div class="cache-limit-scale advance-delay-scale" id="advance-delay-scale">
                     <span>1</span>
@@ -861,7 +861,7 @@
                 data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
             </div>
             <div class="stage-extended-controls" id="stage-extended-controls">
-          <section class="av-sync-panel" id="av-sync-panel">
+          <section class="av-sync-panel" id="av-sync-panel" role="group" aria-label="音画延迟" data-i18n-aria-label="player.avSyncTag">
             <div class="av-sync-copy">
               <div class="cache-advanced-label-row cache-contextual-info-region playback-contextual-info-region">
                 <p class="section-tag" data-i18n="player.avSyncTag">音画延迟</p>
@@ -902,7 +902,7 @@
                   </button>
             </div>
           </section>
-          <section class="volume-panel" id="volume-panel">
+          <section class="volume-panel" id="volume-panel" role="group" aria-label="播放音量" data-i18n-aria-label="player.volumeTag">
             <div class="volume-copy">
               <div class="cache-advanced-label-row cache-contextual-info-region playback-contextual-info-region">
                 <p class="section-tag" data-i18n="player.volumeTag">播放音量</p>
@@ -935,7 +935,7 @@
               <button type="button" class="volume-value" id="volume-value">100%</button>
             </div>
           </section>
-          <section class="av-sync-panel" id="key-shift-panel">
+          <section class="av-sync-panel" id="key-shift-panel" role="group" aria-label="音调调整" data-i18n-aria-label="player.keyShiftTag">
             <div class="av-sync-copy">
               <div class="cache-advanced-label-row cache-contextual-info-region playback-contextual-info-region">
                 <p class="section-tag" data-i18n="player.keyShiftTag">音调调整</p>

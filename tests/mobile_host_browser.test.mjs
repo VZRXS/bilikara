@@ -1928,6 +1928,8 @@ test('Compact Host workspaces own the only blur behind song details', {skip: una
     });
 
     assert.deepEqual(layers, [[columns === 'compact' ? 'host-workspace-region' : 'song-detail-card', 'blur(12px)']]);
+    if (columns === 'compact') assert.match(await detail.locator('.song-detail-card').evaluate(n => getComputedStyle(n).backgroundColor),
+      /^rgb\(/, 'without its own blur the card must not let the list text through');
     assert.ok(await labelContrast(chip, 4) >= 4.5);
     await detail.locator('.song-detail-close').click();
     await detail.waitFor({state: 'hidden'});

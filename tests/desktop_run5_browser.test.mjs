@@ -89,7 +89,7 @@ async function openCategories(page, kind) {
     await page.locator('[data-remote-discover-mode="categories"]').click();
     return '#remote-discover-categories-panel';
   }
-  await page.locator('[data-host-workspace="request"]').click();
+  await page.locator(kind === 'phone' ? '[data-android-page="request"]' : '[data-host-workspace="request"]').click();
   await page.locator('#host-workspace-request').waitFor({state: 'visible'});
   await page.locator('[data-request-view="discover"]').click();
   await page.locator('[data-discover-mode="categories"]').click();
@@ -209,6 +209,77 @@ test('07 desktop category switch animates only without reduced motion', {skip, t
     return active.left >= box.left - 1 && active.right <= box.right + 1;
   }, panel, {timeout: 3000});
 });
+
+for (const [kind, width] of [['desktop', 1440], ['desktop', 1024], ['remote', 390], ['phone', 360]]) {
+  test(`07 ${kind} ${width} keeps Back beside the strip and category names whole`, {skip, timeout: 120000}, async t => {
+    const {page} = await open(t, kind, {width, height: kind === 'desktop' ? 900 : 780});
+    const panel = await openCategories(page, kind);
+    for (const [theme, language] of THEMES.map((theme, index) => [theme, LANGUAGES[(index + 1) % 3]])) {
+      await page.evaluate(([theme, language]) => { applyTheme(theme); setLanguage(language); }, [theme, language]);
+      const ids = await page.evaluate(() => categoryBrowseDefinitions().map(category => category.id));
+      for (const id of [ids[0], ids[20], ids.at(-1)]) {
+        await page.evaluate(id => loadCategoryBrowse({categoryId: id}), id);
+        await page.locator(`${panel} .category-browser-tab.active[data-category-id="${id}"]`).waitFor();
+        await frames(page);
+        const view = await page.locator(panel).evaluate(node => {
+          const back = node.querySelector('[data-category-browse-back]'), box = back.getBoundingClientRect();
+          const bar = back.closest('.browse-search-bar').getBoundingClientRect();
+          const search = back.closest('.browse-search-bar').querySelector('.browse-search-cancel').getBoundingClientRect();
+          const hit = x => document.elementFromPoint(x, box.top + box.height / 2) === back;
+          const strip = node.querySelector('[data-category-browser-tabs]').getBoundingClientRect();
+          const names = [...node.querySelectorAll('.category-browser-tab-name')].filter(name => {
+            const range = document.createRange(), cover = name.parentElement.getBoundingClientRect();
+            range.selectNodeContents(name);
+            const text = range.getBoundingClientRect();
+            return name.scrollWidth > name.clientWidth + 1 || text.left < cover.left + 2 || text.right > cover.right - 2
+              || text.top < cover.top || text.bottom > cover.bottom;
+          }).map(name => name.textContent);
+          return {text: back.textContent, left: box.left - bar.left, hit: hit(box.left + 3) && hit(box.right - 3),
+            beside: strip.left - box.right, center: box.top + box.height / 2 - search.top - search.height / 2, names};
+        });
+        assert.equal(view.text, await page.evaluate(() => t('common.back')));
+        assert.ok(Math.abs(view.left) <= 1 && view.hit && view.beside >= 0 && Math.abs(view.center) <= 1,
+          JSON.stringify({kind, theme, language, id, ...view}));
+        assert.deepEqual(view.names, [], `${kind} ${theme} ${language} category names stay whole`);
+      }
+      if (kind === 'desktop') continue; // white names on the covers themselves
+      // The Remote's title pill stays readable on the brightest possible artwork.
+      const colors = await page.addStyleTag({content: `.category-browser-tab-media{background:#fff!important}
+        .category-browser-tab-media img{visibility:hidden!important}.probe-label{color:transparent!important;text-shadow:none!important}`});
+      for (const target of ['.category-browser-tab.active', '.category-browser-tab:not(.active)']) {
+        const label = page.locator(`${panel} ${target} .category-browser-tab-name`).last();
+        await label.scrollIntoViewIfNeeded();
+        const probe = await label.evaluate(name => {
+          const range = document.createRange(), color = getComputedStyle(name).color;
+          range.selectNodeContents(name);
+          const {x, y, width, height} = range.getBoundingClientRect();
+          name.classList.add('probe-label');
+          return {color, clip: {x: x + 2, y: y + 2, width: Math.max(4, Math.min(width, innerWidth - x) - 4), height: height - 4}};
+        });
+        await frames(page);
+        const shot = (await page.screenshot({clip: probe.clip})).toString('base64');
+        const contrast = await page.evaluate(async ({shot, color}) => {
+          const image = await createImageBitmap(new Blob([Uint8Array.from(atob(shot), value => value.charCodeAt(0))]));
+          const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+          context.drawImage(image, 0, 0);
+          const light = rgb => rgb.slice(0, 3).map(value => value / 255)
+            .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+            .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+          const text = light(color.match(/[\d.]+/g).map(Number));
+          let least = 21;
+          for (let y = 0; y < image.height; y++) {
+            const own = light([...context.getImageData(Math.floor(image.width / 2), y, 1, 1).data]);
+            least = Math.min(least, (Math.max(text, own) + .05) / (Math.min(text, own) + .05));
+          }
+          return least;
+        }, {shot, color: probe.color});
+        assert.ok(contrast >= 4.5, `${kind} ${theme} ${target} label contrast ${contrast.toFixed(2)}`);
+        await label.evaluate(name => name.classList.remove('probe-label'));
+      }
+      await colors.evaluate(node => node.remove());
+    }
+  });
+}
 
 // The reveal's own motion yields to the reader and never forces its target:
 // covered with and without scrollend (older engines lack it).

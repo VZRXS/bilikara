@@ -559,6 +559,54 @@ for (const width of [700, 360, 320]) for (const language of ['zh', 'en', 'ja']) 
   });
 }
 
+// A question closes after 60 seconds: every answer and the submit action must be reachable without
+// scrolling, separate blocks keep the dialog's own rhythm, and answers follow the theme accent.
+for (const [width, height, language] of [[1440, 900, 'zh'], [700, 600, 'zh'], [393, 740, 'ja'], [360, 740, 'zh'], [360, 740, 'ja'], [360, 740, 'en']]) {
+  test(`timed compatibility question keeps its submit action in view ${width}x${height} ${language}`, async t => {
+    const page = await open(t, width, language, width < 700);
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => {
+      fixture.state.selected = 'one'; fixture.state.cast.selected = 'one';
+      fixture.update({ generation: 1, running: true, stage: 's6', cell: 'live_b', question: true, ask_sync: true,
+        registration_attempted: true, registered: true, preferences_persisted: true, question_deadline_ms: Date.now() + 50000 });
+    });
+    await page.locator('input[name="cast-test-video"][value="normal"]').check();
+    const measure = () => page.locator('#cast-self-test').evaluate(dialog => {
+      const box = selector => dialog.querySelector(selector).getBoundingClientRect(), frame = dialog.getBoundingClientRect();
+      const probe = document.createElement('i'); probe.style.color = 'var(--accent)'; dialog.append(probe); const accent = getComputedStyle(probe).color; probe.remove();
+      const fields = [...dialog.querySelectorAll('fieldset:not([hidden])')];
+      const lines = name => new Set([...dialog.querySelectorAll(`[data-answer="${name}"]:not([hidden]) label`)].map(label => label.getBoundingClientRect().top)).size;
+      return { scrolled: dialog.scrollTop, lines: ['audio', 'synchronized'].map(lines), submit: box('[data-test-submit]').bottom, bottom: frame.bottom,
+        countdownGap: fields[0].getBoundingClientRect().top - box('[data-test-countdown]').bottom,
+        fieldGaps: fields.slice(1).map((field, index) => field.getBoundingClientRect().top - fields[index].getBoundingClientRect().bottom),
+        legendInset: fields.map(field => getComputedStyle(field.querySelector('legend')).paddingLeft),
+        rows: [...new Set(fields.flatMap(field => [...field.querySelectorAll('label:not([hidden])')]).map(label => label.getBoundingClientRect().height))],
+        radios: [...new Set([...dialog.querySelectorAll('input[type=radio]')].map(input => getComputedStyle(input).accentColor))], accent };
+    });
+    const check = layout => {
+      assert.ok(layout.lines.every(count => count <= 1), JSON.stringify(layout));
+      assert.ok(layout.scrolled === 0 && layout.submit <= layout.bottom, JSON.stringify(layout));
+      assert.ok([layout.countdownGap, ...layout.fieldGaps].every(gap => Math.abs(gap - 12) < 1), JSON.stringify(layout));
+      assert.ok(layout.legendInset.every(value => value === '0px'), JSON.stringify(layout));
+      assert.deepEqual(layout.radios, [layout.accent]);
+      assert.deepEqual(layout.rows, [width < 700 ? 44 : 36], 'touch keeps its full rows');
+    };
+    check(await measure());
+    // A composited test asks for the numbers it showed instead of the picture.
+    await page.evaluate(() => fixture.update({ cell: 'composited', question_id: 2, numbers: 2, silent: false, ask_sync: false }));
+    check(await measure());
+    // The finished run separates its choices from their explanation.
+    await page.evaluate(() => fixture.update({ question: false, handoff_available: true }));
+    const handoff = await page.locator('[data-test-handoff]').evaluate(node => {
+      const [hint, actions] = [...node.children].map(child => child.getBoundingClientRect());
+      const buttons = [...node.querySelectorAll('button')].map(button => button.getBoundingClientRect());
+      return { gap: actions.top - hint.bottom, widths: buttons.map(button => button.width), sameRow: buttons[0].top === buttons[1].top };
+    });
+    assert.ok(Math.abs(handoff.gap - 12) < 1, JSON.stringify(handoff));
+    assert.ok(handoff.sameRow || Math.abs(handoff.widths[0] - handoff.widths[1]) < 1, JSON.stringify(handoff));
+  });
+}
+
 // P10 review N1: a prepared Pure K room that is not the selected device is
 // stated explicitly instead of silently testing ordinary DLNA.
 for (const language of ['zh', 'en', 'ja']) test(`unmatched prepared room is reported ${language}`, async t => {

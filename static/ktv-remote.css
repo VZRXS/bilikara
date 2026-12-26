@@ -46,9 +46,9 @@
 .ktv-dialog input:not([type=file]) {box-sizing:border-box;min-width:0;width:100%;height:44px;font-size:var(--text-body);border-radius:14px;}
 #ktv-authorization-url {-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;}
 #ktv-advanced[open] .ktv-address-row {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:10px;}
-#ktv-remote-error:not([hidden]) {color:var(--danger-text,var(--accent));}
+#ktv-remote-error:not([hidden]) {color:var(--danger-text,var(--red));}
 html.ktv-modal-open,html.ktv-modal-open body {overflow:hidden;overflow-anchor:none;}
 /* Remote room re-entry scanner: the empty status line reserves no space. */
 #remote-rescan-status {margin:0;}
 #remote-rescan-status:empty {display:none;}
-#remote-rescan-status.is-error {color:var(--danger-text,var(--accent));}
+#remote-rescan-status.is-error {color:var(--danger-text,var(--red));}

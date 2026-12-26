@@ -72,6 +72,21 @@ for (const [engineName,engine] of Object.entries({chromium,webkit})) {
     assert.deepEqual([nearly.layout,full.layout,less.layout],['inline-natural','inline-natural','inline-scrollable'],JSON.stringify({missing,nearly,less}));
     assert.ok(nearly.scroll<=nearly.client+1&&nearly.tray.bottom<=nearly.left.bottom+1,JSON.stringify(nearly));
     assert.ok(nearly.frame.w<full.frame.w&&nearly.frame.w>full.frame.w-30,JSON.stringify([nearly.frame,full.frame]));
+    // Short Chinese and Japanese labels must not make WebKit reject the tray.
+    await page.setViewportSize({width:1194,height:834});
+    for(const language of ['zh','ja','en']) {
+      await page.evaluate(value=>setLanguage(value),language);
+      await page.waitForFunction(value=>document.documentElement.lang.startsWith(value)
+        &&['inline-natural','inline-scrollable'].includes(elements.appShell.dataset.stageControlsLayout),language,{timeout:5000});
+      const measure=()=>page.locator('#stage-control-tray .av-sync-controls').evaluateAll(all=>all.map(row=>{
+        const box=row.getBoundingClientRect(),items=[...row.children].filter(n=>n.offsetWidth).map(n=>n.getBoundingClientRect());
+        return {left:Math.min(...items.map(r=>r.left))-box.left,right:box.right-Math.max(...items.map(r=>r.right))};
+      }));
+      // WebKit settles the row's own width a moment after the labels change.
+      let rows=await measure();
+      for(let n=0;n<20&&rows.some(row=>row.left<-1);n+=1) {await page.waitForTimeout(50);rows=await measure();}
+      assert.ok(rows.length>1&&rows.every(row=>row.left>=-1&&row.right>=-1),`${language} control rows contain their buttons: ${JSON.stringify(rows)}`);
+    }
     const narrowColumns=platform==='android'?'phone':'compact';
     for(const [width,height] of [[900,700],[700,600],[1024,360]]) {
       await page.setViewportSize({width,height});

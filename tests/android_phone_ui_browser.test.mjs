@@ -3367,6 +3367,32 @@ test('Android Remote switch actions and My output group order', {timeout:90000,s
   assert.deepEqual(order,['android-settings-slot','android-account-slot','android-open-settings'],
     'My keeps runtime/account content before its single-row Settings entry');
 });
+test('Every automatic volume action keeps its label on one line inside its own button',{timeout:90000,skip:!nativePhoneAvailable},async t=>{
+  const {page}=await open(t,chromium,{viewport:{width:360,height:740},platform:'android'});
+  await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};});
+  const context={item_incarnation_id:'a',artifact_set_id:'b',selected_audio_variant_id:'c',intent_revision:1,calibration_revision:1};
+  const show=(language,patch)=>page.evaluate(async([language,patch,context])=>{
+    setLanguage(language);
+    state.data.automatic_volume={enabled:true,calibrated:true,scanner_available:true,scanner_probe_available:false,scanner_verifying:false,analysis_epoch:1,
+      manual_override:false,reference_reason:'',can_reference:false,can_resume:false,host_controls:true,context,...patch};
+    BilikaraVolumeControl.refreshAutomatic(document.getElementById('volume-slider'));
+    if(!document.querySelector('.volume-adjust-popover[open]'))document.getElementById('volume-value').click();
+    await Promise.allSettled(document.querySelector('.volume-adjust-popover').getAnimations().map(a=>a.finished));
+    const section=document.querySelector('.volume-adjust-popover .automatic-volume-section'),width=section.clientWidth;
+    return {status:section.querySelector('[data-auto-status]').textContent,buttons:[...section.querySelectorAll(':scope > button')].filter(b=>!b.hidden).map(b=>{
+      const range=document.createRange();range.selectNodeContents(b);const text=range.getBoundingClientRect(),box=b.getBoundingClientRect();
+      return {text:b.textContent,lines:new Set([...range.getClientRects()].map(r=>Math.round(r.top))).size,inside:text.left>=box.left+7&&text.right<=box.right-7,full:Math.abs(box.width-width)<1};})};
+  },[language,patch,context]);
+  for(const language of ['zh','en','ja'])for(const [patch,count] of [
+    [{status:'analyzing',reference_reason:'analyzing'},2],[{status:'manual',manual_override:true,can_reference:true,can_resume:true},2],
+    [{enabled:false,calibrated:false,status:'analyzing',scanner_verifying:true,reference_reason:'off'},1]]){
+    const {status,buttons}=await show(language,patch);
+    assert.equal(buttons.length,count,JSON.stringify({language,patch,buttons}));
+    for(const b of buttons)assert.deepEqual({lines:b.lines,inside:b.inside,full:b.full},{lines:1,inside:true,full:true},JSON.stringify({language,b}));
+    // With a reference already set, a new song under analysis does not ask for one.
+    if(patch.status==='analyzing')assert.equal(status,await page.evaluate(()=>t('automaticVolume.status.analyzing')),language);
+  }
+});
 test('A row menu goes from one line straight to two whole rows as the phone narrows',{timeout:90000,skip:!nativePhoneAvailable},async t=>{
   const {page}=await open(t,chromium,{viewport:{width:430,height:800},platform:'android'});
   await page.evaluate(()=>{state.eventSource?.close();fetchState=async()=>{};

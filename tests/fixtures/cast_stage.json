@@ -29,6 +29,12 @@
     33,
     1
    ],
+   "feedback_value": [
+    163,
+    54,
+    33,
+    1
+   ],
    "line": [
     87,
     63,
@@ -258,6 +264,12 @@
     96,
     1
    ],
+   "feedback_value": [
+    229,
+    120,
+    96,
+    1
+   ],
    "line": [
     246,
     241,
@@ -481,6 +493,12 @@
     255,
     1
    ],
+   "feedback_value": [
+    111,
+    220,
+    255,
+    1
+   ],
    "line": [
     255,
     255,
@@ -699,6 +717,7 @@
    "muted": "--muted",
    "accent": "--accent",
    "accent_text": "--accent-text",
+   "feedback_value": "--accent-text",
    "line": "--modal-card-border",
    "surface": "--modal-card-bg",
    "toast": "--fullscreen-toast-bg",
@@ -732,6 +751,7 @@
    "muted": "--muted",
    "accent": "--accent",
    "accent_text": "--accent-text",
+   "feedback_value": "--accent-text",
    "line": "--modal-card-border",
    "surface": "--modal-card-bg",
    "toast": "--fullscreen-toast-bg",
@@ -765,6 +785,7 @@
    "muted": "--muted",
    "accent": "--accent",
    "accent_text": "--accent-text",
+   "feedback_value": "--accent-text",
    "line": "--modal-card-border",
    "surface": "--modal-card-bg",
    "toast": "--fullscreen-toast-bg",

@@ -66,8 +66,9 @@ const sources = theme => {
   return {
     ink: ['.player-delay-song-title', 'color', '--ink'],
     muted: ['.player-delay-requester', 'color', '--muted'],
-    accent: ['.presentation-feedback-value', 'color', '--accent'],
+    accent: ['.presentation-download-status progress', 'accentColor', '--accent'],
     accent_text: ['.player-delay-section-title', 'color', '--accent-text'],
+    feedback_value: ['.presentation-feedback-value', 'color', '--accent-text'],
     line: ['.presentation-feedback-card', 'border', '--modal-card-border'],
     surface: ['.presentation-feedback-card', 'backgroundColor', '--modal-card-bg'],
     toast: ['.fullscreen-request-toast', 'backgroundColor', '--fullscreen-toast-bg'],
@@ -136,7 +137,8 @@ function measure() {
   const halo = value => shadows(value).find(s => s.spread)?.color ?? null;
   const theme = {
     ink: rgba(css('.player-delay-song-title').color), muted: rgba(css('.player-delay-requester').color),
-    accent: rgba(css('.presentation-feedback-value').color), accent_text: rgba(css('.player-delay-section-title').color),
+    accent: rgba(css('.presentation-download-status progress').accentColor), accent_text: rgba(css('.player-delay-section-title').color),
+    feedback_value: rgba(css('.presentation-feedback-value').color),
     line: rgba(css('.presentation-feedback-card').borderTopColor), surface: rgba(css('.presentation-feedback-card').backgroundColor),
     toast: rgba(css('.fullscreen-request-toast').backgroundColor), toast_border: rgba(css('.fullscreen-request-toast').borderTopColor),
     toast_label: rgba(css('.fullscreen-request-toast-label').backgroundColor), toast_label_ink: rgba(css('.fullscreen-request-toast-label').color),
@@ -210,6 +212,13 @@ function alert() {
     alert_shape: [s.borderRadius, s.padding, s.maxWidth, s.textAlign], alert_text: [parseFloat(s.fontSize), Number(s.fontWeight), Number.isNaN(width) ? null : width]};
 }
 
+const luminance = rgb => rgb.slice(0, 3).map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+  .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+function contrast(a, b) {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
+}
+
 async function pageStage(browser) {
   const page = await audience(browser);
   const row = (title, cacheStatus) => ({title, requester: 'A', duration: '4:21', cacheStatus});
@@ -227,6 +236,8 @@ async function pageStage(browser) {
     assert.deepEqual(Object.keys(colors).sort(), Object.keys(sources(theme)).sort(), 'every color names its source');
     result.themes[theme] = colors;
     result.tokens[theme] = Object.fromEntries(Object.entries(sources(theme)).map(([key, [, , token]]) => [key, token]));
+    const ratio = contrast(colors.feedback_value, colors.surface);
+    assert.ok(ratio >= 4.5, `${theme}: an operation value reads on its card (${ratio.toFixed(2)}:1)`);
     if (result.lengths) assert.deepEqual(lengths, result.lengths, `${theme}: a theme must not move anything`);
     result.lengths = lengths;
   }
@@ -249,6 +260,25 @@ test('the cast stage fixture is what the real Audience page computes', {timeout:
   if (process.env.CAST_STAGE_UPDATE) await writeFile(fixture, `${JSON.stringify(page, null, 1)}\n`);
   assert.deepEqual(page, JSON.parse(await readFile(fixture, 'utf8')),
     'the page changed: update the renderer (overlay/theme.rs, stage.rs) and this fixture together');
+});
+
+test('the up-next countdown stays clear of the Audience corner button at every window size', {timeout: 60_000}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await audience(browser);
+  const row = {title: '曲', requester: 'A', duration: '4:21', cacheStatus: 'ready'};
+  await page.send({theme: 'dark', currentItemIdentity: 'song', overlay: {visible: true, heading: '即将播放', ...row, queueHeading: '后续', rows: [row, row], totalText: '共 2 首'}});
+  await page.waitForFunction(() => document.querySelector('.player-delay-countdown')?.checkVisibility());
+  for (const [width, height] of [[480, 640], [640, 480], [800, 600], [1024, 768], [1080, 1920], [1240, 700], [1280, 720], [1920, 1080]]) {
+    await page.setViewportSize({width, height});
+    const {overlap, button, count} = await page.evaluate(() => {
+      const box = selector => { const {left, top, right, bottom} = document.querySelector(selector).getBoundingClientRect(); return {left, top, right, bottom}; };
+      const button = box('#controller-exit'), count = box('.player-delay-countdown');
+      return {button, count, overlap: Math.min(button.right, count.right) > Math.max(button.left, count.left) + 1
+        && Math.min(button.bottom, count.bottom) > Math.max(button.top, count.top) + 1};
+    });
+    assert.ok(!overlap, `${width}x${height}: ${JSON.stringify({button, count})}`);
+  }
 });
 
 test('the list shows as many songs as fit, whole, and titles of two lines keep their distance', {timeout: 60_000}, async t => {

@@ -29,6 +29,19 @@ for (const platform of ['android', 'remote']) test(`${platform} empty queue and 
       return read;
     }), ['rgba(0, 0, 0, 0)', 'none', '0px', true, true], theme);
   }
+  // A wrapped guidance line shares its words; the last one is never a stray pair.
+  await page.setViewportSize({width: 360, height: 740});
+  for (const language of ['ja', 'en']) {
+    await page.evaluate(language => setLanguage(language), language);
+    await settled(page);
+    const lines = await page.locator('.queue-empty > p, .gatcha-login-notice').evaluateAll(nodes => nodes.filter(node => node.getClientRects().length).map(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rows = [...range.getClientRects()].map(rect => rect.width);
+      return {text: node.textContent.trim(), last: rows.at(-1) / Math.max(...rows)};
+    }));
+    for (const {text, last} of lines) assert.ok(last > 0.4, `${language}: ${text} (${last.toFixed(2)})`);
+  }
 });
 
 for (const platform of ['android', 'remote']) test(`${platform} narrow request field shows its whole hint and longer hints end in an ellipsis`, {skip, timeout: 60000}, async t => {

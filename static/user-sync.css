@@ -54,7 +54,7 @@
 #user-sync-category { margin:12px 0; }
 #user-sync-member-label:not([hidden]) { display:grid; gap:8px; margin-top:var(--panel-header-content-gap); }
 #user-sync-privacy { font-size:var(--text-passage); line-height:var(--text-passage-line); }
-#user-sync-status[data-sync-status="signedOut"] { color:var(--accent); font-size:var(--text-help); line-height:var(--text-help-line); font-weight:700; }
+#user-sync-status[data-sync-status="signedOut"] { color:var(--accent-text); font-size:var(--text-help); line-height:var(--text-help-line); font-weight:700; }
 #user-sync-status[data-sync-status="conflict"] {
   color:var(--ink); font-size:var(--text-body); line-height:var(--text-body-line); font-weight:700;
 }

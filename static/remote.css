@@ -119,7 +119,6 @@
   --remote-menu-trigger-bg: var(--chip-bg);
   --remote-menu-trigger-border: var(--top-control-border);
   --remote-menu-trigger-color: var(--ink);
-  --remote-slider-rest-bg: rgba(109, 98, 88, 0.22);
   --remote-slider-thumb-border: 2px solid rgba(255, 255, 255, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(255, 255, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 12px rgba(160, 68, 44, 0.24);
@@ -251,6 +250,7 @@ textarea::placeholder {
   border-radius: 24px;
   box-shadow: var(--shadow);
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   padding: 20px;
 }
 
@@ -400,6 +400,7 @@ h1 {
 }
 
 .remote-menu-toggle:active:not(:disabled) {
+  --press-tint: transparent;
   border-color: var(--remote-focus-border-color);
   background: var(--host-control-pressed-bg);
 }
@@ -440,7 +441,7 @@ h1 {
 
 .tool-status-indicator.is-failed {
   background: var(--status-failed-bg, rgba(177, 69, 69, 0.14));
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .tool-status-indicator.is-loading {
@@ -626,7 +627,7 @@ h1 {
 }
 
 .remote-reconnect-button[hidden] { display: none; }
-.remote-reconnect-button:disabled { cursor: wait; }
+.remote-reconnect-button:disabled { cursor: progress; }
 #remote-issue-reconnect, #remote-issue-rescan { pointer-events: auto; }
 .internet-remote-join-card button[hidden] { display: none; }
 
@@ -1262,7 +1263,7 @@ h1 {
 #current-cache-state.failed {
   background: transparent;
   padding: 0;
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 
@@ -1482,8 +1483,8 @@ h1 {
     linear-gradient(to right,
       var(--accent) 0,
       var(--accent) var(--range-fill-percent),
-      var(--remote-slider-rest-bg) var(--range-fill-percent),
-      var(--remote-slider-rest-bg) 100%);
+      var(--range-track-bg) var(--range-fill-percent),
+      var(--range-track-bg) 100%);
 }
 
 .remote-volume-slider::-webkit-slider-thumb {
@@ -1502,7 +1503,7 @@ h1 {
   height: 8px;
   border: none;
   border-radius: 999px;
-  background: var(--remote-slider-rest-bg);
+  background: var(--range-track-bg);
 }
 
 .remote-volume-slider::-moz-range-progress {
@@ -1953,7 +1954,7 @@ button[data-control-action="next-track"] {
 
 .audio-variant-button:disabled {
   opacity: 0.58;
-  cursor: wait;
+  cursor: progress;
 }
 
 .binding-sheet {
@@ -2072,6 +2073,7 @@ button[data-control-action="next-track"] {
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  margin-right: -4px;
   padding-right: 4px;
 }
 
@@ -2095,7 +2097,7 @@ button[data-control-action="next-track"] {
 .pool-config-list-head h3 {
   margin: 0;
   font-size: var(--text-help);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 #gatcha-pool-weight-slider {
@@ -2126,6 +2128,7 @@ button[data-control-action="next-track"] {
   color: var(--muted);
   font-size: var(--text-help);
   line-height: var(--text-help-line);
+  text-align: center;
 }
 
 .pool-config-head-actions {
@@ -2481,7 +2484,7 @@ select:disabled {
 }
 
 .message.error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .app-toast {
@@ -2631,6 +2634,7 @@ select:disabled {
 .history-export-dialog::backdrop {
   background: var(--modal-backdrop-bg);
   backdrop-filter: blur(var(--modal-backdrop-blur));
+  -webkit-backdrop-filter: blur(var(--modal-backdrop-blur));
 }
 /* The help target reaches beyond the line of its label and ends at the fields
    above and below, 12px away. */
@@ -3296,7 +3300,7 @@ select:disabled {
 
 
 .tag-browser-message.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 
@@ -3379,7 +3383,7 @@ select:disabled {
   max-width: calc(100% - 18px);
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(255, 250, 244, 0.78);
+  background: rgba(255, 250, 244, 0.9);
   font-weight: 700;
   text-align: center;
   overflow: hidden;
@@ -3409,19 +3413,15 @@ select:disabled {
   scrollbar-width: none;
 }
 
-.category-browser-tabs > .tag-browser-back {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-
 .category-browser-tabs::-webkit-scrollbar {
   display: none;
 }
 
 
+/* A long category name widens its own cover instead of losing its end. */
 .category-browser-tab {
-  flex: 0 0 112px;
+  flex: 0 0 auto;
+  min-width: 112px;
   height: var(--category-browser-tab-height);
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.72);
@@ -3429,7 +3429,8 @@ select:disabled {
 
 
 .category-browser-tab-name {
-  max-width: calc(100% - 10px);
+  max-width: none;
+  margin: 0 5px;
   padding: 4px 7px;
   font-size: var(--text-caption);
   line-height: var(--text-caption-line);
@@ -3443,7 +3444,7 @@ select:disabled {
 
 
 .category-browser-tab.active .category-browser-tab-name {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 
@@ -3470,7 +3471,7 @@ select:disabled {
 }
 
 .gatcha-message.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 #gatcha-candidate-title {
@@ -4197,10 +4198,10 @@ html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 
   border-radius: 18px;
   background: var(--playback-dock-bg);
   backdrop-filter: blur(var(--modal-surface-blur));
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
   color: var(--ink);
-  --dock-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
-  box-shadow: var(--dock-shadow);
+  --rest-shadow: 0 3px 10px rgba(43, 29, 19, 0.14);
+  box-shadow: var(--rest-shadow);
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
@@ -4221,7 +4222,7 @@ html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 
 :root[data-ui-client="remote"] .playback-dock:focus-visible {
   outline: var(--action-focus-outline, 1px solid var(--accent));
   outline-offset: var(--field-focus-outline-offset, -1px);
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--rest-shadow);
 }
 
 
@@ -4290,6 +4291,11 @@ html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 
   border-radius: 9px;
   background: var(--playback-dock-bg);
 }
+
+/* Without a song there is no 16:9 picture: the mark keeps a square, and the
+   sentence gets the width the empty cover would have taken. */
+.playback-dock.is-idle .playback-dock-content { grid-template-columns: 46px minmax(0, 1fr); }
+.playback-dock.is-idle .playback-dock-cover { width: 46px; }
 
 .playback-dock-copy,
 .playback-dock-title,
@@ -4932,7 +4938,7 @@ html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 
   pointer-events: auto;
   cursor: pointer;
 }
-.ear-monitor-switch input:disabled { cursor: default; }
+.ear-monitor-switch input:disabled { cursor: not-allowed; }
 .ear-monitor-switch input:disabled + .cache-preview-switch { opacity: .55; }
 
 #remote-ear-monitor select {
@@ -4971,7 +4977,7 @@ html { scroll-padding-bottom: calc(80px + max(12px, env(safe-area-inset-bottom, 
 
 #ear-monitor-error {
   padding-bottom: 13px;
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .playback-sheet .remote-info-button {
@@ -5498,7 +5504,6 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(56, 189, 248, 0.18);
   --dark-active-border-color: rgba(56, 189, 248, 0.4);
   --remote-focus-border-color: rgba(56, 189, 248, 0.5);
-  --remote-slider-rest-bg: rgba(148, 202, 233, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(224, 247, 255, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(224, 247, 255, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 16px rgba(56, 189, 248, 0.2);
@@ -5614,7 +5619,6 @@ html.remote-modal-scroll-locked {
   --dark-active-soft-bg: rgba(0, 210, 255, 0.18);
   --dark-active-border-color: rgba(0, 210, 255, 0.4);
   --remote-focus-border-color: rgba(0, 210, 255, 0.5);
-  --remote-slider-rest-bg: rgba(255, 255, 255, 0.18);
   --remote-slider-thumb-border: 2px solid rgba(240, 244, 248, 0.96);
   --remote-playback-thumb-border: 1px solid rgba(240, 244, 248, 0.96);
   --remote-slider-thumb-shadow: 0 4px 14px rgba(0, 0, 0, 0.34), 0 0 16px rgba(0, 210, 255, 0.2);
@@ -5699,12 +5703,16 @@ html.remote-modal-scroll-locked {
 
 :root[data-theme="dark"] .category-browser-card-name,
 :root[data-theme="dark"] .category-browser-tab-name {
-  background: rgba(22, 19, 17, 0.52);
+  background: rgba(22, 19, 17, 0.78);
+}
+
+:root[data-theme="dark"] .category-browser-tab.active .category-browser-tab-name {
+  background: rgba(22, 19, 17, 0.92);
 }
 
 :root[data-theme="blue"] .category-browser-card-name,
 :root[data-theme="blue"] .category-browser-tab-name {
-  background: rgba(5, 8, 16, 0.52);
+  background: rgba(5, 8, 16, 0.78);
 }
 
 /* Dark theme active surface fixes. */
@@ -5721,7 +5729,7 @@ html.remote-modal-scroll-locked {
 }
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .category-browser-tab.active .category-browser-tab-name {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* Dark theme shared form polish. */
@@ -5841,7 +5849,7 @@ html.remote-modal-scroll-locked {
   --action-focus-outline: none;
 }
 :root[data-remote-input-modality="pointer"] .playback-dock:focus {
-  box-shadow: var(--dock-shadow);
+  box-shadow: var(--rest-shadow);
 }
 
 /* Disabled and busy controls transform neutralization */
@@ -5895,7 +5903,7 @@ html[data-remote-transport="internet-pending"] body {
 
 .gatcha-login-notice {
   margin: 0;
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
 }
 .gatcha-login-notice[hidden] { display: none; }

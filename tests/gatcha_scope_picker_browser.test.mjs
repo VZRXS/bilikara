@@ -262,6 +262,36 @@ for (const role of ['host', 'remote']) {
   });
 }
 
+for (const [role, platform, width, height] of [['host', 'desktop', 1440, 900], ['host', 'ios', 744, 1133], ['remote', 'desktop', 820, 1180], ['remote', 'desktop', 360, 740], ['host', 'android', 851, 393]]) {
+  test(`${role} ${platform} ${width}x${height} the scope tabs stay put when a shorter list is chosen`, {skip, timeout: 60000}, async t => {
+    const {page, openSettings} = await open(t, role, {platform, viewport: {width, height}});
+    const places = () => page.evaluate(() => { const of = node => { const r = node.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; };
+      const tabs = document.querySelector('[data-gatcha-scope-tabs]'), card = tabs.parentElement, actions = card.querySelector('.selection-modal-actions, .binding-sheet-actions');
+      return {tabs: of(tabs), card: of(card), actions: of(actions), overflow: card.scrollHeight - card.clientHeight}; });
+    await tab(page, 'category').click();
+    const tall = await places();
+    for (const view of ['tag', 'pool', 'category', 'tag']) {
+      await tab(page, view).click();
+      assert.deepEqual(await places(), tall, view);
+    }
+    assert.ok(tall.card[1] <= height && tall.actions[1] <= tall.card[1], JSON.stringify(tall));
+    // The sentence about a long name takes two lines; a short one gives the second back to the list.
+    await tab(page, 'category').click();
+    const chosen = await page.evaluate(() => { setLanguage('en'); const name = [...document.querySelectorAll('[data-gatcha-scope-tabs] ~ .gatcha-scope-panel .gatcha-scope-card')].sort((a, b) => b.textContent.length - a.textContent.length)[0]; name.click(); return document.querySelector('.gatcha-scope-summary strong').textContent; });
+    const long = await places();
+    await tab(page, 'pool').click();
+    assert.deepEqual(await places(), long, chosen);
+    // The next opening starts from its own content again.
+    await tab(page, 'pool').click();
+    await page.keyboard.press('Escape');
+    await page.locator('[data-gatcha-scope-tabs]').waitFor({state: 'hidden'});
+    await openSettings();
+    const again = await places();
+    assert.ok(again.card[1] - again.card[0] <= tall.card[1] - tall.card[0]);
+    if (width === 744) assert.ok(again.card[1] - again.card[0] < tall.card[1] - tall.card[0] - 60, JSON.stringify([again, tall]));
+  });
+}
+
 test('Remote scope picker has no hover-only styling', {skip, timeout: 90000}, async t => {
   const {page} = await open(t, 'remote');
   await tab(page, 'category').click();
@@ -368,6 +398,8 @@ for (const [role, platform, width, height, lang] of [['remote', 'desktop', 393, 
   ['host', 'ios', 852, 393, 'ja'], ['host', 'ios', 1024, 768, 'ja'], ['host', 'desktop', 700, 600, 'ja']]) {
   test(`${role} ${platform} ${width}x${height} long pool keeps its slider and both lists`, {skip, timeout: 60000}, async t => {
     const {page} = await open(t, role, {platform, lang, sources: 14, viewport: {width, height}});
+    // A Windows laptop with a touch screen: the desktop dialog, 44px targets.
+    if (role === 'host' && platform === 'desktop') await (await page.context().newCDPSession(page)).send('Emulation.setTouchEmulationEnabled', {enabled: true});
     const measured = await page.evaluate(async () => {
       const slider = document.querySelector('#gatcha-pool-weight-slider'), panel = document.querySelector('.gatcha-pool-config-card, .pool-config-sheet .binding-sheet-panel');
       const frames = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -387,7 +419,9 @@ for (const [role, platform, width, height, lang] of [['remote', 'desktop', 393, 
         first.scrollIntoView({block: 'nearest'}); await frames();
         const start = shown(first) / first.getBoundingClientRect().height;
         last.scrollIntoView({block: 'nearest'}); await frames();
-        result.lists.push({rows: [...list.children].filter(row => shown(row) > row.getBoundingClientRect().height - 1).length, start, end: shown(last) / last.getBoundingClientRect().height, scrollers: scrollers(first).length});
+        result.lists.push({rows: [...list.children].filter(row => shown(row) > row.getBoundingClientRect().height - 1).length, start, end: shown(last) / last.getBoundingClientRect().height,
+          over: Math.max(...[...list.children].map(row => row.scrollHeight - row.clientHeight)),
+          framed: list.closest('.pool-config-column, .pool-config-section').getBoundingClientRect().bottom >= last.getBoundingClientRect().bottom || /auto|scroll/.test(getComputedStyle(list).overflowY), scrollers: scrollers(first).length});
       }
       return result;
     });
@@ -401,6 +435,8 @@ for (const [role, platform, width, height, lang] of [['remote', 'desktop', 393, 
     if (width >= 800 && height >= 700) for (const list of measured.lists) assert.ok(list.rows >= 3, 'a tablet shows several sources of each kind ' + detail);
     for (const list of measured.lists) {
       assert.ok(list.start > .98 && list.end > .98, 'every source can be shown whole ' + detail);
+      assert.ok(list.over <= 1, 'a source keeps both of its lines inside its card ' + detail);
+      assert.ok(list.framed, 'the last source is still inside its column ' + detail);
       assert.equal(list.scrollers, 1, 'one scroller at a time ' + detail);
     }
     // Browsing categories hands the whole space to the covers: no personal list

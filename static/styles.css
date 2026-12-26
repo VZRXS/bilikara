@@ -106,6 +106,7 @@
   --switch-checked-border: rgba(208, 90, 63, 0.2);
   --switch-checked-shadow: rgba(208, 90, 63, 0.12);
   --slider-fill: rgba(208, 90, 63, 0.78);
+  --slider-rest: rgba(109, 98, 88, 0.14);
   --slider-thumb-ring: 0 0 0 5px rgba(208, 90, 63, 0.14);
   --volume-thumb-shadow: 0 4px 12px rgba(160, 68, 44, 0.24);
   --playback-thumb-shadow: 0 2px 6px rgba(160, 68, 44, 0.24);
@@ -208,10 +209,6 @@
   --scrollbar-thumb-bg: rgba(143, 49, 29, 0.24);
   --scrollbar-thumb-hover-bg: rgba(143, 49, 29, 0.36);
   --tool-ready-bg: rgba(43, 123, 96, 0.14);
-  --category-scrollbar-track-bg: rgba(255, 255, 255, 0.05);
-  --category-scrollbar-thumb-border: 2px solid rgba(255, 250, 244, 0.92);
-  --category-scrollbar-thumb-bg: linear-gradient(180deg, rgba(143, 49, 29, 0.32), rgba(202, 91, 60, 0.24));
-  --category-scrollbar-thumb-hover-bg: linear-gradient(180deg, rgba(208, 90, 63, 0.42), rgba(202, 91, 60, 0.32));
   --category-card-border: 1px solid rgba(208, 90, 63, 0.14);
   --category-card-bg: rgba(255, 255, 255, 0.78);
   --category-media-bg: linear-gradient(135deg, rgba(208, 90, 63, 0.18), rgba(208, 90, 63, 0.1)), rgba(243, 232, 215, 0.72);
@@ -229,11 +226,15 @@
   box-sizing: border-box;
 }
 
-/* Mobile Hosts keep system overlay scrollbars and their idle fade. */
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])),
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) * {
-  scrollbar-color: var(--scrollbar-thumb-bg) var(--scrollbar-track-bg);
-  scrollbar-width: thin;
+/* Mobile Hosts keep system overlay scrollbars and their idle fade. Chromium
+   ignores the drawn scrollbar below once either standard property is set, so
+   only engines without it, and Apple's overlay scrollbars, take these. */
+@supports (not selector(::-webkit-scrollbar)) or (font: -apple-system-body) {
+  :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])),
+  :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) * {
+    scrollbar-color: var(--scrollbar-thumb-bg) var(--scrollbar-track-bg);
+    scrollbar-width: thin;
+  }
 }
 
 :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) *::-webkit-scrollbar {
@@ -247,7 +248,9 @@
 }
 
 :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) *::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
+  min-height: 32px;
+  min-width: 32px;
+  border: 1px solid transparent;
   border-radius: 999px;
   background: var(--scrollbar-thumb-bg);
   background-clip: padding-box;
@@ -311,6 +314,7 @@ p {
   border: var(--backup-banner-border);
   box-shadow: var(--shadow);
   backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   z-index: 1;
 }
 
@@ -471,6 +475,8 @@ p {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Clear of a scrollbar, yet as far from the frame as the left edge without one. */
+  margin-right: -4px;
   padding-right: 4px;
 }
 
@@ -510,7 +516,7 @@ p {
   margin: 0;
   font-size: var(--text-body);
   line-height: var(--text-body-line);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 #gatcha-pool-weight-slider {
@@ -736,7 +742,7 @@ p {
 
 #native-session-choice-error:not(:empty) {
   margin-top: 6px;
-  color: var(--red);
+  color: var(--danger-text, var(--red));
   font-size: var(--text-help);
   line-height: var(--text-help-line);
 }
@@ -986,6 +992,7 @@ html:not([data-host-layout="portrait"]) .current-title-text {
   border-radius: 18px;
   background: var(--chip-bg);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: var(--chip-border);
   box-shadow: var(--shadow);
 }
@@ -1382,7 +1389,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 
 .tool-status-indicator.is-failed {
   background: var(--status-failed-bg, rgba(177, 69, 69, 0.14));
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .tool-status-indicator.is-pending,
@@ -1448,6 +1455,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   border: var(--settings-panel-border);
   box-shadow: var(--shadow);
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   z-index: 120;
 }
 
@@ -1629,8 +1637,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 }
 
 @media (hover: hover) and (pointer: fine) {
+  /* Quieter than on touch, but at least 3:1 on every theme's cards. */
   .cache-advanced-info-button {
-    opacity: 0.42;
+    opacity: 0.72;
   }
 }
 
@@ -1698,6 +1707,10 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   color: var(--muted);
 }
 
+:root:is([data-theme="dark"], [data-theme="blue"]) .bbdown-login-badge:is(.is-unlogged, .is-unknown) {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
 .bbdown-login-badge.is-logged {
   background: rgba(43, 123, 96, 0.14);
   color: var(--green);
@@ -1706,7 +1719,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 @media (hover: hover) and (pointer: fine) {
   .bbdown-login-badge.is-logged:hover {
     background: var(--status-failed-bg, rgba(177, 69, 69, 0.14));
-    color: var(--red);
+    color: var(--danger-text, var(--red));
   }
 }
 
@@ -1803,7 +1816,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 }
 
 .bbdown-login-message.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .cache-panel-row-stack {
@@ -2071,14 +2084,14 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
     linear-gradient(90deg,
       var(--slider-fill) 0,
       var(--slider-fill) var(--slider-progress),
-      rgba(109, 98, 88, 0.14) var(--slider-progress),
-      rgba(109, 98, 88, 0.14) 100%);
+      var(--slider-rest) var(--slider-progress),
+      var(--slider-rest) 100%);
 }
 
 .cache-limit-slider::-moz-range-track {
   height: 6px;
   border-radius: 999px;
-  background: rgba(109, 98, 88, 0.14);
+  background: var(--slider-rest);
 }
 
 .cache-limit-slider::-moz-range-progress {
@@ -2115,7 +2128,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 
 .cache-limit-slider:disabled {
   opacity: 0.62;
-  cursor: wait;
+  cursor: progress;
 }
 
 .cache-limit-scale {
@@ -2205,7 +2218,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 
 .cache-quality-select:disabled {
   opacity: 0.62;
-  cursor: wait;
+  cursor: progress;
 }
 
 .cache-hires-field {
@@ -2236,7 +2249,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 
 .cache-hires-field input:disabled+.cache-hires-switch {
   opacity: 0.62;
-  cursor: wait;
+  cursor: progress;
 }
 
 .mode-switch {
@@ -2305,6 +2318,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   border: 1px solid var(--line);
   background: var(--panel);
   backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   box-shadow: var(--shadow);
 }
 
@@ -2454,6 +2468,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   background: var(--settings-panel-bg);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   transition:
     width 170ms cubic-bezier(0.16, 1, 0.3, 1),
     color 120ms ease-out,
@@ -2747,7 +2762,15 @@ body.is-tauri-fullscreen-active {
 
 .player-delay-overlay.is-compact {
   background: var(--delay-compact-bg);
+  /* The stage clips it at 22px; a rounder overlay would let the video through at the corners. */
+  border-radius: 18px;
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* The countdown is light in the light theme; the dark stage would show through its smoothed corners. */
+:root:not([data-theme="dark"]):not([data-theme="blue"]) .player-frame:is(:has(> .player-delay-overlay.is-compact:not(.hidden)), :where([data-legacy-has~="r32"])) {
+  background: var(--delay-compact-bg);
 }
 
 .player-delay-overlay.is-compact .player-delay-card {
@@ -3260,7 +3283,7 @@ body.is-tauri-fullscreen-active {
   min-width: 112px;
   align-items: center;
   justify-content: flex-end;
-  gap: 0px;
+  gap: 4px;
   min-height: var(--host-control-height);
   padding: 0 10px;
   border-radius: 999px;
@@ -3377,6 +3400,7 @@ body.is-tauri-fullscreen-active {
 
 .av-sync-reset-button {
   flex: 0 0 52px;
+  width: 52px;
   grid-column: 1;
   padding-inline: 8px;
 }
@@ -3451,8 +3475,8 @@ body.is-tauri-fullscreen-active {
     linear-gradient(to right,
       var(--accent) 0,
       var(--accent) var(--range-fill-percent),
-      rgba(109, 98, 88, 0.22) var(--range-fill-percent),
-      rgba(109, 98, 88, 0.22) 100%);
+      var(--range-track-bg) var(--range-fill-percent),
+      var(--range-track-bg) 100%);
 }
 
 .volume-slider::-webkit-slider-thumb {
@@ -3471,7 +3495,7 @@ body.is-tauri-fullscreen-active {
   height: 8px;
   border: none;
   border-radius: 999px;
-  background: rgba(109, 98, 88, 0.22);
+  background: var(--range-track-bg);
 }
 
 .volume-slider::-moz-range-progress {
@@ -3667,7 +3691,7 @@ select:disabled {
 
 /* Empty-session prerequisites remain prominent; editing guidance follows below. */
 .session-user-empty p { margin: 0; }
-.session-user-empty .session-user-prerequisite { color: var(--accent); font-weight: 700; }
+.session-user-empty .session-user-prerequisite { color: var(--accent-text); font-weight: 700; }
 .session-user-empty .session-user-guidance { margin-top: 8px; color: var(--muted); font-weight: 400; }
 
 .session-user-badge {
@@ -4176,7 +4200,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 /* 状态：出错 -> 显示叉号 (红色) */
 .queue-current-progress-badge.failed .icon-error {
   display: block;
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .song-index-label {
@@ -4194,7 +4218,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .song-progress-badge.failed .song-index-label {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 @keyframes rotate {
@@ -4510,7 +4534,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .song-progress-badge.failed .song-index-label {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .song-retry-button {
@@ -4554,8 +4578,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   -webkit-line-clamp: 2;
   line-clamp: 2;
   white-space: normal;
-  overflow-wrap: normal;
-  word-break: normal;
   overflow: hidden;
 }
 
@@ -4681,6 +4703,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   border: 1px solid var(--line);
   background: var(--panel);
   backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   box-shadow: var(--shadow);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -4764,7 +4787,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 #gatcha-error-view .gatcha-desc {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
   font-weight: 700;
 }
 
@@ -4776,7 +4799,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .gatcha-message.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .gatcha-label {
@@ -5089,6 +5112,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   padding: 6px;
   box-shadow: 0 8px 24px rgba(79, 56, 39, 0.15);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   z-index: 100;
   display: flex;
   flex-direction: row;
@@ -5223,7 +5247,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .search-message.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 .search-results {
@@ -5236,38 +5260,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 4px;
-}
-
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .history-list::-webkit-scrollbar,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .search-results::-webkit-scrollbar,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .session-user-list::-webkit-scrollbar,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .follow-up-grid::-webkit-scrollbar {
-  width: 8px;
-}
-
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .history-list::-webkit-scrollbar-track,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .search-results::-webkit-scrollbar-track,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .session-user-list::-webkit-scrollbar-track,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .follow-up-grid::-webkit-scrollbar-track {
-  background: var(--scrollbar-track-bg);
-  border-radius: 999px;
-}
-
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .history-list::-webkit-scrollbar-thumb,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .search-results::-webkit-scrollbar-thumb,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .session-user-list::-webkit-scrollbar-thumb,
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .follow-up-grid::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb-bg);
-  border-radius: 999px;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .history-list::-webkit-scrollbar-thumb:hover,
-  :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .search-results::-webkit-scrollbar-thumb:hover,
-  :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .session-user-list::-webkit-scrollbar-thumb:hover,
-  :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .follow-up-grid::-webkit-scrollbar-thumb:hover {
-    background: var(--scrollbar-thumb-hover-bg);
-  }
 }
 
 .search-result-item {
@@ -5371,13 +5363,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 
   .search-result-item .next-button {
     width: 100%;
-  }
-}
-
-@keyframes badge-orbit {
-  to {
-    transform:
-      translate(-50%, -50%) rotate(360deg) translateY(calc(-1 * var(--badge-orbit-radius)));
   }
 }
 
@@ -5513,17 +5498,6 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
     flex: 1 1 0;
   }
 
-  .song-item {
-    grid-template-columns: 62px minmax(0, 1fr);
-    min-height: 112px;
-  }
-
-  .song-progress-badge {
-    --badge-orbit-radius: 22px;
-    width: 52px;
-    height: 52px;
-  }
-
   .song-main,
   .history-main {
     gap: 8px;
@@ -5653,7 +5627,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .presentation-output-switch:disabled[aria-busy="true"] {
-  cursor: wait;
+  cursor: progress;
 }
 
 .presentation-target-section {
@@ -5708,8 +5682,13 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
   height: 18px;
 }
 
+.presentation-refresh-button:disabled:not(.is-loading) {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .presentation-refresh-button.is-loading {
-  cursor: wait;
+  cursor: progress;
 }
 
 .presentation-refresh-button.is-loading svg {
@@ -5830,7 +5809,7 @@ button.queue-current-drag-handle:focus-visible { outline: var(--action-focus-out
 }
 
 .presentation-display-option:disabled {
-  cursor: default;
+  cursor: not-allowed;
   opacity: 0.62;
 }
 
@@ -6032,9 +6011,12 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 /* Only an admitted two-column Host workspace can use the narrower song
    minimum. Percentages resolve against each grid, so wide tracks retain 200px
-   and a pair still requires room for two 178px cards plus its actual gap. */
-:root[data-host-columns="two"] #host-workspace-request {
-  --request-song-card-min-inline-size: min(200px, max(178px, calc((100% - var(--request-song-grid-gap)) / 2)));
+   and a pair still requires room for two 168px cards plus its actual gap: what
+   the narrowest admitted workspace leaves beside a classic 10px scrollbar. The
+   category covers have their own gap, so their grid repeats the declaration. */
+:root[data-host-columns="two"] #host-workspace-request,
+:root[data-host-columns="two"] #host-workspace-request .category-browser-grid {
+  --request-song-card-min-inline-size: min(200px, max(168px, calc((100% - var(--request-song-grid-gap)) / 2)));
 }
 
 /* Expanded search results */
@@ -6232,6 +6214,17 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 .developer-tag-reset-card {
   max-width: 520px;
   gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+/* Three translated actions do not fit one row; the last one confirms. */
+.developer-tag-reset-card .selection-modal-actions { flex-wrap: wrap; }
+.developer-tag-reset-card .selection-modal-actions > button {
+  max-width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding-block: 6px;
+  line-height: 20px;
+  white-space: normal;
 }
 .developer-tag-reset-card .selection-modal-actions { margin-top: 0; }
 
@@ -6246,6 +6239,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   gap: 12px;
 }
 
+.blacklist-search-form input,
 .bilikara-secret-form .input-group input {
   width: 100%;
   height: var(--host-control-height);
@@ -6260,6 +6254,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   line-height: 1;
 }
 
+.blacklist-search-form input:focus,
 .bilikara-secret-form .input-group input:focus {
   border-color: var(--focus-border-color);
   outline: var(--field-focus-outline, 1px solid var(--accent));
@@ -6267,6 +6262,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   box-shadow: var(--field-focus-shadow, none);
 }
 
+.blacklist-search-form input::placeholder,
 .bilikara-secret-form input::placeholder {
   color: var(--muted);
   opacity: 0.86;
@@ -6422,7 +6418,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 }
 
 .tag-browser-back:disabled {
-  cursor: wait;
+  cursor: progress;
   opacity: 0.55;
 }
 
@@ -6647,12 +6643,17 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   align-items: center;
   gap: 10px;
   overflow-x: auto;
-  padding: 0 46px 4px 0;
+  padding: 0 0 4px;
 }
 
+/* Names stay on one line; a long one widens its own cover. */
 .category-browser-tab {
   position: relative;
-  flex: 0 0 132px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  min-width: 132px;
+  padding: 0;
   height: var(--category-browser-tab-height);
   overflow: hidden;
   border: var(--category-card-border);
@@ -6678,16 +6679,13 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 }
 
 .category-browser-tab-name {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+  position: relative;
   padding: 8px;
   color: #ffffff;
   font-size: 17px;
   font-weight: 700;
   line-height: 1.15;
-  text-align: center;
+  white-space: nowrap;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.76);
 }
 
@@ -6697,32 +6695,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 .category-browser-results {
   min-height: 0;
-}
-
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .category-browser-home {
-  scrollbar-color: var(--scrollbar-thumb-bg) var(--category-scrollbar-track-bg);
-  scrollbar-width: thin;
-}
-
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .category-browser-home::-webkit-scrollbar {
-  width: 10px;
-}
-
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .category-browser-home::-webkit-scrollbar-track {
-  border-radius: 999px;
-  background: var(--category-scrollbar-track-bg);
-}
-
-:root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .category-browser-home::-webkit-scrollbar-thumb {
-  border: var(--category-scrollbar-thumb-border);
-  border-radius: 999px;
-  background: var(--category-scrollbar-thumb-bg);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  :root:not(:is([data-host-platform="android"], [data-host-platform="ios"])) .category-browser-home::-webkit-scrollbar-thumb:hover {
-    background: var(--category-scrollbar-thumb-hover-bg);
-  }
 }
 
 #host-workspace-request .search-results,
@@ -6956,12 +6928,8 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
     --category-browser-tab-height: 64px;
   }
 
-  .category-browser-tabs {
-    padding-right: 40px;
-  }
-
   .category-browser-tab {
-    flex-basis: 112px;
+    min-width: 112px;
   }
 
   .category-browser-tab-name {
@@ -7327,6 +7295,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --cache-retry-bg: #403832;
   --cache-retry-hover-bg: #4b413a;
   --slider-fill: rgba(224, 108, 83, 0.78);
+  --slider-rest: var(--range-track-bg);
   --slider-thumb-ring: 0 0 0 5px rgba(224, 108, 83, 0.14);
   --volume-thumb-shadow: 0 4px 12px rgba(178, 71, 51, 0.24);
   --playback-thumb-shadow: 0 2px 6px rgba(178, 71, 51, 0.24);
@@ -7383,7 +7352,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --scrollbar-track-bg: rgba(246, 241, 235, 0.05);
   --scrollbar-thumb-bg: rgba(224, 108, 83, 0.28);
   --scrollbar-thumb-hover-bg: rgba(224, 108, 83, 0.4);
-  --category-scrollbar-thumb-border: 2px solid rgba(30, 26, 23, 0.92);
   --progress-badge-bg: rgba(22, 19, 17, 0.9);
   --progress-badge-active-bg: rgba(30, 26, 23, 0.96);
 }
@@ -7473,6 +7441,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --switch-checked-border: rgba(56, 189, 248, 0.2);
   --switch-checked-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.2), 0 8px 18px rgba(56, 189, 248, 0.12);
   --slider-fill: rgba(56, 189, 248, 0.78);
+  --slider-rest: var(--range-track-bg);
   --slider-thumb-ring: 0 0 0 5px rgba(56, 189, 248, 0.14);
   --volume-thumb-shadow: 0 4px 14px rgba(2, 8, 23, 0.34), 0 0 16px rgba(56, 189, 248, 0.2);
   --playback-thumb-shadow: 0 2px 7px rgba(2, 8, 23, 0.34), 0 0 8px rgba(56, 189, 248, 0.2);
@@ -7554,10 +7523,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --scrollbar-track-bg: rgba(148, 202, 233, 0.06);
   --scrollbar-thumb-bg: rgba(56, 189, 248, 0.28);
   --scrollbar-thumb-hover-bg: rgba(56, 189, 248, 0.42);
-  --category-scrollbar-track-bg: rgba(148, 202, 233, 0.06);
-  --category-scrollbar-thumb-border: 2px solid rgba(8, 18, 32, 0.92);
-  --category-scrollbar-thumb-bg: linear-gradient(180deg, rgba(56, 189, 248, 0.36), rgba(14, 165, 233, 0.24));
-  --category-scrollbar-thumb-hover-bg: linear-gradient(180deg, rgba(125, 211, 252, 0.46), rgba(56, 189, 248, 0.34));
   --category-card-border: 1px solid rgba(125, 211, 252, 0.18);
   --category-card-bg: rgba(8, 18, 32, 0.78);
   --category-media-bg: linear-gradient(135deg, rgba(56, 189, 248, 0.18), rgba(14, 116, 144, 0.12)), rgba(2, 6, 23, 0.72);
@@ -7649,6 +7614,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --cache-retry-bg: #2b3a4e;
   --cache-retry-hover-bg: #35475e;
   --slider-fill: rgba(0, 210, 255, 0.78);
+  --slider-rest: var(--range-track-bg);
   --slider-thumb-ring: 0 0 0 5px rgba(0, 210, 255, 0.14);
   --volume-thumb-shadow: 0 4px 12px rgba(0, 210, 255, 0.2);
   --playback-thumb-shadow: 0 2px 6px rgba(0, 210, 255, 0.2);
@@ -7687,7 +7653,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
   --scrollbar-track-bg: rgba(255, 255, 255, 0.05);
   --scrollbar-thumb-bg: rgba(0, 210, 255, 0.28);
   --scrollbar-thumb-hover-bg: rgba(0, 210, 255, 0.42);
-  --category-scrollbar-thumb-border: 2px solid rgba(17, 25, 40, 0.92);
   --progress-badge-bg: rgba(5, 8, 16, 0.9);
   --progress-badge-active-bg: rgba(17, 25, 40, 0.96);
 }
@@ -7718,7 +7683,6 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 :root:is([data-theme="dark"], [data-theme="blue"]) .icon-button:not(.danger),
 :root:is([data-theme="dark"], [data-theme="blue"]) .menu-toggle,
 :root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .secondary-button,
-:root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .icon-button:not(.danger-button),
 :root:is([data-theme="dark"], [data-theme="blue"]) .theme-switch .mode-button:not(.active),
 :root:is([data-theme="dark"], [data-theme="blue"]) .tag-browser-back,
 :root:is([data-theme="dark"], [data-theme="blue"]) .tag-browser-tag,
@@ -7816,7 +7780,7 @@ body.is-presentation-stage-only.is-presentation-cursor-hidden * {
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .menu-content .danger-button {
   background: var(--dark-danger-control-bg);
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 :root:is([data-theme="dark"], [data-theme="blue"]) .gatcha-main-view,
@@ -8069,6 +8033,9 @@ body {
   transform: translate(-50%, 0);
 }
 
+/* Below its text or beside it, the actions end at the banner's right edge. */
+.critical-banner-region .backup-actions { justify-content: flex-end; }
+
 @media (max-width: 1180px) {
   .critical-banner-region .backup-banner {
     top: 68px;
@@ -8079,10 +8046,6 @@ body {
 @media (max-width: 520px) {
   .critical-banner-region .backup-banner {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .critical-banner-region .backup-actions {
-    justify-content: flex-end;
   }
 }
 
@@ -8239,6 +8202,7 @@ body {
   border-color: transparent !important;
   box-shadow: none !important;
   backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .host-workspace-fragment.is-tool-transition-in {
@@ -8647,7 +8611,7 @@ body {
   padding: 18px;
   border: 1px solid var(--line);
   border-radius: 16px;
-  background: var(--panel-soft, rgba(255, 255, 255, 0.55));
+  background: var(--settings-group-bg);
 }
 
 .maintenance-job-card > div {
@@ -8987,6 +8951,7 @@ body {
   background: transparent;
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .host-brand {
@@ -9054,6 +9019,7 @@ body[data-tauri-platform="windows"] .window-drag-region {
   background: var(--panel);
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 
@@ -9307,6 +9273,7 @@ body[data-tauri-platform="linux"] .app-shell {
   background: var(--panel);
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .left-column .player-frame {
@@ -9459,10 +9426,13 @@ body[data-tauri-platform="linux"] .app-shell {
   flex: 0 0 auto;
 }
 
-/* Let each desktop panel wrap as two intact items. The delay, key and
-   volume controls have different intrinsic widths even at one density. */
+/* Let each desktop panel wrap as two intact items, and each tablet panel in
+   the shared two columns. The delay, key and volume controls have different
+   intrinsic widths even at one density. */
 :root:not([data-host-platform="android"]):not([data-host-platform="ios"])
   :is(.app-shell[data-stage-control-density="plain"], .app-shell[data-stage-controls-layout="popup"])
+  .stage-extended-controls > :is(.av-sync-panel, .volume-panel),
+:root[data-host-columns="two"] .app-shell[data-stage-control-density="plain"]
   .stage-extended-controls > :is(.av-sync-panel, .volume-panel) {
   /* Let the grid item use the tray width. WebKit's automatic minimum
      otherwise includes spare space from the unwrapped flex contents. */
@@ -9472,14 +9442,16 @@ body[data-tauri-platform="linux"] .app-shell {
   row-gap: 8px;
 }
 :root:not([data-host-platform="android"]):not([data-host-platform="ios"])
-  .left-column .stage-extended-controls :is(.av-sync-controls, .volume-controls) {
+  .left-column .stage-extended-controls :is(.av-sync-controls, .volume-controls),
+:root[data-host-columns="two"] .left-column .stage-extended-controls :is(.av-sync-controls, .volume-controls) {
   width: max-content;
   max-width: 100%;
   margin-inline-start: auto;
   flex: 0 0 auto;
 }
 :root:not([data-host-platform="android"]):not([data-host-platform="ios"])
-  .stage-extended-controls :is(.av-sync-copy, .volume-copy) {
+  .stage-extended-controls :is(.av-sync-copy, .volume-copy),
+:root[data-host-columns="two"] .stage-extended-controls :is(.av-sync-copy, .volume-copy) {
   flex: 0 0 auto;
   max-width: 100%;
 }
@@ -9583,6 +9555,7 @@ body[data-tauri-platform="linux"] .app-shell {
   background: var(--panel);
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .host-workspace-region .queue-card,
@@ -9724,6 +9697,7 @@ body[data-tauri-platform="linux"] .app-shell {
   background: var(--panel);
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
@@ -9830,7 +9804,7 @@ body[data-tauri-platform="linux"] .app-shell {
 .bbdown-login-message.is-error {
   border-color: var(--red);
   background: var(--panel);
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 @supports (color: color-mix(in srgb, black, white)) {
@@ -10001,6 +9975,20 @@ body[data-tauri-platform="linux"] .app-shell {
     transform: translateY(0);
     transition: transform 160ms ease, opacity 160ms ease;
   }
+
+/* Request keeps its tabs, alphabet and Back row above the list. A short window
+   gives the sheet a larger share so results stay visible down to 700x600. Where
+   its edge would cross the song title, the sheet covers the title as well; above
+   that it keeps one height until the ordinary 68% is more, so that a slightly
+   taller window never holds fewer results. */
+:root[data-host-columns="compact"] .app-shell[data-active-workspace="request"] .host-workspace-region {
+    height: clamp(508px, 68%, 520px);
+  }
+@media (max-height: 668px) {
+  :root[data-host-columns="compact"] .app-shell[data-active-workspace="request"] .host-workspace-region {
+    height: 100%;
+  }
+}
 
 :root[data-host-columns="compact"] .app-shell.host-tool-sheet-closed .host-workspace-region,
 :root[data-host-columns="compact"] .app-shell.host-tool-sheet-closed[data-active-workspace="request"] .host-workspace-region {
@@ -10968,12 +10956,15 @@ body.is-tauri-fullscreen-active .left-column {
   background: #000;
   box-shadow: none;
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
-/* Compact layout's card insets must also clear in native fullscreen. */
+/* Compact layout's card insets must also clear in native and browser fullscreen. */
 :root[data-host-columns="compact"] body.is-tauri-fullscreen-active .left-column > .player-panel.is-tauri-fullscreen {
   padding: 0;
 }
+:root[data-host-columns="compact"] body .left-column > .player-panel:fullscreen { padding: 0; }
+:root[data-host-columns="compact"] body .left-column > .player-panel:-webkit-full-screen { padding: 0; }
 
 .left-column > .player-panel:fullscreen .stage-controls-toggle,
 .left-column > .player-panel:fullscreen .stage-control-backdrop,
@@ -11015,8 +11006,26 @@ body.is-tauri-fullscreen-active .left-column {
 .request-quick-view .requester-empty-button {
   grid-column: 1 / -1;
   width: 100%;
-  justify-content: flex-start;
   text-align: left;
+}
+
+.request-quick-view .requester-empty-button:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+/* The row sits where the requester select will be; the mark says it leads to
+   Session Users instead of taking text. */
+.request-quick-view .requester-empty-button::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-inline: auto 4px;
+  border-top: 2px solid var(--muted);
+  border-right: 2px solid var(--muted);
+  transform: rotate(45deg);
 }
 
 .request-session-user-notice {
@@ -11028,11 +11037,11 @@ body.is-tauri-fullscreen-active .left-column {
   place-items: center;
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--text-help);
   font-weight: 700;
   line-height: var(--text-help-line);
-  text-align: left;
+  text-align: center;
 }
 
 .request-session-user-notice[hidden] {
@@ -11533,7 +11542,7 @@ body.is-tauri-fullscreen-active .left-column {
 
 .ear-monitor-host-field input:disabled + .cache-preview-switch {
   opacity: 0.62;
-  cursor: wait;
+  cursor: progress;
 }
 
 .request-quick-view #requester-select[hidden] {
@@ -12159,7 +12168,7 @@ body.is-presentation-control-host .presentation-host-controls {
 
 .presentation-host-controls button:disabled {
   opacity: 0.48;
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .presentation-host-target-section {
@@ -12288,7 +12297,7 @@ html[data-diagnostics-export="true"] .diagnostic-panel-actions {
 
 .song-progress-badge.failed .song-badge-error {
   display: block;
-  color: var(--red);
+  color: var(--danger-text, var(--red));
 }
 
 /* Metadata and row actions share flow so long requester labels cannot cover controls. */
@@ -12532,7 +12541,7 @@ html .volume-adjust-popover::backdrop {
 .session-user-checkbox { cursor: pointer; touch-action: manipulation; }
 .session-user-stage[data-edit-mode="select"] .session-user-badge:active .session-user-name { cursor: grabbing; }
 .session-user-stage[data-edit-mode="rename"] .session-user-badge { cursor: pointer; }
-.session-user-tools button:disabled { opacity: .5; cursor: default; }
+.session-user-tools button:disabled { opacity: .5; }
 .session-user-rename-panel {
   position: fixed; margin: 0;
   box-sizing: border-box;
@@ -12572,7 +12581,7 @@ html .volume-adjust-popover::backdrop {
 .bbdown-login-qr-code:focus-visible { outline: var(--action-focus-outline, 1px solid var(--accent)); outline-offset: var(--field-focus-outline-offset, -1px);
 }
 .bbdown-login-qr-code:active:not(:disabled) { opacity: .8; }
-.bbdown-login-qr-code:disabled { cursor: wait; opacity: .55; }
+.bbdown-login-qr-code:disabled { cursor: progress; opacity: .55; }
 .bbdown-login-qr-code .bbdown-login-qr-image { width: 100%; }
 .bbdown-login-qr-details { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; box-sizing: border-box; min-width: 0; }
 .bbdown-login-options { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; width: 100%; }
@@ -12587,7 +12596,7 @@ html .volume-adjust-popover::backdrop {
   .bbdown-login-qr-details .bbdown-login-link { font-size: var(--text-caption); line-height: var(--text-caption-line); }
 }
 .bbdown-login-link[hidden] { display: none; }
-.bbdown-login-link[aria-busy="true"] { opacity: .55; cursor: wait; }
+.bbdown-login-link[aria-busy="true"] { opacity: .55; cursor: progress; }
 
 /* Native local playback stage. The shell composites the decoded
    frame beneath pixels this page leaves transparent. Backgrounds that cover

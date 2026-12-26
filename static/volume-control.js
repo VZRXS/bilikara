@@ -196,6 +196,9 @@
       change(toPercent(next));
     });
 
+    // Each client words a failed browser request itself; the engine's own text is English.
+    const failureText = error => (globalThis.browserFailureMessage?.(error?.message) ?? error?.message)
+      || t("player.volumeSaveFailed");
     const dialog = document.createElement("dialog");
     dialog.className = "volume-adjust-popover";
     dialog.tabIndex = -1;
@@ -528,7 +531,7 @@
       } catch (error) {
         // The setter rolls back; keep feedback inside the active modal too.
         if (requestEpoch === songEpoch) {
-          errorMessage.textContent = error?.message || t("player.volumeSaveFailed");
+          errorMessage.textContent = failureText(error);
           errorMessage.hidden = false;
         }
       } finally {
@@ -586,7 +589,8 @@
       // The Host's existing row carries actionable state; no permanent
       // message block below its actions. Remote retains only its one-line tag.
       // The switch already says off and on; the Host's second line only adds to that.
-      const detail = host && automatic.enabled ? explanation : '';
+      // A song under analysis asks nothing of a user whose reference is already set.
+      const detail = host && automatic.enabled && !(automatic.calibrated && reason === 'analyzing') ? explanation : '';
       autoStatus.hidden = host && !detail && ['off', 'automatic'].includes(status);
       setText(autoStatus, detail || statusText);
       resume.hidden = !host || !automatic.enabled || !automatic.manual_override || !automatic.calibrated;
@@ -671,7 +675,7 @@
           'packet_timeline', 'duration_mismatch', 'decoder_failure', 'analysis_timeout', 'silent_signal', 'cancelled'].includes(reason)
           ? t(`automaticVolume.analysis.${reason}`) : '';
         if (dialog.open && !closing && lease === uiLease && epoch === songEpoch) {
-          errorMessage.textContent = diagnostic || error?.message || t('player.volumeSaveFailed');
+          errorMessage.textContent = diagnostic || failureText(error);
           errorMessage.hidden = false;
         }
       } finally {
@@ -696,7 +700,7 @@
         await onAutomatic({action: 'cancel', context: automatic.context, analysis_epoch: automatic.analysis_epoch});
       } catch (error) {
         if (dialog.open && !closing && lease === uiLease) {
-          errorMessage.textContent = error?.message || t('player.volumeSaveFailed');
+          errorMessage.textContent = failureText(error);
           errorMessage.hidden = false;
         }
       } finally {

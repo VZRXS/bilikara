@@ -110,6 +110,7 @@ body.is-cursor-hidden * {
   background: var(--settings-panel-bg);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   font: inherit;
   font-weight: 700;
   cursor: pointer;
@@ -258,6 +259,13 @@ body.is-cursor-hidden * {
 
 .hidden {
   display: none !important;
+}
+
+/* Below 1280px the card's side margin no longer clears the corner button. */
+@media (max-width: 1279px) {
+  :root:not([data-output-platform="android"]):not([data-output-platform="ios"]) .presentation-output-frame .player-delay-head {
+    padding-right: max(0px, calc(94px - 7vw));
+  }
 }
 
 /* On a low window they keep clear of the countdown. */

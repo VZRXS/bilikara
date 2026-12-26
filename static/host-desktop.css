@@ -57,6 +57,15 @@
   background: var(--settings-group-bg);
   box-shadow: none;
 }
+/* Windows' "Text size" setting divides the width a page gets: the smallest window
+   has 467px at 150%. Smaller covers and head buttons keep the actions whole. */
+@media (max-width: 520px) {
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .song-item { --song-cover-width: 64px; }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current { grid-template-columns: var(--queue-badge-column-width) 64px minmax(0, 1fr); }
+  :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-card-head .toolbar-button { padding-inline: 10px; }
+}
+/* A title that would still lose its last letters takes more from them (fitListCount in media-list.js). */
+:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-card-head[data-heading-tight="more"] .toolbar-button { padding-inline: 6px; }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .queue-current-title {
   color: var(--ink);
 }
@@ -95,7 +104,9 @@
   white-space: nowrap;
 }
 :root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .stage-context-singer {
-  min-width: 0;
+  /* Who sings now stays readable; what comes next gives way first. */
+  flex: none;
+  max-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 700;

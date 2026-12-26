@@ -64,7 +64,7 @@ owner. Client sheets add only the variants listed here.
 
 | Piece | Owner | Variants and limits |
 | --- | --- | --- |
-| Volume editor | `static/volume-control.js`, `static/volume-control.css` | Shares step, reset and number shells with delay and owns the slider/buttons choice of the inline row. |
+| Volume editor | `static/volume-control.js`, `static/volume-control.css` | Shares step, reset and number shells with delay and owns the slider/buttons choice of the inline row. The unfilled track of every volume and weight slider is `--range-track-bg` from `ui-surfaces.css`. |
 | Restart | `static/playback-restart.js`, `static/ui-surfaces.css` | Inline on the Host and in landscape Remote, a capsule in portrait Remote. |
 | Remote drawer settings | `static/remote.css`, `static/remote.html`, `static/remote.js` | `media-output.js` owns the single conditional output line. The guide-vocal switch reflects the engine state. |
 | Idle invitation and cache status | `static/app.js`, `static/host-desktop.css` | Reuses the shared QR image, address checks and retries. |

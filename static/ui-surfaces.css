@@ -9,6 +9,8 @@
   --request-phone-song-columns: repeat(auto-fill, minmax(min(200px, 45%), 1fr));
   --request-compact-grid-gap: 10px;
   --settings-group-bg: #ffffff;
+  /* Unfilled part of every volume and weight slider, both clients. */
+  --range-track-bg: rgba(109, 98, 88, 0.22);
   --queue-order-bg: rgba(255, 255, 255, 0.96);
   --queue-order-border: 1.4px solid rgba(109, 98, 88, 0.18);
   --queue-order-color: rgba(91, 78, 69, 0.92);
@@ -154,6 +156,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --settings-group-bg: #302925;
+  --range-track-bg: rgba(255, 255, 255, 0.18);
   --queue-order-bg: rgba(30, 26, 23, 0.96);
   --queue-order-border: 1.4px solid rgba(246, 241, 235, 0.15);
   --queue-order-color: var(--ink);
@@ -164,6 +167,7 @@
 :root[data-theme="blue"] {
   color-scheme: dark;
   --settings-group-bg: #1e293b;
+  --range-track-bg: rgba(255, 255, 255, 0.18);
   --queue-order-bg: rgba(8, 18, 32, 0.96);
   --queue-order-border: 1.4px solid rgba(148, 202, 233, 0.18);
   --queue-order-color: var(--ink);
@@ -435,6 +439,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --primary-action-bg: var(--accent);
   --primary-action-color: #ffffff;
   --danger-btn-color: #a53c3c;
+  /* Error sentences and failed marks. The fills keep --red. */
+  --danger-text: var(--red);
   --outline-action-border: #94847a;
   --modal-surface-rgb: 255, 250, 244;
   --modal-card-bg: rgba(var(--modal-surface-rgb), 0.90);
@@ -449,13 +455,37 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --panel-header-content-gap: 12px;
   --host-control-hover-bg: rgba(255, 255, 255, 0.95);
   --host-control-pressed-bg: color-mix(in srgb, var(--sync-btn-bg, var(--btn-secondary-bg)), var(--ink) 6%);
+  --press-tint: rgba(29, 26, 24, 0.08);
   --rating-card-shadow: 0 18px 48px rgba(35, 26, 20, 0.24);
+}
+:root:is([data-theme="dark"], [data-theme="blue"]) { --press-tint: rgba(255, 255, 255, 0.1); }
+/* One pointer per state: the hand where a click works, the unavailable sign
+   where it does not, progress while the action runs. Drag handles, sliders,
+   text fields and the caption buttons keep their own. */
+button, select, summary, input[type="checkbox"], input[type="radio"], .selection-option { cursor: pointer; }
+button:disabled, select:disabled, input[type="checkbox"]:disabled, input[type="radio"]:disabled { cursor: not-allowed; }
+button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: progress; }
+.window-control-button { cursor: default; }
+/* Every enabled action answers a press at once, touch included: one tint over
+   its own fill, inside its own shape. A control that paints another pressed
+   surface sets --press-tint to transparent, and one that casts a shadow names it
+   in --rest-shadow so it stays. Drag handles and user names are left out: their
+   box is larger than the badge they show. */
+:root :is(button, summary, [role="button"]):not(.queue-drag-handle):not(.queue-current-drag-handle):not(.session-user-name):active:not(:disabled):not([aria-disabled="true"]):not([aria-busy="true"]) {
+  box-shadow: inset 0 0 0 999px var(--press-tint), var(--rest-shadow, 0 0 transparent);
+}
+:root :is(.topbar :is(.mode-control, .status-chip) > button, .android-host-dock button) { --press-tint: transparent; }
+/* White text on the Dark accent gains contrast from a darker press, not a lighter one. */
+:root[data-theme="dark"] :is(.next-button, .primary-button, .cast-primary, .audio-variant-button.active, .stage-controls-toggle,
+  .add-form button[type="submit"], .compact-form button[type="submit"], .session-user-form button):not(.player-transport-button) {
+  --press-tint: rgba(0, 0, 0, 0.16);
 }
 :root[data-theme="dark"] {
   --primary-action-bg: var(--accent-deep);
   --primary-action-color: #ffffff;
   --outline-action-border: #877a70;
   --danger-btn-color: #f38e91;
+  --danger-text: var(--danger-btn-color);
   --danger-btn-bg: rgba(243, 142, 145, 0.10);
   --danger-btn-hover-bg: rgba(243, 142, 145, 0.17);
   --danger-icon-bg: rgba(243, 142, 145, 0.14);
@@ -470,6 +500,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   --primary-action-color: #071c2a;
   --outline-action-border: #6b8196;
   --danger-btn-color: #fb7185;
+  --danger-text: var(--danger-btn-color);
   --danger-btn-bg: rgba(251, 113, 133, 0.10);
   --danger-btn-hover-bg: rgba(251, 113, 133, 0.17);
   --danger-icon-bg: rgba(251, 113, 133, 0.14);
@@ -535,6 +566,16 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
     background: var(--danger-btn-hover-bg);
     color: var(--danger-btn-color, var(--red));
   }
+  /* Segments, track pills and text targets answer with color alone: a shared
+     track or a scrolling row must not shift under the pointer. */
+  :root:not([data-ui-client="remote"]) :is(.android-page-tabs, .request-subview-tabs, .request-mode-tabs, .gatcha-scope-tabs, .rating-tabs)
+    > button:not(:disabled):not([aria-selected="true"]):not([aria-pressed="true"]):not(.active):hover,
+  :root:not([data-ui-client="remote"]) .mode-switch:not(.theme-switch) .mode-button:not(.active):hover { color: var(--ink); }
+  :root:not([data-ui-client="remote"]) .mode-switch:not(.theme-switch) .mode-button:hover { transform: none; }
+  :root:not([data-ui-client="remote"]) .audio-variant-button:not(.active):not(:disabled):hover { border-color: var(--accent); color: var(--ink); }
+  :root:not([data-ui-client="remote"]) .volume-value-button:not(:disabled):hover { background: var(--host-control-pressed-bg); }
+  :root:not([data-ui-client="remote"]) .song-detail-bilibili-link:hover { text-decoration-thickness: 2px; }
+  :root:not([data-ui-client="remote"]) .cast-dlna-entry > summary:hover { color: var(--accent-text); }
 }
 
 /* Shared setting switches: the associated label owns its row-sized target;
@@ -725,6 +766,8 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   /* The title and its selected count stay on one line; the bulk tools wrap
      below them first when the head is narrow. */
   flex: 1 0 auto;
+  /* About the longer of the two titles, so neighbouring heads wrap together. */
+  min-width: min(100%, 11.25em);
   max-width: 100%;
   /* Level with the 32px tools beside it, and close above them once they wrap. */
   align-self: flex-start;
@@ -733,6 +776,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   font-weight: 700;
   line-height: var(--text-body-line);
 }
+:root:lang(en) .pool-config-list-head > h3 { min-width: min(100%, 13.75em); }
 :root .pool-config-list-head > h3 > .pool-config-count {
   margin-inline-start: 8px;
   color: var(--muted);
@@ -758,7 +802,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    slider, above that source's column, around the control's caption. The
    swatches repeat the slider's filled and resting track colours. */
 :root .pool-weight-scale {
-  --pool-weight-rest: rgba(109, 98, 88, 0.22);
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: auto minmax(min-content, 1fr) auto;
@@ -767,7 +810,6 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   font-size: var(--text-help);
   line-height: var(--text-help-line);
 }
-:root[data-ui-client="remote"] .pool-weight-scale { --pool-weight-rest: var(--remote-slider-rest-bg); }
 :root .pool-weight-side {
   display: inline-flex;
   align-items: center;
@@ -791,7 +833,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   border-radius: 999px;
   background: var(--accent);
 }
-:root [data-pool-weight-side="favlist"] .pool-weight-swatch { background: var(--pool-weight-rest); }
+:root [data-pool-weight-side="favlist"] .pool-weight-swatch { background: var(--range-track-bg); }
 @media (max-width: 480px) {
   /* Phone sheets give the caption its own row so the two ends never meet. */
   :root .pool-weight-scale { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -1007,7 +1049,7 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
    start its list lower than the other. */
 @supports (grid-template-rows: subgrid) {
   @media (min-width: 601px) {
-    :root:not([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-source-list { grid-template-rows: auto auto; }
+    :root:not([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-source-list { grid-template-rows: max-content max-content; }
     :root:not([data-host-platform="android"], [data-host-platform="ios"]) .pool-config-source-list > .pool-config-column {
       grid-row: span 2;
       grid-template-rows: subgrid;
@@ -1044,6 +1086,13 @@ html[data-host-layout="portrait"] .developer-mode .request-workspace-head { disp
   background: var(--pill-fill, var(--btn-secondary-bg));
   color: var(--pill-ink, var(--ink));
   white-space: nowrap;
+}
+/* Blue's secondary fill equals its floating panels, and these actions carry no
+   border: they take the same token one step lighter to stay visible. */
+:root[data-theme="blue"] :is(.panel-header-pill, .pool-config-head-actions > .toolbar-button, .pool-config-head-actions > .ghost-button,
+  .playback-sheet-status-actions > #open-rating-button, .playback-sheet-status-actions > #refresh-button,
+  .banner-close, .binding-sheet-close, #confirm-close, .rating-close, .song-detail-close) {
+  --btn-secondary-bg: rgba(41, 55, 78, 0.9);
 }
 @media (pointer: coarse) {
   :root :is(.panel-header-pill, .pool-config-head-actions > .toolbar-button,
@@ -1491,7 +1540,6 @@ dialog { max-width: none; }
   font-weight: 700;
   line-height: normal;
   box-shadow: none;
-  cursor: pointer;
 }
 /* Phones and tablets keep the real select as sole hit/focus/event owner. Paint the
    existing 34px closed pill on its shell, with a 44px native target extending
@@ -1534,6 +1582,19 @@ dialog { max-width: none; }
   outline-offset: var(--field-focus-outline-offset);
   box-shadow: var(--field-focus-shadow);
 }
+/* The step buttons beside these fields replace the browser's own arrows, which
+   took the space next to the unit and changed the value when the reader only
+   clicked the number to edit it. */
+:root :is(.av-sync-input-wrap, .remote-input-wrap, .ear-monitor-lead-wrap) input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+:root :is(.av-sync-input-wrap, .remote-input-wrap, .ear-monitor-lead-wrap) input[type="number"]::-webkit-inner-spin-button,
+:root :is(.av-sync-input-wrap, .remote-input-wrap, .ear-monitor-lead-wrap) input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 /* Numeric/search/select shells already own the whole field. Do not introduce
    a second focus rectangle around the native child or resize native controls. */
 :root :is(.av-sync-input-wrap, .remote-input-wrap,
@@ -1591,7 +1652,7 @@ dialog { max-width: none; }
 :root :is(.selection-option, .binding-option) > input[type="radio"]:checked {
   background-image: url("/pic/ui-radio.svg");
 }
-:root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: default; }
+:root :is(.selection-option, .binding-option) > input:disabled { opacity: 0.5; cursor: not-allowed; }
 :root .song-detail-card {
   padding: 20px;
 }
@@ -1670,8 +1731,8 @@ dialog { max-width: none; }
   border: var(--modal-card-border);
   border-radius: var(--floating-panel-radius, 18px);
   box-shadow: var(--rating-card-shadow);
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
   backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
 }
 
 /* A native stage has no WebView video controls (on iOS no AVPlayer, so no
@@ -1694,8 +1755,8 @@ dialog { max-width: none; }
   border: var(--modal-card-border);
   border-radius: var(--floating-panel-radius, 18px);
   box-shadow: var(--rating-card-shadow);
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
   backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
@@ -1827,7 +1888,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .playback-song-actions .playback-restart-action:disabled {
   background: var(--remote-secondary-button-disabled-bg, var(--btn-secondary-bg));
   color: var(--remote-secondary-button-disabled-color, var(--muted));
-  cursor: default;
+  cursor: not-allowed;
 }
 :root .playback-restart-popover > .playback-restart-action {
   position: relative;
@@ -1957,7 +2018,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   text-align: center;
   overflow-wrap: anywhere;
 }
-.presentation-feedback-value { max-width: 100%; min-width: 0; color: var(--accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.presentation-feedback-value { max-width: 100%; min-width: 0; color: var(--accent-text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .presentation-feedback-value[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .presentation-feedback-card { transition: none; }
@@ -2069,7 +2130,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   color: var(--muted);
   box-shadow: var(--rating-card-shadow);
   backdrop-filter: blur(var(--modal-surface-blur));
-  -webkit-backdrop-filter: blur(var(--modal-surface-blur));
+  -webkit-backdrop-filter: blur(12px);
   font-family: var(--font-sans);
   font-size: var(--text-help);
   font-weight: 400;
@@ -2383,6 +2444,12 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
   gap: 6px;
 }
+/* A compact desktop sheet fits the 27 initials in two rows from 700px up. */
+@media (pointer: fine) {
+  :root[data-host-columns="compact"]:not([data-host-layout="portrait"]) .tag-browser-alphabet {
+    grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+  }
+}
 :root .tag-letter-button {
   width: 100%;
   height: 40px;
@@ -2412,7 +2479,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   clip-path: inset(50%);
 }
 :root[data-theme] [data-search-panel] > .search-message:not(:empty):not(.is-error),
-:root[data-theme] :is([data-remote-search-panel], .tag-browser, .category-browser, .follow-browser, .favlist-browser) .search-empty {
+:root[data-theme] :is([data-remote-search-panel], .tag-browser, .category-browser, .follow-browser, .favlist-browser, .pending-review-browser) .search-empty {
   grid-column: 1 / -1;
   align-self: start;
   margin: 0;
@@ -2428,6 +2495,37 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 }
 /* A hint longer than its field ends in an ellipsis, not halfway through a glyph. */
 :root input:placeholder-shown { text-overflow: ellipsis; }
+/* A line never starts with a small kana or a long vowel mark, in song titles too. */
+:root { line-break: strict; }
+/* Japanese category names and the compatibility test's actions break between words,
+   at their space or the zero-width break in i18n.json; dialog titles, small actions
+   and a dialog's own actions break between phrases. */
+:root:lang(ja) :is(.category-browser-card-name, .cast-self-test button) { word-break: keep-all; overflow-wrap: anywhere; }
+:root:lang(ja) :is(h2:not(#current-title), .sc-h, .settings-tool-button, .selection-modal-actions button, .binding-sheet-actions button) { word-break: auto-phrase; }
+/* Centered guidance shares its words between lines instead of leaving one or
+   two characters on the last one, and Japanese breaks between phrases. Engines
+   without support keep the plain wrap. The doubled root outranks the rule for
+   statuses below. `text-wrap` itself would turn wrapping back on for text kept
+   on one line, which only the compatibility test's actions want. */
+:root:root :is(.queue-empty, .search-empty, .message-surface, .search-message, .gatcha-desc, .gatcha-message, .gatcha-login-notice,
+  .request-session-user-notice, .session-user-empty, .empty-state > p, .ear-monitor-header-status, .presentation-display-empty,
+  .selection-modal-actions button, .binding-sheet-actions button, .sc-p) { text-wrap-style: balance; }
+:root:root .cast-self-test button { text-wrap: balance; }
+:root:lang(ja) :is(.queue-empty, .search-empty, .message-surface, .search-message, .gatcha-desc, .gatcha-message, .gatcha-login-notice,
+  .request-session-user-notice, .session-user-empty, .empty-state > p, .ear-monitor-header-status, .presentation-display-empty,
+  .sc-p) { word-break: auto-phrase; }
+/* Questions, notices, help and listed song titles keep their full measure; only the last line is spared
+   from holding a lone character or half a phrase. */
+:root :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note,
+  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text,
+  [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .settings-switch-name, .queue-title, .song-title, .queue-current-title, .history-title,
+  .search-result-title, .song-detail-title, .current-title-text, .player-delay-song-title, .fullscreen-request-toast-title,
+  .song-note:not(:lang(ja)), .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
+  [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { text-wrap-style: pretty; }
+:root:lang(ja) :is(.confirm-text, .confirm-manual-update, .reorder-confirm-text, .backup-text, .cast-recovery-status, .cast-recovery-note,
+  .ear-monitor-status > p, [id="duplicate-request-message"], [role="tooltip"], .cache-panel-hint, .settings-supporting-text, .settings-switch-name,
+  [role="status"], [role="alert"], .ktv-dialog p, :is(.ktv-dialog, .cast-card) summary, .cast-receivers h3, .cast-self-test :is(p, legend), .remote-access-copy-title, .remote-access-meta, .announcement-markdown :is(p, li), .bbdown-login-message, .cast-card p, .remote-identity-description, .developer-tag-reset-note, .queue-note, .presentation-host-target-summary, [data-i18n="display.detectingDisplays"], [data-i18n="player.idleInviteHint"],
+  [data-i18n="cast.addressConfirmed"], [id="android-remote-confirmation"], [id="user-sync-limit"], [id="user-sync-songs-note"], [id="ktv-menu-recovery"], [id="gatcha-favlist-sheet-text"]) { word-break: auto-phrase; }
 /* Phone and Remote lists say they are empty in plain text, like Session Users;
    the desktop Host keeps its icon version in host-desktop.css. */
 :root[data-theme]:is([data-ui-client="remote"], [data-host-layout="portrait"], [data-host-platform="android"], [data-host-platform="ios"]) .queue-empty {
@@ -2501,6 +2599,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   #follow-browse-back, #favlist-browse-back, #catalog-advanced-back,
   .av-sync-step-button, .av-sync-reset-button, [data-volume-step], [data-volume-reset],
   .critical-banner-region .banner-action:not(.action-destructive)):active:not(:disabled) {
+  --press-tint: transparent;
   transform: none;
   background: var(--host-control-pressed-bg);
   border-color: var(--sync-focus-border);
@@ -2520,7 +2619,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
-:root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-tabs), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
+:root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-nav), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
 :root:not([data-ui-client="remote"]) .category-browser-tabs { padding-top: 2px; }
 
 /* Shared QR acquisition stage. The gallery belongs to the scanner itself. */
@@ -2616,6 +2715,8 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Who asked for a song: information, not a button. Always lower than a pill action, in
    regular weight, without outline, shadow or answer to a press. */
 :root .requester-meta:not(.hidden) {
+  /* Holds the read-aloud label below, so a long name cannot push it past the page edge. */
+  position: relative;
   display: inline-block;
   width: fit-content;
   max-width: 100%;
@@ -2934,7 +3035,12 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   background: var(--media-row-danger-bg);
   color: var(--danger-btn-color, var(--red));
 }
+:root .media-row-actions.menu-content button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
 :root :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:is(:active, [aria-expanded="true"]) {
+  --press-tint: transparent;
   background: var(--media-row-control-active-bg);
 }
 :root :is(.media-row-actions button, .menu-toggle):focus-visible {
@@ -2945,7 +3051,6 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 :root .media-row-actions.menu-content .primary-button:focus-visible {
   outline-color: var(--primary-action-color);
 }
-:root .media-row-actions button:not(:disabled):active { filter: brightness(.92); }
 @media (hover: hover) and (pointer: fine) {
   :root:not([data-ui-client="remote"]) .media-row-actions.menu-content .secondary-button:not(:disabled):hover,
   :root:not([data-ui-client="remote"]) :is(.song-actions-wrap, .queue-actions-wrap, .history-actions-wrap) > .menu-toggle:hover {
@@ -2980,9 +3085,10 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   line-height: var(--text-help-line);
   text-align: center;
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 .app-toast.is-error {
-  color: var(--red);
+  color: var(--danger-text, var(--red));
   border-color: var(--toast-error-border, rgba(177, 69, 69, 0.22));
 }
 :root .app-toast {box-sizing:border-box;width:max-content;max-width:min(75vw, calc(100vw - 32px));overflow-wrap:anywhere;}
@@ -3172,7 +3278,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 
 /* Touch shows no scroll bar beside these lists, so their right edge is the panel's. */
 @media (hover: none), (pointer: coarse) {
-  :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, .pool-config-sheet .binding-sheet-section, .selection-modal-grid.pool-config-source-list) { padding-inline-end: 0; }
+  :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, .pool-config-sheet .binding-sheet-section, .selection-modal-grid.pool-config-source-list) { margin-inline-end: 0; padding-inline-end: 0; }
 }
 
 /* static/tab-motion.js: the selected block while it slides to another tab. It

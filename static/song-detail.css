@@ -128,6 +128,9 @@
   background: var(--dark-inset-bg, #f4f1ee);
   color: var(--muted, #766d66);
 }
+/* Failed artwork leaves its placeholder, not the browser's broken-picture mark. */
+img[data-artwork-failed] { visibility: hidden; }
+:is(.follow-up-avatar, .follow-browser-avatar)[data-artwork-failed] { display: none; }
 
 .song-detail-cover img {
   position: absolute;

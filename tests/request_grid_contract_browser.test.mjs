@@ -238,6 +238,40 @@ test('the path beside Back stands in its middle on the phone Host and on the Rem
   }
 });
 
+test('Discover keeps readable results in the smallest desktop windows', {skip: !linux, timeout: 90000}, async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const viewport of [[700, 600], [760, 650], [900, 700]]) {
+    const {page, errors} = await openSession(t, browser, {kind: 'desktop', viewport});
+    const shown = (card, text) => page.evaluate(([card, text]) => {
+      const first = [...document.querySelectorAll(card)].find(node => node.getClientRects().length);
+      let clip = innerHeight;
+      for (let node = first.parentElement; node; node = node.parentElement) {
+        if (getComputedStyle(node).overflowY !== 'visible') clip = Math.min(clip, node.getBoundingClientRect().bottom);
+      }
+      const box = first.querySelector(text).getBoundingClientRect(), line = parseFloat(getComputedStyle(first.querySelector(text)).lineHeight);
+      return {clip, needed: box.top + Math.min(box.height, line), rows: new Set([...document.querySelectorAll('.tag-letter-button')]
+        .filter(node => node.getClientRects().length).map(node => node.getBoundingClientRect().top)).size};
+    }, [card, text]);
+    await visit(page, pages['name-results'].host.slice(0, 4));
+    for (let height = viewport[1]; height < viewport[1] + 50; height += 10) {
+      await page.setViewportSize({width: viewport[0], height});
+      const edge = await page.evaluate(() => { const box = selector => document.querySelector(selector).getBoundingClientRect(), title = box('#current-title');
+        return {sheet: box('.host-workspace-region').top, top: title.top, bottom: title.bottom}; });
+      assert.ok(edge.sheet <= edge.top || edge.sheet >= edge.bottom, `${viewport[0]}x${height} the sheet does not cut the song title: ${JSON.stringify(edge)}`);
+    }
+    await page.setViewportSize({width: viewport[0], height: viewport[1]});
+    const entries = await shown('#request-discover-name .tag-browser-tag', '.tag-browser-count, small, span:last-child');
+    assert.ok(entries.needed <= entries.clip + .5, `${viewport} an entry row is complete: ${JSON.stringify(entries)}`);
+    assert.equal(entries.rows, 2, `${viewport} the alphabet takes two rows`);
+    await visit(page, pages['name-results'].host.slice(4));
+    const songs = await shown('#request-discover-name .search-result-item', '.search-result-title');
+    assert.ok(songs.needed <= songs.clip + .5, `${viewport} the first song title is visible: ${JSON.stringify(songs)}`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
 for (const engine of [chromium, webkit]) test(`${engine.name()} Discover long list stays still until user scrolls to append`, {
   skip: !linux, timeout: 90000,
 }, async t => {
@@ -491,6 +525,30 @@ for (const engine of engines) {
     }
   });
 }
+
+// A 1080p laptop at 150% scaling leaves a 1280x672 window. Classic scrollbars take 10px that headless Chromium hides by default.
+test('desktop song results and category covers keep two columns beside a classic scrollbar', {skip: !linux, timeout: 180000}, async t => {
+  const browser = await chromium.launch({headless: true, ignoreDefaultArgs: ['--hide-scrollbars']}); t.after(() => browser.close());
+  for (const [width, height] of [[1180, 720], [1280, 672], [1366, 720]]) for (const [name, steps, card] of [
+    ['search-results', pages['search-results'].host, pages['search-results'].card],
+    ['category covers', [['request', 'discover'], ['click', '[data-discover-mode="categories"]'], ['wait', '[data-category-browser-grid] [data-category-id]']], '.category-browser-card']]) {
+    const {page, errors} = await openSession(t, browser, {kind: 'desktop', viewport: [width, height]});
+    await visit(page, steps);
+    const grid = await page.evaluate(card => {
+      const node = [...document.querySelectorAll(card)].find(item => item.getClientRects().length).parentElement;
+      let scroller = node; while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      return {host: document.documentElement.dataset.hostColumns, columns: getComputedStyle(node).gridTemplateColumns.split(' ').map(parseFloat),
+        bar: scroller.offsetWidth - scroller.clientWidth, overflow: scroller.scrollHeight > scroller.clientHeight};
+    }, card);
+    const where = `${width}x${height} ${name}: ${JSON.stringify(grid)}`;
+    assert.equal(grid.host, 'two', where);
+    assert.ok(grid.overflow && grid.bar >= 8, `the list scrolls beside a real scrollbar, ${where}`);
+    assert.equal(grid.columns.length, 2, where);
+    assert.ok(Math.min(...grid.columns) >= 168, where);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
 
 // ---------- G10: a single page-capacity commit per pager ----------
 const capacityLayouts = [

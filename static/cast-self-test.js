@@ -104,12 +104,14 @@
       video: ["normal", "stuttering", "black", "unsupported", "uncertain"],
       audio: ["yes", "no", "uncertain"], synchronized: ["yes", "no", "uncertain"],
     };
+    // The two yes-or-no questions answer in their own words.
+    const asked = { audio: { yes: "soundYes", no: "soundNo" }, synchronized: { yes: "syncYes", no: "syncNo" } };
     for (const [field, values] of Object.entries(choices)) {
       for (const value of values) {
         const label = document.createElement("label"), input = document.createElement("input"), span = document.createElement("span");
         input.type = "radio"; input.name = `cast-test-${field}`; input.value = value;
         input.addEventListener("change", () => { draft[field] = value; render(); });
-        span.dataset.testText = value;
+        span.dataset.testText = asked[field]?.[value] || value;
         label.append(input, span); el(`[data-answer="${field}"]`).append(label);
       }
     }
@@ -248,12 +250,13 @@
       el("[data-test-device-label]").hidden = running;
       // What matters before the start gives its place to the question.
       el("[data-test-intro]").hidden = running;
+      const answering = Boolean(running && test.question);
       const device = (snapshot().renderers || []).find(renderer => renderer.device_key === select.value);
       el("[data-test-retention]").textContent = labelText(device?.preferences_persisted === false ? "thisRun" : "retained");
       // Nothing was kept of the test just done: an inconclusive one, or one that could not be saved.
       el("[data-test-retention]").hidden = running || !device
         || available && device.preferences_persisted !== false && test.preferences_persisted === false;
-      el("[data-test-registration]").hidden = other || !test.registration_attempted;
+      el("[data-test-registration]").hidden = answering || other || !test.registration_attempted;
       el("[data-test-registration]").textContent = labelText(test.registered ? "registered" : "unregistered");
       // The prepared Pure K room was not the selected device; never imply it was tested.
       el("[data-test-room]").hidden = other || !test.purek_room_unmatched;
@@ -269,7 +272,7 @@
         for (const input of dialog.querySelectorAll("input[type=radio]")) input.checked = false;
         countdownBucket = null;
       }
-      el("[data-test-questions]").hidden = !running || !test.question;
+      el("[data-test-questions]").hidden = !answering;
       el('[data-test-handoff]').hidden = !running || !test.handoff_available;
       for (const name of ['continue', 'finish']) el(`[data-test-${name}]`).disabled = buttons.size > 0;
       const counts = counting(test);

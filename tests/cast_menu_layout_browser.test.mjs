@@ -219,6 +219,40 @@ test('the narrowest phone keeps both titles of the casting menu on one line besi
   }
 });
 
+test('casting texts never leave one character on their last line', {skip, timeout: 60000}, async t => {
+  const page = await open(t, 'phone', {width: 393, height: 740});
+  await page.evaluate(() => { BilikaraCast.show('devices'); });
+  await page.locator('#cast-modal').waitFor({state: 'visible'});
+  const lone = await page.evaluate(() => {
+    const found = [], dialog = document.createElement('dialog');
+    dialog.className = 'cast-self-test'; document.body.append(dialog); dialog.showModal();
+    const samples = [['zh', 'cast.test.handoffHint', 'p'], ['ja', 'cast.test.handoffHint', 'p'], ['zh', 'cast.test.continue', 'button'], ['ja', 'cast.test.continue', 'button'], ['zh', 'cast.test.numbers', 'legend'], ['ja', 'cast.foundCount', 'title']];
+    for (const [language, key, kind] of samples) {
+      setLanguage(language);
+      const text = t(key, {count: 3}), title = document.getElementById('cast-devices-title');
+      const node = kind === 'title' ? title : document.createElement(kind);
+      const holder = kind === 'title' ? title.parentElement : document.createElement('div');
+      if (kind !== 'title') { if (kind === 'button') { node.className = 'toolbar-button'; holder.className = 'cast-actions'; } holder.append(node); dialog.append(holder); }
+      node.textContent = text; node.hidden = false;
+      const size = parseFloat(getComputedStyle(node).fontSize), range = document.createRange(), leaf = node.firstChild;
+      let wrapped = 0;
+      for (let width = size * 7; width < size * (text.length + 1); width += size / 4) {
+        node.style.cssText = `flex:none;box-sizing:content-box;width:${width}px`;
+        const tops = []; for (let i = 0; i < text.length; i++) { range.setStart(leaf, i); range.setEnd(leaf, i + 1); const rect = range.getClientRects()[0]; if (rect?.width) tops.push(Math.round(rect.top)); }
+        const last = tops.filter(top => top === tops.at(-1)).length;
+        if (last < tops.length) wrapped++;
+        if (last === 1) found.push([language, key, width]);
+        // Engines without phrase breaks keep the words of a button whole as well.
+        if (kind === 'button' && language === 'ja' && width >= size * 8) if (tops[text.indexOf('\u200b')] === tops[text.indexOf('\u200b') - 1] && last < tops.length) found.push([language, key, 'inside a word', width]);
+      }
+      if (!wrapped) found.push([language, key, 'never wrapped']);
+      node.style.cssText = ''; if (kind !== 'title') holder.remove();
+    }
+    dialog.remove(); return found;
+  });
+  assert.deepEqual(lone, []);
+});
+
 // The Remote's menu: every row has its picture, title and place alike, and only
 // phone access (its connection) and casting show a state.
 for (const [width, language, theme] of [[320, 'en', 'dark'], [360, 'ja', 'blue'], [390, 'zh', 'light']])

@@ -405,6 +405,22 @@ test('Remote failure keeps its toast owner and dims the die', {skip, timeout: 90
   assert.equal(await draw.getAttribute('aria-busy'), null);
 });
 
+test('a short narrow window shows the die and the draw button without scrolling', {skip, timeout: 90000}, async t => {
+  const {page} = await open(t, 'desktop');
+  for (const [width, height, logged_in] of [[900, 700, false], [900, 700, true], [700, 600, false], [700, 600, true]]) {
+    await page.setViewportSize({width, height});
+    await page.waitForFunction(() => document.documentElement.dataset.hostColumns !== 'two');
+    if (!await page.locator('#gatcha-panel .gatcha-stage').isVisible()) await page.locator('#work-rail-random').click();
+    await page.evaluate(logged_in => { state.data.bbdown = {logged_in}; renderGatchaWorkspace(); }, logged_in);
+    await page.waitForTimeout(400);
+    const {shown, over, button, stage} = await page.evaluate(() => {
+      const stage = document.querySelector('#gatcha-panel .gatcha-stage');
+      return {shown: stage.checkVisibility({visibilityProperty: true}) && stage.clientHeight, over: stage.scrollHeight - stage.clientHeight, button: document.querySelector('#gatcha-button').getBoundingClientRect().bottom, stage: stage.getBoundingClientRect().bottom};
+    });
+    assert.ok(shown > 0 && over <= 0 && button <= stage, JSON.stringify({width, height, logged_in, shown, over, button, stage}));
+  }
+});
+
 test('each theme loads its own sprite without remounting the stage', {skip, timeout: 90000}, async t => {
   const {page} = await open(t, 'desktop');
   const stage = await page.locator('#gatcha-dice').elementHandle();

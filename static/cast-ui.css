@@ -100,9 +100,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-room-line > .cast-action {max-width:100%;margin-inline-start:auto;}
 #cast-output-status {color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
 #cast-modal .cast-modal-actions { padding: 0; margin: 0; border: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-#cast-error:not([hidden]) { color: var(--danger-text, var(--accent)); margin-top: 0; }
+#cast-error:not([hidden]) { color: var(--danger-text, var(--red)); margin-top: 0; }
 /* The assisted rescan of an unchanged room QR (session.error_code). */
-#ktv-host-session-error:not([hidden]) { color: var(--danger-text, var(--accent)); margin: 0; }
+#ktv-host-session-error:not([hidden]) { color: var(--danger-text, var(--red)); margin: 0; }
 @media (hover: hover) and (pointer: fine) {
   .cast-action:not(:disabled):hover { transform: translateY(-1px); }
 }
@@ -207,7 +207,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
   box-shadow:var(--remote-segmented-control-active-shadow);
 }
 .cast-confirm-address {display:flex;align-items:center;gap:8px;min-height:44px;font-size:var(--text-help);line-height:var(--text-help-line);}
-.cast-confirm-address input {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
+.cast-confirm-address input {appearance:auto;accent-color:var(--accent);width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-device .cast-action {white-space:normal;line-height:18px;padding-inline:12px;}
 
 /* Compatibility test. Shared ui-surfaces.css still owns fill, blur and shadow. */
@@ -229,9 +229,16 @@ dialog.cast-self-test:not([open]) {display:none;}
 .cast-self-test legend {padding:0;font-weight:700;margin-bottom:4px;}
 .cast-self-test [data-test-countdown] {margin:0;color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
 .cast-self-test fieldset label {display:flex;align-items:center;min-height:44px;gap:8px;}
-.cast-self-test input[type="radio"] {appearance:auto;width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
+/* Short answers share a row, so the timed form keeps its submit action in view. */
+.cast-self-test fieldset:is([data-answer="audio"],[data-answer="synchronized"]) label:not(:last-child) {margin-right:20px;}
+.cast-self-test fieldset:is([data-answer="audio"],[data-answer="synchronized"]) label {display:inline-flex;}
+@media (hover:hover) and (pointer:fine) {.cast-self-test fieldset label {min-height:36px;}}
+.cast-self-test [data-test-submit] {width:100%;}
+.cast-self-test [data-test-status]:focus-visible {outline:var(--action-focus-outline);outline-offset:3px;border-radius:4px;}
+.cast-self-test input[type="radio"] {appearance:auto;accent-color:var(--accent);width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
 .cast-self-test footer, .cast-self-test .cast-actions {display:flex;flex-wrap:wrap;gap:8px;}
-.cast-self-test footer button {flex:1 1 110px;}
+.cast-self-test [data-test-handoff] .cast-actions {margin-top:12px;}
+.cast-self-test :is(footer,.cast-actions) button {flex:1 1 110px;}
 .cast-self-test pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--text-caption);max-height:180px;overflow:auto;}
 .cast-test-announcement {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
 :root .cast-self-test :is(.toolbar-button,.next-button) {

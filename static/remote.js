@@ -783,7 +783,7 @@ function applyStaticI18n(root = document) {
   });
   root.querySelectorAll("[data-duration-seconds]").forEach((node) => {
     const seconds = Number(node.dataset.durationSeconds);
-    node.textContent = seconds > 0 ? t("player.durationSeconds", { seconds }) : t("player.durationUnknown");
+    node.textContent = seconds > 0 ? formatPlaybackClockSeconds(seconds) : t("player.durationUnknown");
   });
   root.querySelectorAll("[data-rating-score]").forEach((node) => {
     node.setAttribute("aria-label", t("rating.scoreAria", { score: Number(node.dataset.ratingScore) }));
@@ -1739,15 +1739,18 @@ function setFormMessage(message, isError = false) {
   setAppMessage(message, isError);
 }
 
+// A request that never reached the Host carries only the browser's own
+// English words, which differ between engines.
+function browserFailureMessage(message) {
+  const raw = String(message || "");
+  if (/\baborted\b|^The request timed out\.?$/i.test(raw)) return t("error.requestTimeout");
+  return /^(?:Failed to fetch|Load failed|NetworkError|The network connection was lost|The Internet connection appears|Could not connect to the server)/i.test(raw)
+    ? t("remote.connectionOfflineToast") : message;
+}
+
 function setAppMessage(message, isError = false, offerReconnect = false) {
   if (state.lanDisplaySuspended && (offerReconnect || (!message && state.toastOffersReconnect))) return;
-  // A request that never reached the Host carries only the browser's own
-  // English words, which differ between engines.
-  if (isError && /^(Failed to fetch|Load failed|NetworkError|The network connection was lost|The Internet connection appears|Could not connect to the server)/i.test(message)) {
-    message = t("remote.connectionOfflineToast");
-  } else if (isError && /^(signal is aborted|Fetch is aborted|This operation was aborted|The (user|operation)( was)? aborted)/i.test(message)) {
-    message = t("error.requestTimeout");
-  }
+  if (isError) message = browserFailureMessage(message);
   if (state.lanRecoveryFailed && message === t("remote.connectionOfflineToast")) message = t("remote.resumeLanFailed");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
@@ -5208,7 +5211,10 @@ function ensureCategoryBrowseView() {
         <input type="text" autocomplete="off" data-category-browse-query>
         <button type="submit" class="primary-button" data-category-browse-submit></button>
       </form>
-      <div class="category-browser-tabs" data-category-browser-tabs></div>
+      <div class="category-browser-nav" data-category-browser-nav>
+        <button type="button" class="secondary-button tag-browser-back" data-category-browse-back></button>
+        <div class="category-browser-tabs" data-category-browser-tabs></div>
+      </div>
       <div class="search-results category-browser-results" data-category-browse-results></div>
       <p class="gatcha-message tag-browser-message" data-category-browse-message role="status"></p>
     </div>
@@ -5239,16 +5245,6 @@ function createCategoryBrowseCard(category, { compact = false } = {}) {
   return button;
 }
 
-function createCategoryBrowseBackCard() {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "secondary-button tag-browser-back";
-  button.dataset.categoryBrowseBack = "";
-  button.setAttribute("aria-label", t("common.back"));
-  button.textContent = t("common.back");
-  return button;
-}
-
 function renderCategoryBrowseView() {
   const view = ensureCategoryBrowseView();
   if (!view) {
@@ -5259,6 +5255,9 @@ function renderCategoryBrowseView() {
   const home = view.querySelector("[data-category-browser-home]");
   const detail = view.querySelector("[data-category-browser-detail]");
   const grid = view.querySelector("[data-category-browser-grid]");
+  // Back sits beside the strip, so revealing the selected cover never scrolls it away.
+  const nav = view.querySelector("[data-category-browser-nav]");
+  const backButton = nav?.querySelector("[data-category-browse-back]");
   const tabs = view.querySelector("[data-category-browser-tabs]");
   const queryInput = view.querySelector("[data-category-browse-query]");
   const submitButton = view.querySelector("[data-category-browse-submit]");
@@ -5279,6 +5278,9 @@ function renderCategoryBrowseView() {
     syncRemoteRequestPanelSizeTier();
     return;
   }
+  if (backButton && backButton.textContent !== t("common.back")) {
+    backButton.textContent = t("common.back");
+  }
   if (queryInput && document.activeElement !== queryInput) {
     queryInput.value = state.categoryBrowseQuery || "";
   }
@@ -5293,8 +5295,6 @@ function renderCategoryBrowseView() {
   if (tabs) {
     window.BilikaraCatalogCategories?.holdStrip(tabs);
     tabs.innerHTML = "";
-    const backButton = createCategoryBrowseBackCard();
-    tabs.appendChild(backButton);
     categories.forEach((category) => {
       const tab = createCategoryBrowseCard(category, { compact: true });
       tab.classList.toggle("active", category.id === selected.id);
@@ -5308,7 +5308,7 @@ function renderCategoryBrowseView() {
         : state.categoryBrowseError ? "search.loadFailed" : "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
-  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
+  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), nav, {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
     loading: state.categoryBrowseLoading, translate: t,
   });
@@ -7228,6 +7228,7 @@ function renderCurrentItem(current, playbackMode) {
 
     elements.playbackDock.classList.remove("hidden");
     elements.playbackDock.setAttribute("aria-hidden", "false");
+    elements.playbackDock.classList.remove("is-idle");
     elements.remoteShell?.classList.add("has-playback-dock");
 
     renderCurrentPlaybackState(current);
@@ -7256,6 +7257,7 @@ function renderCurrentItem(current, playbackMode) {
     elements.playbackDock.setAttribute("aria-label", t("remote.openPlaybackControls", { title: t("remote.noCurrentSong") }));
     elements.playbackDock.classList.remove("hidden");
     elements.playbackDock.setAttribute("aria-hidden", "false");
+    elements.playbackDock.classList.add("is-idle");
     elements.remoteShell?.classList.add("has-playback-dock");
     syncPlaybackCoverImage(elements.playbackDockCoverImage, "", "__empty__");
     syncPlaybackCoverImage(elements.playbackSheetCoverImage, "", "__empty__");
@@ -8454,7 +8456,7 @@ function renderBindingOption(inputType, name, entry, checked) {
   const meta = document.createElement("div");
   meta.className = "binding-option-meta";
   meta.dataset.durationSeconds = String(entry.duration || 0);
-  meta.textContent = entry.duration > 0 ? t("player.durationSeconds", { seconds: entry.duration }) : t("player.durationUnknown");
+  meta.textContent = entry.duration > 0 ? formatPlaybackClockSeconds(entry.duration) : t("player.durationUnknown");
   copy.append(title, meta);
   if (name === "binding-audio-page") globalThis.BilikaraPartSelector?.bindingHint?.(copy, input, entry.audio_source);
 

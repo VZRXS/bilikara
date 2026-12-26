@@ -31,6 +31,8 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
     }
     await page.addScriptTag({content:source('part-selector.js')});
     await page.addScriptTag({content:slice(source(remote?'remote.js':'app.js'),'function renderBindingOption(',remote?'function currentBindingSelection(':'function openBindingModal(')});
+    await page.addScriptTag({content:remote ? slice(source('remote.js'),'function formatPlaybackClockSeconds(','function playbackProgressRatio(')
+      : slice(source('app.js'),'function formatDurationSeconds(','function escapeRegExpText(')});
     // The Host's cache-progress detail keeps naming the extracted track.
     if (!remote) await page.addScriptTag({content:slice(source('app.js'),'function normalizedCacheDownloadTracks(','function hostCacheDetailTextForItem(')
       +'\nfunction formatBytes(value){return value+" B";}'});
@@ -49,7 +51,7 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
         const extracting = {item_incarnation_id:'test',cache_status:'downloading',
           cache_download_tracks:[{key:'audio-p2',label:'音轨P2',audio_extraction_page:2,current_bytes:5,target_bytes:10}]};
         return {dash:!!dash.querySelector('.part-audio-hint'),durl:!!off.querySelector('.part-audio-hint'),
-          part:off.textContent.includes('P2'),selectable:!!off.querySelector('input:not([disabled])'),
+          part:off.textContent.includes('P2'),length:off.querySelector('[data-duration-seconds]').textContent,selectable:!!off.querySelector('input:not([disabled])'),
           notifier:'notifyExtraction' in BilikaraPartSelector,
           blocked:blocked.querySelector('.part-audio-hint').textContent,
           conditional:hidden && !pending.hidden,
@@ -60,7 +62,7 @@ for (const remote of [false, true]) test(`360px ${remote ? 'Remote' : 'Host'} bi
             && n.getBoundingClientRect().left>=0 && n.getBoundingClientRect().right<=360)};
       },{strings,remote});
       const extract = strings['cache.durl_extract'].replace('{page}','2');
-      assert.deepEqual(result,{dash:false,durl:false,part:true,selectable:true,notifier:false,
+      assert.deepEqual(result,{dash:false,durl:false,part:true,length:'1:40',selectable:true,notifier:false,
         blocked:strings['binding.unavailable'],conditional:true,status:extract,
         trackLine:remote ? null : `${extract}：5 B / 10 B`,
         failure:strings['cache.durl_segmented'].replace('{page}','2'),fits:true});

@@ -90,7 +90,7 @@
 
 .source-card-amount { margin-inline-end: 6px; }
 .source-card-status { font-size: var(--text-caption); color: var(--muted); }
-.source-card-failed .source-card-status { color: var(--red); }
+.source-card-failed .source-card-status { color: var(--danger-text, var(--red)); }
 /* A queued source appears before the library lists it. The outline marks the
    pending entry without changing card geometry; its status fills the count line. */
 :root .follow-up-button.source-card-placeholder {

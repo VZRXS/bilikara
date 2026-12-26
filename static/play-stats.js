@@ -160,7 +160,7 @@ function card(type, i, n, d, range, allHasPlays) {
           ${head(tr("eb"), titleFor, sub)}
           ${R(2, `<p class="sc-p">${esc(tr("introLead"))}</p>`)}
           <div class="big rise" style="--i:2">${num(d.totals.plays)}<span class="u">${esc(unit("reqUnit", d.totals.plays))}</span></div>
-          ${R(3, `<p class="sc-p">${fmt(d.totals.distinct_singers)} ${esc(unit("singers", d.totals.distinct_singers))} · ${fmt(d.totals.distinct_songs)} ${esc(unit("unique", d.totals.distinct_songs))} · ${d.totals.sessions == null ? esc(tr("account.noSessions")) : `${fmt(d.totals.sessions)} ${esc(unit("sessions", d.totals.sessions))}`}</p>`)}
+          ${R(3, `<p class="sc-p sc-counts"><span>${fmt(d.totals.distinct_singers)} ${esc(unit("singers", d.totals.distinct_singers))} ·</span> <span>${fmt(d.totals.distinct_songs)} ${esc(unit("unique", d.totals.distinct_songs))} ·</span> <span>${d.totals.sessions == null ? esc(tr("account.noSessions")) : `${fmt(d.totals.sessions)} ${esc(unit("sessions", d.totals.sessions))}`}</span></p>`)}
           ${few}
         </div></article>`;
     }
@@ -199,13 +199,13 @@ function card(type, i, n, d, range, allHasPlays) {
           ${clockSVG(n.latest_local_time)}
           ${R(2, `<p class="night-user">${esc(n.singer)}</p>`)}
           <div class="big night-time rise" style="--i:3"><span class="n">${esc(n.latest_local_time)}</span></div>
-          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr(d.scoped ? "v2.lastEndCap" : "nightLateCap"))}</b><br><span class="night-song">${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}${n.late_night_count > 0 ? "<br>" + esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)})) : ""}</span></p>`)}
+          ${R(4, `<p class="sc-p"><b style="color:#fff">${esc(deep ? tr("nightCap", {count:left}) : tr(d.scoped ? "v2.lastEndCap" : "nightLateCap"))}</b><span class="night-song"><span>${esc(tr("nightSong", {date:dateText(n.latest_at, d, {month:"short", day:"numeric"}), song:n.song.title}))}</span>${n.late_night_count > 0 ? `<span>${esc(unit("nightCount", n.late_night_count, {count: fmt(n.late_night_count)}))}</span>` : ""}</span></p>`)}
           ${few}
         </div></article>`;
     }
     case "king": {
       const u = d.karaoke_king;
-      const pod = [u[1], u[0], u[2]].map((x, k) => { const cls = ["p2", "p1", "p3"][k]; return x ? `<div class="${cls}"><span>${esc(x.singer)}</span><i style="--i:${k}">${["2", "1", "3"][k]}</i></div>` : `<div class="${cls}" aria-hidden="true"><span>&nbsp;</span><i style="--i:${k};opacity:.35"></i></div>`; }).join("");
+      const pod = [u[1], u[0], u[2]].map((x, k) => { const cls = ["p2", "p1", "p3"][k]; return x ? `<div class="${cls}" role="listitem"><span>${esc(x.singer)}</span><i style="--i:${k}">${["2", "1", "3"][k]}</i></div>` : `<div class="${cls}" aria-hidden="true"><span>&nbsp;</span><i style="--i:${k};opacity:.35"></i></div>`; }).join("");
       return `<article class="sc sc--king" ${aria}><div class="sc-deco" style="color:#fff">${rings(-20, -20, 280, .35)}${sparkle()}</div>
         <div class="sc-inner">
           ${head(tr("kingEb"), titleFor)}

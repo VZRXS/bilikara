@@ -346,6 +346,27 @@ test('phone-access headings and song detail actions carry small icons; compact c
     }
   });
 
+test('clearing a list asks below its button, so the count and the button stay in view', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  await fixture(page);
+  for (const [rail, button] of [['#work-rail-queue', '#clear-playlist-button'], ['#work-rail-history', '#clear-history-button']]) {
+    await page.locator(rail).click();
+    // The panel moves into place, and the question opens where its button is at that moment.
+    await page.evaluate(() => Promise.allSettled(document.getAnimations().map(animation => animation.finished)));
+    await page.locator(button).click();
+    await page.locator('#confirm-popover').waitFor();
+    const box = await page.evaluate(selector => {
+      const popover = document.getElementById('confirm-popover');
+      popover.getAnimations({subtree: true}).forEach(animation => animation.finish());
+      const a = document.querySelector(selector).getBoundingClientRect(), b = popover.getBoundingClientRect();
+      return {gap: b.top - a.bottom, right: b.right - a.right};
+    }, button);
+    assert.ok(box.gap >= 8 && box.gap <= 12 && Math.abs(box.right) < 1, `${button} ${JSON.stringify(box)}`);
+    await page.keyboard.press('Escape');
+    await page.locator('#confirm-popover').waitFor({state: 'hidden'});
+  }
+});
+
 test('desktop export confirmation previews the range in export order and marks CSV and image', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await fixture(page);
@@ -644,9 +665,57 @@ test('Remote export actions keep both labels inside their equal columns in three
   }
 });
 
+test('the desktop runtime sliders have names', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  await page.locator('#cache-settings-toggle').click();
+  for (const [language, names] of Object.entries({zh: ['缓存数量', '切歌延迟'], en: ['Cache count', 'Skip delay'], ja: ['キャッシュ数', 'スキップ遅延']})) {
+    await page.evaluate(language => setLanguage(language), language);
+    for (const name of names) assert.equal(await page.getByRole('slider', {name, exact: true}).count(), 1, `${language} ${name}`);
+  }
+});
+
+test('help icons and small accent text stay readable in every theme', {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, 'desktop');
+  await page.locator('#work-rail-settings').click();
+  await page.locator('#announcements-status').evaluate(node => { node.textContent = '已更新'; });
+  for (const theme of THEMES) {
+    await page.evaluate(theme => applyTheme(theme), theme);
+    await page.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.transitionProperty));
+    const low = await page.evaluate(() => {
+      const parse = value => { const [r, g, b, a = 1] = value.match(/[\d.]+/g).map(Number); return [r, g, b, a]; };
+      const over = ([r, g, b, a], base) => [r, g, b].map((v, n) => v * a + base[n] * (1 - a));
+      const light = rgb => rgb.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, v, n) => sum + v * [0.2126, 0.7152, 0.0722][n], 0);
+      const contrast = node => {
+        const layers = [];
+        for (let at = node; at; at = at.parentElement) {
+          layers.unshift(parse(getComputedStyle(at).backgroundColor));
+          if (layers[0][3] === 1) break;
+        }
+        const base = layers.reduce((base, layer) => over(layer, base), document.documentElement.dataset.theme === 'light' ? [255, 255, 255] : [0, 0, 0]);
+        const style = getComputedStyle(node), ink = parse(style.color); ink[3] *= Number(style.opacity);
+        const [a, b] = [light(over(ink, base)), light(base)];
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      };
+      const help = [...document.querySelectorAll('.cache-advanced-info-button')].filter(node => node.getClientRects().length);
+      return [...help.map(node => [node.getAttribute('aria-describedby'), contrast(node), 3]),
+        ['announcements', contrast(document.getElementById('announcements-status')), 4.5]].filter(([, value, least]) => value < least);
+    });
+    assert.deepEqual(low, [], theme);
+  }
+});
+
 test('desktop dual-screen console keeps a long requester in the stage title', {skip, timeout: 120000}, async t => {
   const {page} = await open(t, 'desktop');
   await fixture(page);
+  // A short name stays whole in a narrow window; the next song gives way first.
+  await page.setViewportSize({width: 700, height: 600});
+  assert.deepEqual(await page.evaluate(() => {
+    state.data.playlist[0].display_title = '很长的下一首歌名'.repeat(8);
+    renderStageContext(state.data.current_item, state.data.playlist);
+    const cut = selector => { const node = document.querySelector(selector); return node.scrollWidth > node.clientWidth; };
+    return [cut('#stage-context-singer'), cut('.stage-context-next')];
+  }), [false, true]);
   await page.evaluate(() => {
     state.data.current_item = {...state.data.current_item, requester_name: 'M'.repeat(24)};
     renderStageContext(state.data.current_item,state.data.playlist);

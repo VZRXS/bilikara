@@ -76,13 +76,12 @@ assert.ok(contains("remote-request-secondary-back-icon", secondary_back[0]));
 assert.ok(contains("data-i18n=\"common.back\"", secondary_back[0]));
 assert.ok(!contains("content: \"‹\"", this.styles));
 assert.ok(contains("display: inline-flex", this.styles));
-assert.ok(contains("function createCategoryBrowseBackCard()", this.script));
-assert.ok(contains("button.className = \"secondary-button tag-browser-back\"", this.script));
-assert.ok(contains("button.textContent = t(\"common.back\")", this.script));
+assert.ok(contains("backButton.textContent = t(\"common.back\")", this.script));
 assert.ok(!contains("category-browser-back-tab-icon", this.script));
-assert.ok(contains("tabs.appendChild(backButton)", this.script));
 category_template = this.script.slice(sourceIndex(this.script, "function ensureCategoryBrowseView()"), sourceIndex(this.script, "function createCategoryBrowseCard"));
 assert.ok(!contains("class=\"tag-browser-nav\"", category_template));
+// Back sits beside the scrolling covers, never inside them.
+assert.match(category_template, /<button type="button" class="secondary-button tag-browser-back" data-category-browse-back><\/button>\s*<div class="category-browser-tabs" data-category-browser-tabs><\/div>/);
 },
 async test_request_tabs_share_queue_transition_without_layout_measurement() {
 let reduced_motion;

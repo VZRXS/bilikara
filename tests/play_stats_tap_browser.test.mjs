@@ -32,7 +32,7 @@ const summary = range => ({ok: true, data: {scope: 'device', range, generated_at
   karaoke_king: [{rank: 1, singer: 'King', count: 7, distinct_songs: 5, favorite_song: {...SONG, count: 3}, share: 0.6}]}});
 const CARDS = ['intro', 'song', 'tag', 'night', 'king', 'summary'];
 
-async function open(t, kind, width, {reducedMotion = 'no-preference', height = 844} = {}) {
+async function open(t, kind, width, {reducedMotion = 'no-preference', height = 844, data = summary} = {}) {
   const home = mkdtempSync(path.join(tmpdir(), 'bilikara-stats-swipe-'));
   let host, browser;
   t.after(async () => {
@@ -48,7 +48,7 @@ async function open(t, kind, width, {reducedMotion = 'no-preference', height = 8
   const page = await context.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.route('**/api/stats/summary?*', route => route.fulfill({json: summary(new URL(route.request().url()).searchParams.get('range'))}));
+  await page.route('**/api/stats/summary?*', route => route.fulfill({json: data(new URL(route.request().url()).searchParams.get('range'))}));
   await page.goto(host.base + (kind === 'remote' ? '/remote' : ''));
   await page.waitForFunction(() => typeof state !== 'undefined' && state.data?.session_user_entries?.length === 1);
   if (kind === 'remote') {
@@ -63,9 +63,11 @@ async function open(t, kind, width, {reducedMotion = 'no-preference', height = 8
   await page.locator('#history-stats-button').click();
   await page.locator('#play-stats .deck .sc.is-active').waitFor();
   await page.locator('#play-stats .sc--intro.is-active').evaluate(node => Promise.allSettled(node.getAnimations().map(a => a.finished)));
-  // The queue's titles are ink; on a poster they would be dark on dark.
-  assert.equal(...await page.locator('#play-stats .sc--song').first().evaluate(card =>
-    [getComputedStyle(card.querySelector('.song-title')).color, getComputedStyle(card).color]), 'a title has its card\'s colour');
+  // The queue's titles and the page's headings are ink; on a poster they would be dark on dark.
+  const large = await page.locator('#play-stats .sc:not(.sc--summary) :is(.sc-h, .song-title, .tag-hero, .night-user, .king-name)').evaluateAll(nodes =>
+    nodes.map(node => [node.className, node.closest('.sc').className, getComputedStyle(node).color, getComputedStyle(node.closest('.sc')).color]));
+  assert.ok(large.length >= 5, JSON.stringify(large));
+  for (const [name, card, color, own] of large) assert.equal(color, own, `${card}: ${name} has its card's colour`);
   const cdp = await context.newCDPSession(page);
   return {page, cdp};
 }
@@ -298,6 +300,52 @@ for (const kind of ['host', 'remote']) test(`${kind}: the statistics title never
   }
 });
 
+test('poster sentences never leave one character on their last line, and a count stays with its unit', {skip, timeout: 60000}, async t => {
+  const data = range => { const value = summary(range); value.data.totals = {...value.data.totals, plays: 1234, distinct_songs: 193, distinct_singers: 12, sessions: 28};
+    value.data.night_owl.song = {...SONG, title: '红日（KTV 字幕高音质完整版）'}; return value; };
+  const {page} = await open(t, 'host', 393, {reducedMotion: 'reduce', data});
+  const found = await page.evaluate(async () => {
+    const found = [], said = new Set(), lines = text => { const range = document.createRange(), rows = []; for (let i = 0; i < text.length; i++) { range.setStart(text, i); range.setEnd(text, i + 1); const rect = range.getClientRects()[0]; if (rect?.width) rows.push(Math.round(rect.top)); } return rows; };
+    for (const language of ['zh', 'en', 'ja']) {
+      // The posters are written again after the page has its new language.
+      setLanguage(language); await new Promise(requestAnimationFrame); await document.fonts.ready;
+      const sentences = [...document.querySelectorAll('.sc--night .sc-p > b, .sc--night .night-song > span')];
+      said.add(sentences[0]?.textContent);
+      if (sentences.length !== 3) found.push([language, 'sentences', sentences.length]);
+      for (let width = 200; width <= 340; width += 5) {
+        for (const paragraph of document.querySelectorAll('.sc--night .sc-p, .sc--intro .sc-p')) paragraph.style.width = `${width}px`;
+        for (const sentence of sentences) { const rows = lines(sentence.firstChild), last = rows.filter(top => top === rows.at(-1)).length; if (last < rows.length && last <= (language === 'en' ? 1 : 2)) found.push([language, width, sentence.textContent]); }
+        const counts = [...document.querySelectorAll('.sc--intro .sc-p')].at(-1);
+        for (const [match] of counts.textContent.matchAll(/[\d,]+ [^·]+[^· ]/g)) {
+          const walker = document.createTreeWalker(counts, NodeFilter.SHOW_TEXT); let node; while ((node = walker.nextNode()) && !node.data.includes(match));
+          const at = node.data.indexOf(match), range = document.createRange(); range.setStart(node, at); range.setEnd(node, at + match.length);
+          if (new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size > 1) found.push([language, width, match]);
+        }
+      }
+    }
+    if (said.size !== 3) found.push(['languages', ...said]);
+    return found;
+  });
+  assert.deepEqual(found, []);
+});
+
+test('small text on the summary keeps the color made for its surface, and the podium is a list of singers', {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, 'host', 393, {reducedMotion: 'reduce', data: range => { const value = summary(range); value.data.top_tags = []; value.data.totals.plays = 3; return value; }});
+  for (const theme of ['light', 'dark', 'blue']) {
+    const seen = await page.evaluate(theme => {
+      applyTheme(theme);
+      const probe = document.createElement('i'); document.body.append(probe);
+      const token = name => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+      const colors = selector => [...document.querySelectorAll(selector)].map(node => getComputedStyle(node).color);
+      const seen = {quiet: [...new Set(colors('#play-stats .sum-stats span, #play-stats .t-none > *'))], few: colors('#play-stats .sc--summary .chip-few'),
+        muted: token('--muted'), idle: token('--remote-segmented-control-idle-color'), selected: token('--remote-segmented-control-active-color'),
+        singers: [...document.querySelectorAll('#play-stats .podium > :not([aria-hidden])')].map(node => node.getAttribute('role'))};
+      probe.remove(); return seen;
+    }, theme);
+    assert.deepEqual([seen.quiet, seen.few, seen.singers], [[theme === 'light' ? seen.muted : seen.idle], [seen.selected], ['listitem']], `${theme} ${JSON.stringify(seen)}`);
+  }
+});
+
 test('the six-card fixture renders the expected deck order', {skip, timeout: 60000}, async t => {
   const {page} = await open(t, 'remote', 390);
   assert.deepEqual(await page.locator('#play-stats .deck > .sc').evaluateAll(cards => cards.map(card => card.dataset.card)), CARDS);
@@ -311,4 +359,42 @@ test('the six-card fixture renders the expected deck order', {skip, timeout: 600
   });
   assert.notEqual(place.scaled, 'none', 'the target card is still scaled');
   assert.ok(Math.abs(place.got - place.want) < 1, `a scaled card snaps at its own place ${JSON.stringify(place)}`);
+});
+
+// Every card filled, so each line a star or the moon could touch is present.
+const fullSummary = range => { const value = summary(range), long = {...SONG, title: 'Official Music Video '.repeat(3).trim()};
+  Object.assign(value.data, {
+    totals: {plays: 428, distinct_songs: 193, sessions: 17, distinct_singers: 9, unnamed_plays: 12},
+    top_songs: [1, 2, 3].map(rank => ({...value.data.top_songs[0], ...long, rank, count: 30 - rank * 7})),
+    top_tags: [1, 2, 3, 4, 5].map(rank => ({...value.data.top_tags[0], rank, share: .4 - rank * .07})),
+    karaoke_king: ['King', 'Queen', 'Jack'].map((singer, i) => ({...value.data.karaoke_king[0], singer, rank: i + 1, favorite_song: {...long, count: 9}})),
+    night_owl: {...value.data.night_owl, song: long},
+  });
+  return value;
+};
+
+for (const kind of ['host', 'remote']) test(`${kind} poster stars and moon stay clear of the text in every language`, {skip, timeout: 120000}, async t => {
+  const {page} = await open(t, kind, 360, {reducedMotion: 'reduce', data: fullSummary});
+  for (const width of [360, 393]) for (const language of ['zh', 'en', 'ja']) {
+    await page.setViewportSize({width, height: width === 360 ? 740 : 852});
+    await page.evaluate(value => setLanguage(value), language);
+    for (let index = 0; index < CARDS.length - 1; index++) {
+      await page.locator('#play-stats .progress button').nth(index).evaluate(button => button.click());
+      await page.locator(`#play-stats .sc--${CARDS[index]}.is-active`).waitFor();
+      const hits = await page.locator('#play-stats .sc.is-active').evaluate(card => {
+        const lines = [], walker = document.createTreeWalker(card.querySelector('.sc-inner'), NodeFilter.SHOW_TEXT);
+        for (let node; (node = walker.nextNode());) if (node.data.trim()) {
+          const range = document.createRange(); range.selectNodeContents(node);
+          lines.push(...[...range.getClientRects()].map(rect => [node.data.trim(), rect]));
+        }
+        // The path itself is empty towards its corners; compare with its inked core.
+        return [...card.querySelectorAll('.sc-deco .night-moon, .sc-deco svg:has(> .twinkle)')].flatMap(shape => {
+          const box = shape.getBoundingClientRect(), slack = box.width * .18;
+          return lines.filter(([, line]) => line.left < box.right - slack && line.right > box.left + slack
+            && line.top < box.bottom - slack && line.bottom > box.top + slack).map(([text]) => text);
+        });
+      });
+      assert.deepEqual(hits, [], `${CARDS[index]} ${width}px ${language}`);
+    }
+  }
 });

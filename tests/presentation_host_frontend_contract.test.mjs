@@ -1400,7 +1400,7 @@ assert.ok(contains(`.presentation-output-switch:disabled {
   opacity: 0.52;
   cursor: not-allowed;`, styles));
 assert.ok(contains(`.presentation-output-switch:disabled[aria-busy="true"] {
-  cursor: wait;
+  cursor: progress;
 }`, styles));
 }
 };

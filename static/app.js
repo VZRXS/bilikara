@@ -1054,7 +1054,16 @@ function recordHostDiagnosticError(key, code) {
   if (recent.length > 20) recent.shift();
 }
 
+// A request the browser itself gives up on carries only that engine's English wording.
+function browserFailureMessage(message) {
+  const raw = String(message || "");
+  if (/\baborted\b|^The request timed out\.?$/i.test(raw)) return t("error.requestTimeout");
+  return /^(?:Failed to fetch|Load failed|NetworkError when attempting|The network connection was lost|The Internet connection appears|Could not connect to the server)/i.test(raw)
+    ? t("error.requestFailed") : message;
+}
+
 function setAppMessage(message, isError = false, key = null, code = null) {
+  if (isError) message = browserFailureMessage(message);
   if (isError && message === "This action requires the desktop application.") message = t("error.desktop");
   if (String(message).includes("下载需要登录 Bilibili")) message = localizedCacheMessage(message);
   if (!elements.appToast) {
@@ -1342,7 +1351,7 @@ function applyStaticI18n(root = document) {
   document.title = t("document.title");
   root.querySelectorAll("[data-duration-seconds]").forEach((node) => {
     const seconds = Number(node.dataset.durationSeconds);
-    node.textContent = seconds > 0 ? t("player.durationSeconds", { seconds }) : t("player.durationUnknown");
+    node.textContent = seconds > 0 ? formatDurationSeconds(seconds) : t("player.durationUnknown");
   });
   root.querySelectorAll("[data-rating-score]").forEach((node) => {
     node.setAttribute("aria-label", t("rating.scoreAria", { score: Number(node.dataset.ratingScore) }));
@@ -6450,10 +6459,6 @@ function fitPersistentStage() {
         : previousLayout === "popup"
           ? fullFrameWithInlineControlsFits && inlineFitSlack >= fitHysteresis
           : fullFrameWithInlineControlsFits);
-  // A few missing pixels come from the video; controls that scroll by less than
-  // a row would only look cut off.
-  const controlLayout = !inlineControls ? "popup" : narrowShell ? "inline"
-    : inlineHeightSlack >= -fitHysteresis ? "inline-natural" : "inline-scrollable";
   const popupHeightSlack = innerHeight - (
     headerHeight
       + variantHeight
@@ -6466,9 +6471,15 @@ function fitPersistentStage() {
     ? availableInlineHeight - minimumControlHeight
     : inlineControls ? inlineHeightSlack : popupHeightSlack;
   const titleCanUseTwoLines = measureCurrentTitle({allowTwoLines: !narrowShell, titleHeightSlack});
+  const singleLineHeaderHeight = headerHeight;
   if (titleCanUseTwoLines) {
     headerHeight = elements.playerPanel.querySelector(".panel-head")?.getBoundingClientRect().height || headerHeight;
   }
+  // A few missing pixels come from the video; controls that scroll by less than
+  // a row would only look cut off. A second title line counts as missing too.
+  const controlLayout = !inlineControls ? "popup" : narrowShell ? "inline"
+    : inlineHeightSlack - (headerHeight - singleLineHeaderHeight) >= -fitHysteresis
+      ? "inline-natural" : "inline-scrollable";
   const popupFit = inlineControls
     ? inlineFit
     : findStageControlFit(Math.min(860, Math.max(280, window.innerWidth - 24)), { layout: "popup" });
@@ -8473,7 +8484,7 @@ async function confirmDeveloperAction() {
           ? t("developer.releaseFailed")
           : t("developer.resetFailed");
     setAppMessage(error?.message || fallbackMessage, true);
-    elements.developerTagResetError.textContent = error?.message || fallbackMessage;
+    elements.developerTagResetError.textContent = browserFailureMessage(error?.message) || fallbackMessage;
     elements.developerTagResetError.hidden = false;
   } finally {
     state.developerTagResetSaving = false;
@@ -8869,6 +8880,14 @@ function resolveRequestDetailReturnFocus(_previouslyFocused, item) {
   return requestModeControlForOrigin(originKey);
 }
 
+function appendSearchResultCoverFallback(cover) {
+  const fallback = document.createElement("span");
+  fallback.className = "search-result-cover-fallback";
+  fallback.textContent = t("search.thumbnailFallback");
+  cover.appendChild(fallback);
+  cover.classList.add("is-empty");
+}
+
 function createSearchResultItem(item, options = {}) {
   const row = document.createElement("article");
   row.className = "search-result-item";
@@ -8885,28 +8904,23 @@ function createSearchResultItem(item, options = {}) {
   const coverUrl = searchResultCoverUrl(item);
   const cover = document.createElement("div");
   cover.className = "search-result-cover";
-  const createCoverFallback = () => {
-    const fallback = document.createElement("span");
-    fallback.className = "search-result-cover-fallback";
-    fallback.textContent = t("search.thumbnailFallback");
-    cover.classList.add("is-empty");
-    return fallback;
-  };
   if (coverUrl) {
     let image = options.prefetchedCover;
     if (!image) {
       image = document.createElement("img");
-      image.onerror = () => {
-        if (image.parentElement === cover) image.replaceWith(createCoverFallback());
-      };
       image.src = coverUrl;
       image.alt = "";
       image.loading = "lazy";
       image.referrerPolicy = "no-referrer";
     }
+    image.onerror = () => {
+      if (image.parentElement !== cover) return;
+      image.remove();
+      appendSearchResultCoverFallback(cover);
+    };
     cover.appendChild(image);
   } else {
-    cover.appendChild(createCoverFallback());
+    appendSearchResultCoverFallback(cover);
   }
 
   const stats = document.createElement("div");
@@ -9705,7 +9719,7 @@ function renderPendingReviewView(controlsOnly = false) {
   if (message) {
     let text = state.pendingReviewMessage || "";
     if (state.pendingReviewError) {
-      text = state.pendingReviewError;
+      text = browserFailureMessage(state.pendingReviewError);
     } else if (state.pendingReviewLoading) {
       text = t("search.reviewLoading");
     } else if (!text && items.length) {
@@ -9998,8 +10012,9 @@ function renderBlacklistItems(container, items) {
   if (!items.length) {
     const empty = document.createElement("div");
     empty.className = "search-empty";
+    // A failed read is not an empty list; the message below names the failure.
     empty.textContent = state.blacklistLoading ? t("search.blacklistLoading") : t("search.blacklistEmpty");
-    container.appendChild(empty);
+    if (state.blacklistLoading || !state.blacklistError) container.appendChild(empty);
     return;
   }
   items.forEach((item) => container.appendChild(createBlacklistResultItem(item)));
@@ -10075,8 +10090,8 @@ function renderBlacklistView() {
   if (message) {
     const start = state.blacklistItems.length ? state.blacklistOffset + 1 : 0;
     const end = state.blacklistOffset + state.blacklistItems.length;
-    message.textContent = state.blacklistError
-      || (state.blacklistLoading ? t("search.blacklistLoading") : "")
+    message.textContent = browserFailureMessage(state.blacklistError)
+      || (state.blacklistLoading && state.blacklistItems.length ? t("search.blacklistLoading") : "")
       || state.blacklistMessage
       || (state.blacklistTotal ? t("search.blacklistFound", { start, end, total: state.blacklistTotal }) : "");
     message.classList.toggle("is-error", Boolean(state.blacklistError));
@@ -10209,7 +10224,7 @@ function renderMaintenanceView() {
   message.className = "gatcha-message maintenance-job-message";
   message.setAttribute("role", "status");
   message.setAttribute("aria-live", "polite");
-  message.textContent = state.maintenanceJobError || state.maintenanceJobMessage;
+  message.textContent = browserFailureMessage(state.maintenanceJobError) || state.maintenanceJobMessage;
   message.classList.toggle("is-error", Boolean(state.maintenanceJobError));
   view.append(heading, jobs, message);
   mountCatalogToolFrame(view, restoreBackFocus);
@@ -10287,7 +10302,10 @@ function ensureCategoryBrowseView() {
         <input type="text" autocomplete="off" data-category-browse-query>
         <button type="submit" class="next-button" data-category-browse-submit></button>
       </form>
-      <div class="category-browser-tabs" data-category-browser-tabs></div>
+      <div class="category-browser-nav" data-category-browser-nav>
+        <button type="button" class="tag-browser-back" data-category-browse-back></button>
+        <div class="category-browser-tabs" data-category-browser-tabs></div>
+      </div>
       <div class="search-results category-browser-results" data-category-browse-results></div>
       <p class="gatcha-message tag-browser-message" data-category-browse-message role="status"></p>
     </div>
@@ -10313,16 +10331,6 @@ function createCategoryBrowseCard(category, { compact = false } = {}) {
   return button;
 }
 
-function createCategoryBrowseBackCard() {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "tag-browser-back";
-  button.dataset.categoryBrowseBack = "";
-  button.setAttribute("aria-label", t("common.back"));
-  button.textContent = t("common.back");
-  return button;
-}
-
 function renderCategoryBrowseView(appending = false) {
   const view = ensureCategoryBrowseView();
   if (!view) {
@@ -10334,6 +10342,9 @@ function renderCategoryBrowseView(appending = false) {
   const home = view.querySelector("[data-category-browser-home]");
   const detail = view.querySelector("[data-category-browser-detail]");
   const grid = view.querySelector("[data-category-browser-grid]");
+  // Back sits beside the strip, so revealing the selected cover never scrolls it away.
+  const nav = view.querySelector("[data-category-browser-nav]");
+  const backButton = nav?.querySelector("[data-category-browse-back]");
   const tabs = view.querySelector("[data-category-browser-tabs]");
   const queryInput = view.querySelector("[data-category-browse-query]");
   const results = view.querySelector("[data-category-browse-results]");
@@ -10352,6 +10363,9 @@ function renderCategoryBrowseView(appending = false) {
     window.BilikaraBrowseSearch?.reset(view.querySelector("[data-category-browse-search]"));
     return;
   }
+  if (backButton && backButton.textContent !== t("common.back")) {
+    backButton.textContent = t("common.back");
+  }
   if (queryInput && document.activeElement !== queryInput) {
     queryInput.value = state.categoryBrowseQuery || "";
   }
@@ -10363,7 +10377,7 @@ function renderCategoryBrowseView(appending = false) {
     if (active) active.disabled = state.categoryBrowseLoading;
   } else if (tabs) {
     window.BilikaraCatalogCategories?.holdStrip(tabs);
-    if (!listInputsUnchanged(tabs, categories)) tabs.replaceChildren(createCategoryBrowseBackCard(), ...categories.map(category => createCategoryBrowseCard(category, { compact: true })));
+    if (!listInputsUnchanged(tabs, categories)) tabs.replaceChildren(...categories.map(category => createCategoryBrowseCard(category, { compact: true })));
     for (const tab of tabs.querySelectorAll("[data-category-id]")) {
       const active = tab.dataset.categoryId === selected.id;
       tab.classList.toggle("active", active);
@@ -10375,7 +10389,7 @@ function renderCategoryBrowseView(appending = false) {
       : state.categoryBrowseError ? "search.loadFailed" : "search.sharedNoResults"));
   }
   if (message) message.textContent = "";
-  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), tabs, {
+  window.BilikaraBrowseSearch?.sync(view.querySelector("[data-category-browse-search]"), nav, {
     key: selected.id, title: selected.name, query: state.categoryBrowseQuery,
     loading: state.categoryBrowseLoading, translate: t,
   });
@@ -11157,6 +11171,7 @@ function setGatchaMessage(message, isError = false) {
     message = "";
     isError = false;
   }
+  if (isError) message = browserFailureMessage(message);
   state.gatchaMessage = message || "";
   state.gatchaMessageIsError = Boolean(isError);
   if (elements.gatchaMessage) {
@@ -21749,7 +21764,7 @@ function renderBindingOption(inputType, name, entry, checked) {
   const meta = document.createElement("div");
   meta.className = "selection-option-meta";
   meta.dataset.durationSeconds = String(entry.duration || 0);
-  meta.textContent = entry.duration > 0 ? t("player.durationSeconds", { seconds: entry.duration }) : t("player.durationUnknown");
+  meta.textContent = entry.duration > 0 ? formatDurationSeconds(entry.duration) : t("player.durationUnknown");
   copy.append(title, meta);
   if (name === "binding-audio-page") globalThis.BilikaraPartSelector?.bindingHint?.(copy, input, entry.audio_source);
 
@@ -21914,6 +21929,7 @@ function clonePoolConfigProjection(value) {
 }
 
 function poolConfigSetMessage(message, isError = false) {
+  if (isError) message = browserFailureMessage(message);
   state.poolConfigMessage = message || "";
   state.poolConfigMessageIsError = Boolean(isError);
   if (elements.poolConfigMessage) {
@@ -25395,6 +25411,7 @@ elements.clearPlaylistButton.addEventListener("click", (event) => {
     type: "clear-playlist",
     queueVersion: state.data?.queue_mutation_version >= 1 ? state.data.queue_version : undefined,
     message: t("list.clearConfirm"),
+    anchorElement: elements.clearPlaylistButton,
     x: point.x,
     y: point.y,
   });
@@ -25405,6 +25422,7 @@ elements.clearHistoryButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "clear-history",
     message: t("history.clearConfirm"),
+    anchorElement: elements.clearHistoryButton,
     x: point.x,
     y: point.y,
   });
@@ -25771,6 +25789,7 @@ elements.cacheClearButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "clear-cache",
     message: t("service.clearCacheConfirm"),
+    anchorElement: elements.cacheClearButton,
     ...point,
   });
 });
@@ -25781,6 +25800,7 @@ elements.dataResetButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "reset-data",
     message: t("service.resetDataConfirm"),
+    anchorElement: elements.dataResetButton,
     ...point,
   });
 });
@@ -25825,6 +25845,7 @@ elements.playerResetButton?.addEventListener("click", (event) => {
   openConfirm({
     type: "reset-player",
     message: t("service.resetPlayerConfirm"),
+    anchorElement: elements.playerResetButton,
     ...point,
   });
 });

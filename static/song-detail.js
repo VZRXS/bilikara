@@ -2,6 +2,15 @@
   "use strict";
   let nextDetailId = 0;
 
+  // Covers and avatars come from outside the Host and can fail at any time. The
+  // node stays, so a later load of the same image shows it again.
+  const ARTWORK = ".song-detail-cover img, .song-cover img, .queue-current-cover img, .follow-up-avatar, .follow-browser-avatar";
+  for (const type of ["error", "load"]) {
+    global.document?.addEventListener?.(type, (event) => {
+      if (event.target?.matches?.(ARTWORK)) event.target.toggleAttribute("data-artwork-failed", type === "error");
+    }, true);
+  }
+
   function stringValue(value) {
     return String(value ?? "").trim();
   }

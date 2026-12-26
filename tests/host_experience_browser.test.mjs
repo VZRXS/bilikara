@@ -525,6 +525,15 @@ for (const role of ['host', 'remote']) {
       assert.ok(await panel.locator('.sc--song .sc-inner').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length===2));
       const moon = await panel.locator('.night-moon').boundingBox(), clock = await panel.locator('.night-clock').boundingBox();
       assert.ok(moon.x + moon.width <= clock.x || moon.y + moon.height <= clock.y);
+      for (const lang of ['ja','en','zh']) {
+        await page.evaluate(lang=>setLanguage(lang),lang);
+        assert.ok(await panel.locator('.sc--night').evaluate(card => {
+          const range = document.createRange(), moon = card.querySelector('.night-moon').getBoundingClientRect();
+          range.selectNodeContents(card.querySelector('.sc-h'));
+          const title = range.getBoundingClientRect();
+          return title.right <= moon.left || title.top >= moon.bottom;
+        }), lang+': the desktop moon covers the night title');
+      }
       assert.ok(await panel.locator('.sc--intro').evaluate(card => {
         const eyebrow = card.querySelector('.sc-eb').getBoundingClientRect();
         const stars = [...card.querySelectorAll('.twinkle')].map(star => star.getBoundingClientRect());
@@ -1431,7 +1440,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
                 && text.top >= box.top + 6 && text.bottom <= box.bottom - 6) };
           });
           const icon = node.querySelector('svg').getBoundingClientRect();
-          const colors = ['--ink', '--accent'].map(variable => {
+          const colors = ['--ink', '--accent-text'].map(variable => {
             const probe = document.createElement('span'); probe.style.color = `var(${variable})`;
             node.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color;
           });

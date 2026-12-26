@@ -476,8 +476,10 @@ test('favorite chooser puts the count beside its heading and keeps equal footer 
     const geometry=await modal.evaluate(node=>{
       const card=node.querySelector('.selection-modal-card'),actions=node.querySelector('.selection-modal-actions'),body=node.querySelector('.selection-modal-grid'),count=node.querySelector('.queue-count');
       const b=card.getBoundingClientRect(),a=actions.getBoundingClientRect(),c=body.getBoundingClientRect();
-      return {gap:a.top-c.bottom,bottom:b.bottom-a.bottom-parseFloat(getComputedStyle(card).borderBottomWidth),countFont:getComputedStyle(count).fontSize,width:document.documentElement.scrollWidth,viewport:innerWidth,left:b.left,right:innerWidth-b.right};
+      return {gap:a.top-c.bottom,bottom:b.bottom-a.bottom-parseFloat(getComputedStyle(card).borderBottomWidth),countFont:getComputedStyle(count).fontSize,width:document.documentElement.scrollWidth,viewport:innerWidth,left:b.left,right:innerWidth-b.right,
+        row:(()=>{const frame=body.querySelector('.selection-modal-column').getBoundingClientRect(),row=body.querySelector('.selection-option-list>*').getBoundingClientRect();return [row.left-frame.left,frame.right-row.right];})()};
     });
+    assert.ok(Math.abs(geometry.row[0]-geometry.row[1])<1,`rows sit evenly inside their frame: ${geometry.row}`);
     assert.ok(Math.abs(geometry.gap-geometry.bottom)<1,'body/actions gap equals the bottom content inset');
     assert.equal(geometry.countFont,'14px');assert.ok(geometry.width<=geometry.viewport);
     assert.ok(geometry.left>=12&&geometry.right>=12&&Math.abs(geometry.left-geometry.right)<1,`modal stays centered inside both viewport insets: ${JSON.stringify({size,geometry})}`);

@@ -197,7 +197,7 @@
   [
     "r3",
     ".browse-search-bar",
-    "> .category-browser-tabs"
+    "> .category-browser-nav"
   ],
   [
     "r4",
@@ -338,6 +338,11 @@
     "r31",
     ".queue-card > .list-stage",
     "> #queue-current:not(.hidden):not([hidden])"
+  ],
+  [
+    "r32",
+    ".player-frame",
+    "> .player-delay-overlay.is-compact:not(.hidden)"
   ]
 ];
   if (window.BilikaraWebViewCompatibility.engine === 83) relations.forEach(function (rule) {

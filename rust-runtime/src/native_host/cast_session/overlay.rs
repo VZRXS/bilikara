@@ -1457,7 +1457,7 @@ mod tests {
                         assert_eq!(width, at.px(112.));
                         assert_eq!(left + width, size.0 as f32 - at.px(16.));
                         let ink = Theme::Dark.palette().ink.0;
-                        let accent = Theme::Dark.palette().accent.0;
+                        let accent = Theme::Dark.palette().accent_text.0;
                         let area = Rect::around([left - 40., top - 40., 1e4, height + 80.], size);
                         let mut canvas = Canvas::window(area, size);
                         Piece::Feedback(card).draw(&mut fonts, &mut canvas);
@@ -2452,6 +2452,7 @@ mod tests {
                 ("muted", ours.muted),
                 ("accent", ours.accent),
                 ("accent_text", ours.accent_text),
+                ("feedback_value", ours.accent_text),
                 ("line", ours.line),
                 ("surface", ours.surface),
                 ("toast", ours.toast),

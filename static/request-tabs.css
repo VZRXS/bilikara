@@ -103,8 +103,22 @@
   }
   :root[data-host-layout="portrait"]:is(:lang(en), :lang(ja)) #android-request-tabs .request-mode-back {
     min-width: 44px;
+    padding-inline: 0 8px;
+  }
+  /* Remote uses the same compact insets so the last tab stays inside the row.
+     Back spends its insets beside the selected tab: the chevron has its own. */
+  :root:is(:lang(en), :lang(ja)) #remote-request-secondary-slot > [role="tablist"] > button {
+    min-width: 44px;
     padding-inline: 4px;
   }
+  :root:is(:lang(en), :lang(ja)) #remote-request-secondary-back {
+    min-width: 44px;
+    padding-inline: 0 8px;
+  }
+}
+/* The chevron keeps Back recognizable; its accessible name is unchanged. */
+@media (max-width: 339px) {
+  :root:lang(en) #remote-request-secondary-back > span { display: none; }
 }
 :root:not([data-host-layout="portrait"]) .request-mode-back { display: none; }
 /* A title pair and a secondary tab row occupy the same header track. The
@@ -215,6 +229,6 @@ html[data-host-layout="portrait"] .request-mode-tabs {
 :root[data-host-layout="portrait"] #host-workspace-request .browse-search-bar {
   --browse-track-inset: 0px;
 }
-:root[data-host-layout="portrait"] #host-workspace-request .browse-search-bar > .category-browser-tabs {
+:root[data-host-layout="portrait"] #host-workspace-request .category-browser-tabs {
   padding-block: 0;
 }

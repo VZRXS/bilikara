@@ -521,7 +521,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - White on the Light orange `#d05a3f` is about 4.03:1. This is an approved product decision and a known
   limitation, not a pass. Do not deepen the palette, replace the brand accent or recolor single pages.
 - Accent-colored text uses `--accent-text`. `--accent` and `--accent-deep` are fills. Selected segments in
-  Dark and Blue use an accent tint with ink text. Danger stays red in every theme.
+  Dark and Blue use an accent tint with ink text. Danger stays red in every theme; as text it is
+  `--danger-text`, because `--red` is unreadable in Dark.
 - Danger (`action-destructive`) means: the press loses data or settings, ends a cast connection or closes
   the public room. The confirmation wears the same color; in forced colors the button gets a border. Reset
   player belongs to it, because it reloads the song and restores 100% volume and sound; its confirmation
@@ -572,7 +573,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
   volume editor. Remotes and phones start with the steps, desktops with the slider. The editor keeps its own
   steps in both.
 - The delay setting has its own help. Its headings, like those of pitch and volume, wrap together with their
-  controls.
+  controls, and only where one line cannot hold both.
 - Automatic volume is one row: label, help and the Host's switch or the Remote's short state. A second line
   appears only for what the switch does not say.
 - Number fields of volume, delay and pitch keep the round shape in every layout.
@@ -655,9 +656,13 @@ Choose a component by its role and reuse the shared definition. How to choose em
   pressed styles outside it. Mouse events that a touch creates open no help and pause no countdown.
 - Host buttons with an outline lift by a pixel and return when pressed; search icons lift too and have no
   shadow.
+- `ui-surfaces.css` picks the mouse pointer by state: usable, unavailable or busy. Drag handles, sliders and
+  text fields keep theirs.
 - Triggers of the top bar keep size, position and shadow when hovered or open, so that their menus do not
   move. An open one has a stronger accent outline, a pressed one a darker surface.
 - Close icons change color only; they never move or grow.
+- The system's tap highlight is off, so `ui-surfaces.css` tints every enabled action while it is pressed. A
+  component with a pressed surface of its own sets `--press-tint` to transparent.
 - Menus open by click, Enter or Space. The hover preview of the phone QR code is separate: opening the full
   menu replaces it at once, and closing the menu must not flash it.
 - A label may toggle its switch within its own row, never over a neighbor. The guide-vocal switch shows no
@@ -712,6 +717,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Floating panels share one surface in `ui-surfaces.css`, without overrides per dialog or client.
 - Only the outer panel blurs, never its header, groups or controls. The Remote dock and a narrow desktop
   tool sheet follow the same rule. Look at the blur; the computed style does not prove it.
+- Follow every `backdrop-filter` with a `-webkit-` twin whose blur is a literal: older WebKit knows only the
+  prefixed name and ignores a custom property there. Page veils are excepted.
 - Desktop dialogs neither dim nor blur the page. Large dialogs on phones, tablets and the Remote dim it,
   without blur. Small anchored menus, help and the volume editor have a shadow only.
 - A press beside any dialog or menu closes it like its Close action, except while its own action runs,
@@ -755,6 +762,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
   the title, not on a wrapped block, and move as one group.
 - Body and footer have no line between them. A removed line leaves no room behind.
 - Confirmations are at most 440px wide, the Host's export 420px. No fixed aspect ratio for translated text.
+- One rule in `ui-surfaces.css` keeps the last line of confirmations and notices from holding one character
+  and breaks Japanese between phrases; a new text joins it. In `i18n.json` a no-break space joins a number to
+  its Japanese counter, a zero-width space marks where a category name may break. No line starts with a small
+  kana or a long vowel mark.
 - The confirming button names its action (`CONFIRM_ACTION_KEYS` in `static/app.js`).
 - The Remote asks in its own page, never with the browser's `confirm()`: a web view without dialogs answers
   that with no, and the button would do nothing.
@@ -863,6 +874,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   `scrollbar-gutter: stable`. On phones it reserves none: the indicator shows only while the page moves, and
   the cards end where the fields above end.
 - The decision about that room uses the width without it, so that it cannot feed back into itself.
+- Desktop lists and dialogs share one drawn 8px scrollbar in `styles.css`. Chromium ignores it wherever
+  `scrollbar-color` or `scrollbar-width` is set, so do not add those there.
 - Rows that are too many for a low screen scroll in one area. Cards never scroll inside. Lists end as far
   from the bottom as from the sides.
 - Phone lists have their side insets inside a scroll area of full width, so that the indicator stands at the
