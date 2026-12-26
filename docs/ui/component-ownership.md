@@ -36,7 +36,7 @@ owner. Client sheets add only the variants listed here.
 | Tab motion | `static/tab-motion.js` | Slides the selected block and brings the content in after a press; `follow()` moves the block while a finger holds the page. A row names content without `aria-controls` in `data-tab-content`. The desktop rail moves its content through the workspace transition in `app.js` and `styles.css`. |
 | Short landscape scrolling (iPhone only) | `static/host-layout.css`, `static/result-pagination.js`, `static/source-removal.js` | See [whole-panel scrolling](../shared-host-ui.md#short-landscape-request). |
 | Category strip position | `static/catalog-categories.js` (`revealStrip`) | Input of the reader ends a reveal where it stopped. |
-| Pool weights and source counts | `static/catalog-categories.js` (`syncPoolBalance`), `static/ui-surfaces.css` | The UID share stands at the slider's start and the favorites share at its end. Up to 480px the caption takes its own row; below 360px only the numbers show and the word stays for assistive technology. |
+| Pool weights and source counts | `static/catalog-categories.js` (`syncPoolBalance`, `syncPoolSides`), `static/ui-surfaces.css` | Below 600px the two shares become tabs that show one source list at a time; both selections stay in one draft and save together. The UID share stands at the slider's start and the favorites share at its end. Up to 480px the caption takes its own row; below 360px only the numbers show and the word stays for assistive technology. |
 
 ## Queue, history and requesters
 

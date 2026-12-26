@@ -12592,6 +12592,10 @@ html .volume-adjust-popover::backdrop {
 }
 
 #gatcha-favlist-modal .selection-modal-card { grid-template-rows: auto minmax(0, 1fr) auto; width: min(560px, calc(100vw - 48px)); max-width: 100%; padding: 20px; }
+/* The dialog holds one list: its title names the folders and their count. */
+#gatcha-favlist-modal .selection-modal-column { grid-template-rows: minmax(0, 1fr); padding: 0; border: 0; background: none; }
+#gatcha-favlist-modal .selection-option-list { margin-top: 0; }
+#gatcha-favlist-modal .selection-option { background: var(--settings-group-bg); }
 
 /* QR on the left; guidance and the browser action share the right column. */
 .bbdown-login-qr-code:not(.toolbar-button) { display: grid; justify-items: start; width: min(168px, 100%); min-width: 0; min-height: 44px; box-sizing: border-box; padding: var(--qr-frame-padding); border: 0; border-radius: 0; background: white; color: var(--ink); box-shadow: none; cursor: pointer; }

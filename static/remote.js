@@ -838,6 +838,7 @@ function setLanguage(language) {
   invalidateLanguageSensitiveRenderCache();
   applyStaticI18n();
   window.BilikaraCatalogCategories?.syncPoolBalance(elements.poolConfigSheet, t);
+  renderBindingAccordion();
   renderLanguageSwitch();
   renderRemoteConnectionStatus();
   if (state.data) {
@@ -899,6 +900,7 @@ async function loadTranslations(waited = 0) {
   renderLanguageSwitch();
   if (loaded && waited) {
     invalidateLanguageSensitiveRenderCache();
+    renderBindingAccordion();
     if (state.data) render();
   }
 }
@@ -2677,6 +2679,10 @@ function renderRatingPromptContent() {
   }
   const copy = document.createElement("div");
   copy.className = "song-detail-facts";
+  const songTitle = document.createElement("p");
+  songTitle.className = "song-detail-title rating-song-title";
+  songTitle.textContent = String(activeItem.display_title || activeItem.title || "");
+  copy.appendChild(songTitle);
   const owner = document.createElement("p");
   owner.className = "rating-owner";
   window.BilikaraSongDetail.renderOwnerLabel(owner, activeItem, ownerName, state.followBrowseData?.owners, t);
@@ -7866,8 +7872,9 @@ function openBindingSheet(intent, payload) {
   };
   elements.bindingSheetVideoOptions.innerHTML = "";
   elements.bindingSheetAudioOptions.innerHTML = "";
+  // The video part has a default; the audio choice is always the reader's.
   state.bindingAccordion.video = false;
-  state.bindingAccordion.audio = false;
+  state.bindingAccordion.audio = true;
 
   const preferredPage = Number(payload.preferred_page || pages[0]?.page || 1);
   pages.forEach((entry) => {
@@ -8396,6 +8403,12 @@ function renderBindingAccordion() {
     const expanded = Boolean(state.bindingAccordion[key]);
     button.setAttribute("aria-expanded", String(expanded));
     panel.classList.toggle("hidden", !expanded);
+    const chosen = [...panel.querySelectorAll("input:checked")].map((input) => `P${input.value}`);
+    const value = button.querySelector(".binding-accordion-value");
+    if (value) {
+      value.textContent = chosen.join(", ") || t("binding.none");
+      value.classList.toggle("is-empty", !chosen.length);
+    }
   });
 }
 
@@ -11343,6 +11356,8 @@ elements.reorderConfirmSheetBackdrop?.addEventListener("click", () => {
 elements.reorderConfirmSheetConfirm?.addEventListener("click", async () => {
   await confirmReorderConfirmSheet();
 });
+
+elements.bindingSheet?.addEventListener("change", renderBindingAccordion);
 
 elements.bindingVideoToggle?.addEventListener("click", () => {
   state.bindingAccordion.video = !state.bindingAccordion.video;

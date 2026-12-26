@@ -473,7 +473,7 @@ test('song lists have as much room above their dividers as below, and their colu
 });
 
 test('switches, tabs, tracks, messages and the random song look the same on the phone Host and on the Remote', {skip, timeout: 90000}, async t => {
-  const running = await start(t), samples = [];
+  const running = await start(t), samples = [], signedOut = [];
   for (const [name, url, platform] of [['phone Host', '/', 'android'], ['Remote', '/remote', null]]) {
     const {page, open, close} = await measureClient(running, url, {name, platform, touch: true, viewport: {width: 390, height: 844}, places: {}});
     const look = {};
@@ -485,11 +485,27 @@ test('switches, tabs, tracks, messages and the random song look the same on the 
     look.message = await page.evaluate(() => Math.round(document.querySelector('#android-host-dock:not([hidden]), #playback-dock').getBoundingClientRect().top
       - document.getElementById('app-toast').getBoundingClientRect().bottom));
     if (platform) await open(press('[data-android-page="request"]') + press('#android-request-random'));
+    // Nobody is signed in to Bilibili here. That differs on purpose: only the
+    // Host can sign in, so its button leads there, while the Remote says where
+    // to do it and keeps the draw off.
+    signedOut.push(await page.evaluate(() => {
+      const button = document.getElementById('gatcha-button'), notice = document.getElementById('gatcha-login-notice');
+      button.getAnimations().forEach(animation => animation.finish());
+      const style = getComputedStyle(button), probe = document.createElement('i');
+      probe.style.cssText = 'background: var(--primary-action-bg); color: var(--primary-action-color)';
+      document.body.append(probe);
+      const primary = getComputedStyle(probe), colors = [[style.backgroundColor, style.color], [primary.backgroundColor, primary.color]].map(String);
+      probe.remove();
+      return {label: button.textContent.trim(), disabled: button.disabled, primary: colors[0] === colors[1], opacity: style.opacity, notice: notice.checkVisibility() && notice.textContent.trim()};
+    }));
+    // The button itself is one component, and it looks the same while it is off.
     look.random = await page.evaluate(() => {
       const button = document.getElementById('gatcha-button'), row = button.parentElement, text = getComputedStyle(document.querySelector('.gatcha-panel .gatcha-desc'));
       button.disabled = true;
-      const off = getComputedStyle(button);
-      return {text: [text.fontSize, text.lineHeight], fills: Math.round(row.getBoundingClientRect().width - button.getBoundingClientRect().width), off: [off.backgroundColor, off.color, off.opacity]};
+      button.getAnimations().forEach(animation => animation.finish());
+      const off = getComputedStyle(button), box = button.getBoundingClientRect();
+      return {text: [text.fontSize, text.lineHeight], fills: Math.round(row.getBoundingClientRect().width - box.width), height: box.height,
+        shape: [off.borderTopLeftRadius, off.fontSize, off.fontWeight], off: [off.backgroundColor, off.color, off.opacity]};
     });
     for (const theme of ['light', 'dark', 'blue']) look[theme] = await page.evaluate(async theme => {
       applyTheme(theme);
@@ -506,7 +522,11 @@ test('switches, tabs, tracks, messages and the random song look the same on the 
     await close();
   }
   assert.deepEqual(samples[0], samples[1]);
-  assert.deepEqual([samples[0].message, samples[0].random.fills], [12, 0]);
+  assert.deepEqual([samples[0].message, samples[0].random.fills, samples[0].random.height], [12, 0, 44]);
+  assert.deepEqual(signedOut, [
+    {label: '去登录', disabled: false, primary: true, opacity: '1', notice: '请登录 Bilibili 账号'},
+    {label: '试试运气', disabled: true, primary: false, opacity: '0.48', notice: '请先在 Host 登录 Bilibili'},
+  ]);
   for (const theme of ['light', 'dark', 'blue']) assert.deepEqual(samples[0][theme], {on: true, track: true}, theme);
 });
 

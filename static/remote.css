@@ -2173,6 +2173,21 @@ button[data-control-action="next-track"] {
   transform: rotate(180deg);
 }
 
+.binding-accordion-value {
+  flex: 1 1 0;
+  min-width: 3.2em;
+  overflow: hidden;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.binding-accordion-value.is-empty {
+  color: var(--accent-text);
+}
+
 .binding-accordion-panel {
   max-height: clamp(140px, 24vh, 240px);
   overflow-y: auto;

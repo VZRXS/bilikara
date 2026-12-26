@@ -850,7 +850,11 @@ for (const role of ['host', 'remote']) {
         await weight.press('Home');
         await weight.press('ArrowRight');
         await uid.uncheck();
+        // A phone shows one source list at a time.
+        const sides = page.locator('.pool-config-sides [role="tab"]');
+        if (role !== 'host') await sides.last().click();
         await folder.uncheck();
+        if (role !== 'host') await sides.first().click();
       } else {
         assert.equal(await visibleSections.count(), 0);
       }
@@ -860,7 +864,7 @@ for (const role of ['host', 'remote']) {
       assert.equal(await visibleSections.count(), 0);
       assert.ok(await sections.evaluateAll(nodes => nodes.every(node => node.getClientRects().length === 0)));
       await chooseScope(page, 'pool');
-      assert.equal(await visibleSections.count(), await sections.count());
+      assert.equal(await visibleSections.count(), await sections.count() - 1, 'the switch or one list stays hidden');
       assert.equal(await sourceInput.inputValue(), '123456');
       assert.equal(await sourceInput.evaluate((node, original) => node === original, originalSourceInput), true);
       assert.equal(await uid.evaluate((node, original) => node === original, originalUid), true);
@@ -1048,7 +1052,6 @@ for (const role of ['host', 'remote']) test(`${role} keeps the Quick link field 
   const added = async count => { for (let i = 0; bodies.length < count; i++) { assert.ok(i < 200, `request ${count}`); await page.waitForTimeout(25); } };
   const chooseParts = async () => {
     await page.locator(ui.dialog).waitFor({state: 'visible'});
-    if (role === 'remote') await page.locator('#binding-audio-toggle').click();
     await page.locator(`${ui.dialog} input[name="binding-audio-page"]`).first().check();
     await page.locator(ui.confirm).click();
     await page.locator(ui.dialog).waitFor({state: 'hidden'});

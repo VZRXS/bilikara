@@ -267,14 +267,6 @@ body.is-presentation-control-host .stage-context-next { display: none; }
   color: var(--ink);
 }
 
-/* ------------------------------------------------------------ rating dialog */
-.rating-song-title { display: none; }
-:root:not([data-host-layout="portrait"]):not([data-host-platform="android"]):not([data-host-platform="ios"]) .rating-song-title {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  padding-right: 0;
-}
 /* --------------------------------------------------------------- dark theme
    Deeper page, more solid panels and secondary controls that stay visible on
    settings groups. Accents and floating surfaces keep their shared owners,

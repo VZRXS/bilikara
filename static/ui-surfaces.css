@@ -747,6 +747,26 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
   margin-inline-end: var(--panel-header-control-offset);
 }
 :root .rating-header + .rating-tabs { margin-top: var(--panel-header-content-gap); }
+/* Every client names the song being rated: the tabs switch between two songs. */
+:root .rating-song-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  padding-right: 0;
+}
+/* The shortest phone windows fit the title in one line above the stars. */
+@media (max-height: 480px) {
+  :root .rating-song-title { -webkit-line-clamp: 1; line-clamp: 1; }
+  :root .rating-body .song-detail-facts { gap: 6px; }
+}
+/* Below that the link moves beside the uploader, so the stars stay in sight. */
+@media (max-height: 340px) {
+  :root .rating-body .song-detail-facts { flex-flow: row wrap; align-content: start; gap: 0 12px; padding-block: 0; }
+  :root .rating-body .song-detail-facts > :is(.rating-song-title, .rating-score) { flex: 0 0 100%; }
+  :root .rating-body .song-detail-facts > .rating-owner { flex: 1 1 0; min-width: 0; }
+}
 :root .rating-tabs + [data-rating-content] { margin-top: var(--panel-header-content-gap); }
 /* Absolute close controls must reserve the same title-row space as flex/grid
    headers. Extra title lines grow naturally. */
@@ -945,6 +965,36 @@ button[aria-busy="true"]:disabled, select[aria-busy="true"]:disabled { cursor: p
   }
   :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
     :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow: visible; padding-right: 0; }
+}
+/* A phone shows one list at a time, chosen by the shares under the slider. */
+:root .pool-config-body > .pool-config-sides { display: none; }
+@media (max-width: 599.98px) {
+  :root .pool-config-body > .pool-config-sides:not([hidden]) { display: flex; margin: 0; }
+  :root .pool-config-body .pool-weight-side { display: none; }
+  :root .pool-config-body[data-pool-side="uid"] [data-pool-kind="favlist"],
+  :root .pool-config-body[data-pool-side="favlist"] [data-pool-kind="uid"] { display: none; }
+  :root .pool-config-body [data-pool-kind] .pool-config-list-head > h3 { min-width: 0; }
+  :root .pool-config-body [data-pool-kind] .pool-config-list-head > h3 > [data-i18n] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  :root .pool-config-body [data-pool-kind] .pool-config-count { margin-inline-start: 0; }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    grid-template-rows: auto auto minmax(0, max-content);
+    row-gap: 12px;
+  }
+}
+@media (max-width: 599.98px) and (min-height: 600px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body {
+    overflow: visible;
+    padding-right: 0;
+  }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"])
+    :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { overflow-y: auto; padding-right: 4px; }
 }
 /* A tablet has the width for both lists beside each other, each with its own
    scroll, like the desktop dialog. */
@@ -2619,6 +2669,28 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   outline: var(--action-focus-outline);
   outline-offset: var(--field-focus-outline-offset);
 }
+/* One level up inside a browse path is a round chevron. The word Back belongs to the
+   tab row above it, and stays here as the accessible name. */
+:root { --ui-icon-back: url("/pic/ui-back.svg"); }
+:root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back) {
+  flex: 0 0 auto;
+  width: var(--host-control-height, 44px);
+  min-width: var(--host-control-height, 44px);
+  max-width: var(--host-control-height, 44px);
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+}
+:root :is(.tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back)::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 auto;
+  background-color: currentColor;
+  -webkit-mask: var(--ui-icon-back) center / contain no-repeat;
+  mask: var(--ui-icon-back) center / contain no-repeat;
+}
 :root:not([data-ui-client="remote"]) .browse-search-bar:is(:has(> .category-browser-nav), :where([data-legacy-has~="r3"])) { --browse-track-inset: 2px; }
 :root:not([data-ui-client="remote"]) .category-browser-tabs { padding-top: 2px; }
 
@@ -3353,7 +3425,7 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
   :root .presentation-output-switch:disabled > .presentation-output-switch-thumb { background: GrayText; }
   :root .presentation-output-switch[aria-checked="true"] > .presentation-output-switch-thumb { background: HighlightText; }
   :root input[type="range"] { forced-color-adjust: none; --accent: Highlight; --range-track-bg: GrayText; --line: GrayText; }
-  :root :is(.ui-icon, .export-preview-sheet)::before, :root .remote-menu-icon span { background-color: ButtonText; }
+  :root :is(.ui-icon, .export-preview-sheet, .tag-browser-back, #follow-browse-back, #favlist-browse-back, #sources-follow-back)::before, :root .remote-menu-icon span { background-color: ButtonText; }
   :is(#playlist, #history-list) > .queue-empty::after { background-color: CanvasText !important; }
   /* Theme samples and the statistics posters are pictures of a color. */
   :root :is(.theme-switch .mode-button, #play-stats .sc) { forced-color-adjust: none; }

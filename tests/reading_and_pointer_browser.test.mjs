@@ -337,11 +337,12 @@ for (const platform of ['android', 'ios']) test(`${platform} Host shows the whol
     await page.setViewportSize({width, height});
     const box = await page.evaluate(async () => {
       document.querySelector('.rating-modal')?.remove();
-      openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: 'Rated song', owner_name: 'Uploader', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
+      openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: '【4K60帧】残酷な天使のテーゼ 新世纪福音战士 OP 完整版 高桥洋子 中日字幕 卡拉OK双音轨修复版', owner_name: 'Uploader', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
       await Promise.all([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 350))]);
-      const body = document.querySelector('.rating-body'), rect = selector => body.querySelector(selector).getBoundingClientRect(), actions = rect('.rating-actions');
-      body.querySelector('.rating-message')?.remove(); // Why this fixture cannot be rated; it scrolls below the actions.
-      return {hidden: body.scrollHeight - body.clientHeight, cover: rect('.song-detail-cover').bottom <= actions.top, stars: rect('.rating-stars').bottom <= actions.top};
+      const body = document.querySelector('.rating-body'), song = body.querySelector('[data-rating-content]');
+      body.querySelector('.rating-message')?.remove(); // Why this fixture cannot be rated; it takes a line of its own.
+      const rect = selector => body.querySelector(selector).getBoundingClientRect(), actions = rect('.rating-actions');
+      return {hidden: body.scrollHeight - body.clientHeight + song.scrollHeight - song.clientHeight, cover: rect('.song-detail-cover').bottom <= actions.top, stars: rect('.rating-stars').bottom <= actions.top};
     });
     assert.deepEqual(box, {hidden: 0, cover: true, stars: true}, `${width}x${height}`);
   }

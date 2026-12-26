@@ -745,7 +745,7 @@
     if (portrait) syncVisibility();
     saveRoute(true);
   }
-  window.BilikaraHostLayout = {isPortrait: () => portrait, syncVisibility, syncPlayerFieldWidths, workspaceActivated, settingsEmbedded, syncRequestTabs, diagnosticsMarkdown, rememberSubTabs, primarySection: () => page};
+  window.BilikaraHostLayout = {isPortrait: () => portrait, showMy: () => navigate("my"), syncVisibility, syncPlayerFieldWidths, workspaceActivated, settingsEmbedded, syncRequestTabs, diagnosticsMarkdown, rememberSubTabs, primarySection: () => page};
   const fullscreenRemote = byId("android-fullscreen-remote-button");
   fullscreenRemote.addEventListener("click", () => {
     if (!state.playerFullscreenRemotePinned) retryFailedQr();

@@ -234,10 +234,11 @@ for (const [kind, width] of [['desktop', 1440], ['desktop', 1024], ['remote', 39
             return name.scrollWidth > name.clientWidth + 1 || text.left < cover.left + 2 || text.right > cover.right - 2
               || text.top < cover.top || text.bottom > cover.bottom;
           }).map(name => name.textContent);
-          return {text: back.textContent, left: box.left - bar.left, hit: hit(box.left + 3) && hit(box.right - 3),
+          return {text: back.textContent, shape: [box.width, box.height, getComputedStyle(back).borderTopLeftRadius], left: box.left - bar.left, hit: hit(box.left + 3) && hit(box.right - 3),
             beside: strip.left - box.right, center: box.top + box.height / 2 - search.top - search.height / 2, names};
         });
         assert.equal(view.text, await page.evaluate(() => t('common.back')));
+        assert.deepEqual(view.shape, [44, 44, '50%'], 'one level up is a round chevron');
         assert.ok(Math.abs(view.left) <= 1 && view.hit && view.beside >= 0 && Math.abs(view.center) <= 1,
           JSON.stringify({kind, theme, language, id, ...view}));
         assert.deepEqual(view.names, [], `${kind} ${theme} ${language} category names stay whole`);
@@ -476,9 +477,17 @@ for (const kind of ['phone', 'remote']) {
         const g = await poolGeometry(dialog);
         const detail = JSON.stringify({kind, width, language, ...g});
         assert.equal(g.overflow || g.clash, false, detail);
-        assert.ok(g.uid.left >= g.slider.left - 1 && g.favlist.right <= g.slider.right + 1, detail);
-        assert.ok(g.uid.left < g.favlist.left, detail);
-        assert.ok(g.heads.every(head => !head.hidden && head.inline && !head.overlap), detail);
+        // The two shares are the tabs that choose which list shows.
+        const tabs = dialog.locator('.pool-config-sides [role="tab"]');
+        assert.deepEqual(await tabs.allTextContents(), g.sides, detail);
+        for (const [index, tab] of (await tabs.all()).entries()) {
+          await tab.click();
+          const shown = await poolGeometry(dialog);
+          assert.deepEqual(shown.columns.map(column => column.width > 0), [index === 0, index === 1], detail);
+          const head = shown.heads[index];
+          assert.ok(!head.hidden && head.inline && !head.overlap && head.height > 0, detail);
+        }
+        await tabs.first().click();
         assert.ok(g.scale.right <= width && g.scale.left >= 0, detail);
       }
     }

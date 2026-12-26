@@ -291,7 +291,7 @@ test('the rating dialog keeps its save action on short landscape phones and its 
     const box = await page.evaluate(async ([language, theme]) => {
       document.documentElement.dataset.theme = theme;
       setLanguage(language);
-      openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: 'Rated song', owner_name: 'Uploader', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
+      openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: '【4K60帧】残酷な天使のテーゼ 新世纪福音战士 OP 完整版 高桥洋子 中日字幕 卡拉OK双音轨修复版', owner_name: 'Uploader', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
       await Promise.all([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 350))]);
       const card = document.querySelector('.rating-card').getBoundingClientRect(), actions = document.querySelector('.rating-actions').getBoundingClientRect();
       const add = document.querySelector('[data-rating-add-up]'), range = document.createRange(), text = add.firstChild, lines = [];
@@ -306,6 +306,50 @@ test('the rating dialog keeps its save action on short landscape phones and its 
     const lines = {en: width === 393 ? ['Add uploader', 'to local list'] : ['Add uploader to local list'], zh: ['添加 UP 主到本地列表']}[language] || (width === 740 ? ['投稿者をローカルリストに追加'] : ['投稿者をローカル', 'リストに追加']);
     assert.deepEqual(box, {height: 44, tabs: true, inside: true, lines, fits: true}, `${width}x${height} ${language} ${theme}`);
     await page.close();
+  }
+});
+
+for (const entry of ['/', '/remote']) test(`${entry}: the rating dialog keeps its stars and its save action apart and in sight in a split-screen window`, {skip, timeout: 60000}, async t => {
+  const {host, browser} = await launch(t, chromium);
+  const context = await browser.newContext({viewport: {width: 360, height: 400}});
+  await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  if (entry === '/') await context.route(host.base + entry, async route => { const reply = await route.fetch(); await route.fulfill({response: reply, body: (await reply.text()).replace('<html', '<html data-host-platform="android" data-host-layout="portrait"')}); });
+  const page = await context.newPage();
+  await page.goto(host.base + entry);
+  await page.waitForFunction(() => typeof state !== 'undefined' && typeof openRatingPrompt === 'function' && state.data && !state.remoteIdentityChecking);
+  if (entry === '/remote') {
+    await page.evaluate(async () => applyRemoteIdentity(await apiPost('/api/remote-identity/register', {name: 'Rating fixture', claim: true})));
+    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+  }
+  for (const [width, height] of [[360, 400], [393, 440], [412, 360], [480, 320], [568, 320]]) for (const language of ['zh', 'en', 'ja']) {
+    await page.setViewportSize({width, height});
+    const box = await page.evaluate(async language => {
+      await setLanguage(language);
+      openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: '残酷な天使のテーゼ 新世纪福音战士 OP 完整版 高桥洋子 中日字幕', owner_name: 'An uploader with a rather long name', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
+      const root = state.ratingPromptElement, rect = selector => root.querySelector(selector).getBoundingClientRect();
+      root.querySelector('.rating-message').textContent = ''; // a song this client may rate has no reason to give
+      await document.fonts.ready; await new Promise(resolve => setTimeout(resolve, 250));
+      const card = rect('.rating-card'), song = rect('[data-rating-content]'), stars = rect('.rating-stars'), actions = rect('.rating-actions'), save = rect('[data-rating-submit]');
+      return {top: card.top, bottom: innerHeight - card.bottom, stars: song.bottom - stars.bottom, apart: actions.top - song.bottom, save: card.bottom - save.bottom, right: song.right - stars.right};
+    }, language);
+    assert.ok(box.top >= 8 && box.bottom >= 8 && box.stars >= -1 && box.right >= -1 && box.apart >= 8 && box.save >= 12, `${width}x${height} ${language}: ${JSON.stringify(box)}`);
+  }
+  // The smallest windows: the song scrolls to its stars between the tabs and the actions.
+  for (const [width, height] of [[360, 280], [480, 280]]) {
+    await page.setViewportSize({width, height});
+    const box = await page.evaluate(async () => {
+      openRatingPrompt({id: 'rate-1', play_id: 'rate-1', bvid: 'BV17x411w7KC', title: '残酷な天使のテーゼ 新世纪福音战士 OP 完整版 高桥洋子 中日字幕', owner_name: 'An uploader with a rather long name', owner_mid: 42, url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {manual: true});
+      const root = state.ratingPromptElement, rect = selector => root.querySelector(selector).getBoundingClientRect();
+      root.querySelector('.rating-message').textContent = '';
+      await document.fonts.ready; await new Promise(resolve => setTimeout(resolve, 250));
+      const fixed = () => ['.rating-tabs', '.rating-actions'].map(selector => Math.round(rect(selector).top)), before = fixed(), under = rect('.rating-stars').bottom - rect('[data-rating-content]').bottom;
+      root.querySelector('.song-detail-hero').scrollTop = 1000;
+      const card = rect('.rating-card'), song = rect('[data-rating-content]'), stars = rect('.rating-stars');
+      return {top: card.top, bottom: innerHeight - card.bottom, save: card.bottom - rect('[data-rating-submit]').bottom, under, stars: song.bottom - stars.bottom, before, after: fixed()};
+    });
+    const detail = `${width}x${height}: ${JSON.stringify(box)}`;
+    assert.ok(box.top >= 8 && box.bottom >= 8 && box.save >= 12 && box.under > 1 && box.stars >= -1, detail);
+    assert.deepEqual(box.after, box.before, detail);
   }
 });
 
@@ -342,7 +386,7 @@ test('a phone held sideways still offers both part lists', {skip, timeout: 60000
   await page.evaluate(() => {
     const pages = [1, 2, 3, 4].map(page => ({page, part: `Karaoke version with a rather long part name ${page}`, duration: 240}));
     openBindingSheet({url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {pages, preferred_page: 1});
-    for (const kind of ['video', 'audio']) document.getElementById(`binding-${kind}-toggle`).click();
+    document.getElementById('binding-video-toggle').click(); // The audio list is open from the start.
   });
   for (const [width, height] of [[667, 375], [740, 360], [844, 390]]) {
     await page.setViewportSize({width, height});
@@ -356,6 +400,20 @@ test('a phone held sideways still offers both part lists', {skip, timeout: 60000
     });
     assert.ok(view.lists.every(list => list.height >= 90 && list.whole) && view.apart && view.above && view.inside, `${width}x${height}: ${JSON.stringify(view)}`);
   }
+});
+
+test('the part picker names what is chosen in the language in use', {skip, timeout: 60000}, async t => {
+  const {page} = await open(t, chromium, 'android', {remote: true});
+  const seen = await page.evaluate(() => {
+    openBindingSheet({url: 'https://www.bilibili.com/video/BV17x411w7KC'}, {pages: [1, 2].map(page => ({page, part: `Part ${page}`, duration: 240})), preferred_page: 1});
+    const values = () => [...document.querySelectorAll('.binding-accordion-value')].map(node => node.textContent);
+    const open = ['video', 'audio'].map(kind => document.getElementById(`binding-${kind}-toggle`).getAttribute('aria-expanded'));
+    document.querySelectorAll('#binding-sheet-audio-options input:checked').forEach(input => input.click());
+    const before = values(); setLanguage('ja');
+    return {open, before, after: values(), none: t('binding.none')};
+  });
+  assert.deepEqual([seen.open, seen.before[0], seen.after], [['false', 'true'], 'P1', ['P1', seen.none]], JSON.stringify(seen));
+  assert.notEqual(seen.before[1], seen.none);
 });
 
 // The 80px toolbar kept its full air in half of a split screen while lists went without a visible row.

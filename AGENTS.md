@@ -487,6 +487,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 | Top-bar triggers, actions on the full-screen picture and the audience window | 44px, 14px bold | 14px corners |
 | Compact preference selects | 34px, 12px bold, 44px touch target | Fully round |
 | Dialog close; refresh and regenerate | 32px, 44px touch target | Circle |
+| One level up inside a browse path (category, name, artist, UP, favorites) | 44px, chevron only | Circle |
 | Request tabs, rating and scope tabs | 48px track | Shared segments, `request-tabs.css` |
 | Page arrows; page number | 44px in a 52px slot; 32px field | Same parts on both clients |
 | Remote seek and next; play | 44px; 48px | Circles on one line |
@@ -843,6 +844,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Main searches have the shared magnifier, busy spinner and translated name. In a contextual search the
   toggle stays in its place (magnifier closed, X open) and a second magnifier inside the field submits.
   Clear edits the draft; X leaves the search and restores the list. Back restores tab, page and filter.
+- The word Back belongs to the tab row. One level up inside a path is the round chevron beside the path on
+  every client; its text stays as the accessible name.
 - The Back of a browser or phone closes the top layer of the Remote first, then goes up one level, and only
   then leaves the page. `remote-back.js` keeps one history entry per open level.
 - Category covers keep their height (Host 74px, 64px in a narrow window; Remote 64px) and their scroll cue.
@@ -978,6 +981,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The rating can always be opened, without a label for pending or sent; the dialog enforces who may rate. A
   draft survives snapshots, belongs to one singer, session and play, and stays editable until it is sent.
   Afterwards the dialog shows the saved score.
+- Every client names the song being rated: the tabs switch between two songs.
 
 **Parts and titles**
 
@@ -986,8 +990,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - The current title uses two lines if it fits them whole, else one scrolling line. Cache progress takes the
   uploader's line without adding height.
 - The part dialog says “选择分 P”, “视频画面（选一个）” and “音频轨道（至少选一个）”. A shorter label keeps the whole condition in
-  its help. On a phone held sideways the two lists stand side by side and scroll on their own, so that each
-  shows at least one whole part.
+  its help. On the Remote each closed list names its choice in its heading, and the audio list, which has no
+  default, starts open.
 
 **Console and up-next screen**
 

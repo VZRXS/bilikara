@@ -480,6 +480,57 @@
       count.replaceChildren(...(inputs.length
         ? [word, ` ${inputs.filter(input => input.checked).length} / ${inputs.length}`] : []));
     }
+    syncPoolSides(root, t, sides);
+  }
+
+  // On a phone the two shares under the slider choose which source list shows,
+  // so favorites do not start below every followed uploader. Wider dialogs show
+  // both lists and hide this switch.
+  function syncPoolSides(root, t, sides) {
+    const body = root.querySelector(".pool-config-body");
+    if (!body) return;
+    let tabs = body.querySelector(".pool-config-sides");
+    const show = kind => {
+      body.dataset.poolSide = kind;
+      for (const tab of tabs.children) {
+        const active = tab.dataset.poolSide === kind;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+      }
+    };
+    if (!tabs) {
+      tabs = document.createElement("div");
+      tabs.className = "gatcha-scope-tabs pool-config-sides";
+      tabs.dataset.gatchaPersonalPool = "";
+      tabs.hidden = body.firstElementChild.hidden;
+      tabs.setAttribute("role", "tablist");
+      for (const kind of ["uid", "favlist"]) {
+        const tab = document.createElement("button"), list = body.querySelector(`#gatcha-pool-${kind}-options`);
+        tab.type = "button";
+        tab.dataset.poolSide = kind;
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-controls", list.id);
+        tab.addEventListener("click", () => show(kind));
+        list.closest("section").dataset.poolKind = kind;
+        tabs.append(tab);
+      }
+      tabs.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        event.preventDefault();
+        show(body.dataset.poolSide === "uid" ? "favlist" : "uid");
+        tabs.querySelector('[aria-selected="true"]').focus();
+      });
+      body.firstElementChild.after(tabs);
+      // A dialog that turns narrow shows the list the keyboard is in.
+      body.addEventListener("focusin", event => {
+        const kind = event.target.closest("[data-pool-kind]")?.dataset.poolKind;
+        if (kind && kind !== body.dataset.poolSide) show(kind);
+      });
+      show("uid");
+    }
+    tabs.setAttribute("aria-label", t("gatcha.poolSourceListLabel"));
+    tabs.children[0].textContent = sides.uid;
+    tabs.children[1].textContent = sides.favlist;
   }
 
   window.BilikaraCatalogCategories = {

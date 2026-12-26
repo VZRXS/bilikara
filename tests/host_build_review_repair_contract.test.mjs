@@ -779,7 +779,7 @@ assert.ok(contains("setAppMessage(t(\"session.requireUsers\"), true)", this.scri
 assert.ok(contains("id=\"gatcha-login-notice\"", this.markup));
 assert.ok(contains("id=\"gatcha-session-user-notice\"", this.markup));
 assert.ok(contains("state.data?.bbdown?.login?.logged_in", this.script));
-assert.ok(contains("button.disabled = state.gatchaDrawBusy || !loggedIn", this.script));
+assert.ok(contains("button.disabled = state.gatchaDrawBusy || (!loggedIn && !signIn)", this.script));
 source_panel = this.styles.match(new RegExp("^\\.source-mode-panel\\s*\\{([^}]*)\\}","m"))[1];
 assert.ok(contains("display: flex", source_panel));
 assert.ok(contains("flex-direction: column", source_panel));

@@ -7387,7 +7387,6 @@ function renderRatingPromptContent() {
   }
   const copy = document.createElement("div");
   copy.className = "song-detail-facts";
-  // Name the song being rated; desktop Host shows it, other layouts keep their copy.
   const songTitle = document.createElement("p");
   songTitle.className = "song-detail-title rating-song-title";
   songTitle.textContent = String(activeItem.display_title || activeItem.title || "");
@@ -11075,11 +11074,13 @@ function renderGatchaWorkspace() {
       return;
     }
     const busy = state.gatchaDrawBusy && button === drawingControl;
-    button.disabled = state.gatchaDrawBusy || !loggedIn
+    // Without a sign-in the main button leads to it instead of staying grey.
+    const signIn = !loggedIn && button === elements.gatchaButton;
+    button.disabled = state.gatchaDrawBusy || (!loggedIn && !signIn)
       || (state.gatchaRequestBusy && button === elements.gatchaRetryButton);
     button.textContent = busy
       ? t("gatcha.drawing")
-      : t(button === elements.gatchaRetryButton ? "gatcha.retry" : "gatcha.title");
+      : t(signIn ? "gatcha.signIn" : button === elements.gatchaRetryButton ? "gatcha.retry" : "gatcha.title");
     if (busy) {
       button.setAttribute("aria-busy", "true");
     } else {
@@ -11113,10 +11114,33 @@ function clearAcceptedGatchaCandidate({ focusDraw = true } = {}) {
   }
 }
 
+function openBilibiliSignIn() {
+  if (globalThis.BilikaraHostLayout?.isPortrait?.()) {
+    // My keeps the account on its first page, not in Settings.
+    globalThis.BilikaraHostLayout.showMy();
+    requestAnimationFrame(() => {
+      document.getElementById("android-account-slot")?.scrollIntoView({ block: "start" });
+      elements.bbdownLoginButton?.focus({ preventScroll: true });
+      // Signed in meanwhile: the same button would now ask to sign out.
+      if (!state.data?.bbdown?.login?.logged_in && !state.data?.bbdown?.logged_in) elements.bbdownLoginButton?.click();
+    });
+    return;
+  }
+  // The runtime menu closes on a click outside it, so it opens after this one.
+  window.setTimeout(() => {
+    if (!state.cacheSettingsOpen) elements.cacheSettingsToggle?.click();
+    elements.cacheSettingsToggle?.focus({ preventScroll: true });
+  }, 0);
+}
+
 async function handleGatchaDraw(event = null) {
   const loggedIn = Boolean(
     state.data?.bbdown?.login?.logged_in || state.data?.bbdown?.logged_in,
   );
+  if (!state.gatchaDrawBusy && !loggedIn && event?.currentTarget === elements.gatchaButton) {
+    openBilibiliSignIn();
+    return false;
+  }
   // Accepting the shown song clears the candidate, so no new draw starts meanwhile.
   if (state.gatchaDrawBusy || state.gatchaRequestBusy || !loggedIn) {
     renderGatchaWorkspace();
