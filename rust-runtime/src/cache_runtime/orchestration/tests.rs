@@ -895,6 +895,82 @@ fn captured_reuse_cannot_override_replacement_and_stop_wins_late_admission() {
 }
 
 #[test]
+fn a_song_that_finishes_while_the_files_are_read_is_not_loaded_again() {
+    // The download ends after the look at the files and before the decision:
+    // AppState knows it already, or so far only the worker does. The song is
+    // within the window, or behind it, where a finished one is kept.
+    for told in [true, false] {
+        for window in [3, 1] {
+            let mut f = Fixture::new();
+            f.add("a");
+            f.add("b");
+            f.ready("a");
+            f.facts.max_cache_items = 2;
+            f.run(Action::Reconcile).unwrap();
+            f.flush();
+            let job = f.activate("b");
+            let early = Reuse::inspect(&f.app.cache_items().unwrap(), &[], &f.facts);
+            let r = &job.reservation;
+            let dir = &r.artifact_relative_directory;
+            let folder = f.facts.cache_root.join(format!(
+                ".staging/attempt-{}/complete",
+                r.cache_attempt_token
+            ));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("video.mp4"), b"synthetic video").unwrap();
+            fs::write(folder.join("audio.m4a"), b"synthetic audio").unwrap();
+            assert!(
+                f.app
+                    .publish_external_artifact(r.cache_attempt_token)
+                    .unwrap()
+            );
+            let result = CacheReadyResult {
+                video_relative_path: format!("{dir}/video.mp4"),
+                video_media_url: format!("/media/{dir}/video.mp4"),
+                audio_variants: vec![ReadyAudioVariant {
+                    id: "p1".into(),
+                    label: "P1".into(),
+                    page: 1,
+                    audio_url: format!("/media/{dir}/audio.m4a"),
+                }],
+                selected_audio_variant_id: "p1".into(),
+                item_incarnation_id: r.item_incarnation_id.clone(),
+                artifact_set_id: r.artifact_set_id.clone(),
+                artifact_relative_directory: dir.clone(),
+            };
+            settle_job_locked(&mut f.state, &job, JobOutcome::Ready(result));
+            if told {
+                f.flush();
+            }
+            assert_eq!(f.item("b").cache_status == "ready", told);
+            f.facts.max_cache_items = window;
+            f.orchestration
+                .apply(
+                    &mut f.state,
+                    &mut f.app,
+                    &f.owner,
+                    &f.facts,
+                    Action::Wake,
+                    &early,
+                )
+                .unwrap();
+            let case = format!("told {told}, window {window}");
+            assert!(f.state.jobs.is_empty(), "{case}");
+            f.flush();
+            assert_eq!(f.item("b").cache_status, "ready", "{case}");
+            assert_eq!(f.item("b").artifact_set_id, r.artifact_set_id, "{case}");
+            // The next look finds the files, or that they are gone.
+            f.facts.max_cache_items = 3;
+            f.run(Action::Reconcile).unwrap();
+            assert!(f.state.jobs.is_empty(), "{case}");
+            fs::remove_file(f.facts.cache_root.join(format!("{dir}/video.mp4"))).unwrap();
+            f.run(Action::Reconcile).unwrap();
+            assert!(f.state.jobs.contains_key("b"), "{case}");
+        }
+    }
+}
+
+#[test]
 fn preemption_replaces_once_and_late_settlement_cannot_remove_replacement() {
     let mut f = Fixture::new();
     f.add("a");

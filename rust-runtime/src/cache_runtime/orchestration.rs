@@ -685,6 +685,8 @@ fn check_owner(app: &AppState, owner: &str, facts: &Facts) -> Result<(), CacheRu
 struct Reuse {
     reported: Vec<PlaylistItem>,
     completed: HashSet<u64>,
+    /// Every finished attempt whose files were looked at.
+    looked_at: HashSet<u64>,
 }
 impl Reuse {
     fn inspect(items: &[PlaylistItem], completed: &[CompletedJob], facts: &Facts) -> Self {
@@ -703,7 +705,19 @@ impl Reuse {
                 .filter(|job| completed_artifacts_ready(&facts.cache_root, &job.result))
                 .map(|job| job.cache_attempt_token)
                 .collect(),
+            looked_at: completed
+                .iter()
+                .map(|job| job.cache_attempt_token)
+                .collect(),
         }
+    }
+    /// The song has finished since the look at the files. The next round looks
+    /// at them; until then nothing is loaded or removed for it.
+    fn finished_since(&self, item: &PlaylistItem, state: &RuntimeState) -> bool {
+        state.completed.get(&item.id).is_some_and(|done| {
+            done.reservation.item_incarnation_id == item.item_incarnation_id
+                && !self.looked_at.contains(&done.cache_attempt_token)
+        })
     }
     fn ready(&self, item: &PlaylistItem) -> bool {
         item.cache_status == "ready"
@@ -817,6 +831,11 @@ impl Orchestration {
             .map(|attempt| (attempt.item_id.as_str(), attempt))
             .collect();
         let current: HashSet<_> = items.iter().map(|item| item.id.clone()).collect();
+        let ready: HashSet<_> = items
+            .iter()
+            .filter(|item| reuse.ready(item) || reuse.finished_since(item, state))
+            .map(|item| item.id.clone())
+            .collect();
         let primary = external
             .values()
             .find(|a| a.primary)
@@ -919,7 +938,7 @@ impl Orchestration {
                     .map(|(index, item)| CacheItem {
                         original_index: index,
                         item_id: item.id.clone(),
-                        cache_ready: reuse.ready(item),
+                        cache_ready: ready.contains(&item.id),
                         cache_blocked: jobs.get(&item.id).is_none_or(Result::is_err)
                             || (failed.contains(&item.id)
                                 && !replacements.contains(&(
@@ -1122,7 +1141,7 @@ impl Orchestration {
             // captured attempt (nor an existing readable publication).
             if !replace
                 && !preempt
-                && (reuse.ready(item)
+                && (ready.contains(&item.id)
                     || state.jobs.get(&item.id).is_some_and(|job| {
                         job.spec.item_incarnation_id == item.item_incarnation_id
                     })
@@ -1172,7 +1191,7 @@ impl Orchestration {
                 }
             };
             if !replace
-                && (reuse.ready(item)
+                && (ready.contains(&item.id)
                     || state.completed.get(&item.id).is_some_and(|done| {
                         done.reservation.item_incarnation_id == item.item_incarnation_id
                             && reuse.completed.contains(&done.cache_attempt_token)
