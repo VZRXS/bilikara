@@ -11681,6 +11681,7 @@ function render() {
     schedulePersistentStageMeasurement();
   }
   renderStageContext(currentItem, data.playlist || []);
+  announceSongGap();
   renderListHeader(data.playlist, data.history || []);
   renderRequesterSelect(data.session_users || []);
   syncDeveloperModeTrigger();
@@ -20580,7 +20581,11 @@ function renderStageContext(currentItem, playlist) {
   const singer = String(currentItem?.requester_name || "").trim();
   const next = playlist[0] || null;
   const nextRequester = String(next?.requester_name || "").trim();
-  const nextText = next ? [next.display_title, nextRequester].filter(Boolean).join(" · ") : "";
+  // Between two songs of an early change the row counts down to the next one, also in the
+  // console, which has no such row otherwise. The seconds come first: a long title is cut.
+  const output = window.BilikaraMediaOutput, seconds = output?.gapSeconds(state.data, t) || "";
+  setClassToggle(elements.stageContext, "is-song-gap", Boolean(output?.songGap(state.data)));
+  const nextText = next ? [seconds, next.display_title, nextRequester].filter(Boolean).join(" · ") : "";
   // The same label can name another member (or a departed one) on the next
   // song, so the tone follows the current item's member ID before the text
   // cache below can return early.
@@ -20594,6 +20599,16 @@ function renderStageContext(currentItem, playlist) {
   elements.stageContextNext.hidden = !nextText;
   setElementTitle(elements.stageContextNext, nextText);
   elements.stageContext.hidden = !currentItem || (!singer && !nextText);
+}
+
+// Where the row above has no place, the wait between two songs is said once.
+function announceSongGap() {
+  const output = window.BilikaraMediaOutput, gap = output?.songGap(state.data) || null;
+  const before = state.songGapSeen;
+  state.songGapSeen = gap ? state.data.current_item?.id || true : null;
+  if (before === undefined || !gap || state.songGapSeen === before) return;
+  if (elements.stageContextNext?.getClientRects().length) return;
+  setAppMessage(t("cast.songGap", { title: output.gapSong(state.data, t) }));
 }
 
 // Cover art in queue rows and the now-playing card. Only a changed URL touches

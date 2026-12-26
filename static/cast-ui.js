@@ -401,8 +401,9 @@
     byId("cast-empty").nextElementSibling.hidden=document.documentElement.dataset.hostPlatform!=="ios"||!error.hidden&&!error.nextElementSibling.hidden;
   };
   const fillHelp=(node,value)=>{if(window.BilikaraHelpText)window.BilikaraHelpText.fill(node,value);else text(node,value);};
+  const helpButton=help=>`<span class="cache-advanced-info"><button type="button" class="cache-advanced-info-button" aria-expanded="false" data-cast-help="${help}"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="cache-advanced-tooltip" role="tooltip" popover="manual"></span></span>`;
   // A labelled choice of a device, with its help beside the label.
-  const field=(name,help="")=>`<div class="cast-field" data-cast-field="${name}"><div class="cast-field-head${help?" cache-contextual-info-region":""}"><span class="cast-mode-label"></span>${help?`<span class="cache-advanced-info"><button type="button" class="cache-advanced-info-button" aria-expanded="false" data-cast-help="${help}"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="cache-advanced-tooltip" role="tooltip" popover="manual"></span></span>`:""}</div><span class="runtime-settings-select-shell"><select class="runtime-settings-select" data-cast-choice="${name}"></select></span></div>`;
+  const field=(name,help="")=>`<div class="cast-field" data-cast-field="${name}"><div class="cast-field-head${help?" cache-contextual-info-region":""}"><span class="cast-mode-label"></span>${help?helpButton(help):""}</div><span class="runtime-settings-select-shell"><select class="runtime-settings-select" data-cast-choice="${name}"></select></span></div>`;
   const CHOICES={
     picture:{label:"cast.picture",command:"cast.set_device_picture",field:"picture"},
     mode:{label:"cast.delivery",command:"cast.set_device_mode",field:"mode"},
@@ -484,6 +485,21 @@
     wanted.delete(key);
     void action(select,()=>setChoice(key,name,select.value));
   }
+  // Ends a song before the receiver does. While it is on, what Rust says about it
+  // stands below: a picture that has no use for it, or a receiver that cannot do it.
+  function paintEarlySwitch(row,preference,picture,disabled){
+    const box=row.querySelector(".cast-early"),toggle=box.querySelector("input"),note=box.querySelector(".cast-early-note");
+    box.hidden=typeof preference.early_switch_enabled!=="boolean";
+    text(box.querySelector(".settings-switch-name > span"),t("cast.earlySwitch"));
+    // The switch keeps what was asked for until the write has its answer.
+    if(!actions.has(toggle))toggle.checked=preference.early_switch_enabled===true;
+    toggle.disabled=Boolean(disabled||actions.has(toggle));
+    const reason=preference.early_switch_last?.reason;
+    const unusable=preference.early_switch_fallbacks>=2&&["position_untrusted","duration_unavailable","duration_mismatch"].includes(reason);
+    text(note,preference.early_switch_enabled!==true?"":preference.early_switch_applicable===false?t("cast.earlySwitch.unneeded",{value:t(`cast.picture.${preference.early_switch_reason||picture}`)}):
+      unusable?t(`cast.earlySwitch.${reason}`):"");
+    note.hidden=!note.textContent;
+  }
   // One device at a time is open; null leaves that to the connection.
   let openDevice=null;
   function paintReceivers(){
@@ -558,6 +574,7 @@
           +'<button type="button" class="toolbar-button panel-header-pill" data-cast-connect></button></div><div class="cast-device-options" hidden>'
           +`<div class="cast-fields">${field("picture","cast.picture.help")}${field("mode","cast.delivery.help")}${field("size","cast.size.help")}${field("rate")}${field("frames")}${field("offset","mediaOutput.modeHelp")}</div>`
           +'<div class="cast-notice" role="status" hidden><p class="cast-mode-label"></p><button type="button" class="toolbar-button panel-header-pill" data-cast-notice></button></div>'
+          +`<div class="cast-early" hidden><div class="settings-switch-row"><div class="settings-switch-name help-label cache-contextual-info-region"><span></span>${helpButton("cast.earlySwitch.help")}</div><label class="cache-preview-field"><input type="checkbox" role="switch" data-cast-early><span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span></label></div><p class="cast-mode-label cast-early-note" role="status" hidden></p></div>`
           +'<div class="cast-compatibility"><div><p class="cast-field-title"></p><p class="cast-mode-label cast-found"></p></div><button type="button" class="toolbar-button panel-header-pill" data-cast-compatibility-test hidden></button></div>'
           +'<p class="cast-mode-label cast-this-run" hidden></p></div>';
         row.querySelector(".cast-device-options").id=`cast-device-options-${++hintIds}`;
@@ -567,6 +584,10 @@
           bubble.id=`cast-choice-help-${++hintIds}`;button.setAttribute("aria-describedby",bubble.id);
           window.bindHostContextualInfo?.(head);
         }
+        const early=row.querySelector("[data-cast-early]"),earlyName=row.querySelector(".cast-early .settings-switch-name");
+        earlyName.firstElementChild.id=`cast-early-name-${++hintIds}`;
+        early.setAttribute("aria-labelledby",earlyName.firstElementChild.id);
+        early.setAttribute("aria-describedby",earlyName.querySelector("[role=tooltip]").id);
         row.querySelector("[data-cast-connect]").dataset.castConnect=device.device_key;
         rows.set(device.device_key,row);byId("cast-devices").append(row);
       }
@@ -590,7 +611,7 @@
       toggle.setAttribute("aria-expanded",String(open));row.classList.toggle("is-open",open);row.querySelector(".cast-device-options").hidden=!open;
       const output=selected?state.data?.media_output:null,noDelay=output&&window.BilikaraMediaOutput?.dspUnavailable(output)||"";
       for(const button of row.querySelectorAll("[data-cast-help]")){
-        const name=t({"cast.delivery.help":"cast.delivery","mediaOutput.modeHelp":"mediaOutput.mode","cast.size.help":"cast.size"}[button.dataset.castHelp]||"cast.picture");
+        const name=t(button.dataset.castHelp.replace(/\.?help$/i,""));
         button.setAttribute("aria-label",`${name} · ${t("common.moreInfo")}`);
         // An iPhone stops the App that left the screen, whatever the picture is.
         const away=button.dataset.castHelp==="cast.picture.help"&&document.documentElement.dataset.hostPlatform==="ios"?`\n${t("cast.picture.helpAway")}`:"";
@@ -629,6 +650,7 @@
         paintChoice(row,"offset",["splice","gradual"].map(value=>({value,name:t(`mediaOutput.${value}`)})),output.offset_mode||"splice",preferencesBlocked||output.busy||Boolean(noDelay));
       }
       paintNotice(row,{selected,picture,preference,barred,automatic});
+      paintEarlySwitch(row,preference,picture,preferencesBlocked);
       const tested=window.BilikaraCastSelfTest?.findings(t,profile?.tested)||"",test=row.querySelector("[data-cast-compatibility-test]");
       // What this machine is too slow for, as far as it is on offer.
       const slow=["transitions","composited","60"].filter(name=>value.machine?.refused?.includes(name)&&(name!=="60"||composited&&frames.includes(60))).map(name=>name==="60"?fps(60):t(`cast.picture.${name}`));
@@ -936,7 +958,7 @@
     // Same-QR suppression after an explicit authorization failure; no code suffix.
     if(code==="purek_qr_unchanged")return "cast.receiverError.qr_unchanged";
     if(snapshot?.room_kind==="home"&&["purek_authorization","cast_purek_authorization_rejected"].includes(code))return "purek.homeAuthorizationFailed";
-    if(code.startsWith("cast_")||code==="authorization_required")return castErrorKey(code);
+    if(code.startsWith("cast_")||["authorization_required","persistence_error"].includes(code))return castErrorKey(code);
     return errorKey(code);
   };
   // Nothing answered: which step waited for it says nothing more. No app may look at the Wi-Fi around an
@@ -1228,6 +1250,12 @@
   const choiceOf=event=>event.target.closest?.("[data-cast-choice]");
   const settleStep=()=>{if(!stepping)return;const {select,timer}=stepping;clearTimeout(timer);stepping=null;choose(select);};
   byId("cast-devices").addEventListener("change",event=>{
+    const early=event.target.closest?.("[data-cast-early]");
+    if(early){
+      const key=early.closest("[data-cast-device]").dataset.castDevice,enabled=early.checked;
+      void action(early,()=>setDeviceMode(key,enabled,"cast.set_device_early_switch","enabled"));
+      return;
+    }
     const select=choiceOf(event);
     if(!select)return;
     if(keyed!==select){choose(select);return;}

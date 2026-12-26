@@ -73,6 +73,10 @@
 @media (prefers-reduced-motion:reduce) {.media-output-card button,.media-output-card select {transition:none;transform:none !important;}}
 
 /* The player page only says what needs attention; the switch is in the menu. */
+/* The countdown stays readable beside a long song name. A margin parts the two: WebView 83 has no gap here. */
+[data-media-output-notice].is-song-gap:not([hidden]) {display:flex;min-width:0;}
+.is-song-gap > :first-child {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.is-song-gap > :last-child {flex:none;margin-inline-start:4px;font-variant-numeric:tabular-nums;}
 
 /* Keep the mounted Web split pair and DSP graph for a reversible mode change. */
 #player-frame.has-native-output > :is(video:not(.native-output-video),audio) {visibility:hidden;pointer-events:none;}
