@@ -5,9 +5,10 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-/// Named in a release once such a service runs. While it is empty no library
-/// is upgraded, and nothing here writes a file or sends a request.
-const SERVICES: &[&str] = &[];
+/// Compared as a whole with what `valid_root` makes of an address: scheme and
+/// host in lower case, no default port, no slash at the end. A service that was
+/// named once stays: libraries that were upgraded for it depend on it.
+const SERVICES: &[&str] = &["https://sync.kevinx96.icu"];
 const HEADER: &str = "x-bilikara-stats";
 const VERSION: &str = "v2.2";
 const FILE: &str = "stats-service.json";
@@ -117,6 +118,7 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
 
     const LOCAL: &str = "http://127.0.0.1:9";
+    const OFFICIAL: &str = preferences::RELEASE_USER_SYNC_BASE_URL;
 
     #[test]
     fn only_the_exact_declaration_counts() {
@@ -143,10 +145,37 @@ mod tests {
     }
 
     #[test]
-    fn no_service_is_named_in_this_release() {
-        assert!(SERVICES.is_empty());
-        for root in ["", "https://sync.kevinx96.icu", "https://example.invalid"] {
-            assert!(!listed(root), "{root}");
+    fn a_release_names_the_service_that_it_syncs_with_and_no_other() {
+        assert_eq!(SERVICES, [OFFICIAL]);
+        let takes = |address: &str| valid_root(address).is_some_and(|root| listed(&root));
+        for address in [
+            OFFICIAL,
+            "https://sync.kevinx96.icu/",
+            "https://sync.kevinx96.icu:443",
+            " HTTPS://Sync.KevinX96.ICU:443/ ",
+        ] {
+            assert!(takes(address), "{address}");
+        }
+        for address in [
+            "",
+            "sync.kevinx96.icu",
+            "http://sync.kevinx96.icu",
+            "https://sync.kevinx96.icu:8443",
+            "https://sync.kevinx96.icu:80",
+            "https://sync.kevinx96.icu.",
+            "https://sync.kevinx96.icu/v2",
+            "https://sync.kevinx96.icu/?a",
+            "https://sync.kevinx96.icu@example.invalid",
+            "https://user@sync.kevinx96.icu",
+            "https://sync.kevinx96.icu.example.invalid",
+            "https://test.sync.kevinx96.icu",
+            "https://sync-test.kevinx96.icu",
+            "https://kevinx96.icu",
+            "https://sync.kevinx96.icu.cn",
+            "https://sync.kevinx96.\u{456}cu",
+            "https://example.invalid",
+        ] {
+            assert!(!takes(address), "{address}");
         }
     }
 
@@ -155,9 +184,11 @@ mod tests {
         for (root, upgraded, admitted) in [
             (LOCAL, true, true),
             (LOCAL, false, false),
+            (OFFICIAL, true, true),
+            (OFFICIAL, false, false),
             ("", true, false),
             ("https://example.invalid", true, false),
-            ("https://sync.kevinx96.icu", true, false),
+            ("https://sync.kevinx96.icu:8443", true, false),
         ] {
             let mut seed: crate::app_state::AppStateSeed = serde_json::from_value(json!({
                 "session_started_at":1,"updated_at":1,"session_played_file":"test.json"
@@ -187,21 +218,26 @@ mod tests {
         let write = |name: &str, value: &Value| {
             fs::write(dir.join(name), value.to_string()).unwrap();
         };
-        let good = json!({"schema_version":1,"service":LOCAL,"stats":"v2.2"});
         let login = |cookie: &str| json!({"schema_version":1,"cookie":cookie});
         let saved = login("DedeUserID=42; SESSDATA=test; bili_jct=test");
-        preferences::save(
-            &dir,
-            &preferences::load(&dir, false).unwrap().cache,
-            None,
-            false,
-            false,
-            LOCAL,
-        )
-        .unwrap();
         let account = || upgrade_account(&dir, false);
         write("bilibili-login.json", &saved);
+        let sync_with = |address: &str| {
+            let cache = preferences::load(&dir, false).unwrap().cache;
+            preferences::save(&dir, &cache, None, false, false, address).unwrap();
+        };
+        sync_with(&format!("{OFFICIAL}/"));
+        assert_eq!(account(), None, "being named is not enough");
+        write(
+            FILE,
+            &json!({"schema_version":1,"service":OFFICIAL,"stats":"v2.2"}),
+        );
+        assert_eq!(account().as_deref(), Some("42"));
+        sync_with(LOCAL);
+        assert_eq!(account(), None, "declared by another service");
+        fs::remove_file(dir.join(FILE)).unwrap();
         assert_eq!(account(), None, "nothing was declared");
+        let good = json!({"schema_version":1,"service":LOCAL,"stats":"v2.2"});
         for bad in [
             json!({"schema_version":2,"service":LOCAL,"stats":"v2.2"}),
             json!({"schema_version":1,"service":LOCAL,"stats":"v3"}),

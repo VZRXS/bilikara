@@ -497,8 +497,8 @@ tool read schema 5, refuse the same damage and size, and keep it schema 5 on
 every save. Schemas 3 and 4 keep their exact bytes. A Host asks for an
 upgrade only for the saved login and a service that declared the statistics
 (`native_host/user_sync/service.rs`, [rules](user-sync.md#升级到新统计)). The
-address of the service is put on the list before a release. Being on it is not
-enough: while the service declares nothing, no start upgrades. Tests can upgrade only
+list holds the official service only. Being on it is not enough: while the
+service declares nothing, no start upgrades. Tests can upgrade only
 a library in a UUID-named temporary fixture. Reading schema 5 does not admit any
 statistics service.
 

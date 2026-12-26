@@ -357,10 +357,12 @@ pub(crate) enum UiLanguage {
     Ja,
 }
 
+/// Where a release build syncs. `user_sync/service.rs` names it too.
+pub(super) const RELEASE_USER_SYNC_BASE_URL: &str = "https://sync.kevinx96.icu";
 pub(super) const DEFAULT_USER_SYNC_BASE_URL: &str = if cfg!(any(debug_assertions, test)) {
     ""
 } else {
-    "https://sync.kevinx96.icu"
+    RELEASE_USER_SYNC_BASE_URL
 };
 fn initial_user_sync_base_url() -> String {
     DEFAULT_USER_SYNC_BASE_URL.into()
