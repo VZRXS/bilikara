@@ -1290,7 +1290,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         assert.ok(Math.abs(sample.controls.left-14)<=1&&Math.abs(width-sample.controls.right-14)<=1,'the white controls keep equal 14px outer gutters: '+JSON.stringify(sample));
         assert.ok(Math.abs(sample.scroller.bottom-sample.dock[nativeDock?'bottom':'top'])<1,
           'only native Glass extends the real continuous scrollport beneath the bar: '+JSON.stringify(sample));
-        const whole=sample.last.bottom-sample.last.top+16<=sample.scroller.bottom-sample.scroller.top; // delay is taller than the smallest tray
+        const whole=sample.last.bottom-sample.last.top+16<=Math.min(sample.scroller.bottom,sample.dock.top)-sample.scroller.top; // delay is taller than the smallest tray above the dock
         assert.ok((!whole||sample.last.top>=sample.scroller.top-1)&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>(!whole||r.top>=sample.scroller.top-1)&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
         assert.deepEqual(sample.outerScroll,[0,0]);
         assert.deepEqual(await page.locator('#player-frame').boundingBox(),stageBefore,'only the lower control region scrolls');
@@ -1301,8 +1301,8 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     for(const language of ['zh','en','ja']){
       await page.evaluate(language=>setLanguage(language),language);
       if(platform==='ios'){
-        assert.equal(await page.locator('#key-shift-input').isEnabled(),true);
-        await page.locator('#key-shift-input').focus();
+        assert.equal(await page.locator('#av-offset-input').isEnabled(),true);
+        await page.locator('#av-offset-input').focus();
         await page.evaluate(()=>{visualViewport.height=410;visualViewport.dispatchEvent(new Event('resize'));});
         await page.waitForFunction(()=>parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mobile-ime-height'))>200);
       }
@@ -1311,13 +1311,13 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const final=await page.evaluate(()=>{
         const tray=document.getElementById('stage-control-tray').getBoundingClientRect(),last=document.getElementById('stage-extended-controls').lastElementChild.getBoundingClientRect();
         return {top:tray.top,bottom:tray.bottom,lastTop:last.top,lastBottom:last.bottom,keyboardTop:visualViewport.height,
-          field:document.getElementById('key-shift-input').getBoundingClientRect().bottom};
+          field:document.getElementById('av-offset-input').getBoundingClientRect().bottom};
       });
       assert.ok((final.lastBottom-final.lastTop+16>final.bottom-final.top||final.lastTop>=final.top-1)&&final.lastBottom<=final.bottom+1,JSON.stringify({language,...final}));
       if(platform==='ios')assert.ok(final.bottom<=final.keyboardTop&&final.field<=final.keyboardTop,JSON.stringify(final));
     }
     if(platform==='ios'){
-      await page.locator('#key-shift-input').blur();
+      await page.locator('#av-offset-input').blur();
       await page.evaluate(()=>{visualViewport.height=innerHeight;visualViewport.dispatchEvent(new Event('resize'));});
       await page.waitForFunction(()=>parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mobile-ime-height'))===0);
     }
