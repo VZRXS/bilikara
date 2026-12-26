@@ -1974,6 +1974,7 @@ impl FileReopen {
 
 mod live_pause;
 mod tail_start;
+mod tail_wait;
 
 struct Output {
     hold: Option<live_pause::Hold>,
@@ -3459,15 +3460,23 @@ async fn play_session(
                     out.clock_running = running;
                 }
                 end_duration.source = end_duration.source_for(out.receiver_position);
+                let mut tail_paused = false;
                 if !terminal {
-                    let tail = measured_now.filter(|p| sample.state == Some(TransportState::Playing)
-                        && !out.intentional_stop && !out.paused && transport_observed_at >= out.seek_settles
-                        && out.last_position.is_some_and(|relative| relative > 0.0)
-                        && end_duration.in_tail(*p));
-                    out.end_progress.tail.observe(tail, transport_observed_at);
+                    let settled = measured_now.filter(|_| !out.intentional_stop && !out.paused
+                        && transport_observed_at >= out.seek_settles
+                        && out.last_position.is_some_and(|relative| relative > 0.0));
+                    let tail = settled.filter(|p| end_duration.in_tail(*p));
+                    // Nobody can tell whether the receiver or a person did it,
+                    // so it ends nothing. Its first reading is kept as evidence.
+                    tail_paused = tail.is_some() && sample.state == Some(TransportState::Paused);
+                    out.end_progress.wait.observe(sample.state, settled, &end_duration, transport_observed_at);
+                    let playing = tail.filter(|_| sample.state == Some(TransportState::Playing));
+                    out.end_progress.tail.observe(playing, transport_observed_at);
                 }
                 let tail_playing = !terminal && out.end_progress.tail.count > 0;
-                if terminal || tail_playing {
+                let tail_waiting = !terminal && out.end_progress.wait.there();
+                let near_end = terminal || tail_playing || tail_waiting || tail_paused;
+                if near_end {
                     poll.end_duration_source = Some(end_duration.source);
                 }
                 if !terminal && (out.paused || out.intentional_stop) {
@@ -3564,7 +3573,7 @@ async fn play_session(
                             out.tail_start.observe(state, reading, transport_observed_at);
                         }
                     }
-                    if (terminal || tail_playing) && out.hold.is_none() {
+                    if near_end && (tail_paused || out.hold.is_none()) {
                         let observed = sample.operation.as_ref().is_some_and(|op| op.result.as_ref().is_ok_and(|observed| *observed == state));
                         let delivery = endpoint.diagnostics();
                         let delivery_started = delivery.generation == Some(out.generation) && delivery.bytes_written > 0;
@@ -3594,16 +3603,27 @@ async fn play_session(
                             let sent = delivered || out.tail_start.sent(delivery.tail_sent_from, out.receiver_origin, end);
                             out.tail_start.delivery(sent, delivery_started && delivery.first_get_written)
                         }).flatten();
+                        let rest_sent = delivered || delivery_started
+                            && tail_wait::rest_sent(delivery.tail_sent_from, out.receiver_origin, end);
+                        let waited = &out.end_progress.wait;
                         let check = if !observed { Err(EndCheck::NotObserved) }
-                            else if out.paused || out.intentional_stop { Err(EndCheck::Paused) }
+                            else if out.paused || out.intentional_stop || tail_paused { Err(EndCheck::Paused) }
                             else if !out.seen_playing { Err(EndCheck::NotSeenPlaying) }
                             else if Instant::now() < out.seek_settles { Err(EndCheck::SeekSettling) }
                             else if !delivery_started { Err(EndCheck::DeliveryIncomplete) }
                             else if terminal && measured_tail.is_some() {
                                 Ok(if delivered { vec![EndGrace::TailStop] } else { vec![EndGrace::TailStop, EndGrace::DeliveryWaived] })
                             }
+                            else if terminal && terminal_reset && rest_sent && waited.gave_up(transport_observed_at) {
+                                Ok(vec![EndGrace::TailStop, EndGrace::TailWait])
+                            }
                             else if position_failed { Err(EndCheck::PositionFailed) }
                             else if let Some(grace) = tail_end { Ok(grace) }
+                            else if tail_waiting {
+                                if !rest_sent { Err(EndCheck::DeliveryIncomplete) }
+                                else if waited.over(transport_observed_at) { Ok(vec![EndGrace::FrozenPosition, EndGrace::TailWait]) }
+                                else { Err(EndCheck::FreezePending) }
+                            }
                             else if tail_playing {
                                 if !delivered { Err(EndCheck::DeliveryIncomplete) }
                                 else if tail.frozen(transport_observed_at) { Ok(vec![EndGrace::FrozenPosition]) }
@@ -4939,6 +4959,7 @@ struct EndSample {
 #[derive(Default)]
 struct EndProgress {
     tail: TailRun,
+    wait: tail_wait::TailWait,
     previous: Option<EndSample>,
     advancing: Option<EndSample>,
     last_playing: Option<Instant>,
@@ -5006,6 +5027,7 @@ impl EndProgress {
 
     fn stopped(&mut self) {
         self.tail = TailRun::default();
+        self.wait = Default::default();
         self.last_playing = None;
         self.sender_clock_gap = true;
         self.previous = None;

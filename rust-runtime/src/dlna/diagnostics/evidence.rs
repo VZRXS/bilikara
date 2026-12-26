@@ -40,6 +40,8 @@ pub(crate) enum EndGrace {
     TailStop,
     TailStart,
     FrozenPosition,
+    /// The receiver waited for more after everything was sent.
+    TailWait,
 }
 
 #[derive(Clone, Serialize)]

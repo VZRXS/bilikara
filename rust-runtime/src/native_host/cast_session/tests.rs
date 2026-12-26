@@ -515,6 +515,8 @@ mod show_link;
 mod show_state;
 #[path = "tests/tail_start.rs"]
 mod tail_start;
+#[path = "tests/tail_wait.rs"]
+mod tail_wait;
 
 /// Media that plays in real time and stops at its end.
 struct Media {
@@ -543,7 +545,19 @@ impl ReceiverState {
             "SetAVTransportURI" => media.position = 0.0,
             _ => {}
         }
-        if playing && media.position >= media.end {
+        if self.state != "TRANSITIONING" {
+            self.waiting = None;
+        }
+        if let (true, true, Some(_)) = (playing, media.position >= media.end, self.waits_at_end) {
+            media.position = media.end;
+            self.state = "TRANSITIONING";
+            self.waiting = Some(now);
+        } else if self
+            .waits_at_end
+            .zip(self.waiting)
+            .is_some_and(|(most, since)| now - since >= most)
+            || playing && media.position >= media.end
+        {
             media.ended += 1;
             media.position = 0.0;
             self.state = "STOPPED";
@@ -554,6 +568,10 @@ impl ReceiverState {
 }
 struct ReceiverState {
     media: Option<Media>,
+    /// At the end of its media it waits this long for more, on the last
+    /// picture, before it stops.
+    waits_at_end: Option<Duration>,
+    waiting: Option<Instant>,
     /// A file ends where its metadata says; after a reconnect it holds only
     /// the rest of the song.
     declared_length: bool,
@@ -697,6 +715,8 @@ impl Receiver {
         let address = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(ReceiverState {
             media: None,
+            waits_at_end: None,
+            waiting: None,
             declared_length: false,
             jumps: None,
             loading: Default::default(),

@@ -19,7 +19,7 @@ impl Song {
     }
     /// `jumps` holds from the first Play, or the whole file would be there
     /// already.
-    fn reading(mode: &str, l1: bool, jumps: Option<(f64, f64)>) -> Self {
+    pub(super) fn reading(mode: &str, l1: bool, jumps: Option<(f64, f64)>) -> Self {
         let plain = (!l1).then(WithoutL1::new);
         let host = Host::with_initial_storage(30, None, true);
         host.use_long_tracks();
@@ -93,7 +93,7 @@ impl Song {
         }
         self.host.post("/api/cast/command", body)
     }
-    fn seek(&self, target: f64) {
+    pub(super) fn seek(&self, target: f64) {
         self.try_command("seek-absolute", Some(target)).unwrap();
         self.until(6.0, |s| s["cast"]["busy"] == false);
         self.until(20.0, |_| !self.tv(|tv| tv.loading.load(Ordering::Acquire)));
@@ -113,7 +113,7 @@ impl Song {
             .unwrap();
     }
     /// The receiver gets `left` seconds before the end by playing there.
-    fn play_until(&self, left: f64) {
+    pub(super) fn play_until(&self, left: f64) {
         self.tv(|tv| tv.media.as_mut().unwrap().position = END - left - 5.0);
         while self.tv(|tv| tv.media.as_ref().unwrap().position) < END - left {
             thread::sleep(Duration::from_millis(10));
@@ -145,7 +145,7 @@ impl Song {
         assert_eq!(plays, 1, "{played:?}");
     }
     /// The song is not over: nothing advances until the receiver starts it again.
-    fn stays(&self, seconds: f64) {
+    pub(super) fn stays(&self, seconds: f64) {
         let (from, starts) = (Instant::now(), self.starts());
         while from.elapsed().as_secs_f64() < seconds && self.starts() == starts {
             assert_eq!(self.host.snapshot()["current_item"]["id"], "song-one");

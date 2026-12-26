@@ -244,3 +244,8 @@ native_host::cast_session::tests::tail_start::a_stop_that_is_not_the_end
 native_host::cast_session::tests::tail_start::another_track_near_the_end
 native_host::cast_session::tests::tail_start::commands_after_a_seek_near_the_end
 native_host::cast_session::tests::tail_start::receivers_near_the_end
+native_host::cast_session::tests::tail_wait::a_long_wait_that_is_not_the_end
+native_host::cast_session::tests::tail_wait::a_pause_at_the_end_is_nobodys_end
+native_host::cast_session::tests::tail_wait::a_receiver_that_stops_after_waiting_at_the_end
+native_host::cast_session::tests::tail_wait::a_receiver_that_waits_for_ever_at_the_end
+native_host::cast_session::tests::tail_wait::a_start_near_the_end_that_loads_for_long
