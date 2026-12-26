@@ -994,42 +994,6 @@
           <section class="playback-sheet-secondary" aria-label="设置" data-i18n-aria-label="settings.title">
             <p id="playback-sheet-output-notice" class="playback-sheet-output-notice" data-media-output-notice role="status" hidden></p>
             <div class="playback-sheet-settings-card">
-              <section id="remote-av-sync-panel" class="remote-setting-panel" role="group" aria-label="音画延迟" data-i18n-aria-label="player.avSyncTag">
-                <div class="remote-setting-copy">
-                  <div class="remote-setting-header remote-contextual-info-region">
-                    <p class="panel-tag" data-i18n="player.avSyncTag">音画延迟</p>
-                    <div class="info-trigger-wrap">
-                      <button type="button" class="remote-info-button" aria-expanded="false"
-                        aria-describedby="remote-av-sync-info" data-i18n-aria-label="common.moreInfo"
-                        aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <div class="remote-tooltip-bubble" id="remote-av-sync-info" role="tooltip"
-                        data-i18n="player.avSyncHint">正数表示画面提前，负数表示画面延后。</div>
-                    </div>
-                    <span data-media-output-latency hidden></span>
-                  </div>
-                </div>
-                <div class="remote-setting-controls">
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="-200">-200</button>
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="-50">-50</button>
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="50">+50</button>
-                  <button type="button" class="ghost-button remote-step-button" data-av-step="200">+200</button>
-                  <button type="button" id="remote-av-offset-reset-button" class="ghost-button remote-reset-button" data-reset-av-offset disabled data-i18n="common.resetShort">复位</button>
-                  <label class="remote-input-wrap" for="remote-av-offset-input">
-                    <input id="remote-av-offset-input" type="number" min="-5000" max="5000" step="10" value="0" />
-                    <span data-i18n="player.ms">ms</span>
-                  </label>
-                  <button type="button" id="remote-av-delay-lock-button" class="ghost-button remote-lock-button" data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
-                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
-                      <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
-                    </svg>
-                    <svg class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="locked">
-                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
-                      <path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10"></path>
-                    </svg>
-                  </button>
-                </div>
-              </section>
               <section id="remote-volume-panel" class="remote-setting-panel" role="group" aria-label="播放音量" data-i18n-aria-label="player.volumeTag">
                 <div class="remote-setting-copy">
                   <div class="remote-setting-header remote-contextual-info-region">
@@ -1090,6 +1054,42 @@
                     <span data-i18n="player.keyUnit">key</span>
                   </label>
                   <button type="button" id="remote-key-shift-inc-button" class="ghost-button remote-step-button">+1</button>
+                </div>
+              </section>
+              <section id="remote-av-sync-panel" class="remote-setting-panel" role="group" aria-label="音画延迟" data-i18n-aria-label="player.avSyncTag">
+                <div class="remote-setting-copy">
+                  <div class="remote-setting-header remote-contextual-info-region">
+                    <p class="panel-tag" data-i18n="player.avSyncTag">音画延迟</p>
+                    <div class="info-trigger-wrap">
+                      <button type="button" class="remote-info-button" aria-expanded="false"
+                        aria-describedby="remote-av-sync-info" data-i18n-aria-label="common.moreInfo"
+                        aria-label="更多说明"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <div class="remote-tooltip-bubble" id="remote-av-sync-info" role="tooltip"
+                        data-i18n="player.avSyncHint">正数表示画面提前，负数表示画面延后。</div>
+                    </div>
+                    <span data-media-output-latency hidden></span>
+                  </div>
+                </div>
+                <div class="remote-setting-controls">
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="-200">-200</button>
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="-50">-50</button>
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="50">+50</button>
+                  <button type="button" class="ghost-button remote-step-button" data-av-step="200">+200</button>
+                  <button type="button" id="remote-av-offset-reset-button" class="ghost-button remote-reset-button" data-reset-av-offset disabled data-i18n="common.resetShort">复位</button>
+                  <label class="remote-input-wrap" for="remote-av-offset-input">
+                    <input id="remote-av-offset-input" type="number" min="-5000" max="5000" step="10" value="0" />
+                    <span data-i18n="player.ms">ms</span>
+                  </label>
+                  <button type="button" id="remote-av-delay-lock-button" class="ghost-button remote-lock-button" data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
+                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
+                      <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
+                    </svg>
+                    <svg class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="locked">
+                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
+                      <path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10"></path>
+                    </svg>
+                  </button>
                 </div>
               </section>
               <section id="remote-ear-monitor" class="remote-setting-panel remote-ear-monitor-panel" aria-labelledby="ear-monitor-title" hidden>

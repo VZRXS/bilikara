@@ -155,7 +155,7 @@ for (const [engineName,engine] of Object.entries({chromium,webkit})) {
     const sample=()=>page.evaluate(()=>{
       const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};
       return {frame:rect(elements.playerFrame),column:rect(elements.leftColumn),dock:rect(document.getElementById('android-host-dock')),
-        head:rect(elements.playerPanel.querySelector('.panel-head')),last:rect(document.getElementById('key-shift-panel')),
+        head:rect(elements.playerPanel.querySelector('.panel-head')),last:rect(document.querySelector('#stage-extended-controls > :last-child')),
         whole:elements.playerPanel.classList.contains('is-whole-stage-scrollable'),
         overflow:document.documentElement.scrollWidth>innerWidth+1};
     });

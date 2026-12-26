@@ -276,7 +276,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         const notice=remote.locator('#playback-sheet-output-notice');
         assert.equal(await notice.isVisible(),false,'ordinary casting adds nothing to the drawer');
         assert.equal(await remote.locator('#playback-sheet [data-media-output="remote"]').count(),0);
-        assert.equal(await remote.locator('#remote-av-sync-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','AV delay stays the first drawer section while casting');
+        assert.equal(await remote.locator('#remote-volume-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','volume stays the first drawer section while casting');
         for(const [patch,key] of [[{file_regenerating:true},'mediaOutput.fileRegenerating'],[{room_handoff:{state:'yielded',can_yield:false,can_resume:false,error_code:null}},'cast.handoff.state.yielded'],[{status:'error',last_error:'cast_failed'},'mediaOutput.status.error'],[{status:'unsupported'},'mediaOutput.status.unsupported']]) {
           const message=await remote.evaluate(({patch,key})=>{window.ordinaryOutput=state.data.media_output;state.data.media_output={...ordinaryOutput,...patch};render();return t(key);},{patch,key});
           assert.equal(await notice.textContent(),message,'the drawer explains held, pending or failed output in one line');
@@ -298,25 +298,25 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
           const visible=[...document.querySelectorAll('.playback-sheet-secondary .remote-setting-panel')].filter(n=>!n.hidden&&!n.classList.contains('hidden')&&n.getClientRects().length);
           return {ear:visible.some(n=>n.id==='remote-ear-monitor'),first:visible[0]?.id,firstRule:visible[0]&&getComputedStyle(visible[0]).borderTopWidth,
             order:visible.map(n=>n.id),
-            ordinaryRules:['remote-volume-panel','remote-key-shift-panel'].map(id=>getComputedStyle(document.getElementById(id)).borderTopWidth),
+            ordinaryRules:['remote-key-shift-panel','remote-av-sync-panel'].map(id=>getComputedStyle(document.getElementById(id)).borderTopWidth),
             earRule:getComputedStyle(document.getElementById('remote-ear-monitor')).borderTopWidth,
-            avSync:getComputedStyle(document.getElementById('remote-av-sync-panel')).borderTopWidth};
+            volume:getComputedStyle(document.getElementById('remote-volume-panel')).borderTopWidth};
         });
         let rules=await dividers();
         // The LAN snapshot publishes the ear-monitor capability (Q5 on by default); the public projection never does.
         assert.equal(rules.ear,source==='local','ear-monitor section visibility follows the snapshot: '+JSON.stringify(rules));
         assert.equal(rules.firstRule,'0px','no divider before the first visible section: '+JSON.stringify(rules));
-        const ordinaryOrder=['remote-av-sync-panel','remote-volume-panel','remote-key-shift-panel'];
+        const ordinaryOrder=['remote-volume-panel','remote-key-shift-panel','remote-av-sync-panel'];
         assert.deepEqual(rules.order,[...ordinaryOrder,...(source==='local'?['remote-ear-monitor']:[])],'ordinary settings retain their order and ear monitor is last: '+JSON.stringify(rules));
-        assert.equal(rules.avSync,'0px','hidden output leaves AV sync first without a divider: '+JSON.stringify(rules));
-        assert.deepEqual(rules.ordinaryRules,['1px','1px'],'volume and key shift retain their section dividers: '+JSON.stringify(rules));
+        assert.equal(rules.volume,'0px','hidden output leaves volume first without a divider: '+JSON.stringify(rules));
+        assert.deepEqual(rules.ordinaryRules,['1px','1px'],'key shift and AV delay retain their section dividers: '+JSON.stringify(rules));
         if(rules.ear)assert.equal(rules.earRule,'1px','the final visible ear-monitor section has its divider: '+JSON.stringify(rules));
         if(source==='local'){
           // Host Q5 off withdraws the capability: the final ear-monitor section hides; ordinary settings stay in place.
           await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision=(next.revision||0)+1;
             next.capabilities={...next.capabilities,ear_monitor:false};applyStateSnapshot(next);render();});
           rules=await dividers();
-          assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.avSync],[false,'remote-av-sync-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
+          assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.volume],[false,'remote-volume-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
           assert.deepEqual(rules.order,ordinaryOrder,'withdrawing ear-monitor capability preserves ordinary settings order');
           assert.deepEqual(rules.ordinaryRules,['1px','1px'],'withdrawing ear-monitor capability preserves the remaining dividers');
           await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;

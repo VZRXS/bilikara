@@ -343,6 +343,11 @@
     "r32",
     ".player-frame",
     "> .player-delay-overlay.is-compact:not(.hidden)"
+  ],
+  [
+    "r33",
+    ".left-column > .player-panel",
+    "> .audio-variant-anchor:not([hidden])"
   ]
 ];
   if (window.BilikaraWebViewCompatibility.engine === 83) relations.forEach(function (rule) {

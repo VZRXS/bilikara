@@ -96,7 +96,7 @@ volume_panel = playback_sheet.slice(sourceIndex(playback_sheet, "id=\"remote-vol
 assert.ok(contains("remote-info-button", volume_panel));
 assert.ok(contains("aria-describedby=\"remote-volume-info\"", volume_panel));
 assert.ok(contains("data-i18n=\"player.volumeBoostHelp\"", volume_panel));
-playback_controls = this.host_html.slice(sourceIndex(this.host_html, "id=\"av-sync-panel\""), sourceIndex(this.host_html, "id=\"host-workspace-region\""));
+playback_controls = this.host_html.slice(sourceIndex(this.host_html, "id=\"stage-extended-controls\""), sourceIndex(this.host_html, "id=\"host-workspace-region\""));
 assert.deepEqual(countOccurrences(playback_controls, "class=\"playback-contextual-info-button"), 3);
 assert.deepEqual(countOccurrences(playback_controls, "class=\"contextual-info-glyph\" aria-hidden=\"true\">i</span>"), 3);
 assert.ok(!contains("aria-hidden=\"true\">?</span>", playback_controls));

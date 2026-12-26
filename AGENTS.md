@@ -378,6 +378,8 @@ right component. [Design decisions](docs/ui/design-decisions.md) gives the reaso
 
 - With two columns, title, video and track strip stay fixed. A few missing pixels come from the video;
   beyond that only the control tray scrolls.
+- Where a popup holds the controls, the button that opens it shares one row with the track pills, in the
+  neutral fill.
 - The rail has no tools destination (`tools` in an old route opens Settings). Settings alone stands at its
   lower end. DOM, keyboard and visual order match, and a short rail scrolls.
 - Native fullscreen hides toolbar, rail and workspace at every width and restores the same nodes. Test it
@@ -570,6 +572,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 **Volume and delay**
 
+- Every client shows volume, then pitch, then delay: a delay is set once for a device, the other two change
+  with the song.
 - The volume row shows a slider or four exact steps (−5, −1, +1, +5), chosen per client at the end of the
   volume editor. Remotes and phones start with the steps, desktops with the slider. The editor keeps its own
   steps in both.

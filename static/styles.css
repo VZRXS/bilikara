@@ -9423,6 +9423,7 @@ body[data-tauri-platform="linux"] .app-shell {
 }
 
 .stage-extended-controls > .av-sync-panel + .volume-panel,
+.stage-extended-controls > .av-sync-panel + .av-sync-panel,
 .stage-extended-controls > .volume-panel + .av-sync-panel {
   border-top: 1px solid var(--line);
 }
@@ -9508,6 +9509,18 @@ body[data-tauri-platform="linux"] .app-shell {
   grid-template-rows: auto auto auto;
   align-content: start;
 }
+
+/* The track pills and the button that opens the controls share one row. */
+.app-shell[data-stage-controls-layout="popup"] .left-column > .player-panel:is(:has(> .audio-variant-anchor:not([hidden])), :where([data-legacy-has~="r33"])):not(:fullscreen):not(.is-tauri-fullscreen) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.app-shell[data-stage-controls-layout="popup"] .left-column > .player-panel:is(:has(> .audio-variant-anchor:not([hidden])), :where([data-legacy-has~="r33"])):not(:fullscreen):not(.is-tauri-fullscreen) > * { grid-column: 1 / -1; }
+.app-shell[data-stage-controls-layout="popup"] .left-column > .player-panel:is(:has(> .audio-variant-anchor:not([hidden])), :where([data-legacy-has~="r33"])):not(:fullscreen):not(.is-tauri-fullscreen) > .panel-head { grid-row: 1; }
+.app-shell[data-stage-controls-layout="popup"] .left-column > .player-panel:is(:has(> .audio-variant-anchor:not([hidden])), :where([data-legacy-has~="r33"])):not(:fullscreen):not(.is-tauri-fullscreen) > .player-frame { grid-row: 2; }
+.app-shell[data-stage-controls-layout="popup"] .left-column > .player-panel:is(:has(> .audio-variant-anchor:not([hidden])), :where([data-legacy-has~="r33"])):not(:fullscreen):not(.is-tauri-fullscreen) > .audio-variant-anchor { grid-area: 3 / 1; align-self: center; }
+.app-shell[data-stage-controls-layout="popup"] .left-column > .player-panel:is(:has(> .audio-variant-anchor:not([hidden])), :where([data-legacy-has~="r33"])):not(:fullscreen):not(.is-tauri-fullscreen) > .stage-controls-toggle { grid-area: 3 / 2; }
+/* It opens a panel, so it no longer competes with Request and Next. */
+.app-shell[data-stage-controls-layout="popup"] .stage-controls-toggle { border: var(--toolbar-btn-border); background: var(--toolbar-btn-bg); color: var(--ink); }
 
 .app-shell[data-stage-controls-layout^="inline"] .left-column > .player-panel {
   grid-template-rows: auto auto auto;

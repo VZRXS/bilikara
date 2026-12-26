@@ -5665,7 +5665,9 @@ function syncNarrowToolLayout() {
     && !elements.presentationHostControls.hidden
     ? elements.presentationHostControls.getBoundingClientRect?.().height || 0
     : 0;
-  const toggleHeight = elements.stageControlsToggle?.getBoundingClientRect?.().height || 40;
+  // The button shares the track row, so it adds only what it is taller by.
+  const toggleSize = elements.stageControlsToggle?.getBoundingClientRect?.().height || 40;
+  const toggleHeight = variantHeight > 0 ? Math.max(variantHeight, toggleSize) - variantHeight - panelGap : toggleSize;
   const frameWidth = Math.max(0, contentWidth - panelPaddingInline);
   const frameHeight = frameWidth * (9 / 16);
   const persistentRowGapCount = (variantHeight > 0 ? 3 : 2)
@@ -6390,7 +6392,9 @@ function fitPersistentStage() {
       const controls = elements.stageExtendedControls.getBoundingClientRect();
       const trayStyle = getComputedStyle(elements.stageControlTray);
       const scrollInsets = (parseFloat(trayStyle.paddingTop)||0) + (parseFloat(trayStyle.paddingBottom)||0);
-      trayMinimum = Math.ceil(end.height + Math.max(0, controls.bottom - end.bottom) + scrollInsets);
+      // Volume comes first and delay is the tall one: the shortest group sets the smallest tray.
+      const shortest = Math.min(...groups.map(group => group.getBoundingClientRect().height));
+      trayMinimum = Math.ceil(shortest + Math.max(0, controls.bottom - end.bottom) + scrollInsets);
       const minimum = `${trayMinimum}px`;
       if (elements.stageControlTray.style.getPropertyValue("--stage-controls-min-block-size") !== minimum) {
         elements.stageControlTray.style.setProperty("--stage-controls-min-block-size", minimum);
@@ -6424,7 +6428,9 @@ function fitPersistentStage() {
     : 0;
   const persistentRowGapCount = (variantHeight > 0 ? 3 : 2)
     + (presentationControlsHeight > 0 ? 1 : 0);
-  const toggleHeight = elements.stageControlsToggle?.getBoundingClientRect().height || 40;
+  // The button shares the track row, so it adds only what it is taller by.
+  const toggleSize = elements.stageControlsToggle?.getBoundingClientRect?.().height || 40;
+  const toggleHeight = variantHeight > 0 ? Math.max(variantHeight, toggleSize) - variantHeight - panelGap : toggleSize;
   const fullFrameWidth = innerWidth;
   const fullFrameHeight = fullFrameWidth * (9 / 16);
   const inlineFit = findStageControlFit(innerWidth, { layout: "inline" });

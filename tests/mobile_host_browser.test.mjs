@@ -1272,9 +1272,9 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         await page.locator('#stage-control-tray').evaluate(n=>{n.scrollTop=n.scrollHeight;});
         const sample=await page.evaluate(()=>{
           const rect=selector=>{const r=document.querySelector(selector).getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
-          const tray=document.getElementById('stage-control-tray'),last=document.getElementById('key-shift-panel');
+          const tray=document.getElementById('stage-control-tray'),last=document.getElementById('stage-extended-controls').lastElementChild;
           const glow=getComputedStyle(document.querySelector('.player-panel'),'::before');
-          return {viewport:innerWidth,scroller:rect('#stage-control-tray'),controls:rect('#stage-extended-controls'),last:rect('#key-shift-panel'),dock:rect('#android-host-dock'),
+          return {viewport:innerWidth,scroller:rect('#stage-control-tray'),controls:rect('#stage-extended-controls'),last:rect('#'+last.id),dock:rect('#android-host-dock'),
             buttons:[...last.querySelectorAll('button,input')].filter(n=>n.getClientRects().length).map(n=>{const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom};}),
             overflow:tray.scrollHeight-tray.clientHeight,scrollTop:tray.scrollTop,glowVisible:glow.display!=='none'&&glow.content!=='none',
             outerScroll:[document.scrollingElement.scrollTop,document.querySelector('.left-column').scrollTop]};
@@ -1290,7 +1290,8 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         assert.ok(Math.abs(sample.controls.left-14)<=1&&Math.abs(width-sample.controls.right-14)<=1,'the white controls keep equal 14px outer gutters: '+JSON.stringify(sample));
         assert.ok(Math.abs(sample.scroller.bottom-sample.dock[nativeDock?'bottom':'top'])<1,
           'only native Glass extends the real continuous scrollport beneath the bar: '+JSON.stringify(sample));
-        assert.ok(sample.last.top>=sample.scroller.top-1&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>r.top>=sample.scroller.top-1&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
+        const whole=sample.last.bottom-sample.last.top+16<=sample.scroller.bottom-sample.scroller.top; // delay is taller than the smallest tray
+        assert.ok((!whole||sample.last.top>=sample.scroller.top-1)&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>(!whole||r.top>=sample.scroller.top-1)&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
         assert.deepEqual(sample.outerScroll,[0,0]);
         assert.deepEqual(await page.locator('#player-frame').boundingBox(),stageBefore,'only the lower control region scrolls');
       }
@@ -1308,11 +1309,11 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       await page.locator('#stage-control-tray').evaluate(n=>{n.scrollTop=n.scrollHeight;});
       const final=await page.evaluate(()=>{
-        const tray=document.getElementById('stage-control-tray').getBoundingClientRect(),last=document.getElementById('key-shift-panel').getBoundingClientRect();
+        const tray=document.getElementById('stage-control-tray').getBoundingClientRect(),last=document.getElementById('stage-extended-controls').lastElementChild.getBoundingClientRect();
         return {top:tray.top,bottom:tray.bottom,lastTop:last.top,lastBottom:last.bottom,keyboardTop:visualViewport.height,
           field:document.getElementById('key-shift-input').getBoundingClientRect().bottom};
       });
-      assert.ok(final.lastTop>=final.top-1&&final.lastBottom<=final.bottom+1,JSON.stringify({language,...final}));
+      assert.ok((final.lastBottom-final.lastTop+16>final.bottom-final.top||final.lastTop>=final.top-1)&&final.lastBottom<=final.bottom+1,JSON.stringify({language,...final}));
       if(platform==='ios')assert.ok(final.bottom<=final.keyboardTop&&final.field<=final.keyboardTop,JSON.stringify(final));
     }
     if(platform==='ios'){

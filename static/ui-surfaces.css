@@ -1830,6 +1830,8 @@ html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-pres
   border: var(--modal-card-border);
   border-radius: 14px;
 }
+/* A place in the panel's grid would become the box these insets count from. */
+html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .app-shell .left-column > .player-panel:not(:fullscreen):not(.is-tauri-fullscreen) > .presentation-host-controls:not([hidden]) { grid-column: auto; }
 html[data-host-platform="ios"][data-native-video-engine="ios"] body:not(.is-presentation-control-host) .player-panel:not(.is-tauri-fullscreen) .presentation-host-transport-row {
   grid-template-columns: auto minmax(0, 1fr) var(--playback-song-actions-width, 44px);
   gap: 8px;
