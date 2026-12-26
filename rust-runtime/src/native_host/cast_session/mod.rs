@@ -323,6 +323,17 @@ pub struct FileApplied {
     pub key_shift: i32,
 }
 impl State {
+    pub(crate) fn stats_active(&self, generation: u64) -> bool {
+        self.owns_playback
+            && self.connected
+            && self.output_enabled
+            && self.delivered
+            && self.phase == Phase::Active
+            && self.playback_generation == generation
+            && self.reconnect.is_none()
+            && self.error_code.is_none()
+            && !self.room_held()
+    }
     fn file_sample_key(&self) -> (u64, u64, u64) {
         (self.operation, self.generation, self.playback_generation)
     }

@@ -212,6 +212,9 @@ pub(super) fn dispatch(
     if method != Method::POST {
         return Err(ApiError::new(405, "method", "此接口需要 POST"));
     }
+    if path == "/api/stats/song-display" {
+        return stats::scoped::display::http(context, identity, query, body);
+    }
     if !body.is_object() {
         return Err(ApiError::invalid("请求必须为 JSON 对象"));
     }
@@ -315,9 +318,6 @@ pub(super) fn dispatch(
     }
     if path.starts_with("/api/gatcha/") {
         return library::write(context, identity, path, &body);
-    }
-    if path == "/api/stats/song-display" {
-        return stats::account::titles::http(context, identity, query, body);
     }
     if path == "/api/diagnostics/markdown" {
         return diagnostics::markdown(context, identity, &body);

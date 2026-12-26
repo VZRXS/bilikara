@@ -302,11 +302,8 @@ causes no login, catalog upload or refresh.
 records, session archives, backups and random-pool preferences live in immutable, hash-checked
 pieces in `host-records/`. Back up and move the whole data directory.
 
-The schema is 3, or 4 as soon as [account sync](user-sync.md) records exist. Before a conversion and
-before the first change from 3 to 4 the old manifest is kept as `host-state.v<version>.backup.json`,
-with the pieces it needs. An older application refuses a newer schema. To roll back, exit, copy the
-complete data directory elsewhere and restore the matching old manifest over `host-state.json`;
-later changes are lost.
+Which schema is written, what an upgrade keeps and how to go back is under
+[Schemas, upgrades and rollback](#schemas-upgrades-and-rollback).
 
 ## Desktop updates
 
@@ -432,6 +429,235 @@ login checkpoints and credentials are never included.
 devices have temporary preferences, which registration adopts if the singer has none. Temporarily
 missing sources keep their exclusions; only an explicit pool reset clears them. Resetting runtime
 data keeps played archives and resets all pool preferences.
+
+### Schemas, upgrades and rollback
+
+**Release requirement.** Ship the rollback safeguards below with the
+account statistics storage changes in every release, including builds that
+cannot upgrade to schema 5. Ordinary schema 1 and 2 upgrades and the first schema 3
+to 4 migration already use this backup path.
+
+Ordinary native Hosts write schema 3, or schema 4 when v1
+[account sync](user-sync.md) records are present. An older application refuses a
+newer schema. The 32 MiB `host-state.json` manifest atomically publishes lists of
+immutable SHA-256 pieces of at most 1 MiB each in `host-records/`. Schema 1
+stores inline data. Schema 2 splits out six growing records, schema 3 adds
+Gacha preferences and schema 4 adds `user_sync`. Legacy migrations retain
+`host-state.vN.backup.json` and its referenced pieces. A different checkpoint
+with the same version receives an additional digest-qualified backup.
+If the original name is unavailable, use
+`host-state.vN.<sha256>.backup.json`. If that name is also occupied by
+different or unreadable data, append `-1`, `-2`, etc. to the digest. Preserve
+the obstructing entries and reuse only an exact byte match. New backups
+must sync and pass a byte comparison before and after publication. A failed
+required backup stops migration and leaves the old checkpoint usable.
+The writer creates its staging file exclusively, using a fresh name if the
+usual one is busy. It renames that file on success and attempts to remove
+only its own temporary file on error. A forced exit can leave an orphan.
+
+Keep the original and track the two latest additional automatic manifests
+per version in `host-state.vN.automatic.json`. Only registered copies with
+matching digests are eligible for oldest-first removal. A corrupt index
+starts a new list with the newly verified backup, without deleting earlier
+copies. If the index is inaccessible, defer rotation. Both cases report
+`unreadable_rollback_index` and may leave extra untracked backups.
+Retrying the same checkpoint reuses a byte-identical backup even while the
+index is unavailable. Once the index is writable, the next newly created
+digest-qualified backup resumes registration. The Host never enrolls an
+existing untracked file for deletion. Different checkpoints saved during
+an outage can therefore leave more than two additional backups.
+Manual exports are outside this rotation. A missing or unreadable
+referenced piece prevents loading. The Host caches rollback references on
+open, skips inline v1 and refreshes changed manifests. If one is unreadable,
+it logs the problem and reports it under `checkpoint_storage` in diagnostics.
+A checksummed list pins the pieces present at discovery across restarts.
+Each unreadable manifest has one active `.pins` file. A successful scan
+publishes and verifies the new lists before removing obsolete ones, then
+collects newly obsolete pieces. A crash can leave extra lists until the next
+scan. If the list cannot be persisted,
+collection pauses to protect the original files.
+
+Schema 1 and 2 are converted on startup. To roll back an ordinary upgrade
+to schema 3, fully exit the app, copy the whole data directory including
+`host-records/` to a separate backup, then copy the matching
+`host-state.v1.backup.json` or `host-state.v2.backup.json` over
+`host-state.json` before starting the older version. For a later upgrade
+or an obstructed original name, choose the corresponding digest-qualified
+backup instead and verify its SHA-256 against the digest in the filename.
+Later edits stay in your separate backup. A fresh v3
+installation has no earlier manifest. Migration preserves loaded preferences
+and cannot recover preferences discarded by an earlier build.
+
+### Schema 5: account statistics
+
+Schema 5 adds a ninth record, `stats_v2`
+(private format 1), and always includes `user_sync`, even when empty. The
+file alone decides the format. The Host, the read-only inspection and the import
+tool read schema 5, refuse the same damage and size, and keep it schema 5 on
+every save. Schemas 3 and 4 keep their exact bytes. A Host asks for an
+upgrade only for the saved login and a service that declared the statistics
+(`native_host/user_sync/service.rs`, [rules](user-sync.md#升级到新统计)). The
+list holds the official service only. Being on it is not enough: while the
+service declares nothing, no start upgrades. Tests can upgrade only
+a library in a UUID-named temporary fixture. Reading schema 5 does not admit any
+statistics service.
+
+An upgrade runs while the Host opens its library, under the directory lock and
+before anything uses the records (`upgrade/at_start.rs`):
+
+1. Make and verify the copy described below.
+2. Name that copy in `host-state.upgrade`.
+3. Write the new records and replace `host-state.json`. The older records stay.
+4. Read the library back from the disk and compare it with what was written.
+5. Remove `host-state.upgrade`. The first save afterwards collects the older
+   records.
+
+If a step before the replacement fails, the older checkpoint is still in place
+and this attempt's copy is removed. If the comparison or step 5 fails, the Host
+puts the older checkpoint back from the copy, first the records and then
+`host-state.json`, and reads it back. Then it continues in the older format. If
+even that fails it does not start, and the next start does it again.
+
+After a power loss `host-state.upgrade` tells the next start that there was a
+library, also a start that would not upgrade by itself:
+
+- A complete checkpoint stays, in either format, and the file is removed. This
+  includes a schema 5 checkpoint that differs from the copy: somebody may have
+  used it, and the file may have come back from another backup. After a power
+  loss directly after step 3 the start checks only that the new checkpoint is
+  complete. It does not compare its contents with the copy, which stays for its
+  30 days.
+- If `host-state.json` or one of its records is missing or damaged, the older
+  checkpoint comes back from the copy. The copy must pass its full check and
+  must not have started its 30 days, which begin with the first complete start
+  after it was made. If the file itself is damaged, the last such copy counts.
+- Otherwise the Host does not start and changes nothing, `host-state.pending`
+  included. This applies without a usable copy, and when an older program saved
+  a checkpoint that is damaged now. The Host never begins an empty library
+  beside this file.
+
+The desktop launcher, the choice between `data` and `native`, and the import
+tool also treat a directory with this file as a native library. The import tool
+and the inspection neither finish nor undo an upgrade.
+
+A start attempts one upgrade at most after a failure, and the next start tries
+again. The Host reports a failure once per start in `startup_warning`, with one
+of four sentences that `static/login-messages.js` words in the language of the
+page. Diagnostics contain only `upgrade_failure`: `storage_full`,
+`permission_denied`, `busy` or `other`.
+
+Before an upgrade the writer owns the directory lock, validates the source,
+checks the free space and stages a copy in `upgrade-backups/` inside the data
+directory. It writes nothing above the data directory, which a phone does not
+allow. A copy holds `host-state.json` and the pieces it names in
+`host-records/`, and nothing else: no login, preferences, media or WebView data.
+There is no further schema 4 backup beside the checkpoint. The writer verifies
+the copy in full before the upgrade continues. A retry with identical manifest
+bytes reuses the verified copy and updates its order. A different manifest gets
+a new copy. If an existing copy has changed or is incomplete, the writer leaves
+it untouched, reports `preserved_changed_rollback` and creates a verified
+replacement under a separate name if needed. Insufficient space reports the
+required bytes and leaves the old format usable. So does anything else that
+occupies the name `upgrade-backups`.
+
+The `.owner` marker next to a copy records its use sequence, a fingerprint of
+relative paths, file sizes and modification times, and since when the upgraded
+checkpoint has been in use. A missing marker leaves the copy unclaimed. An
+unreadable, oversized (over 320 bytes) or malformed marker also reports
+`unreadable_rollback_owner`. Publication uses a fresh temporary name when the
+usual one is occupied. Cold opens defer cleanup of busy `host-state.pending` or
+`host-records/record.pending` files. Saves still require a writable destination.
+Ordinary cold schema 5 opens check that marker, the manifest digest and file
+metadata only. An old Host running in a copy may download media into a new root
+`cache/`. Its presence excludes that copy without scanning the cache. Metadata
+can miss an edit within one filesystem clock tick. Reuse always requires a full
+content check. If a full check finds a content digest mismatch, it marks the
+owner record as changed. Later opens preserve the directory without rescanning
+its contents. A transient read error alone never marks a copy as changed
+permanently.
+
+**A copy ends 30 days after the upgraded library was first opened.** The next
+start after that removes it, and `upgrade-backups/` with the last one. A singer
+who is deleted after the upgrade is therefore still named in the copy for up to
+30 days, or until the next start after that. The age does not depend on the file
+times, so a moved or imported library loses its copy as well. A copy that an
+unsuccessful upgrade left has the same end. A later attempt that reuses it
+starts the 30 days again.
+
+A successful cold schema 5 open also retires copies beyond the two most recent.
+It verifies the full contents of the two most recently used good copies before
+retiring any others, oldest first, and each retirement candidate immediately
+before renaming it to the owned staging path for deletion. Interrupted upgrades
+can temporarily leave more copies. Copies that somebody edited or ran an older Host
+in, and unmarked directories, stay untouched in both cases: remove them by hand.
+The next open resumes unfinished staging cleanup, including interrupted
+retirement. If the Host cannot clean an owned `.staging` directory, it keeps the
+owner marker, reports `rollback_cleanup_deferred` and retries at the next open.
+An unfinished copy is never eligible for reuse or rotation. A new upgrade uses a
+separate name and subsequent retries can reuse the verified copy.
+
+For each v5 account record concatenate its ordered pieces into a JSON object
+with `accounts` and `state`. The latter is the ordinary record with an empty
+account map. Each UID in `accounts` has an ordered array of independent
+segments. The last segment holds the remaining account metadata and leaves
+the extracted fields empty. Loading rejects duplicate payloads there.
+
+- `user_sync` stores the v1 song window, sealed batches and remaining account
+  metadata, including previous names.
+- `stats_v2` stores confirmed events, drafts, an array containing sealed
+  batches, accepted batches awaiting pull and isolated batches, then remaining
+  metadata. Private room, previous room and backup state stay in `state`.
+
+Drafts are arrays of pages of at most 64 rows per account. Each event's ID
+is the key. Append new IDs to the tail regardless of their sort order.
+Removing a row leaves the other pages in place. Empty pages disappear except
+for the first, which carries the opening bracket. If the number of pages
+would exceed twice the minimum for the remaining rows, repack in ID order
+on that save. Zero rows use one empty page. Opening and repairing a checkpoint
+preserve the published page order, including gaps left by deletions.
+
+Changing a name or adding a draft does not shift the song window of another
+account. The in-memory index refers only to the last published generation.
+Every save checks regular-file type, size and modification time, and reads
+one of 16 stable groups in full. The writer sets the modification time before
+syncing each temporary piece. It rewinds the same handle, compares all bytes
+and the digest, and records the size and actual filesystem timestamp. After
+close it checks identity and attributes before renaming. A changed identity
+aborts publication. A changed timestamp or size requires another complete
+read and increments `pending_stamp_rechecks`. New pieces need no second read
+after rename. Repairs are also verified at their final path.
+Windows denies write and delete sharing while the temporary handle is open.
+Unix checks the device and inode without mandatory sharing restrictions.
+There is still a race between checking the path and renaming it. Startup,
+upgrade, offline backup, history export and clean shutdown verify all pieces.
+A same-size edit with a preserved timestamp or within one filesystem clock
+tick (including coarse Linux and Android filesystems) can escape detection
+until the next sweep or full check.
+
+Any anomaly triggers a full comparison against the last committed state.
+Keep up to eight damaged copies for diagnosis when possible. Write correct
+bytes to a sibling temporary file, sync and verify them, atomically replace
+the damaged file, then verify all repairs before publishing the manifest.
+Changed bytes receive a new digest. Sharing conflicts get bounded retries
+and leave the mutation uncommitted on failure. Without prior damage, a kill
+leaves the old or new checkpoint readable. During repair, completed replacements
+survive but any remaining damage may still prevent startup. Restore a verified
+backup in that case. Startup discards temporary files and never treats
+corruption as an empty library.
+A copied directory and an ordinary cold start both disable account sharing
+and clear the owner of an unfinished play before login.
+
+### Rolling back schema 5
+
+Older Hosts reject schema 5 and leave it alone. To go back, stop the Host and
+copy the entire upgraded data directory to a safe place first. Then copy the
+pieces from `host-records/` of the newest directory in `upgrade-backups/` into
+the `host-records/` of the data directory, and after that its `host-state.json`
+over the current one. Pieces have the digest of their content as their name, so
+none of them replaces a different one. Do not run a Host inside the copy.
+Without a copy, after 30 days, there is no way back to schema 4. Changes after
+the upgrade stay in the directory that was set aside, and the two histories are
+never merged automatically.
 
 ## Requests and queue
 

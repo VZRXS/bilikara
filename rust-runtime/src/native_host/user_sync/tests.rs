@@ -1,6 +1,8 @@
 use super::*;
 use crate::app_state::{execute_app_state, initialize_native_host};
 use std::path::Path;
+mod erase_wait;
+mod new_names;
 
 #[test]
 fn deletion_evidence_requires_a_complete_unambiguous_id_list() {
@@ -73,6 +75,377 @@ fn extract_uid_across_login_entries_and_pause_conflicts() {
 }
 
 #[test]
+fn history_only_successful_restore_and_upload_each_advance_summary_as_of() {
+    use crate::app_state::{AppStateRequest, AppStateSeed, native_session::GLOBAL_APP_TEST_LOCK};
+    use crate::native_host::{stats::scoped, transport_concurrency_tests::http_context};
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+
+    // Exercise both real delivery commits separately. The synthetic node has
+    // no credentials, external routes or background sync trigger.
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Router::new()
+        .route("/v1/users/42", get(|| async { Json(Rows::default()) }))
+        .route(
+            "/v1/users/42/merge",
+            post(|| async { Json(json!({"ok":true})) }),
+        );
+    rt.spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let context = http_context(addr.port(), Arc::new(|_| None));
+    let id = Identity {
+        token: "test-host".into(),
+        client: "history".into(),
+        loopback: true,
+    };
+    let mut seed: AppStateSeed = serde_json::from_value(json!({
+        "session_started_at":1,"updated_at":1,"session_played_file":"test.json"
+    }))
+    .unwrap();
+    seed.user_sync.root = format!("http://{addr}");
+    seed.user_sync.login(Some("42".into()), "ready");
+    seed.user_sync.account_mut().unwrap().needs_pull = true;
+    seed.user_sync.note_history_sync(1000);
+    let g = seed.user_sync.generation;
+    let mut fixture = AppState::default();
+    fixture
+        .native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: Box::new(seed),
+        })
+        .unwrap();
+    fixture.native().state_epoch = "history".into();
+    fixture.native().host_token = id.token.clone();
+    struct RestoreApp(AppState);
+    impl Drop for RestoreApp {
+        fn drop(&mut self) {
+            let _ = with_app(|app| {
+                std::mem::swap(app, &mut self.0);
+                Ok(())
+            });
+        }
+    }
+    let _restore = RestoreApp(with_app(|app| Ok(std::mem::replace(app, fixture))).unwrap());
+    let as_of = || {
+        let read = with_app(|app| {
+            let access = app.account_history()?.access;
+            scoped::http(
+                app,
+                &id,
+                &format!("scope=account&range=all&access_revision={access}"),
+            )
+        })
+        .unwrap();
+        read.finish(&context).unwrap()["sync"]["as_of"]
+            .as_f64()
+            .unwrap()
+    };
+    assert_eq!(as_of(), 1.);
+    deliver(g, true).unwrap();
+    assert!(as_of() > 1.);
+
+    // Distinct sentinel so even two receipts in the same millisecond are testable.
+    change(g, |s| {
+        let a = s.account_mut().unwrap();
+        a.record(
+            serde_json::from_value(json!({
+                "singers":[{"singer_id":"77000000-0000-4000-8000-000000000001",
+                    "display_name":"Alice","name_updated_at":1,"last_used_at":2}],
+                "songs":[], "sources":[], "favlists":[]
+            }))
+            .unwrap(),
+        );
+        a.seal();
+        s.note_history_sync(2000);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(as_of(), 2.);
+    deliver(g, false).unwrap();
+    assert!(as_of() > 2.);
+    assert!(with_app(|app| Ok(app.sync_store()?.accounts["42"].sealed.is_empty())).unwrap());
+}
+
+/// The v1 half of a deletion in the account statistics, over HTTP.
+#[test]
+fn a_statistics_deletion_removes_every_v1_singer_of_that_name() {
+    use crate::app_state::{AppStateRequest, AppStateSeed, native_session::GLOBAL_APP_TEST_LOCK};
+    use axum::{
+        Json, Router,
+        extract::{Path, State},
+        http::StatusCode,
+        routing::{delete, get, post},
+    };
+    #[derive(Default)]
+    struct Node {
+        rows: Rows,
+        calls: Vec<String>,
+        /// The next deletion fails. True: it was done all the same.
+        fail: Option<bool>,
+    }
+    type Shared = Arc<std::sync::Mutex<Node>>;
+    fn erase(node: &Shared, id: &str) -> StatusCode {
+        let mut n = node.lock().unwrap();
+        n.calls.push(id.into());
+        let fail = n.fail.take();
+        if fail != Some(false) {
+            n.rows
+                .singers
+                .retain(|s| !id.is_empty() && s.singer_id != id);
+        }
+        if fail.is_some() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        }
+    }
+    fn merge(node: &Shared, rows: &Value) -> StatusCode {
+        let mut n = node.lock().unwrap();
+        if n.fail.take().is_some() {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+        for row in rows["singers"].as_array().unwrap() {
+            let old = n.rows.singers.iter_mut();
+            let mut old = old.filter(|s| s.singer_id == row["singer_id"]);
+            *old.next().unwrap() = serde_json::from_value(row.clone()).unwrap();
+        }
+        StatusCode::OK
+    }
+    let _serial = GLOBAL_APP_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let node = Shared::default();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let ok = |status| (status, Json(json!({"ok":true})));
+    let routes =
+        Router::new()
+            .route(
+                "/v1/users/42",
+                get(|State(n): State<Shared>| async move { Json(n.lock().unwrap().rows.clone()) })
+                    .delete(move |State(n): State<Shared>| async move { ok(erase(&n, "")) }),
+            )
+            .route(
+                "/v1/users/42/singers/{id}",
+                delete(
+                    move |State(n): State<Shared>, Path(id): Path<String>| async move {
+                        ok(erase(&n, &id))
+                    },
+                ),
+            )
+            .route(
+                "/v1/users/42/merge",
+                post(
+                    move |State(n): State<Shared>, Json(rows): Json<Value>| async move {
+                        ok(merge(&n, &rows))
+                    },
+                ),
+            )
+            .with_state(node.clone());
+    rt.spawn(async move { axum::serve(listener, routes).await.unwrap() });
+
+    let mut seed: AppStateSeed = serde_json::from_value(json!({
+        "session_started_at":1,"updated_at":1,"session_played_file":"test.json"
+    }))
+    .unwrap();
+    seed.user_sync.root = root.clone();
+    seed.user_sync.login(Some("42".into()), "ready");
+    seed.stats_v2 = Some(Default::default());
+    let g = seed.user_sync.generation;
+    let mut fixture = AppState::default();
+    fixture
+        .native_execute(AppStateRequest::Initialize {
+            schema_version: 1,
+            state: Box::new(seed),
+        })
+        .unwrap();
+    fixture.admit_stats_fixture();
+    struct RestoreApp(AppState);
+    impl Drop for RestoreApp {
+        fn drop(&mut self) {
+            let _ = with_app(|app| {
+                std::mem::swap(app, &mut self.0);
+                Ok(())
+            });
+        }
+    }
+    let _restore = RestoreApp(with_app(|app| Ok(std::mem::replace(app, fixture))).unwrap());
+
+    let id = |n: u32| format!("66000000-0000-4000-8000-{n:012}");
+    let i = stats_v2::cloud::Identity {
+        uid: "42".into(),
+        generation: g,
+        root,
+    };
+    // An accepted deletion in the statistics leaves this behind.
+    let accepted = |name: Option<&str>| {
+        let names = name.map(|n| [n.to_owned()].into());
+        with_app(|app| {
+            app.stats_v2_change("42", g, |a| {
+                a.delivery.legacy = Some(stats_v2::delivery::Legacy::new(names));
+                Ok(())
+            })
+            .map_err(|_| unavailable())
+        })
+        .unwrap();
+    };
+    let left = || {
+        with_app(|app| {
+            let legacy = &app.stats_v2_store().unwrap().accounts["42"].delivery.legacy;
+            Ok(legacy
+                .as_ref()
+                .map(|l| l.ids.clone().unwrap_or_default().len()))
+        })
+        .unwrap()
+    };
+    let people = |names: &[(u32, &str)]| {
+        let rows = names
+            .iter()
+            .map(|(n, name)| json!({"singer_id":id(*n),"display_name":name,"name_updated_at":1,"last_used_at":2}))
+            .collect::<Vec<_>>();
+        let mut n = node.lock().unwrap();
+        n.rows = serde_json::from_value(json!({"singers":rows})).unwrap();
+        n.calls.clear();
+    };
+    let mirror = || {
+        with_app(|app| {
+            let s = app.sync_store()?;
+            assert!(s.pending_target().is_none());
+            let singers = &s.accounts["42"].view.singers;
+            Ok(singers
+                .iter()
+                .map(|s| s.display_name.clone())
+                .collect::<Vec<_>>())
+        })
+        .unwrap()
+    };
+
+    // This Host has never read them. "é" was written in two ways.
+    people(&[(1, "Rene\u{301}"), (2, "Bob"), (3, "Ren\u{e9}")]);
+    accepted(Some("Ren\u{e9}"));
+    for _ in 0..2 {
+        // Refused twice. Nothing is gone, and the list is not read again.
+        node.lock().unwrap().fail = Some(false);
+        assert!(erase_names(&i).is_err());
+        assert_eq!(left(), Some(2));
+    }
+    // Somebody new with that name is not concerned: the list is complete.
+    node.lock().unwrap().rows.singers.push(
+        serde_json::from_value(json!({"singer_id":id(4),"display_name":"Ren\u{e9}",
+            "name_updated_at":1,"last_used_at":2}))
+        .unwrap(),
+    );
+    erase_names(&i).unwrap();
+    assert_eq!(left(), None);
+    let names = |n: &Shared| {
+        let n = n.lock().unwrap();
+        n.rows
+            .singers
+            .iter()
+            .map(|s| s.singer_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&node), [id(2), id(4)]);
+    assert!(!mirror().is_empty());
+
+    // Done on the server, but the reply was lost: not sent a second time.
+    people(&[(1, "Bob"), (2, "Eve")]);
+    accepted(Some("Bob"));
+    node.lock().unwrap().fail = Some(true);
+    assert!(erase_names(&i).is_err());
+    assert_eq!(left(), Some(1));
+    erase_names(&i).unwrap();
+    assert_eq!(left(), None);
+    assert_eq!(node.lock().unwrap().calls, [id(1)]);
+    assert_eq!(mirror(), ["Eve"]);
+
+    // An older deletion of somebody else was done, and its reply was lost. It
+    // says nothing about this one.
+    people(&[(1, "Rob"), (5, "Eve")]);
+    accepted(Some("Rob"));
+    node.lock().unwrap().fail = Some(false);
+    assert!(erase_names(&i).is_err());
+    change(g, |s| {
+        s.account_mut().unwrap().pending_delete = None;
+        Ok(s.begin_delete(&id(5)))
+    })
+    .unwrap();
+    node.lock().unwrap().rows.singers.pop();
+    erase_names(&i).unwrap();
+    assert!(node.lock().unwrap().rows.singers.is_empty());
+    assert_eq!(node.lock().unwrap().calls, [id(1), id(1)]);
+
+    // Nobody has the name in v1.
+    people(&[(2, "Eve")]);
+    accepted(Some("Bob"));
+    erase_names(&i).unwrap();
+    assert_eq!(left(), None);
+    assert!(node.lock().unwrap().calls.is_empty());
+
+    accepted(None);
+    erase_names(&i).unwrap();
+    assert_eq!(left(), None);
+    assert!(node.lock().unwrap().rows.singers.is_empty() && mirror().is_empty());
+    assert_eq!(node.lock().unwrap().calls.last().unwrap(), "");
+
+    // Previous names that followed a rename are sent again after a failure.
+    // From then on a deletion on any Host finds them.
+    people(&[(1, "Bob"), (2, "Eve")]);
+    dispatch(g, "restore").unwrap();
+    let settled = || with_app(|app| Ok(app.sync_store()?.names_settled())).unwrap();
+    assert!(settled());
+    change(g, |s| {
+        s.rename_all("Bob", "Rob", 9);
+        Ok(())
+    })
+    .unwrap();
+    let on_server = || node.lock().unwrap().rows.singers[0].display_name.clone();
+    node.lock().unwrap().fail = Some(false);
+    assert!(deliver(g, false).is_err());
+    assert!(deliver(g, false).is_err(), "the pause of v1 applies");
+    assert_eq!((on_server(), settled()), ("Bob".to_owned(), false));
+    change(g, |s| {
+        s.account_mut().unwrap().network_retry_at = 0;
+        Ok(())
+    })
+    .unwrap();
+    deliver(g, false).unwrap();
+    assert_eq!((on_server(), settled()), ("Rob".to_owned(), true));
+    accepted(Some("Rob"));
+    // The first of the two uploads may still arrive after this deletion.
+    assert!(erase_names(&i).unwrap_err().waits);
+    assert_eq!(left(), Some(1));
+    with_app(|app| {
+        app.sync_runtime()?.end_wait();
+        Ok(())
+    })
+    .unwrap();
+    erase_names(&i).unwrap();
+    assert_eq!(node.lock().unwrap().calls, [id(1)]);
+    assert_eq!(names(&node), [id(2)]);
+    assert_eq!(mirror(), ["Eve"]);
+}
+
+#[test]
 fn disabled_and_unconfigured_block_dispatch_before_http() {
     let mut store = Store::default();
     store.login(Some("42".into()), "pending");
@@ -104,6 +477,9 @@ fn command(mut value: Value) {
     assert!(response.error().is_none(), "{:?}", response.error());
 }
 fn host(directory: &Path) -> NativeHost {
+    fixture_host(directory, false)
+}
+fn fixture_host(directory: &Path, isolated_v5: bool) -> NativeHost {
     std::fs::create_dir_all(directory).unwrap();
     for (name, data) in [
         (
@@ -118,28 +494,27 @@ fn host(directory: &Path) -> NativeHost {
     ] {
         std::fs::write(directory.join(name), data.to_string()).unwrap();
     }
-    open_host(directory)
+    open_host(directory, isolated_v5)
 }
-// A data directory of its own, removed after the Host that uses it.
-struct Home(PathBuf);
-impl Home {
-    fn new() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!("user-sync-test-{}-{n}", std::process::id())))
-    }
-}
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-fn open_host(directory: &Path) -> NativeHost {
+fn open_host(directory: &Path, isolated_v5: bool) -> NativeHost {
     let seed = serde_json::from_value(
         json!({"session_started_at":1,"updated_at":1,"session_played_file":"native.json"}),
     )
     .unwrap();
-    let response = initialize_native_host(directory, seed);
+    let response = if isolated_v5 {
+        // The services of these cases are not on the list and know only v1.
+        service::ONLY_NAMED.store(true, Ordering::Release);
+        with_app(|app| {
+            Ok(app.initialize_mode(
+                directory,
+                seed,
+                crate::native_host_storage::Mode::IsolatedV5,
+            ))
+        })
+        .unwrap()
+    } else {
+        initialize_native_host(directory, seed)
+    };
     assert!(response.error().is_none(), "{:?}", response.error());
     NativeHost::start(directory, Arc::new(|_| None)).unwrap()
 }
@@ -171,14 +546,14 @@ fn login_expiry() {
     let saved = json!({"schema_version":1,"cookie":"SESSDATA=expired; bili_jct=test"}).to_string();
     fs::write(&path, &saved).unwrap();
     // An unclear check leaves the login and the owner of requested songs alone.
-    let h = open_host(&directory);
+    let h = open_host(&directory, false);
     wait(|| api(&h, "/api/user-sync", None)["status"] == "conflict");
     assert_eq!(api(&h, "/api/state", None)["bbdown"]["logged_in"], true);
     let items = with_app(|app| Ok(json!(app.sync_store()?)["items"].clone())).unwrap();
     assert_eq!(items[current.as_str().unwrap()]["uid"], "42");
     drop(h);
     command(json!({"command":"shutdown"}));
-    let h = open_host(&directory);
+    let h = open_host(&directory, false);
     let sync = || api(&h, "/api/user-sync", None);
     let login = || api(&h, "/api/state", None)["bbdown"].clone();
     let start = |force| api(&h, "/api/bbdown/login/start", Some(json!({"force":force})));
@@ -1059,10 +1434,10 @@ fn management_failures() {
 
     // Lost reply. The script has no second DELETE: a complete empty mirror
     // settles a previously confirmed ID. After a restart only when no earlier
-    // upload can arrive.
+    // upload can arrive. Exercise both private storage modes.
     for restart in [false, true] {
-        let home = Home::new();
-        let h = host(&home.0);
+        let fixture = crate::native_host_storage::upgrade::Fixture::new();
+        let h = fixture_host(&fixture.dir(), restart);
         wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
         let state = api(&h, "/api/user-sync", None);
         let body = json!({"action":"delete","generation":state["generation"],"singer_id":id});
@@ -1080,7 +1455,7 @@ fn management_failures() {
         let h = if restart {
             drop(h);
             command(json!({"command":"shutdown"}));
-            let reopened = open_host(&home.0);
+            let reopened = open_host(&fixture.dir(), true);
             wait(held);
             assert!(account().pending_delete.is_some());
             after_the_wait();
@@ -1616,7 +1991,7 @@ fn management_with_the_local_service() {
     }
     drop(h);
     command(json!({"command":"shutdown"}));
-    let h = open_host(&dir);
+    let h = open_host(&dir, false);
     wait(|| api(&h, "/api/user-sync", None)["status"] == "ready");
     // Longer than the first background check of an unsettled deletion.
     std::thread::sleep(Duration::from_secs(3));
@@ -1628,7 +2003,7 @@ fn management_with_the_local_service() {
 
 // When the statistics say the records were last in step with the cloud.
 fn last_synced() -> Option<u64> {
-    with_app(|app| Ok(app.sync_store()?.synced.get("42").copied())).unwrap()
+    with_app(|app| Ok(app.sync_store()?.history_sync.get("42").copied())).unwrap()
 }
 
 fn assert_room_names(host: &NativeHost) {
@@ -1784,8 +2159,8 @@ fn two_hosts_with_local_d1() {
     wait(|| with_app(|app| Ok(app.sync_store()?.accounts["42"].sealed.is_empty())).unwrap());
     drop(a);
     command(json!({"command":"shutdown"}));
-    let second = Home::new();
-    let b = host(&second.0);
+    let second = crate::native_host_storage::upgrade::Fixture::new();
+    let b = host(&second.dir());
     wait(|| api(&b, "/api/user-sync", None)["status"] == "ready");
     let v = api(&b, "/api/user-sync", None);
     assert_eq!(v["view"]["songs"][0]["bvid"], "BV1xx411c7mD");
@@ -1845,10 +2220,27 @@ fn two_hosts_with_local_d1() {
     );
     drop(b);
     command(json!({"command":"shutdown"}));
-    let b = host(&second.0);
+    let b = host(&second.dir());
     assert_eq!(api(&b, "/api/user-sync", None)["status"], "disabled");
     assert_sync_denied(&b);
     drop(b);
+    command(json!({"command":"shutdown"}));
+
+    // An upgraded library with a service that is not on the list. Check the
+    // real GET handler (including authorization and the optional snapshot).
+    let h = fixture_host(&second.dir(), true);
+    with_app(|app| {
+        assert!(app.stats_v2_store().is_some());
+        assert!(!app.stats_enabled());
+        assert!(!app.sync_store()?.root.is_empty());
+        Ok(())
+    })
+    .unwrap();
+    let v = api(&h, "/api/user-sync", None);
+    assert!(v.get("generation").is_some());
+    assert_eq!(v["status"], "disabled");
+    assert!(v.get("stats_v2").is_none());
+    drop(h);
     command(json!({"command":"shutdown"}));
 }
 
@@ -1900,4 +2292,195 @@ fn host_past_names_list_each_written_name_once() {
     let present = summary(&store, &|member| member == "member");
     assert_eq!(shown(&present)[0], ("VZRXS".to_owned(), id(3)));
     assert_eq!(present["view"]["singers"].as_array().unwrap().len(), 4);
+}
+
+/// Stops the Host and opens the library again as the product does.
+fn product_host(directory: &Path) -> NativeHost {
+    crate::app_state::allow_upgrade(service::upgrade_account(directory, false));
+    host(directory)
+}
+
+/// How a library meets the service that it syncs with. Each case has a
+/// process of its own. The test in Node checks what reached the service.
+#[test]
+#[ignore = "requires the local account service of tests/user_sync_e2e.test.mjs"]
+fn account_service() {
+    crate::http_client::TEST_ROOT
+        .set(
+            reqwest::Certificate::from_pem(include_bytes!(
+                "../../../../tests/fixtures/video_service/ca.pem"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    let home = PathBuf::from(std::env::var_os("BILIKARA_TEST_SYNC_HOME").unwrap());
+    let case = std::env::var("BILIKARA_TEST_SERVICE_CASE").unwrap();
+    let library = crate::native_host_storage::upgrade::Fixture::new();
+    let dir = library.dir();
+    let memory = dir.join("stats-service.json");
+    let set = |name: &str, on: bool| {
+        let path = home.join(name);
+        if on {
+            std::fs::write(path, b"").unwrap();
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    };
+    let phase = |name: &str| std::fs::write(home.join("phase"), name).unwrap();
+    let version = || {
+        let bytes = std::fs::read(dir.join("host-state.json")).unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["schema_version"]
+            .as_u64()
+            .unwrap()
+    };
+    let stop = |h: NativeHost| {
+        drop(h);
+        command(json!({"command":"shutdown"}));
+    };
+    let synced = |h: &NativeHost| wait(|| api(h, "/api/user-sync", None)["status"] == "ready");
+    let new_session = |h: &NativeHost| {
+        let choice = json!({"choice":"new"});
+        api(h, "/api/session/startup-choice", Some(choice));
+        wait(|| with_app(|app| Ok(app.sync_store()?.accounts["42"].sealed.is_empty())).unwrap());
+    };
+    let state = |h: &NativeHost| api(h, "/api/state", None);
+    let generation = |h: &NativeHost| api(h, "/api/user-sync", None)["generation"].clone();
+
+    phase("first");
+    match case.as_str() {
+        // At an address that is not on the list, whatever the service declares,
+        // and at one that is on the list while the service declares nothing.
+        "unnamed" | "undeclared" => {
+            service::ONLY_NAMED.store(case == "unnamed", Ordering::Release);
+            let h = product_host(&dir);
+            synced(&h);
+            perform_first_song(&h);
+            stop(h);
+            phase("second");
+            let h = product_host(&dir);
+            synced(&h);
+            new_session(&h);
+            assert!(state(&h)["capabilities"].get("stats_v2").is_none());
+            stop(h);
+            assert!(version() < 5);
+            let mut names: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            std::fs::write(home.join("files"), json!(names).to_string()).unwrap();
+        }
+        "upgraded" => {
+            set("declares", true);
+            let h = product_host(&dir);
+            synced(&h);
+            assert!(memory.is_file());
+            perform_first_song(&h);
+            assert!(state(&h)["capabilities"].get("stats_v2").is_none());
+            stop(h);
+            assert!(version() < 5, "never while a Host is running");
+
+            // The service takes v1 only from here on. The library stays v5.
+            phase("closed");
+            set("declares", false);
+            let h = product_host(&dir);
+            assert_eq!(version(), 5);
+            assert_eq!(state(&h)["startup_warning"], "");
+            synced(&h);
+            new_session(&h);
+            perform_first_song(&h);
+            let sync = state(&h)["user_sync"].clone();
+            assert_eq!(sync["unsent_songs"], 1);
+            assert_ne!(sync["stats_v2_status"], "ready");
+            wait(|| home.join("asked-v2").exists());
+            assert!(memory.is_file(), "no longer looked at");
+            stop(h);
+
+            // At an address that is not on the list nothing of v2 is sent.
+            phase("unlisted");
+            service::ONLY_NAMED.store(true, Ordering::Release);
+            let h = product_host(&dir);
+            synced(&h);
+            new_session(&h);
+            perform_first_song(&h);
+            let now = state(&h);
+            assert_eq!(now["user_sync"]["stats_v2_status"], "unsupported");
+            assert_eq!(now["user_sync"]["unsent_songs"], 2);
+            let history = &now["capabilities"]["account_history"];
+            assert_eq!(history["status"], "unsupported");
+            assert_eq!(history["account"], false);
+            assert!(now["capabilities"].get("stats_v2").is_none());
+            stop(h);
+            assert_eq!(version(), 5);
+
+            phase("back");
+            set("asked-v2", false);
+            service::ONLY_NAMED.store(false, Ordering::Release);
+            let h = product_host(&dir);
+            synced(&h);
+            new_session(&h);
+            wait(|| home.join("asked-v2").exists());
+            assert_eq!(state(&h)["user_sync"]["unsent_songs"], 2);
+            let switch = |on: bool| {
+                let body = json!({"action":"toggle","enabled":on,"generation":generation(&h)});
+                let reply = h
+                    .json_client()
+                    .execute(NativeJsonRequest {
+                        method: "POST".into(),
+                        path: "/api/user-sync".into(),
+                        client_id: "sync-e2e".into(),
+                        body: Some(body),
+                    })
+                    .unwrap();
+                assert_eq!(reply.status, 200, "{}", reply.body);
+            };
+            switch(false);
+            assert!(state(&h)["user_sync"].get("unsent_songs").is_none());
+            switch(true);
+            assert_eq!(state(&h)["user_sync"]["unsent_songs"], 0);
+            stop(h);
+        }
+        "withdrawn" => {
+            set("declares", true);
+            let h = product_host(&dir);
+            synced(&h);
+            let g = generation(&h).as_u64().unwrap();
+            assert!(memory.is_file());
+            // A read that failed says nothing.
+            set("down", true);
+            assert!(deliver(g, true).is_err());
+            assert!(memory.is_file());
+            set("down", false);
+            set("declares", false);
+            // Neither does a reply that cannot be read.
+            // The failure above has to end its pause first.
+            set("garbled", true);
+            wait(|| {
+                assert!(deliver(g, true).is_err());
+                home.join("garbled-sent").exists()
+            });
+            assert!(memory.is_file());
+            set("garbled", false);
+            wait(|| deliver(g, true).is_ok());
+            assert!(!memory.exists());
+            stop(h);
+            phase("second");
+            let h = product_host(&dir);
+            synced(&h);
+            assert!(version() < 5);
+            set("declares", true);
+            let g = generation(&h).as_u64().unwrap();
+            deliver(g, true).unwrap();
+            assert!(memory.is_file());
+            stop(h);
+            // The start itself asks nobody.
+            phase("offline");
+            set("down", true);
+            let h = product_host(&dir);
+            assert_eq!(version(), 5);
+            assert!(state(&h)["capabilities"].get("stats_v2").is_some());
+            stop(h);
+        }
+        other => panic!("{other}"),
+    }
 }

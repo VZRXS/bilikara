@@ -226,6 +226,7 @@ test('CI shared selection retains every public suite test exactly once, includin
   assert.ok(!fast.files.includes('tests/native_desktop_media.test.mjs'));
   assert.ok(fast.files.includes('tests/ios_playback_browser.test.mjs'));
   for (const selection of [fast, plan]) {
+    assert.equal(selection.entries.filter(file => file === 'tests/account_stats_v2_contract.test.mjs').length, 1);
     assert.equal(selection.entries.filter(file => file === 'tests/user_sync_browser.test.mjs').length, 1);
     assert.equal(selection.files.filter(file => file === 'tests/user_sync_frontend.test.mjs').length, 1);
     assert.equal(selection.entries.filter(file => file === 'tests/mobile_idle_qr_browser.test.mjs').length, 1);

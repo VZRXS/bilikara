@@ -4,6 +4,7 @@
 use super::{
     AssetSource, NativeHost,
     startup::{Failure, Progress, Stage},
+    user_sync,
 };
 use crate::{
     AppStateRequest, AppStateSeed, PlayerSettingsSeed,
@@ -54,9 +55,11 @@ pub fn start_diagnosed(directory: &Path, assets: AssetSource) -> Result<NativeHo
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Failure::new(Stage::Clock, None, "host_startup_failed"))?
         .as_secs_f64();
+    crate::app_state::allow_upgrade(user_sync::service::upgrade_account(directory, false));
     let response = initialize_native_host_for_startup(
         directory,
         AppStateSeed {
+            stats_v2: None,
             user_sync: Default::default(),
             last_playback_generation: 0,
             queue_departures: Vec::new(),

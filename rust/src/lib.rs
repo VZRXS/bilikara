@@ -1,3 +1,4 @@
+pub mod account_stats;
 pub mod announcement_policy;
 mod archive;
 mod asset_selection;

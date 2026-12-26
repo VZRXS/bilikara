@@ -1,0 +1,103 @@
+{
+  "schema": 2,
+  "checkpoint": {
+    "schema_version": 5, "format": 1, "extra_record": "stats_v2", "record_count": 9,
+    "write_from": "complete_client_release", "backup_before_upgrade": true, "rollback": "restore_backup"
+  },
+  "uid": {
+    "header": "X-Bilikara-UID", "ownership_proof": false,
+    "pattern": "^[1-9][0-9]{0,19}$",
+    "valid": ["1", "42", "9007199254740993", "99999999999999999999"],
+    "invalid": [null, 42, "", "0", "042", "+42", "4 2", "４２", "1e3", "42, 43", "100000000000000000000"]
+  },
+  "types": {
+    "uuid": "lowercase canonical UUIDv4",
+    "rev": "decimal string 0..9223372036854775807, no leading zeroes",
+    "ms": "positive safe integer UTC Unix milliseconds",
+    "sec": "finite UTC Unix seconds, fractional permitted",
+    "count": "nonnegative safe integer",
+    "name": "NFC, trimmed, 1..24 Unicode scalars, existing Host name validation",
+    "handle": "nonempty opaque string scoped to the current access_revision"
+  },
+  "worker": {
+    "limits": {
+      "batch_rows": 100, "pilot_batch_rows": 20, "batch_bytes": 65536,
+      "page_rows": 200, "page_bytes": 131072, "hot_events": 10000, "active_consents_per_uid": 240,
+      "profiles_per_uid": 200, "daily_rows": 90, "max_future_ms": 86400000,
+      "event_time": "started_ms <= ended_ms <= now_ms + max_future_ms"
+    },
+    "merge": {
+      "schema": 2, "batch_id": "uuid", "epoch": "rev", "profiles": "profile[]", "consents": "consent[]",
+      "events": "event[]", "favlists": [], "sources": []
+    },
+    "profile": { "singer_id": "uuid", "display_name": "name", "expected_profile_rev": "rev", "last_used_ms": "ms" },
+    "profile_row": { "singer_id": "uuid", "display_name": "name", "profile_rev": "rev", "last_used_ms": "ms" },
+    "consent": { "consent_id": "uuid = singer_id", "singer_id": "uuid", "consent_rev": "rev", "scope": "account", "policy_version": "v2.2", "granted_ms": "ms" },
+    "event": {
+      "event_id": "uuid", "singer_id": "uuid", "consent_id": "uuid = singer_id", "consent_rev": "rev",
+      "session_id": "uuid", "partial_session": "bool", "bvid": "BV + 10 ASCII alphanumerics",
+      "page": "integer 1..10000", "started_ms": "ms", "ended_ms": "ms",
+      "tzid": "IANA name|null", "end_offset_min": "integer -840..840|null",
+      "qualified": true, "rule": "progress_50_v1", "origin": "native_v2"
+    },
+    "receipt": { "receipt_rev": "rev", "epoch": "rev", "accepted": "uuid[]", "duplicate": "uuid[]", "evicted": "uuid[]" },
+    "receipts": {
+      "committed": { "status": "committed", "receipt_rev": "rev", "epoch": "rev", "request_hash": "lowercase SHA-256 hex" },
+      "unknown": { "status": "unknown" }
+    },
+    "snapshot": { "epoch": "rev", "high": "rev", "section": "profiles|consents|totals|events", "rows": "array", "next": "cursor|null", "coverage": "coverage", "delta_cursor": "cursor?" },
+    "changes": { "epoch": "rev", "high": "rev", "changes": "change[]", "next": "cursor", "done": "bool", "coverage": "coverage", "totals": "total[]?" },
+    "change": { "rev": "rev", "ord": "count", "kind": "profiles|consents|events", "key": "string", "op": "upsert|evict", "value": "row|null" },
+    "total": { "singer_id": "uuid|null", "confirmed_plays": "count" },
+    "coverage": { "cut_ms": "ms|null", "cut_id": "uuid|null" },
+    "daily": { "epoch": "rev", "high": "rev", "rows": "daily_row[]", "next": "cursor|null" },
+    "daily_row": { "day": "count", "n": "count" },
+    "erase": { "kind": "event|profile|consent|account", "key": "string|null", "expected_rev": "rev", "epoch": "rev", "request_id": "uuid", "confirmed_ms": "ms", "sent_ms": "ms" },
+    "erase_response": { "200": "job(done)", "202": "job(running|retrying|blocked)" },
+    "push_response": { "200": "job(done)", "202": "job(running|retrying|blocked)" },
+    "jobs": {
+      "job": { "job_id": "uuid", "status": "running|retrying|blocked|done", "epoch": "rev", "rev": "rev", "removed": "count", "last_error": "unavailable?" },
+      "unreadable_progress": { "job_id": "uuid", "status": "blocked", "last_error": "unavailable" }
+    },
+    "error": { "code": "string", "request_id": "string", "retry_after_s": "count?" },
+    "errors": {
+      "invalid_uid": 400, "invalid_cursor": 400, "invalid_request": 400, "not_found": 404, "stats_target_missing": 404,
+      "epoch_changed": 409, "revision_changed": 409, "event_conflict": 409, "batch_conflict": 409,
+      "consent_revoked": 409, "cursor_expired": 410, "cursor_too_old": 410, "body_too_large": 413,
+      "invalid_event": 422, "batch_size": 422, "profile_capacity": 422, "consent_capacity": 422,
+      "rate_limited": 429, "daily_limit": 429, "unavailable": 503, "storage_full": 507
+    }
+  },
+  "host": {
+    "summary": "/api/stats/summary",
+    "remote_op": "stats.summary.v2",
+    "settings": "/api/user-sync",
+    "share_action": "remote_account_records",
+    "share_setting": "allow_remote_account_records",
+    "initial_share": false,
+    "delivery": {
+      "split_then_drop": ["invalid_event", "consent_revoked", "event_conflict"],
+      "pending_in_current_epoch": ["consent_capacity", "profile_capacity"],
+      "settings": { "pending": "count" }
+    },
+    "v1_only": ["singers", "favlists", "sources"],
+    "v1_new_songs": false,
+    "availability_reasons": ["missing_clock", "no_catalog", "partial", "unavailable"],
+    "capability": { "session": "bool", "account": "bool", "access_revision": "rev", "session_revision":"opaque", "account_revision?":"opaque" },
+    "host_account_optional": { "legacy": {"songs":"count","songs_in_range":"count","capped":"bool"}, "legacy_delete_pending":"true" },
+    "common": {
+      "schema": 2, "scope": "session|account", "range": "all|30d|null", "revision": "rev", "access_revision": "rev",
+      "from": "sec|null", "to": "sec", "generated_at": "sec", "totals": "totals", "top_songs": "array",
+      "top_tags": "array", "tag_coverage": "fraction", "tag_unavailable": "bool",
+      "timezone": "IANA name", "utc_offset_minutes": "integer", "karaoke_king": "array",
+      "night_owl": "object|null", "availability": "metric->reason",
+      "coverage": "coverage"
+    },
+    "totals": { "plays": "count", "distinct_songs": "count", "distinct_singers": "count", "unnamed_plays": "count", "sessions": "count|null", "nights": "count|null" },
+    "coverage": { "trimmed": "bool", "partial_30d": "bool", "partial_since_upgrade": "bool" },
+    "account_only": { "profiles": "[{handle,label}]", "sync": { "as_of": "sec|null", "pending": "count", "offline": "bool" }, "lifetime": { "confirmed_plays": "count" } },
+    "forbidden_keys": ["uid", "event_id", "session_id", "singer_id", "consent_id", "batch_id", "cursor", "draft", "sealed", "bindings", "member_id", "member_name_at_grant", "session_started_ms", "held_count", "held_by_reason"],
+    "errors": { "invalid_stats_query": 400, "stats_forbidden": 403, "access_changed": 409, "stats_upgrade_required": 426, "account_unavailable": 503 }
+  },
+  "clock": { "idle_ms": 60000, "rolling_ms": 2592000000, "min_progress": 0.5, "night_before_minute": 300 }
+}

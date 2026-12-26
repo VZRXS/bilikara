@@ -1,0 +1,54 @@
+{
+  "method": "POST",
+  "path": "/api/stats/song-display",
+  "request": {
+    "access_revision":"71",
+    "account_revision":"9182c9fdedf2e972758135a5315831e5",
+    "range":"all",
+    "bvids":["BV0000000001","BV0000000002"]
+  },
+  "replies": {
+    "cached": {
+      "access_revision":"71",
+      "account_revision":"9182c9fdedf2e972758135a5315831e5",
+      "songs":[
+        {"bvid":"BV0000000001","title":"Song","owner_name":"Uploader","cover_url":"https://i0.hdslb.com/cover.jpg"},
+        {"bvid":"BV0000000002","title":"Another song","owner_name":"","cover_url":""}
+      ],
+      "pending":[],"retry_after_ms":0
+    },
+    "offline": {
+      "access_revision":"71",
+      "account_revision":"9182c9fdedf2e972758135a5315831e5",
+      "songs":[],"pending":["BV0000000001","BV0000000002"],"retry_after_ms":30000
+    },
+    "partial": {
+      "access_revision":"71",
+      "account_revision":"9182c9fdedf2e972758135a5315831e5",
+      "songs":[{"bvid":"BV0000000001","title":"Song","owner_name":"Uploader","cover_url":"https://i0.hdslb.com/cover.jpg"}],
+      "pending":["BV0000000002"],"retry_after_ms":1000
+    },
+    "cooldown": {
+      "access_revision":"71",
+      "account_revision":"9182c9fdedf2e972758135a5315831e5",
+      "songs":[],"pending":["BV0000000001","BV0000000002"],"retry_after_ms":60000
+    },
+    "complete": {
+      "access_revision":"71",
+      "account_revision":"9182c9fdedf2e972758135a5315831e5",
+      "songs":[{"bvid":"BV0000000002","title":"Another song","owner_name":"","cover_url":""}],
+      "pending":[],"retry_after_ms":0
+    },
+    "missing": {
+      "access_revision":"71",
+      "account_revision":"9182c9fdedf2e972758135a5315831e5",
+      "songs":[],"pending":[],"retry_after_ms":0
+    }
+  },
+  "errors": {
+    "remote":{"status":403,"code":"forbidden"},
+    "stale":{"status":409,"code":"access_changed"},
+    "invalid":{"status":400,"code":"invalid_stats_query"},
+    "unavailable":{"status":503,"code":"account_unavailable"}
+  }
+}

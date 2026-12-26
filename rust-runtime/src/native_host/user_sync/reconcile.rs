@@ -70,6 +70,12 @@ fn plan(s: &Store) -> Option<(u64, Duration)> {
     ))
 }
 
+/// How long until the next look at the open deletion.
+pub(super) fn due(s: &Store) -> Option<Duration> {
+    s.pending_target()?;
+    Some(plan(s).map_or(Duration::ZERO, |(_, wait)| wait))
+}
+
 fn current() -> Result<Option<(u64, Duration)>, ApiError> {
     with_app(|app| Ok(plan(app.sync_store()?)))
 }

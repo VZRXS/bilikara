@@ -1,0 +1,84 @@
+{
+  "host": {
+    "state_revision": 1,
+    "capabilities": {
+      "stats_v2": {
+        "session": true,
+        "account": true,
+        "access_revision": "2",
+        "session_revision": "bb57a6d10c17f5decce9281a962cea76",
+        "account_revision": "81b7d7d46bc65ef7036a73977295d3b5"
+      }
+    }
+  },
+  "hostPending": {
+    "state_revision": 3,
+    "capabilities": {
+      "stats_v2": {
+        "session": true,
+        "account": true,
+        "access_revision": "3",
+        "session_revision": "bb57a6d10c17f5decce9281a962cea76",
+        "account_revision": "b6323960ad18425896f2d36781660c08"
+      }
+    }
+  },
+  "sharedPending": {
+    "state_revision": 3,
+    "capabilities": {
+      "stats_v2": {
+        "session": true,
+        "account": true,
+        "access_revision": "3",
+        "session_revision": "bb57a6d10c17f5decce9281a962cea76",
+        "account_revision": "81b7d7d46bc65ef7036a73977295d3b5"
+      }
+    }
+  },
+  "remote": {
+    "state_revision": 1,
+    "capabilities": {
+      "stats_v2": {
+        "session": true,
+        "account": false,
+        "access_revision": "2",
+        "session_revision": "bb57a6d10c17f5decce9281a962cea76"
+      }
+    }
+  },
+  "shared": {
+    "state_revision": 2,
+    "capabilities": {
+      "stats_v2": {
+        "session": true,
+        "account": true,
+        "access_revision": "3",
+        "session_revision": "bb57a6d10c17f5decce9281a962cea76",
+        "account_revision": "81b7d7d46bc65ef7036a73977295d3b5"
+      }
+    }
+  },
+  "pulled": {
+    "state_revision": 3,
+    "capabilities": {
+      "stats_v2": {
+        "session": true,
+        "account": true,
+        "access_revision": "3",
+        "session_revision": "bb57a6d10c17f5decce9281a962cea76",
+        "account_revision": "eb04dea0632537766fcd02962d37eff6"
+      }
+    }
+  },
+  "revoked": {
+    "state_revision": 4,
+    "capabilities": {
+      "stats_v2": {
+        "session": true,
+        "account": false,
+        "access_revision": "4",
+        "session_revision": "bb57a6d10c17f5decce9281a962cea76"
+      }
+    }
+  }
+}

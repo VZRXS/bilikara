@@ -2635,6 +2635,48 @@ fn dedupe_entries(values: &[Value]) -> Vec<Value> {
 type CachedObject = (PathBuf, SystemTime, u64, Map<String, Value>);
 static READ_CACHE: OnceLock<Mutex<VecDeque<CachedObject>>> = OnceLock::new();
 
+/// Visit only resident local library rows. Account statistics must never
+/// reload these files, change the cache LRU or start a library refresh.
+#[cfg(feature = "native-host")]
+pub(crate) fn loaded_songs(paths: &GatchaPaths, visit: impl FnMut(&str, &Value, bool)) {
+    let Some(cache) = READ_CACHE.get() else {
+        return;
+    };
+    let cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    visit_loaded(paths, &cache, visit);
+}
+
+#[cfg(feature = "native-host")]
+fn visit_loaded(
+    paths: &GatchaPaths,
+    cache: &VecDeque<CachedObject>,
+    mut visit: impl FnMut(&str, &Value, bool),
+) {
+    let mut row = |v: &Value| {
+        if let Some(id) = v["bvid"].as_str() {
+            visit(id, v, v.as_object().is_some_and(expired_entry));
+        }
+    };
+    for (key, _, _, map) in cache.iter() {
+        if key == &paths.cache_file {
+            for rows in map
+                .get("uids")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|m| m.values())
+            {
+                for song in rows.as_array().into_iter().flatten() {
+                    row(song);
+                }
+            }
+        } else if key == &paths.favlist_file {
+            for song in array_map(map, "items") {
+                row(song);
+            }
+        }
+    }
+}
+
 fn read_object(path: &Path) -> Option<Map<String, Value>> {
     let metadata = fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?;
@@ -2933,6 +2975,51 @@ mod tests {
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[cfg(feature = "native-host")]
+    #[test]
+    fn song_display_only_visits_resident_personal_sources_for_this_directory() {
+        let root = temp_root("song-display");
+        let paths = paths(&root);
+        let entry = |path: &Path, v: Value| {
+            (
+                path.to_owned(),
+                SystemTime::now(),
+                1,
+                v.as_object().unwrap().clone(),
+            )
+        };
+        let mut cache = VecDeque::from([
+            entry(
+                &paths.cache_file,
+                json!({"uids":{"10":[{"bvid":"BV0000000001"}]}}),
+            ),
+            entry(
+                &paths.favlist_file,
+                json!({"items":[{"bvid":"BV0000000002","title":EXPIRED_VIDEO_TITLE}]}),
+            ),
+            entry(
+                &root.join("another/cache.json"),
+                json!({"uids":{"10":[{"bvid":"BV0000000003"}]}}),
+            ),
+        ]);
+        let rows = |cache: &VecDeque<CachedObject>| {
+            let mut ids = Vec::new();
+            visit_loaded(&paths, cache, |bv, _, expired| {
+                ids.push((bv.to_owned(), expired))
+            });
+            ids
+        };
+        assert_eq!(
+            rows(&cache),
+            [
+                ("BV0000000001".to_owned(), false),
+                ("BV0000000002".to_owned(), true)
+            ]
+        );
+        cache.pop_front();
+        assert_eq!(rows(&cache), [("BV0000000002".to_owned(), true)]);
     }
 
     #[test]

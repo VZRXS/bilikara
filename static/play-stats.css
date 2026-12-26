@@ -165,6 +165,9 @@
 #play-stats .sc--summary, #play-stats .sc--empty { background: var(--settings-group-bg); color: var(--ink); border: 1px solid var(--line); box-shadow: none; }
 #play-stats .sc-deco { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
 #play-stats .sc-deco svg { position: absolute; }
+/* The text of a card may reach every place inside its padding: one star stays,
+   in the corner that the padding keeps free. */
+#play-stats .spark { right: 6px; top: 6px; width: 12px; height: 12px; }
 #play-stats .sc-eb { margin: 0; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--stats-on-poster-muted); }
 #play-stats .sc-when { white-space: nowrap; }
 #play-stats .sc--king .sc-eb { color: var(--stats-on-gold-muted); }
@@ -228,6 +231,12 @@
 #play-stats .tag-bars .pc { text-align: right; font-variant-numeric: tabular-nums; color: var(--stats-on-poster-muted); }
 
 
+/* The sky shares the cell of the clock, where no text can come. */
+#play-stats .night-sky, #play-stats .night-clock { grid-column: 1; grid-row: 2; }
+#play-stats .night-sky { color: #ffe9a8; pointer-events: none; }
+#play-stats .night-sky svg { position: absolute; }
+#play-stats .night-sky .spark { left: var(--x); right: auto; top: var(--y); width: var(--s); height: var(--s); }
+#play-stats .night-moon { right: -14px; top: -6px; width: 72px; height: 72px; opacity: .9; }
 #play-stats .night-clock { justify-self: center; width: 150px; height: 150px; filter: drop-shadow(0 0 24px rgba(255, 233, 168, .35)); }
 #play-stats .night-user { font-size: 34px; line-height: 40px; font-weight: 850; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #play-stats .night-time .n { color: #ffe9a8; }
@@ -245,7 +254,6 @@
 #play-stats .podium .p3 i { height: 52%; }
 
 
-#play-stats .night-moon { right: -30px; top: -30px; width: 170px; height: 170px; opacity: .9; }
 #play-stats .sc--summary .anon { color: var(--muted); font: italic 12px/16px var(--font-sans); }
 #play-stats .sum-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
 #play-stats .sum-tile { border-radius: 12px; padding: 8px 10px; color: var(--stats-on-poster); display: grid; gap: 2px; min-width: 0; align-content: start; }
@@ -279,8 +287,9 @@
   #play-stats .sc--song .sc-inner > .head-block, #play-stats .sc--song .runners, #play-stats .sc--song .chip-few { grid-column: 1 / -1; }
   #play-stats .sc--song .cover-wrap { width: 100%; grid-row: span 3; }
   #play-stats .sc--night .sc-inner { grid-template-columns: minmax(0,1fr) 120px; column-gap: 16px; }
-  #play-stats .sc--night .night-moon { right: 154px; top: -12px; width: 64px; height: 64px; }
-  #play-stats .sc--night .night-clock { grid-column: 2; grid-row: 1 / span 4; width: 120px; height: 120px; align-self: center; }
+  #play-stats .night-sky, #play-stats .night-clock { grid-column: 2; grid-row: 1 / span 4; }
+  #play-stats .night-moon { top: -14px; width: 60px; height: 60px; }
+  #play-stats .sc--night .night-clock { width: 120px; height: 120px; align-self: center; }
   #play-stats .sc--king .sc-inner { grid-template-columns: minmax(0,1fr) minmax(0,1fr); column-gap: 16px; align-items: center; }
   #play-stats .sc--king .sc-inner > .head-block, #play-stats .sc--king .chip-few { grid-column: 1 / -1; }
   #play-stats .sc--king .crown { width: 64px; height: 48px; }
@@ -340,42 +349,49 @@ html.stats-modal-open, html.stats-modal-open body { overflow: hidden; }
 #play-stats .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .stats-header-tools { display:flex; gap:6px; align-items:center; }
 
-/* The Host's account beside its device: scope, period and singer, notes and the
+/* Statistics with more than one scope: scope, period and singer, notes and the
    states without cards. */
-#play-stats .stats-controls {
+#play-stats .stats-controls:not([hidden]) {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 8px; align-items: center; min-width: 0;
 }
 #play-stats .stats-controls > * { min-width: 0; }
 #play-stats :is(.stats-when, .stats-profile-shell):not([hidden]) { display: contents; }
+#play-stats .stats-controls > .seg { grid-auto-columns: minmax(max-content, 1fr); }
 #play-stats .stats-controls .seg button { padding-inline: 4px; overflow: hidden; text-overflow: ellipsis; }
 #play-stats .stats-profile {
   width: 100%; height: 44px; min-height: 44px; margin: 0; padding: 0 36px 0 12px; border: 1px solid var(--line); border-radius: 14px;
-  background-color: var(--input-bg); color: var(--ink); font: inherit; font-size: 16px; font-weight: 400; text-overflow: ellipsis;
+  background-color: var(--input-bg); color: var(--ink); font: inherit; font-size: 16px; font-weight: 400;
+  /* WebKit lets a long name widen the whole sheet otherwise. */
+  overflow: hidden; text-overflow: ellipsis;
 }
 #play-stats .stats-profile:focus-visible {
   outline: var(--field-focus-outline); outline-offset: var(--field-focus-outline-offset); box-shadow: var(--field-focus-shadow);
 }
 /* The line of the period stays while there is none, so that nothing jumps. */
 #play-stats[data-scoped] .stats-sub { min-height: 16px; line-height: 16px; }
+#play-stats[data-scoped] .scope-chip svg { display: none; }
 #play-stats .stats-notes { display: grid; gap: 4px; min-width: 0; }
 #play-stats .stats-notes:empty { display: none; }
-#play-stats .stats-notes .stats-note { margin: 0; overflow-wrap: anywhere; text-wrap: balance; }
+/* A date stays whole: Chinese may break between any two characters. */
+#play-stats .stats-notes .stats-note { margin: 0; overflow-wrap: anywhere; word-break: keep-all; text-wrap: balance; }
 /* What stands instead of the cards begins right below the controls. */
 #play-stats .stats-state { display: grid; align-content: start; justify-items: start; gap: 12px; padding: 8px 0; }
 #play-stats .stats-skeleton.stats-state { padding: 16px; }
 #play-stats .stats-state p { margin: 0; text-wrap: balance; font-size: 14px; line-height: 20px; color: var(--muted); }
 :root #play-stats .sum-stats b.none { font-size: 14px; line-height: 24px; font-weight: 700; color: var(--muted); }
+#play-stats .sum-stats[data-metrics="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 /* On a phone the controls take height from the posters: the scope in one row,
    the period and the singer in another, whether or not there are singers. The help behind the title says what the
    desktop writes under the controls, and the first card names the period. */
-#play-stats.phone-mode[data-scoped] .stats-meta { display: none; }
+#play-stats.phone-mode[data-choice] .stats-meta { display: none; }
 #play-stats.phone-mode[data-scoped] .stats-head { gap: 8px; padding-bottom: 0; }
 #play-stats.phone-mode[data-scoped] .stats-controls { grid-template-columns: minmax(0, 1fr); margin-top: 4px; }
 #play-stats.phone-mode[data-scoped] .stats-state { margin-top: 12px; }
 #play-stats.phone-mode[data-scoped] .stats-when:not([hidden]) { display: flex; align-items: center; gap: 8px; }
 #play-stats.phone-mode[data-scoped] .stats-when > .seg { flex: 1 1 auto; grid-auto-columns: auto; min-width: 0; }
-/* A pill of 34px in a target of 44px. It gives way so that the period stays whole. */
-#play-stats.phone-mode[data-scoped] .stats-profile-shell:not([hidden]) { position: relative; display: block; flex: 0 9999 auto; min-width: 64px; }
+/* A pill of 34px in a target of 44px. It grows into the room the period leaves: shrinking both
+   would take a fraction of a pixel, and with it the last letters, from the period. */
+#play-stats.phone-mode[data-scoped] .stats-profile-shell:not([hidden]) { position: relative; display: block; flex: 9999 1 0; min-width: 64px; max-width: max-content; }
 #play-stats.phone-mode[data-scoped] .stats-profile-shell::before {
   content: ""; position: absolute; inset: 5px 0; border: 1px solid var(--line); border-radius: 999px; background: var(--input-bg);
 }
@@ -392,9 +408,9 @@ html.stats-modal-open, html.stats-modal-open body { overflow: hidden; }
    is centred only while it fits. */
 #play-stats.phone-mode[data-scoped] { grid-template-rows: auto minmax(304px, 1fr); overflow-y: auto; }
 #play-stats.phone-mode[data-scoped] .sc-inner { grid-auto-rows: max-content; }
-#play-stats.phone-mode[data-scoped] :is(.sc--intro, .sc--empty) .sc-inner { align-content: safe center !important; }
+#play-stats.phone-mode[data-scoped] :is(.sc--intro, .sc--empty) .sc-inner:not(.is-middle) { align-content: safe center !important; }
 @media (max-width: 359px) {
-  #play-stats.phone-mode[data-scoped] .stats-when > .seg button { font-size: var(--text-help); }
+  #play-stats.phone-mode[data-scoped] .stats-controls .seg button { font-size: var(--text-help); }
 }
 /* The room the second row takes comes from between the parts of a card. */
 @media (max-height: 800px) {
@@ -409,3 +425,24 @@ html.stats-modal-open, html.stats-modal-open body { overflow: hidden; }
   #play-stats.phone-mode[data-scoped] .sum-stats b { line-height: 24px; }
   #play-stats.phone-mode[data-scoped] :is(.sum-stats span, .sum-tile .m) { line-height: 16px; }
 }
+/* Cards of capabilities.stats_v2 alone. */
+/* Auto margins centre a card only while there is room; a taller one starts at
+   its heading, which centred content would push out of reach. */
+#play-stats[data-scoped] .sc .sc-inner.is-middle { grid-auto-rows: auto; align-content: stretch; min-height: 100%; }
+#play-stats .is-middle > div { display: grid; gap: inherit; justify-items: inherit; margin-top: auto; margin-bottom: auto; min-width: 0; }
+#play-stats .is-middle > div > * { position: relative; min-width: 0; }
+#play-stats :is(.sc--intro, .sc--summary) .anon { font: italic 12px/16px var(--font-sans); }
+#play-stats .sc--board { background: var(--settings-group-bg); color: var(--ink); border: 1px solid var(--line); box-shadow: none; }
+#play-stats .sc--board .sc-eb { color: var(--accent-text); }
+#play-stats .board { display: grid; gap: 2px; min-width: 0; }
+#play-stats .board-h { margin: 0; font-size: 14px; line-height: 20px; font-weight: 700; color: var(--muted); }
+#play-stats .board-list { display: grid; margin: 0; padding: 0; list-style: none; }
+#play-stats .board-list li {
+  display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; column-gap: 8px; row-gap: 2px; align-items: center; min-width: 0;
+  padding: 8px 0; font-size: 14px; line-height: 20px;
+}
+#play-stats .board-list li + li { border-top: 1px solid var(--line); }
+#play-stats .board-list .k { font-weight: 700; }
+#play-stats .board-list .tt { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#play-stats .board-list .c { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+#play-stats .board-list .m { grid-column: 2 / -1; font-size: 12px; line-height: 16px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

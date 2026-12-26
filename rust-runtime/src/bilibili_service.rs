@@ -603,7 +603,10 @@ fn http_status_error(status_code: u16) -> BilibiliServiceError {
     service_error(kind, message, Some(status_code))
 }
 
-fn ensure_api_success(payload: &Value, fallback: &str) -> Result<(), BilibiliServiceError> {
+pub(crate) fn ensure_api_success(
+    payload: &Value,
+    fallback: &str,
+) -> Result<(), BilibiliServiceError> {
     let code = payload.get("code").and_then(Value::as_i64).unwrap_or(0);
     if code == 0 {
         return Ok(());

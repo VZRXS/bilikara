@@ -1,6 +1,6 @@
 //! Restart policy belongs to AppState, not to a Tauri or Python adapter.
 use super::*;
-use crate::native_host_storage::{NativeHostStorage, NativeStorageError};
+use crate::native_host_storage::{Mode, NativeHostStorage, NativeStorageError};
 
 fn restart_item(item: &mut PlaylistItem) {
     item.item_incarnation_id.clear();
@@ -32,6 +32,9 @@ fn restart_seed(seed: &mut AppStateSeed) {
 /// constructing another AppState or trusting saved media paths.
 #[cfg(feature = "native-host")]
 pub(crate) fn prepare_import(mut seed: AppStateSeed) -> Result<AppStateSeed, String> {
+    if let Some(stats) = &mut seed.stats_v2 {
+        stats.reset_sharing();
+    }
     seed.playback_mode = default_playback_mode();
     let mut seen = HashSet::new();
     seed.session_users = seed
@@ -59,6 +62,7 @@ pub(crate) fn prepare_import(mut seed: AppStateSeed) -> Result<AppStateSeed, Str
 impl AppStateData {
     pub(super) fn native_checkpoint(&self) -> AppStateSeed {
         let mut seed = AppStateSeed {
+            stats_v2: self.stats_v2.clone(),
             user_sync: self.user_sync.checkpoint(),
             last_playback_generation: self.playback_generation,
             queue_departures: self.queue_departures.clone(),
@@ -103,6 +107,13 @@ impl AppStateData {
 }
 
 impl AppState {
+    #[cfg(feature = "native-host")]
+    pub(crate) fn verify_export_checkpoint(&mut self) -> Result<(), NativeStorageError> {
+        if let Some(storage) = &mut self.native_storage {
+            storage.verify_all()?;
+        }
+        Ok(())
+    }
     #[cfg(feature = "native-host")]
     pub(crate) fn initialize_native_startup(
         &mut self,
@@ -166,6 +177,45 @@ impl AppState {
         directory: &Path,
         initial: AppStateSeed,
     ) -> AppStateResponse {
+        #[cfg(feature = "native-host")]
+        if let Some(account) = self.upgrade_account.take() {
+            return self.initialize_mode(directory, initial, Mode::Upgrade(Some(&account)));
+        }
+        self.initialize_mode(directory, initial, Mode::Stored)
+    }
+
+    #[cfg(feature = "native-host")]
+    pub(crate) fn storage_directory(&self) -> Option<&Path> {
+        Some(self.native_storage.as_ref()?.directory())
+    }
+
+    /// The upgrade that this start gave up, in the words for the user.
+    #[cfg(feature = "native-host")]
+    pub(crate) fn upgrade_notice(&self) -> Option<&'static str> {
+        use crate::native_host_storage::upgrade::Reason;
+        let reason = self.native_storage.as_ref()?.upgrade_failure()?;
+        Some(match reason {
+            Reason::StorageFull => {
+                "K 歌统计这次没有升级成功（磁盘空间不足），已照旧使用原来的格式，记录没有改动，下次启动会再试"
+            }
+            Reason::PermissionDenied => {
+                "K 歌统计这次没有升级成功（没有写入权限），已照旧使用原来的格式，记录没有改动，下次启动会再试"
+            }
+            Reason::Busy => {
+                "K 歌统计这次没有升级成功（文件被其他程序占用），已照旧使用原来的格式，记录没有改动，下次启动会再试"
+            }
+            Reason::Other => {
+                "K 歌统计这次没有升级成功，已照旧使用原来的格式，记录没有改动，下次启动会再试"
+            }
+        })
+    }
+
+    pub(crate) fn initialize_mode(
+        &mut self,
+        directory: &Path,
+        initial: AppStateSeed,
+        mode: Mode,
+    ) -> AppStateResponse {
         if self.data.is_some() {
             return if self
                 .native_storage
@@ -184,7 +234,7 @@ impl AppState {
         }
         #[cfg(feature = "native-host")]
         let opened_at = std::time::Instant::now();
-        let (storage, loaded) = match NativeHostStorage::open(directory) {
+        let (storage, loaded) = match NativeHostStorage::open_mode(directory, mode) {
             Ok(value) => value,
             Err(error) => return storage_error_response(error),
         };
@@ -195,11 +245,24 @@ impl AppState {
                 || !seed.session_played.is_empty()
                 || !seed.session_history.is_empty()
         });
+        #[cfg(test)]
+        let upgrading = loaded.as_ref().is_some_and(|s| s.stats_v2.is_none());
+        #[cfg(not(test))]
+        let upgrading = false;
         let mut seed = loaded.unwrap_or(initial);
         // Validate before normalization. A malformed saved file is not a new
         // installation, and must never be overwritten by an empty default seed.
         if let Err(error) = validate_seed(&seed) {
             return execute_error_response(error);
+        }
+        #[cfg(test)]
+        if matches!(mode, Mode::IsolatedV5) {
+            seed.stats_v2.get_or_insert_default();
+        }
+        if let Some(stats) = &mut seed.stats_v2 {
+            stats.reset_sharing();
+            stats.initialize(upgrading);
+            seed.user_sync.items.clear();
         }
         restart_seed(&mut seed);
         #[cfg(feature = "native-host")]

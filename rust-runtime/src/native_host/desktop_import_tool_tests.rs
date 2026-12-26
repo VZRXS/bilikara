@@ -1,4 +1,6 @@
 use super::*;
+#[path = "desktop_import_tool_tests/stats_history.rs"]
+mod stats_history;
 use crate::native_host_storage::NativeHostStorage;
 use std::{
     cell::{Cell, RefCell},
@@ -577,6 +579,25 @@ fn verified_empty_preview_marker_is_compatible_but_cannot_hide_unknown_records()
 }
 
 #[test]
+fn a_library_without_its_checkpoint_after_a_cut_off_upgrade_is_not_converted_or_replaced() {
+    let f = Fixture::new();
+    let source = f.source();
+    f.populate(&source);
+    // Old records that were converted long ago can still lie beside it.
+    let target = f.target();
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("player_state.json"), b"{}").unwrap();
+    assert_eq!(format(&target).unwrap(), Format::Legacy);
+    fs::write(target.join("host-state.upgrade"), b"pre-stats").unwrap();
+    assert_eq!(format(&target).unwrap(), Format::Native);
+    let before = data_tree(&target, None, true).unwrap();
+    for selected in [&source, &target] {
+        assert!(install(Some(selected), &target).is_err());
+    }
+    assert_eq!(data_tree(&target, None, true).unwrap(), before);
+}
+
+#[test]
 fn explicit_native_replacement_preserves_complete_backup_and_rejects_active_or_corrupt_storage() {
     let f = Fixture::new();
     let source = f.source();
@@ -848,6 +869,7 @@ fn native_source_is_copied_without_conversion_and_cleanup_keeps_complete_backups
         )
         .unwrap();
         fs::write(native.join("extra-private-state"), b"complete data copy").unwrap();
+        fs::write(native.join("cache/.stats-song-display.json"), b"{}").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -1204,6 +1204,7 @@
               </div>
               <div class="settings-section-card settings-form-card">
                 <p class="settings-supporting-text" id="user-sync-privacy" data-i18n="userSync.privacy"></p>
+                <p class="settings-supporting-text" id="user-sync-everyone" data-i18n="userSync.everyone" hidden></p>
                 <div class="user-sync-tools" id="user-sync-actions" hidden>
                   <button type="button" id="user-sync-toggle" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button"></span></button>
                   <button type="button" id="user-sync-restore" hidden><span class="toolbar-button settings-tool-button cache-retry-current-button" data-i18n="userSync.restore">从云端恢复</span></button>
@@ -1214,6 +1215,21 @@
                   <input id="remote-names-toggle" type="checkbox" role="switch" />
                   <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
                 </label>
+                <div id="account-share-setting" class="settings-switch-row" hidden>
+                  <div class="settings-switch-name cache-contextual-info-region">
+                    <span id="account-share-label" data-i18n="stats.v2.share">允许 Remote 查看账号统计</span>
+                    <span class="cache-advanced-info">
+                      <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="account-share-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                      <span class="cache-advanced-tooltip" id="account-share-help" role="tooltip" data-i18n="stats.v2.shareHelp"></span>
+                    </span>
+                  </div>
+                  <label class="cache-preview-field" for="account-share-toggle">
+                    <input type="checkbox" role="switch" id="account-share-toggle" aria-labelledby="account-share-label" aria-describedby="account-share-help" switch />
+                    <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                  </label>
+                </div>
+                <p class="settings-supporting-text" id="user-sync-paused" role="status" hidden></p>
+                <p class="settings-supporting-text is-error" id="user-sync-rejected" role="status" hidden></p>
                 <p class="settings-supporting-text is-error" id="user-sync-message" role="status"></p>
               </div>
             </section>
@@ -2505,7 +2521,10 @@
       <option value="favlists" data-i18n="userSync.favlists">收藏夹</option>
       <option value="sources" data-i18n="userSync.sources">来源</option>
     </select>
-    <p id="user-sync-limit" data-i18n="userSync.capacity" hidden></p>
+    <p id="user-sync-limit" hidden></p>
+    <p id="user-sync-waiting" class="user-sync-absent" role="status" hidden></p>
+    <p id="user-sync-list-paused" class="user-sync-absent" role="status" hidden></p>
+    <p id="user-sync-standing" role="status" hidden></p>
     <p id="user-sync-songs-note" data-i18n="userSync.songsNote" hidden></p>
     <div id="user-sync-list"></div><div id="user-sync-pager" hidden>
       <button id="user-sync-prev" type="button" class="toolbar-button" data-i18n="userSync.prev">上一页</button>

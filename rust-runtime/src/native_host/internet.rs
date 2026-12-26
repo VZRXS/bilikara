@@ -15,6 +15,9 @@ fn public_state(app: &mut AppState) -> Result<Value, ApiError> {
         state["capabilities"]["past_names"] = marker.clone();
     }
     state["capabilities"]["stats"] = snapshot["capabilities"]["stats"].clone();
+    if let Some(capability) = snapshot["capabilities"].get("stats_v2") {
+        state["capabilities"]["stats_v2"] = capability.clone();
+    }
     state["capabilities"]["ktv_assistance"] = json!(true);
     state["capabilities"]["ktv_page_presence"] = json!(true);
     state["song_ratings"] = snapshot["song_ratings"].clone();
@@ -114,7 +117,7 @@ pub(super) fn route(
                 .filter(|value| !value.is_empty() && value.len() <= 65536)
                 .ok_or_else(|| ApiError::invalid("Remote 消息长度无效"))?
                 .to_owned();
-            let (reply, rating) = with_app(|app| {
+            let (reply, rating, summary) = with_app(|app| {
                 app.native_authorize(identity, true)?;
                 if context.stop.load(Ordering::Acquire) {
                     return Err(ApiError::new(503, "stopped", "Host 已停止"));
@@ -190,8 +193,28 @@ pub(super) fn route(
                 } else {
                     None
                 };
-                Ok((reply, rating))
+                // Freeze the peer binding in the same critical section that
+                // admitted its epoch, sequence, profile and typed request.
+                if reply["_host_effect"]["kind"] == "stats_summary" && app.stats_enabled() {
+                    return Err(stats::upgrade_required());
+                }
+                let summary = if reply["_host_effect"]["kind"] == "stats_summary_v2" {
+                    let effect = reply
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("_host_effect")
+                        .unwrap();
+                    Some(stats::scoped::peer(app, &peer, &effect)?)
+                } else {
+                    None
+                };
+                Ok((reply, rating, summary))
             })?;
+            if let Some(read) = summary {
+                let mut reply = reply;
+                reply["data"] = read.finish(context)?;
+                return Ok(reply);
+            }
             if let Some(submission) = rating {
                 let mut reply = reply;
                 reply["data"] = ratings::submit_reserved(submission)?;
@@ -313,16 +336,7 @@ fn effect(
         }
         "stats_summary" => {
             let mut summary = stats::read(context, &query(&effect, &[("range", "range")]))?;
-            for song in summary["top_songs"].as_array_mut().into_iter().flatten() {
-                song["cover_url"] = json!(asset_url(&song["cover_url"]));
-            }
-            for king in summary["karaoke_king"].as_array_mut().into_iter().flatten() {
-                let song = &mut king["favorite_song"];
-                song["cover_url"] = json!(asset_url(&song["cover_url"]));
-            }
-            if let Some(song) = summary["night_owl"].get_mut("song") {
-                song["cover_url"] = json!(asset_url(&song["cover_url"]));
-            }
+            stats_assets(&mut summary);
             reply["data"] = summary;
             return Ok(reply);
         }
@@ -551,6 +565,24 @@ fn bounded(value: &Value, limit: usize) -> String {
         .filter(|c| !c.is_control())
         .take(limit)
         .collect()
+}
+
+pub(super) fn stats_assets(summary: &mut Value) {
+    let optional = summary["scope"] == "account" && summary["schema"] == 2;
+    let rewrite = |song: &mut Value| {
+        if !optional || song.get("cover_url").is_some() {
+            song["cover_url"] = json!(asset_url(&song["cover_url"]));
+        }
+    };
+    for song in summary["top_songs"].as_array_mut().into_iter().flatten() {
+        rewrite(song);
+    }
+    for king in summary["karaoke_king"].as_array_mut().into_iter().flatten() {
+        rewrite(&mut king["favorite_song"]);
+    }
+    if let Some(song) = summary["night_owl"].get_mut("song") {
+        rewrite(song);
+    }
 }
 
 pub(super) fn asset_url(value: &Value) -> String {

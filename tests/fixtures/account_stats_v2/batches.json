@@ -1,0 +1,161 @@
+{
+  "now_ms": 1793491200000,
+  "uid": "9007199254740993",
+  "other_uid": "9007199254740994",
+  "A": {
+    "schema": 2,
+    "batch_id": "00000000-0000-4000-8000-000000000041",
+    "epoch": "1",
+    "profiles": [
+      {
+        "singer_id": "00000000-0000-4000-8000-000000000011",
+        "display_name": "テスト甲",
+        "expected_profile_rev": "0",
+        "last_used_ms": 1793476800000
+      }
+    ],
+    "consents": [
+      {
+        "consent_id": "00000000-0000-4000-8000-000000000011",
+        "singer_id": "00000000-0000-4000-8000-000000000011",
+        "consent_rev": "1",
+        "scope": "account",
+        "policy_version": "v2.2",
+        "granted_ms": 1790898200000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "00000000-0000-4000-8000-000000000001",
+        "singer_id": "00000000-0000-4000-8000-000000000011",
+        "consent_id": "00000000-0000-4000-8000-000000000011",
+        "consent_rev": "1",
+        "session_id": "00000000-0000-4000-8000-000000000031",
+        "partial_session": false,
+        "bvid": "BV0000000001",
+        "page": 1,
+        "started_ms": 1793476710000,
+        "ended_ms": 1793476740000,
+        "tzid": "Asia/Tokyo",
+        "end_offset_min": 540,
+        "qualified": true,
+        "rule": "progress_50_v1",
+        "origin": "native_v2"
+      },
+      {
+        "event_id": "00000000-0000-4000-8000-000000000002",
+        "singer_id": "00000000-0000-4000-8000-000000000011",
+        "consent_id": "00000000-0000-4000-8000-000000000011",
+        "consent_rev": "1",
+        "session_id": "00000000-0000-4000-8000-000000000031",
+        "partial_session": false,
+        "bvid": "BV0000000001",
+        "page": 2,
+        "started_ms": 1793476770000,
+        "ended_ms": 1793476800000,
+        "tzid": "Asia/Tokyo",
+        "end_offset_min": 540,
+        "qualified": true,
+        "rule": "progress_50_v1",
+        "origin": "native_v2"
+      }
+    ],
+    "favlists": [],
+    "sources": []
+  },
+  "B": {
+    "schema": 2,
+    "batch_id": "00000000-0000-4000-8000-000000000042",
+    "epoch": "1",
+    "profiles": [
+      {
+        "singer_id": "00000000-0000-4000-8000-000000000012",
+        "display_name": "Test B",
+        "expected_profile_rev": "0",
+        "last_used_ms": 1793404800000
+      }
+    ],
+    "consents": [
+      {
+        "consent_id": "00000000-0000-4000-8000-000000000012",
+        "singer_id": "00000000-0000-4000-8000-000000000012",
+        "consent_rev": "1",
+        "scope": "account",
+        "policy_version": "v2.2",
+        "granted_ms": 1790898200000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "00000000-0000-4000-8000-000000000003",
+        "singer_id": "00000000-0000-4000-8000-000000000012",
+        "consent_id": "00000000-0000-4000-8000-000000000012",
+        "consent_rev": "1",
+        "session_id": "00000000-0000-4000-8000-000000000032",
+        "partial_session": false,
+        "bvid": "BV0000000002",
+        "page": 1,
+        "started_ms": 1790899109999,
+        "ended_ms": 1790899139999,
+        "tzid": "Asia/Tokyo",
+        "end_offset_min": 540,
+        "qualified": true,
+        "rule": "progress_50_v1",
+        "origin": "native_v2"
+      },
+      {
+        "event_id": "00000000-0000-4000-8000-000000000004",
+        "singer_id": "00000000-0000-4000-8000-000000000012",
+        "consent_id": "00000000-0000-4000-8000-000000000012",
+        "consent_rev": "1",
+        "session_id": "00000000-0000-4000-8000-000000000032",
+        "partial_session": false,
+        "bvid": "BV0000000003",
+        "page": 1,
+        "started_ms": 1790899170000,
+        "ended_ms": 1790899200000,
+        "tzid": "Asia/Tokyo",
+        "end_offset_min": 540,
+        "qualified": true,
+        "rule": "progress_50_v1",
+        "origin": "native_v2"
+      },
+      {
+        "event_id": "00000000-0000-4000-8000-000000000005",
+        "singer_id": "00000000-0000-4000-8000-000000000012",
+        "consent_id": "00000000-0000-4000-8000-000000000012",
+        "consent_rev": "1",
+        "session_id": "00000000-0000-4000-8000-000000000033",
+        "partial_session": false,
+        "bvid": "BV0000000001",
+        "page": 1,
+        "started_ms": 1792886370000,
+        "ended_ms": 1792886400000,
+        "tzid": "Asia/Tokyo",
+        "end_offset_min": 540,
+        "qualified": true,
+        "rule": "progress_50_v1",
+        "origin": "native_v2"
+      },
+      {
+        "event_id": "00000000-0000-4000-8000-000000000006",
+        "singer_id": "00000000-0000-4000-8000-000000000012",
+        "consent_id": "00000000-0000-4000-8000-000000000012",
+        "consent_rev": "1",
+        "session_id": "00000000-0000-4000-8000-000000000034",
+        "partial_session": false,
+        "bvid": "BV0000000002",
+        "page": 1,
+        "started_ms": 1793404770000,
+        "ended_ms": 1793404800000,
+        "tzid": "Asia/Tokyo",
+        "end_offset_min": 540,
+        "qualified": true,
+        "rule": "progress_50_v1",
+        "origin": "native_v2"
+      }
+    ],
+    "favlists": [],
+    "sources": []
+  }
+}

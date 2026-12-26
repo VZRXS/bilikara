@@ -1,0 +1,111 @@
+{
+  "pilot": [
+    {"profiles":1,"consents":1,"events":18,"min_batches":1},
+    {"profiles":1,"consents":1,"events":19,"min_batches":2}
+  ],
+  "full_window": {
+    "oldest_hot": "00000000-0000-4000-8000-000000000001",
+    "other_hot_rows": 9999,
+    "event_refs": ["B.events[1]","A.events[0]","A.events[1]","B.events[0]"],
+    "receipt": {
+      "accepted": [
+        "00000000-0000-4000-8000-000000000004",
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+      ],
+      "duplicate": ["00000000-0000-4000-8000-000000000001"],
+      "evicted": ["00000000-0000-4000-8000-000000000004","00000000-0000-4000-8000-000000000003"]
+    },
+    "prior_hot_evictions_in_delta": ["00000000-0000-4000-8000-000000000001"],
+    "hot_after": 10000,
+    "lifetime_after": 10003,
+    "new_batch_same_events": {
+      "accepted": [],
+      "duplicate": [
+        "00000000-0000-4000-8000-000000000004",
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+      ],
+      "evicted": []
+    }
+  },
+  "epoch_change": {
+    "epoch_before": "1",
+    "epoch_after": "2",
+    "erase": "A.events[0]",
+    "offline": ["B.events[0]", "B.events[1]", "B.events[2]"],
+    "states": ["draft", "sealed", "awaiting_pull"],
+    "stale_merge": {"status":409,"code":"epoch_changed"},
+    "steps":["stop_delivery","full_snapshot","drop_by_old_singer","drop_awaiting_pull","reseal","merge_names"],
+    "after":["new_batch","new_batch","drop"],
+    "surviving_confirmed":2, "confirmed_after_reseal":4
+  },
+  "same_name": [
+    {"case":"two singers had the name before one was deleted",
+      "cloud":["M","M"],"erase":"profile","sent":true,"action":"drop","accepted":0,"merge_first_accepted":1},
+    {"case":"an older singer takes the name after the deletion",
+      "cloud":["M","X"],"erase":"profile","rename":"M","sent":true,"action":"drop","accepted":0,"merge_first_accepted":1},
+    {"case":"never sent, an older singer has the name",
+      "cloud":["X","M"],"erase":"profile","sent":false,"action":"drop","accepted":0,"merge_first_accepted":1},
+    {"case":"never sent, nobody has the name, a singer was deleted",
+      "cloud":["X"],"erase":"profile","sent":false,"action":"send","accepted":0,"code":"invalid_event"},
+    {"case":"never sent, nobody has the name, one song was deleted",
+      "cloud":["X"],"erase":"event","sent":false,"action":"send","accepted":1}
+  ],
+  "erase_time": [
+    {"case":"deleted at once","clock_off_ms":0,"waited_ms":0,"song_after_confirm_ms":-60000,"accepted":0},
+    {"case":"deleted at once, slow clock","clock_off_ms":-3600000,"waited_ms":0,"song_after_confirm_ms":-60000,"accepted":0},
+    {"case":"deleted at once, fast clock","clock_off_ms":3600000,"waited_ms":0,"song_after_confirm_ms":-60000,"accepted":0},
+    {"case":"waited two weeks, sung before","clock_off_ms":0,"waited_ms":1209600000,"song_after_confirm_ms":-1,"accepted":0},
+    {"case":"waited two weeks, sung after","clock_off_ms":0,"waited_ms":1209600000,"song_after_confirm_ms":0,"accepted":1},
+    {"case":"waited two weeks, slow clock, sung before","clock_off_ms":-3600000,"waited_ms":1209600000,"song_after_confirm_ms":-1,"accepted":0},
+    {"case":"waited two weeks, slow clock, sung after","clock_off_ms":-3600000,"waited_ms":1209600000,"song_after_confirm_ms":0,"accepted":1},
+    {"case":"waited two weeks, fast clock, sung before","clock_off_ms":3600000,"waited_ms":1209600000,"song_after_confirm_ms":-1,"accepted":0},
+    {"case":"waited two weeks, fast clock, sung after","clock_off_ms":3600000,"waited_ms":1209600000,"song_after_confirm_ms":0,"accepted":1}
+  ],
+  "permanent_rejection": [
+    {"case":"one song from before a deletion","code":"invalid_event","events":18,"refused":[4],"accepted":17},
+    {"case":"three apart","code":"invalid_event","events":18,"refused":[0,8,17],"accepted":15},
+    {"case":"every second","code":"invalid_event","events":18,"refused":[0,2,4,6,8,10,12,14,16],"accepted":9},
+    {"case":"all","code":"invalid_event","events":18,"refused":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],"accepted":0},
+    {"case":"committed with a lost ACK, then deleted alone","code":"consent_revoked","events":18,"refused":[7],"accepted":17}
+  ],
+  "service_limits": [
+    {"state":"uploads stopped for today","request":"songs","status":429,"code":"daily_limit","retry_after":"next UTC midnight + 0..600 s"},
+    {"state":"uploads stopped for today","request":"register","status":200},
+    {"state":"uploads stopped for today","request":"erase","status":200},
+    {"state":"uploads stopped for today","request":"push","status":200},
+    {"state":"uploads stopped for today","request":"read","status":200},
+    {"state":"all v2 writes stopped for today","request":"songs","status":429,"code":"daily_limit","retry_after":"next UTC midnight + 0..600 s"},
+    {"state":"all v2 writes stopped for today","request":"register","status":429,"code":"daily_limit","retry_after":"next UTC midnight + 0..600 s"},
+    {"state":"all v2 writes stopped for today","request":"erase","status":429,"code":"daily_limit","retry_after":"next UTC midnight + 0..600 s"},
+    {"state":"all v2 writes stopped for today","request":"push","status":429,"code":"daily_limit","retry_after":"next UTC midnight + 0..600 s"},
+    {"state":"all v2 writes stopped for today","request":"read","status":200},
+    {"state":"storage full","request":"songs","status":507,"code":"storage_full","retry_after":null},
+    {"state":"storage full","request":"register","status":200},
+    {"state":"storage full","request":"erase","status":200},
+    {"state":"storage full","request":"push","status":200},
+    {"state":"storage full","request":"read","status":200}
+  ],
+  "change_pages": {
+    "empty_middle_page": {"limit":2,"touched":["other","singer","singer","singer","singer","singer"],"pages":[
+      {"changes":["other"],"done":false,"totals":false},
+      {"changes":[],"done":false,"totals":false},
+      {"changes":["singer"],"done":true,"totals":true}
+    ]},
+    "read_limit": {"limit":200,"log_rows":[400,4000],"singers":200,"max_rows_read":1450}
+  },
+  "rejected_references": [
+    {"patch":{"sources":[{"source_uid":"321","added_ms":1793491200000}]},"status":400,"code":"invalid_request"},
+    {"patch":{"favlists":[{"media_id":"321","imported_ms":1793491200000}]},"status":400,"code":"invalid_request"}
+  ],
+  "consent_capacity": [
+    {"case":"ninth on one profile","active":8,"new":1,"status":200,"after":9},
+    {"case":"last slot","active":239,"new":1,"status":200,"after":240},
+    {"case":"atomic overflow","active":239,"new":2,"status":422,"code":"consent_capacity","after":239},
+    {"case":"full mixed batch","active":240,"new":1,"existing_events":1,"new_grant_events":1,"status":422,"code":"consent_capacity","after":240,"credited":0,"pending":2,"held_count":0,"held_by_reason":{}},
+    {"case":"existing grant at capacity","active":240,"new":0,"existing_events":1,"status":200,"after":240,"credited":1,"pending":0},
+    {"case":"revoke at capacity","active":240,"revoke":1,"status":200,"after":239}
+  ]
+}

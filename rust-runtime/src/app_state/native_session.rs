@@ -569,6 +569,8 @@ impl DiagnosticSnapshot {
 
 #[derive(Default)]
 pub(crate) struct NativeSession {
+    pub stats: super::stats_v2::schedule::Runtime,
+    pub stats_revisions: super::stats_v2::revisions::Revisions,
     pub pacing: pacing::Controller,
     remote_mode: Option<remote_mode::Lease>,
     remote_mode_ended: Option<remote_mode::Lease>,
@@ -613,8 +615,6 @@ pub(crate) struct NativeSession {
     pub ktv: crate::native_host::purek::assistance::Assistance,
     pub host_token: String,
     pub state_epoch: String,
-    /// Counts changes of the account records that the statistics show.
-    pub(super) account_records: u64,
     pub cookie: String,
     pub login_checks: crate::native_host::login::LoginChecks,
     pub login: RuntimeStatusService,
@@ -677,6 +677,16 @@ impl std::fmt::Debug for NativeSession {
 }
 
 impl NativeSession {
+    pub(super) fn stats_web_report(&self, item: &str, generation: u64) -> Option<&Value> {
+        let claim = self.claim.as_ref()?;
+        self.observation.as_ref().filter(|s| {
+            claim.generation == generation
+                && s["status_sequence"].is_u64()
+                && s["playback_generation"] == generation
+                && s["item_id"] == item
+        })
+    }
+
     pub(crate) fn media_output_projection(
         &self,
         host: bool,
@@ -826,6 +836,7 @@ fn apply_native_action<T>(
 ) -> Result<T, ApiError> {
     let before = state.native_session.revision;
     let result = action(state);
+    state.stats_signal();
     state.revoke_stale_pacing();
     state.review_show();
     if let Some(data) = &state.data {
@@ -1721,6 +1732,14 @@ impl AppState {
                 "allow_remote_names":sync.shared_account().is_some(), "qr_prompt":sync.qr_prompt,
                 "singer_capacity_reached":sync.singer_capacity_reached()});
             sync.project_delete(&mut value["user_sync"]);
+            if self.stats_enabled() {
+                let context = self.stats_context(bilikara_rust::account_stats::Viewer::Host)?;
+                value["user_sync"]["stats_v2_status"] = json!(context.status());
+                value["user_sync"]["erase_rejected"] = json!(context.erase_rejected());
+                context.project_sync(&mut value["user_sync"]);
+            } else {
+                self.project_unsupported(&mut value["user_sync"]);
+            }
             value["network_diagnostics_enabled"] = json!(session.network_diagnostics);
             value["startup_warning"] = json!(session.startup_warning);
         }
@@ -1811,20 +1830,20 @@ impl AppState {
         }
         value["capabilities"] = json!({"native_android_alpha":!session.desktop,"native_android_beta":!session.desktop,"desktop_preview":session.desktop,"backend":"rust","platform":if session.desktop {"desktop"} else {"android"},"native_host":true,"event_heartbeat":true,"local_remote":true,"internet_remote":true,"gatcha":true,"shared_search":true,"desktop_tools":false,"playlist_export":session.remote_export_ready,"app_update":true,"announcements":host,"song_rating":true,"catalog_write":true,"maintenance":true});
         let sync = self.sync_store()?;
-        if sync
-            .shared_account()
-            .is_some_and(|a| !a.view.singers.is_empty())
-        {
+        let names = self.shared_names();
+        if !names.is_empty() {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut marker = DefaultHasher::new();
             sync.generation.hash(&mut marker);
-            for row in self.shared_names() {
+            for row in names {
                 row.hash(&mut marker);
             }
             value["capabilities"]["past_names"] = json!(format!("{:016x}", marker.finish()));
         }
         value["capabilities"]["stats"] = json!(true);
-        if host {
+        if self.stats_enabled() {
+            value["capabilities"]["stats_v2"] = self.stats_capability(host)?;
+        } else if host {
             value["capabilities"]["account_history"] = self.account_history()?.capability();
         }
         value["capabilities"]["ear_monitor"] = json!(snapshot.player_settings.ear_monitor_enabled);
@@ -2282,13 +2301,33 @@ impl AppState {
                 return Ok(json!({"accepted":true,"duplicate":true}));
             }
         }
+        // The claim, item and generation above bind this sample to the Web
+        // player. A receiver retry can outlive the handback by minutes, even
+        // when it was paused and has no local_progress. Only a drained seek
+        // and actual Web playback can advance this performance during retry.
+        let cast = &self.native_session.cast;
+        // The page may autoplay as it becomes visible, before consuming the
+        // queued seek and pause. Keep recording its observation, but don't
+        // start or qualify this performance from that transient position.
+        let returning = self
+            .native_session
+            .stats
+            .background_return
+            .is_some_and(|(g, _)| g == generation);
+        let queued = self.player_controls.head().is_some();
+        let recovering = (cast.resume_status_pending || cast.reconnect.is_some())
+            && ((cast.resume_status_pending && queued)
+                || paused
+                || transition_hold == Some(true)
+                || play_intent == Some(false));
+        let unconfirmed = self.stats_enabled() && ((returning && queued) || recovering);
         self.native_execute(AppStateRequest::ApplyPlayerStatusObservation {
             schema_version: 1,
             expected_playback_generation: generation,
             item_id,
             is_paused: paused,
             current_time,
-            duration,
+            duration: if unconfirmed { 0. } else { duration },
             now,
         })?;
         let timing = crate::native_host::ear_monitor::observation_timing(
@@ -2362,6 +2401,10 @@ impl AppState {
         {
             cast.resume_status_pending = false;
         }
+        // Only a fresh observation after the last command confirms handback.
+        if drained {
+            self.native_session.stats.background_return = None;
+        }
         self.native_session.observation = Some(observation);
         self.native_session.revision += 1;
         Ok(json!({"accepted":true,"duplicate":false}))
@@ -2371,6 +2414,21 @@ impl AppState {
         &mut self,
         operation: u64,
         generation: u64,
+    ) -> Result<(), ApiError> {
+        // Show playback publishes its own per-item source position. The
+        // regular worker passes its dedicated handback clock explicitly.
+        self.native_cast_observation_at(
+            operation,
+            generation,
+            Some(self.native_session.cast.position),
+        )
+    }
+
+    pub(crate) fn native_cast_observation_at(
+        &mut self,
+        operation: u64,
+        generation: u64,
+        handback: Option<f64>,
     ) -> Result<(), ApiError> {
         let received_mono_ms = crate::native_host::host_mono_ms();
         let snapshot = self.native_core_snapshot()?;
@@ -2385,14 +2443,25 @@ impl AppState {
             .ok_or_else(|| ApiError::new(409, "cast_no_media", "No current song"))?;
         let state = &self.native_session.cast;
         let (position, duration, paused) = (state.position, state.duration, state.paused);
+        let (progress, length) = if self.stats_enabled() {
+            if state.stats_active(generation)
+                && let Some(at) = state.handback_position.or(handback)
+            {
+                (at, duration)
+            } else {
+                (0., 0.)
+            }
+        } else {
+            (position, duration)
+        };
         self.native_session.cast.worker_mutation = true;
         let result = self.native_execute(AppStateRequest::ApplyPlayerStatusObservation {
             schema_version: 1,
             expected_playback_generation: generation,
             item_id: item.id.clone(),
             is_paused: paused,
-            current_time: position,
-            duration,
+            current_time: progress,
+            duration: length,
             now: crate::native_host::now(),
         });
         self.native_session.cast.worker_mutation = false;
@@ -2408,6 +2477,7 @@ impl AppState {
             received_mono_ms,
         );
         // Keep the existing handback observation and its sequencing semantics.
+        self.native_session.stats.background_return = None;
         self.native_session.observation = Some(
             json!({"item_id":item.id,"playback_generation":generation,"observed_phase":if paused {"paused"} else {"playing"},"is_paused":paused,"current_time":position,"duration":duration}),
         );
@@ -2723,9 +2793,9 @@ impl AppState {
         },
         "remote_connection":self.native_session.remote_connection_diagnostics,
         "bilibili_login":self.native_session.login_diagnostics,
+        "user_sync_failures":self.native_session.sync_failures,
         "library_refresh":self.native_session.library_diagnostics,
         "ratings":self.native_session.ratings.events,
-        "user_sync_failures":self.native_session.sync_failures,
         "purek":null,
         "cast":null,
         "cast_self_test":null,
@@ -2746,6 +2816,14 @@ impl AppState {
         // process); absent when this AppState has no native data directory.
         if let Some(report) = self.cast_session_ends_report() {
             events["cast_session_ends"] = report.value();
+        }
+        if let Some(health) = self.native_storage.as_ref().and_then(|s| s.health()) {
+            events["checkpoint_storage"] = health;
+        }
+        if let Some(stats) = self.stats_v2_store() {
+            // Songs that could not be kept. No identifier belongs here.
+            let dropped = stats.accounts.values().map(|a| a.delivery.dropped);
+            events["stats_v2"] = json!({"dropped":dropped.fold(0, u64::saturating_add)});
         }
         DiagnosticSnapshot {
             events,

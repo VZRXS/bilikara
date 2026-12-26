@@ -374,6 +374,46 @@ mod tests {
         assert!(!serialized.contains("cookie"));
     }
     #[test]
+    fn stats_native_json_preserves_scope_filter_and_access_errors() {
+        for (path, body) in [
+            ("/api/stats/summary?scope=session", None),
+            (
+                "/api/stats/summary?scope=account&range=30d&singer=opaque",
+                None,
+            ),
+            (
+                "/api/user-sync",
+                Some(serde_json::json!({"action":"remote_account_records",
+                "generation":5,"expected_access_revision":"42","enabled":false})),
+            ),
+        ] {
+            let (port, worker) = server(
+                "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ok\":false,\"code\":\"access_changed\"}",
+            );
+            let method = if body.is_some() { "POST" } else { "GET" };
+            let input = NativeJsonRequest {
+                method: method.into(),
+                path: path.into(),
+                body: body.clone(),
+                ..request()
+            };
+            let reply = client(port).execute(input).unwrap();
+            assert_eq!(reply.status, 409);
+            assert_eq!(reply.body["code"], "access_changed");
+            let captured = worker.join().unwrap();
+            assert!(captured.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+            if let Some(body) = body {
+                assert!(captured.ends_with(&body.to_string()));
+            }
+            assert!(
+                !serde_json::to_string(&reply)
+                    .unwrap()
+                    .contains("fixture-capability")
+            );
+        }
+    }
+
+    #[test]
     fn native_transport_never_follows_redirects_or_serves_binary_exports() {
         let (port, worker) = server(
             "HTTP/1.1 302 Found\r\nLocation: http://example.invalid/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -25,7 +25,14 @@ test('device summary counts current and archived pages and shares public history
   try {
     host = await RunningHost.start(binary,home,[data,path.join(root,'static')],isolatedEnvironment(home),true);
     await host.api('/api/session/startup-choice',{choice:'continue'});
-    const all = await host.api('/api/stats/summary');
+    // While the list names no service, an ordinary launch must keep both
+    // the older checkpoint and the unscoped device summary usable.
+    const checkpoint = JSON.parse(readFileSync(path.join(data, 'host-state.json'), 'utf8'));
+    assert.equal(checkpoint.schema_version, 3);
+    assert.equal(Object.hasOwn(checkpoint.records, 'stats_v2'), false);
+    const legacy = await host.request('/api/stats/summary');
+    assert.equal(legacy.status, 200);
+    const all = JSON.parse(legacy.body).data;
     assert.deepEqual([all.scope,all.range,all.totals.plays,all.totals.sessions,all.totals.distinct_songs],['device','all',2,2,1]);
     assert.equal(all.top_songs[0].title,current.title);
     assert.equal(all.top_songs[0].count,2);

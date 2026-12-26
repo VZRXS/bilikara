@@ -1,0 +1,9 @@
+{
+  "uid": "9007199254740993",
+  "event": "00000000-0000-4000-8000-000000000001",
+  "canonical_event": "[\"stats.v2.event\",\"9007199254740993\",{\"bvid\":\"BV0000000001\",\"consent_id\":\"00000000-0000-4000-8000-000000000011\",\"consent_rev\":\"1\",\"end_offset_min\":540,\"ended_ms\":1793476740000,\"event_id\":\"00000000-0000-4000-8000-000000000001\",\"origin\":\"native_v2\",\"page\":1,\"partial_session\":false,\"qualified\":true,\"rule\":\"progress_50_v1\",\"session_id\":\"00000000-0000-4000-8000-000000000031\",\"singer_id\":\"00000000-0000-4000-8000-000000000011\",\"started_ms\":1793476710000,\"tzid\":\"Asia/Tokyo\"}]",
+  "event_sha256": "573061376ea2ab9c3a6d2510b232cd8bf666054ffe879f9173f8d45554de2ef0",
+  "event_other_uid_sha256": "5c571565b2eae538ffb589a3630be384b78c58b0056b5e1f62ebb8d83bbcc58c",
+  "batch_sha256": "29959b1674d2b2662529e2e4aa9162c84513b0c5968c2879e6ecd8de9625a3ab",
+  "ek_zero_key_hmac_sha256": "8e4ad53a94d62f840c2ae6ace68b3f866ed165ebde14c692e50c7be0de12814e"
+}

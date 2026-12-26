@@ -34,7 +34,9 @@ fn format(data: &Path) -> Result<Format, String> {
     }
     // Conservative ownership for transaction safety, not a validity verdict.
     // Inspection below parses records; a bad native file never becomes legacy.
-    if fs::symlink_metadata(data.join("host-state.json")).is_ok() {
+    if fs::symlink_metadata(data.join("host-state.json")).is_ok()
+        || crate::native_host_storage::upgrade::unfinished(data)
+    {
         return Ok(Format::Native);
     }
     for name in [
@@ -331,19 +333,7 @@ fn private_options() -> OpenOptions {
     options
 }
 
-fn directory(path: &Path) -> Result<(), String> {
-    let builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = builder;
-        builder.mode(0o700);
-        builder
-    };
-    builder
-        .create(path)
-        .map_err(|_| "Cannot create private import staging directory".into())
-}
+use crate::native_host_storage::tree::{data_tree, directory};
 
 fn real(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
@@ -533,120 +523,6 @@ struct Options {
 // selected. The transient storage lock is acquired locally rather than copied.
 fn native_tree(data: &Path, copy_to: Option<&Path>) -> Result<Vec<u8>, String> {
     data_tree(data, copy_to, true)
-}
-
-fn data_tree(
-    data: &Path,
-    copy_to: Option<&Path>,
-    skip_storage_lock: bool,
-) -> Result<Vec<u8>, String> {
-    use sha2::{Digest, Sha256};
-    fn visit(
-        root: &Path,
-        relative: &Path,
-        to: Option<&Path>,
-        depth: usize,
-        hash: &mut Sha256,
-        skip_storage_lock: bool,
-    ) -> Result<(), String> {
-        if depth > 64 {
-            return Err("Native data nesting exceeds the import limit; source unchanged".into());
-        }
-        let path = root.join(relative);
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|_| "Cannot inspect native source; source unchanged")?;
-        if meta.file_type().is_symlink() || (!meta.is_file() && !meta.is_dir()) {
-            return Err("Native source contains a link or special file; source unchanged".into());
-        }
-        hash.update((relative.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-        hash.update(relative.as_os_str().as_encoded_bytes());
-        hash.update([u8::from(meta.is_dir())]);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            hash.update((meta.permissions().mode() & 0o777).to_le_bytes());
-        }
-        if meta.is_dir() {
-            if let Some(to) = to
-                && !relative.as_os_str().is_empty()
-            {
-                directory(&to.join(relative))?;
-            }
-            let mut children = fs::read_dir(&path)
-                .map_err(|_| "Cannot read native source")?
-                .map(|entry| entry.map(|e| e.file_name()))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| "Cannot enumerate native source")?;
-            children.sort();
-            for child in children {
-                if skip_storage_lock
-                    && relative.as_os_str().is_empty()
-                    && child == "host-state.lock"
-                {
-                    continue;
-                }
-                visit(
-                    root,
-                    &relative.join(child),
-                    to,
-                    depth + 1,
-                    hash,
-                    skip_storage_lock,
-                )?;
-            }
-        } else {
-            hash.update(meta.len().to_le_bytes());
-            let mut input = private_options()
-                .read(true)
-                .open(&path)
-                .map_err(|_| "Cannot read native source")?;
-            let mut output = to
-                .map(|to| {
-                    private_options()
-                        .write(true)
-                        .create_new(true)
-                        .open(to.join(relative))
-                })
-                .transpose()
-                .map_err(|_| "Cannot stage native data")?;
-            let mut buffer = [0_u8; 65536];
-            loop {
-                let length = input
-                    .read(&mut buffer)
-                    .map_err(|_| "Cannot read native source")?;
-                if length == 0 {
-                    break;
-                }
-                hash.update(&buffer[..length]);
-                if let Some(file) = &mut output {
-                    file.write_all(&buffer[..length])
-                        .map_err(|_| "Cannot copy native source")?;
-                }
-            }
-            if let Some(file) = output {
-                file.sync_all()
-                    .map_err(|_| "Cannot persist copied native data")?;
-            }
-        }
-        if let Some(to) = to {
-            fs::set_permissions(to.join(relative), meta.permissions())
-                .map_err(|_| "Cannot preserve native data permissions")?;
-            if meta.is_dir() {
-                sync(&to.join(relative))?;
-            }
-        }
-        Ok(())
-    }
-    let mut hash = Sha256::new();
-    visit(
-        data,
-        Path::new(""),
-        copy_to,
-        0,
-        &mut hash,
-        skip_storage_lock,
-    )?;
-    Ok(hash.finalize().to_vec())
 }
 
 // A confirmed legacy source that failed conversion is preserved as raw data,

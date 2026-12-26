@@ -98,6 +98,14 @@ lifecycle, menus, windows and platform UI stay in the shell.
   AppData or installation root. The offline command keeps sources unless cleanup is requested.
 - Keep validation, the active-Host lock and interruption recovery. Inspection and conversion
   must not start the Host or download media.
+- A library of schema 3 or 4 becomes schema 5 (scoped statistics) only while it is opened, under its lock,
+  and only for a service named in `native_host/user_sync/service.rs` that declared
+  the statistics in a complete v1 reply (`X-Bilikara-Stats`, kept in `stats-service.json`). An upgraded
+  library never goes back to v1; a closed or unlisted service leaves songs and deletions waiting. The copy
+  from before stays in `upgrade-backups/` for 30 days. `host-state.upgrade` marks a library whose upgrade is
+  unfinished: a start repairs it from that copy or refuses, and never begins an empty one. Any failure puts
+  the older checkpoint back. Opening a library elsewhere, in tools or tests, keeps its format
+  ([user sync](docs/user-sync.md)).
 - `BILIKARA_NATIVE_DATA_DIR` selects data, never another backend.
 - Windows and macOS updates use the shared Rust installer and the private shell lifecycle.
   Mobile packages never go through it.
@@ -700,7 +708,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   History on the desktop. A tap on reading space never turns a page. Phones change the range by the segments
   only, the desktop also by a swipe over empty space.
 - With `capabilities.account_history` in its snapshot the Host, never a Remote, offers This account beside
-  This device there. What it shows when, and when a reply counts, is in
+  This device there. With `capabilities.stats_v2` both clients offer scoped statistics instead; the device
+  report stays as it is. What they show when, when a reply counts, and how the account records dialog treats
+  names and deletions is in
   [the UI decisions](docs/ui/design-decisions.md#statistics-of-the-account) and `docs/user-sync.md`.
 - Without a login QR code its place holds Get QR code, an ordinary square button. It and the login badge
   are busy together until the code arrives; Log out never waits for that. The desktop asks for a code when
@@ -1135,7 +1145,7 @@ Owners, not a complete inventory. Use `rg` to find the caller and the implementa
 | Native HTTP and authentication | `rust-runtime/src/native_host/`, first `api.rs` and `client.rs`. |
 | Native playback | `static/media-backend.js`, `static/native-playback.js`, `src-tauri/src/native_local_worker.rs`, platform sinks, `media-engine/`; keep exact program and artifact leases. |
 | Cast and receivers | `native_host/cast_session/`, `dlna/`, `native_output/`, `cast_platform.rs`. |
-| Statistics | `native_host/stats.rs` ranks this device's history; `stats/account.rs` and `app_state/account_history.rs` rank the account records that sync keeps, for the Host's own page only. A read sends no sync request and writes nothing. `stats/account/titles.rs` looks up missing names when that page asks. Contract: `docs/user-sync.md`, `tests/fixtures/account_history.json`. |
+| Statistics | `native_host/stats.rs` ranks this device's history. `stats/scoped.rs`, `scoped/history.rs` and `app_state/account_history.rs` rank the account records that sync keeps, for the Host's own page only; a read sends no sync request and writes nothing. With scoped statistics on, the same path reads the session and the merged account from `app_state/stats_v2/`. `scoped/display.rs` looks up missing names, one video at a time, only when the Host's page asks. Contracts: `docs/user-sync.md`, `tests/fixtures/account_stats_v2/`. |
 | Exports / redaction | `playlist_export/`, `diagnostics.rs`; native adapters only save or share the prepared file. |
 | Updates | Desktop `update_installer/`, Android `HostUpdate.kt`, iOS `native_host/updates/ios_check.rs`; each platform keeps its own rights. |
 | iOS project | `scripts/ios.mjs`, `scripts/ios-branding.mjs`, `Info.ios.plist`, `tauri.ios.conf.json`. |

@@ -43,6 +43,9 @@
   let foregroundDeadline = null;
   let foregroundPing = null;
   const playlistAddRequestTimeoutMs = 60_000;
+  // Statistics errors keep the status the Host's HTTP route gives them.
+  const statsErrorStatus = { invalid_stats_query: 400, stats_forbidden: 403, access_changed: 409,
+    stats_upgrade_required: 426, account_unavailable: 503, stats_unavailable: 503 };
 
   function jsonResponse(payload, status = 200) {
     return new Response(JSON.stringify(payload), {
@@ -486,6 +489,7 @@
     bulk?.close();
     peer?.close();
     state.epoch = lowLevel.randomBase64Url(16);
+    global.BilikaraPlayStats?.confirm(false);
     state.sequences = { control: 0, bulk: 0 };
     state.decoders = { control: new lowLevel.Decoder(), bulk: new lowLevel.Decoder() };
     for (const pending of state.pending.values()) {
@@ -1174,6 +1178,17 @@
       capabilities: {
         past_names: remoteState.capabilities?.past_names,
         stats: remoteState.capabilities?.stats === true,
+        // Only the access decision reaches the page, and only when it is complete.
+        stats_v2: remoteState.capabilities?.stats_v2?.session === true
+          && typeof remoteState.capabilities.stats_v2.account === "boolean"
+          && typeof remoteState.capabilities.stats_v2.access_revision === "string" ? {
+          session: true,
+          account: remoteState.capabilities.stats_v2.account,
+          access_revision: remoteState.capabilities.stats_v2.access_revision,
+          // A malformed mark stays present as an empty one, which grants nothing.
+          ...Object.fromEntries(["session_revision", "account_revision"].filter(key => key in remoteState.capabilities.stats_v2)
+            .map(key => [key, typeof remoteState.capabilities.stats_v2[key] === "string" ? remoteState.capabilities.stats_v2[key] : ""])),
+        } : undefined,
         source_queue: remoteState.capabilities?.source_queue === true,
         source_queue_titles: remoteState.capabilities?.source_queue_titles === true,
       },
@@ -1267,6 +1282,7 @@
       return;
     }
     notifyListLimits(next, "state");
+    state.snapshotEpoch = state.epoch;
     state.remoteState = {
       ...state.remoteState,
       ...next,
@@ -1403,6 +1419,14 @@
       }
       if (method === "GET" && url.pathname === "/api/remote/past-names") {
         response = await request("session.past_names", {}, "bulk");
+        return jsonResponse({ ok: true, data: response.data });
+      }
+      if (method === "GET" && url.pathname === "/api/stats/summary" && url.searchParams.has("scope")) {
+        const fields = {};
+        for (const key of ["scope", "range", "singer"]) if (url.searchParams.has(key)) fields[key] = url.searchParams.get(key);
+        fields.access_revision = String(state.remoteState?.capabilities?.stats_v2?.access_revision ?? "");
+        // Aborting also drops the pending entry, which names the selected profile.
+        response = await request("stats.summary.v2", fields, "bulk", 15_000, init.signal);
         return jsonResponse({ ok: true, data: response.data });
       }
       if (method === "GET" && url.pathname === "/api/stats/summary") {
@@ -1623,9 +1647,9 @@
       return jsonResponse({ ok: true, stale: Boolean(response?.stale), data: localState(next) });
     } catch (error) {
       const code = String(error?.code || "internet_remote_request_failed");
-      const status = code === "internet_remote_rate_limited" ? 429
+      const status = statsErrorStatus[code] || (code === "internet_remote_rate_limited" ? 429
         : code === "internet_remote_message_too_large" ? 413
-          : code === "internet_remote_source_list_incomplete" ? 409 : 502;
+          : code === "internet_remote_source_list_incomplete" ? 409 : 502);
       const failure = { ok: false, code, error: String(error?.message || error || "请求失败") };
       if (error?.completed === true) failure.completed = true;
       if (code === "manual_binding_required" && error?.payload?.binding) {
@@ -1659,7 +1683,9 @@
     }
     listeners.add(dispatch);
     queueMicrotask(() => {
-      if (state.authorized && state.remoteState) dispatch({ type: "state", data: JSON.stringify(localState(state.remoteState)) });
+      if (state.authorized && state.remoteState) dispatch({ type: "state", data: JSON.stringify(localState(state.remoteState)),
+        // Known from an earlier connection; this one has not reported yet.
+        ...(state.snapshotEpoch !== state.epoch ? { replayed: true } : {}) });
       else dispatch({ type: "error" });
     });
     return source;

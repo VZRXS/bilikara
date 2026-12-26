@@ -7717,11 +7717,15 @@ function renderSignatureForData(data) {
     revision: _revision,
     updated_at: _updatedAt,
     capabilities,
+    user_sync,
     ...renderedData
   } = data;
-  // Only the statistics sheet follows the account, through its own sync.
-  const { account_history: _accountHistory, ...renderedCapabilities } = capabilities || {};
-  return JSON.stringify([renderedData, renderedCapabilities]);
+  // Only the statistics sheet follows these three, through its own sync.
+  const { stats_v2: _statsV2, account_history: _accountHistory, ...renderedCapabilities } = capabilities || {};
+  // user-sync.js follows these in every snapshot (followStats).
+  const { stats_v2_status: _statsV2Status, stats_v2_full: _statsV2Full, stats_v2_paused_until: _statsV2PausedUntil,
+    stats_v2_storage_full: _statsV2StorageFull, ...renderedSync } = user_sync || {};
+  return JSON.stringify([renderedData, renderedCapabilities, renderedSync]);
 }
 
 function hasDownloadingItems(data) {
@@ -13302,6 +13306,7 @@ function acceptHostStateSnapshot(snapshot) {
   if (cacheFailure) setAppMessage(localizedCacheMessage(cacheFailure.cache_message, "failed"), true);
   globalThis.BilikaraPlayStats?.sync(state.data, snapshot);
   state.data = snapshot;
+  globalThis.BilikaraUserSync?.followStats();
   globalThis.BilikaraNetworkDiagnostics?.sync(snapshot.network_diagnostics_enabled);
   const network = snapshot.network;
   if (Number.isSafeInteger(network?.generation)) {
@@ -25191,11 +25196,15 @@ window.BilikaraCastRecovery?.install({
 
 window.BilikaraPlayStats?.install({ t, workspace: document.getElementById("host-workspace-history"),
   request: (url, signal) => fetchHostApi(url, { headers: clientHeaders(), signal }),
+  access: () => state.data?.capabilities?.stats_v2,
+  history: () => state.data?.capabilities?.account_history,
   refresh: () => fetchState(),
+  songDisplay: (payload, signal) => fetchHostApi("/api/stats/song-display", {
+    method: "POST", headers: clientHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(payload), signal }),
   bindInfo: region => bindHostContextualInfo(region),
   closeInfo: () => closeCacheAdvancedInfo(),
-  songDisplay: (payload, signal) => fetchHostApi("/api/stats/song-display", {
-    method: "POST", headers: clientHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(payload), signal }) });
+  accountStatus: () => state.data?.user_sync?.status, recordsStatus: () => state.data?.user_sync?.stats_v2_status,
+  sendWait: () => window.BilikaraUserSync?.sendWait() });
 
 elements.historyExportButton?.addEventListener("click", (event) => {
   const point = anchorPointForEvent(event, elements.historyExportButton);

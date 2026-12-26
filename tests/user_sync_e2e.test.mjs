@@ -98,6 +98,88 @@ test('login expiry pauses sync until a verified replacement', {timeout: 90000}, 
   assert.deepEqual(writes,[['/v1/users/42/merge',1]]);
 });
 
+test('the account service decides whether a library is upgraded, never what an upgraded one does', {timeout: 120000, concurrency: 4}, async t => {
+  async function run(t, name, declares = false) {
+    const home = await mkdtemp(path.join(tmpdir(),'account-service-'));
+    t.after(() => rm(home,{recursive:true,force:true}));
+    if (declares) await writeFile(path.join(home,'declares'),'');
+    const has = file => existsSync(path.join(home,file));
+    const calls = [];
+    let rows = {singers:[],songs:[],favlists:[],sources:[]};
+    const worker = await localServer(async (req,body) => {
+      assert.ok(!req.headers.cookie);
+      const call = {phase:await readFile(path.join(home,'phase'),'utf8'),method:req.method,url:req.url};
+      calls.push(call);
+      if (!req.url.startsWith('/v1/')) {
+        await writeFile(path.join(home,'asked-v2'),'');
+        return {status:503,data:{error:'disabled'}};
+      }
+      if (has('down')) return {status:503,data:{error:'unavailable'}};
+      if (req.method === 'POST') {
+        Object.assign(call,{singers:body.singers?.map(s => s.display_name),songs:body.songs?.map(s => s.bvid)});
+        const id = row => row.singer_id && !row.event_id ? row.singer_id : row.event_id;
+        rows = Object.fromEntries(Object.keys(rows).map(key =>
+          [key,[...new Map([...rows[key],...(body[key] ?? [])].map(row => [id(row),row])).values()]]));
+        return {data:{ok:true}};
+      }
+      const headers = has('declares') ? {'X-Bilikara-Stats':'v2.2'} : {};
+      if (has('garbled')) {
+        await writeFile(path.join(home,'garbled-sent'),'');
+        return {headers,data:{ok:true}};
+      }
+      return {headers,data:rows};
+    });
+    t.after(() => worker.close());
+    const provider = await videoFixture(raw => {
+      const u = new URL(raw,'https://api.bilibili.com');
+      if (u.pathname.endsWith('/nav')) return {code:0,data:{isLogin:true,mid:42}};
+      if (u.pathname.endsWith('/view')) return {code:0,data:{aid:123,bvid:u.searchParams.get('bvid'),title:'fixture',owner:{mid:42,name:'fixture'},pages:[{page:1,cid:456,duration:90,part:'on vocal'}]}};
+      return {code:-404};
+    });
+    t.after(() => provider.close());
+    const env = {...isolatedEnvironment(home),...provider.environment,NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1',
+      BILIKARA_TEST_SYNC_HOME:home,BILIKARA_USER_SYNC_URL:worker.base,BILIKARA_TEST_SERVICE_CASE:name};
+    try {
+      const {stdout} = await promisify(execFile)(path.resolve(binary),['--ignored','--exact','native_host::user_sync::tests::account_service','--nocapture'],
+        {env,cwd:home,timeout:100000,windowsHide:true,maxBuffer:8<<20});
+      assert.match(stdout,/1 passed/);
+    } catch (error) { assert.fail(error.stderr + '\n' + error.stdout + '\n' + JSON.stringify(calls) + worker.errors.map(e => '\nservice: ' + e.stack).join('')); }
+    const files = has('files') && JSON.parse(await readFile(path.join(home,'files'),'utf8'));
+    return {calls,files};
+  }
+  const read = phase => ({phase,method:'GET',url:'/v1/users/42'});
+  const song = phase => ({phase,method:'POST',url:'/v1/users/42/merge',singers:['小梅'],songs:['BV1xx411c7mD']});
+  await Promise.all([
+    t.test('without a named service a declaration changes no request and no file', async t => {
+      const [plain, declared] = await Promise.all([run(t,'unnamed'),run(t,'unnamed',true)]);
+      assert.deepEqual(plain.calls,[read('first'),read('second'),song('second')]);
+      assert.deepEqual(declared,plain);
+      assert.ok(plain.files.includes('host-state.json'));
+      for (const name of ['stats-service.json','upgrade-backups','host-state.upgrade']) assert.ok(!plain.files.includes(name),name);
+    }),
+    t.test('a named service that declares nothing keeps the older format over every start', async t => {
+      const {calls,files} = await run(t,'undeclared');
+      assert.deepEqual(calls,[read('first'),read('second'),song('second')]);
+      assert.ok(files.includes('host-state.json'));
+      for (const name of ['stats-service.json','upgrade-backups','host-state.upgrade']) assert.ok(!files.includes(name),name);
+    }),
+    t.test('an upgraded library keeps its songs through a closed and an unlisted service', async t => {
+      const {calls} = await run(t,'upgraded');
+      const v1 = calls.filter(c => c.url.startsWith('/v1/'));
+      // The song of the time before the upgrade. No later one goes to v1.
+      assert.deepEqual(v1.filter(c => c.songs),[song('closed')]);
+      assert.ok(v1.every(c => ['GET','POST'].includes(c.method)));
+      const v2 = calls.filter(c => !c.url.startsWith('/v1/'));
+      assert.ok(v2.every(c => c.url.startsWith('/v2/')),JSON.stringify(v2));
+      assert.deepEqual([...new Set(v2.map(c => c.phase))],['closed','back']);
+    }),
+    t.test('only a complete reply declares or withdraws, and a start asks nobody', async t => {
+      const {calls} = await run(t,'withdrawn');
+      assert.ok(calls.filter(c => c.phase !== 'offline').every(c => c.url.startsWith('/v1/')));
+      assert.ok(calls.every(c => c.method === 'GET'));
+    }),
+  ]);
+});
 test('a pending delete checks the mirror without any further user action', {timeout: 100000, concurrency: 3}, async t => {
   const cases = {
     gone: 'GDG', retry: 'GDGD', retry_after: 'GDG', delayed: 'GDGG',
@@ -196,6 +278,11 @@ async function localService(t) {
   const config = JSON.parse(await readFile(path.join(fixture,'wrangler.jsonc')));
   assert.equal(config.d1_databases[0].remote, false);
   const names = ['index','storage','validation'];
+  // The dual-protocol bundle also imports these modules when launched with
+  // only the old D1 binding. Keep the original v1-only fixture usable.
+  if (existsSync(path.join(fixture,'src','v2-state.ts'))) {
+    names.push('v2-validation','v2-digests','v2-merge','v2-state','v2-read','v2-erase');
+  }
   const modules = await Promise.all(names.map(async name => ({
     path:name, type:'ESModule',
     contents:ts.transpileModule(await readFile(path.join(fixture,'src',name+'.ts'),'utf8'), {
@@ -480,5 +567,5 @@ test('two isolated native Hosts restore one archived batch from local D1', {
     assert.equal(remote.songs.filter(s=>s.singer_id===local.singer_id).length,oldFirst?1:0);
     assert.deepEqual(new Set(remote.songs.map(s=>s.event_id)),new Set([oldPlay.event_id,late.songs[0].event_id]));
   }
-  assert.deepEqual(unexpected, [], 'every request belongs to this account');
+  assert.deepEqual(unexpected, [], 'no v2 probes or delivery on a legacy Host');
 });

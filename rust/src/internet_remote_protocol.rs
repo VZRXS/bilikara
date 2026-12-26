@@ -218,6 +218,15 @@ pub enum RemoteRequestV1 {
     StatsSummary {
         range: String,
     },
+    #[serde(rename = "stats.summary.v2")]
+    StatsSummaryV2 {
+        scope: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        range: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        singer: Option<String>,
+        access_revision: String,
+    },
     #[serde(rename = "catalog.search")]
     CatalogSearch {
         query: String,
@@ -457,9 +466,10 @@ impl RemoteRequestV1 {
             Self::Ktv(crate::KtvRequestV1::Status {}) => RemoteOperation::StateGet,
             Self::Ktv(_) => RemoteOperation::KtvAssistance,
             Self::ConnectionHealth => RemoteOperation::ConnectionHealth,
-            Self::PastNames | Self::StateGet { .. } | Self::StatsSummary { .. } => {
-                RemoteOperation::StateGet
-            }
+            Self::PastNames
+            | Self::StateGet { .. }
+            | Self::StatsSummary { .. }
+            | Self::StatsSummaryV2 { .. } => RemoteOperation::StateGet,
             Self::CatalogSearch { .. } => RemoteOperation::CatalogSearch,
             Self::CatalogBrowse { .. } => RemoteOperation::CatalogBrowse,
             Self::CatalogCategoryBrowse { .. } => RemoteOperation::CatalogCategoryBrowse,
@@ -907,6 +917,20 @@ fn validate_request(request: &RemoteRequestV1) -> Result<(), RemoteProtocolError
         RemoteRequestV1::PastNames => true,
         RemoteRequestV1::StateGet { since_revision } => since_revision.is_none_or(valid_revision),
         RemoteRequestV1::StatsSummary { range } => matches!(range.as_str(), "all" | "30d"),
+        // Scope/range combinations and singer lookup follow caller authorization.
+        RemoteRequestV1::StatsSummaryV2 {
+            scope,
+            range,
+            singer,
+            access_revision,
+        } => {
+            matches!(scope.as_str(), "account" | "session")
+                && range.as_deref().is_none_or(|r| matches!(r, "all" | "30d"))
+                && singer.as_ref().is_none_or(|s| valid_text(s, 128, 128))
+                && access_revision
+                    .parse::<u64>()
+                    .is_ok_and(|v| v <= i64::MAX as u64 && v.to_string() == *access_revision)
+        }
         RemoteRequestV1::CatalogSearch {
             query,
             limit,
@@ -1252,6 +1276,29 @@ fn parse_request(kind: &str, value: Value) -> Result<RemoteRequestV1, RemoteProt
             }
             RemoteRequestV1::StatsSummary {
                 range: body::<StatsBody>(value)?.range,
+            }
+        }
+        "stats.summary.v2" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct StatsBody {
+                scope: String,
+                range: Option<String>,
+                singer: Option<String>,
+                access_revision: String,
+            }
+            if ["range", "singer"]
+                .iter()
+                .any(|k| value.get(k).is_some_and(Value::is_null))
+            {
+                return Err(RemoteProtocolError::InvalidRequestBody);
+            }
+            let b: StatsBody = body(value)?;
+            RemoteRequestV1::StatsSummaryV2 {
+                scope: b.scope,
+                range: b.range,
+                singer: b.singer,
+                access_revision: b.access_revision,
             }
         }
         "catalog.search" => {
@@ -1895,6 +1942,27 @@ mod tests {
                 .map(|r| r.request.operation())
             };
             assert_eq!(decode(&stats, EPOCH), decode(&history, EPOCH));
+            let query =
+                json!({"scope":"account","range":"30d","singer":"opaque","access_revision":"42"});
+            let v2 = request("stats.summary.v2", query.clone());
+            assert_eq!(decode(&v2, EPOCH), decode(&history, EPOCH));
+            assert_eq!(decode(&v2, "closed"), decode(&history, "closed"));
+            for invalid in [
+                json!({"uid":"42"}),
+                json!({"peer_id":"other"}),
+                json!({"host":true}),
+                json!({"access_revision":42}),
+                json!({"access_revision":"01"}),
+                json!({"access_revision":"9223372036854775808"}),
+                json!({"singer":null}),
+                json!({"range":null}),
+            ] {
+                let mut bad = query.clone();
+                bad.as_object_mut()
+                    .unwrap()
+                    .extend(invalid.as_object().unwrap().clone());
+                assert!(decode(&request("stats.summary.v2", bad), EPOCH).is_err());
+            }
             assert!(decode(&stats, "closed").is_err());
             assert_eq!(decode(&stats, "closed"), decode(&history, "closed"));
             assert!(decode(&request("stats.summary", json!({"range":"account"})), EPOCH).is_err());
