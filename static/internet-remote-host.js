@@ -113,6 +113,13 @@
     return message;
   }
 
+  // Several of them read the same to a person; the diagnostics name the one that happened.
+  function reportPeerError(kind, error) {
+    const cause = transport.errorCopyKey(error.message);
+    recordDiagnostic("peer.message", kind, { errorCode: cause });
+    setStatus(tr(`transport.${kind}`, kind === "rejected" ? "已断开一台 Remote：{message}" : "没能发送给 Remote：{message}", {message: tr(cause, error.message)}), "bad");
+  }
+
   function setStatus(message, tone = "") {
     elements.status.textContent = message;
     elements.status.classList.toggle("is-good", tone === "good");
@@ -481,12 +488,12 @@
       let messages;
       try { messages = peer.decoders[lane].consume(event.data); }
       catch (error) {
-        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        reportPeerError("rejected", error);
         closePeer(peer.id, true, peer);
         return;
       }
       if (peer.messageTimes.length + messages.length > 180 || peer.queuedMessages + messages.length > 64) {
-        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr("internetRemote.tooManyOperations", "操作过于频繁，请稍后再试")}), "bad");
+        setStatus(tr("transport.rejected", "已断开一台 Remote：{message}", {message: tr("internetRemote.tooManyOperations", "操作过于频繁，请稍后再试")}), "bad");
         closePeer(peer.id, true, peer);
         return;
       }
@@ -501,7 +508,7 @@
           }
         }
       } catch (error) {
-        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        reportPeerError("rejected", error);
         closePeer(peer.id, true, peer);
         return;
       }
@@ -515,7 +522,7 @@
         }
       }).catch((error) => {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(tr("transport.rejected", "已断开一台手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        reportPeerError("rejected", error);
         closePeer(peer.id, true, peer);
       });
     });
@@ -665,7 +672,7 @@
         }
       } catch (error) {
         if (peers.get(peer.id) !== peer) return;
-        setStatus(tr("transport.sendFailed", "没能发送给手机：{message}", {message: tr(transport.errorCopyKey(error.message), error.message)}), "bad");
+        reportPeerError("sendFailed", error);
         closePeer(peer.id, true, peer);
       } finally {
         peer.stateSending = false;

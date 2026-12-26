@@ -1,5 +1,6 @@
-// Actual Rust HTTP/SSE Host. The line about an output that needs attention is in
-// the player heading; its appearance must re-measure the persistent stage at once.
+// Actual Rust HTTP/SSE Host. What the output does stands in the Cast devices menu
+// only: the player heading stays as it is, and the stage never needs a page switch
+// to be measured again.
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -13,7 +14,7 @@ import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 let alpha;
 before(async () => { if (process.platform === 'linux') alpha = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY || await buildNativeAlpha(); }, {timeout: 300000});
 
-test('desktop cast notice re-measures the stage without a page switch', {
+test('the player page keeps its heading and a fresh stage through every state of the output', {
   skip: process.platform !== 'linux' && 'Linux rendered browser evidence', timeout: 180000,
 }, async t => {
   const home = mkdtempSync(path.join(tmpdir(), 'bilikara-cast-status-layout-'));
@@ -53,7 +54,7 @@ test('desktop cast notice re-measures the stage without a page switch', {
   }, {output, song});
   const sample = () => page.evaluate(() => {
     const rect = n => { const r = n.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom)}; };
-    const tray = elements.stageControlTray, console = document.querySelector('[data-media-output-notice]');
+    const tray = elements.stageControlTray;
     return {columns: document.documentElement.dataset.hostColumns, layout: elements.appShell.dataset.stageControlsLayout,
       mode: elements.appShell.dataset.stageMode, open: state.stageControlTrayOpen,
       frameVar: elements.playerPanel.style.getPropertyValue('--stage-frame-block-size'),
@@ -61,18 +62,21 @@ test('desktop cast notice re-measures the stage without a page switch', {
       head: rect(elements.playerPanel.querySelector('.panel-head')), title: rect(elements.currentTitle), frame: rect(elements.playerFrame), tray: rect(tray),
       toggle: rect(elements.stageControlsToggle), toggleVisible: elements.stageControlsToggle.getClientRects().length > 0
         && getComputedStyle(elements.stageControlsToggle).visibility === 'visible',
-      panel: rect(elements.playerPanel), consoleVisible: !console.hidden && console.getBoundingClientRect().height > 0,
+      panel: rect(elements.playerPanel), notices: document.querySelectorAll('[data-media-output-notice]').length,
       trayOpacity: getComputedStyle(tray).opacity, trayHidden: tray.hidden,
       same: keptMedia.every(n => n.isConnected && document.getElementById(n.id) === n)};
   });
-  const check = async (label, expectConsole, expected) => {
+  let idle;
+  const check = async (label, expected) => {
     await frames();
     const observed = await sample();
     // Switching pages re-runs exactly this measurement. The observed layout must already match it.
     await page.evaluate(() => measurePersistentStage());
     const fresh = await sample();
     const context = JSON.stringify({label, observed, fresh});
-    assert.equal(observed.consoleVisible, expectConsole, context);
+    assert.equal(observed.notices, 0, context);
+    if (label.endsWith(' idle')) idle = observed;
+    assert.deepEqual(observed.head, idle.head, `the heading is that of an idle page: ${context}`);
     assert.deepEqual(observed, fresh, `stale stage measurement after the cast status changed: ${context}`);
     assert.ok(observed.same, `media nodes are preserved: ${context}`);
     // Every sample asserts its geometry; an unexpected layout fails instead of skipping the checks.
@@ -98,7 +102,7 @@ test('desktop cast notice re-measures the stage without a page switch', {
   const sizes = [
     [1440, 900, {columns: 'two', layouts: inline}],
     [1366, 768, {columns: 'two', layouts: inline}],
-    // 1280x720 keeps two columns; the taller cast heading legitimately leaves too little height for inline controls.
+    // 1280x720 keeps two columns; the transport row of a cast can leave too little height for inline controls.
     [1280, 720, {columns: 'two', layouts: [...inline, 'popup']}],
     [900, 700, {columns: 'compact', layouts: [...inline, 'popup']}],
     [700, 600, {columns: 'compact', layouts: [...inline, 'popup']}],
@@ -108,20 +112,19 @@ test('desktop cast notice re-measures the stage without a page switch', {
     for (const theme of ['light', 'dark', 'blue']) {
       await page.evaluate(theme => applyTheme(theme), theme);
       await cast(null);
-      await check(`${width}x${height} ${theme} idle`, false, expected);
-      // Authorized and requested, before the receiver owns playback: only the heading changes.
+      await check(`${width}x${height} ${theme} idle`, expected);
       await cast({target: 'local', requested_target: 'purek', authorized: true, can_manage: true, status: 'waiting', waiting_reason: 'song'});
-      await check(`${width}x${height} ${theme} waiting for the receiver`, true, expected);
+      await check(`${width}x${height} ${theme} waiting for the receiver`, expected);
       await cast(null);
-      await check(`${width}x${height} ${theme} waiting cleared`, false, expected);
+      await check(`${width}x${height} ${theme} waiting cleared`, expected);
       await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'waiting', waiting_reason: 'song'});
-      await check(`${width}x${height} ${theme} connected`, true, expected);
+      await check(`${width}x${height} ${theme} connected`, expected);
       await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'streaming'});
-      await check(`${width}x${height} ${theme} playing needs no notice`, false, expected);
+      await check(`${width}x${height} ${theme} playing`, expected);
       await cast({target: 'purek', requested_target: 'purek', authorized: true, can_manage: true, status: 'error', last_error: 'purek_output_codec'});
-      await check(`${width}x${height} ${theme} failure`, true, expected);
+      await check(`${width}x${height} ${theme} failure`, expected);
       await cast(null);
-      await check(`${width}x${height} ${theme} disconnected`, false, expected);
+      await check(`${width}x${height} ${theme} disconnected`, expected);
     }
   }
   // The transport row appears with the output. The stage and the controls make room for it, never the song title.

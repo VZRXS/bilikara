@@ -980,8 +980,9 @@ test('Android headings, insets, empty guidance and segmented fills share one pho
       await page.locator('#android-request-tabs [data-request-back]').click();
     }
     const quick=await page.locator('#request-quick-panel').evaluate(n=>{
-      const panel=n.getBoundingClientRect(),first=n.querySelector('#requester-empty-button').getBoundingClientRect();
-      return {left:first.x-panel.x,top:first.y-panel.y,height:first.height,duplicate:!!n.querySelector('h3,.section-tag')};
+      // From where its content begins: the panel itself reaches 4px further, for the ring of its fields.
+      const panel=n.getBoundingClientRect(),room=getComputedStyle(n),first=n.querySelector('#requester-empty-button').getBoundingClientRect();
+      return {left:first.x-panel.x-parseFloat(room.paddingLeft),top:first.y-panel.y-parseFloat(room.paddingTop),height:first.height,duplicate:!!n.querySelector('h3,.section-tag')};
     });
     assert.deepEqual(quick,{left:0,top:0,height:44,duplicate:false});
     await page.locator('#android-request-random').click();
@@ -1231,8 +1232,7 @@ for(const engine of [chromium,webkit]) for(const [client,width,height] of [
   const remote=client==='remote';
   if(remote){
     // WebKit reports a request that is cut off by leaving the page as an error.
-    await quiet();
-    await page.goto(host.base+'/remote');
+    await quiet.leave(host.base+'/remote');
     await page.waitForFunction(()=>typeof state!=='undefined'&&state.data?.session_user_entries?.length);
     await page.locator('#remote-identity-input').fill('TopSlot tester');
     await page.locator('#remote-identity-submit').click();
@@ -1569,7 +1569,18 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
   assert.ok(rowInsets.length>=2&&rowInsets.every(r=>Math.abs(r.top-r.bottom)<=1),JSON.stringify(rowInsets));
   if(evidence)await page.screenshot({path:path.join(evidence,`queue-cards-${platform}-${engine.name()}.png`)});
   await page.evaluate(()=>{state.data.history=['BV17x411w7KC','BV1yyjzzCEQn'].map((bvid,index)=>({display_title:'历史歌曲',requester_name:'Fixture singer',requested_at:1700000000-index,request_count:1,original_url:`https://www.bilibili.com/video/${bvid}`}));render();});
-  await page.locator('[data-android-workspace="history"]').click();await settle(page);
+  await page.locator('[data-android-workspace="history"]').click();
+  // Pressed while the page still slides in, the menu opens at its button and not beside it.
+  const hurried=await page.evaluate(async()=>{
+    const frame=()=>new Promise(requestAnimationFrame),toggle=document.querySelector('.history-actions-wrap .menu-toggle'),menu=document.querySelector('.history-actions.menu-content');
+    await frame();await frame();
+    const sliding=getComputedStyle(document.getElementById('host-workspace-history')).transform!=='none';toggle.click();
+    const at=()=>{const m=menu.getBoundingClientRect(),t=toggle.getBoundingClientRect();return Math.abs(m.top+m.bottom-t.top-t.bottom)/2;};
+    const off=[at()];for(let i=0;i<3;i+=1){await frame();off.push(at());}
+    return {sliding,off};
+  });
+  assert.ok(hurried.sliding&&hurried.off.every(value=>value<1),JSON.stringify(hurried));
+  await page.keyboard.press('Escape');await settle(page);
   // The second row: above the first the gap below the tabs takes the place of its padding.
   assert.equal(await page.locator('.history-item').first().evaluate(n=>getComputedStyle(n).paddingTop),'0px');
   const insets=await page.locator('.history-item').nth(1).evaluate(n=>{
@@ -1582,7 +1593,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
   await historyMenu.evaluate(n=>Promise.allSettled(n.getAnimations().map(a=>a.finished)));
   const historyGeometry=await historyMenu.evaluate(rowMenuGeometry);
   if(menuEvidence)writeFileSync(path.join(menuEvidence,`menu-anchor-${platform}-${engine.name()}.json`),JSON.stringify({queue:queueGeometry,history:historyGeometry},null,2));
-  assert.ok(Math.abs(historyGeometry.centerDelta)<1,'history menu uses the same center axis');
+  assert.ok(Math.abs(historyGeometry.centerDelta)<1,'history menu uses the same center axis: '+JSON.stringify(historyGeometry));
   for(const key of ['radius','padding','gap','shadow'])assert.equal(historyGeometry[key],queueGeometry[key],'queue/history share their '+key);
   assert.ok([...queueGeometry.actions,...historyGeometry.actions].every(a=>a.height===36&&a.font==='14px'),'both menus share their action surface and typography');
   assert.equal(await historyMenu.evaluate(n=>getComputedStyle(n).gap),'8px');
@@ -3340,14 +3351,14 @@ test('Android Settings/My switches keep the page frame still; hidden rows and pi
     performance:getComputedStyle(document.getElementById('performance-diagnostics-row')).display,
     network:getComputedStyle(document.getElementById('network-diagnostics-row')).borderTopWidth,
     pills:['diagnostic-text-button','diagnostic-package-button'].map(id=>{const s=getComputedStyle(document.getElementById(id));return [s.backgroundColor,s.height,s.borderRadius];}),
-    fieldTools:['pool-contributor-key','pool-contributor-save','pool-contributor-clear'].map(id=>document.getElementById(id).getBoundingClientRect().height),
+    fieldTools:[document.getElementById('pool-contributor-key'),document.querySelector('.settings-compact-field'),document.getElementById('pool-contributor-save')].map(n=>n.getBoundingClientRect().height),
     peer:(s=>[s.backgroundColor,s.height,s.borderRadius])(getComputedStyle(document.getElementById('diagnostic-copy-button'))),
   }));
   assert.deepEqual(view.leaked,[],'platform rows hidden by attribute stay hidden');
   assert.equal(view.performance,'none','the desktop-only performance row stays hidden on Android');
   assert.equal(view.network,'0px','network diagnostics continues the Diagnostics group without a group divider');
   for(const pill of view.pills)assert.deepEqual(pill,view.peer,'settings tools share the visible compact pill');
-  assert.deepEqual(view.fieldTools,[44,44,44],'the credential input and actions share ordinary touch geometry');
+  assert.deepEqual(view.fieldTools,[44,34,32],'the credential input takes the finger in 44px, its shell and its action look like the other compact controls');
 });
 
 test('Android playback dock, network-output stage and native window theme', {timeout:90000,skip:!nativePhoneAvailable}, async t=>{

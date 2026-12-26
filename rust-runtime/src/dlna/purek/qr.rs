@@ -12,7 +12,7 @@ const MAX_CODE_BYTES: usize = 32 * 1024;
 const MAX_NAME_CHARS: usize = 100;
 /// Shown for a code that names neither a room nor a place. The page shows the
 /// name as it is, so it has to read the same in every language.
-const UNNAMED: &str = "Pure K";
+const UNNAMED: &str = "KTV";
 /// Host and path of the vendor's pages.
 /// Tolerated: https, any port, any case and `/` at the end of the path.
 const VENUE: (&str, &str) = ("wx.chunk.cn", "/projection/login");

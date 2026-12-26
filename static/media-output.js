@@ -5,7 +5,8 @@
   let pending = false;
   let nextHelpId = 0;
   // What the Host's player page says: the state only when it needs attention.
-  let hostNotice = "";
+  // What stopped the output or gave the screen to somebody else, for one toast.
+  let trouble = {key:"",text:""};
   const refresh = () => document.querySelectorAll("[data-media-output]").forEach(root => instances.get(root)?.refresh());
   const text = (node, value) => { if (node.textContent !== value) node.textContent = value; };
   const selected = data => ["purek","native"].includes(data?.media_output?.target);
@@ -274,7 +275,7 @@
       const waiting = output?.requested_target==="purek" && output.authorized && output.status==="waiting";
       const receiverReconnecting = !options.host && output?.receiver_volume?.reconnecting === true;
       root.hidden = !output || (!network && !waiting && !receiverReconnecting && !options.host && !lossText(data,t,false));
-      if (root.hidden) { actionEpoch++; clearError(); if (nodes.connection) hostNotice = ""; return; }
+      if (root.hidden) { actionEpoch++; clearError(); if (nodes.connection) trouble = {key:"",text:""}; return; }
       const host = options.host && output.can_manage, noDevice = !output.authorized;
       const handoff = handoffOf(data), held = handoffHeld(data);
       renderHandoff(output, handoff, host, t);
@@ -323,10 +324,10 @@
       const serverError = output.status==="error" || output.status==="unsupported";
       const deliveryError = ["cast_live_rejected", "cast_live_unsupported"].includes(output.last_error) ? `cast.error.${output.last_error}` : null;
       const specific = deliveryError || {purek_authorization_required:"cast.receiverError.authorization_required",purek_output_backend_unavailable:"mediaOutput.backendUnavailable",purek_output_codec:"mediaOutput.codec",purek_output_foreground_required:"mediaOutput.foreground",purek_output_thermal:"mediaOutput.thermal",purek_output_notification_stop:"mediaOutput.notificationStop",purek_output_no_av_transport:"cast.output.noAvTransport",purek_output_no_video_format:"cast.output.noVideoFormat",purek_output_not_requested:"cast.output.notRequested",purek_output_request_rejected:"cast.output.requestRejected",purek_output_no_delivery:"cast.output.noDelivery"}[output.last_error];
-      // Host-only stable stage and code for reports; Remote never receives them.
+      // Host-only: the step that failed, in words. The code stays in the diagnostics.
       const failure=!trackError&&!errorKey&&options.host&&output.failure?.code===output.last_error&&["media_preparation","media_pipeline","control","before_play","starting","not_requested","request_rejected_or_interrupted","transport_stopped","delivered_unverified"].includes(output.failure?.stage)?output.failure:null;
       nodes.error.hidden = !errorKey && !serverError && !trackError;
-      text(nodes.error,t(errorKey||trackError||specific||"mediaOutput.error")+(failure?` (${t(`mediaOutput.stage.${failure.stage}`)} · ${failure.code})`:""));
+      text(nodes.error,failure?t("cast.failedStep",{message:t(specific||"mediaOutput.error"),step:t(`mediaOutput.stage.${failure.stage}`)}):t(errorKey||trackError||specific||"mediaOutput.error"));
       if(errorKey)text(nodes.status,t("mediaOutput.actionFailed"));
       // The Settings/Tools heading owns the connection summary. Keep this
       // row for distinct media activity, recovery and actionable failures.
@@ -354,9 +355,11 @@
         header.hidden = nativePreview || nodes.retry.hidden;
         row.hidden = nodes.pipeline.hidden && row.querySelector(".media-output-pipeline-check")?.hidden !== false;
         root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
-        hostNotice = !nodes.error.hidden ? nodes.error.textContent
-          : !nodes.handoffStatus.hidden ? nodes.handoffStatus.textContent
-          : loss || waiting || output.file_regenerating || output.status === "starting" ? nodes.status.textContent : "";
+        // A failed press is answered where it was made, a failed track under its button.
+        const failed = !nodes.error.hidden && !errorKey && !trackError?.includes(".cast_track_"), taken = ["yielded","foreign"].includes(handoff?.state);
+        trouble = {key: failed ? [output.status,output.last_error,data.cast?.error_code].join() : taken ? handoff.state : "",
+          text: failed ? nodes.error.textContent : nodes.handoffStatus.textContent,
+          failed, seen: visible()};
       } else if (root.dataset.mediaOutput === "room") {
         header.hidden = nodes.retry.hidden;
         root.classList.toggle("is-empty", [...root.children].every(node => node.hidden));
@@ -381,6 +384,8 @@
   function drawerNotice(data, t) {
     const output=data?.media_output;
     if(output?.receiver_volume?.reconnecting===true)return t("mediaOutput.volumeReconnecting");
+    const loss=lossText(data,t,false);
+    if(loss)return loss;
     if(!selected(data))return "";
     const state=handoffOf(data)?.state;
     if(["yielded","foreign"].includes(state))return t(`cast.handoff.state.${state}`);
@@ -390,7 +395,7 @@
   const signed=value=>value>0?`+${value}`:`${value}`;
   // Last confirmed settings rebuild ("sequence:item"); undefined before the
   // first snapshot, so an existing rebuild is not announced on page load.
-  let appliedSeen, lossSeen;
+  let appliedSeen, lossSeen, troubleSeen;
   function sync(data, options) {
     // One confirmation per settings rebuild that Rust committed for this
     // connection and item, once the receiver plays the new file.
@@ -409,8 +414,14 @@
       if (!instance) {instance=create(root, options);instances.set(root,instance);}
       instance.render(data);
     }
+    // The state itself stands in the Cast devices menu only. Nobody has to have
+    // it open to learn that the song stopped or plays elsewhere.
+    if(options.host){
+      if(troubleSeen!==undefined&&trouble.key&&trouble.key!==troubleSeen&&!trouble.seen)options.onNotice?.(trouble.text,trouble.failed);
+      troubleSeen=trouble.key;
+    }
     for (const node of document.querySelectorAll("[data-media-output-notice]")) {
-      const message=options.host?hostNotice:drawerNotice(data,options.t);
+      const message=drawerNotice(data,options.t);
       node.hidden=!message;
       node.classList.toggle("is-error",["error","unsupported"].includes(data?.media_output?.status));
       text(node,message);

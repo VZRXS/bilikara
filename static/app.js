@@ -1062,6 +1062,13 @@ function browserFailureMessage(message) {
     ? t("error.requestFailed") : message;
 }
 
+// Several failures share one sentence; the diagnostics still name the one that happened.
+function keyedError(key) {
+  const error = new Error(t(key));
+  state.keyedError = { message: error.message, key };
+  return error;
+}
+
 function setAppMessage(message, isError = false, key = null, code = null) {
   if (isError) message = browserFailureMessage(message);
   if (isError && message === "This action requires the desktop application.") message = t("error.desktop");
@@ -1072,6 +1079,7 @@ function setAppMessage(message, isError = false, key = null, code = null) {
   if (isError && message) {
     // Older toast producers pass translated text only. Resolve an exact, unique
     // catalog value; free text, parameters and ambiguous messages stay private.
+    if (!key && state.keyedError?.message === message) key = state.keyedError.key;
     if (!key) {
       const catalog = state.translations?.[state.language] || state.translations?.zh || {};
       const matches = Object.keys(catalog).filter(candidate => catalog[candidate] === message);
@@ -3509,7 +3517,7 @@ function validControllerSeekTarget(value) {
 
 function seekHostPlayer(video, audio, targetTime) {
   if (!video || !validControllerSeekTarget(targetTime)) {
-    return Promise.reject(new Error(t("error.seekTarget")));
+    return Promise.reject(keyedError("error.seekTarget"));
   }
   if (!audio || !isActiveSplitPlayer(video, audio)) {
     return Promise.reject(new Error(t("error.seekPlayer")));
@@ -3592,7 +3600,7 @@ async function applyControllerCommand(candidate) {
       !Number.isSafeInteger(expectedPlaybackGeneration)
       || expectedPlaybackGeneration < 1
     ) {
-      throw new Error(t("error.playbackTarget"));
+      throw keyedError("error.playbackTarget");
     }
     const playbackSession = state.hostPlaybackSession;
     if (
@@ -6392,7 +6400,7 @@ function fitPersistentStage() {
       const controls = elements.stageExtendedControls.getBoundingClientRect();
       const trayStyle = getComputedStyle(elements.stageControlTray);
       const scrollInsets = (parseFloat(trayStyle.paddingTop)||0) + (parseFloat(trayStyle.paddingBottom)||0);
-      // Volume comes first and delay is the tall one: the shortest group sets the smallest tray.
+      // Delay takes two rows on a phone: the shortest group sets the smallest tray.
       const shortest = Math.min(...groups.map(group => group.getBoundingClientRect().height));
       trayMinimum = Math.ceil(shortest + Math.max(0, controls.bottom - end.bottom) + scrollInsets);
       const minimum = `${trayMinimum}px`;
@@ -6911,7 +6919,8 @@ function localizedApiMessage(message) {
   if (gatchaMessage && gatchaMessage !== raw) {
     return gatchaMessage;
   }
-  const cacheMessage = localizedCacheMessage(raw);
+  // A status code alone does not say that a download was refused.
+  const cacheMessage = /HTTP \d{3}/.test(raw) && !raw.startsWith("缓存失败") ? "" : localizedCacheMessage(raw);
   if (cacheMessage && cacheMessage !== raw) {
     return cacheMessage;
   }
@@ -6947,7 +6956,7 @@ async function parseApiResponse(response, requestUrl = "") {
     .test(responseUrl);
 
   if (!jsonContentType) {
-    const error = new Error(t("error.nonJson"));
+    const error = keyedError("error.nonJson");
     error.kind = "non_json_response";
     error.status = status;
     error.contentType = contentType;
@@ -6959,7 +6968,7 @@ async function parseApiResponse(response, requestUrl = "") {
   try {
     return await response.json();
   } catch (cause) {
-    const error = new Error(t("error.invalidJson"));
+    const error = keyedError("error.invalidJson");
     error.kind = "invalid_json_response";
     error.status = status;
     error.contentType = contentType;
@@ -7191,9 +7200,9 @@ function ratingSubmissionKey(item) {
 function renderCurrentRatingButton(current) {
   const button = elements.openRatingButton;
   if (!button) return;
-  button.disabled = false;
+  button.disabled = nothingToRate(current);
   const label = t("rating.rate");
-  const title = t("rating.rateTitle");
+  const title = t(button.disabled ? "rating.bilibiliOnly" : "rating.rateTitle");
   if (button.textContent !== label) button.textContent = label;
   if (button.title !== title) button.title = title;
   button.removeAttribute("aria-busy");
@@ -7263,6 +7272,17 @@ function ratingPromptItemsForItem(item) {
   };
 }
 
+// Only Bilibili videos take a rating. With another current song the dialog begins
+// at the previous one, and with neither of the two there is nothing to open.
+function firstRatingTab(items) {
+  return items.current && (items.current.bvid || !items.previous) ? "current" : "previous";
+}
+
+function nothingToRate(current) {
+  const items = ratingPromptItemsForItem(current);
+  return Boolean(items.current || state.data?.session_played?.length) && !items.current?.bvid && !items.previous;
+}
+
 function isItemRateable(item, isCurrent = false) {
   if (!item?.bvid || !selectedRequesterName() || state.data?.capabilities?.song_rating === false) return false;
   const playId = ratingSubmissionPlayId(item);
@@ -7281,7 +7301,7 @@ function refreshOpenRatingPrompt(current) {
   const selectedItem = activeRatingPromptItem();
   const selectedId = selectedItem ? ratingSubmissionPlayId(selectedItem) : "";
   const tab = ["current", "previous"].find(key => items[key]
-    && ratingSubmissionPlayId(items[key]) === selectedId) || (items.current ? "current" : "previous");
+    && ratingSubmissionPlayId(items[key]) === selectedId) || firstRatingTab(items);
   const changed = (items[tab] ? ratingSubmissionPlayId(items[tab]) : "") !== selectedId;
   state.ratingPromptItems = items;
   state.ratingPromptActiveTab = tab;
@@ -7450,6 +7470,7 @@ function closeRatingPrompt({ submit = false, trigger = null } = {}) {
   const shouldSubmit = submit && !state.ratingPromptSubmitted && bvid && isItemRateable(activeRatingPromptItem());
   state.ratingPromptSubmitted = true;
   const promptItem = activeRatingPromptItem();
+  state.ratingTabSwipe?.destroy();
   root.classList.add("closing");
   root.setAttribute("inert", "");
   root.querySelector('[role="dialog"]')?.setAttribute("aria-modal", "false");
@@ -7493,7 +7514,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   if (!manual && (!currentRateable && !previousRateable)) return;
   closeRatingPrompt({ submit: false });
   const tab = manual
-    ? (promptItems.current ? "current" : "previous")
+    ? firstRatingTab(promptItems)
     : (currentRateable || !promptItems.previous ? "current" : "previous");
   const activeItem = promptItems[tab] || {};
   state.ratingPromptItemId = ratingSubmissionPlayId(activeItem);
@@ -7603,6 +7624,8 @@ function openRatingPrompt(item, { manual = false } = {}) {
   root.addEventListener("keydown", (event) => trapDeveloperDialogFocus(event, card));
   document.body.appendChild(root);
   state.ratingPromptElement = root;
+  state.ratingTabSwipe = window.BilikaraSubTabSwipe?.dialog(card, {row: ".rating-tabs",
+    moves: "[data-rating-content], .rating-stars, .rating-actions, .rating-message"});
   renderRatingPromptContent();
   // A prompt that opens by itself between songs leaves someone typing alone.
   if (manual || !document.activeElement?.matches?.("input, textarea, [contenteditable]")) closeButton.focus({ preventScroll: true });
@@ -19139,8 +19162,8 @@ function renderMediaEngineSettings() {
   // The platform's own native engine: GStreamer exists only on Linux.
   const platformEngine = ["android", "ios", "macos", "windows"].includes(status?.platform) ? status.platform : "gstreamer";
   const engineName = engine => t(`playbackEngine.${engine}`);
-  // The status confirms which engine actually plays and, when the selected
-  // native engine is not in use, why. A Legacy choice in use needs no line.
+  // A choice that is in use needs no line. One that is not says which engine
+  // plays instead, and why.
   let text = "";
   if (!status) {
     text = t("playbackEngine.unavailablePlatform");
@@ -19161,8 +19184,6 @@ function renderMediaEngineSettings() {
     text = (networkOutputOwnsPlayback() ? t("playbackEngine.networkOutputStatus")
       : state.hostPlaybackSession ? t("playbackEngine.pendingStatus")
         : t("playbackEngine.selectedStatus")).replace("{engine}", engineName(configured));
-  } else if (active !== "legacy") {
-    text = t("playbackEngine.activeStatus").replace("{engine}", engineName(active));
   }
   if (detail.textContent !== text) detail.textContent = text;
   if (detail.hidden !== !text) detail.hidden = !text;
@@ -19423,7 +19444,7 @@ function syncMediaOutputComponents() {
     refresh:()=>fetchState(),
     bindHelp:bindHostContextualInfo,
     onError:(message,key,code)=>setAppMessage(message,true,key,code),
-    onNotice:message=>setAppMessage(message,false),
+    onNotice:(message,failed=false)=>setAppMessage(message,failed),
     onBusy:()=>renderPresentationHostSurface(),
     accept:snapshot=>{
       if(acceptHostStateSnapshot(snapshot))render();
@@ -21355,6 +21376,8 @@ function closeConfirm({ restoreFocus = true } = {}) {
   resumeBackupBannerTimer();
   if (!modal && restoreFocus && focusElement?.isConnected && typeof focusElement.focus === "function") {
     focusElement.focus({ preventScroll: true });
+    // Focus that a press gives back does not ask for the help of its button.
+    if (document.documentElement.dataset.hostInputModality !== "keyboard") closeCacheAdvancedInfo();
   }
 }
 
@@ -23131,12 +23154,10 @@ async function setupDiagnosticsButtons() {
   elements.diagnosticCopyButton?.addEventListener("click", copyDiagnosticsMarkdown);
   if (root.dataset.nativeHost === "true" && root.dataset.hostPlatform === "ios") {
     const bridge = window.BilikaraIosPlatform;
-    if (!bridge?.available?.() || !bridge.saveDiagnostics || !bridge.shareDiagnostics) return;
-    const label = elements.diagnosticPackageButton.querySelector("[data-i18n]");
-    label.dataset.i18n = "service.saveDiagnostics";
-    label.textContent = t(label.dataset.i18n);
-    elements.diagnosticPackageButton.addEventListener("click", downloadDiagnosticsPackage);
-    elements.diagnosticShareButton.addEventListener("click", () => exportIosDiagnostics(elements.diagnosticShareButton, true));
+    // The share sheet of the system saves to Files as well: one action is enough.
+    elements.diagnosticPackageButton.hidden = true;
+    if (!bridge?.available?.() || !bridge.shareDiagnostics) return;
+    elements.diagnosticShareButton.addEventListener("click", exportIosDiagnostics);
     elements.diagnosticFormatControl.hidden = false;
     elements.diagnosticShareButton.hidden = false;
     root.dataset.diagnosticsExport = "true";
@@ -23203,7 +23224,8 @@ async function copyDiagnosticsMarkdown() {
   }
 }
 
-async function exportIosDiagnostics(button, share = false) {
+async function exportIosDiagnostics() {
+  const button = elements.diagnosticShareButton;
   if (state.diagnosticsBusy || button?.disabled) return;
   const format = elements.diagnosticFormatSelect?.value || "zip";
   const label = button?.querySelector("[data-i18n]"), originalKey = label?.dataset.i18n;
@@ -23213,12 +23235,11 @@ async function exportIosDiagnostics(button, share = false) {
   try {
     if (!["txt", "zip"].includes(format)) throw new Error("ios_export_options");
     const bridge = window.BilikaraIosPlatform;
-    if (typeof bridge?.[share ? "shareDiagnostics" : "saveDiagnostics"] !== "function") throw new Error("ios_export_unavailable");
+    if (typeof bridge?.shareDiagnostics !== "function") throw new Error("ios_export_unavailable");
     const response = await diagnosticResponse("/api/diagnostics/prepare");
     const {data} = await response.json();
-    const result = share ? await bridge.shareDiagnostics(data.token, format, button)
-      : await bridge.saveDiagnostics(data.token, format);
-    setAppMessage(result === "cancelled" ? "" : t(share ? "service.diagnosticsShareCompleted" : "service.diagnosticsSaved"));
+    const result = await bridge.shareDiagnostics(data.token, format, button);
+    setAppMessage(result === "cancelled" ? "" : t("service.diagnosticsShareCompleted"));
   } catch {
     setAppMessage(t("service.diagnosticsExportFailed"), true);
   } finally {
@@ -23231,9 +23252,6 @@ async function downloadDiagnosticsPackage() {
   if (state.diagnosticsBusy) {
     return;
   }
-  const {dataset} = document.documentElement;
-  const nativeIos = dataset.nativeHost === "true" && dataset.hostPlatform === "ios";
-  if (nativeIos) return exportIosDiagnostics(elements.diagnosticPackageButton);
   setDiagnosticsBusy(true);
   setAppMessage(t("service.diagnosticsGenerating"));
   try {
@@ -24790,7 +24808,9 @@ function contributorStatus(label) {
 function syncContributorControls() {
   const input = document.getElementById("pool-contributor-key");
   document.getElementById("pool-contributor-save").disabled = contributorSaving || !input.value.trim();
-  document.getElementById("pool-contributor-clear").disabled = contributorSaving || !contributorConfigured;
+  const clear = document.getElementById("pool-contributor-clear");
+  clear.hidden = !contributorConfigured && !clear.hasAttribute("aria-busy");
+  clear.disabled = contributorSaving || !contributorConfigured;
 }
 
 function applyContributorStatus(configured) {
@@ -24846,8 +24866,8 @@ async function saveContributorKey(clear) {
   } finally {
     contributorSaving = false;
     input.disabled = false;
-    syncContributorControls();
     button.removeAttribute("aria-busy");
+    syncContributorControls();
   }
 }
 
@@ -24903,6 +24923,13 @@ function bindHostContextualInfo(region, { actionHelp = true } = {}) {
     }
     closeCacheAdvancedInfo();
     setCacheAdvancedInfoVisible(info, { pinned: true });
+  });
+  // The press of an action that cannot run now lands beside its button: say why.
+  else region.addEventListener("click", (event) => {
+    if (event.target.closest("button, .cache-advanced-tooltip")) return;
+    event.stopPropagation();
+    if (info.classList.contains("is-pinned")) closeCacheAdvancedInfo();
+    else setCacheAdvancedInfoVisible(info, { pinned: true });
   });
   hoverTarget?.addEventListener("pointerenter", (event) => {
     if (!info || !cacheAdvancedInfoSupportsHover(event) || info.classList.contains("is-visible")) {

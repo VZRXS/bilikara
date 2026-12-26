@@ -213,6 +213,12 @@
     geometryObserver?.disconnect();
     openMenu = visible ? menu : null;
     if (!openMenu) return;
+    // A page that still slides in would carry a menu placed on the screen.
+    if (getComputedStyle(menu).position === "fixed") for (let page = menu.parentElement; page; page = page.parentElement) {
+      for (const motion of page.getAnimations?.() || []) {
+        if (Number.isFinite(motion.effect?.getComputedTiming().endTime)) motion.finish();
+      }
+    }
     placeActions(menu);
     if (typeof ResizeObserver === "function") {
       if (!geometryObserver) geometryObserver = new ResizeObserver(scheduleActionGeometry);

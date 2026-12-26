@@ -142,11 +142,10 @@ test('numbered pictures ask what was seen and answer for picture and size', asyn
   };
   await ask({ cell: 'composited', question_id: 1, numbers: 2, silent: false });
   assert.deepEqual(await shown(), ['numbers', 'audio']);
-  // While a question waits, what was said before the start is gone, the step
-  // is named in words, and both actions stand in one row.
+  // While a question waits it stands alone, and both actions stand in one row.
   assert.equal(await page.locator('[data-test-intro]').isVisible(), false);
   assert.equal(await page.locator('[data-test-retention]').isVisible(), false);
-  assert.equal(await page.locator('[data-test-status]').innerText(), `${dictionary.zh['cast.test.stage.s6']} · ${dictionary.zh['cast.test.cell.composited']}`);
+  assert.equal(await page.locator('[data-test-now]').isVisible(), false);
   const [cancel, submit] = await Promise.all(['cancel', 'submit'].map(name => page.locator(`[data-test-${name}]`).boundingBox()));
   assert.ok(Math.abs(cancel.y - submit.y) < 1 && Math.abs(cancel.width - submit.width) < 1 && cancel.x < submit.x, JSON.stringify([cancel, submit]));
   await page.locator('[data-answer="numbers"] [value="one"]').check();
@@ -168,6 +167,61 @@ test('numbered pictures ask what was seen and answer for picture and size', asyn
   assert.deepEqual(await shown(), ['video', 'audio']);
 });
 
+test('before each part the dialog says to look at the television and what will appear', async t => {
+  const page = await open(t, 390), words = key => dictionary.zh[`cast.test.${key}`];
+  const read = async update => {
+    await page.evaluate(update => fixture.update({ generation: 1, running: true, stage: 's6', question: false, showing: false, ...update }), update);
+    return page.evaluate(() => ({ look: document.querySelector('[data-test-now]').classList.contains('is-look'), screen: document.querySelector('[data-test-screen]').getClientRects().length > 0,
+      text: ['', '-detail', '-wait'].map(name => document.querySelector(`[data-test-status${name}]`)).filter(n => n.getClientRects().length).map(n => n.textContent) }));
+  };
+  assert.deepEqual(await read({ stage: 's1' }), { look: false, screen: false, text: [words('preparing'), words('stage.s1')] });
+  assert.deepEqual(await read({ cell: 'composited' }), { look: false, screen: false, text: [words('next')] });
+  const look = (...lines) => ({ look: true, screen: true, text: [words('look'), lines.map(words).join('\n'), words('look.wait')] });
+  assert.deepEqual(await read({ cell: 'composited', showing: true, numbers: 2, silent: false }), look('look.numbers', 'look.sound'));
+  assert.deepEqual(await read({ cell: 'composited', showing: true, numbers: 1, silent: true }), look('look.number'));
+  assert.deepEqual(await read({ cell: 'live_a', showing: true }), look('look.song', 'look.both'));
+  assert.deepEqual(await read({ cell: 'file_mp4_a', showing: true }), look('look.again', 'look.both'));
+  assert.deepEqual(await read({ cell: 'file_b', showing: true }), look('look.sample', 'look.both'));
+  // The question takes the place of the call, and an answer ends both.
+  assert.deepEqual((await read({ cell: 'file_b', showing: true, question: true, question_id: 7 })).text, []);
+  assert.deepEqual((await read({ cell: 'file_b' })).text, [words('next')]);
+});
+
+test('the end says one thing: a song that did not play is not called a success', async t => {
+  const page = await open(t, 390);
+  const facts = { composited: true, size_change: true, live: true, file: true, mp4: null };
+  await page.evaluate(facts => {
+    Object.assign(fixture.report.diagnostics.cast_self_test, { receiver: facts, conclusion: { decision_row: 4 }, cells: [{ cell: 'live_a', skip_reason: null }, { cell: 'live_b', skip_reason: null }] });
+    fixture.update({ generation: 1, running: true, stage: 's7', cell: 'file_b', handoff_available: true, registration_attempted: true, registered: true });
+  }, facts);
+  // The verdict is there while the choice is offered, without the report's details.
+  const verdict = text => dictionary.zh['cast.test.verdict'].replace('{found}', text);
+  await page.waitForFunction(text => document.querySelector('[data-test-status]').textContent === text, verdict(dictionary.zh['cast.test.songOnly']));
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#cast-self-test footer button')].filter(n => n.getClientRects().length).map(n => n.textContent)),
+    [dictionary.zh['cast.test.finish'], dictionary.zh['cast.test.continue']]);
+  for (const hidden of ['details', 'machine', 'registration', 'retention', 'device']) assert.equal(await page.locator(`[data-test-${hidden}]`).isVisible(), false, hidden);
+  await page.evaluate(() => { fixture.report.diagnostics.cast_self_test.conclusion.decision_row = 2; fixture.update({ running: false, handoff_available: false, report_available: true }); });
+  await page.waitForFunction(text => document.querySelector('[data-test-status]').textContent === text, verdict(dictionary.zh['cast.compatibility.all']));
+  // Without a cached song only the sample was played, and no song is blamed.
+  await page.evaluate(() => { Object.assign(fixture.report.diagnostics.cast_self_test, { conclusion: { decision_row: 4 }, cells: [{ cell: 'live_a', skip_reason: 'no_cached_song' }, { cell: 'file_a', skip_reason: 'no_cached_song' }, { cell: 'live_b', skip_reason: null }] }); fixture.update({ generation: 2 }); });
+  await page.waitForFunction(text => document.querySelector('[data-test-result]').textContent === text, dictionary.zh['cast.test.result.sample']);
+  assert.equal(await page.locator('[data-test-status]').textContent(), verdict(dictionary.zh['cast.compatibility.all']));
+  // The raw facts wait behind one row, closed.
+  assert.equal(await page.locator('[data-test-details]').isVisible(), true);
+  assert.equal(await page.locator('[data-test-summary]').isVisible(), false);
+  // Beside the verdict stands the device it is about; another one can be chosen.
+  assert.equal(await page.locator('[data-test-device]').isVisible(), true);
+});
+
+test('the test takes the place of the dialog it was opened from', async t => {
+  const page = await open(t, 390);
+  await page.evaluate(() => document.body.insertAdjacentHTML('afterbegin', '<div id="cast-modal"><div class="cast-card">Devices</div></div>'));
+  const shown = () => page.locator('#cast-modal .cast-card').evaluate(node => getComputedStyle(node).visibility);
+  assert.equal(await shown(), 'hidden');
+  await page.locator('[data-test-close]').click();
+  assert.equal(await shown(), 'visible');
+});
+
 test('the result names what works here and how fast this machine is', async t => {
   const page = await open(t);
   await page.evaluate(() => {
@@ -175,7 +229,7 @@ test('the result names what works here and how fast this machine is', async t =>
     fixture.report.diagnostics.cast_self_test.environment = { machine: { encoder: 'mpeg2_software', height: 720, fps: 30, speed_milli: 5228, speed: 'ample' } };
     fixture.update({ generation: 1, running: false, report_available: true });
   });
-  await page.waitForFunction(() => !document.querySelector('[data-test-found]').hidden);
+  await page.waitForFunction(text => document.querySelector('[data-test-status]').textContent === text, dictionary.zh['cast.test.verdict'].replace('{found}', dictionary.zh['cast.compatibility.all']));
   const texts = await page.evaluate(dictionary => {
     const translate = (key, values = {}) => Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, value), dictionary[key]);
     const { receiver, environment } = fixture.report.diagnostics.cast_self_test;
@@ -283,23 +337,23 @@ test('a finished test belongs to its receiver and never shows under another one'
     // Another receiver was connected since: the Host says which one it tested.
     fixture.update({running: false, report_available: true, device_key: 'one'}); fixture.state.cast.selected = 'two'; fixture.update({registration_attempted: true, purek_room_unmatched: true}); });
   await page.waitForFunction(() => document.querySelector('[data-test-summary]').textContent === 'Safe diagnostic summary');
-  const context = () => page.locator('[data-test-registration], [data-test-room]').evaluateAll(all => all.map(node => !node.hidden));
-  assert.deepEqual(await context(), [true, true]);
-  const seen = () => page.evaluate(() => ({summary: document.querySelector('[data-test-summary]').hidden, result: document.querySelector('[data-test-result]').textContent !== '',
+  const context = () => page.locator('[data-test-room]').isVisible();
+  assert.equal(await context(), true);
+  const seen = () => page.evaluate(() => ({summary: document.querySelector('[data-test-details]').hidden, result: document.querySelector('[data-test-result]').textContent !== '',
     copy: document.querySelector('[data-test-copy]').hidden, status: document.querySelector('[data-test-status]').textContent, start: document.querySelector('[data-test-start]').textContent}));
   const text = key => dictionary.zh[`cast.test.${key}`];
   const finished = {summary: false, result: true, copy: false, status: text('complete'), start: text('retest')};
   assert.deepEqual(await seen(), finished);
   await page.locator('[data-test-device]').selectOption('two');
-  assert.deepEqual(await seen(), {summary: true, result: false, copy: true, status: text('ready'), start: text('start')});
-  assert.deepEqual(await context(), [false, false], 'nor what happened during its test');
+  assert.deepEqual(await seen(), {summary: true, result: false, copy: true, status: '', start: text('start')});
+  assert.equal(await context(), false, 'nor what happened during its test');
   await page.locator('[data-test-device]').selectOption('one');
   assert.deepEqual(await seen(), finished);
   // A start that is refused leaves the result with the receiver it came from.
   await page.locator('[data-test-device]').selectOption('two');
   await page.locator('[data-test-start]').click(); await page.waitForFunction(() => fixture.calls.length === 1);
   await page.evaluate(() => fixture.reject('start')); await page.waitForFunction(() => !document.querySelector('[data-test-start]').hasAttribute('aria-busy'));
-  assert.deepEqual(await seen(), {summary: true, result: false, copy: true, status: text('ready'), start: text('start')});
+  assert.deepEqual(await seen(), {summary: true, result: false, copy: true, status: '', start: text('start')});
   await page.locator('[data-test-device]').selectOption('one');
   assert.deepEqual(await seen(), finished);
 });
@@ -401,17 +455,17 @@ for (const says of [true, false]) test(`a page opened after the test ${says ? 'k
 for (const language of ['zh', 'en', 'ja']) test(`a start this machine refused never reads as ready ${language}`, async t => {
   const page = await open(t, 700, language);
   const status = async value => { if (value !== undefined) await page.locator('[data-test-device]').selectOption(value);
-    return page.locator('[data-test-status]').innerText(); };
+    return page.locator('[data-test-status]').textContent(); };
   const text = key => dictionary[language][`cast.test.${key}`];
   // An ordinary cast that failed the same way has not refused a test.
   await page.evaluate(() => { fixture.state.cast.error_code = 'cast_platform_unavailable'; fixture.update({generation: 0, running: false, stage: null, report_available: false}); });
-  assert.equal(await status('one'), text('ready'));
+  assert.equal(await status('one'), '');
   await page.evaluate(() => fixture.update({generation: 1, running: false, stage: null, report_available: true, device_key: null}));
   assert.equal(await page.locator('[data-test-platform]').innerText(), dictionary[language]['cast.error.cast_platform_unavailable']);
   for (const device of ['one', '']) assert.equal(await status(device), text('notStarted'), device);
   // Without the error a receiver starts from nothing again.
   await page.evaluate(() => { fixture.state.cast.error_code = null; fixture.update({}); });
-  assert.equal(await status('one'), text('ready')); assert.equal(await status(''), text('notStarted'));
+  assert.equal(await status('one'), ''); assert.equal(await status(''), text('notStarted'));
   await page.evaluate(() => fixture.update({stage: 's7'})); assert.equal(await status(''), text('complete'));
 });
 
@@ -431,14 +485,10 @@ test('a receiver says whether its results last, and a hidden question is not ans
   const page = await open(t);
   await page.evaluate(() => { fixture.state.cast.renderers[0].preferences_persisted = true; fixture.state.cast.renderers.push({device_key: 'two', label: 'Bedroom', preferences_persisted: false}); fixture.update({}); });
   const note = page.locator('[data-test-retention]');
-  assert.equal(await note.innerText(), dictionary.zh['cast.test.retained']);
+  assert.equal(await note.isVisible(), false, 'kept results need no words');
   await page.locator('[data-test-device]').selectOption('two'); assert.equal(await note.innerText(), dictionary.zh['cast.test.thisRun']);
   await page.locator('[data-test-device]').selectOption(''); assert.equal(await note.isVisible(), false);
-  // A result that could not be saved is not promised for next time.
   await page.locator('[data-test-device]').selectOption('one');
-  await page.evaluate(() => fixture.update({generation: 1, report_available: true, device_key: 'one', preferences_persisted: false}));
-  assert.equal(await note.isVisible(), false);
-  await page.evaluate(() => fixture.update({preferences_persisted: true})); assert.equal(await note.isVisible(), true);
   await page.evaluate(() => fixture.update({ generation: 1, running: true, stage: 's6', cell: 'file_a', question_id: 4, question: true, ask_sync: true }));
   for (const [name, value] of [['video', 'normal'], ['audio', 'yes'], ['synchronized', 'no'], ['video', 'black']]) await page.locator(`input[name="cast-test-${name}"][value="${value}"]`).check();
   await page.locator('[data-test-submit]').click();
@@ -462,7 +512,7 @@ test('a connection-only self-test explains why it never played media', async t =
 });
 
 const remaining = {
-  zh: n => `还剩 ${n} 秒，未回答将自动继续。`, ja: n => `残り ${n} 秒。未回答の場合は自動で進みます。`,
+  zh: n => `还剩 ${n} 秒，未回答会自动继续。`, ja: n => `残り ${n} 秒。未回答の場合は自動で進みます。`,
   en: n => `${n} ${n === 1 ? 'second' : 'seconds'} left. Unanswered questions continue automatically.`,
 };
 for (const language of ['zh', 'en', 'ja']) test(`short question deadline and handoff choice ${language}`, async t => {
@@ -505,6 +555,8 @@ test('self-test reuses shared controls in all themes and interaction states', { 
     document.body.append(reference);
   });
   await page.waitForFunction(() => !document.querySelector('[data-test-copy]').disabled);
+  // Controls of other steps, beside those of the result.
+  await page.evaluate(() => { document.querySelector('[data-test-submit]').hidden = document.querySelector('[data-test-device-label]').hidden = false; });
   const metrics = node => {
     const css = getComputedStyle(node);
     return Object.fromEntries(['backgroundColor', 'backgroundImage', 'color', 'borderTopWidth', 'borderTopStyle', 'borderTopColor', 'height', 'fontSize', 'fontWeight', 'borderRadius', 'outlineColor', 'outlineWidth', 'boxShadow', 'opacity'].map(key => [key, css[key]]));
@@ -529,13 +581,13 @@ test('self-test reuses shared controls in all themes and interaction states', { 
   const backgrounds = [];
   for (const theme of ['light', 'dark', 'blue']) {
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-    for (const [target, reference] of [['[data-cast-compatibility-test]', '#reference-secondary'], ['[data-test-copy]', '#reference-secondary'], ['[data-test-start]', '#reference-secondary'], ['[data-test-save]', '#reference-primary'], ['[data-test-device]', '#reference-select']]) {
+    for (const [target, reference] of [['[data-cast-compatibility-test]', '#reference-secondary'], ['[data-test-copy]', '#reference-secondary'], ['[data-test-start]', '#reference-secondary'], ['[data-test-save]', '#reference-secondary'], ['[data-test-submit]', '#reference-primary'], ['[data-test-device]', '#reference-select']]) {
       for (const interaction of ['normal', 'hover', 'focus', 'pressed', 'disabled']) {
         assert.deepEqual(await observe(target, interaction), await observe(reference, interaction), `${theme}: ${target} ${interaction}`);
       }
     }
     backgrounds.push((await observe('[data-test-copy]', 'normal')).backgroundColor);
-    const primary = await observe('[data-test-save]', 'normal');
+    const primary = await observe('[data-test-submit]', 'normal');
     assert.ok(!['transparent', 'rgba(0, 0, 0, 0)'].includes(primary.backgroundColor), `${theme}: primary fill must be visible`);
     const close = await page.locator('[data-test-close]').evaluate(node => {
       const rect = node.getBoundingClientRect(), icon = node.querySelector('svg').getBoundingClientRect();
@@ -586,7 +638,7 @@ for (const [width, height, language] of [[1440, 900, 'zh'], [700, 600, 'zh'], [3
       const fields = [...dialog.querySelectorAll('fieldset:not([hidden])')];
       const lines = name => new Set([...dialog.querySelectorAll(`[data-answer="${name}"]:not([hidden]) label`)].map(label => label.getBoundingClientRect().top)).size;
       return { scrolled: dialog.scrollTop, lines: ['audio', 'synchronized'].map(lines), submit: box('[data-test-submit]').bottom, bottom: frame.bottom,
-        countdownGap: fields[0].getBoundingClientRect().top - box('[data-test-countdown]').bottom,
+        countdownGap: box('[data-test-countdown]').top - fields.at(-1).getBoundingClientRect().bottom,
         fieldGaps: fields.slice(1).map((field, index) => field.getBoundingClientRect().top - fields[index].getBoundingClientRect().bottom),
         legendInset: fields.map(field => getComputedStyle(field.querySelector('legend')).paddingLeft),
         rows: [...new Set(fields.flatMap(field => [...field.querySelectorAll('label:not([hidden])')]).map(label => label.getBoundingClientRect().height))],
@@ -598,21 +650,22 @@ for (const [width, height, language] of [[1440, 900, 'zh'], [700, 600, 'zh'], [3
       assert.ok([layout.countdownGap, ...layout.fieldGaps].every(gap => Math.abs(gap - 12) < 1), JSON.stringify(layout));
       assert.ok(layout.legendInset.every(value => value === '0px'), JSON.stringify(layout));
       assert.deepEqual(layout.radios, [layout.accent]);
-      assert.deepEqual(layout.rows, [width < 700 ? 44 : 36], 'touch keeps its full rows');
+      assert.deepEqual(layout.rows, [width < 700 ? 44 : 32], 'touch keeps its full rows');
     };
     check(await measure());
     // A composited test asks for the numbers it showed instead of the picture.
     await page.evaluate(() => fixture.update({ cell: 'composited', question_id: 2, numbers: 2, silent: false, ask_sync: false }));
     check(await measure());
-    // The finished run separates its choices from their explanation.
+    // The finished run offers its two choices in one row, below their explanation.
     await page.evaluate(() => fixture.update({ question: false, handoff_available: true }));
-    const handoff = await page.locator('[data-test-handoff]').evaluate(node => {
-      const [hint, actions] = [...node.children].map(child => child.getBoundingClientRect());
-      const buttons = [...node.querySelectorAll('button')].map(button => button.getBoundingClientRect());
-      return { gap: actions.top - hint.bottom, widths: buttons.map(button => button.width), sameRow: buttons[0].top === buttons[1].top };
+    const handoff = await page.locator('#cast-self-test').evaluate(dialog => {
+      const hint = dialog.querySelector('[data-test-handoff]').getBoundingClientRect();
+      const nodes = ['finish', 'continue'].map(name => dialog.querySelector(`[data-test-${name}]`)), buttons = nodes.map(node => node.getBoundingClientRect());
+      const lines = node => { const range = document.createRange(); range.selectNodeContents(node); return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size; };
+      return { lines: nodes.map(lines), gap: buttons[0].top - hint.bottom, sameRow: buttons[0].top === buttons[1].top, widths: buttons.map(button => button.width) };
     });
-    assert.ok(Math.abs(handoff.gap - 12) < 1, JSON.stringify(handoff));
-    assert.ok(handoff.sameRow || Math.abs(handoff.widths[0] - handoff.widths[1]) < 1, JSON.stringify(handoff));
+    assert.ok(handoff.gap >= 12 && handoff.gap <= 24 && handoff.sameRow && handoff.widths.every(width => width >= 100), JSON.stringify(handoff));
+    assert.deepEqual(handoff.lines, [1, 1], 'a short label never breaks');
   });
 }
 

@@ -330,6 +330,12 @@ body.is-cursor-hidden * {
   .presentation-output-exit { padding: 0 10px; }
 }
 
+/* Up to 1343px the side margin alone is a little too narrow for both. Here the button gives way:
+   the picture of the stage is the one that a cast draws. */
+@media (min-width: 1280px) and (max-height: 800px) {
+  .presentation-output-control { right: min(10px, calc(7vw - 84px)); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

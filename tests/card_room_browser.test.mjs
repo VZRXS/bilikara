@@ -544,3 +544,70 @@ test('an empty list shows one card on the phone Host and on the Remote', {skip, 
   }
   assert.deepEqual(cards[0], cards[1]);
 });
+
+// A phone draws the scroll indicator over the content, 8px wide with its margin.
+const MANY_PARTS = '{preferred_page: 1, pages: Array.from({length: 24}, (_, i) => ({page: i + 1, part: `Part ${i + 1}`, duration: 30}))}';
+const MANY_FOLDERS = '{folders: Array.from({length: 24}, (_, i) => ({media_id: i + 1, title: `Folder ${i + 1}`, media_count: 3}))}';
+const MANY_RECEIVERS = `state.data = {...state.data, cast: {...state.data.cast, available: true, phase: 'idle', busy: false, connected: false,
+  renderers: Array.from({length: 24}, (_, i) => ({device_key: 'tv' + i, label: 'Room ' + i}))}}; BilikaraCast.sync(state.data.purek); BilikaraCast.show('devices');`;
+const LONG = {
+  host: {parts: [`openBindingModal({}, ${MANY_PARTS});`, '#binding-modal'], folders: [`openGatchaFavlistModal('1', ${MANY_FOLDERS});`, '#gatcha-favlist-modal'], receivers: [MANY_RECEIVERS, '#cast-modal'],
+    pool: ['openPoolConfigModal();', '#gatcha-pool-config-modal']},
+  remote: {parts: [`openBindingSheet({}, ${MANY_PARTS});`, '#binding-sheet'], folders: [`openGatchaFavlistSheet('1', ${MANY_FOLDERS});`, '#gatcha-favlist-sheet'], pool: ['openPoolConfigSheet();', '#gatcha-pool-config-sheet']},
+};
+test('the scroll indicator of a phone has a lane of its own beside the rows of every dialog', {skip, timeout: 120000}, async t => {
+  const running = await start(t);
+  const clients = ['ios', 'android', ''].flatMap(platform => [[390, 844], [360, 540], [820, 640]].map(([width, height]) => ({name: `${platform || 'remote'} ${width}x${height}`, platform, touch: true, viewport: {width, height}, places: {}})));
+  const measured = (await Promise.all(clients.map(async client => {
+    const {page, open, close} = await measureClient(running, client.platform ? '/' : '/remote', client), found = [];
+    for (const [place, [code, dialog]] of Object.entries(LONG[client.platform ? 'host' : 'remote'])) {
+      await open(code);
+      // A new Host has no sources of its own: the lists of the pool get rows.
+      if (place === 'pool') await page.evaluate(() => { for (const list of document.querySelectorAll('#gatcha-pool-uid-options, #gatcha-pool-favlist-options'))
+        list.replaceChildren(...Array.from({length: 24}, (_, i) => Object.assign(document.createElement('label'), {className: 'selection-option binding-option pool-config-option', textContent: `Source ${i}`}))); });
+      found.push(...await page.evaluate(dialog => {
+        const shown = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+        const areas = [...document.querySelectorAll(`${dialog} *`)].filter(node => shown(node) && /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1);
+        return areas.map(area => {
+          const box = area.getBoundingClientRect(), edge = box.left + area.clientLeft + area.clientWidth;
+          const rows = [...area.querySelectorAll('button, label, select, input')].filter(shown).map(node => node.getBoundingClientRect().right);
+          return {area: area.id || area.className, lane: edge - Math.max(...rows), sideways: area.scrollWidth - area.clientWidth};
+        });
+      }, dialog).then(areas => areas.length ? areas.map(area => ({place, ...area})) : [{place, area: 'nothing scrolls'}]));
+    }
+    await close();
+    return found.map(area => ({where: client.name, ...area}));
+  }))).flat();
+  assert.deepEqual(measured.filter(area => !(area.lane >= 8 && area.lane <= 24 && area.sideways <= 0)), []);
+});
+
+test('phones held sideways keep clear of the camera and of the line under the title', {skip, timeout: 60000}, async t => {
+  const running = await start(t), sideways = {width: 852, height: 393};
+  const remote = await measureClient(running, '/remote', {name: 'remote sideways', touch: true, viewport: sideways, places: {}});
+  await remote.open(`document.documentElement.style.setProperty('--remote-safe-area-left', '59px'); document.documentElement.style.setProperty('--remote-safe-area-right', '59px');`);
+  assert.deepEqual(await remote.page.evaluate(() => { const at = selector => document.querySelector(selector).getBoundingClientRect();
+    return [at('.request-panel').left, innerWidth - at('.queue-panel').right]; }), [75, 75]);
+  // One question after the other: the second one is not taken for a No.
+  const answers = await remote.page.evaluate(async () => {
+    const dialog = document.getElementById('duplicate-request-dialog') || elements.duplicateDialog, asked = [];
+    const ask = message => confirmRemoteAction({title: 'request.duplicateTitle', message, action: 'request.duplicateAction'});
+    const first = ask('first'), second = ask('second');
+    for (const [answer, value] of [[first, 'cancel'], [second, 'confirm']]) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      asked.push(dialog.open && dialog.querySelector('#duplicate-request-message').textContent);
+      dialog.close(value); asked.push(await answer);
+    }
+    return asked;
+  });
+  assert.deepEqual(answers, ['first', false, 'second', true]);
+  await remote.close();
+  const host = await measureClient(running, '/', {name: 'host sideways', platform: 'android', touch: true, viewport: sideways, places: {}});
+  await host.open(`document.querySelector('[data-android-page="queue"]').click();`);
+  const room = await host.page.evaluate(() => {
+    const bar = document.querySelector('.topbar').getBoundingClientRect(), title = document.querySelector('.android-page-heading h1, .android-page-heading h2'), tag = document.querySelector('.android-page-heading .section-tag');
+    const range = document.createRange(), ends = node => { range.selectNodeContents(node); const style = getComputedStyle(node), box = range.getBoundingClientRect(), air = (parseFloat(style.lineHeight) - parseFloat(style.fontSize)) / 2; return [box.top + Math.max(0, air), box.bottom - Math.max(0, air)]; };
+    return {above: ends(title)[0] - bar.top, below: bar.bottom - ends(tag)[1]};
+  });
+  assert.ok(Math.abs(room.above - room.below) <= 4.5, JSON.stringify(room));
+  await host.close();
+});

@@ -505,8 +505,9 @@ for (const platform of ['android','ios']) test(`${platform} phone subtitles, tit
           if(sectionTitleCenter===null)sectionTitleCenter=center;
           assert.ok(Math.abs(center-sectionTitleCenter)<2,`${name} title center`);
           assert.ok(Math.abs(title.y+title.height/2-homeButton.y-homeButton.height/2)<1,'Playback brand centers with its actions');
-          const outer=await page.locator(name==='my'?'#android-my-page':'#host-workspace-region').boundingBox();
-          assert.ok(Math.abs(outer.y-card.y)<1,`${name} card top: ${outer.y} vs ${card.y}`);
+          // Where the content begins: a page that scrolls reaches further up, for the ring of its first field.
+          const top=await page.locator(name==='my'?'#android-my-page':'#host-workspace-region').evaluate(n=>n.getBoundingClientRect().top+(n.id==='host-workspace-region'?parseFloat(getComputedStyle(n).paddingTop):0));
+          assert.ok(Math.abs(top-card.y)<1,`${name} card top: ${top} vs ${card.y}`);
           assert.equal(await page.locator('#android-page-heading .section-tag').isVisible(),true);
           const surface=await page.locator(name==='my'?'#android-my-page':'#host-workspace-region').evaluate(n=>{const s=getComputedStyle(n);return {border:s.borderTopWidth,background:s.backgroundColor,radius:s.borderRadius};});
           assert.deepEqual([surface.border,surface.radius],['0px','0px'],'no enclosing page card');
@@ -1290,8 +1291,7 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
         assert.ok(Math.abs(sample.controls.left-14)<=1&&Math.abs(width-sample.controls.right-14)<=1,'the white controls keep equal 14px outer gutters: '+JSON.stringify(sample));
         assert.ok(Math.abs(sample.scroller.bottom-sample.dock[nativeDock?'bottom':'top'])<1,
           'only native Glass extends the real continuous scrollport beneath the bar: '+JSON.stringify(sample));
-        const whole=sample.last.bottom-sample.last.top+16<=Math.min(sample.scroller.bottom,sample.dock.top)-sample.scroller.top; // delay is taller than the smallest tray above the dock
-        assert.ok((!whole||sample.last.top>=sample.scroller.top-1)&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>(!whole||r.top>=sample.scroller.top-1)&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
+        assert.ok(sample.last.top>=sample.scroller.top-1&&sample.last.bottom<=Math.min(sample.scroller.bottom,sample.dock.top-12)+1&&sample.buttons.every(r=>r.top>=sample.scroller.top-1&&r.bottom<=sample.scroller.bottom+1),'the complete final group, labels and controls remain reachable: '+JSON.stringify(sample));
         assert.deepEqual(sample.outerScroll,[0,0]);
         assert.deepEqual(await page.locator('#player-frame').boundingBox(),stageBefore,'only the lower control region scrolls');
       }
@@ -1301,8 +1301,8 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
     for(const language of ['zh','en','ja']){
       await page.evaluate(language=>setLanguage(language),language);
       if(platform==='ios'){
-        assert.equal(await page.locator('#av-offset-input').isEnabled(),true);
-        await page.locator('#av-offset-input').focus();
+        assert.equal(await page.locator('#key-shift-input').isEnabled(),true);
+        await page.locator('#key-shift-input').focus();
         await page.evaluate(()=>{visualViewport.height=410;visualViewport.dispatchEvent(new Event('resize'));});
         await page.waitForFunction(()=>parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mobile-ime-height'))>200);
       }
@@ -1311,13 +1311,13 @@ for(const [platform,nativeDock] of [['android',false],['ios',false],['ios',true]
       const final=await page.evaluate(()=>{
         const tray=document.getElementById('stage-control-tray').getBoundingClientRect(),last=document.getElementById('stage-extended-controls').lastElementChild.getBoundingClientRect();
         return {top:tray.top,bottom:tray.bottom,lastTop:last.top,lastBottom:last.bottom,keyboardTop:visualViewport.height,
-          field:document.getElementById('av-offset-input').getBoundingClientRect().bottom};
+          field:document.getElementById('key-shift-input').getBoundingClientRect().bottom};
       });
-      assert.ok((final.lastBottom-final.lastTop+16>final.bottom-final.top||final.lastTop>=final.top-1)&&final.lastBottom<=final.bottom+1,JSON.stringify({language,...final}));
+      assert.ok(final.lastTop>=final.top-1&&final.lastBottom<=final.bottom+1,JSON.stringify({language,...final}));
       if(platform==='ios')assert.ok(final.bottom<=final.keyboardTop&&final.field<=final.keyboardTop,JSON.stringify(final));
     }
     if(platform==='ios'){
-      await page.locator('#av-offset-input').blur();
+      await page.locator('#key-shift-input').blur();
       await page.evaluate(()=>{visualViewport.height=innerHeight;visualViewport.dispatchEvent(new Event('resize'));});
       await page.waitForFunction(()=>parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mobile-ime-height'))===0);
     }
@@ -1874,6 +1874,110 @@ test('Android cast dialog and phone access menu make room for the keyboard', {sk
   assert.ok(Math.abs((closed.menu - typing.menu) - (typing.dialog - closed.dialog)) < 1, JSON.stringify({closed, typing}));
   await page.waitForFunction(() => document.querySelector('#cast-modal .cast-card').getBoundingClientRect().bottom <= innerHeight - 300);
   assert.deepEqual(await keyboard(0), closed);
+});
+
+for (const platform of ['android', 'ios']) test(`${platform} settings keep one distance between a line and the switch or pill beside it`, {skip: unavailable}, async t => {
+  const {page} = await open(t, platform);
+  await page.evaluate(() => document.querySelector('[data-android-page="my"]').click());
+  await page.locator('#android-open-settings').click();
+  await atRest(page);
+  const rows = await page.evaluate(() => {
+    fetchState = async () => {}; state.eventSource?.close();
+    for (const id of ['cast-preferences', 'cast-dim-settings', 'cast-download-pacing-settings', 'ear-monitor-host-settings', 'background-playback-settings', 'network-diagnostics-row']) document.getElementById(id).hidden = false;
+    const found = [];
+    for (const card of document.querySelectorAll('.settings-section-card')) {
+      const rows = [...card.children].filter(row => row.getClientRects().length), end = card.closest('.settings-section').getBoundingClientRect().bottom;
+      rows.forEach((row, index) => {
+        const controls = [...row.querySelectorAll('.cache-preview-switch, .settings-tool-button, .cache-update-button, .cache-data-reset-button, .cache-retry-current-button, .settings-requester-group .runtime-settings-select-shell')].filter(node => node.getClientRects().length).map(node => node.getBoundingClientRect());
+        if (!controls.length) return;
+        // A long name pushes its buttons below it; then the name is what is near the line.
+        const name = row.querySelector('.cache-panel-label')?.getBoundingClientRect();
+        if (name && name.bottom <= Math.min(...controls.map(box => box.top))) controls.length = 0;
+        if (!controls.length) return;
+        const next = rows[index + 1], lined = node => parseFloat(getComputedStyle(node).borderTopWidth) > 0;
+        if (lined(row)) found.push([row.id || row.className, 'above', Math.min(...controls.map(box => box.top)) - row.getBoundingClientRect().top - 1]);
+        if (!next || lined(next)) found.push([row.id || row.className, 'below', (next ? next.getBoundingClientRect().top : end - 1) - Math.max(...controls.map(box => box.bottom))]);
+      });
+    }
+    return found;
+  });
+  assert.ok(rows.length >= 11, JSON.stringify(rows));
+  assert.deepEqual(rows.filter(([, , distance]) => distance < 12.5 || distance > 15.5), []);
+});
+
+// The ring of a focused field is drawn 3px outside it, and a field here ends
+// where its page ends: every part around it that clips has to leave that room.
+for (const platform of ['android', 'ios']) test(`${platform} fields show the whole ring around them`, {skip: unavailable, timeout: 90000}, async t => {
+  const {page} = await open(t, platform);
+  const press = selector => page.evaluate(selector => [...document.querySelectorAll(selector)].find(n => n.getClientRects().length).click(), selector);
+  const cutOff = () => page.evaluate(() => {
+    const ring = 3, cut = [], seen = [];
+    for (const field of document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select')) {
+      if (field.disabled || !field.getClientRects().length || getComputedStyle(field).visibility === 'hidden' || field.closest('[inert]')) continue;
+      field.focus();
+      if (document.activeElement !== field) continue;
+      let owner = field;
+      while (owner && !/ 0px 0px 0px 3px(?!.*inset)/.test(getComputedStyle(owner).boxShadow)) owner = owner.parentElement;
+      if (!owner) { cut.push(`${field.id}: no ring`); continue; }
+      seen.push(field.id);
+      const box = owner.getBoundingClientRect();
+      for (let part = owner.parentElement; part && part !== document.body; part = part.parentElement) {
+        const style = getComputedStyle(part), edge = part.getBoundingClientRect(), left = edge.left + part.clientLeft, top = edge.top + part.clientTop;
+        const over = [];
+        if (style.overflowX !== 'visible') over.push(left - box.left + ring, box.right + ring - left - part.clientWidth);
+        if (style.overflowY !== 'visible') over.push(top - box.top + ring, box.bottom + ring - top - part.clientHeight);
+        if (Math.max(0, ...over) > .6) cut.push(`${field.id} by ${part.id || part.className}`);
+      }
+    }
+    return {cut, seen};
+  });
+  const fields = new Set();
+  const check = async view => {
+    // The page may still slide in; it clips nothing while it does.
+    await page.waitForFunction(() => !document.documentElement.dataset.hostSubtabMotion);
+    await page.evaluate(() => Promise.allSettled(document.getAnimations().map(a => a.effect.getTiming().iterations === Infinity ? null : a.finished)));
+    const {cut, seen} = await cutOff();
+    assert.deepEqual(cut, [], view); assert.ok(seen.length, view); seen.forEach(id => fields.add(id));
+  };
+  await press('[data-android-page="request"]');
+  await check('Quick Request');
+  for (const [view, mode, name] of [['search', 'search-mode', 'shared'], ['search', 'search-mode', 'local'], ['sources', 'sources-mode', 'uids'], ['sources', 'sources-mode', 'favorites']]) {
+    if (!await page.locator(`[data-${mode}="${name}"]`).first().isVisible()) {
+      await page.evaluate(() => [...document.querySelectorAll('[data-request-back]')].find(n => n.getClientRects().length)?.click());
+      await press(`[data-request-view="${view}"]`);
+    }
+    await press(`[data-${mode}="${name}"]`);
+    await check(name);
+  }
+  await press('[data-android-page="users"]');
+  await check('Session Users');
+  await page.evaluate(() => { BilikaraCast.show('devices'); document.getElementById('cast-dlna-entry').open = true; });
+  await check('Cast devices');
+  for (const id of ['requester-select', 'url-input', 'shared-search-query', 'search-query', 'modal-follow-uid-input', 'modal-favlist-uid-input', 'session-user-input', 'cast-dlna-url'])
+    assert.ok(fields.has(id), `${id} was read`);
+});
+
+test('iPhone dialogs end between the status bar and the native dock', {skip: unavailable, timeout: 90000}, async t => {
+  const {page} = await open(t, 'ios', {nativeDock: true});
+  await page.waitForFunction(() => document.documentElement.dataset.iosNativeDock === 'true');
+  // A low window, so that every one of them wants more room than there is.
+  await page.setViewportSize({width: 375, height: 560});
+  const parts = Array.from({length: 14}, (_, i) => ({page: i + 1, part: `Part ${i}`, duration: 40}));
+  for (const [name, open, card] of [
+    ['test', () => { const dialog = document.getElementById('cast-self-test'); dialog.showModal(); dialog.querySelector('.cast-test-body').append(Object.assign(document.createElement('div'), {style: 'height:900px'})); }, '#cast-self-test'],
+    ['account', () => { const dialog = document.getElementById('user-sync-dialog'); dialog.showModal(); dialog.append(Object.assign(document.createElement('div'), {style: 'height:900px'})); }, '#user-sync-dialog'],
+    ['parts', parts => openBindingModal({}, {preferred_page: 1, pages: parts}), '#binding-modal .selection-modal-card'],
+    ['rating', () => openRatingPrompt({id: 's', play_id: 's', bvid: 'BV1xx411c7mD', title: 'Song', display_title: 'Song', requester_name: 'Singer', owner_name: 'UP', cache_status: 'ready', cache_message: ''}, {manual: true}), '.rating-modal .rating-card'],
+  ]) {
+    await page.evaluate(open, parts);
+    // Linux WebKit has no status bar: the tokens stand in for one of 47px.
+    await page.evaluate(() => { const {style} = document.documentElement; style.setProperty('--ios-safe-top', '47px'); style.setProperty('--dialog-top-inset', '47px'); });
+    await page.locator(card).waitFor();
+    await atRest(page);
+    const box = await page.locator(card).boundingBox();
+    assert.ok(box.y >= 46.5 && box.y + box.height <= 560 - 83 + .5, `${name}: ${JSON.stringify(box)}`);
+    await page.evaluate(() => { document.querySelectorAll('dialog[open]').forEach(n => n.close()); document.querySelector('.rating-modal')?.remove(); document.getElementById('binding-modal').classList.add('hidden'); });
+  }
 });
 
 test('Rating opens with a visible card and backdrop on the first reduced-motion frame', {skip: unavailable}, async t => {

@@ -18,7 +18,7 @@
     page.lang = language;
     page.setAttribute("data-awaiting-language", "");
     // The markup's own words are better than none when the page cannot start.
-    root.setTimeout(ready, 8000);
+    root.setTimeout(ready, 3000);
   }
   root.BilikaraFirstPaint = { language: language, ready: ready };
 })(window);

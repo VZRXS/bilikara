@@ -269,18 +269,19 @@ test('diagnostic controls select only supported platform bridges and guard the w
         calls.push(args);
       },
       copyDiagnostics: async token => {calls.push([token]);throw Object.assign(new Error(),{code:'diagnostics_clipboard_too_large'});}};
-    const iosBridge=supported===true?{available:()=>true,saveDiagnostics(){},shareDiagnostics(){}}
-      :supported==='partial'?{available:()=>true,saveDiagnostics(){}}:undefined;
+    const iosBridge=supported===true?{available:()=>true,shareDiagnostics(){}}
+      :supported==='partial'?{available:()=>true}:undefined;
     const context={window:{BilikaraAndroidPlatform:bridge,BilikaraIosPlatform:iosBridge},document:{documentElement:{dataset},getElementById:() => ({dataset:{}})},
       state:{},t:key=>key,setAppMessage:(...args)=>messages.push(args),
       elements:{diagnosticCopyButton:copy,diagnosticTextButton:txt,diagnosticPackageButton:zip,diagnosticShareButton:share,diagnosticFormatControl:format},
       copyDiagnosticsMarkdown(){calls.push("legacy-copy");},downloadDiagnosticsPackage(){},
-      exportIosDiagnostics(button,sharing){assert.equal(button,share);assert.equal(sharing,true);calls.push('ios-share');},
+      exportIosDiagnostics(){calls.push('ios-share');},
       diagnosticResponse:async path=>{calls.push(path);await pause.promise;return {json:async()=>({data:{token:'once'}})};}};
     await vm.runInNewContext(actions+'\nsetupDiagnosticsButtons()',context);
     if (platform === 'ios') {
       assert.equal(copy.click,context.copyDiagnosticsMarkdown);
-      assert.equal(zip.click,supported===true?context.downloadDiagnosticsPackage:undefined);
+      assert.equal(zip.click,undefined);
+      assert.equal(zip.hidden,true,'the share sheet saves to Files as well');
       assert.equal(share.hidden,supported!==true);
       assert.equal(format.hidden,supported!==true);
       assert.equal(dataset.diagnosticsExport,supported===true?'true':undefined);

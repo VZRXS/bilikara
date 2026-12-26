@@ -1646,7 +1646,7 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         font: s.fontSize, radius: s.borderRadius, within: r.left >= 8 && r.right <= innerWidth - 8,
         painted: node.contains(document.elementFromPoint(r.left + 10, r.top + 10)) };
     });
-    assert.match(help.text, /拖.*删除/); assert.ok(help.topLayer && help.within && help.painted);
+    assert.match(help.text, /多选键.*点击此处删除/); assert.match(help.text, /拖到此处/); assert.ok(help.topLayer && help.within && help.painted);
     assert.equal(help.opacity, '1'); assert.equal(help.font, '14px'); assert.equal(help.radius, '12px');
     await page.keyboard.press('Escape');
     await bubble.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
@@ -1711,7 +1711,9 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
         const appearance = node => {
           const box = node.getBoundingClientRect(), style = getComputedStyle(node);
           const number = getComputedStyle(node.querySelector('.session-user-order-number'));
-          return { width: box.width, height: box.height, radius: style.borderRadius,
+          // Edges are kept in 1/64 px; their difference at another place has a rounding error.
+          const side = value => Math.round(value * 64) / 64;
+          return { width: side(box.width), height: side(box.height), radius: style.borderRadius,
             padding: style.padding, numberBackground: number.backgroundColor, numberMargin: number.marginLeft };
         };
         const source = appearance(second), preview = appearance(image.firstElementChild);

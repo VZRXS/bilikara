@@ -147,6 +147,8 @@
       picker.buttons.set(value, { button, name: null, label: () => entry.tag, count: entry.count });
       tagList.append(button);
     }
+    window.BilikaraSubTabSwipe?.dialog(dialog, {row: "[data-gatcha-scope-tabs]",
+      moves: "[data-gatcha-scope-panel], [data-gatcha-personal-pool], [data-gatcha-scope-summary]"});
     panel.append(grid, tagList);
     picker.grid = grid;
     picker.tagList = tagList;

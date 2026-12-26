@@ -85,7 +85,10 @@ test('a page that never starts shows its words after a while', {timeout: 30_000}
   await page.addInitScript(() => localStorage.setItem('bilikara.ui.language', 'en'));
   await page.goto(`${fixture.origin}/remote.html`, {waitUntil: 'commit'}); await paintable(page);
   assert.equal((await look(page)).painted, 0);
-  await page.clock.fastForward(8000);
+  // What somebody types is not of the markup.
+  assert.deepEqual(await page.locator('#remote-identity-input').evaluate(input => [getComputedStyle(input), getComputedStyle(input, '::placeholder')]
+    .map(style => /, 0\)$/.test(style.webkitTextFillColor))), [false, true]);
+  await page.clock.fastForward(3000);
   const {words, painted} = await look(page);
   assert.ok(words > 0); assert.equal(painted, words);
 });

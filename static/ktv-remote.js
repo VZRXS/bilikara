@@ -73,7 +73,7 @@
     byId("ktv-copy-authorization").hidden=!officialUrl;
     byId("ktv-load-authorization").hidden=Boolean(officialUrl);
     byId("ktv-check").hidden=!owned;
-    byId("ktv-check").textContent=t(byId("ktv-check").hasAttribute("aria-busy")?"cast.working":!home&&(officialUrl||room?.connection_type==="purek")?"ktv.check":"purek.check");
+    byId("ktv-check").textContent=t(byId("ktv-check").hasAttribute("aria-busy")?"cast.working":"ktv.check");
     byId("ktv-cancel-session").hidden=!active(status)||status==="pending";
     byId("ktv-secure-fallback").hidden=view?.confidential!==false||!canScan();
     byId("ktv-menu-scan").hidden=room?.connected===true;

@@ -839,6 +839,7 @@ fn self_test_start_api_freezes_report_before_handoff_playback() {
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut answered = std::collections::HashSet::new();
     let mut asked = Vec::new();
+    let mut announced = Vec::<String>::new();
     loop {
         assert!(
             Instant::now() < deadline,
@@ -853,7 +854,15 @@ fn self_test_start_api_freezes_report_before_handoff_playback() {
             state["running"], true,
             "self-test ended before handoff: {state}"
         );
+        // The page says to look at the television before it asks.
+        if state["showing"] == true && state["question"] == false {
+            let cell = state["cell"].as_str().unwrap().to_owned();
+            if announced.last() != Some(&cell) {
+                announced.push(cell);
+            }
+        }
         if state["question"] == true && answered.insert(state["question_id"].as_u64().unwrap()) {
+            assert_eq!(state["showing"], true);
             asked.push(state["cell"].as_str().unwrap().to_owned());
             host.post(
                 "/api/cast/self-test/answer",
@@ -866,6 +875,7 @@ fn self_test_start_api_freezes_report_before_handoff_playback() {
     }
     // Both came through: no further question is needed.
     assert_eq!(asked, ["composited", "live_a"]);
+    assert_eq!(announced, asked);
     host.post(
         "/api/cast/self-test/handoff",
         json!({"generation":1,"start_casting":true}),

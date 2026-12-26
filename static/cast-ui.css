@@ -54,15 +54,13 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-assistance-actions {display:flex;gap:8px;flex-wrap:wrap;}
 .cast-assistance-actions > .cast-action {flex:1 1 auto;}
 #cast-modal {
-  --cast-top-inset: max(12px, env(safe-area-inset-top, 0px));
-  --cast-bottom-inset: max(12px, calc(env(safe-area-inset-bottom, 0px) + 12px), calc(var(--mobile-dock-height, 0px) + 12px), calc(var(--mobile-ime-height, 0px) + 12px));
-  padding: var(--cast-top-inset) max(14px, env(safe-area-inset-right, 0px)) var(--cast-bottom-inset) max(14px, env(safe-area-inset-left, 0px));
+  padding: var(--dialog-top-inset) max(14px, env(safe-area-inset-right, 0px)) var(--dialog-bottom-inset) max(14px, env(safe-area-inset-left, 0px));
   overflow: hidden;
 }
 #cast-modal .cast-card {
   --ktv-scanner-radius: 14px;
   width: min(440px, 100%);
-  max-height: calc(var(--legacy-vh, 1dvh) * 100 - var(--cast-top-inset) - var(--cast-bottom-inset));
+  max-height: calc(var(--legacy-vh, 1dvh) * 100 - var(--dialog-top-inset) - var(--dialog-bottom-inset));
   box-sizing: border-box; display: grid; grid-template-rows: auto auto minmax(0,1fr) auto; gap: 12px;
 }
 #cast-modal .selection-modal-head { margin: 0; padding: 0; border: 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
@@ -83,8 +81,8 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 #cast-modal .cast-body {
   min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain;
   display: grid; grid-template-columns: minmax(0,1fr); grid-auto-rows: max-content; align-content: start; gap: 12px;
-  /* Reserve the scrollbar gap in the panel inset, keeping the 20px content axis. */
-  box-sizing: border-box; width: calc(100% + 4px); padding-inline-end: 4px;
+  /* Room in the panel inset for the scrollbar and the ring of a field, keeping the 20px content axis. */
+  box-sizing: border-box; width: calc(100% + 8px); margin-inline-start: -4px; padding-inline: 4px;
   /* Reaches into the inset below, where a closed last row ends. */
   margin-bottom: -12px; padding-bottom: 12px;
 }
@@ -100,7 +98,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-room-line > .cast-action {max-width:100%;margin-inline-start:auto;}
 #cast-output-status {color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
 #cast-modal .cast-modal-actions { padding: 0; margin: 0; border: 0; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-#cast-error:not([hidden]) { color: var(--danger-text, var(--red)); margin-top: 0; }
+#cast-modal #cast-error { color: var(--danger-text, var(--red)); }
 /* The assisted rescan of an unchanged room QR (session.error_code). */
 #ktv-host-session-error:not([hidden]) { color: var(--danger-text, var(--red)); margin: 0; }
 @media (hover: hover) and (pointer: fine) {
@@ -134,6 +132,9 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 @media (pointer: coarse) { .cast-receivers > .cast-room-line {min-height:44px;} }
 .cast-receivers > .cast-room-line > :is(h3, p) {flex:1 1 0;min-width:0;margin:0;font-size:var(--text-help);line-height:var(--text-help-line);font-weight:400;color:var(--muted);text-align:start;}
 .cast-receivers > .cast-room-line > :is(h3, p)[hidden] {display:none;}
+/* Help at the end of a sentence: its target is higher than the line and must not stretch it. */
+.cast-network-info {height:var(--text-help-line);margin-inline-start:var(--info-gap);vertical-align:top;}
+.cast-network-info[hidden] {display:none;}
 /* The actions of the list are pills of one size, at its right edge and in the
    middle of their row, not raised to the first line of a title. */
 #cast-modal :is(#cast-discover, #cast-cancel-operation, [data-cast-connect], [data-cast-gated-scan], [data-cast-notice], [data-cast-compatibility-test]) {flex:none;margin:0;margin-inline-start:auto;}
@@ -196,7 +197,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 #cast-modal .cast-device-options .cast-mode-label {font-size:var(--text-caption);line-height:var(--text-caption-line);}
 .cast-device [hidden] {display:none;}
 /* Breaks between findings, not within one. */
-:is(.cast-found, [data-test-found]) {white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;}
+:is(.cast-found, [data-test-status]) {white-space:pre-line;word-break:keep-all;overflow-wrap:anywhere;}
 #cast-safer-text {margin:0;flex:1 1 160px;font-size:var(--text-help);line-height:var(--text-help-line);}
 .cast-device + .cast-device {border-top:1px solid var(--line);}
 .cast-views {display:flex;min-width:0;}
@@ -211,44 +212,64 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) .cast-menu-b
 .cast-device .cast-action {white-space:normal;line-height:18px;padding-inline:12px;}
 
 /* Compatibility test. Shared ui-surfaces.css still owns fill, blur and shadow. */
-dialog.cast-self-test {
-  display:block;box-sizing:border-box;width:min(440px,calc(100vw - 24px));max-width:calc(100vw - 24px);
-  max-height:calc(var(--legacy-vh,1vh) * 100 - 24px);max-height:calc(100dvh - 24px);
-  margin:auto;overflow:auto;color:var(--ink);
+/* The id: between the status bar and the dock, which the common iOS rule leaves out. */
+dialog#cast-self-test {
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;box-sizing:border-box;
+  width:min(440px,calc(100vw - 28px));max-width:none;
+  top:var(--dialog-top-inset);bottom:var(--dialog-bottom-inset);height:max-content;
+  max-height:calc(var(--legacy-vh,1dvh) * 100 - var(--dialog-top-inset) - var(--dialog-bottom-inset));
+  margin:auto;overflow:hidden;color:var(--ink);
 }
 dialog.cast-self-test::backdrop {background:transparent;}
-dialog.cast-self-test:not([open]) {display:none;}
+/* One dialog at a time: the device list comes back when the test closes. */
+:root[data-cast-testing] #cast-modal .cast-card {visibility:hidden;}
+dialog#cast-self-test:not([open]) {display:none;}
 .cast-self-test > * {margin:0;}
-.cast-self-test > * + * {margin-top:12px;}
+/* Title and actions stand still. The body has room for the ring around a field. */
+.cast-test-body {min-width:0;min-height:0;margin:-4px;padding:4px;overflow:auto;overscroll-behavior:contain;}
+.cast-test-body > * {margin:0;}
+.cast-test-body > :not([hidden]) ~ :not([hidden]):not(:empty) {margin-top:12px;}
+.cast-test-body p {overflow-wrap:anywhere;}
+.cast-test-body > .disclosure-row:not([open]) {margin-bottom:0;}
+.cast-test-note {color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
+/* What to do now is the one bold line. While something is about to appear on the
+   television, it stands out from across a table. */
+.cast-test-now {display:grid;gap:4px;outline:0;}
+.cast-test-now > strong {font-size:var(--text-body);line-height:var(--text-body-line);}
+.cast-test-now > p {margin:0;}
+.cast-test-now > :is([data-test-status-wait], [data-test-status-detail]) {color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
+.cast-test-now.is-look {justify-items:center;padding:20px 12px;border-radius:14px;background:var(--accent-soft);text-align:center;}
+.cast-test-now.is-look > svg {width:40px;height:40px;margin-bottom:4px;color:var(--accent-text);}
+.cast-test-now.is-look > strong {font-size:var(--text-title);line-height:var(--text-title-line);}
+.cast-test-now.is-look > [data-test-status-detail] {color:var(--ink);font-size:var(--text-body);line-height:var(--text-body-line);white-space:pre-line;text-wrap:balance;}
+.cast-test-now.is-look > [data-test-status-wait] {margin-top:4px;}
+@media (max-height: 480px) {
+  .cast-test-now.is-look {padding-block:12px;}
+  .cast-test-now.is-look > svg {display:none;}
+}
 .cast-self-test [hidden] {display:none !important;}
 .cast-self-test .selection-modal-head {padding:0;margin:0;border:0;}
 .cast-self-test .banner-close svg {width:18px;height:18px;display:block;margin:auto;}
 .cast-self-test label[data-test-device-label] {display:grid;gap:8px;}
 .cast-self-test fieldset {padding:0;border:0;margin:0;min-width:0;}
-.cast-self-test [data-test-questions] > * + * {margin-top:12px;}
-.cast-self-test legend {padding:0;font-weight:700;margin-bottom:4px;}
+.cast-self-test [data-test-questions] > :not([hidden]) ~ * {margin-top:12px;}
+.cast-self-test legend {padding:0;font-size:var(--text-body);font-weight:700;line-height:var(--text-body-line);}
 .cast-self-test [data-test-countdown] {margin:0;color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line);}
-.cast-self-test fieldset label {display:flex;align-items:center;min-height:44px;gap:8px;}
-/* Short answers share a row, so the timed form keeps its submit action in view. */
-.cast-self-test fieldset:is([data-answer="audio"],[data-answer="synchronized"]) label:not(:last-child) {margin-right:20px;}
-.cast-self-test fieldset:is([data-answer="audio"],[data-answer="synchronized"]) label {display:inline-flex;}
-@media (hover:hover) and (pointer:fine) {.cast-self-test fieldset label {min-height:36px;}}
-.cast-self-test [data-test-submit] {width:100%;}
-.cast-self-test [data-test-status]:focus-visible {outline:var(--action-focus-outline);outline-offset:3px;border-radius:4px;}
-.cast-self-test input[type="radio"] {appearance:auto;accent-color:var(--accent);width:18px;height:18px;min-height:0;padding:0;flex:0 0 18px;}
-.cast-self-test footer, .cast-self-test .cast-actions {display:flex;flex-wrap:wrap;gap:8px;}
-.cast-self-test [data-test-handoff] .cast-actions {margin-top:12px;}
-.cast-self-test :is(footer,.cast-actions) button {flex:1 1 110px;}
-.cast-self-test pre {white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--text-caption);max-height:180px;overflow:auto;}
+/* A finger gets 44px a row, a mouse needs less; body text keeps the rows together. */
+.cast-self-test fieldset label {display:flex;align-items:center;box-sizing:border-box;min-height:32px;gap:8px;font-size:var(--text-body);line-height:var(--text-body-line);}
+@media (pointer: coarse) { .cast-self-test fieldset label {min-height:44px;} }
+/* Two or three words each stay in one row, also in English and Japanese at 360px. */
+.cast-self-test [data-test-short] label {display:inline-flex;min-width:28%;padding-inline-end:12px;}
+.cast-self-test input[type="radio"] {appearance:auto;width:18px;height:18px;min-height:0;margin:0;padding:0;flex:0 0 18px;accent-color:var(--accent);}
+.cast-self-test footer {display:flex;flex-wrap:wrap;gap:8px;}
+.cast-self-test pre {margin:0 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--text-caption);max-height:180px;overflow:auto;}
 .cast-test-announcement {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}
 :root .cast-self-test :is(.toolbar-button,.next-button) {
   height:44px;min-height:44px;min-width:0;padding:0 12px;border-radius:14px;font-size:16px;font-weight:400;line-height:18px;white-space:normal;
 }
+/* As wide as each other while their labels fit, and never a label in two lines. */
+:root .cast-self-test footer > :is(.toolbar-button,.next-button) {flex:1 1 0;min-width:max-content;white-space:nowrap;}
 .cast-self-test .confirm-source {min-width:0;margin:0;}
-:root:is([data-host-platform="android"],[data-host-platform="ios"]) dialog.cast-self-test {
-  bottom:max(var(--mobile-dock-height,0px),var(--mobile-ime-height,0px));
-  max-height:calc(var(--legacy-vh,1dvh) * 100 - max(var(--mobile-dock-height,0px),var(--mobile-ime-height,0px)) - 24px);
-}
 
 /* Decision 2: R1 receiver-free link check under the native pipeline test (Host only). */
 .media-output-pipeline-check{margin:0;color:var(--muted);font-size:var(--text-help);line-height:var(--text-help-line)}

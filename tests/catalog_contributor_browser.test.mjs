@@ -73,7 +73,7 @@ for (const phone of [false, true]) {
     const save = page.locator('#pool-contributor-save');
     const clear = page.locator('#pool-contributor-clear');
     assert.equal(await save.isDisabled(), true);
-    assert.equal(await clear.isDisabled(), true);
+    assert.equal(await clear.isVisible(), false, 'without a key there is nothing to clear');
     await input.fill('   ');
     assert.equal(await save.isDisabled(), true, 'whitespace alone cannot be saved');
     await input.fill(key);
@@ -91,18 +91,20 @@ for (const phone of [false, true]) {
         const controls=[...form.querySelectorAll('button')], primary=getComputedStyle(controls[0]);
         const surface=getComputedStyle(form.closest('html[data-host-layout="portrait"] .settings-section') || form);
         const group=form.querySelector('.settings-field-actions'), supporting=getComputedStyle(status);
-        const fieldBorder=getComputedStyle(field).borderTopColor;
+        // The shell is what is seen of the compact field: its edge, height and focus.
+        const shell=field.parentElement, fieldBorder=getComputedStyle(shell).boxShadow;
         field.focus();
-        const fieldFocus=getComputedStyle(field);
+        const fieldFocus=getComputedStyle(shell);
         const focus={color:fieldFocus.outlineColor, style:fieldFocus.outlineStyle, width:fieldFocus.outlineWidth, offset:fieldFocus.outlineOffset, active:field===document.activeElement && field.matches(':focus-visible')};
         field.blur();
-        return {field:box(field), controls:controls.map(box), group:box(group), status:box(status),
+        return {field:box(shell), controls:controls.map(box), group:box(group), status:box(status),
           inHeading:heading.contains(status), title:box(heading.querySelector('h3')), heading:box(heading),
           surface:surface.backgroundColor, statusColor:supporting.color, statusWeight:supporting.fontWeight,
           foreground:primary.color, background:primary.backgroundColor, statusSize:supporting.fontSize,
           fieldBorder, focus};
       });
-      assert.deepEqual(visuals.controls.map(control=>control.height), [visuals.field.height,visuals.field.height]);
+      assert.deepEqual([visuals.field.height, ...visuals.controls.map(control=>control.height)], [34, 32]);
+      assert.ok(visuals.controls[0].left>=visuals.field.right && Math.abs(visuals.controls[0].top-visuals.field.top-1)<=.5, 'the field and its action share one row');
       assert.ok(visuals.controls.every(control => control.left>=visuals.group.left-.5 && control.right<=visuals.group.right+.5));
       assert.ok(visuals.inHeading && visuals.status.top>=visuals.heading.top-.5 && visuals.status.bottom<=visuals.heading.bottom+.5);
       assert.ok(visuals.status.right<=visuals.heading.right+.5 && visuals.status.bottom<=visuals.field.top);
@@ -177,9 +179,10 @@ for (const phone of [false, true]) {
     assert.equal(await page.evaluate(key => [localStorage, sessionStorage].some(store => JSON.stringify(store).includes(key)), key), false);
     assert.equal(await save.isDisabled(),true);
     assert.equal(await clear.isEnabled(),true);
+    assert.deepEqual([(await clear.boundingBox()).height, await clear.evaluate(node => {const title = node.closest('.settings-section-heading').getBoundingClientRect(), box = node.getBoundingClientRect(); return title.height < 26 && Math.abs(title.right - box.right) < 1 && getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)';})], [32, true], 'a small action at the end of the title, which stays one line high');
     await clear.click();
     await status('poolContributor.unset');
-    assert.equal(await clear.isDisabled(),true);
+    await clear.waitFor({state:'hidden'});
     assert.deepEqual(await host.api(route), {configured:false});
     assert.equal(Buffer.concat(hostOutput).includes(Buffer.from(key)), false);
   });

@@ -647,6 +647,7 @@ node tests/run_cast_l2_endurance.mjs --scenario continuous --minutes 30 --output
 | `file_a`、`file_mp4_a` | 文件 TS、faststart MP4，同一首歌 | 直播不行时的退路 |
 | `live_b`、`file_b` | 样片 B | 这首歌怎样都放不了时，区分是歌还是电视 |
 
+- 每段开始播放时快照的 `showing` 变为 `true`，弹窗据此提示“请看电视”和即将出现的内容；用户回答或超时后变回 `false`。
 - 数字画面取自一首已缓存歌曲，走完整的 L2 编码路径，因此同时测出本机速度。没有合适的歌曲时是黑底、没有声音，此时不问声音，测出的速度只在太慢时才采用。
 - **只有媒体确实送到接收端、用户说没有画面或声音，或者接收端自己拒绝，才算“放不了”。没有拉流可能是防火墙，不下结论。** 规则在 `rust/src/cast_capability.rs` 和 `dlna/diagnostics/output.rs`。
 - 报告在交接前冻结。继续投屏时 `cast.room` 改为实际接管的设备；准备好的房间正是该设备时保留其凭据。

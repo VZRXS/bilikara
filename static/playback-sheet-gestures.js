@@ -19,7 +19,7 @@
     return clamp(progress + Math.max(-1800, Math.min(1800, velocity)) * 0.18 / travel) >= 0.5;
   }
 
-  function create({ dock, sheet, panel, header, body, collapse, isOpen, canUse,
+  function create({ dock, sheet, panel, header, body, scrollers = [body], collapse, isOpen, canUse,
     getKey, open, close, layout, onFinish, variant = "morph" }) {
     if (!dock || !sheet || !panel || !header || !body || !collapse) return null;
     if (!["morph", "slide"].includes(variant)) throw new Error("Unknown playback sheet gesture");
@@ -28,6 +28,9 @@
     let gesture = null, frame = null, settling = null, ghost = null, suppressUntil = 0, destroyed = false;
     let restoredStyles = [];
     const backdrop = sheet.querySelector(".playback-sheet-backdrop");
+    // The style sheet lets the browser pan an area only once it is scrolled: at
+    // its top every pull belongs to this file, which closes or scrolls by hand.
+    const syncScrolled = () => { for (const node of scrollers) node?.classList.toggle("is-scrolled", node.scrollTop > 0); };
     const headerContent = [...header.querySelectorAll(".playback-sheet-status-label, .playback-sheet-status-actions"), collapse];
     const properties = ["left", "top", "width", "height", "content-width", "body-height", "header-width", "radius", "bottom-radius", "translate"];
     function ownStyle(node, names) {
@@ -111,6 +114,7 @@
       sheet.classList.add("is-gesture-measuring");
       if (!owner.wasOpen && !open()) { cancel({ restore: false }); return false; }
       layout?.();
+      syncScrolled();
       // Read every measurement before the first write below: each read after a
       // write restyles the whole sheet, which a slow phone shows as a late tap.
       owner.panel = panel.getBoundingClientRect();
@@ -201,29 +205,49 @@
     function pointerDown(event) {
       if (!event.isPrimary || event.button !== 0 || !["touch", "pen"].includes(event.pointerType) || !canUse() || settling || gesture) return;
       const wasOpen = isOpen();
-      let fromControl = false;
+      let fromControl = false, field = null, scroller = null;
       if (wasOpen) {
         if (!panel.contains(event.target)) return;
-        // Native text/range/select editing keeps its gesture. Ordinary buttons
-        // remain clickable until a deliberate vertical drag claims the press.
-        if (event.target.closest("input, a, select, textarea, label, [role='slider'], [role='spinbutton'], [contenteditable]:not([contenteditable='false'])")) return;
-        fromControl = Boolean(event.target.closest("button, [role='button']") && !collapse.contains(event.target));
-        // Any scrollable content ancestor owns its whole gesture, including
-        // at the top edge. Never change an in-flight scroll into a sheet drag.
+        // A slider follows the finger itself, and a field that is being edited
+        // keeps it for its text. Another field never closes the sheet. Ordinary
+        // buttons stay clickable until a deliberate vertical drag claims the press.
+        if (event.target.closest("input[type='range'], [role='slider']")) return;
+        field = event.target.closest("input, a, select, textarea, label, [role='spinbutton'], [contenteditable]:not([contenteditable='false'])");
+        if (field?.contains(document.activeElement) && document.activeElement.matches("input:not([type='checkbox']):not([type='radio']), textarea, [contenteditable]:not([contenteditable='false'])")) return;
+        fromControl = Boolean(field || event.target.closest("button, [role='button']") && !collapse.contains(event.target));
+        // A scrolled area owns its whole gesture. Never change an in-flight
+        // scroll into a sheet drag: it takes another pull from the top.
         for (let node = event.target; node && node !== panel; node = node.parentElement) {
-          if (node.scrollHeight > node.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(node).overflowY)) return;
+          if (node.scrollHeight <= node.clientHeight + 1 || !/auto|scroll/.test(getComputedStyle(node).overflowY)) continue;
+          if (!scrollers.includes(node) || node.scrollTop > 0) return;
+          scroller = node;
+          break;
         }
+        if (field && !scroller) return;
       } else if (!dock.contains(event.target)) return;
       gesture = { id: event.pointerId, pointerDriven: true, wasOpen, x: event.clientX, y: event.clientY,
-        key: getKey(), fromControl, started: false, progress: wasOpen ? 1 : 0, samples: [] };
+        key: getKey(), fromControl, field, scroller, started: false, progress: wasOpen ? 1 : 0, samples: [] };
     }
     function pointerMove(event) {
       const owner = gesture;
       if (!owner || owner.id !== event.pointerId) return;
       if (!event.isPrimary || owner.key !== getKey() || !canUse()) { cancel(); return; }
       const dx = event.clientX - owner.x, dy = event.clientY - owner.y;
+      if (owner.scrolling) {
+        event.preventDefault();
+        owner.scroller.scrollTop = -dy;
+        owner.samples = recent([...owner.samples, { at: time(event), y: event.clientY }], time(event));
+        return;
+      }
       if (!owner.started) {
         if (Math.hypot(dx, dy) < (owner.fromControl ? 12 : 8)) return;
+        if (owner.scroller && dy < 0 && -dy >= Math.abs(dx)) {
+          // Taken from the button below, which then neither fires nor stays pressed.
+          try { document.documentElement.setPointerCapture(owner.id); } catch { /* Document listeners also own cancellation. */ }
+          Object.assign(owner, { scrolling: true, y: event.clientY, samples: [{ at: time(event), y: event.clientY }] });
+          return;
+        }
+        if (owner.field) { cancel({ restore: false }); return; }
         if (Math.abs(dx) * (owner.fromControl ? 1.25 : 1) > Math.abs(dy) || (!owner.wasOpen && dy >= 0) || (owner.wasOpen && dy <= 0)) { cancel({ restore: false }); return; }
         if (!begin(owner)) return;
       }
@@ -240,7 +264,18 @@
     function pointerUp(event) {
       const owner = gesture;
       if (!owner || owner.id !== event.pointerId) return;
-      if (!owner.started) { gesture = null; return; }
+      if (!owner.started) {
+        if (owner.scrolling) {
+          // The release is no press, and a flick runs on for a moment.
+          suppressUntil = performance.now() + 700;
+          const first = owner.samples[0], last = owner.samples.at(-1);
+          const speed = last.at > first.at && time(event) - last.at < 100 ? (first.y - last.y) / (last.at - first.at) : 0;
+          if (Math.abs(speed) > 0.2 && !matchMedia("(prefers-reduced-motion: reduce)").matches) owner.scroller.scrollBy({ top: speed * 220, behavior: "smooth" });
+          releaseCapture(owner.id);
+        }
+        gesture = null;
+        return;
+      }
       event.preventDefault();
       suppressUntil = performance.now() + 700;
       paint(owner, owner.pendingProgress ?? owner.progress);
@@ -249,6 +284,7 @@
         ? (last.progress - first.progress) * owner.travel * 1000 / (last.at - first.at) : 0;
       settle(owner, shouldExpand(owner.progress, velocity, owner.travel));
     }
+    for (const node of scrollers) if (node) listen(node, "scroll", syncScrolled, { passive: true });
     listen(dock, "pointerdown", pointerDown);
     listen(panel, "pointerdown", pointerDown);
     listen(document, "pointerdown", event => {
@@ -256,6 +292,11 @@
       if (!event.isPrimary && gesture) cancel();
     }, { capture: true });
     listen(document, "pointermove", pointerMove, { capture: true, passive: false });
+    // A touch used here must not count as a scroll for the browser as well: it would take
+    // the next tap, for more than half a second, as the one that stops its own momentum.
+    listen(document, "touchmove", event => {
+      if ((gesture?.started || gesture?.scrolling) && event.cancelable) event.preventDefault();
+    }, { capture: true, passive: false });
     listen(document, "pointerup", pointerUp, { capture: true, passive: false });
     listen(document, "pointercancel", event => { if (gesture?.id === event.pointerId) cancel(); }, { capture: true });
     listen(document, "lostpointercapture", event => {
@@ -274,7 +315,7 @@
     listen(document, "visibilitychange", () => { if (document.hidden) cancel(); });
     return {
       get active() { return active(); }, cancel, animateTo,
-      refresh() { if ((gesture || settling) && ((gesture || settling).key !== getKey() || !canUse())) cancel(); },
+      refresh() { syncScrolled(); if ((gesture || settling) && ((gesture || settling).key !== getKey() || !canUse())) cancel(); },
       destroy() { cancel(); destroyed = true; listeners.abort(); },
     };
   }

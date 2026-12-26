@@ -283,13 +283,15 @@ test('the up-next countdown stays clear of the Audience corner button at every w
   const row = {title: '曲', requester: 'A', duration: '4:21', cacheStatus: 'ready'};
   await page.send({theme: 'dark', currentItemIdentity: 'song', overlay: {visible: true, heading: '即将播放', ...row, queueHeading: '后续', rows: [row, row], totalText: '共 2 首'}});
   await page.waitForFunction(() => document.querySelector('.player-delay-countdown')?.checkVisibility());
-  for (const [width, height] of [[480, 640], [640, 480], [800, 600], [1024, 768], [1080, 1920], [1240, 700], [1280, 720], [1920, 1080]]) {
+  for (const [width, height] of [[480, 640], [640, 480], [800, 600], [1024, 768], [1080, 1920], [1240, 700], [1280, 720], [1344, 720], [1366, 768], [1920, 1080]]) {
     await page.setViewportSize({width, height});
     const {overlap, button, count} = await page.evaluate(() => {
+      // Where they come to rest, not a moment of their way in.
+      document.getAnimations().forEach(animation => { if (animation.effect.getTiming().iterations !== Infinity) animation.finish(); });
       const box = selector => { const {left, top, right, bottom} = document.querySelector(selector).getBoundingClientRect(); return {left, top, right, bottom}; };
       const button = box('#controller-exit'), count = box('.player-delay-countdown');
-      return {button, count, overlap: Math.min(button.right, count.right) > Math.max(button.left, count.left) + 1
-        && Math.min(button.bottom, count.bottom) > Math.max(button.top, count.top) + 1};
+      return {button, count, overlap: Math.min(button.right, count.right) > Math.max(button.left, count.left)
+        && Math.min(button.bottom, count.bottom) > Math.max(button.top, count.top)};
     });
     assert.ok(!overlap, `${width}x${height}: ${JSON.stringify({button, count})}`);
   }

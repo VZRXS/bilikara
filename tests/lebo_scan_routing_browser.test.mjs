@@ -272,7 +272,7 @@ const authorizing=revision=>({...frame(revision,'authorization_pending'),candida
 async function homeConnectionCheck(page){
   const check=page.locator('#ktv-check');
   await check.waitFor({state:'visible'});
-  assert.equal(await check.innerText(),dictionary.zh['purek.check']);
+  assert.equal(await check.innerText(),dictionary.zh['ktv.check']);
   assert.equal(await page.locator('#ktv-authorization').isVisible(),false,'home pairing omits WeChat authorization');
 }
 for(const mode of ['lan','internet'])

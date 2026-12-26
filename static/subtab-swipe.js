@@ -98,7 +98,7 @@
   function blocked(root) {
     return blockedByOverlay(root) || Boolean(document.querySelector('[data-source-editing="true"],.source-editor.is-editing'));
   }
-  function bind(root, {scope, tree, current, commit, panel = () => root, content = panel, stage = () => null, fixedZones = () => [], allowed = () => true}) {
+  function bind(root, {scope, tree, current, commit, panel = () => root, content = panel, grip = panel, stage = () => null, fixedZones = () => [], allowed = () => true}) {
     if (!root) return {cancel() {}, destroy() {}};
     let gesture = null, animation = null, animationSignature = '', ticket = 0, suppressUntil = 0, suppressTarget = null, landing = null, committing = false;
     const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -131,11 +131,21 @@
       if (field && field === document.activeElement) return;
       const leaves = flatten(tree()), key = current();
       if (leaves.length < 2 || !leaves.some(leaf => leaf.key === key)) return;
-      const node = panel();
-      if (!node || !node.contains(target) || showsCards(node)) return;
+      const area = panel(), node = grip();
+      if (!node || !area?.contains(target) || showsCards(area)) return;
       gesture = {x, y, id, lastX: x, lastY: y, lastAt: time(event), speed: 0, started: time(event), axis: "", node, sides: {},
         control: Boolean(control), field: Boolean(field), clickTarget: control || target,
         transform: node.style.transform, signature: signature(), width: node.getBoundingClientRect().width};
+    }
+    // A phone shows one row of tabs: the one of another level comes as a picture too.
+    function levels(rows, direction) {
+      if (!rows || !window.BilikaraTabMotion?.cross) return null;
+      const {left, top, width, height} = rows.leave.getBoundingClientRect();
+      const twin = lay(rows.picture ? rows.picture(picture) : picture(rows.come), rows.leave.parentElement, {left, top, width, height});
+      const tabs = rows.tabs(twin);
+      if (tabs.every(Boolean)) return window.BilikaraTabMotion.cross({leave: rows.leave, twin, tabs, direction, shown: () => rows.shown || rows.come});
+      twin.remove();
+      return null;
     }
     // The neighbor on one side: its picture beside the page, and the selected
     // block between both tabs. Nothing is chosen, read or focused for it.
@@ -151,7 +161,7 @@
       made.stride = scene.stride || rect.width;
       made.twin = lay(picture(scene.to, scene.shows), parent, {left: rect.left, top: rect.top, width: rect.width, height: rect.height});
       made.parent = parent; made.from = scene.from; made.to = scene.to;
-      made.tabs = scene.tabs && window.BilikaraTabMotion?.follow(...scene.tabs);
+      made.tabs = scene.tabs && window.BilikaraTabMotion?.follow(...scene.tabs) || levels(scene.levels, direction);
       return made;
     }
     function move(x, y, event) {
@@ -215,13 +225,13 @@
       const other = active.sides[-direction];
       if (other) { other.twin?.remove(); other.tabs?.end(false); }
       active.node.style.transform = active.transform;
-      const rows = window.BilikaraTabMotion?.visibleRows();
+      const rows = window.BilikaraTabMotion?.visibleRows(), level = beside.tabs?.release?.();
       choose(next, active);
       const seen = beside.to.getClientRects().length > 0, duration = rest(beside.stride - Math.abs(at));
       if (seen) beside.twin.style.display = 'none';
       const moving = [glide(leaving, at, -direction * beside.stride, duration), glide(seen ? beside.to : beside.twin, at + direction * beside.stride, 0, duration)];
-      if (beside.tabs) beside.tabs.end(true, duration);
-      else window.BilikaraTabMotion?.level(direction, rows);
+      if (beside.tabs?.arrive) beside.tabs.arrive(level, duration);
+      else if (!beside.tabs || beside.tabs.end(true, duration)) window.BilikaraTabMotion?.level(direction, rows);
       const settle = () => {
         landing = null;
         moving.forEach(animation => animation.cancel());
@@ -312,9 +322,37 @@
     bindings.add(binding);
     return binding;
   }
+  // Several parts of one view that move as one node does.
+  const together = nodes => nodes.length < 2 ? nodes[0] : {
+    style: {get transform() { return nodes[0].style.transform; }, set transform(value) { for (const node of nodes) node.style.transform = value; }},
+    getBoundingClientRect: () => nodes[0].getBoundingClientRect(),
+    contains: other => nodes.some(node => node.contains(other)),
+    animate(...motion) {
+      const animations = nodes.map(node => node.animate(...motion));
+      return {finished: animations[0].finished, cancel() { animations.forEach(animation => animation.cancel()); }};
+    },
+  };
+  /** A dialog with one row of tabs. Its two views share one place and are drawn
+      when they are chosen, so there is no neighbor to show beside: what `moves`
+      gives way to the finger, and the swipe presses the tab. */
+  function dialog(node, {row, moves, allowed = () => true}) {
+    const root = node?.closest('[role="dialog"]') || node?.querySelector('[role="dialog"]') || node;
+    if (!root) return {cancel() {}, destroy() {}};
+    const tabs = () => [...root.querySelectorAll(`${row} button`)].filter(tab => tab.getClientRects().length);
+    const moving = () => together([...root.querySelectorAll(moves)].filter(node => node.getClientRects().length));
+    return bind(root, {
+      scope: () => row,
+      tree: () => tabs().map((tab, index) => ({id: String(index), disabled: tab.disabled})),
+      current: () => String(tabs().findIndex(tab => tab.getAttribute('aria-selected') === 'true')),
+      commit: ([index]) => tabs()[index].click(),
+      content: moving, grip: moving,
+      fixedZones: () => [root.querySelector('.selection-modal-head, .binding-sheet-head, .rating-header')],
+      allowed: () => root.isConnected && !root.inert && allowed(),
+    });
+  }
   // A press on a tab of `row`: true when a section of ours moved its content.
   const enter = (row, direction) => [...bindings].some(binding => binding.enter(row, direction));
-  const api = {flatten, neighbor, descendant, intent, completed, blockedByOverlay, picture, bind, enter};
+  const api = {flatten, neighbor, descendant, intent, completed, blockedByOverlay, picture, bind, dialog, enter};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.BilikaraSubTabSwipe = api;
 })();

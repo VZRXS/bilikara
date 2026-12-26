@@ -33,13 +33,14 @@
   // English. Both clients show a plain sentence in the reader's language; the
   // original text stays in diagnostics and the cache log.
   const cacheReasons = [
+    // First: a refusal of YouTube is no reason to sign in to Bilibili again.
+    [/YouTube media transfer failed|Cannot (?:initialize|read|connect to) YouTube/, "cache.reason.youtube"],
     [/HTTP 401|账号未登录/, "cache.reason.login"],
     [/HTTP 402/, "cache.reason.paid"],
     [/HTTP 403|media access was forbidden/, "cache.refused"],
     [/请求被风控拦截|returned status (?:412|429)/, "cache.reason.limited"],
     [/视频播放地址不可用/, "cache.reason.unavailable"],
     [/returned status (\d+)/, "cache.reason.http", "code"],
-    [/YouTube media transfer failed|Cannot (?:initialize|read|connect to) YouTube/, "cache.reason.youtube"],
     [/HTTP [a-z ]*(?:request|body) failed|all download candidates failed|idle timeout|download deadline exceeded|视频信息读取失败/, "cache.reason.network"],
     [/did not match Content-Length|unexpected Content-|ended before its requested|body was empty/, "cache.reason.incomplete"],
     [/temporary download|preallocate multipart|Cannot stage validated media/, "cache.reason.storage"],
@@ -143,7 +144,9 @@
     const mode = output?.target === "purek" && output.audio_track_switch;
     const error = ["cast_track_prepare_failed", "cast_track_rejected", "cast_track_no_delivery", "cast_track_restore_failed"].includes(output?.last_error)
       ? output.last_error : "";
-    const key = error ? `cast.error.${error}` : trackRestriction(mode);
+    // That another operation runs is what the disabled buttons say already. A
+    // line is for what the reader has to do something about.
+    const key = error ? `cast.error.${error}` : mode === "file_required" ? trackRestriction(mode) : "";
     const text = hasChoices && key ? t(key) : "";
     message.hidden = !text;
     if (message.textContent !== text) message.textContent = text;

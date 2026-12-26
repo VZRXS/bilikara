@@ -8,7 +8,7 @@ use std::{
 
 pub(crate) const MONTH: f64 = 30.0 * 86_400.0;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Event {
     pub session: usize,
     pub song_key: String,
@@ -102,6 +102,8 @@ pub(crate) struct Summary<'a> {
     totals: Totals,
     top_songs: Vec<TopSong<'a>>,
     top_tags: Vec<Tag<'a>>,
+    /// Plays that can carry a tag: tags belong to videos of Bilibili only.
+    tag_plays: usize,
     tag_coverage: f64,
     tag_unavailable: bool,
     night_owl: Option<Owl<'a>>,
@@ -249,7 +251,12 @@ pub(crate) fn summarize<'a>(
     let mut tag_songs = BTreeMap::<&str, Counts>::new();
     let mut tag_counts = Counts::new();
     let mut covered = 0;
+    let mut tag_plays = 0;
     for (&key, &c) in &songs {
+        if c.latest.bvid.is_empty() {
+            continue;
+        }
+        tag_plays += c.n;
         let Some(tokens) = tags(&c.latest.bvid).filter(|v| !v.is_empty()) else {
             continue;
         };
@@ -266,6 +273,7 @@ pub(crate) fn summarize<'a>(
             }
         }
     }
+    let share = |n| n as f64 / tag_plays.max(1) as f64;
     let tag_coverage = share(covered);
     let tag_unavailable = !catalog_available || tag_coverage < 0.5;
     let top_tags = ranked(&tag_counts, if tag_unavailable { 0 } else { 5 })
@@ -299,6 +307,7 @@ pub(crate) fn summarize<'a>(
         },
         top_songs,
         top_tags,
+        tag_plays,
         tag_coverage,
         tag_unavailable,
         karaoke_king,
@@ -372,6 +381,24 @@ mod tests {
         assert_eq!(anon["top_tags"][0]["count"], 1);
         assert!(anon["night_owl"].is_null());
         assert_eq!(anon["karaoke_king"], json!([]));
+    }
+    #[test]
+    fn songs_from_elsewhere_count_but_never_lower_the_share_of_a_tag() {
+        let mut other = play("", "Ann", 30.);
+        other.song_key = "youtube:YE7VzlLtp-4".into();
+        let events = [play("A", "Ann", 10.), other.clone(), other.clone(), other];
+        let s = report(&events, 0);
+        assert_eq!(s["totals"]["plays"], 4);
+        assert_eq!(s["karaoke_king"][0]["count"], 4);
+        assert_eq!(s["top_songs"][0]["count"], 3);
+        assert_eq!(s["tag_plays"], 1);
+        assert_eq!(s["tag_coverage"], 1.0);
+        assert_eq!(s["tag_unavailable"], false);
+        assert_eq!(s["top_tags"][0]["count"], 1);
+        assert_eq!(s["top_tags"][0]["share"], 1.0);
+        let none = report(&events[1..], 0);
+        assert_eq!(none["tag_plays"], 0);
+        assert_eq!(none["top_tags"], json!([]));
     }
     #[test]
     fn unnamed_plays_contribute_to_song_and_tag_rankings() {

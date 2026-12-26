@@ -102,7 +102,7 @@ fn a_room_without_a_name_is_called_the_same_in_every_language() {
     let room = parsed(&wrap(&inner));
     assert_eq!(room.name(), PLACE);
     assert!(!room.facts().name_present);
-    assert_eq!(parsed(&inner).name(), "Pure K");
+    assert_eq!(parsed(&inner).name(), "KTV");
     let long = home("10.0.0.8:80") + &"长".repeat(400);
     assert_eq!(parsed(&long).name().chars().count(), 100);
 }

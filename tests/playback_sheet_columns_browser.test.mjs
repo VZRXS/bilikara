@@ -107,10 +107,19 @@ for(const engine of [chromium,webkit])test(`${engine.name()} Remote sheet column
     await touch('touchEnd');await page.waitForFunction(()=>elements.playbackSheetSecondary.scrollTop>0);
     assert.equal(await page.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
     assert.equal(await primary.evaluate(n=>n.scrollTop),0);
-    await secondary.evaluate(n=>{n.scrollTop=0;});await page.waitForTimeout(150);
+    // A scrolled column keeps a pull for itself, also when that brings it back to its top.
+    await secondary.evaluate(n=>{n.scrollTop=60;});await page.waitForFunction(()=>elements.playbackSheetSecondary.classList.contains('is-scrolled'));
     await touch('touchStart',x,box.y+30);
     for(const dy of [20,50,90,130]){await touch('touchMove',x,box.y+30+dy);await page.waitForTimeout(25);}
-    await touch('touchEnd');assert.equal(await page.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true,'right column owns the gesture even at scrollTop=0');
+    assert.equal(await page.evaluate(()=>playbackSheetGesture.active),false,'a scrolled right column owns the pull');
+    await touch('touchEnd');await page.waitForFunction(()=>elements.playbackSheetSecondary.scrollTop===0);
+    assert.equal(await page.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
+    // At its top it is a handle like the rest of the sheet.
+    await page.waitForFunction(()=>!elements.playbackSheetSecondary.classList.contains('is-scrolled'));
+    await touch('touchStart',x,box.y+15);
+    for(const p of [.15,.4,.7,1]){await touch('touchMove',x,box.y+15+(320-box.y-27)*p);await page.waitForTimeout(25);}
+    assert.equal(await page.evaluate(()=>playbackSheetGesture.active),true,'a pull at the top of the right column takes the sheet');
+    await touch('touchEnd');await sheet.waitFor({state:'hidden'});await open();
     const left=await primary.boundingBox(),start=left.y+15,distance=320-start-12;
     await touch('touchStart',left.x+20,start);
     for(const p of [.15,.4,.7,1]){await touch('touchMove',left.x+20,start+distance*p);await page.waitForTimeout(25);}

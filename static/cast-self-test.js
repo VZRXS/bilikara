@@ -43,26 +43,36 @@
     dialog.setAttribute("aria-labelledby", "cast-test-title");
     // Static markup only; device text and diagnostic text use textContent.
     dialog.innerHTML = `<header class="selection-modal-head"><h2 id="cast-test-title" data-test-text="title"></h2><button type="button" class="banner-close" data-test-close data-i18n-aria-label="common.close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></header>
-      <p data-test-intro data-test-text="intro"></p><label data-test-device-label><span data-test-text="target"></span><select class="confirm-source" data-test-device></select></label>
-      <p data-test-retention hidden></p><p data-test-registration hidden></p><p data-test-room hidden></p><p data-test-status role="status" aria-live="polite" tabindex="-1"></p>
-      <form id="cast-test-questions" data-test-questions hidden>
-        <p data-test-countdown hidden><span data-test-countdown-text aria-hidden="true"></span><span data-test-countdown-live role="status" aria-live="polite" class="cast-test-announcement"></span></p>
-        <fieldset data-answer="numbers"><legend data-test-text="numbers"></legend></fieldset>
-        <fieldset data-answer="video"><legend data-test-text="video"></legend></fieldset>
-        <fieldset data-answer="audio"><legend data-test-text="audio"></legend></fieldset>
-        <fieldset data-answer="synchronized"><legend data-test-text="sync"></legend></fieldset>
-      </form>
-      <p data-test-result></p><p data-test-found hidden></p><p data-test-machine hidden></p><p data-test-platform hidden></p><pre data-test-summary data-copyable hidden></pre>
-      <div data-test-handoff hidden><p data-test-text="handoffHint"></p><div class="cast-actions"><button type="button" class="toolbar-button" data-test-finish data-test-text="finish"></button><button type="button" class="next-button" data-test-continue data-test-text="continue"></button></div></div>
-      <p data-test-export-status role="status" aria-live="polite"></p>
-      <footer><button type="button" class="toolbar-button" data-test-cancel data-test-text="cancel"></button><button type="submit" form="cast-test-questions" class="next-button" data-test-submit data-test-text="submit" hidden></button><button type="button" class="toolbar-button" data-test-copy data-test-text="copy"></button><button type="button" class="toolbar-button" data-test-share data-test-text="share" hidden></button><button type="button" class="next-button" data-test-start data-test-text="start"></button><button type="button" class="next-button" data-test-save data-test-text="save"></button></footer>`;
+      <div class="cast-test-body">
+        <p data-test-intro data-test-text="intro"></p>
+        <label data-test-device-label><span data-test-text="target"></span><select class="confirm-source" data-test-device></select></label>
+        <div class="cast-test-now" data-test-now role="status" aria-live="polite" tabindex="-1">
+          <svg data-test-screen viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="20" height="14" rx="2.4"></rect><path d="M8 21h8"></path></svg>
+          <strong data-test-status></strong><p data-test-status-detail></p><p data-test-status-wait></p>
+        </div>
+        <form id="cast-test-questions" data-test-questions hidden>
+          <fieldset data-answer="numbers"><legend data-test-text="numbers"></legend></fieldset>
+          <fieldset data-answer="video"><legend data-test-text="video"></legend></fieldset>
+          <fieldset data-answer="audio" data-test-short><legend data-test-text="audio"></legend></fieldset>
+          <fieldset data-answer="synchronized" data-test-short><legend data-test-text="sync"></legend></fieldset>
+          <p data-test-countdown hidden><span data-test-countdown-text aria-hidden="true"></span><span data-test-countdown-live role="status" aria-live="polite" class="cast-test-announcement"></span></p>
+        </form>
+        <p data-test-result hidden></p>
+        <p class="cast-test-note" data-test-platform hidden></p><p class="cast-test-note" data-test-machine hidden></p>
+        <p class="cast-test-note" data-test-registration hidden></p><p class="cast-test-note" data-test-room hidden></p>
+        <p class="cast-test-note" data-test-retention hidden></p><p class="cast-test-note" data-test-handoff data-test-text="handoffHint" hidden></p>
+        <p class="cast-test-note" data-test-export-status role="status" aria-live="polite"></p>
+        <details class="disclosure-row" data-test-details hidden><summary data-test-text="details"></summary><pre data-test-summary data-copyable></pre></details>
+      </div>
+      <footer>${[["cancel", "toolbar"], ["submit", "next"], ["finish", "toolbar"], ["continue", "next"], ["copy", "toolbar"], ["share", "toolbar"], ["save", "toolbar"], ["start", "next"]].map(([name, kind]) =>
+        `<button type="${name === "submit" ? "submit\" form=\"cast-test-questions" : "button"}" class="${kind}-button" data-test-${name} data-test-text="${name}"></button>`).join("")}</footer>`;
     document.body.append(dialog);
     const el = selector => dialog.querySelector(selector);
     const buttons = new Set();
     const draft = {};
     let questionKey = "", opener = null;
     // What this page holds of one run; the next generation clears all of it.
-    let shownGeneration, report = null, unreadable = false, exportStatus = "";
+    let shownGeneration, report = null, reportKey = "", unreadable = "", exportStatus = "";
     let loadingReport = false;
     // What the last accepted start asked for, for a Host that does not say what it tested.
     let started = null;
@@ -131,8 +141,11 @@
       const value = await adapter.post(`/api/cast/self-test/${actionName}`, { generation: current().generation, ...payload });
       await adapter.refresh(); return value;
     }
+    // The dialog it was opened from steps back, so that one title and one close button show.
+    const cover = open => document.documentElement.toggleAttribute("data-cast-testing", open);
+    dialog.addEventListener("close", () => cover(false));
     function close() { if (!current().running && !buttons.size) {
-      dialog.close(); countdown();
+      dialog.close(); cover(false); countdown();
       const target = [opener, document.getElementById('cast-close'), document.getElementById('cast-open'),
         document.getElementById('presentation-settings-toggle')]
         .find(node => node?.getClientRects().length && !node.disabled);
@@ -142,11 +155,11 @@
       if (trigger.disabled || adapter.selfTestAvailable?.() === false) return;
       opener = trigger;
       // A report that could not be read is asked for again.
-      unreadable = false;
+      unreadable = "";
       render();
       if (!current().running && !buttons.size) el("[data-test-device]").value = deviceKey || snapshot().selected || "";
       render();
-      dialog.inert = false; dialog.showModal(); countdown();
+      dialog.inert = false; dialog.showModal(); cover(true); countdown();
     }
     el("[data-test-device]").addEventListener("change", () => render());
     el("[data-test-close]").addEventListener("click", close);
@@ -187,7 +200,7 @@
     }
     // The report to hand on, read again when this page holds none.
     async function currentReport() {
-      const { generation } = current(), value = shownGeneration === generation && report || await adapter.getReport();
+      const { generation } = current(), value = reportKey === finished(current()) && report || await adapter.getReport();
       if (current().generation !== generation || !hasReport(current())) throw new Error("stale");
       return value;
     }
@@ -215,17 +228,33 @@
       const result = await adapter.shareReport(event.currentTarget);
       return result === "cancelled" ? "" : "shared";
     }));
-    async function loadReport(generation) {
+    // The answers are complete when the choice at the end is offered; the last
+    // facts of the report follow when the test is over.
+    const finished = test => test.running ? test.handoff_available && `${test.generation}:choice` : test.report_available && `${test.generation}:end`;
+    async function loadReport(key) {
       loadingReport = true;
       try {
         const value = await adapter.getReport();
-        if (current().generation === generation && !current().running) report = value;
-      } catch (error) { unreadable = current().generation === generation; adapter.error(errorText(error)); }
+        if (finished(current()) === key) { report = value; reportKey = key; }
+      } catch (error) { if (finished(current()) === key) unreadable = key; adapter.error(errorText(error)); }
       finally { loadingReport = false; render(); }
+    }
+    /** What to do now, in one line, with its reason below it. */
+    function now(test, available, refused) {
+      const say = (title, detail = "", wait = "") => ({ title: title && labelText(title), detail: detail && labelText(detail), wait: wait && labelText(wait) });
+      if (!test.running) return say(refused ? "notStarted" : available ? "complete" : "");
+      if (test.handoff_available) return say("complete");
+      if (test.question) return say("");
+      if (test.stage !== "s6") return say("preparing", `stage.${test.stage || "s0"}`);
+      if (!test.showing) return say("next");
+      const words = say("look", test.cell === "composited" ? (test.numbers > 1 ? "look.numbers" : "look.number")
+        : /_b$/.test(test.cell) ? "look.sample" : test.cell === "live_a" ? "look.song" : "look.again", "look.wait");
+      if (test.cell !== "composited" || !test.silent) words.detail += `\n${labelText(test.cell === "composited" ? "look.sound" : "look.both")}`;
+      return { ...words, look: true };
     }
     function render() {
       const test = current(), running = Boolean(test.running);
-      if (test.generation !== shownGeneration) { shownGeneration = test.generation; report = null; unreadable = false; exportStatus = ""; }
+      if (test.generation !== shownGeneration) { shownGeneration = test.generation; report = null; reportKey = ""; unreadable = ""; exportStatus = ""; }
       for (const trigger of triggers()) {
         trigger.hidden = adapter.selfTestAvailable?.() === false;
         trigger.disabled = Boolean(adapter.castBusy?.() || adapter.externalScreenChanging());
@@ -246,25 +275,21 @@
       }
       select.disabled = running || buttons.size > 0;
       const other = elsewhere(test), available = hasReport(test);
-      const shown = available && !buttons.has(el("[data-test-start]")) ? report : null;
       el("[data-test-device-label]").hidden = running;
-      // What matters before the start gives its place to the question.
-      el("[data-test-intro]").hidden = running;
+      // What matters before the start gives its place to the test and its result.
+      el("[data-test-intro]").hidden = running || available;
       const answering = Boolean(running && test.question);
       const device = (snapshot().renderers || []).find(renderer => renderer.device_key === select.value);
-      el("[data-test-retention]").textContent = labelText(device?.preferences_persisted === false ? "thisRun" : "retained");
-      // Nothing was kept of the test just done: an inconclusive one, or one that could not be saved.
-      el("[data-test-retention]").hidden = running || !device
-        || available && device.preferences_persisted !== false && test.preferences_persisted === false;
-      el("[data-test-registration]").hidden = answering || other || !test.registration_attempted;
-      el("[data-test-registration]").textContent = labelText(test.registered ? "registered" : "unregistered");
+      // That results are kept needs no words; that they are not, does.
+      el("[data-test-retention]").textContent = labelText("thisRun");
+      el("[data-test-retention]").hidden = running || device?.preferences_persisted !== false;
+      el("[data-test-registration]").hidden = !running || answering || !test.registration_attempted || test.registered === true;
+      el("[data-test-registration]").textContent = labelText("unregistered");
       // The prepared Pure K room was not the selected device; never imply it was tested.
       el("[data-test-room]").hidden = other || !test.purek_room_unmatched;
       el("[data-test-room]").textContent = test.purek_room_unmatched ? labelText("roomUnmatched") : "";
       // A report without a stage is of a start this machine refused, for every receiver while the error shows.
       const refused = Boolean(!running && test.report_available && test.stage === null && (!other || snapshot().error_code));
-      el("[data-test-status]").textContent = running ? `${labelText(`stage.${test.stage || "s0"}`)}${test.cell ? ` · ${labelText(`cell.${test.cell}`)}` : ""}` : labelText(refused ? "notStarted" : available ? "complete" : "ready");
-      el("[data-test-status]").hidden = running && test.handoff_available;
       const key = `${test.generation}:${test.cell}:${test.question_id}`;
       if (key !== questionKey) {
         questionKey = key;
@@ -274,7 +299,10 @@
       }
       el("[data-test-questions]").hidden = !answering;
       el('[data-test-handoff]').hidden = !running || !test.handoff_available;
-      for (const name of ['continue', 'finish']) el(`[data-test-${name}]`).disabled = buttons.size > 0;
+      for (const name of ['continue', 'finish']) {
+        el(`[data-test-${name}]`).disabled = buttons.size > 0;
+        el(`[data-test-${name}]`).hidden = !running || !test.handoff_available;
+      }
       const counts = counting(test);
       el('[data-answer="numbers"]').hidden = !counts;
       el('[data-answer="video"]').hidden = counts;
@@ -286,7 +314,6 @@
       el("[data-test-submit]").hidden = !running || !test.question;
       el("[data-test-submit]").disabled = !answered || !test.question;
       el("[data-test-cancel]").hidden = !running || test.handoff_available;
-      el("footer").hidden = running && test.handoff_available;
       el("[data-test-start]").hidden = running;
       el("[data-test-start]").disabled = running || buttons.size > 0;
       el("[data-test-start]").className = available ? 'toolbar-button' : 'next-button';
@@ -294,16 +321,29 @@
       el("[data-test-start]").textContent = labelText(available ? 'retest' : 'start');
       for (const name of ["copy", "save", "share"]) { el(`[data-test-${name}]`).hidden = !available || test.handoff_available || (name !== "copy" && typeof adapter[`${name}Report`] !== "function"); el(`[data-test-${name}]`).disabled = running || loadingReport || buttons.size > 0; }
       for (const button of buttons) { button.disabled = true; if (button.dataset.testText) button.textContent = adapter.translate("cast.working"); }
-      if (test.report_available && !running && !report && !unreadable && !loadingReport && !buttons.size) void loadReport(test.generation);
-      const row = shown?.diagnostics?.cast_self_test?.conclusion?.decision_row;
-      el("[data-test-result]").textContent = shown ? labelText(row ? `result.${row}` : "inconclusive") : "";
-      const found = findings(adapter.translate, shown?.diagnostics?.cast_self_test?.receiver);
-      el("[data-test-found]").textContent = found;
-      el("[data-test-found]").hidden = !found;
-      const measured = shown?.diagnostics?.cast_self_test?.environment?.machine;
+      const due = !buttons.has(el("[data-test-start]")) && finished(test);
+      if (due && reportKey !== due && unreadable !== due && !loadingReport && !buttons.size) void loadReport(due);
+      const shown = due && !other && reportKey ? report : null, facts = shown?.diagnostics?.cast_self_test, row = facts?.conclusion?.decision_row;
+      // Without a cached song only the sample was played: that says nothing about a song.
+      const sampleOnly = (row === 3 || row === 4) && !facts.cells?.some(cell => /_a$/.test(cell.cell) && !cell.skip_reason);
+      el("[data-test-result]").textContent = facts ? labelText(sampleOnly ? "result.sample" : row ? `result.${row}` : "inconclusive") : "";
+      el("[data-test-result]").hidden = !facts;
+      let found = findings(adapter.translate, facts?.receiver);
+      // Everything arrives, and yet the song did not play: say that first.
+      if (found === adapter.translate("cast.compatibility.all") && ![1, 2, 5].includes(row) && !sampleOnly) found = row === 3 || row === 4 ? labelText("songOnly") : "";
+      const words = now(test, available, refused);
+      el("[data-test-now]").hidden = !words.title;
+      el("[data-test-now]").classList.toggle("is-look", words.look === true);
+      el("[data-test-screen]").toggleAttribute("hidden", !words.look);
+      for (const [name, text] of [["", found ? labelText("verdict").replace("{found}", found) : words.title], ["-detail", words.detail], ["-wait", words.wait]]) {
+        const node = el(`[data-test-status${name}]`);
+        if (node.textContent !== text) node.textContent = text;
+        node.hidden = !text;
+      }
+      const measured = running ? null : facts?.environment?.machine;
       el("[data-test-machine]").textContent = measured ? machine(adapter.translate, measured) : "";
       el("[data-test-machine]").hidden = !measured;
-      const cells = shown?.diagnostics?.cast_self_test?.cells || [];
+      const cells = facts?.cells || [];
       const unavailable = cells.filter(cell => cell.skip_reason === 'platform_unavailable');
       const platformMessages = unavailable.map(cell => `${labelText(`cell.${cell.cell}`)}: ${labelText('platformUnavailable')}`);
       if (cells.length && cells.every(cell => ["no_cached_song", "sample_unavailable"].includes(cell.skip_reason))) {
@@ -316,13 +356,13 @@
       }
       el('[data-test-platform]').hidden = !platformMessages.length;
       el('[data-test-platform]').textContent = platformMessages.join(' · ');
-      el("[data-test-summary]").hidden = !shown;
+      el("[data-test-details]").hidden = !facts || running;
       el("[data-test-summary]").textContent = shown?.text || "";
       const exportMessage = exportStatus && !other ? labelText(exportStatus) : "";
       const exportNotice = el("[data-test-export-status]");
       if (exportNotice.textContent !== exportMessage) exportNotice.textContent = exportMessage;
       if (running && !lastRunning && dialog.open) {
-        el(test.handoff_available ? "[data-test-continue]" : "[data-test-status]").focus();
+        el(test.handoff_available ? "[data-test-continue]" : "[data-test-now]").focus();
       }
       lastRunning = running;
       countdown();

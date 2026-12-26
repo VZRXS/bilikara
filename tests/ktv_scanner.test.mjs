@@ -466,7 +466,7 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
  const context={window:{BilikaraKtvScanner:scanner},snapshot:{room_kind:'home',room_name:'Synthetic',connected:false},assistance:{devices:[],session:null},
   officialOwner:'',officialUrl:homePrefix+'fixture',pending:false,mobile:true,opened:true,localPrepare:false,actionError:'',storedShown:false,
   state:{data:{}},byId:node,document:{activeElement:null},fillHelp:(target,value)=>{target.textContent=value;},paintPipelineCheck(){},paintReceivers(){},candidateKey:()=>'',active:()=>false,
-  scanner:{setDisabled(){}},modal:{classList:{toggle(){}},querySelectorAll:()=>[]},selfTest:null,view:'scan'};
+  scanner:{setDisabled(){}},modal:{classList:{toggle(){}},querySelectorAll:()=>[]},selfTest:null,view:'scan',actions:new Set()};
  const part=(source,first,next)=>{
   const start=sourceIndex(source,first);
   return source.slice(start,sourceIndex(source,next,start));
@@ -483,7 +483,7 @@ test('Host home guidance renders in all locales and returns to the KTV wording w
   assert.equal(help.textContent,labels['purek.homeHelp'],language);
   assert.equal(node('ktv-host-room-status').textContent,labels['purek.homeReady']);
   assert.equal(node('ktv-host-authorization').hidden,true);
-  assert.equal(node('cast-submit').textContent,labels['purek.check']);
+  assert.equal(node('cast-submit').textContent,labels['ktv.check']);
   assert.equal(context.errorTextForTest('purek_authorization'),labels['purek.homeAuthorizationFailed']);
   assert.equal(context.errorTextForTest('cast_purek_authorization_rejected'),labels['purek.homeAuthorizationFailed']);
   assert.equal(remote.message('purek_authorization'),labels['purek.homeAuthorizationFailed']);
@@ -885,7 +885,7 @@ test('Remote home pairing only offers a connection check',t=>{
   room:{status:'authorization_pending',room_kind:'home',connection_type:'purek'}});
  assert.equal(f.node('ktv-authorization').hidden,true);
  assert.equal(f.node('ktv-check').hidden,false);
- assert.equal(f.node('ktv-check').textContent,'purek.check');
+ assert.equal(f.node('ktv-check').textContent,'ktv.check');
  assert.equal(f.node('ktv-menu-scan').textContent,'purek.continuePairing');
 });
 

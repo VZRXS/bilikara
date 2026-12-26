@@ -177,6 +177,10 @@ test('refusals from the Host are worded in the reader\'s language on both client
       for (const language of ['zh', 'en', 'ja']) assert.equal(show(language, `无法获取视频信息（${kind}），请检查网络`), catalog[language]['error.' + key], `${file} ${language} ${kind}`);
     assert.equal(show('en', '选择的视频分P无效'), catalog.en['hostError.videoPartWrong']);
     assert.equal(show('en', '没有登记过的原因'), '没有登记过的原因', 'an unlisted reason stays readable');
+    // A code alone does not say who refused, and YouTube never asks for a Bilibili login.
+    assert.equal(show('zh', 'D1 returned HTTP 403'), 'D1 returned HTTP 403');
+    assert.equal(show('zh', '缓存失败: media access was forbidden (HTTP 403)'), catalog.zh['cache.refused']);
+    assert.equal(show('zh', '缓存失败: YouTube media transfer failed (forbidden, HTTP 403)'), catalog.zh['cache.reason.youtube']);
     // Neither client has a cookie field, and the Remote cannot sign in at all.
     const cookie = '请登录 Bilibili 账号或输入 Cookie';
     assert.ok(rust.includes(`"${cookie}"`), `${cookie} is still what Rust reports`);
@@ -403,6 +407,14 @@ test('Chinese and Japanese copy spaces Latin words and leaves its own characters
     assert.deepEqual(uneven(language, value => stray.test(value)), []);
     assert.deepEqual(uneven(language, value => tight.test(value)), []);
   }
+});
+
+test('no visible text names one brand of receiver', () => {
+  const {languages} = JSON.parse(readFileSync(path.join(STATIC, 'i18n.json'), 'utf8'));
+  const brand = /[纯純]\s*K|Pure\s*K/i;
+  for (const [language, words] of Object.entries(languages))
+    assert.deepEqual(Object.keys(words).filter(key => brand.test(words[key])), [], language);
+  for (const page of ['index.html', 'remote.html', 'controller.html']) assert.doesNotMatch(readFileSync(path.join(STATIC, page), 'utf8'), /[纯純]\s*K|Pure K/, page);
 });
 
 test('a delayed bundled startup catalog localizes the latest failure and preserves safe detail', async () => {

@@ -158,7 +158,7 @@ html[data-host-layout="portrait"] .topbar::after {
 /* A split-screen window keeps the same toolbar content with less air around it. */
 @media (max-height: 480px) {
   html[data-host-layout="portrait"] .app-shell { grid-template-rows: 60px auto minmax(0, 1fr) var(--mobile-dock-height); }
-  html[data-host-layout="portrait"] .topbar { height: 60px; min-height: 60px; padding-block: 6px; }
+  html[data-host-layout="portrait"] .topbar { height: 60px; min-height: 60px; padding-block: 4px 8px; }
 }
 
 html[data-host-layout="portrait"]:not([data-host-page="playback"]) .topbar :is(.host-brand, .top-controls) {
@@ -423,7 +423,7 @@ html[data-host-layout="portrait"] .queue-current-cache-detail { grid-column: 2 /
 /* Give each binding choice readable line length; only the choices scroll. */
 /* Large dialogs end where the content of the page ends, as on the Remote. */
 html[data-host-layout="portrait"] :is(.selection-modal, .rating-modal) { padding-inline: 14px; }
-html[data-host-layout="portrait"] #binding-modal { padding-block: 12px; }
+html[data-host-layout="portrait"]:not([data-host-platform="ios"]) #binding-modal { padding-block: 12px; }
 html[data-host-layout="portrait"] :is(#gatcha-favlist-modal, #developer-tag-reset-modal) .selection-modal-card { width: min(560px, calc(100vw - 28px)); }
 html[data-host-layout="portrait"] #gatcha-pool-config-modal .selection-modal-card { width: min(780px, calc(100vw - 28px)); }
 html[data-host-layout="portrait"] .confirm-popover-wide { width: min(420px, calc(100vw - 28px)); }
@@ -1348,8 +1348,16 @@ html[data-ios-native-dock="true"] .android-host-dock {
 html[data-host-platform="ios"][data-ios-native-dock="true"] .selection-modal {
   padding-bottom: max(12px, var(--mobile-dock-height), var(--mobile-ime-height, 0px));
 }
-html[data-host-platform="ios"][data-ios-native-dock="true"] .selection-modal-card {
+html[data-host-platform="ios"][data-ios-native-dock="true"] .selection-modal-card,
+html[data-host-platform="ios"][data-ios-native-dock="true"] #binding-modal .selection-modal-card {
   max-height: calc(var(--legacy-vh, 1dvh) * 100 - max(12px, var(--ios-safe-top)) - max(12px, var(--mobile-dock-height), var(--mobile-ime-height, 0px)));
+}
+
+html[data-host-platform="ios"][data-ios-native-dock="true"] :is(.rating-modal, .song-detail-view.is-page-modal) {
+  padding-block: var(--dialog-top-inset) var(--dialog-bottom-inset);
+}
+html[data-host-platform="ios"][data-ios-native-dock="true"] :is(.rating-body, .is-page-modal .song-detail-card) {
+  max-height: calc(var(--legacy-vh, 1dvh) * 100 - var(--dialog-top-inset) - var(--dialog-bottom-inset));
 }
 
 /* Playback retains its continuous page behind the floating dock. */
@@ -1437,17 +1445,21 @@ html[data-host-layout="portrait"] .settings-section-card > .settings-requester-g
 /* These rows end their group although a row for another platform follows them in
    the markup, hidden. Where that one shows, it brings the room between them. */
 html[data-host-layout="portrait"] .settings-section-card > :is(#cache-source-row, .diagnostic-panel-row, .cache-panel-subrow) { padding-bottom: 0; }
-html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row ~ .settings-switch-row:not([hidden]) { margin-top: 12px; padding: 12px 0 0; }
+/* A switch or a pill stands 14px from the line above and below it, in every card:
+   a row that is 44px high for a finger has 7px of them itself. */
+html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row ~ .settings-switch-row:not([hidden]) { margin: 12px 0 -7px; padding: 7px 0 0; }
 /* A switch row has 7px around its switch: with them the inset below is 14px. */
-html[data-host-layout="portrait"] .settings-section > .cast-settings-card { margin-bottom: -7px; }
+html[data-host-layout="portrait"] .settings-section > .cast-settings-card { margin-block: -7px; }
 /* Touch: the heading row brings the room above and below its text itself. */
 @media (hover: none), (pointer: coarse) {
+  html[data-host-layout="portrait"] .settings-section-card > :is(.cache-panel-update-row, .cache-panel-danger-row) { padding-block: 8px; }
+  html[data-host-layout="portrait"] .settings-section-card > .settings-requester-group { margin-bottom: -5px; padding-top: 7px; }
   html[data-host-layout="portrait"] .settings-section-card > .cache-panel-row.diagnostic-panel-row {
-    padding-top: var(--info-heading-inset);
+    padding-top: 7px;
     row-gap: var(--info-heading-gap);
   }
-  /* The last row does too: its text ends 18px above the edge, not 28px. */
-  html[data-host-layout="portrait"] .settings-section > .cache-advanced-inline-view { margin-bottom: -10px; }
+  /* So do the first switch and the last pills. */
+  html[data-host-layout="portrait"] .settings-section > .cache-advanced-inline-view { margin-block: -7px -6px; }
 }
 html[data-host-layout="portrait"] .android-my-scroll > .android-my-card {
   margin: 0;
@@ -1485,6 +1497,15 @@ html[data-host-layout="portrait"][data-host-page="queue"] .shell-body { padding-
 html[data-host-layout="portrait"][data-host-page="queue"] .android-page-tools { margin-inline: 14px; }
 html[data-host-layout="portrait"] :is(.queue-card, .history-card) > .list-stage { width: 100%; }
 html[data-host-layout="portrait"] .queue-card .queue-current { margin-inline: 14px; }
+/* The ring of a focused field reaches 3px past it, and a field here ends where its
+   page ends. The parts that only wrap it do not clip; the two that scroll keep room for it. */
+html[data-host-layout="portrait"][data-host-page="request"] :is(.layout, .host-content-region, .request-workspace, .request-workspace-body,
+    .request-subview:not(.request-quick-view), .request-mode-panel, .source-mode-panel),
+html[data-host-layout="portrait"][data-host-page="users"] :is(.layout, .host-content-region, .session-users-panel) { overflow: visible; }
+html[data-host-layout="portrait"][data-host-page="request"] .request-quick-view,
+html[data-host-layout="portrait"][data-host-page="users"] .host-workspace-region { width: calc(100% + 8px); max-width: none; margin: -4px -4px 0; padding: 4px 4px 0; }
+/* As important as the rule of the common shell that it takes back. */
+html[data-host-layout="portrait"][data-host-page="request"] .host-workspace-region { overflow: visible !important; }
 html[data-host-layout="portrait"][data-host-page="queue"] .host-workspace-region :is(.playlist, .history-list) {
   padding-inline: 14px;
   scrollbar-gutter: auto;

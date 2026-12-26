@@ -78,13 +78,29 @@
   // unoccupied space inside the active panel follow its leaf route.
   const fixedZones = () => [...document.querySelectorAll(
     '#android-page-tools,.request-workspace-navigation,.request-mode-head,.host-peer-head,.queue-card-head,[role="tablist"]')];
+  // From a row of its own to another one: that of the next view, or the common
+  // one, where the block still stands at the view that is left.
+  function levels(from, to) {
+    const deeper = Boolean(to[2]);
+    return {
+      leave: button('#android-request-tabs > .request-mode-head'),
+      come: button(deeper ? `[data-request-panel="${to[1]}"] > .request-mode-head` : '#android-request-tabs > .request-subview-tabs'),
+      tabs(twin) {
+        if (!deeper) return [from, to].map(path => twin.querySelector(path[1] === 'random' ? '#android-request-random' : `[data-request-view="${path[1]}"]`));
+        for (const tab of twin.querySelectorAll('[role="tab"]')) tab.setAttribute('aria-selected', String(tab.dataset[`${to[1]}Mode`] === to[2]));
+        const tab = twin.querySelector('[aria-selected="true"]');
+        return [tab, tab];
+      },
+    };
+  }
   // The two pages of a swipe. A phone moves whole workspaces from edge to edge of
   // the screen; beside the rail only the content below the common tabs moves.
+  const button = selector => document.querySelector(selector);
   function stage(from, to) {
     const portrait = Boolean(window.BilikaraHostLayout?.isPortrait());
     const workspace = path => path[0] === 'queue' || path[1] === 'random' ? path[1] : 'request';
     const fragment = name => [...elements.hostWorkspacePanels].find(node => node.dataset.hostWorkspacePanel === name);
-    const inside = selector => elements.requestWorkspace?.querySelector(selector), button = selector => document.querySelector(selector);
+    const inside = selector => elements.requestWorkspace?.querySelector(selector);
     const here = workspace(from), there = workspace(to), sameView = here === 'request' && from[1] === to[1];
     const shows = node => {
       const {requestPanel} = node.dataset;
@@ -102,6 +118,7 @@
       : here !== there && !portrait ? [here, there].map(hostWorkspaceButton)
       : [from, to].map(path => button(path[1] === 'random' ? '#android-request-random' : `[data-request-view="${path[1]}"]`));
     if (portrait || here !== there) return {from: fragment(here), to: fragment(there), parent: elements.hostWorkspaceRegion, stride: portrait ? innerWidth : 0, shows, tabs,
+      levels: portrait && from[0] === 'request' && from[2] && !sameView ? levels(from, to) : null,
       open() {
         if (!portrait) return null;
         document.documentElement.dataset.hostSubtabMotion = 'true';

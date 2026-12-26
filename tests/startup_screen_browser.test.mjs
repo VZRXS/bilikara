@@ -32,6 +32,12 @@ for (const engine of [chromium, webkit]) for (const name of ['android-alpha', 'i
     const quiet = await open(false), first = await view(quiet);
     assert.deepEqual({...first, details: new Set(first.details)}, {brand: true, status: true, details: new Set([false]), scrolls: false, wide: false});
     // Too long, or a script that never ran: the guidance comes by itself.
+    // WebKit misses about every fifth change that a frame can step over, so it lies
+    // inside an animation that already runs and stays for many frames.
+    assert.deepEqual(await quiet.evaluate(() => [...new Set(document.getAnimations().map(({effect}) => {
+      const {delay, duration} = effect.getTiming(), held = effect.getKeyframes().at(-2).computedOffset;
+      return `${delay} ${duration * held} ${duration * (1 - held) >= 500}`;
+    }))]), ['0 4000 true']);
     await quiet.waitForFunction(() => getComputedStyle(document.querySelector('.startup-brand')).visibility === 'hidden', null, {timeout: 8000});
     await quiet.evaluate(() => Promise.allSettled(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished)));
     assert.ok((await details(quiet)).every(Boolean), JSON.stringify(await view(quiet)));

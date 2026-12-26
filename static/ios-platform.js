@@ -74,7 +74,7 @@
     if (!request || typeof reply.ok !== "boolean") return;
     // The preparation deadline stops when UIKit presents Files or its share
     // sheet. Choosing a provider/recipient has no arbitrary UI deadline.
-    if (["save-history", "save-cast-report", "save-diagnostics", "share-cast-report", "share-diagnostics"].includes(request.action) && reply.ok && reply.data?.status === "choosing") {
+    if (["save-history", "save-cast-report", "share-cast-report", "share-diagnostics"].includes(request.action) && reply.ok && reply.data?.status === "choosing") {
       root.clearTimeout(request.timeout); request.timeout = null; return;
     }
     if (request.action === "open-remote-mode" && reply.ok && reply.data?.status === "presented") {
@@ -132,12 +132,6 @@
     const right = Math.max(x, Math.min(width, rect.right - left)), bottom = Math.max(y, Math.min(height, rect.bottom - top));
     if (right <= x || bottom <= y) return {};
     return {anchor: {x:x / width, y:y / height, width:(right - x) / width, height:(bottom - y) / height}};
-  }
-  async function diagnosticFile(action, token, format, anchor) {
-    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)
-      || !["zip", "txt"].includes(format)) throw new Error("ios_export_options");
-    return saveFile(action, {diagnostic_token: token, diagnostic_format: format,
-      ...(action === "share-diagnostics" ? shareAnchor(anchor) : {})});
   }
 
   Object.defineProperty(root, "BilikaraIosPlatform", {value: Object.freeze({
@@ -197,8 +191,11 @@
     },
     saveCastReport: () => saveFile("save-cast-report"),
     shareCastReport: anchor => saveFile("share-cast-report", shareAnchor(anchor)),
-    saveDiagnostics: (token, format = "zip") => diagnosticFile("save-diagnostics", token, format),
-    shareDiagnostics: (token, format = "zip", anchor = null) => diagnosticFile("share-diagnostics", token, format, anchor),
+    shareDiagnostics: async (token, format = "zip", anchor = null) => {
+      if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)
+        || !["zip", "txt"].includes(format)) throw new Error("ios_export_options");
+      return saveFile("share-diagnostics", {diagnostic_token: token, diagnostic_format: format, ...shareAnchor(anchor)});
+    },
     setPlayerFullscreen: async active => {
       if (typeof active !== "boolean") throw new Error("ios_platform_request");
       const result = await call("set-player-fullscreen", {active});

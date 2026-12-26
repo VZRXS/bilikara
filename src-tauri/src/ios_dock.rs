@@ -84,6 +84,13 @@ pub(crate) fn sync(
     document: &str,
     facts: &Dock,
 ) -> Option<f64> {
+    // Pickers, the keyboard and the indicators of scroll areas inside the page
+    // follow the theme of the App, not the light or dark mode of the system.
+    view.setOverrideUserInterfaceStyle(if facts.dark {
+        UIUserInterfaceStyle::Dark
+    } else {
+        UIUserInterfaceStyle::Light
+    });
     // Older systems retain the existing accessible Web dock, not fake Glass.
     if !objc2::available!(ios = 26.0) {
         return None;

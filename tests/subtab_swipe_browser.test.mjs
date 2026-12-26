@@ -148,6 +148,7 @@ test('phone content swipes bring the selected Request tab fully into view', {
   async function assertVisibleTab(tab) {
     const position = await tab.evaluate(async n => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await Promise.allSettled(n.getAnimations().map(animation => animation.finished)); // Its way in.
       const box = n.getBoundingClientRect(), row = n.parentElement.getBoundingClientRect();
       return {left: box.left - row.left, right: row.right - box.right,
         hit: n.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))};
@@ -635,4 +636,190 @@ test('real touches on the Remote\'s first page: a tap presses, a swipe across th
   await page.evaluate(() => activateRemoteRequestView('quick'));
   assert.deepEqual(await finger('#url-input', 0), ['quick', 2, true], 'a tap starts typing');
   assert.deepEqual(await finger('#url-input', -190, 6), ['quick', 2, true], 'there the finger belongs to the text');
+});
+
+// Phones show one row of tabs. It has to stand still where it belongs, and to go with the finger to another level.
+for (const [client, engine] of [['host', chromium], ['host', webkit], ['remote', chromium]]) test(`${engine.name()} ${client}: the row of tabs keeps its place when a level opens and follows a swipe between levels`, {
+  skip: process.platform !== 'linux', timeout: 60000,
+}, async t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-tab-levels-')), remote = client === 'remote';
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); } }
+  });
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  browser = await engine.launch();
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true, reducedMotion: 'no-preference'});
+  await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(host.base + (remote ? '/remote' : '/'));
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.data && window.BilikaraTabMotion);
+  if (remote) {
+    await page.locator('#remote-identity-input').fill('Phone'); await page.keyboard.press('Enter');
+    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+  } else await page.locator('[data-android-page="request"]').click();
+  const view = (name, mode) => page.evaluate(({name, mode, remote}) => {
+    if (remote) { if (mode) state.remoteSearchMode = mode; activateRemoteRequestView(name); } else { activateRequestSubview(name); if (mode) activateSearchMode(mode); }
+  }, {name, mode, remote});
+  const data = remote ? 'data-remote-request-view' : 'data-request-view', modes = remote ? 'data-remote-search-mode' : 'data-search-mode';
+  // A level that opens on its last tab: the tab comes in from beyond the row, and the row must not follow it there.
+  await view('search', 'local'); await view('quick');
+  const opened = await page.evaluate(async ({data, modes}) => {
+    const shown = selector => [...document.querySelectorAll(selector)].find(node => node.getClientRects().length), scrolled = [];
+    shown(`button[${data}="search"]`).click();
+    for (let n = 0; n < 40; n++) { await new Promise(done => requestAnimationFrame(done)); const row = shown(`[${modes}="local"]`)?.parentElement; if (row) scrolled.push(row.scrollLeft); }
+    return Math.max(...scrolled);
+  }, {data, modes});
+  assert.equal(opened, 0, 'the row stands where it belongs');
+  // One finger over the page, without letting go: what the visible row of tabs shows.
+  const hold = share => page.evaluate(({share, remote, data, modes}) => {
+    const area = remote ? [...elements.remoteRequestViewPanels].find(node => !node.hidden) : document.querySelector('#host-workspace-request');
+    const box = area.getBoundingClientRect(), y = box.y + Math.min(20, box.height / 2), start = share < 0 ? 40 : innerWidth - 40;
+    const width = remote ? document.querySelector('.request-panel').getBoundingClientRect().width : innerWidth;
+    window.touch = (type, x) => {
+      const touches = [{identifier: 1, target: area, clientX: x, clientY: y}], event = new Event(type, {bubbles: true, cancelable: true});
+      Object.defineProperties(event, {touches: {value: type === 'touchend' ? [] : touches}, changedTouches: {value: touches}}); area.dispatchEvent(event);
+    };
+    window.at = share => { touch('touchmove', start - share * width); return look(); };
+    const look = () => {
+      const twin = document.querySelector(remote ? '.remote-request-tabs-viewport > [data-subtab-picture]' : '#android-request-tabs > [data-subtab-picture]');
+      const row = twin || document.querySelector(remote ? '.remote-request-tabs-viewport' : '#android-request-tabs'), block = row.querySelector('.tab-motion-block')?.getBoundingClientRect();
+      const tab = name => { const node = [...row.querySelectorAll(name)].find(node => node.getClientRects().length); return node && {x: node.getBoundingClientRect().x, color: getComputedStyle(node).color, opacity: Number(node.style.opacity || 1)}; };
+      const own = [...document.querySelectorAll(`button[${modes}]`)].find(node => node.getClientRects().length && !node.closest('[data-subtab-picture]'));
+      return {twin: Boolean(twin), block: block && block.x, quick: tab(`[${data}="quick"]`), search: tab(`button[${data}="search"]`), shared: tab(`[${modes}="shared"]`), local: tab(`[${modes}="local"]`), own: own && Number(own.style.opacity || 1)};
+    };
+    touch('touchstart', start); at(Math.sign(share) * .06);
+    return at(share);
+  }, {share, remote, data, modes});
+  const move = share => page.evaluate(share => at(share), share), drop = async () => {
+    await page.evaluate(() => touch('touchend', 0)); await landed(page);
+    await page.waitForFunction(() => !document.querySelector('.tab-motion-block, [data-tab-motion]'));
+    return page.evaluate(({remote}) => ({at: remote ? [state.remoteRequestView, state.remoteSearchMode] : [state.requestSubview, state.searchMode],
+      styled: [...document.querySelectorAll('[role="tab"], .request-mode-back, .remote-request-secondary-back')].filter(node => node.style.color || node.style.opacity || node.style.transform).length}), {remote});
+  };
+  const channels = color => color.match(/[\d.]+/g).slice(0, 3).map(Number), distance = (one, other) => Math.hypot(...channels(one).map((value, index) => value - channels(other)[index]));
+
+  // Within a level the words change their color with the block below them.
+  await view('search', 'shared');
+  const few = await hold(.1), half = await move(.5), most = await move(.9);
+  assert.ok(few.block < half.block && half.block < most.block, 'the block goes with the finger');
+  for (const [name, way] of [['shared', 1], ['local', -1]]) {
+    const start = way > 0 ? few : most, end = way > 0 ? most : few, whole = distance(start[name].color, end[name].color);
+    assert.ok(whole > 40, `${name}: ${start[name].color} ${end[name].color}`);
+    assert.ok(Math.abs(distance(start[name].color, half[name].color) / whole - .5) < .1, `${name}: half of the way, half of the color`);
+  }
+  assert.deepEqual(await drop(), {at: ['search', 'local'], styled: 0});
+
+  // Back to the common tabs: they come in while their block goes from the view that is left to the new one.
+  await view('search', 'shared');
+  const early = await hold(-.1), later = await move(-.7);
+  assert.ok(early.twin && later.twin);
+  assert.ok(early.own > .5 && early.quick.opacity === 0, JSON.stringify(early));
+  assert.ok(later.own === 0 && later.quick.opacity === 1, JSON.stringify(later));
+  const share = (later.search.x - later.block) / (later.search.x - later.quick.x);
+  assert.ok(Math.abs(share - .7) < .03, `the block is where the finger is: ${share}`);
+  // A finger that turns back brings everything back.
+  await move(-.2); await move(-.04);
+  assert.deepEqual(await drop(), {at: ['search', 'shared'], styled: 0});
+  await hold(-.5);
+  assert.deepEqual(await drop(), {at: ['quick', 'shared'], styled: 0});
+  assert.ok(await page.locator(`button[${data}="quick"]`).isVisible());
+  // And the other way: the block of the common tabs goes first, then the row opens.
+  const deeper = await hold(.5);
+  assert.ok(!deeper.twin && Math.abs((deeper.block - deeper.quick.x) / (deeper.search.x - deeper.quick.x) - .5) < .03, JSON.stringify(deeper));
+  // The page beside it has no row of tabs of its own.
+  assert.equal(await page.evaluate(modes => [...document.querySelectorAll(`[data-subtab-picture] button[${modes}]`)].filter(node => node.getClientRects().length).length, modes), 0);
+  assert.deepEqual(await drop(), {at: ['search', 'shared'], styled: 0});
+  assert.ok(await page.locator(`[${modes}="shared"]`).isVisible());
+  assert.deepEqual(errors, []);
+});
+
+// A dialog with a row of tabs answers the same swipe as a page with one.
+for (const client of ['host', 'remote']) test(`in the dialogs of the ${client} a swipe changes the tab`, {skip: process.platform !== 'linux', timeout: 90000}, async t => {
+  const home = mkdtempSync(path.join(tmpdir(), 'bilikara-dialog-swipe-'));
+  let host, browser;
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally { try { await host?.close(); } finally { rmSync(home, {recursive: true, force: true, maxRetries: 5}); } }
+  });
+  host = await RunningHost.start(alpha, home, [home, path.join(root, 'static')], isolatedEnvironment(home), true);
+  browser = await webkit.launch();
+  const context = await browser.newContext({viewport: {width: 390, height: 844}, hasTouch: true, reducedMotion: 'no-preference'});
+  await context.addCookies([...host.cookies].map(([name, value]) => ({name, value, url: host.base})));
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(host.base + (client === 'remote' ? '/remote' : '/'));
+  await page.waitForFunction(() => typeof state !== 'undefined' && state.data && window.BilikaraSubTabSwipe);
+  if (client === 'remote') {
+    await page.locator('#remote-identity-input').fill('Phone'); await page.keyboard.press('Enter');
+    await page.locator('#remote-identity-modal').waitFor({state: 'hidden'});
+  }
+  await page.evaluate(() => { fetchState = async () => {}; state.eventSource?.close(); });
+  // From the middle of `from`: what the finger does, and which tab is chosen then.
+  const drag = (row, from, dx, {hold = false} = {}) => page.evaluate(({row, from, dx, hold}) => {
+    const target = [...document.querySelectorAll(from)].find(n => n.getClientRects().length), box = target.getBoundingClientRect();
+    const x = box.x + box.width / 2, y = box.y + Math.min(20, box.height / 2);
+    const emit = (type, x, y) => {
+      const touch = [{identifier: 1, target, clientX: x, clientY: y}], event = new Event(type, {bubbles: true, cancelable: true});
+      Object.defineProperties(event, {touches: {value: type === 'touchend' ? [] : touch}, changedTouches: {value: touch}});
+      target.dispatchEvent(event);
+    };
+    emit('touchstart', x, y); emit('touchmove', x + dx / 4, y + 1); emit('touchmove', x + dx, y + 2);
+    const held = getComputedStyle(document.querySelector(from)).transform;
+    if (!hold) emit('touchend', x + dx, y + 2);
+    const tabs = [...document.querySelectorAll(`${row} button`)].filter(n => n.getClientRects().length);
+    return {held, chosen: tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true')};
+  }, {row, from, dx, hold});
+  const settled = () => page.waitForFunction(() => document.getAnimations().every(a => a.playState !== 'running' || a.effect.getTiming().iterations === Infinity));
+
+  // Rating: the song that plays and the one before it.
+  await page.evaluate(() => {
+    const song = (id, title) => ({id, play_id: id, bvid: 'BV1xx411c7mD', title, display_title: title, requester_name: 'Singer', owner_name: 'UP', cache_status: 'ready', cache_message: ''});
+    openRatingPrompt(song('a', 'Now'), {manual: true});
+    state.ratingPromptItems = {current: song('a', 'Now'), previous: song('b', 'Before')};
+    renderRatingPromptContent();
+  });
+  await settled();
+  const content = '.rating-modal [data-rating-content]';
+  assert.equal((await drag('.rating-tabs', content, 0)).chosen, 1);
+  const back = await drag('.rating-tabs', content, 120);
+  assert.notEqual(back.held, 'none', 'the content gives way to the finger');
+  assert.equal(back.chosen, 0);
+  await settled();
+  assert.equal((await drag('.rating-tabs', content, 120)).chosen, 0, 'there is nothing before the first tab');
+  await settled();
+  // Across a star it is a swipe as well, and it gives no rating.
+  const score = await page.evaluate(() => state.ratingPromptScore);
+  assert.equal((await drag('.rating-tabs', '.rating-stars button', -120)).chosen, 1);
+  assert.equal(await page.evaluate(() => state.ratingPromptScore), score);
+  await settled();
+  assert.equal(await page.locator(content).evaluate(node => node.style.transform), '', 'nothing stays moved');
+  await page.evaluate(() => closeRatingPrompt());
+  await page.locator('.rating-modal').waitFor({state: 'detached'});
+
+  // The pool: its slider keeps the finger.
+  await page.evaluate(() => elements.gatchaPoolConfigToggle.click());
+  const tabs = '[data-gatcha-scope-tabs]';
+  await page.locator(`${tabs} button`).first().waitFor();
+  await settled();
+  const personal = '[data-gatcha-personal-pool]';
+  assert.equal((await drag(tabs, `${personal} input[type="range"]`, -120)).chosen, 0);
+  const count = await page.locator(`${tabs} button`).count();
+  assert.ok(count > 1);
+  assert.equal((await drag(tabs, `${personal} h3, ${personal} .selection-option-list`, -120)).chosen, 1);
+  await settled();
+  assert.equal((await drag(tabs, '[data-gatcha-scope-panel]', 120)).chosen, 0);
+  await settled();
+
+  if (client === 'host') {
+    await page.evaluate(() => { document.getElementById('gatcha-pool-config-modal').classList.add('hidden'); BilikaraCast.show('devices'); });
+    await page.locator('#cast-modal .cast-card').waitFor();
+    await settled();
+    assert.equal((await drag('.cast-views', '#cast-dlna-entry', -120)).chosen, 1);
+    await settled();
+    assert.equal((await drag('.cast-views', '#cast-dlna-entry', 120)).chosen, 0);
+  }
+  assert.deepEqual(errors, []);
 });

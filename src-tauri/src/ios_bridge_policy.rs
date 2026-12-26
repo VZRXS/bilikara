@@ -98,7 +98,6 @@ impl Request {
                     | "sync-dock"
                     | "save-history"
                     | "save-cast-report"
-                    | "save-diagnostics"
                     | "share-cast-report"
                     | "share-diagnostics"
                     | "request-json"
@@ -151,7 +150,7 @@ impl Request {
                     && request.active.is_none()
                     && request.export.as_ref().is_some_and(ExportOptions::valid)
             }
-            "save-diagnostics" | "share-diagnostics" => {
+            "share-diagnostics" => {
                 request.url.is_none()
                     && request.active.is_none()
                     && request.diagnostic_token.as_ref().is_some_and(|token| {
@@ -196,10 +195,8 @@ impl Request {
         if !fields_valid
             || (request.action != "sync-dock" && request.dock.is_some())
             || (request.action != "save-history" && request.export.is_some())
-            || (!matches!(
-                request.action.as_str(),
-                "save-diagnostics" | "share-diagnostics"
-            ) && (request.diagnostic_token.is_some() || request.diagnostic_format.is_some()))
+            || (request.action != "share-diagnostics"
+                && (request.diagnostic_token.is_some() || request.diagnostic_format.is_some()))
             || (request.anchor.is_some()
                 && (!matches!(
                     request.action.as_str(),
@@ -621,9 +618,9 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_save_requires_a_prepared_token_only() {
+    fn sharing_diagnostics_requires_a_prepared_token_only() {
         let request = serde_json::json!({"schema_version":1,"document_id":"a".repeat(32),"id":1,
-            "action":"save-diagnostics","diagnostic_token":"a".repeat(43)});
+            "action":"share-diagnostics","diagnostic_token":"a".repeat(43)});
         assert!(Request::parse(&request.to_string()).is_ok());
         for (field, value) in [
             ("diagnostic_token", serde_json::Value::Null),
@@ -648,11 +645,10 @@ mod tests {
             "anchor":{"x":0.2,"y":0.3,"width":0.1,"height":0.05}});
         assert!(Request::parse(&base.to_string()).is_ok());
         for format in ["txt", "zip"] {
-            let mut saving = base.clone();
-            saving["action"] = serde_json::json!("save-diagnostics");
-            saving["diagnostic_format"] = serde_json::json!(format);
-            saving.as_object_mut().unwrap().remove("anchor");
-            let parsed = Request::parse(&saving.to_string()).unwrap();
+            let mut sharing = base.clone();
+            sharing["diagnostic_format"] = serde_json::json!(format);
+            sharing.as_object_mut().unwrap().remove("anchor");
+            let parsed = Request::parse(&sharing.to_string()).unwrap();
             assert_eq!(parsed.diagnostic_format.unwrap().extension(), format);
         }
         for (field, value) in [

@@ -128,6 +128,9 @@ layout changes.
   opens no menu; Rename and Select are explicit tools.
 - Mouse dragging stays available on devices with touch and in a narrow window.
 - Alt+Up/Down on a focused name moves that user through the same version-checked command.
+- The trash is a button for the selected users and the place to drop dragged ones. While it is
+  disabled, its slot takes the press and the focus and shows the help. Source management has the
+  same tool.
 - Roster changes and interrupted gestures cancel holds and drags without submitting an edit.
 - Tags and tool rows suppress text selection and callouts. Fields, page numbers and copyable
   addresses keep them.

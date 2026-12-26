@@ -45,6 +45,8 @@ const micArt = `<svg class="empty-art pop" style="--i:0" viewBox="0 0 120 120" a
 
 // Scoped summaries (d.scoped) come from capabilities.stats_v2. A metric the Host
 // could not compute carries a reason in availability; it is never shown as zero.
+// Tags belong to videos of Bilibili, so their share is one of those plays only.
+function tagPlays(d) { return d.tag_plays > 0 ? d.tag_plays : d.totals.plays; }
 function emptyKind(d) {
   if (d.legacy_delete_pending) return "hidden";
   if (d.scope === "account" && d.sync?.as_of == null && !(d.legacy?.songs > 0)) return "waiting";
@@ -122,7 +124,7 @@ function scopedCard(type, d, {aria, few, head, R, title}) {
           ${head(tr("sumEb"), title)}
           <div class="sum-grid rise" style="--i:1">
             ${tile("t-song", tr("songT"), song.title, counted(song.count, "times"))}
-            ${tag ? tile("t-tag", tr("tagT"), "#" + tag.tag, Math.round(tag.count / plays * 100) + "%") : none(tr("tagT"), noTag)}
+            ${tag ? tile("t-tag", tr("tagT"), "#" + tag.tag, Math.round(tag.count / tagPlays(d) * 100) + "%") : none(tr("tagT"), noTag)}
             ${owl ? tile("t-night", scopedTitle("night", d), owl.singer, owl.latest_local_time) : none(tr("nightT"), noClock)}
             ${king ? tile("t-king", tr("kingT"), king.singer, counted(king.count, "kingUnit")) : none(tr("kingT"))}
           </div>
@@ -179,15 +181,15 @@ function card(type, i, n, d, range, allHasPlays) {
         </div></article>`;
     }
     case "tag": {
-      const top = d.top_tags[0], pct = Math.round(top.count / d.totals.plays * 100);
+      const top = d.top_tags[0], base = tagPlays(d), pct = Math.round(top.count / base * 100);
       return `<article class="sc sc--tag" ${aria}><div class="sc-deco" style="color:#fff">${rings(50, 50, 300, .12)}${sparkle()}</div>
         <div class="sc-inner">
           ${head(tr("tagEb"), titleFor)}
           <div class="tag-hero pop" style="--i:1">${esc(top.tag)}</div>
-          ${R(2, `<p class="sc-p">${esc(tr("tagOf"))}</p>`)}
+          ${R(2, `<p class="sc-p">${esc(tr(base < d.totals.plays ? "tagOfBilibili" : "tagOf"))}</p>`)}
           <div class="big rise" style="--i:3">${num(pct)}<span class="u">%</span></div>
           ${R(3, `<p class="sc-p">${esc(unit("tagCount", top.count, {count:fmt(top.count)}))}</p>`)}
-          <ul class="tag-bars rise" style="--i:4">${d.top_tags.slice(0, 5).map((g, k) => { const p = Math.round(g.count / d.totals.plays * 100); return `<li><span class="nm">${esc(g.tag)}</span><span class="track"><span class="bar-fill" style="--i:${k};width:${Math.max(4, p / (top.count / d.totals.plays * 100) * 100)}%"></span></span><span class="pc">${p}%</span></li>`; }).join("")}</ul>
+          <ul class="tag-bars rise" style="--i:4">${d.top_tags.slice(0, 5).map((g, k) => { const p = Math.round(g.count / base * 100); return `<li><span class="nm">${esc(g.tag)}</span><span class="track"><span class="bar-fill" style="--i:${k};width:${Math.max(4, p / (top.count / base * 100) * 100)}%"></span></span><span class="pc">${p}%</span></li>`; }).join("")}</ul>
           ${few}
         </div></article>`;
     }
@@ -224,7 +226,7 @@ function card(type, i, n, d, range, allHasPlays) {
           ${head(tr("sumEb"), titleFor)}
           <div class="sum-grid rise" style="--i:1">
             ${tile("t-song", tr("songT"), s.title, `${fmt(s.count)} ${unit("times", s.count)}`)}
-            ${g ? tile("t-tag", tr("tagT"), "#" + g.tag, Math.round(g.count / d.totals.plays * 100) + "%") : tile("t-none", tr("tagT"), tr("none"), "—")}
+            ${g ? tile("t-tag", tr("tagT"), "#" + g.tag, Math.round(g.count / tagPlays(d) * 100) + "%") : tile("t-none", tr("tagT"), tr("none"), "—")}
             ${nt ? tile("t-night", nt.night_minutes >= 1140 ? tr("nightT") : tr("nightLateT"), nt.singer, nt.latest_local_time) : tile("t-none", tr("nightT"), tr("none"), "—")}
             ${k ? tile("t-king", tr("kingT"), k.singer, `${fmt(k.count)} ${unit("kingUnit", k.count)}`) : tile("t-none", tr("kingT"), tr("none"), "—")}
           </div>

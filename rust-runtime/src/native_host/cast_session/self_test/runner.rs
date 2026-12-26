@@ -42,6 +42,7 @@ impl Default for Timing {
 fn begin(generation: u64, stage: Stage) -> Instant {
     update(generation, |s| {
         s.stage = Some(stage);
+        s.showing = false;
         s.question = false;
     });
     Instant::now()
@@ -557,6 +558,7 @@ pub(super) async fn run(
                 continue;
             }
         };
+        update(generation, |s| s.showing = true);
         let mut answer = play_cell(
             control.as_ref().unwrap(),
             &trace,
@@ -569,6 +571,7 @@ pub(super) async fn run(
             timing,
             |question| {
                 update(generation, |s| {
+                    s.showing &= question;
                     s.question = question;
                     s.question_id = output;
                     s.question_deadline_ms = question.then(|| {

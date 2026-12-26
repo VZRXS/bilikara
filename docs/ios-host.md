@@ -219,8 +219,8 @@ native file.
 
 ### Files and sharing
 
-History, the cast test report and diagnostics are saved through the system Files picker; the last
-two can also be shared. Rust selects, renders and redacts the content. The shell accepts only a
+History and the cast test report are saved through the system Files picker. The report and the
+diagnostics go to the share sheet, which offers Files as well. Rust selects, renders and redacts the content. The shell accepts only a
 prepared token or enumerated options, never a path, URL or text from the page. The controls stay
 busy until UIKit reports saved, shared, cancelled or failed: an open sheet is not a success, and
 cancelling is not an error. The temporary file lives until that result; a retired document closes

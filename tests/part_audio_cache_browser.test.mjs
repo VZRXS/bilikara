@@ -209,8 +209,8 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
     assert.equal(await button.isEnabled(),mode==='remux',`track availability follows ${mode}`);
     assert.equal(await button.getAttribute('aria-description'),mode==='remux'?'cast.trackRemux':`cast.error.cast_track_${mode}`);
     const status=page.locator('#audio-variant-cast-status');
-    assert.equal(await status.isVisible(),mode!=='remux');
-    if(mode!=='remux')assert.equal(await status.textContent(),`cast.error.cast_track_${mode}`);
+    assert.equal(await status.isVisible(),mode==='file_required','a disabled button alone says that something else runs');
+    assert.equal(await status.textContent(),mode==='file_required'?'cast.error.cast_track_file_required':'');
     assert.equal(await page.evaluate(()=>state.data.current_item.selected_audio_variant_id),'p1_main');
   }
   await page.locator('#popover [data-page="2"]').click();
@@ -226,8 +226,8 @@ for(const engine of [chromium,webkit])for(const [platform,width] of [['desktop',
       render();
     },strings);
     const status=page.locator('#audio-variant-cast-status');
-    assert.equal(await status.isVisible(),true);
-    assert.equal(await status.textContent(),strings['cast.trackSwitching']);
+    assert.equal(await status.isVisible(),false);
+    assert.equal(await button.getAttribute('aria-description'),strings['cast.trackSwitching']);
     assert.equal(await button.isEnabled(),false);
     await page.evaluate(()=>{
       state.data.media_output={target:'purek',audio_track_switch:'remux',last_error:'cast_track_no_delivery'};

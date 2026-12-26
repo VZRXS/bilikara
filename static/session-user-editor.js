@@ -245,8 +245,9 @@
       }
       this.trash.disabled = this.busy || (!this.drag && (this.mode !== "select" || !this.selected.size));
       this.trash.setAttribute("aria-label", this.t("session.deleteSelected"));
-      this.trashSlot.querySelector('.cache-advanced-tooltip').textContent = this.t("session.dragToDelete");
-      for (const [button, syncHelp] of this.help) syncHelp(button === this.trash ? this.t("session.dragToDelete")
+      // A disabled button takes no focus: its slot explains then how to use it.
+      this.trashSlot.tabIndex = this.trash.disabled ? 0 : -1;
+      for (const [button, syncHelp] of this.help) syncHelp(button === this.trash && button.disabled ? this.t("session.dragToDelete")
         : button.getAttribute("aria-pressed") === "true" && button.dataset.mode ? this.t("sources.doneSelecting")
         : button.getAttribute("aria-label") || button.textContent);
       if (this.busy) this.footer.setAttribute("aria-busy", "true"); else this.footer.removeAttribute("aria-busy");

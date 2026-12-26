@@ -169,11 +169,7 @@ define_class!(
                 }
                 if matches!(
                     request.action.as_str(),
-                    "save-history"
-                        | "save-cast-report"
-                        | "save-diagnostics"
-                        | "share-cast-report"
-                        | "share-diagnostics"
+                    "save-history" | "save-cast-report" | "share-cast-report" | "share-diagnostics"
                 ) {
                     if ivars.pending.borrow().is_some() || crate::ios_remote::busy() {
                         reply_data(&view, &request.document_id, request.id, None);

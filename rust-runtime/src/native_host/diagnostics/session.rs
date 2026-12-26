@@ -111,7 +111,6 @@ fn stage(value: &Value) -> Option<&str> {
                 | "connection_manager"
                 | "authorization"
                 | "revalidation"
-                | "health_check"
                 | "receiver_lost"
                 | "receiver_stalled"
                 | "transport_stopped"

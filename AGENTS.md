@@ -518,6 +518,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
   switch on iOS has another size and is not UIKit's either.
 - Quality and downloader on iOS are the original HTML selects with the system picker. Never cover or replace
   a select with a custom list.
+- A field in a settings card is as compact as the selects there (34px, round), with its action as a pill.
 - A label widens its own button in a longer language; it is never cut or shrunk.
 
 **Color and emphasis**
@@ -544,6 +545,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 - Judge distance from the text or control to the edge, divider and neighbors, never from the boxes. Above
   and below a row they differ by 4px at most.
+- In the settings a switch or a pill stands 14px from the line above and below it, in every card.
 - A row that is 44px high for touch brings its own room, so its card gives up as much padding; also at the
   end of a card, and also when only a hidden row follows.
 
@@ -577,8 +579,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 **Volume and delay**
 
-- Every client shows volume, then pitch, then delay: a delay is set once for a device, the other two change
-  with the song.
+- Every client shows delay, then volume, then pitch. The delay is set most often, because every uploader
+  times the subtitles in another way; automatic volume takes over most changes of the volume.
 - The volume row shows a slider or four exact steps (−5, −1, +1, +5), chosen per client at the end of the
   volume editor. Remotes and phones start with the steps, desktops with the slider. The editor keeps its own
   steps in both.
@@ -598,10 +600,12 @@ Choose a component by its role and reuse the shared definition. How to choose em
   stays off. An AirPlay screen says nothing about DLNA.
 - Turning the output off keeps connection, platform lease and Pure K registration and restores local
   playback. Only Disconnect releases them.
-- The state line says one thing: what the output does, or else the connection. The player page and Remote's
-  playback sheet show a line only while output waits, recovers, is held or fails. While a TV does not answer
+- The state line says one thing: what the output does, or else the connection. While a TV does not answer
   it says where the song plays now. A request that failed is not told as a stopped output. Clear a passing
   error when menu or dialog closes or the device changes.
+- That state stands in the menu only, never on the Host's player page. What stops the song there, or gives the
+  screen to somebody else, is one toast while the menu is closed. Remote's playback sheet, which has no such
+  menu, keeps one line while its controls are held, waiting or failing.
 - The device dialog (`#cast-modal`) has two views, Devices and Scan QR code. It opens in the one used last;
   a connection that begins moves to the list. The camera runs only in the scan view. On every client its preview
   zooms with two fingers or the pill at its lower edge, and the corner button lets it fill the screen without a new
@@ -620,10 +624,15 @@ Choose a component by its role and reuse the shared definition. How to choose em
   "Automatic". Arrow keys on a closed list settle for a moment before anything is sent.
 - Help with a bad picture explains, records the cast and may offer one simpler choice. It never switches by
   itself.
+- The compatibility test shows one thing at a time: what is being prepared, "Look at the TV" with what is about
+  to appear, the question, the verdict. A song that did not play is never called a success, the raw facts wait
+  behind one disclosure row, and the device dialog steps back until the test closes.
 - The compatibility test opens from its device row only while the snapshot has `cast.self_test`. It has no
   second Pure K input: it uses the prepared room of its row and shows a mismatch instead of retrying in
   silence.
 - A test result belongs to one test and to the receiver it names; another receiver starts from nothing.
+- A room that is kept without a connection stands below the list with Check connection and Remove. An error there
+  names the step that failed in words; its code goes to the diagnostics only.
 - `retain_room: true` keeps only a room the Host has authorized, with normal release and registration.
   Disconnect discards unconnected assistance candidates before the room generation advances, so an old one
   never clears a newer room; a completed one is an ordinary connection.
@@ -689,6 +698,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   last page. It never changes the tab, also at the first and last page.
 - A view without cards has nothing to turn, so the same swipe changes the tab: Quick Request, Random, a
   search not made yet, no result, an error.
+- Dialogs with a row of tabs (cast devices, rating, gacha pool) answer the same swipe below that row
+  (`BilikaraSubTabSwipe.dialog`). Both views share one place, so what is shown gives way a little and the chosen
+  one comes in from its side. The statistics turn their cards instead, as a page with cards does.
 - The page title with its buttons, Back, the tab bar and the pager row do not answer swipes.
 - **A tap belongs to the control, a swipe across it to the page.** On a button or a field the finger has to go
   further and straighter than any tap (18px), and then nothing is pressed or focused. A field that is being
@@ -703,6 +715,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
   the last page only give way a little. Release chooses the whole route at once, one tab at most, and both
   pages go on from where the finger left them. Switches within a section replace the history entry. A press
   on a tab may reopen the sub-tab used last.
+- The words of both tabs change color in step with the block. Where a phone replaces the row of tabs, the row
+  that is left fades first and the next one comes in with the finger; back in the common tabs the block goes
+  from the view that is left to the new one. A page beside the finger never shows a row of tabs of its own.
 - What is not the page itself in this motion is a picture of it: inert, without media, gone at the end.
 - Mouse drags keep selecting. One resolver reads either touch or pointer events, never both.
 - While sources are selected a short swipe still turns the page; a long press drags.
@@ -717,8 +732,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
   dock change at once.
 - `tab-motion.js` owns this motion: 240ms, quick at first and slow at the end. It compares the rows before and
   after an input and chooses nothing. At rest a selected tab paints its own background; nothing is measured
-  and no block exists.
+  and no block exists. Scroll a row to a tab by its place in the layout (`reveal`), never by its box: while it
+  comes in it stands elsewhere, and on iOS the row would stay there.
 - The outgoing desktop workspace keeps its layout, size and scroll position.
+- A row menu that opens on a page which still slides ends that motion first: the page would carry the menu.
 - The iOS back gesture in Settings follows the finger and can be cancelled; a click at a threshold is not
   enough. Do not call it a UIKit transition.
 
@@ -756,7 +773,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
   Settings open, a phone only on a press; a code that expires in view is renewed once.
 - `static/login-messages.js` words what the Host says about the Bilibili login, by whole sentences. A new
   sentence in the Rust login code fails `tests/login_messages.test.mjs` until it is worded or listed there.
-- Files and system sharing of diagnostics are separate capabilities. Only the active assistance session can
+- Diagnostics leave an iPhone only through the share sheet, which saves to Files too. Only the active assistance session can
   cancel or approve.
 
 ### 5.6 Panel geometry, positioning and spacing
@@ -768,6 +785,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
   their neighbors, not only the parts themselves.
 - In a window too short for a whole card only the picture and the facts scroll; title, tabs and actions stay.
   No sticky action lies over the text of a translucent panel.
+- A dialog stays between the status bar and the dock or keyboard (`--dialog-top-inset`, `--dialog-bottom-inset`).
+  Its title and actions stand still and its body scrolls; the actions are as wide as each other.
+- Choices with a radio button are body text, 44px a row by touch and 32px with a mouse. Two or three short ones
+  share one row in even columns.
 - A dialog has one close icon, in the upper right corner. It and its neighbors center on the first line of
   the title, not on a wrapped block, and move as one group.
 - Body and footer have no line between them. A removed line leaves no room behind.
@@ -797,8 +818,8 @@ Choose a component by its role and reuse the shared definition. How to choose em
   has closed them. The map mirrors the real placement and shares IDs and selection with the list; with
   invalid or tiny geometry the list stands alone.
 - The Remote playback sheet never moves its header off the screen, also without `dvh`. With two columns each
-  scrolls by itself; a column that fits stays fixed and can be dragged down. Never clip content to force a
-  fit.
+  scrolls by itself, and a pull down in one that is at its top closes the sheet. Never clip content to force
+  a fit.
 - Held sideways the sheet is a whole rounded card inside the safe areas. In portrait its background reaches
   the lower edge of the screen and its controls stay above the safe area.
 - Room for a visible effect (a halo, a lift, an insertion mark) belongs inside the scroll area, not to its
@@ -897,7 +918,9 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Rows that are too many for a low screen scroll in one area. Cards never scroll inside. Lists end as far
   from the bottom as from the sides.
 - Phone lists have their side insets inside a scroll area of full width, so that the indicator stands at the
-  screen edge.
+  screen edge. In a dialog the scroll area reaches into the inset of the panel for the same reason
+  (`--scroll-lane`). The indicator, pickers and keyboard of an iPhone follow the theme of the App, which the
+  shell sets on the WebView (`ios_dock.rs`), not the dark mode of the system.
 - On the phone Host the current song stands still above the waiting songs while a whole waiting card fits
   below it; otherwise both scroll together. A hidden current song leaves no empty track.
 - An iPhone held sideways may scroll the whole Request panel, but only where not one whole row fits between
@@ -911,10 +934,12 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - Session users: holding a tag drags it, so that the list stays scrollable. In selection mode only the
   checkbox selects and the rest drags the group in its order. Renaming and selecting exclude each other;
   their tools stand outside the scroll area.
-- Sources have no Alt+arrow shortcut; session users have one. Equal tools do not mean equal keys or equal
-  deletion.
-- The trash slot keeps its place while its icon grows, and snapshots do not interrupt a drag. Its help works
-  also while it is disabled.
+- Sources have no Alt+arrow shortcut; session users have one. Equal tools do not mean equal keys.
+- Both have the same two tools with one meaning each: Select only selects, the trash only deletes what is
+  selected, by a press or by a drop. Without a selection the trash is gray and a press on it says how it is
+  used; it never starts the selection itself. Red means that a press deletes now. Sources ask first, session
+  users are deleted at once.
+- The trash slot keeps its place while its icon grows, and snapshots do not interrupt a drag.
 - Drag previews keep size and style of their tag; outlines and insertion marks have room inside the list,
   also at the first item.
 
@@ -980,6 +1005,13 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 - The transport stands next to the song without a stretched gap, and a change between one and two columns
   keeps every node.
+- By touch the whole sheet is its own handle: while its content is at the top, a pull down from any place closes
+  it, buttons included (12px tell the pull from a tap), and a push up scrolls. A scrolled part pans by itself and
+  first returns to the top. Sliders and a field being edited keep the finger; another field scrolls, never closes.
+- A touch that the page takes over, to move the sheet or to scroll it, is cancelled for the browser too
+  (`touchmove`). Otherwise the browser counts a scroll of its own and swallows the next tap.
+- Nothing in the sheet is selected by touch except the text of a field; the bubble of a long title and the rating
+  dialog hold the title to copy, and a mouse selects it in place.
 - The guide-vocal switch reflects the real state of its engine. Keep the audio gesture, saved values and
   nodes.
 - The seek thumb appears on touch or keyboard focus. Closing or cancelling ends scrubbing; focus returns
@@ -987,8 +1019,10 @@ Choose a component by its role and reuse the shared definition. How to choose em
 
 **Ratings**
 
-- The rating can always be opened, without a label for pending or sent; the dialog enforces who may rate. A
-  draft survives snapshots, belongs to one singer, session and play, and stays editable until it is sent.
+- The rating can be opened while the current or the previous song is a video of Bilibili, without a label for
+  pending or sent; the dialog enforces who may rate. The tab of any other song is disabled, and the dialog
+  begins at the one that takes a rating. With neither, the button is disabled and its title says why.
+- A draft survives snapshots, belongs to one singer, session and play, and stays editable until it is sent.
   Afterwards the dialog shows the saved score.
 - Every client names the song being rated: the tabs switch between two songs.
 
@@ -1082,7 +1116,7 @@ Choose a component by its role and reuse the shared definition. How to choose em
 - **Keep documents true**: A change of directories, entry commands, state ownership, platform capabilities, persistence, permissions, component ownership or CI gates updates this file and the guide in the same change. Check every path and command against the code. Historical references stay history.
 - **README Screenshots**: Take them from a real Host with a real song; no test pictures, collages, arrows or retouching. Use Chinese and the light theme, one song, one set of requesters and one paused position in all pictures, and wait until every visible cover is decoded. Desktop, console and audience are 1920×1080 at scale 1, the Remote 440×956 CSS px at scale 3 (1320×2868), Android an ADB capture of 1080×2400 with its status bar; menus keep their real bounds. Show no login data, public address, room password or usable code. Check the page at 1440, 390 and 320px. An emulator or a simulated receiver is not device evidence; say so where it matters.
 - **Product Name**: Lowercase `bilikara` in user-facing text, window titles and documentation. Protocol headers, environment variables, public symbols and compatibility fixtures keep their spelling.
-- **Casting Names**: Name generic casting code (files, functions, ids, classes, tests, npm scripts, translation keys) `cast` or after what it does. Pure K is one receiver brand: use `purek` only for its QR codes, rooms, registration and authorization. Routes, snapshot and diagnostics fields, error codes and stored fields that already contain `purek` keep their names, because other versions read them.
+- **Casting Names**: Name generic casting code (files, functions, ids, classes, tests, npm scripts, translation keys) `cast` or after what it does. Pure K is one receiver brand: use `purek` only for its QR codes, rooms, registration and authorization. Texts that people read never name it, because receivers at home use the same codes: they say device, room, code and register. Routes, snapshot and diagnostics fields, error codes and stored fields that already contain `purek` keep their names, because other versions read them.
 - **Python Retirement**: Find the repository, CI, release-script and test consumers before you remove legacy code. Keep useful source entry points, frozen references and compatibility coverage. Native build tooling must run without the Python application package.
 - **UTF-8**: Python code and tests that read repository text pass `encoding="utf-8"` to `read_text()`, `write_text()`, text-mode `open()` and to `subprocess` text pipes, Node.js harnesses included; `text=True` alone is not enough, because Windows may default to CP1252/GBK. Do not rely on the locale, `PYTHONUTF8` or a CI switch, and do not repair decode errors by ignoring bytes.
 - **Git**: Stay within the user's authorization for tags, releases, merges, remote branches and history. Do not reset or delete unrelated changes, and do not ask again for steps of an already authorized workflow.

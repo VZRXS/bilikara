@@ -16,7 +16,7 @@ import {RunningHost, isolatedEnvironment} from './native_host_support.mjs';
 const alphaBinary = process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY && path.resolve(process.env.BILIKARA_TEST_NATIVE_ALPHA_BINARY);
 // The whole set. A button whose label starts with "断开" at the moment belongs to it too.
 const DANGER = ['#clear-playlist-button', '#clear-history-button', '#cache-clear-button', '#data-reset-button', '#player-reset-button', '#backup-action-button', '#internet-remote-stop',
-  '#user-sync-clear', '#cast-wait-disconnect', '#developer-tag-reset-confirm', '#developer-tag-reset-delete-mid',
+  '#user-sync-clear', '#cast-wait-disconnect', '#cast-remove', '#developer-tag-reset-confirm', '#developer-tag-reset-delete-mid',
   '#session-user-trash', '[data-action="remove"]', '[data-action="history-remove"]'];
 const DISCONNECT = '断开';
 const DANGER_CONFIRMATIONS = ['clear-playlist', 'clear-backup', 'clear-history', 'clear-cache', 'reset-data', 'reset-player', 'remove-item', 'remove-history', 'remove-sources', 'user-sync-off'];

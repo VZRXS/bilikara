@@ -346,12 +346,14 @@ async function assertNoSourceTextSelection(page) {
 }
 async function selectionControls(page, session=false) {
   const selector=session?'.session-user-mode-button[data-mode="select"]':'.source-tools[data-source="uid"] .source-select-mode';
-  await page.locator(selector).evaluate(async toggle=>{
+  await page.locator(selector).evaluate(async (toggle,trash)=>{
     // Compare the rendered pressed state after its own color transition,
     // rather than comparing one control's first frame with another's end.
-    getComputedStyle(toggle).borderColor;
-    await Promise.all(toggle.getAnimations().map(animation=>animation.finished));
-  });
+    for(const node of [toggle,document.querySelector(trash)]){
+      getComputedStyle(node).borderColor;
+      await Promise.all(node.getAnimations().map(animation=>animation.finished));
+    }
+  },session?'.session-user-trash':'.source-tools[data-source="uid"] .source-remove-selected');
   return page.evaluate(session=>{
     const toggle=document.querySelector(session?'.session-user-mode-button[data-mode="select"]':'.source-tools[data-source="uid"] .source-select-mode');
     const checkbox=document.querySelector(session?'.session-user-checkbox': '#follow-up-grid .source-checkbox');
@@ -370,6 +372,47 @@ async function selectionControls(page, session=false) {
 }
 const edit=async(host,source,action)=>host.api('/api/gatcha/sources/edit',{source,expected_version:(await host.api(source==='uid'?'/api/gatcha/browse':'/api/gatcha/favlist/browse')).source_order_version,edit:action});
 
+async function pressTrash(page,footer,touch) {
+  const box=await footer.locator('.source-trash-slot, .session-user-trash-slot').boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+  if(touch)await page.touchscreen.tap(x,y);else await page.mouse.click(x,y);
+}
+for(const android of [false,true])test(`${android?'phone':'desktop'} trash deletes the selection by a press and only explains itself without one`,{timeout:60000},async t=>{
+  const {host,data,ids}=await fixture(t,{android,size:6}),{page,requests,errors}=await browser(t,host,{android,hasTouch:android});
+  await host.api('/api/session-users/add',{name:'Second singer'});
+  // The page learns of the second singer with its next snapshot.
+  await page.waitForFunction(()=>state.sessionUserEditor?.entries.length===2);
+  const help=async(footer,shown)=>{
+    const tip=footer.locator('.source-trash-slot, .session-user-trash-slot').locator('.cache-advanced-tooltip');
+    await tip.evaluate((node,shown)=>new Promise(resolve=>{const look=()=>node.matches(':popover-open')===shown?resolve():requestAnimationFrame(look);look();}),shown);
+    return tip.textContent();
+  };
+  for(const users of [true,false]){
+    if(users)await page.locator(android?'[data-android-page="users"]':'[data-host-workspace="users"]').click();else await sources(page,android);
+    const footer=page.locator(users?'.session-user-tools':'.source-tools[data-source="uid"]');
+    const trash=footer.locator(users?'.session-user-trash':'.source-remove-selected'),mode=footer.locator(users?'[data-mode="select"]':'.source-select-mode');
+    const boxes=page.locator(users?'.session-user-checkbox':'#follow-up-grid .source-checkbox'),color=()=>trash.evaluate(node=>getComputedStyle(node).color);
+    assert.equal(await trash.isDisabled(),true);const resting=await color();
+    await pressTrash(page,footer,android);
+    assert.match(await help(footer,true),/多选键[^]*点击此处[^]*拖到此处/u,'the press says how the trash is used');
+    assert.equal(await mode.getAttribute('aria-pressed'),'false','the trash never starts the selection');
+    await pressTrash(page,footer,android);await help(footer,false);
+    await mode.click();assert.equal(await trash.isDisabled(),true,'selecting alone deletes nothing');
+    await boxes.first().check();assert.equal(await trash.isDisabled(),false);assert.notEqual(await color(),resting,'red only when a press deletes');
+    await pressTrash(page,footer,android);
+    if(users){
+      await waitFor(async()=>(await host.api('/api/state')).session_user_entries.length===1,'the selected user is gone');
+      assert.equal((await host.api('/api/state')).session_user_entries[0].name,'Second singer');
+    }else{
+      assert.equal(await page.locator('#confirm-popover').isVisible(),true);assert.equal(requests.mutations.length,0);
+      await page.locator('#confirm-ok').click();
+      await waitFor(()=>read(data,'gatcha_uids.json').uids.length===ids.length-1,'the selected source is gone');
+      assert.deepEqual(read(data,'gatcha_uids.json').uids,ids.slice(1));assert.equal(requests.mutations.length,1);
+    }
+    await page.waitForFunction(selector=>document.querySelector(selector).disabled,users?'.session-user-trash':'.source-tools[data-source="uid"] .source-remove-selected');
+  }
+  assert.deepEqual(errors,[]);completed.add(t);
+});
+
 for(const android of [false,true])test(`${android?'phone':'desktop'} resident Source footer keeps selection and trash centered without covering cards`,{timeout:45000},async t=>{
   const {host}=await fixture(t,{android,size:60}),{page,requests,errors,consoleLogs}=await browser(t,host,{android});
   await sources(page,android);
@@ -377,7 +420,7 @@ for(const android of [false,true])test(`${android?'phone':'desktop'} resident So
   for(const [width,height] of android?[[360,800],[375,812],[375,667],[320,640]]:[[1000,900],[700,600]]) {
     await page.setViewportSize({width,height});await settleSourceFit(page);
     const normal=await sourceLayout(page,`resident-${width}x${height}-normal`),before=await toggle.boundingBox();
-    assert.equal(await footer.isVisible(),true);assert.equal(await trash.isVisible(),true);assert.equal(await trash.getAttribute('aria-disabled'),'true');
+    assert.equal(await footer.isVisible(),true);assert.equal(await trash.isVisible(),true);assert.equal(await trash.isDisabled(),true);
     await footerBounds(page);await assertNativeSourceFrame(page);if(android)await assertFullSourceCapacity(page);
     const spacing=await footerSpacing(page,false,`${width}x${height}`);
     assert.equal(spacing.listToTools,8,'Sources share the 8px Session Users list-to-footer gap on desktop and phone');
@@ -397,7 +440,7 @@ for(const android of [false,true])test(`${android?'phone':'desktop'} resident So
     assert.equal(border.card,border.toggle,'selected cards retain the visible accent border inside their bounds');
     const selected=await sourceLayout(page,`resident-${width}x${height}-selected`);
     for(const key of ['scroll','pager','items','columns','paddingBottom'])assert.deepEqual(selected[key],normal[key],`the resident footer preserves ${key} on selection`);
-    assert.deepEqual(await toggle.boundingBox(),before);assert.equal(await trash.getAttribute('aria-disabled'),'false');
+    assert.deepEqual(await toggle.boundingBox(),before);assert.equal(await trash.isDisabled(),false);
     const row=await footer.evaluate(node=>{
       const box=n=>n.getBoundingClientRect(),s=getComputedStyle(node),b=box(node);
       return {left:b.left,right:b.right,viewport:innerWidth,shadow:s.boxShadow,blur:s.backdropFilter,
@@ -406,7 +449,7 @@ for(const android of [false,true])test(`${android?'phone':'desktop'} resident So
     assert.ok(Math.max(...row.centers)-Math.min(...row.centers)<1,'all resident tools have the same vertical center');
     assert.ok(row.left>=12&&row.right<=row.viewport-12);assert.equal(row.shadow,'none');assert.equal(row.blur,'none');
     await screenshot(page,`resident-${android?'phone':'desktop'}-${width}x${height}-selected`);
-    await toggle.click();await page.mouse.move(1,1);assert.equal(await footer.isVisible(),true);assert.equal(await trash.getAttribute('aria-disabled'),'true');
+    await toggle.click();await page.mouse.move(1,1);assert.equal(await footer.isVisible(),true);assert.equal(await trash.isDisabled(),true);
     assert.deepEqual(await toggle.boundingBox(),before);await assertMedia(page);
   }
   if(!android){
@@ -727,7 +770,7 @@ test('mobile Host long press selects without moving its resident footer; swipe, 
   completed.add(t);
 });
 
-for(const android of [false,true])test(`${android?'Android':'desktop'} checkbox selection and inert trash require a current drag; cancel, stale version and Done do not remove`,{timeout:60000},async t=>{
+for(const android of [false,true])test(`${android?'Android':'desktop'} checkbox selection and a current drag or press remove only after the question; cancel, stale version and Done do not remove`,{timeout:60000},async t=>{
   const {host}=await fixture(t,{android}),{page,requests,errors,consoleLogs}=await browser(t,host,{android,hasTouch:true});
   if(android)await page.setViewportSize({width:320,height:844});
   if(android)await page.emulateMedia({reducedMotion:'no-preference'});
@@ -752,6 +795,7 @@ for(const android of [false,true])test(`${android?'Android':'desktop'} checkbox 
   await sessionToggle.click();assert.equal(await sessionToggle.getAttribute('aria-pressed'),'false','Session Users uses its pressed toggle for completion');
   await sources(page,android);const grid=page.locator('#follow-up-grid'),footer=page.locator('.source-tools[data-source="uid"]');
   await enterSelection(page,grid,footer,android);
+  const chosen=grid.locator('.source-checkbox').first();if(!(await chosen.isChecked()))await chosen.check();
   const sourceControls=await selectionControls(page);assert.deepEqual(sourceControls,sessionControls,'both rendered Hosts share selection glyph, pressed palette, native checkbox and control/drop geometry');
   assert.deepEqual(sourceControls.toggle,{width:44,height:44,radius:'50%'});assert.equal(sourceControls.icon.width,20);
   assert.equal(sourceControls.checkbox.width,18);assert.equal(sourceControls.checkbox.height,18);
@@ -770,11 +814,11 @@ for(const android of [false,true])test(`${android?'Android':'desktop'} checkbox 
   if(android)await second.tap();else await second.check();
   assert.match(await footer.locator('.source-selection-count').textContent(),/2/u);
   assert.equal(await footer.locator('.source-finish-selection').count(),0,'the existing pressed icon is the only completion control');
-  assert.equal(await footer.locator('.source-remove-selected').getAttribute('role'),'img','trash is not a clickable button');
-  const trash=await footer.locator('.source-trash-slot').boundingBox();
-  if(android)await page.touchscreen.tap(trash.x+trash.width/2,trash.y+trash.height/2);else await page.mouse.click(trash.x+trash.width/2,trash.y+trash.height/2);
-  assert.equal(await page.locator('#confirm-popover').isVisible(),false);assert.equal(requests.mutations.length,0);
-  assert.match(await footer.locator('.source-selection-count').textContent(),/2/u,'inert trash does not pass a tap to a covered card');
+  await pressTrash(page,footer,android);
+  assert.equal(await page.locator('#confirm-popover').isVisible(),true);assert.equal(requests.mutations.length,0,'a press asks before anything is removed');
+  assert.equal(await page.evaluate(()=>document.activeElement?.id),'confirm-cancel','the touch that opened the question leaves the focus in it');
+  await page.locator('#confirm-cancel').click();await page.locator('#confirm-popover').waitFor({state:'hidden'});assert.equal(requests.mutations.length,0);
+  assert.match(await footer.locator('.source-selection-count').textContent(),/2/u,'a press never reaches a covered card and Cancel keeps the selection');
   await screenshot(page,android?'host-touch-checkbox-selection':'host-desktop-checkbox-selection');
   await dragRemoval(page,grid,footer,android,{outside:true});assert.equal(await page.locator('#confirm-popover').isVisible(),false);
   await dragRemoval(page,grid,footer,android,{cancel:android?'pointer':'escape',shot:android?'host-touch-trash-active':'host-desktop-trash-active'});assert.equal(await page.locator('#confirm-popover').isVisible(),false);

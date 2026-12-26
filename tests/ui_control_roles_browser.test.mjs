@@ -60,7 +60,7 @@ const readControl = (page, selector) => page.locator(selector).evaluate(n => {
     border:s.border, borderColor:s.borderColor, borderWidth:parseFloat(s.borderWidth),
     radius:s.borderRadius, fontSize:s.fontSize, fontWeight:s.fontWeight,
     outline:s.outlineStyle, outlineColor:s.outlineColor, outlineWidth:parseFloat(s.outlineWidth), outlineOffset:parseFloat(s.outlineOffset),
-    focusVisible:n.matches(':focus-visible'), shadow:s.boxShadow, accent, disabled:n.disabled};
+    focusVisible:(n.querySelector(':scope > input') || n).matches(':focus-visible'), shadow:s.boxShadow, accent, disabled:n.disabled};
 });
 async function saveEvidence(page, stem, samples) {
   if (!evidence) return;
@@ -133,13 +133,13 @@ async function settingsGrouping(page, platform, engine) {
         const heading=group.querySelector('.diagnostic-heading').getBoundingClientRect();
         const network=group.querySelector('#network-diagnostics-row');
         const sync=document.querySelector('#user-sync-status');
-        if (network.previousElementSibling!==group.querySelector('.diagnostic-heading') || !copy.closest('.diagnostic-heading') || !sync.closest('.settings-section-heading-with-status') || sync.getAttribute('role')!=='status') throw Error('network must follow the report heading and sync status must remain with its title');
+        if (network.previousElementSibling!==group.querySelector('.cache-advanced-label-row') || !copy.closest('.diagnostic-heading') || !sync.closest('.settings-section-heading-with-status') || sync.getAttribute('role')!=='status') throw Error('network must follow the report heading and sync status must remain with its title');
         const actions=copy.parentElement.getBoundingClientRect();
         const row=group.getBoundingClientRect();
         const buttons=[...copy.parentElement.querySelectorAll('button,select')].filter(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden');
         const title=group.querySelector('.cache-advanced-label-row').getBoundingClientRect();
         return {grouped:(title.right<=actions.left+.5 || title.bottom<=actions.top+.5)
-            && (!network.getClientRects().length || network.getBoundingClientRect().top>=heading.bottom),
+            && (!network.getClientRects().length || network.getBoundingClientRect().bottom<=actions.top+.5),
           fits:buttons.every(n=>{const r=n.getBoundingClientRect();return r.left>=row.left-1&&r.right<=row.right+1&&n.scrollWidth<=n.clientWidth+1;}),
           nonoverlap:buttons.every((n,i)=>buttons.slice(i+1).every(m=>{const a=n.getBoundingClientRect(),b=m.getBoundingClientRect();return a.right<=b.left+.5||b.right<=a.left+.5||a.bottom<=b.top+.5||b.bottom<=a.top+.5;})),
           heading:{top:heading.top,bottom:heading.bottom},actions:{top:actions.top,bottom:actions.bottom},
@@ -161,10 +161,11 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
     for (const theme of ['light','dark','blue']) {
       await page.evaluate(theme => applyTheme(theme), theme);
       await revealOwner(page, platform, '#pool-contributor-key');
-      const fieldBefore = await readControl(page, '#pool-contributor-key');
+      // The shell around the compact field paints its edge and its focus.
+      const fieldBefore = await readControl(page, '.settings-compact-field');
       await page.locator('#pool-contributor-key').fill('fixture-key');
       await settled(page);
-      const field = await readControl(page, '#pool-contributor-key');
+      const field = await readControl(page, '.settings-compact-field');
       assert.ok(field.focusVisible && field.outlineWidth === 1 && field.outlineOffset + field.outlineWidth <= 0,
         'the keyboard-focused field has one bounded inset indicator: ' + JSON.stringify(field));
       assert.ok(contrast(field.outlineColor, field.surface) >= 3, 'field focus remains distinguishable on its actual surface');
@@ -191,7 +192,7 @@ for (const engine of [chromium,webkit]) for (const platform of ['desktop','andro
         'an inset primary focus ring contrasts with the filled button, rather than painting accent on accent');
       const outline = await readControl(page, '#pool-contributor-clear');
       assert.equal(outline.disabled, false, 'the real configured key exposes its secondary clear action');
-      assert.equal(outline.height,field.height,'the neutral clear-key action keeps the ordinary form height');
+      assert.equal(outline.height,32,'the neutral clear-key action is a pill beside the state');
       assert.doesNotMatch(await page.locator('#pool-contributor-clear').getAttribute('class'), /action-outline/);
       assert.notEqual(outline.background, 'rgba(0, 0, 0, 0)', 'clear key keeps a recognizable neutral surface');
       assert.notEqual(outline.background, primary.background, 'the paired secondary does not take primary emphasis');

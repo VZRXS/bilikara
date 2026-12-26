@@ -265,6 +265,39 @@ test('disconnecting Pure K preserves the prepared room for an explicit connectio
   await idle(page,'#cast-submit');
 });
 
+test('a room that could not be connected says at which step, and can be removed',async t=>{
+  const page=await openManage(t,{platform:'ios'}),remove=page.locator('#cast-remove'),error=page.locator('#cast-error');
+  await page.evaluate(()=>fixture.update({cast:{phase:'idle',connected:false},
+    purek:{room_name:'Fixture room',room_kind:'home',connection_type:'purek',connected:false,error_code:'purek_http',error_stage:'authorization'}}));
+  // The step in words; the code is for the diagnostics.
+  assert.equal(await error.innerText(),dictionary.zh['cast.failedStep'].replace('{message}',dictionary.zh['cast.receiverError.http']).replace('{step}',dictionary.zh['cast.stage.authorization']));
+  // Nothing answered: the network is to blame, whatever step waited for it.
+  await page.evaluate(()=>fixture.update({purek:{error_code:'purek_network',error_stage:'authorization'}}));
+  assert.equal(await error.innerText(),dictionary.zh['cast.receiverError.network']);
+  // No app may look at the Wi-Fi around an iPhone: there the sentence ends with help about it.
+  const info=page.locator('#cast-error + .cache-advanced-info .cache-advanced-info-button'),paragraph=error.locator('..');
+  await page.evaluate(()=>{document.documentElement.dataset.hostPlatform='android';fixture.update({purek:{error_code:'purek_http'}});fixture.update({purek:{error_code:'purek_network'}});});
+  assert.equal(await info.isVisible(),false);
+  await page.evaluate(()=>{document.documentElement.dataset.hostPlatform='ios';fixture.update({purek:{error_code:'purek_http'}});});
+  assert.equal(await info.isVisible(),false,'only where the network is to blame');
+  const line=()=>paragraph.evaluate(node=>parseFloat(getComputedStyle(node).lineHeight));
+  await page.evaluate(()=>fixture.update({purek:{error_code:'purek_network'}}));
+  assert.equal(await info.isVisible(),true);
+  assert.equal((await paragraph.boundingBox()).height%await line(),0,'its target does not stretch the line');
+  assert.equal(await page.locator('#cast-empty + .cache-advanced-info').isVisible(),false,'said once in the dialog');
+  assert.equal(await page.locator('#cast-error-network').evaluate(node=>node.children.length),4,'four things to look at, one per line');
+  assert.doesNotMatch(await page.locator('#cast-modal').innerText(),/purek|[a-z]_[a-z]/);
+  assert.equal(await remove.innerText(),dictionary.zh['common.remove']);
+  await remove.click();
+  assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/cast/disconnect',payload:{}});
+  await page.evaluate(()=>{
+    fixture.update({cast:{phase:'idle',operation_id:2},purek:{room_name:null,room_kind:null,error_code:null,error_stage:null}});
+    fixture.resolve({accepted:true,operation_id:2},'/api/cast/disconnect');
+  });
+  for(const id of ['cast-remove','cast-submit','cast-error'])await page.locator('#'+id).waitFor({state:'hidden'});
+  assert.equal(await page.locator('#cast-modal').isVisible(),true,'removing a device does not close the dialog');
+});
+
 test('receivers needing scan authorization are listed, open the scan path and send no authorization',async t=>{
   const gated={device_key:'gated',address:'192.168.31.183:49152',reason:'authorization_required'};
   for(const platform of['desktop','android']){
@@ -476,8 +509,8 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
   assert.equal(await cancel.isVisible(),true);
   assert.equal(await cancel.isEnabled(),true);
   assert.equal(await page.locator('#cast-submit').isEnabled(),false);
-  const dismiss=page.locator('#cast-cancel');
-  assert.equal(await dismiss.isVisible(),false,'no second Cancel that would only close the dialog');
+  const remove=page.locator('#cast-remove');
+  assert.equal(await remove.isVisible(),false,'a running operation is cancelled first');
   await cancel.click();
   assert.deepEqual(await page.evaluate(()=>fixture.calls),[{path:'/api/cast/disconnect',payload:{}}]);
   await page.evaluate(()=>{
@@ -486,7 +519,7 @@ test('automatic reconnect shows progress and can be cancelled during backoff',as
   });
   await idle(page,'#cast-cancel-operation');
   assert.equal(await cancel.isVisible(),false);
-  assert.equal(await dismiss.isVisible(),true,'the prepared room has its own Cancel again');
+  assert.equal(await remove.isVisible(),true,'the room that is kept can be let go');
 });
 
 test('Check again keeps its place while it or another action runs',async t=>{
@@ -567,7 +600,7 @@ test('manual acquisition uses next prepare and preserves QR variants and the dra
     assert.deepEqual(await page.evaluate(()=>fixture.calls.at(-1)),{path:'/api/purek/prepare',payload:{url:raw}});
     await page.evaluate(()=>fixture.update({cast:{position:99}}));assert.equal(await page.locator('#cast-dlna-url').inputValue(),raw);
     await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#cast-dlna-connect');
-    assert.match(await page.locator('#cast-error').innerText(),/purek_qr_invalid/);
+    assert.equal(await page.locator('#cast-error').innerText(),dictionary.zh['cast.receiverError.qr_invalid']);
   }
   assert.equal(await page.locator('#cast-address-confirmed').isChecked(),true);
   // The person confirmed this address only: another one, or a new visit, asks again.
@@ -607,7 +640,7 @@ test('manual acquisition retains native URL validation and Rust rejects invalid/
     await page.locator('#cast-dlna-url').fill(raw);await page.locator('#cast-dlna-connect').click();
     assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/purek/prepare');
     await page.evaluate(()=>fixture.reject('purek_qr_invalid'));await idle(page,'#cast-dlna-connect');
-    assert.match(await page.locator('#cast-error').innerText(),/purek_qr_invalid/);
+    assert.equal(await page.locator('#cast-error').innerText(),dictionary.zh['cast.receiverError.qr_invalid']);
   }
   assert.equal(await page.evaluate(()=>fixture.calls.some(c=>c.path==='/api/cast/connect')),false);
 });
@@ -631,7 +664,7 @@ test('Host home Pure K candidate only offers a connection check',async t=>{
   },raw);
   await idle(page,'#cast-dlna-connect');
   assert.equal(await page.locator('#ktv-host-authorization').isVisible(),false);
-  assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['purek.check']);
+  assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['ktv.check']);
   await page.locator('#cast-submit').click();
   assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
   await page.evaluate(()=>{fixture.update({cast:{operation_id:1}});fixture.resolve({accepted:true,operation_id:1});});
@@ -652,7 +685,7 @@ test('Android Host scans and connects a home Pure K receiver with DLNA already e
   },raw);
   await page.waitForFunction(()=>!document.querySelector('#cast-submit').disabled);
   assert.equal(await page.locator('#ktv-host-authorization').isVisible(),false);
-  assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['purek.check']);
+  assert.equal(await page.locator('#cast-submit').innerText(),dictionary.zh['ktv.check']);
   assert.equal(await page.locator('#cast-dlna-url').inputValue(),'');
   await page.locator('#cast-submit').click();
   assert.equal(await page.evaluate(()=>fixture.calls.at(-1).path),'/api/cast/connect');
@@ -1489,7 +1522,7 @@ test('Host can confirm a scanned web handoff while casting without calling Pure 
   assert.equal(await page.evaluate(()=>fixture.state.data.media_output.stream_generation),17);
   await page.evaluate(()=>fixtureDecode('https://wx.chunk.cn/projection/login?place_code=fixture'));
   assert.equal(await page.locator('#ktv-host-qr-open').isVisible(),false);
-  assert.match(await page.locator('#ktv-host-qr-preview').textContent(),/Pure K authorization/);
+  assert.match(await page.locator('#ktv-host-qr-preview').textContent(),/code of a casting device/);
   assert.equal(await page.evaluate(()=>fixture.calls.length),1);
 });
 
@@ -1615,8 +1648,10 @@ test('management announces a completed search once and keeps failed discovery re
     await page.evaluate(()=>fixture.update({cast:{position:42}}));
     assert.equal(await button.isEnabled(),true);
     assert.equal(await button.innerText(),dictionary.zh[outcome==='failed'?'cast.searchRetry':'cast.discover']);
-    assert.equal(await page.locator('#cast-empty').isVisible(),false);
+    assert.equal(await page.locator('#cast-empty').isVisible(),outcome==='empty','the button never stands alone in its row');
   }
+  await page.evaluate(()=>fixture.update({cast:{discovery_outcome:'cancelled',error_code:null}}));
+  assert.equal(await page.locator('#cast-empty').innerText(),dictionary.zh['cast.empty']);
   assert.deepEqual(await page.evaluate(()=>fixture.messages),[dictionary.zh['cast.foundCount'].replace('{count}','1'),dictionary.zh['cast.empty']]);
 });
 

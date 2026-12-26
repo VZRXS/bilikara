@@ -113,8 +113,9 @@ contains its heading, so that the narrow page has one surface per group.
 
 Casting and the external screen both answer "where does the picture go", so they share
 one menu in the top bar, in every layout. Settings holds what is rarely changed. The
-player page speaks up only when the output needs attention, because the menu's icon
-already shows the normal state.
+player page says nothing about the output: the menu's icon shows the state and the menu
+explains it. A failure or a receiver that went away is one toast, because nobody has the
+menu open while singing.
 
 Runtime settings and phone My hold what people change during a session. Quality and
 Hi-Res apply to new downloads and the delay reset at the next song. The default track and

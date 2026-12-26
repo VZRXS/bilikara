@@ -151,8 +151,10 @@ globalThis.BilikaraTextMarquee = {
     // the first line for a word too long to fit; CJK may break between characters.
     const rest = text.slice(first.length);
     const word = /^[\p{Script=Latin}\p{Number}]/u.test(rest) ? /[\p{Script=Latin}\p{Number}'’]+$/u.exec(first) : null;
-    if (word && word.index > 0 && (word.index > first.length / 2
-      || measure.measureText(text.slice(word.index)).width <= remainderWidth)) first = first.slice(0, word.index);
+    const fits = rest => measure.measureText(rest).width <= remainderWidth;
+    // A whole word below must not cost a name that fits when it is cut.
+    if (word && word.index > 0 && (fits(text.slice(word.index))
+      || word.index > first.length / 2 && !fits(rest))) first = first.slice(0, word.index);
     // Japanese and Chinese names break between words where both lines hold them,
     // and never leave one character alone on the second line.
     if (!word && low > 3 && low < chars.length) {

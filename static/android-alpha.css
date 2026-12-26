@@ -15,12 +15,14 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-heig
 button { min-height: 44px; padding: 8px 16px; border: 1px solid rgba(128, 118, 108, 0.55); border-radius: 14px; color: inherit; background: rgba(128, 118, 108, 0.12); font: inherit; cursor: pointer; }
 /* A normal start only shows the name, as on desktop. The checks and guidance
    replace it on a failure, or by themselves once a start takes four seconds;
-   that needs no script, so a broken one cannot hide them. */
-.startup-brand { margin: 0; padding-top: 36vh; font-size: 28px; font-weight: 600; text-align: center; animation: startup-brand 1ms 4s both; }
-.startup-detail { animation: startup-detail 1ms 4s both; }
-#bootstrap-status { animation: startup-status 1ms 4s both; }
-@keyframes startup-brand { to { visibility: hidden; padding-top: 0; font-size: 0; line-height: 0; } }
-@keyframes startup-detail { from { visibility: hidden; max-height: 0; min-height: 0; margin: 0; padding-top: 0; padding-bottom: 0; border-width: 0; } to { max-height: 100rem; } }
-@keyframes startup-status { from { text-align: center; opacity: 0.72; } }
+   that needs no script, so a broken one cannot hide them. The change is a step
+   inside a running animation: WebKit misses about every fifth change that lies
+   in a millisecond after a delay, and then shows the name for ever. */
+.startup-brand { margin: 0; padding-top: 36vh; font-size: 28px; font-weight: 600; text-align: center; animation: startup-brand 5s both; }
+.startup-detail { animation: startup-detail 5s both; }
+#bootstrap-status { animation: startup-status 5s both; }
+@keyframes startup-brand { from, 80% { visibility: visible; padding-top: 36vh; font-size: 28px; line-height: 24px; animation-timing-function: step-start; } to { visibility: hidden; padding-top: 0; font-size: 0; line-height: 0; } }
+@keyframes startup-detail { from, 80% { visibility: hidden; max-height: 0; min-height: 0; margin: 0; padding-top: 0; padding-bottom: 0; border-width: 0; animation-timing-function: step-start; } to { max-height: 100rem; } }
+@keyframes startup-status { from, 80% { text-align: center; opacity: 0.72; animation-timing-function: step-start; } }
 .startup-failed .startup-brand { display: none; }
 .startup-failed .startup-detail, .startup-failed #bootstrap-status { animation: none; }

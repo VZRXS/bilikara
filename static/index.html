@@ -639,7 +639,6 @@
                   <span id="current-title-text" class="current-title-text" data-i18n="player.noSong">还没有歌曲</span>
                 </h2>
               </div>
-              <p class="stage-output-notice" data-media-output-notice role="status" hidden></p>
             </div>
             <div class="stage-actions">
               <div class="fullscreen-action-control" id="player-fullscreen-control">
@@ -861,6 +860,47 @@
                 data-i18n-aria-label="common.close"><svg class="close-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
             </div>
             <div class="stage-extended-controls" id="stage-extended-controls">
+          <section class="av-sync-panel" id="av-sync-panel" role="group" aria-label="音画延迟" data-i18n-aria-label="player.avSyncTag">
+            <div class="av-sync-copy">
+              <div class="cache-advanced-label-row cache-contextual-info-region playback-contextual-info-region">
+                <p class="section-tag" data-i18n="player.avSyncTag">音画延迟</p>
+                <span class="cache-advanced-info">
+                  <button type="button" class="playback-contextual-info-button cache-advanced-info-button"
+                    aria-expanded="false" aria-describedby="host-av-sync-info"
+                    data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span
+                      class="contextual-info-glyph" aria-hidden="true">i</span></button>
+                  <span class="cache-advanced-tooltip" id="host-av-sync-info" role="tooltip">
+                    <span data-network-dsp-default data-i18n="player.avSyncHint">正数表示画面提前，负数表示画面延后。</span>
+                    <span id="host-av-sync-network-dsp" data-i18n="mediaOutput.dspUnavailable" hidden></span>
+                  </span>
+                </span>
+                <span data-media-output-latency hidden></span>
+              </div>
+            </div>
+            <div class="av-sync-controls">
+              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="-200">-200</button>
+              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="-50">-50</button>
+              <label class="av-sync-input-wrap" for="av-offset-input">
+                <input id="av-offset-input" type="number" min="-5000" max="5000" step="10" value="0" />
+                <span data-i18n="player.ms">ms</span>
+              </label>
+              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="50">+50</button>
+              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="200">+200</button>
+              <button type="button" class="toolbar-button ghost av-sync-reset-button" id="av-offset-reset-button"
+                data-reset-av-offset disabled data-i18n="common.resetShort">复位</button>
+              <button type="button" class="toolbar-button ghost av-sync-lock-button" id="av-delay-lock-button"
+                data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
+                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
+                      <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
+                    </svg>
+                    <svg class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="locked">
+                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
+                      <path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10"></path>
+                    </svg>
+                  </button>
+            </div>
+          </section>
           <section class="volume-panel" id="volume-panel" role="group" aria-label="播放音量" data-i18n-aria-label="player.volumeTag">
             <div class="volume-copy">
               <div class="cache-advanced-label-row cache-contextual-info-region playback-contextual-info-region">
@@ -923,47 +963,6 @@
                 style="flex: 0 0 52px; padding-inline: 8px;" disabled data-i18n="common.resetShort">复位</button>
             </div>
             <small id="pitch-status" role="status" hidden></small>
-          </section>
-          <section class="av-sync-panel" id="av-sync-panel" role="group" aria-label="音画延迟" data-i18n-aria-label="player.avSyncTag">
-            <div class="av-sync-copy">
-              <div class="cache-advanced-label-row cache-contextual-info-region playback-contextual-info-region">
-                <p class="section-tag" data-i18n="player.avSyncTag">音画延迟</p>
-                <span class="cache-advanced-info">
-                  <button type="button" class="playback-contextual-info-button cache-advanced-info-button"
-                    aria-expanded="false" aria-describedby="host-av-sync-info"
-                    data-i18n-aria-label="common.moreInfo" aria-label="更多说明"><span
-                      class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                  <span class="cache-advanced-tooltip" id="host-av-sync-info" role="tooltip">
-                    <span data-network-dsp-default data-i18n="player.avSyncHint">正数表示画面提前，负数表示画面延后。</span>
-                    <span id="host-av-sync-network-dsp" data-i18n="mediaOutput.dspUnavailable" hidden></span>
-                  </span>
-                </span>
-                <span data-media-output-latency hidden></span>
-              </div>
-            </div>
-            <div class="av-sync-controls">
-              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="-200">-200</button>
-              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="-50">-50</button>
-              <label class="av-sync-input-wrap" for="av-offset-input">
-                <input id="av-offset-input" type="number" min="-5000" max="5000" step="10" value="0" />
-                <span data-i18n="player.ms">ms</span>
-              </label>
-              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="50">+50</button>
-              <button type="button" class="toolbar-button ghost av-sync-step-button" data-step="200">+200</button>
-              <button type="button" class="toolbar-button ghost av-sync-reset-button" id="av-offset-reset-button"
-                data-reset-av-offset disabled data-i18n="common.resetShort">复位</button>
-              <button type="button" class="toolbar-button ghost av-sync-lock-button" id="av-delay-lock-button"
-                data-av-delay-lock disabled data-i18n-aria-label="player.lockAvDelay" aria-label="锁定为全局音画延迟">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="unlocked">
-                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
-                      <path d="M15.5 10V6.5a3.5 3.5 0 0 1 7 0V7.5"></path>
-                    </svg>
-                    <svg class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" data-av-lock-icon="locked">
-                      <rect x="5.5" y="10" width="13" height="10" rx="2"></rect>
-                      <path d="M8.5 10V7.5a3.5 3.5 0 0 1 7 0V10"></path>
-                    </svg>
-                  </button>
-            </div>
           </section>
             </div>
           </div>
@@ -1138,7 +1137,7 @@
                     <span id="cast-download-pacing-label">投屏时下载让路</span>
                     <span class="cache-advanced-info">
                       <button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-download-pacing-help" data-i18n-aria-label="common.moreInfo"><span class="contextual-info-glyph" aria-hidden="true">i</span></button>
-                      <span class="cache-advanced-tooltip" id="cast-download-pacing-help" role="tooltip" data-i18n="cast.downloadPacing.help">仅在 DLNA 投屏（含纯 K）时生效：新歌下载只用推流剩下的网速，避免电视卡顿。关闭后下载更快，但网络较差时电视可能卡顿或断开。</span>
+                      <span class="cache-advanced-tooltip" id="cast-download-pacing-help" role="tooltip" data-i18n="cast.downloadPacing.help">仅在无线投屏时生效：新歌下载只用推流剩下的网速，避免电视卡顿。关闭后下载更快，但网络较差时电视可能卡顿或断开。</span>
                     </span>
                   </div>
                   <label class="cache-preview-field" for="cast-download-pacing-toggle">
@@ -1183,19 +1182,18 @@
             <section class="settings-section" id="pool-contributor-settings" hidden aria-labelledby="pool-contributor-title">
               <div class="settings-section-heading settings-section-heading-with-status">
                 <h3 id="pool-contributor-title"><label for="pool-contributor-key" data-i18n="poolContributor.title">曲库贡献密钥</label></h3>
-                <p class="settings-supporting-text settings-section-status" role="status" id="pool-contributor-status"></p>
+                <div class="settings-section-state">
+                  <p class="settings-supporting-text settings-section-status" role="status" id="pool-contributor-status"></p>
+                  <button class="toolbar-button panel-header-pill" type="button" id="pool-contributor-clear" data-i18n="poolContributor.clear" hidden>清除</button>
+                </div>
               </div>
               <form class="settings-section-card settings-form-card" id="pool-contributor-form">
                 <div class="settings-field-actions">
-                  <input id="pool-contributor-key" class="host-text-input" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="none" aria-describedby="pool-contributor-status">
-                  <div class="settings-action-group">
-                    <button class="toolbar-button action-primary settings-field-button" type="submit" id="pool-contributor-save" disabled>
-                      <span data-i18n="poolContributor.save">保存密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中…</span>
-                    </button>
-                    <button class="toolbar-button settings-field-button" type="button" id="pool-contributor-clear" disabled>
-                      <span data-i18n="poolContributor.clear">清除密钥</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中…</span>
-                    </button>
-                  </div>
+                  <span class="settings-compact-field"><input id="pool-contributor-key" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="none"
+                    placeholder="输入密钥" data-i18n-placeholder="poolContributor.placeholder" aria-describedby="pool-contributor-status"></span>
+                  <button class="toolbar-button action-primary settings-tool-button settings-busy-button" type="submit" id="pool-contributor-save" disabled>
+                    <span data-i18n="poolContributor.save">保存</span><span class="settings-busy-label" data-i18n="remoteIdentity.saving">保存中…</span>
+                  </button>
                 </div>
               </form>
             </section>
@@ -1352,6 +1350,13 @@
                           data-i18n="service.diagnosticsHint">不含登录凭据和点歌人姓名，含歌名和已添加的 UP 主。</span>
                       </span>
                     </div>
+                    <div class="diagnostic-network" id="network-diagnostics-row" hidden>
+                      <label class="cache-preview-field" for="network-diagnostics-toggle">
+                        <span data-i18n="network.toggle">网络诊断</span>
+                        <input type="checkbox" id="network-diagnostics-toggle" aria-label="网络诊断" data-i18n-aria-label="network.title">
+                        <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
+                      </label>
+                    </div>
                     <div class="cache-panel-actions diagnostic-panel-actions">
                       <button type="button" class="toolbar-button cache-retry-current-button settings-tool-button" id="webview-diagnostics-button" hidden>
                         <span data-i18n="service.webviewDiagnostics">WebView 兼容性自检</span>
@@ -1375,13 +1380,6 @@
                         <span data-i18n="service.shareDiagnostics">分享文件</span>
                       </button>
                     </div>
-                  </div>
-                  <div class="cache-panel-row cache-panel-subrow" id="network-diagnostics-row" hidden>
-                    <label class="cache-preview-field" for="network-diagnostics-toggle">
-                      <span data-i18n="network.title">网络诊断</span>
-                      <input type="checkbox" id="network-diagnostics-toggle">
-                      <span class="cache-preview-switch" aria-hidden="true"><span class="cache-preview-switch-thumb"></span></span>
-                    </label>
                   </div>
                 </div>
                 <div class="cache-panel-row cache-panel-subrow" id="performance-diagnostics-row" hidden>
@@ -2361,7 +2359,7 @@
           <div class="cast-room-line">
             <h3 id="cast-devices-title" data-i18n="cast.devices">设备列表</h3>
             <p id="cast-status" role="status" aria-live="polite"></p>
-            <p id="cast-empty" data-i18n="cast.empty"></p>
+            <p><span id="cast-empty" data-i18n="cast.empty">尚未找到设备</span><span class="cache-advanced-info cache-contextual-info-region cast-network-info" data-cast-network-info hidden><button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-empty-network"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="cache-advanced-tooltip" id="cast-empty-network" role="tooltip"></span></span></p>
             <button type="button" class="toolbar-button panel-header-pill" id="cast-discover" data-i18n="cast.discover">查找设备</button>
             <button type="button" class="toolbar-button panel-header-pill" id="cast-cancel-operation" data-i18n="common.cancel" hidden>取消</button>
           </div>
@@ -2413,7 +2411,7 @@
           <input id="ktv-host-authorization-url" class="host-text-input" readonly autocomplete="off" spellcheck="false" data-i18n-aria-label="ktv.authorizationLink" hidden>
           <button type="button" class="toolbar-button cast-action" id="ktv-host-copy-authorization" data-i18n="purek.authorize" hidden>复制微信授权链接</button>
         </div>
-        <p id="cast-error" role="alert" hidden></p>
+        <p hidden><span id="cast-error" role="alert" hidden></span><span class="cache-advanced-info cache-contextual-info-region cast-network-info" data-cast-network-info hidden><button type="button" class="cache-advanced-info-button" aria-expanded="false" aria-describedby="cast-error-network"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="cache-advanced-tooltip" id="cast-error-network" role="tooltip"></span></span></p>
         <details class="disclosure-row cast-dlna-entry" id="cast-dlna-entry">
           <summary tabindex="0" data-i18n="cast.manualAddress">手动输入设备地址或扫码链接</summary>
           <form id="cast-dlna-form">
@@ -2441,7 +2439,7 @@
         </div>
       </div>
       <div class="selection-modal-actions cast-modal-actions">
-        <button type="button" class="toolbar-button cast-action" id="cast-cancel" data-i18n="common.cancel">取消</button>
+        <button type="button" class="toolbar-button cast-action action-destructive" id="cast-remove" data-i18n="common.remove">移除</button>
         <button type="button" class="toolbar-button cast-primary cast-action" id="cast-submit" data-i18n="cast.continue">继续</button>
       </div>
     </div>

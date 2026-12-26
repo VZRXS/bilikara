@@ -31,7 +31,8 @@
             const target = action || controlFor(label, row);
             const text = label.textContent.trim();
             if (!text || !usable(target) || target.type === "password") return [];
-            return [{label, text, row}];
+            // A short caption can stand for a longer name of its control.
+            return [{label, text, row, names: fold(`${text}\n${target.getAttribute("aria-label") || ""}`)}];
           });
         return [{ section, heading, title: heading.textContent.trim(), fields }];
       });
@@ -63,7 +64,7 @@
         if (!query || fold(group.title).includes(query)) entries.push(result(group.title, "", pickGroup));
         if (!query) continue;
         for (const field of group.fields) {
-          if (fold(field.text).includes(query)) {
+          if (field.names.includes(query)) {
             entries.push(result(field.text, group.title, () => locate(field.row, field.label, "center")));
           }
         }

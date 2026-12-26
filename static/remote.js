@@ -638,7 +638,8 @@ function localizedApiMessage(message) {
   if (gatchaMessage && gatchaMessage !== raw) {
     return gatchaMessage;
   }
-  const cacheMessage = localizedCacheMessage(raw);
+  // A status code alone does not say that a download was refused.
+  const cacheMessage = /HTTP \d{3}/.test(raw) && !raw.startsWith("缓存失败") ? "" : localizedCacheMessage(raw);
   if (cacheMessage && cacheMessage !== raw) {
     return cacheMessage;
   }
@@ -1293,7 +1294,7 @@ function animateRemoteRequestEntry(panel) {
 
 function activateRemoteRequestView(
   view,
-  { focusTab = false, focusSecondary = false } = {},
+  { focusTab = false, focusSecondary = false, enter = true } = {},
 ) {
   const nextView = normalizeRemoteRequestView(view, "");
   if (!nextView) {
@@ -1306,7 +1307,7 @@ function activateRemoteRequestView(
   state.remoteRequestView = nextView;
   try { window.sessionStorage?.setItem("bilikara.remote.requestView", nextView); } catch { /* Optional view memory. */ }
   syncRemoteRequestViewSelection();
-  if (changed) {
+  if (changed && enter) {
     animateRemoteRequestEntry(Array.from(elements.remoteRequestViewPanels || []).find((panel) => !panel.hidden));
     animateRemoteRequestEntry(state.remoteRequestTabsExpanded ? elements.remoteRequestSecondaryNav : elements.remoteRequestPrimaryTabs);
   }
@@ -2558,6 +2559,17 @@ function ratingPromptItemsForItem(item) {
   };
 }
 
+// Only Bilibili videos take a rating. With another current song the dialog begins
+// at the previous one, and with neither of the two there is nothing to open.
+function firstRatingTab(items) {
+  return items.current && (items.current.bvid || !items.previous) ? "current" : "previous";
+}
+
+function nothingToRate(current) {
+  const items = ratingPromptItemsForItem(current);
+  return Boolean(items.current || state.data?.session_played?.length) && !items.current?.bvid && !items.previous;
+}
+
 function isItemRateable(item, isCurrent = false) {
   if (!item?.bvid || !selectedRequesterName() || state.data?.capabilities?.song_rating === false) return false;
   const playId = ratingSubmissionPlayId(item);
@@ -2577,7 +2589,7 @@ function refreshOpenRatingPrompt(current) {
   const selectedId = selectedItem ? ratingSubmissionPlayId(selectedItem) : "";
   const tab = ["current", "previous"].find(key => items[key]
     && ratingSubmissionPlayId(items[key]) === selectedId)
-    || (items.current ? "current" : "previous");
+    || firstRatingTab(items);
   const changed = (items[tab] ? ratingSubmissionPlayId(items[tab]) : "") !== selectedId;
   state.ratingPromptItems = items;
   state.ratingPromptActiveTab = tab;
@@ -2746,6 +2758,7 @@ function closeRatingPrompt({ submit = false, restoreFocus = true, trigger = null
   const returnFocusToDock = state.ratingPromptReturnFocusToDock;
   state.ratingPromptSubmitted = true;
 
+  state.ratingTabSwipe?.destroy();
   root.classList.add("closing");
   root.setAttribute("inert", "");
   root.querySelector('[role="dialog"]')?.setAttribute("aria-modal", "false");
@@ -2829,7 +2842,7 @@ function openRatingPrompt(item, { manual = false } = {}) {
   const previousFocus = document.activeElement;
   const returnFocusToDock = false; // Rating overlays the existing playback sheet.
 
-  const defaultTab = promptItems.current ? "current" : "previous";
+  const defaultTab = firstRatingTab(promptItems);
   const activeItem = promptItems[defaultTab];
   const activePlayId = String(activeItem?.id || activeItem?.bvid || "").trim();
 
@@ -2937,6 +2950,8 @@ function openRatingPrompt(item, { manual = false } = {}) {
   root.append(backdrop, card);
   document.body.appendChild(root);
   state.ratingPromptElement = root;
+  state.ratingTabSwipe = window.BilikaraSubTabSwipe?.dialog(card, {row: ".rating-tabs",
+    moves: "[data-rating-content], .rating-stars, .rating-actions, .rating-message"});
   remoteModalOpened("rating");
   state.ratingPromptPreviousFocus = previousFocus;
   state.ratingPromptReturnFocusToDock = returnFocusToDock;
@@ -3269,7 +3284,7 @@ function setRequestedMessage(message) {
   state.requestedSong = null;
 }
 
-let duplicateRequestPending = false;
+let remoteQuestion = Promise.resolve();
 function positionVisibleDialogs() {
   positionVisibleDialog(elements.duplicateDialog);
   positionVisibleDialog(elements.castRecoveryDialog);
@@ -3299,9 +3314,15 @@ function confirmDuplicateRequest(message) {
 }
 
 // Ask in the page: a web view without its own dialogs answers confirm() with "no".
-function confirmRemoteAction({ title, message, action, danger = false }) {
+// A question that comes while another one is open waits for its answer.
+function confirmRemoteAction(question) {
+  const asked = remoteQuestion.then(() => askRemoteQuestion(question));
+  remoteQuestion = asked.catch(() => {});
+  return asked;
+}
+
+function askRemoteQuestion({ title, message, action, danger = false }) {
   const dialog = elements.duplicateDialog;
-  if (duplicateRequestPending) return false;
   closeRemoteContextualInfo();
   const confirm = dialog.querySelector("#duplicate-request-confirm");
   for (const [node, key] of [[dialog.querySelector("#duplicate-request-title"), title], [confirm, action]]) {
@@ -3313,11 +3334,9 @@ function confirmRemoteAction({ title, message, action, danger = false }) {
   dialog.returnValue = "";
   dialog.showModal();
   remoteModalOpened("duplicate");
-  duplicateRequestPending = true;
   positionVisibleDialogs();
   return new Promise(resolve => {
     dialog.addEventListener("close", () => {
-      duplicateRequestPending = false;
       remoteModalClosed("duplicate");
       resolve(dialog.returnValue === "confirm");
     }, { once: true });
@@ -7246,9 +7265,9 @@ function renderCurrentRatingButton(current) {
   if (button.classList.contains("hidden")) button.classList.remove("hidden");
   // Opening a rating is navigation; the dialog independently guards actual
   // submission, including previous-song and view-only empty-session states.
-  button.disabled = false;
+  button.disabled = nothingToRate(current);
   const label = t("rating.rate");
-  const title = t("rating.rateTitle");
+  const title = t(button.disabled ? "rating.bilibiliOnly" : "rating.rateTitle");
   if (button.textContent !== label) button.textContent = label;
   if (button.title !== title) button.title = title;
   if (button.hasAttribute("aria-busy")) button.removeAttribute("aria-busy");
@@ -12221,7 +12240,9 @@ function initPlaybackSheet() {
   playbackSheetGesture = globalThis.BilikaraPlaybackSheetGestures?.create({
     dock: elements.playbackDock, sheet: elements.playbackSheet, panel: elements.playbackSheetPanel,
     header: elements.playbackSheetPanel?.querySelector(".playback-sheet-status-header"),
-    body: elements.playbackSheetBody, collapse: elements.playbackSheetCollapse,
+    body: elements.playbackSheetBody,
+    scrollers: [elements.playbackSheetBody, elements.playbackSheetPrimary, elements.playbackSheetSecondary],
+    collapse: elements.playbackSheetCollapse,
     isOpen: () => state.playbackSheetOpen,
     canUse: () => Boolean(state.data && !anotherRemoteModalIsOpen()),
     getKey: () => remoteRestartContext().key,
@@ -12317,7 +12338,8 @@ async function startRemoteSession() {
     const rangeDrag = Math.abs(dx) > Math.abs(dy)
       && event.target.matches?.('input[type="range"]:not(:disabled)')
       && event.target.closest(selector);
-    if (locked && !rangeDrag && !scrollable(event.target, dx, dy)) event.preventDefault();
+    // A scroll that already runs ends at its edge by itself.
+    if (locked && event.cancelable && !rangeDrag && !scrollable(event.target, dx, dy)) event.preventDefault();
     touch = next;
   }, {passive:false});
   document.addEventListener('keydown', event => {
@@ -12363,6 +12385,27 @@ if (window.BilikaraSubTabSwipe) {
     return `request.${view}${child ? `.${child}` : ''}`;
   };
   const panel = () => [...elements.remoteRequestViewPanels].find(node => !node.hidden);
+  // From the tabs of a view to those of the next one, or to the common ones, where
+  // the block still stands at the view that is left.
+  const levels = (from, to) => {
+    const deeper = Boolean(to[2]), leave = elements.remoteRequestSecondaryNav;
+    return {
+      leave, come: deeper ? leave : elements.remoteRequestPrimaryTabs,
+      picture(draw) {
+        const twin = draw(this.come);
+        if (deeper) twin.querySelector('.remote-request-secondary-slot').replaceChildren(draw(remoteRequestSecondaryTablist(to[1])));
+        twin.classList.remove('hidden');
+        return twin;
+      },
+      tabs(twin) {
+        if (!deeper) return [from, to].map(path => twin.querySelector(`[data-remote-request-view="${path[1]}"]`));
+        const mode = `remote${to[1][0].toUpperCase()}${to[1].slice(1)}Mode`;
+        for (const tab of twin.querySelectorAll('[role="tab"]')) tab.setAttribute('aria-selected', String(tab.dataset[mode] === to[2]));
+        const tab = twin.querySelector('[aria-selected="true"]');
+        return [tab, tab];
+      },
+    };
+  };
   // Pages move inside the Request card, from edge to edge of it.
   const stage = (from, to) => {
     const card = document.querySelector('.request-panel'), same = from[1] === to[1];
@@ -12370,8 +12413,10 @@ if (window.BilikaraSubTabSwipe) {
     const views = new Set(['quick', 'search', 'discover', 'sources'].map(view => `remote-request-${view}-panel`));
     const modes = new Set({search: ['shared', 'local'], discover: ['categories', 'name', 'artist'], sources: ['uids', 'favorites']}[to[1]]?.map(mode => `remote-${to[1]}-${mode}-panel`));
     return {from: document.getElementById(id(from)), to: document.getElementById(id(to)), stride: card.getBoundingClientRect().width,
-      shows: node => views.has(node.id) ? node.id === `remote-request-${to[1]}-panel` : modes.has(node.id) ? node.id === `remote-${to[1]}-${to[2]}-panel` : null,
-      tabs: [from, to].map(path => document.querySelector(same ? `[data-remote-${path[1]}-mode="${path[2]}"]` : `[data-remote-request-view="${path[1]}"]`)),
+      // The tabs of a view stand in the row above the pages, not in the page.
+      shows: node => node === remoteRequestSecondaryTablist(to[1]) ? false : views.has(node.id) ? node.id === `remote-request-${to[1]}-panel` : modes.has(node.id) ? node.id === `remote-${to[1]}-${to[2]}-panel` : null,
+      tabs: [from, to].map(path => document.querySelector(same ? `[data-remote-${path[1]}-mode="${path[2]}"]` : `button[data-remote-request-view="${path[1]}"]`)),
+      levels: from[2] && !same && state.remoteRequestTabsExpanded ? levels(from, to) : null,
       open() { card.dataset.subtabMotion = ''; return () => { delete card.dataset.subtabMotion; }; }};
   };
   window.BilikaraSubTabSwipe.bind(document.querySelector('.request-panel'),{scope:()=>'request',tree,current,panel,stage,
@@ -12380,7 +12425,7 @@ if (window.BilikaraSubTabSwipe) {
       if(view==='search') state.remoteSearchMode=child;
       if(view==='discover') state.remoteDiscoverMode=child;
       if(view==='sources') state.remoteSourcesMode=child;
-      activateRemoteRequestView(view);
+      activateRemoteRequestView(view, {enter: false}); // The finger brought the page in.
     }});
 }
 startRemoteSession();

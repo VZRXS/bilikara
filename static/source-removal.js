@@ -31,24 +31,23 @@
         + '<button type="button" class="toolbar-button settings-tool-button source-retry-cleanup" hidden></button>'
         + '<span class="source-selection-count" role="status" aria-live="polite"></span>'
         + '<button type="button" class="source-select-mode" aria-pressed="false">' + root.BilikaraSessionUserEditor.selectionIcon + '</button>'
-        + '<span class="source-trash-slot"><span class="source-remove-selected" role="img">' + root.BilikaraSessionUserEditor.trashIcon + '</span></span>';
+        + '<span class="source-trash-slot"><button type="button" class="source-remove-selected">' + root.BilikaraSessionUserEditor.trashIcon + '</button></span>';
       this.frame.append(this.footer); this.panel.append(this.frame);
       this.all = this.footer.querySelector('.source-select-page');
       this.count = this.footer.querySelector('.source-selection-count'); this.toggle = this.footer.querySelector('.source-select-mode');
       this.remove = this.footer.querySelector('.source-remove-selected');
       this.trashSlot = this.remove.parentElement;
-      this.trashSlot.tabIndex = 0;
-      this.help = new Map([...this.footer.querySelectorAll('button'), this.remove].map((button, index) => [button,
+      this.help = new Map([...this.footer.querySelectorAll('button')].map((button, index) => [button,
         root.BilikaraSessionUserEditor.toolHelp(button, `source-${this.source}-tool-help-${index}`,
           options.bindHelp, button === this.remove ? this.trashSlot : null)]));
       this.footer.setAttribute('role','group');
       this.footer.addEventListener('click', event => {
-        const mode = event.target.closest('.source-select-mode');
-        if (mode) {
-          if (event.detail !== 0 && this.toolRelease?.target === mode && event.timeStamp-this.toolRelease.time < 500) {
+        const tool = event.target.closest('.source-select-mode, .source-remove-selected');
+        if (tool) {
+          if (event.detail !== 0 && this.toolRelease?.target === tool && event.timeStamp-this.toolRelease.time < 500) {
             event.preventDefault(); event.stopImmediatePropagation(); this.toolRelease = null; return;
           }
-          this.activateMode(mode); return;
+          this.activateTool(tool); return;
         }
         if (this.blocked) return;
         if (event.target.closest('.source-select-page')) {
@@ -60,11 +59,11 @@
         else if (event.target.closest('.source-retry-cleanup') && this.cleanupIds?.length) void this.commit({action:'cleanup',ids:[...this.cleanupIds]});
       });
       // Some touch browsers omit the compatibility click after a captured
-      // card drag. Activate these immediate mode actions on a stationary
+      // card drag. Activate Select and Remove on a stationary
       // release, and reject any subsequent compatibility click of that press.
       this.footer.addEventListener('pointerdown', event => {
         this.toolRelease = null; this.toolPointer = null;
-        const target = event.target.closest('.source-select-mode');
+        const target = event.target.closest('.source-select-mode, .source-remove-selected');
         if (event.pointerType === 'touch' && event.isPrimary !== false && event.button === 0 && target && !target.disabled) {
           this.toolPointer = {id:event.pointerId,target,x:event.clientX,y:event.clientY,version:this.version,filter:this.filter};
         }
@@ -81,10 +80,15 @@
         }
         if (press?.id !== event.pointerId || !this.active || press.version !== this.version || press.filter !== this.filter
           || event.target.closest('button') !== press.target || Math.hypot(event.clientX-press.x,event.clientY-press.y)>8) return;
-        if (this.activateMode(press.target)) {
+        if (this.activateTool(press.target)) {
           this.toolRelease = {target:press.target,time:event.timeStamp}; event.preventDefault();
         }
       });
+      // Remove has opened its question by now. The mouse events that a browser
+      // makes up from the same touch would take the focus out of it.
+      this.footer.addEventListener('touchend', event => {
+        if (this.toolRelease?.target === this.remove && event.cancelable) event.preventDefault();
+      }, {passive:false});
       grid.addEventListener('click', event => this.click(event), true);
       grid.addEventListener('change', event => {
         if (!event.target.matches('.source-checkbox')) return;
@@ -149,7 +153,11 @@
     get blocked() { return this.pending || this.loading || !this.available || !this.active; }
     get interacting() { return Boolean(this.pointer || this.hold); }
     get mobile() { return ['android','ios'].includes(document.documentElement.dataset.hostPlatform); }
-    activateMode(button) {
+    activateTool(button) {
+      if (button === this.remove) {
+        if (button.disabled) return false;
+        this.askRemoval(); return true;
+      }
       if (button !== this.toggle || (this.editing ? this.pending : this.blocked)) return false;
       this.setEditing(!this.editing); return true;
     }
@@ -245,9 +253,10 @@
       this.all.disabled = this.blocked || !this.pageRecords.some(row => !row.placeholder);
       const cleanup = this.footer.querySelector('.source-retry-cleanup');
       cleanup.hidden = !this.cleanupIds?.length; cleanup.disabled = this.blocked; cleanup.textContent = this.t('sources.retryCleanup');
-      this.remove.setAttribute('aria-label',this.t(this.pending ? 'sources.removing' : 'sources.dragToRemove'));
-      if (this.pending) this.remove.setAttribute('aria-busy','true'); else this.remove.removeAttribute('aria-busy');
-      this.remove.setAttribute('aria-disabled',String(this.blocked || !this.selected.size || this.selected.size > 128));
+      this.remove.setAttribute('aria-label',this.t(this.pending ? 'sources.removing' : 'sources.removeSelected'));
+      this.remove.disabled = this.blocked || !this.selected.size || this.selected.size > 128;
+      // A disabled button takes no focus: its slot explains then how to use it.
+      this.trashSlot.tabIndex = this.remove.disabled ? 0 : -1;
       this.count.textContent = this.editing ? this.t('sources.selectedTotal',{count:this.selected.size}) : '';
       if (this.editing && !this.available && this.active && !this.loading) this.count.textContent = this.t('sources.orderUnavailable');
       else if (this.selected.size > 128) this.count.textContent = this.t('sources.batchLimit',{count:this.selected.size});
@@ -257,6 +266,7 @@
       this.frame.hidden = !this.active;
       for (const [button, syncHelp] of this.help) syncHelp(button === this.toggle && !this.editing
         ? `${this.t('sources.selectMode')} · ${this.t(this.mobile ? 'sources.holdToReorder' : 'sources.orderCard')}`
+        : button === this.remove && button.disabled && !this.pending ? this.t('sources.dragToRemove')
         : button.getAttribute('aria-label') || button.textContent);
       for (const card of this.cards.values()) {
         this.paintCard(card);

@@ -1,9 +1,9 @@
 # Pure K rooms: what the receiver and its codes do
 
 `rust-runtime/src/dlna/purek/` is written from this page alone. The first part holds what was seen, each
-fact under its source. The second part holds what we chose without having seen it, each choice with its
-reason. When a real room or our own receiver shows more, add it to the first part and correct the second.
-Never copy from another client.
+fact under its source. The second part holds what nobody has seen confirmed: our own choices, and what is
+accepted because earlier versions accepted it, each with its reason. When a real room or our own receiver
+shows more, add it to the first part and correct the second. Never copy from another client.
 
 ## What was seen
 
@@ -33,6 +33,8 @@ DpsPlayer 5.2.0.2 on Windows:
 - `DeviceIP` may be the literal IPv4 address of the sender.
 - A successful registration answers with a SOAP response that carries a `Uuid` element
   (`dlna_policy::pairing_uuid`).
+- After Disconnect, which sends `Enable` `0`, the same phone registers and connects again with the same code.
+  Whether the receiver acts on that call was not looked at.
 
 ### A code from a real room
 
@@ -47,7 +49,7 @@ Read from the screen of one venue, values masked:
 - The code is UTF-8; the scanner hands over text.
 - The address has no path. No code with one was seen.
 
-## Our own choices
+## Not confirmed by what was seen
 
 **Withdrawal.** Disconnect sends the registration once more with `Enable` `0`. The vendor's page never does
 that, and our own receiver has not confirmed it yet; only the name of the argument suggests it. The call
@@ -61,7 +63,7 @@ covered. Longer than that, a person takes the press on Disconnect for lost.
 page puts its path behind the whole address. For a receiver that discovery found there is no such address:
 its description is read where it was found, and the registration goes to the root.
 
-**A room without a name** is called by its place number, or else `Pure K`. The page shows the name as it is,
+**A room without a name** is called by its place number, or else `KTV`. The page shows the name as it is,
 so a word of one language does not fit.
 
 **More than was seen is accepted.** No venue can be visited for a test, and a refusal there could not be
@@ -90,6 +92,5 @@ On our own receiver, from one computer that is not registered yet:
 3. Read again. Expected: `200` with the description.
 4. Send the same call with `Enable` `0`. Note status, body and how long the answer takes.
 5. Read again. `204` confirms the withdrawal; `200` means that the receiver ignores it.
-6. Register with the same token and read, to see whether it is still good after a withdrawal.
 
-Move the result into the first part.
+Registering again afterwards works (first part). Move the result into the first part.

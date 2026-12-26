@@ -384,6 +384,11 @@
     }
   }
 
+  // A sentence and the help at its end leave together. One such help is enough: the error has it where there is one.
+  const showSentence=(id,shown)=>{
+    const node=byId(id),error=byId("cast-error");node.hidden=node.parentElement.hidden=!shown;
+    byId("cast-empty").nextElementSibling.hidden=document.documentElement.dataset.hostPlatform!=="ios"||!error.hidden&&!error.nextElementSibling.hidden;
+  };
   const fillHelp=(node,value)=>{if(window.BilikaraHelpText)window.BilikaraHelpText.fill(node,value);else text(node,value);};
   // A labelled choice of a device, with its help beside the label.
   const field=(name,help="")=>`<div class="cast-field" data-cast-field="${name}"><div class="cast-field-head${help?" cache-contextual-info-region":""}"><span class="cast-mode-label"></span>${help?`<span class="cache-advanced-info"><button type="button" class="cache-advanced-info-button" aria-expanded="false" data-cast-help="${help}"><span class="contextual-info-glyph" aria-hidden="true">i</span></button><span class="cache-advanced-tooltip" role="tooltip" popover="manual"></span></span>`:""}</div><span class="runtime-settings-select-shell"><select class="runtime-settings-select" data-cast-choice="${name}"></select></span></div>`;
@@ -628,10 +633,18 @@
     const mismatch=byId("cast-gated-mismatch"),other=gatedTarget&&value.room_target&&value.room_target!==gatedTarget?value.room_target:"";
     text(mismatch,other?t("cast.gated.mismatch").replace("{address}",other):"");mismatch.hidden=!other;
     if(value.room_target&&value.room_target===gatedTarget)gatedTarget="";
-    byId("cast-empty").hidden=devices.length>0||gated.length>0||discovering()||Boolean(value.discovery_outcome||value.error_code);text(byId("cast-empty"),t("cast.empty"));
+    // The row never holds a button alone: after a search that was cancelled or found nothing as well.
+    showSentence("cast-empty",!found&&!discovering()&&status.hidden);text(byId("cast-empty"),t("cast.empty"));
+    for(const info of modal.querySelectorAll("[data-cast-network-info]")){
+      const button=info.firstElementChild;
+      button.setAttribute("aria-label",`Wi-Fi · ${t("common.moreInfo")}`);
+      fillHelp(info.lastElementChild,t("cast.iosNetworkHelp"));
+    }
     selfTest?.render();wake();
   }
   const mobile = ["android","ios"].includes(document.documentElement.dataset.hostPlatform);
+  // The picture that fills the screen has the whole finger to itself.
+  window.BilikaraSubTabSwipe?.dialog(modal,{row:".cast-views",moves:"#cast-body",allowed:()=>!modal.querySelector(".ktv-scan-view[popover]")});
   // The dialog either scans a code or lists devices; both lead to one connection.
   let view="scan",wasConnecting=false;
   let officialUrl="", officialOwner="", localLife=0, localAcquisition=false, localPrepare=false, qrResult=null;
@@ -706,7 +719,10 @@
   function stale(value){return retiredEpochs.has(value?.state_epoch)||(value?.state_epoch===snapshot?.state_epoch&&Number.isSafeInteger(value?.revision)&&value.revision<snapshot?.revision);}
   function apply(value){
     if(stale(value))return;
-    if(snapshot?.connected!==value?.connected||snapshot?.room_name!==value?.room_name||snapshot?.state_epoch!==value?.state_epoch){actionError="";storedShown=false;byId("cast-error").hidden=true;}
+    if(snapshot?.connected!==value?.connected||snapshot?.room_name!==value?.room_name||snapshot?.state_epoch!==value?.state_epoch){actionError="";storedShown=false;showSentence("cast-error",false);}
+    // A Remote can prepare another room: the address typed for the last one says nothing about it.
+    const typed=byId("cast-dlna-url");
+    if(!localPrepare&&value?.room_name&&prepared.address&&value.room_name!==prepared.room&&typed.value.trim()===prepared.address){typed.value="";forgetConfirmation();}
     // Without a typed address the tick is for the room shown.
     if(!confirmedAddress&&snapshot?.room_name!==value?.room_name)forgetConfirmation();
     if(snapshot?.state_epoch&&value?.state_epoch&&snapshot.state_epoch!==value.state_epoch){officialUrl="";officialOwner="";assistance={devices:[],session:null};retiredEpochs.add(snapshot.state_epoch);while(retiredEpochs.size>16)retiredEpochs.delete(retiredEpochs.values().next().value);}
@@ -819,11 +835,13 @@
     const waitBlocked=waiting&&(switching()||castWorking()||selfTest?.busy()||cast().self_test?.running);
     const submit=byId("cast-submit");submit.hidden=!snapshot?.room_name||(!connected&&recovery)||listed||waiting&&!scanning;
     submit.disabled=pending||waitBlocked||reconnecting||(cast().phase==="recovering"&&!canReconnectFresh())||snapshot?.busy===true&&!discovering()||assistance.session?.status==="connecting";
-    submit.textContent=t(pending?"cast.working":canReconnectFresh()?"cast.reconnect":connected?"cast.disconnect":!home&&officialUrl?"ktv.check":"purek.check");submit.classList.toggle("cast-primary",!connected);submit.classList.toggle("action-destructive",connected&&!canReconnectFresh());
+    submit.textContent=t(pending?"cast.working":canReconnectFresh()?"cast.reconnect":connected?"cast.disconnect":"ktv.check");submit.classList.toggle("cast-primary",!connected);submit.classList.toggle("action-destructive",connected&&!canReconnectFresh());
     // Beside Disconnect a Cancel would only repeat the close button, and beside
     // the one that ends an operation it would be a second Cancel.
-    byId("cast-cancel").hidden=submit.hidden||(connected&&!canReconnectFresh())||active()||!scanning&&listCancels();
-    byId("cast-cancel").parentElement.hidden=submit.hidden;
+    // A room that is kept but not connected is in no list: here it can be let go.
+    const remove=byId("cast-remove");remove.hidden=submit.hidden||(connected&&!canReconnectFresh())||active()||!scanning&&listCancels();
+    remove.disabled=submit.disabled&&!actions.has(submit);text(remove,t(actions.has(remove)?"cast.working":"common.remove"));
+    byId("cast-remove").parentElement.hidden=submit.hidden;
     modal.classList.toggle("is-actions-empty",submit.hidden);
     // A local receiver prepare must finish before dismissal. Discovery and
     // camera permission keep their independent cancellation behavior.
@@ -833,10 +851,10 @@
     if(actionError||stored){
       const code=actionError||stored,key=messageKey(code),value=errorText(code,key),node=byId("cast-error");
       if(!actionError&&opened&&(node.hidden||!storedShown||node.textContent!==value)) recordHostDiagnosticError(key,code);
-      if(node.textContent!==value)node.textContent=value;
-      node.hidden=!opened;storedShown=!actionError;
+      paintError(code,value);
+      showSentence("cast-error",opened);storedShown=!actionError;
     }
-    else if(storedShown){byId("cast-error").hidden=true;storedShown=false;}
+    else if(storedShown){showSentence("cast-error",false);storedShown=false;}
     byId("ktv-host-local-scan").hidden=!mobile||!scanning;
     scanner.setDisabled(pending||waitBlocked);
     byId("ktv-host-authorization").hidden=connected||home||!officialUrl&&!candidateKey();
@@ -885,7 +903,7 @@
   }
   const errorKey=code=>["camera_secure","camera_permission","camera_denied","camera_blocked","camera_unavailable","camera_settings","camera_busy","camera_granted","qr_image","qr_too_large","qr_read","qr_not_found","qr_multiple","qr_timeout","qr_encoding","clipboard"].includes(code)?`ktv.error.${code}`
       :code.startsWith("purek_")&&["qr_invalid","qr_required","authorization","authorization_required","network","http","identity_changed","busy","native_output_active","protocol","renderer"].includes(code.slice(6))?`cast.receiverError.${code.slice(6)}`:`ktv.error.${code.startsWith("ktv_")&&["busy","offline","stale","confirmation_required","secure_transport_required","scan_required","check_not_ready","resume_unavailable","receiver_connected"].includes(code.slice(4))?code.slice(4):"failed"}`;
-  // Host-only stage and stable code for support reports; never addresses or URLs.
+  // The step that failed, in words. The code stays in the diagnostics.
   const messageKey=code=>{
     const hint=window.BilikaraKtvScanner.vendorHint(code);
     if(hint)return hint;
@@ -896,10 +914,18 @@
     if(code.startsWith("cast_")||code==="authorization_required")return castErrorKey(code);
     return errorKey(code);
   };
+  // Nothing answered: which step waited for it says nothing more. No app may look at the Wi-Fi around an
+  // iPhone, so there the reader has to know what can be wrong.
+  const UNREACHED=["purek_network","cast_receiver_unreachable","cast_renderer_unavailable"];
   const errorText=(code,key=messageKey(code))=>{
+    if(UNREACHED.includes(code))return t(key);
     if(!code.startsWith("purek_")||key!==errorKey(code))return t(key);
-    const stage=snapshot?.error_code===code&&["route","description","connection_manager","authorization","revalidation","health_check"].includes(snapshot?.error_stage)?snapshot.error_stage:"";
-    return `${t(key)} (${stage?`${t(`cast.stage.${stage}`)} · `:""}${code})`;
+    const stage=snapshot?.error_code===code&&["route","description","connection_manager","authorization","revalidation"].includes(snapshot?.error_stage)?snapshot.error_stage:"";
+    return stage?t("cast.failedStep",{message:t(key),step:t(`cast.stage.${stage}`)}):t(key);
+  };
+  const paintError=(code,value)=>{
+    const node=byId("cast-error");text(node,value);
+    node.nextElementSibling.hidden=document.documentElement.dataset.hostPlatform!=="ios"||!UNREACHED.includes(code);
   };
   let actionError="",storedShown=false;
   function showError(error){
@@ -913,14 +939,14 @@
     actionError=code;
     const key=messageKey(code);
     recordHostDiagnosticError(key,code);
-    byId("cast-error").textContent=errorText(code,key);byId("cast-error").hidden=false;
+    paintError(code,errorText(code,key));showSentence("cast-error",true);
   }
   const rowActions=()=>[discoverButton,byId("cast-cancel-operation")];
   // The button whose action runs. Disabled, it no longer holds the keyboard.
   let resting=null;
   async function action(button,work,{cancel=false}={}){
     if(button.disabled||actions.has(button)||pending&&!cancel)return;
-    actions.add(button);pending=foregroundPending();actionError="";byId("cast-error").hidden=true;
+    actions.add(button);pending=foregroundPending();actionError="";showSentence("cast-error",false);
     const wasOpen=opened,focused=document.activeElement===button;
     if(focused)resting=button;
     const disabled=button.disabled;button.disabled=true;button.setAttribute("aria-busy","true");paint();
@@ -964,7 +990,7 @@
     stopScan();
     clearInterval(waitTimer);
     waitTimer = null;
-    gatedTarget="";officialUrl="";officialOwner="";forgetConfirmation();byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;resting=null;byId("cast-error").hidden=true;closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];
+    gatedTarget="";officialUrl="";officialOwner="";forgetConfirmation();byId("ktv-host-authorization-url").value="";actionError="";storedShown=false;resting=null;showSentence("cast-error",false);closeCacheAdvancedInfo();opened=false;modal.classList.add("hidden");inert.forEach(([n,v])=>{n.inert=v;});inert=[];
     if(menuWaits&&!force){state.presentationSettingsOpen=true;syncPresentationPanelVisibility();}
     menuWaits=false;
     // What opened the dialog may be gone once a device is connected.
@@ -1010,7 +1036,8 @@
     chooseView(tabs[next].dataset.castView);tabs[next].focus();
   });
   byId("cast-output-manage").addEventListener("click",()=>show("devices"));
-  byId("cast-close").addEventListener("click",close);byId("cast-cancel").addEventListener("click",close);
+  byId("cast-close").addEventListener("click",close);
+  byId("cast-remove").addEventListener("click",()=>void action(byId("cast-remove"),()=>castAction("disconnect")));
   let backdrop=false;
   // The dimmed Android/iOS backdrop node and the bare modal edge are one click-away target.
   const awayTarget=target=>target===modal||target===byId("cast-modal-backdrop");

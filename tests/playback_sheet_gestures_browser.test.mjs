@@ -259,22 +259,82 @@ for (const variant of ['morph','slide']) test(`real Remote first-use and ${varia
     await touch('touchMove',field.x+field.width/2,field.y+field.height/2+120);await touch('touchEnd');
     assert.equal(await remote.evaluate(()=>playbackSheetGesture.active),false,'Inputs retain their own gestures');
     assert.equal(await remote.evaluate(()=>state.playbackSheetOpen),true);await closeByClick();
-    // Short content viewport: the entire overflowing body retains native scroll.
+    // Short content viewport: pushed up, the overflowing body scrolls from every place.
     await remote.setViewportSize({width:640,height:320});await openByClick();await idle();
     assert.equal(await body.evaluate(node=>node.scrollHeight>node.clientHeight+1),true);
-    await body.evaluate(node=>{
-      window.playbackSheetScrollEnded=false;
-      node.addEventListener('scrollend',()=>{window.playbackSheetScrollEnded=true;},{once:true});
-    });
     base=await body.boundingBox();baseX=base.x+3;baseY=base.y+Math.min(200,base.height-20);
     await touch('touchStart',baseX,baseY);
     for(const dy of [20,60,100,150]){await touch('touchMove',baseX,baseY-dy);await delay(30);}
     await touch('touchEnd');
     // A tap during native momentum scrolling can stop the scroll without clicking.
-    await remote.waitForFunction(()=>window.playbackSheetScrollEnded);
-    assert.ok(await body.evaluate(node=>node.scrollTop)>0,'Actual browser scroll wins over closing');
+    const atRest=()=>remote.evaluate(()=>new Promise(resolve=>{const node=document.querySelector('.playback-sheet-body');let top=node.scrollTop,since=performance.now();
+      const tick=()=>{if(node.scrollTop!==top){top=node.scrollTop;since=performance.now();}if(performance.now()-since>200)resolve(top);else requestAnimationFrame(tick);};tick();}));
+    await atRest();
+    assert.ok(await body.evaluate(node=>node.scrollTop)>0,'Scrolling wins over closing');
     assert.equal(await remote.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active),true);
     await screen('short-body-scroll-priority');await closeByClick();
+    // The browser must not take such a scroll for one of its own: it would use up the
+    // next tap to stop a momentum that is not there.
+    for(const flick of [true,false]){
+      await openByClick();await body.evaluate(node=>{node.scrollTop=0;});
+      await remote.waitForFunction(()=>!document.querySelector('.playback-sheet-body').classList.contains('is-scrolled'));
+      await touch('touchStart',baseX,baseY);
+      for(const dy of [20,60,100,150]){await touch('touchMove',baseX,baseY-dy);await delay(30);}
+      if(!flick)await delay(150);
+      await touch('touchEnd');assert.ok(await atRest()>0);
+      await collapse.tap();await sheet.waitFor({state:'hidden',timeout:2000});
+    }
+    // Where its content has to scroll, the whole sheet is still its own handle: from every
+    // place a pull at the top closes it and any other one scrolls. Nothing is pressed or selected.
+    await remote.setViewportSize({width:393,height:560});await openByClick();await idle();
+    const scrolled=()=>body.evaluate(node=>node.scrollTop),open=()=>remote.evaluate(()=>state.playbackSheetOpen&&!playbackSheetGesture.active);
+    const toTop=async()=>{await body.evaluate(node=>{node.scrollTop=0;});await remote.waitForFunction(()=>!document.querySelector('.playback-sheet-body').classList.contains('is-scrolled'));};
+    await toTop();await atRest();
+    assert.equal(await body.evaluate(node=>node.scrollHeight>node.clientHeight+60),true);
+    for(const id of ['#current-title','.playback-sheet-cover','#remote-volume-panel .panel-tag'])assert.equal(await remote.locator(id).evaluate(n=>getComputedStyle(n).userSelect),'none');
+    assert.equal(await remote.locator('#remote-av-offset-input').evaluate(n=>getComputedStyle(n).userSelect),'text');
+    const places={
+      'the gap under the header':()=>remote.evaluate(()=>{const h=document.querySelector('.playback-sheet-status-header').getBoundingClientRect(),c=document.querySelector('.playback-sheet-cover').getBoundingClientRect();return [c.left+30,(h.bottom+c.top)/2];}),
+      'the cover':()=>remote.evaluate(()=>{const r=document.querySelector('.playback-sheet-cover').getBoundingClientRect();return [r.left+r.width/2,r.bottom-6];}),
+      'beside the song':()=>remote.evaluate(()=>{const r=document.querySelector('.playback-sheet-summary').getBoundingClientRect();return [r.right+8,r.top+20];}),
+      'the play button':()=>remote.evaluate(()=>{const r=document.querySelector('[data-control-action="toggle-play"]').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];}),
+      'a delay step':()=>remote.evaluate(()=>{const r=document.querySelector('[data-av-step="50"]').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];}),
+      'the label of the delay':()=>remote.evaluate(()=>{const r=document.querySelector('#remote-av-sync-panel .panel-tag').getBoundingClientRect();return [r.left+10,r.top+r.height/2];}),
+    };
+    const quiet=commands.length;
+    for(const [place,point] of Object.entries(places)){
+      if(!await remote.evaluate(()=>state.playbackSheetOpen))await openByClick();await idle();await toTop();
+      let [px,py]=await point();
+      await touch('touchStart',px,py);
+      for(const dy of [14,24,34]){await touch('touchMove',px,py-dy);await delay(30);}
+      await delay(130);await touch('touchEnd');
+      assert.ok(Math.abs(await scrolled()-20)<=2,`${place}: pushed up, the content follows the finger (${await scrolled()})`);
+      assert.equal(await open(),true,place);
+      await toTop();[px,py]=await point();
+      const down=.65*(560-(await remote.locator('#playback-sheet-panel').boundingBox()).y);
+      await touch('touchStart',px,py);
+      for(const fraction of [.1,.4,.7,1]){await touch('touchMove',px,Math.min(py+down*fraction,556));await delay(30);}
+      assert.equal(await remote.evaluate(()=>playbackSheetGesture.active),true,`${place}: pulled down, the sheet follows`);
+      if(place==='the cover')await screen('song-swipe-closing');
+      await touch('touchEnd');await idle();
+      if(await remote.evaluate(()=>state.playbackSheetOpen))await closeByClick();else await sheet.waitFor({state:'hidden'});
+    }
+    assert.equal(commands.length,quiet,'no button on the way was pressed');assert.equal(await remote.evaluate(()=>String(getSelection())),'');
+    // Once scrolled, the browser pans it and a pull only returns to the top.
+    await openByClick();await idle();await body.evaluate(node=>{node.scrollTop=50;});
+    await remote.waitForFunction(()=>document.querySelector('.playback-sheet-body').classList.contains('is-scrolled'));
+    let [sx,sy]=await places['a delay step']();
+    await touch('touchStart',sx,sy);for(const dy of [20,60,120,180]){await touch('touchMove',sx,sy+dy);await delay(30);}await touch('touchEnd');
+    await remote.waitForFunction(()=>document.querySelector('.playback-sheet-body').scrollTop===0);await atRest();
+    assert.equal(await open(),true,'a pull on scrolled content first returns to the top');
+    // A field scrolls and never closes; a flick runs on.
+    const offset=await remote.locator('#remote-av-offset-input').boundingBox();[sx,sy]=[offset.x+offset.width/2,offset.y+offset.height/2];
+    await touch('touchStart',sx,sy);await touch('touchMove',sx,sy+40);await touch('touchMove',sx,sy+90);await touch('touchEnd');
+    assert.equal(await open(),true,'a field does not close the sheet');await toTop();
+    await touch('touchStart',sx,sy);for(const dy of [14,30,50]){await touch('touchMove',sx,sy-dy);await delay(12);}await touch('touchEnd');
+    const released=await scrolled();const rest=await atRest();assert.ok(rest>released+4,`a flick runs on (${released} to ${rest})`);
+    assert.equal(await remote.evaluate(()=>document.activeElement?.id==='remote-av-offset-input'),false,'and the field is not entered');
+    await closeByClick();
     await remote.setViewportSize({width:375,height:812});
     // Preserve the rendered input node across presentation only.
     await openByClick();

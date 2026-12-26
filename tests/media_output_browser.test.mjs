@@ -142,21 +142,26 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     assert.equal(await page.evaluate(()=>window.outputIdentity.controls===elements.presentationHostControls&&window.outputIdentity.announcement===elements.presentationHostAnnouncement&&window.outputIdentity.progress===elements.presentationHostProgress),true,'DLNA reuses the original dual-screen console nodes');
     assert.equal(await page.evaluate(()=>{const{video,audio,pitch,gain}=window.outputIdentity;return video===state.hostPlaybackSession.video&&audio===state.hostPlaybackSession.audio&&audio.bilikaraPitch===pitch&&audio.bilikaraVolumeGain===gain&&gain&&audio.bilikaraPitchSource===window.outputIdentity.source&&video.paused&&audio.paused;}),true);
     const stage=page.locator('#presentation-host-controls');
-    // The player page has no switch; one line appears only while output needs attention.
-    const notice=page.locator('[data-media-output-notice]');
-    assert.equal(await notice.isVisible(),false);
-    await page.evaluate(()=>{state.data.media_output.file_regenerating=true;render();});
-    assert.equal(await notice.innerText(),await page.evaluate(()=>t('mediaOutput.fileRegenerating')));
-    const spansHeading=n=>{
-      const row=n.getBoundingClientRect(),heading=n.closest('.panel-head').getBoundingClientRect();
-      return Math.abs(row.left-heading.left)<1 && Math.abs(row.right-heading.right)<1;
-    };
-    assert.equal(await notice.evaluate(spansHeading),true,'the notice spans both Host heading columns');
-    const color=(node,value)=>node.evaluate((n,value)=>{n.style.color=value;const color=getComputedStyle(n).color;n.style.color='';return color;},value);
-    assert.equal(await color(notice,''),await color(notice,'var(--accent-text)'));
-    await page.evaluate(()=>{window.regenerating=state.data.media_output;state.data.media_output={...regenerating,status:'error',last_error:'cast_failed'};render();});
-    assert.equal(await color(notice,''),await color(notice,'var(--danger-text)'),'a failure uses the error color');
-    await page.evaluate(()=>{state.data.media_output=regenerating;render();});
+    // The player page has neither a switch nor a line about the output; that is in the menu.
+    assert.equal(await page.locator('[data-media-output-notice]').count(),0);
+    // What stops the song is said once, wherever the reader is; work in progress is not.
+    const said=()=>page.evaluate(()=>{const toast=document.getElementById('app-toast');return toast.classList.contains('hidden')?'':toast.textContent;});
+    const show=change=>page.evaluate(change=>{setAppMessage('');state.data.media_output={...window.steady,...change};render();},change);
+    await page.evaluate(()=>{window.steady=state.data.media_output;});
+    // With the menu open it stands there already.
+    if(await settings.isVisible()){
+      await show({status:'error',last_error:'cast_failed'});assert.equal(await said(),'');
+      await show({});await page.keyboard.press('Escape');await settings.waitFor({state:'hidden'});
+    }
+    await show({file_regenerating:true});assert.equal(await said(),'');
+    await show({status:'error',last_error:'cast_failed'});
+    assert.equal(await said(),await page.evaluate(()=>document.querySelector('#cast-info .media-output-error, #cast-settings .media-output-error').textContent));
+    assert.notEqual(await said(),'');
+    await page.evaluate(()=>{setAppMessage('');state.data.media_output.position+=1;render();});
+    assert.equal(await said(),'','the same failure is not repeated by the next snapshot');
+    await show({});
+    await show({status:'error',last_error:'cast_track_rejected'});assert.equal(await said(),'','a refused track is explained under its button');
+    await show({});
     const pause=stage.locator('#presentation-host-play'),beforePause=commands.length;
     gate=new Promise(resolve=>release=resolve);
     await pause.click();assert.equal(await pause.isDisabled(),true);assert.equal(await pause.getAttribute('aria-busy'),'true');
@@ -181,7 +186,6 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
       for(const theme of ['light','dark','blue']) {
         await page.evaluate(theme=>applyTheme(theme),theme);
         if(!android)await page.setViewportSize({width:700,height:700});
-        assert.equal(await notice.evaluate(spansHeading),true,'the notice keeps both heading edges in a narrow window');
         assert.equal(await stage.evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
         for(const button of await stage.locator('button:visible').all())assert.ok(await button.evaluate(n=>n.getBoundingClientRect().height>=44));
       }
@@ -192,9 +196,8 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
     }),true,'shared dual-screen transport targets fit the console');
     const evidence=process.env.BILIKARA_OUTPUT_EVIDENCE;
     if(evidence){mkdirSync(evidence,{recursive:true});await page.screenshot({path:path.join(evidence,`${engine.name()}-${android?'android':'desktop'}-network.png`),animations:'disabled'});}
-    await page.evaluate(()=>{state.data.media_output.file_regenerating=false;render();});assert.equal(await notice.isVisible(),false);
     await goSettings();await settings.locator('.media-output-toggle').focus();await page.keyboard.press('Space');await page.waitForFunction(()=>state.data.media_output.target==='local');
-    assert.equal(await stage.isVisible(),false);assert.equal(await notice.isVisible(),false);
+    assert.equal(await stage.isVisible(),false);
     assert.equal(await page.locator('#presentation-host-announcement').isVisible(),false);
     assert.equal(await page.evaluate(()=>window.outputIdentity.video===state.hostPlaybackSession.video&&window.outputIdentity.audio===state.hostPlaybackSession.audio&&window.outputIdentity.gain===state.hostPlaybackSession.audio.bilikaraVolumeGain),true,'return to local preserves media and DSP graph');
     if(!android) {
@@ -276,7 +279,7 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
         const notice=remote.locator('#playback-sheet-output-notice');
         assert.equal(await notice.isVisible(),false,'ordinary casting adds nothing to the drawer');
         assert.equal(await remote.locator('#playback-sheet [data-media-output="remote"]').count(),0);
-        assert.equal(await remote.locator('#remote-volume-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','volume stays the first drawer section while casting');
+        assert.equal(await remote.locator('#remote-av-sync-panel').evaluate(n=>getComputedStyle(n).borderTopWidth),'0px','AV delay stays the first drawer section while casting');
         for(const [patch,key] of [[{file_regenerating:true},'mediaOutput.fileRegenerating'],[{room_handoff:{state:'yielded',can_yield:false,can_resume:false,error_code:null}},'cast.handoff.state.yielded'],[{status:'error',last_error:'cast_failed'},'mediaOutput.status.error'],[{status:'unsupported'},'mediaOutput.status.unsupported']]) {
           const message=await remote.evaluate(({patch,key})=>{window.ordinaryOutput=state.data.media_output;state.data.media_output={...ordinaryOutput,...patch};render();return t(key);},{patch,key});
           assert.equal(await notice.textContent(),message,'the drawer explains held, pending or failed output in one line');
@@ -298,25 +301,25 @@ for(const [engine,android] of [[chromium,false],[webkit,false],[chromium,true],[
           const visible=[...document.querySelectorAll('.playback-sheet-secondary .remote-setting-panel')].filter(n=>!n.hidden&&!n.classList.contains('hidden')&&n.getClientRects().length);
           return {ear:visible.some(n=>n.id==='remote-ear-monitor'),first:visible[0]?.id,firstRule:visible[0]&&getComputedStyle(visible[0]).borderTopWidth,
             order:visible.map(n=>n.id),
-            ordinaryRules:['remote-key-shift-panel','remote-av-sync-panel'].map(id=>getComputedStyle(document.getElementById(id)).borderTopWidth),
+            ordinaryRules:['remote-volume-panel','remote-key-shift-panel'].map(id=>getComputedStyle(document.getElementById(id)).borderTopWidth),
             earRule:getComputedStyle(document.getElementById('remote-ear-monitor')).borderTopWidth,
-            volume:getComputedStyle(document.getElementById('remote-volume-panel')).borderTopWidth};
+            avSync:getComputedStyle(document.getElementById('remote-av-sync-panel')).borderTopWidth};
         });
         let rules=await dividers();
         // The LAN snapshot publishes the ear-monitor capability (Q5 on by default); the public projection never does.
         assert.equal(rules.ear,source==='local','ear-monitor section visibility follows the snapshot: '+JSON.stringify(rules));
         assert.equal(rules.firstRule,'0px','no divider before the first visible section: '+JSON.stringify(rules));
-        const ordinaryOrder=['remote-volume-panel','remote-key-shift-panel','remote-av-sync-panel'];
+        const ordinaryOrder=['remote-av-sync-panel','remote-volume-panel','remote-key-shift-panel'];
         assert.deepEqual(rules.order,[...ordinaryOrder,...(source==='local'?['remote-ear-monitor']:[])],'ordinary settings retain their order and ear monitor is last: '+JSON.stringify(rules));
-        assert.equal(rules.volume,'0px','hidden output leaves volume first without a divider: '+JSON.stringify(rules));
-        assert.deepEqual(rules.ordinaryRules,['1px','1px'],'key shift and AV delay retain their section dividers: '+JSON.stringify(rules));
+        assert.equal(rules.avSync,'0px','hidden output leaves AV sync first without a divider: '+JSON.stringify(rules));
+        assert.deepEqual(rules.ordinaryRules,['1px','1px'],'volume and key shift retain their section dividers: '+JSON.stringify(rules));
         if(rules.ear)assert.equal(rules.earRule,'1px','the final visible ear-monitor section has its divider: '+JSON.stringify(rules));
         if(source==='local'){
           // Host Q5 off withdraws the capability: the final ear-monitor section hides; ordinary settings stay in place.
           await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;next.revision=(next.revision||0)+1;
             next.capabilities={...next.capabilities,ear_monitor:false};applyStateSnapshot(next);render();});
           rules=await dividers();
-          assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.volume],[false,'remote-volume-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
+          assert.deepEqual([rules.ear,rules.first,rules.firstRule,rules.avSync],[false,'remote-av-sync-panel','0px','0px'],'ear monitor off leaves no divider: '+JSON.stringify(rules));
           assert.deepEqual(rules.order,ordinaryOrder,'withdrawing ear-monitor capability preserves ordinary settings order');
           assert.deepEqual(rules.ordinaryRules,['1px','1px'],'withdrawing ear-monitor capability preserves the remaining dividers');
           await remote.evaluate(()=>{const next=structuredClone(state.data);next.state_revision++;

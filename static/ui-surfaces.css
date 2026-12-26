@@ -21,7 +21,8 @@
 /* The markup is Chinese. Until the saved language is read (first-paint.js),
    its words stay unpainted; surfaces and icons already show. */
 :root[data-awaiting-language] body { -webkit-text-fill-color: transparent; }
-:root[data-awaiting-language] :is(.remote-brand-wordmark, .host-brand h1) { -webkit-text-fill-color: currentColor; }
+:root[data-awaiting-language] :is(.remote-brand-wordmark, .host-brand h1, input, textarea) { -webkit-text-fill-color: currentColor; }
+:root[data-awaiting-language] :is(input, textarea)::placeholder { -webkit-text-fill-color: transparent; }
 /* Text styles (AGENTS.md §5.3). A rule names a style, never a number: the size
    and the line height of one style belong together, in whole pixels. Text of
    one line in a control of fixed height names the size only, and the control
@@ -179,6 +180,9 @@
    decorative; the solid line keeps keyboard focus distinguishable. */
 :root {
   --control-focus-color: var(--accent);
+  /* A dialog stays between the status bar and the dock or keyboard. */
+  --dialog-top-inset: max(12px, env(safe-area-inset-top, 0px));
+  --dialog-bottom-inset: max(calc(env(safe-area-inset-bottom, 0px) + 12px), calc(var(--mobile-dock-height, 0px) + 12px), calc(var(--mobile-ime-height, 0px) + 12px));
   --field-focus-outline: 1px solid var(--control-focus-color);
   --field-focus-outline-offset: -1px;
   --focus-spread: 3px;
@@ -2258,7 +2262,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
   user-select: none;
   -webkit-touch-callout: none;
 }
-:root .remote-tooltip-bubble.playback-control-hint { white-space: pre-line; }
+:root :is(.remote-tooltip-bubble.playback-control-hint, .editing-tool-help > .cache-advanced-tooltip) { white-space: pre-line; }
 :root .playback-control-hint[hidden] { display: none; }
 :root :is(.player-control-row .player-transport-button,
   .presentation-host-transport-row .presentation-host-seek-button,
@@ -2731,7 +2735,7 @@ html[data-host-platform="ios"]:root[data-native-video="active"][data-native-vide
 /* Mobile Host detail views escape workspace clipping; desktop stays contextual. */
 :root:is([data-host-platform="android"], [data-host-platform="ios"]) .song-detail-view.is-page-modal {
   position:fixed;inset:0;z-index:var(--host-layer-modal, 1000);box-sizing:border-box;
-  padding:max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  padding:var(--dialog-top-inset) max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
   overscroll-behavior:contain;
 }
 :root {--anchored-menu-shadow:0 4px 12px rgba(35,26,20,.16);}
@@ -3365,18 +3369,35 @@ html:is([data-host-platform="android"], [data-host-platform="ios"]) .request-mod
 .cast-recovery-note { margin: 12px 0 0; color: var(--muted); font-size: var(--text-help); line-height: var(--text-help-line); overflow-wrap: anywhere; }
 #cast-recovery-dialog .cast-recovery-body .cast-recovery-note { margin: 0; }
 
-/* Touch shows no scroll bar beside these lists, so their right edge is the panel's. */
+/* A phone draws the scroll indicator over the content while a finger moves it.
+   What scrolls in a dialog therefore reaches into the inset of its panel, where
+   the indicator has a place of its own, and its rows still end at the edge of
+   the title. A list inside another scroll area scrolls with that one. */
 @media (hover: none), (pointer: coarse) {
-  :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, .pool-config-sheet .binding-sheet-section, .selection-modal-grid.pool-config-source-list) { margin-inline-end: 0; padding-inline-end: 0; }
+  :root { --scroll-lane: 10px; }
+  :root :is(.selection-option-list, #gatcha-favlist-sheet .binding-sheet-section, #binding-sheet .binding-accordion-panel:not(.hidden)),
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) {
+    margin-inline-end: calc(0px - var(--scroll-lane));
+    padding-inline-end: var(--scroll-lane);
+  }
+  html[data-host-layout="portrait"] #binding-modal .selection-modal-grid { margin-inline-end: calc(0px - var(--scroll-lane)); padding-inline-end: var(--scroll-lane); }
+  :root #cast-modal .cast-body { width: calc(100% + 4px + var(--scroll-lane)); padding-inline-end: var(--scroll-lane); }
+  /* Safari draws it for the light or dark mode of the system, not for the theme of the page. */
+  @supports (font: -apple-system-body) { :root { scrollbar-color: var(--muted) transparent; } }
+}
+/* Where the pool scrolls as a whole (see .pool-config-body above). */
+@media (pointer: coarse) and (max-width: 599.98px) and (max-height: 599.98px), (pointer: coarse) and (min-width: 600px) and (max-height: 480px) {
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body { margin-inline-end: calc(0px - var(--scroll-lane)); padding-inline-end: var(--scroll-lane); }
+  :root:is([data-host-platform="android"], [data-host-platform="ios"], [data-ui-client="remote"]) .pool-config-body :is(#gatcha-pool-uid-options, #gatcha-pool-favlist-options) { margin-inline-end: 0; padding-inline-end: 0; }
 }
 
 /* static/tab-motion.js: the selected block while it slides to another tab. It
    wears the look of the selected tab, which shows no background of its own
    until the block has arrived. */
 [data-tab-motion] { isolation: isolate; }
-[data-tab-motion="still"] button { transition: none !important; }
+:is([data-tab-motion="still"], [data-tab-motion="held"]) button { transition: none !important; }
 [data-tab-motion="sliding"] button { transition: color 180ms ease !important; }
-[data-tab-motion="sliding"] button:is([aria-selected="true"], [aria-pressed="true"], .active) { background-color: transparent !important; box-shadow: none !important; }
+:is([data-tab-motion="sliding"], [data-tab-motion="held"]) button:is([aria-selected="true"], [aria-pressed="true"], .active) { background-color: transparent !important; box-shadow: none !important; }
 .tab-motion-block { position: absolute; z-index: -1; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none; will-change: transform; }
 
 /* A list that could not be read: one line, and the way to read it again below. */

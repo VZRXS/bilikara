@@ -3842,9 +3842,9 @@ body.remote-identity-modal-open {
   border-radius: var(--remote-form-control-radius);
 }
 
-/* Its outline (Dark, Blue) must not take room from the primary label. */
-.remote-identity-actions .ghost-button {
-  padding: 0 7px;
+/* On the narrowest phones its outline (Dark, Blue) must not take room from the primary label. */
+@media (max-width: 339.98px) {
+  .remote-identity-actions .ghost-button { padding: 0 7px; }
 }
 
 .remote-identity-actions .primary-button:only-child,
@@ -6018,9 +6018,12 @@ button:active { transform: none !important; }
 .request-panel :is(.message, .search-message, .tag-browser-message, .gatcha-message) { display: none; }
 .request-panel .search-empty { grid-column: 1 / -1; }
 
-/* Vertical motion belongs to the dock/header. The body retains native scrolling. */
+/* Vertical motion belongs to the dock and to the whole sheet. An area of it that
+   is scrolled pans by itself until it is back at its top. */
 .playback-dock,
-.playback-sheet-status-header { touch-action: pan-x; }
+.playback-sheet-status-header,
+.playback-sheet-body:not(.is-scrolled),
+.playback-sheet-body:not(.is-scrolled) > :is(.playback-sheet-primary, .playback-sheet-secondary):not(.is-scrolled) { touch-action: pan-x; }
 .playback-sheet-status-header,
 .playback-sheet-status-header *,
 .playback-dock-meta,
@@ -6028,6 +6031,17 @@ button:active { transform: none !important; }
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+}
+/* By touch the whole sheet is its own handle, so holding it selects nothing but
+   the text of a field. The title can be copied from its bubble and from the
+   rating; a mouse still selects it here. */
+@media (hover: none), (pointer: coarse) {
+  .playback-sheet-panel,
+  .playback-sheet-panel :not(input) {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
 }
 .playback-sheet.is-gesture-measuring .playback-sheet-panel {
   transition: none;
@@ -6079,6 +6093,8 @@ button:active { transform: none !important; }
 @supports (-webkit-touch-callout: none) {
   html .playback-dock,
   html .playback-sheet-status-header,
+  html .playback-sheet-body:not(.is-scrolled),
+  html .playback-sheet-body:not(.is-scrolled) > :is(.playback-sheet-primary, .playback-sheet-secondary):not(.is-scrolled),
   html .playback-sheet-panel:not(.has-scrollable-body) { touch-action: none; }
   html .remote-request-tabs-viewport,
   html .audio-variant-popover.is-scrollable { touch-action: manipulation; }
@@ -6093,6 +6109,8 @@ button:active { transform: none !important; }
     grid-template-columns: minmax(0, 5fr) minmax(360px, 4fr);
     grid-template-rows: auto auto minmax(0, 1fr);
     align-items: start;
+    /* Clear of the camera of a phone held sideways, like the dock below. */
+    padding-inline: calc(16px + var(--remote-safe-area-left)) calc(16px + var(--remote-safe-area-right));
   }
   .remote-shell > .remote-header { grid-column: 1 / -1; }
   .remote-shell > .request-panel { grid-area: 2 / 1; }

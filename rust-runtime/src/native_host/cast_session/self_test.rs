@@ -14,6 +14,8 @@ pub(crate) struct State {
     pub trace: Option<Arc<SessionTrace>>,
     stage: Option<diag::SelfTestStage>,
     cell: Option<Cell>,
+    /// The television is being asked to play; the page says what to watch for.
+    showing: bool,
     question: bool,
     question_id: u64,
     question_deadline_ms: Option<i64>,
@@ -38,7 +40,7 @@ pub(crate) struct State {
 impl State {
     pub fn snapshot(&self) -> Value {
         json!({"generation":self.generation,"running":self.running,"stage":self.stage,
-            "cell":self.cell,"question":self.question,"ask_sync":self.ask_sync,"numbers":self.numbers,"silent":self.silent,
+            "cell":self.cell,"showing":self.showing,"question":self.question,"ask_sync":self.ask_sync,"numbers":self.numbers,"silent":self.silent,
             "question_id":self.question_id,"question_deadline_ms":self.question_deadline_ms,
             "handoff_available":self.handoff.is_some(),
             "registered":self.registered,"purek_room_unmatched":self.purek_room_unmatched,"registration_attempted":self.registration_attempted,"preferences_persisted":self.preferences_persisted,

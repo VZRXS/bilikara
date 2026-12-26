@@ -22,7 +22,7 @@ return this.source.slice(start, end);
 },
 async run_state_sequence(responses) {
 let completed, fetch_state, remote_access_failure, response_parser, script, snapshot_acceptance;
-response_parser = (await this.source_slice("async function parseApiResponse", "async function apiPost"));
+response_parser = (await this.source_slice("function keyedError", "function setAppMessage")) + (await this.source_slice("async function parseApiResponse", "async function apiPost"));
 fetch_state = (await this.source_slice("async function fetchState", "function renderSignatureForData"));
 snapshot_acceptance = (await this.source_slice("function isSafeHostSnapshotInteger", "function syncCachePanelVisibility"));
 remote_access_failure = (await this.source_slice("function updateRemoteAccessFailure", "function localRemoteAccessView"));

@@ -273,11 +273,20 @@ test('a rating dialog that takes no rating says why', {skip, timeout: 90000}, as
       return {wanted: ['rating.bilibiliOnly', 'rating.notHeard', 'rating.ratedTitle'].map(key => t(key)), ready: read(song), tube: read(tube),
         skipped: read(song, [{...song, id: 'before', item_id: 'before', threshold_reached: false}]),
         rated: read(song, [], [{play_id: 'now', status: 'accepted', score: 4, session_user_name: selectedRequesterName(), session_user_id: ratingSubmissionUserId(song)}]),
+        // The other song is Bilibili's, so the dialog begins there; with neither the button says why it is off.
+        doors: [[song, []], [tube, []], [tube, [{...song, id: 'before', item_id: 'before', threshold_reached: true}]], [tube, [{...tube, id: 'before', item_id: 'before', threshold_reached: true}]], [song, [{...tube, id: 'before', item_id: 'before'}]]].map(([current, played]) => {
+          Object.assign(state.data, {current_item: current, session_played: played, song_ratings: []});
+          renderCurrentRatingButton(current); openRatingPrompt(current, {manual: true});
+          const root = document.querySelector('.rating-modal:not(.closing)'), tabs = [...root.querySelectorAll('[data-rating-tab]')];
+          const result = [!elements.openRatingButton.disabled, elements.openRatingButton.title === t('rating.bilibiliOnly'), tabs.find(n => n.getAttribute('aria-selected') === 'true').dataset.ratingTab, tabs.filter(n => n.disabled).map(n => n.dataset.ratingTab).sort().join()];
+          closeRatingPrompt(); return result;
+        }),
         // A Host that takes no ratings at all: how much was heard is not the reason.
         closed: (state.data.capabilities = {...state.data.capabilities, song_rating: false}, read(song))};
     });
     assert.deepEqual(seen, {wanted: seen.wanted, ready: {text: '', stars: true, actions: true, save: true}, tube: {text: seen.wanted[0], stars: false, actions: false, save: false},
       skipped: {text: seen.wanted[1], stars: true, actions: true, save: false}, rated: {text: seen.wanted[2], stars: true, actions: true, save: false},
+      doors: [[true, false, 'current', 'previous'], [false, true, 'current', 'current,previous'], [true, false, 'previous', 'current'], [false, true, 'current', 'current,previous'], [true, false, 'current', 'previous']],
       closed: {text: '', stars: true, actions: true, save: false}}, remote ? 'Remote' : 'Host');
     assert.ok(seen.wanted.every(text => text && !text.startsWith('rating.')));
   }

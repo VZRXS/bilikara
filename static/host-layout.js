@@ -86,14 +86,7 @@
   const sharedRequestTabs = document.querySelector(".request-subview-tabs");
   let lastVisibleRequestTab = null;
   const requestStrips = [sharedRequestTabs, ...document.querySelectorAll(".request-mode-tabs")];
-  function revealRequestTab(strip, selected) {
-    const row = strip.getBoundingClientRect(), tab = selected.getBoundingClientRect();
-    const style = getComputedStyle(strip);
-    const left = row.left + parseFloat(style.paddingLeft);
-    const right = row.right - parseFloat(style.paddingRight);
-    if (tab.right > right) strip.scrollLeft += Math.ceil(tab.right - right);
-    else if (tab.left < left) strip.scrollLeft -= Math.ceil(left - tab.left);
-  }
+  const revealRequestTab = (strip, selected) => window.BilikaraTabMotion?.reveal(strip, selected);
   function syncStripEdges(strip) {
     // An edge fades only where it cuts the first or the last tab. scrollWidth also
     // counts the row's padding, and the selected block that slides between tabs and

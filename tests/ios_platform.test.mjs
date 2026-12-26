@@ -230,19 +230,20 @@ test('iOS compatibility report opens Files with no client-supplied path or conte
   assert.equal(await cancelled, 'cancelled');
 });
 
-test('iOS diagnostics hands only a one-time token to Files', async () => {
+test('iOS diagnostics hands only a one-time token to the share sheet, the one way out of the app', async () => {
   const page = fixture();
   const token = 'a'.repeat(43);
-  const saving = page.api.saveDiagnostics(token);
+  assert.equal(page.api.saveDiagnostics, undefined);
+  const sharing = page.api.shareDiagnostics(token);
   const request = page.sent.at(-1);
-  assert.equal(request.action, 'save-diagnostics');
+  assert.equal(request.action, 'share-diagnostics');
   assert.equal(request.diagnostic_token, token);
   assert.equal(request.diagnostic_format, 'zip');
   assert.deepEqual(Object.keys(request).sort(), ['action', 'diagnostic_format', 'diagnostic_token', 'document_id', 'id', 'schema_version']);
   page.reply(request, {data:{status:'choosing'}});
   assert.equal(page.timers.size, 0);
-  page.reply(request, {data:{status:'saved'}});
-  assert.equal(await saving, 'saved');
+  page.reply(request, {data:{status:'shared'}});
+  assert.equal(await sharing, 'shared');
 });
 
 test('iOS sharing keeps its token, format and clamped presentation anchor without completing on presentation', async () => {
@@ -270,7 +271,6 @@ test('iOS sharing keeps its token, format and clamped presentation anchor withou
   for (const args of [[token,'html'],['../private','txt'],[token,'TXT']]) {
     const count = page.sent.length;
     await assert.rejects(page.api.shareDiagnostics(...args), /options/);
-    await assert.rejects(page.api.saveDiagnostics(...args), /options/);
     assert.equal(page.sent.length, count);
   }
   const retired = page.api.shareDiagnostics(token, 'zip');
@@ -278,48 +278,41 @@ test('iOS sharing keeps its token, format and clamped presentation anchor withou
   page.events.dispatchEvent(new Event('pagehide')); await assert.rejects(retired, /retired/);
 });
 
-test('the owned iOS Host prepares each diagnostic once and waits for save/share terminal results', async () => {
+test('the owned iOS Host prepares each diagnostic once and waits for the result of the share sheet', async () => {
   const app = readFileSync(new URL('../static/app.js', import.meta.url), 'utf8');
   const action = app.slice(app.indexOf('async function exportIosDiagnostics('),
     app.indexOf('// Mobile hosts end without the desktop exit cleanup'));
   const token = 'a'.repeat(43), calls = [], messages = [];
   let picker = Promise.withResolvers();
   const state = {diagnosticsBusy:false};
-  const label = {dataset:{i18n:'service.saveDiagnostics'},textContent:''};
+  const label = {dataset:{i18n:'service.shareDiagnostics'},textContent:''};
   const button = {disabled:false,querySelector:()=>label};
-  const elements = {diagnosticPackageButton:button,diagnosticShareButton:button,diagnosticFormatSelect:{value:'zip'}};
-  const actions = vm.runInNewContext(action + '\n({save:downloadDiagnosticsPackage,share:()=>exportIosDiagnostics(elements.diagnosticShareButton,true)})', {
+  const elements = {diagnosticShareButton:button,diagnosticFormatSelect:{value:'zip'}};
+  const actions = vm.runInNewContext(action + '\n({share:exportIosDiagnostics})', {
     document:{documentElement:{dataset:{nativeHost:'true', hostPlatform:'ios'}}},
     state, elements, setDiagnosticsBusy:busy => {state.diagnosticsBusy = busy;},
     setAppMessage:(...args) => messages.push(args), t:key => key,
     diagnosticResponse:async path => {calls.push(path);return {json:async()=>({data:{token}})};},
     saveTauriBackendDownload:() => assert.fail('iOS does not use the desktop command'),
-    window:{BilikaraIosPlatform:{saveDiagnostics:(value,format) => {calls.push([value,format]);return picker.promise;},
-      shareDiagnostics:(value,format,anchor)=>{assert.equal(anchor,button);calls.push([value,format]);return picker.promise;}}},
+    window:{BilikaraIosPlatform:{shareDiagnostics:(value,format,anchor)=>{assert.equal(anchor,button);calls.push([value,format]);return picker.promise;}}},
   });
-  const pending = actions.save();
-  await actions.save();
+  const pending = actions.share();
+  await actions.share();
   assert.equal(state.diagnosticsBusy, true);
-  picker.resolve('saved');
+  picker.resolve('shared');
   await pending;
   assert.deepEqual(calls, ['/api/diagnostics/prepare', [token,'zip']]);
-  assert.deepEqual(messages, [['service.diagnosticsGenerating'], ['service.diagnosticsSaved']]);
+  assert.deepEqual(messages, [['service.diagnosticsGenerating'], ['service.diagnosticsShareCompleted']]);
   assert.equal(state.diagnosticsBusy, false);
   picker = Promise.withResolvers();
   elements.diagnosticFormatSelect.value = 'txt';
-  const cancelled = actions.save();
+  const cancelled = actions.share();
   picker.resolve('cancelled');
   await cancelled;
   assert.deepEqual(messages.at(-1), ['']);
   assert.equal(state.diagnosticsBusy, false);
   assert.deepEqual(calls.at(-1), [token,'txt']);
-  picker = Promise.withResolvers();
-  const sharing = actions.share();
-  await actions.share();
-  assert.equal(state.diagnosticsBusy, true);
-  picker.resolve('shared'); await sharing;
-  assert.deepEqual(messages.at(-1), ['service.diagnosticsShareCompleted']);
-  assert.equal(label.dataset.i18n, 'service.saveDiagnostics');
+  assert.equal(label.dataset.i18n, 'service.shareDiagnostics');
   picker = Promise.withResolvers();
   const failed = actions.share();
   await Promise.resolve();
@@ -329,22 +322,23 @@ test('the owned iOS Host prepares each diagnostic once and waits for save/share 
   assert.equal(state.diagnosticsBusy, false);
 });
 
-test('iOS diagnostic controls remain unavailable until the owned bridge supplies both destinations', async () => {
+test('iOS diagnostic controls remain unavailable until the owned bridge supplies the share sheet', async () => {
   const app=readFileSync(new URL('../static/app.js',import.meta.url),'utf8');
   const source=app.slice(app.indexOf('async function setupDiagnosticsButtons()'),app.indexOf('async function refreshAndroidDiagnosticsSupport()'));
   for(const ready of [false,true]){
     const dataset={nativeHost:'true',hostPlatform:'ios'},calls=[];
     const label={dataset:{i18n:'service.downloadDiagnostics'},textContent:''};
     const control=()=>({hidden:true,addEventListener:(...args)=>calls.push(args),querySelector:()=>label});
-    const elements={diagnosticCopyButton:control(),diagnosticPackageButton:control(),diagnosticShareButton:control(),diagnosticFormatControl:control()};
+    const elements={diagnosticCopyButton:control(),diagnosticPackageButton:{...control(),hidden:false},diagnosticShareButton:control(),diagnosticFormatControl:control()};
     const setup=vm.runInNewContext(source+'\nsetupDiagnosticsButtons',{document:{documentElement:{dataset}},elements,t:key=>key,
       copyDiagnosticsMarkdown(){},downloadDiagnosticsPackage(){},exportIosDiagnostics(){},
-      window:{BilikaraIosPlatform:{available:()=>ready,saveDiagnostics(){},shareDiagnostics(){}}}});
+      window:{BilikaraIosPlatform:{available:()=>ready,shareDiagnostics(){}}}});
     await setup();
     assert.equal(elements.diagnosticFormatControl.hidden,!ready);
     assert.equal(elements.diagnosticShareButton.hidden,!ready);
     assert.equal(dataset.diagnosticsExport,ready?'true':undefined);
-    assert.equal(calls.length,ready?3:1,'the copy action survives an unavailable platform bridge');
+    assert.equal(elements.diagnosticPackageButton.hidden,true,'the share sheet saves to Files as well');
+    assert.equal(calls.length,ready?2:1,'the copy action survives an unavailable platform bridge');
   }
 });
 

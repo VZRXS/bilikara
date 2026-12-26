@@ -1957,9 +1957,11 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: var(--info-heading-gap) 8px;
 }
-#network-diagnostics-row .cache-preview-field { width: 100%; justify-content: space-between; }
+/* Its name beside its switch, at the end of the title's row like the preview channel of updates. */
+.diagnostic-network { margin-inline-start: auto; }
+.diagnostic-network:not([hidden]) + .diagnostic-panel-actions { flex: 1 0 100%; }
 /* A setting with a switch: its name and help on the left, the switch at the right edge. */
 .settings-switch-row:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
 .settings-switch-name { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: var(--text-caption); font-weight: 700; }
@@ -1973,7 +1975,7 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
 
 /* The native Files/share format is a compact preference select: a 34px pill
    on its shell, while the real select keeps the 44px target and the events. */
-#diagnostic-format-control:not([hidden]) {
+#diagnostic-format-control:not([hidden]), .settings-compact-field {
   display: inline-flex;
   align-items: center;
   max-width: 100%;
@@ -1990,6 +1992,28 @@ html:is([data-host-platform="ios"], [data-host-platform="android"]) #remote-mini
   margin-block: -5px;
   border-color: transparent;
   background-color: transparent;
+}
+.settings-compact-field { flex: 1 1 8rem; min-width: 0; }
+:root .settings-compact-field > input {
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  margin-block: -5px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-caption);
+}
+/* iOS zooms in on a focused field with smaller text. */
+:root[data-host-platform="ios"] .settings-compact-field > input { font-size: var(--text-body); }
+:root[data-host-platform="ios"] .settings-compact-field > input::placeholder { font-size: var(--text-caption); }
+.settings-compact-field:focus-within {
+  outline: var(--field-focus-outline);
+  outline-offset: var(--field-focus-outline-offset);
+  box-shadow: var(--field-focus-shadow);
 }
 #diagnostic-format-control:focus-within {
   outline: var(--field-focus-outline);
@@ -11299,7 +11323,14 @@ body.is-tauri-fullscreen-active .left-column {
   gap: 4px 12px;
 }
 .settings-section-heading-with-status > h3 { min-width: 0; }
+/* An action behind the state leaves the title's line 24px high and has the fill of the actions in the cards. */
+:root #pool-contributor-settings .settings-section-state > .panel-header-pill { --pill-fill: var(--cache-retry-bg); margin-block: -4px; }
+@media (hover: hover) and (pointer: fine) {
+  :root #pool-contributor-settings .settings-section-state > .panel-header-pill:not(:disabled):hover { --pill-fill: var(--cache-retry-hover-bg); }
+}
+:root #pool-contributor-settings .settings-section-state > .panel-header-pill[hidden] { display: none; }
 .settings-section-status { margin-inline-start: auto; text-align: end; }
+.settings-section-state { display: flex; align-items: center; gap: 8px; min-width: 0; margin-inline-start: auto; }
 
 .settings-section-card {
   width: 100%;
@@ -11328,34 +11359,23 @@ body.is-tauri-fullscreen-active .left-column {
 }
 .settings-supporting-text.is-error { color: var(--danger-btn-color, var(--red)); }
 .settings-supporting-text:empty { display: none; }
-.settings-field-actions, .settings-action-group {
+.settings-field-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.settings-field-actions > input {
-  flex: 1 1 11rem;
-  width: 100%;
-  min-width: 0;
+@media (pointer: coarse) {
+  /* The pill beside the field has 6px for the finger above and below it. */
+  .settings-field-actions { margin-block: -5px; }
 }
-.settings-action-group > .toolbar-button {
-  min-width: 0;
-  max-width: 100%;
-  white-space: normal;
-}
-.settings-field-button {
-  display: inline-grid;
-  place-items: center;
-  height: var(--host-control-height);
-  padding-block: 0;
-  line-height: 1.25;
-}
-.settings-field-button > span { grid-area: 1 / 1; }
-.settings-field-button .settings-busy-label,
-.settings-field-button[aria-busy="true"] > span:not(.settings-busy-label) { visibility: hidden; }
-.settings-field-button[aria-busy="true"] > .settings-busy-label { visibility: visible; }
+/* Both labels have one place, so that the button keeps its width while it is busy. */
+:root .toolbar-button.settings-busy-button:not([hidden]) { display: inline-grid; place-items: center; }
+.settings-busy-button > span { grid-area: 1 / 1; }
+.settings-busy-button .settings-busy-label,
+.settings-busy-button[aria-busy="true"] > span:not(.settings-busy-label) { visibility: hidden; }
+.settings-busy-button[aria-busy="true"] > .settings-busy-label { visibility: visible; }
 
 .settings-section-card > .cache-panel-row {
   min-width: 0;
@@ -12555,6 +12575,10 @@ html .volume-adjust-popover::backdrop {
 }
 .session-user-tools .session-user-trash, .source-tools .source-remove-selected { color: var(--danger-btn-color, var(--red)); background: var(--danger-icon-bg, rgba(177,69,69,.12)); }
 .session-user-tools .session-user-trash::before { content: none; }
+/* Red only once a press deletes something. Before that a press reaches the slot, which explains. */
+.session-user-tools .session-user-trash:disabled, .source-tools .source-remove-selected:disabled {
+  color: var(--muted); background: var(--btn-secondary-bg); opacity: .5; pointer-events: none;
+}
 .session-user-tools .session-user-trash.drag-over, .source-tools .source-remove-selected.drag-over { transform: scale(1.15); background: var(--red); color: white; }
 :is(.session-user-stage, .session-user-drag-image)[data-edit-mode="select"] .session-user-order-number { background: transparent; padding: 0; }
 .session-user-order-number { touch-action: pan-y; }

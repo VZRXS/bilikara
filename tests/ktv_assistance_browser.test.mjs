@@ -54,9 +54,9 @@ async function checkScannerGeometry(page) {
     const number=(style,key)=>parseFloat(style[key])||0;
     return {padding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(k=>number(cs,k)),
       inner:number(vs,'borderTopLeftRadius'),
-      axes:[b.left-c.left-number(cs,'borderLeftWidth'),c.right-b.right-number(cs,'borderRightWidth')+number(bs,'paddingRight')],
+      axes:[b.left-c.left-number(cs,'borderLeftWidth')+number(bs,'paddingLeft'),c.right-b.right-number(cs,'borderRightWidth')+number(bs,'paddingRight')],
       gutter:number(bs,'paddingRight'),outer:cs.overflowY,
-      scanWidth:v.width,bodyWidth:body.clientWidth-number(bs,'paddingRight'),headerGap:b.top-h.bottom,minHeight:number(vs,'minHeight'),height:v.height,
+      scanWidth:v.width,bodyWidth:body.clientWidth-number(bs,'paddingLeft')-number(bs,'paddingRight'),headerGap:b.top-h.bottom,minHeight:number(vs,'minHeight'),height:v.height,
       overflow:bs.overflowY,top:c.top-number(ms,'paddingTop'),bottom:innerHeight-number(ms,'paddingBottom')-c.bottom,
       viewport:c.left>=0&&c.right<=innerWidth+1&&c.top>=0&&c.bottom<=innerHeight+1,
       targets:[...view.querySelectorAll('button')].filter(n=>n.getClientRects().length).map(n=>{const r=n.getBoundingClientRect();return [r.width,r.height];})};
@@ -65,7 +65,7 @@ async function checkScannerGeometry(page) {
   assert.ok(g.axes.every(n=>Math.abs(n-20)<1),JSON.stringify(g));
   assert.equal(g.inner,14,'IOS-09-04 scanner retains its approved role radius independently of the dialog corners');
   assert.ok(Math.abs(g.scanWidth-g.bodyWidth)<1&&g.headerGap>=11&&g.height>=g.minHeight-1,JSON.stringify(g));
-  assert.equal(g.outer,'hidden');assert.equal(g.gutter,4);assert.equal(g.overflow,'auto');assert.equal(g.viewport,true);
+  assert.equal(g.outer,'hidden');assert.equal(g.gutter,10,'the lane of the scroll indicator');assert.equal(g.overflow,'auto');assert.equal(g.viewport,true);
   assert.ok(g.top>=-1&&g.bottom>=-1&&Math.abs(g.top-g.bottom)<2,'IOS-09-04 centers in the usable viewport after dock/safe-area/IME insets: '+JSON.stringify(g));
   assert.ok(g.targets.length&&g.targets.every(([w,h])=>w>=44&&h>=44),'scanner touch targets stay full size');
 }
@@ -216,7 +216,7 @@ for(const engine of [chromium,webkit])for(const platform of ['android','ios'])te
     assert.equal(await host.locator('#ktv-host-photo,#ktv-host-photo-input').count(),0);
     assert.equal(await host.locator('#ktv-host-local-scan > .cast-assistance-actions').count(),0);
     assert.equal(await host.locator('#ktv-host-scan-view #ktv-host-import').getAttribute('aria-label'),'导入图片');
-    assert.equal(await host.locator('#cast-cancel').isVisible(),false,'no orphan Cancel footer');
+    assert.equal(await host.locator('#cast-remove').isVisible(),false,'no orphan footer');
     assert.equal(await host.locator('#cast-settings [aria-describedby="cast-info"]').count(),1);
     assert.equal(await host.locator('#cast-settings .media-output-help:not(.media-output-mode-help)').count(),0);
     for(const size of [{width:393,height:844},{width:393,height:520},{width:844,height:393},{width:1024,height:768}]){
@@ -893,7 +893,7 @@ for(const engine of[chromium,webkit])test(`${engine.name()} Desktop explicitly r
   await host.locator('#cast-submit').click();
   await host.waitForFunction(()=>document.querySelector('#ktv-host-session').textContent===t('ktv.session.connecting')&&!document.querySelector('#cast-submit').hasAttribute('aria-busy'));
   assert.equal(await host.locator('#cast-submit').isDisabled(),true,'an acknowledged background check stays disabled until its terminal state');
-  assert.deepEqual(await host.evaluate(()=>['ktv-host-cancel','cast-cancel-operation','cast-cancel'].filter(id=>document.getElementById(id).getClientRects().length)),
+  assert.deepEqual(await host.evaluate(()=>['ktv-host-cancel','cast-cancel-operation','cast-remove'].filter(id=>document.getElementById(id).getClientRects().length)),
     ['ktv-host-cancel'],'the session alone cancels its check');
   await host.locator('#cast-submit').evaluate(n=>n.click());
   await waitFor(()=>tv.state.actions.includes('SetDeviceAuthorization'),'the admitted worker reaches the independent receiver');

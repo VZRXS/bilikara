@@ -198,7 +198,7 @@ test('manual discovery and connections can replace a network wait but not a reco
 
 test('a network wait has one action that reconnects and one that ends it', async t => {
   const page = await openManage(t,{language:'en'});
-  const visible = () => page.evaluate(() => [...document.querySelectorAll('#cast-wait-reconnect, #cast-wait-disconnect, #cast-cancel-operation, #cast-cancel, #cast-submit, [data-cast-connect]')]
+  const visible = () => page.evaluate(() => [...document.querySelectorAll('#cast-wait-reconnect, #cast-wait-disconnect, #cast-cancel-operation, #cast-remove, #cast-submit, [data-cast-connect]')]
     .filter(button => button.getClientRects().length).map(button => button.id || button.dataset.castConnect));
   const wait = selected => page.evaluate(selected => fixture.update({
     purek:{connected:false,room_name:'Fixture room',busy:false},
@@ -209,7 +209,7 @@ test('a network wait has one action that reconnects and one that ends it', async
   await wait('two');
   assert.deepEqual(await visible(), ['cast-wait-reconnect','cast-wait-disconnect','one']);
   await page.evaluate(() => fixture.update({cast:{phase:'idle',waiting_network:null}}));
-  assert.deepEqual(await visible(), ['one','two','cast-cancel','cast-submit'], 'everything returns with the end of the wait');
+  assert.deepEqual(await visible(), ['one','two','cast-remove','cast-submit'], 'everything returns with the end of the wait');
 });
 
 test('network wait allows a gated receiver scan without bypassing authorization', async t => {

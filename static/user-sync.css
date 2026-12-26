@@ -1,6 +1,7 @@
 #user-sync-dialog, #remote-names-prompt {
   box-sizing: border-box; width: min(38rem, calc(100% - 28px));
-  max-height: calc(var(--legacy-vh, 1vh) * 86); overflow-y: auto;
+  top: var(--dialog-top-inset); bottom: var(--dialog-bottom-inset);
+  max-height: min(calc(var(--legacy-vh, 1vh) * 86), calc(var(--legacy-vh, 1vh) * 100 - var(--dialog-top-inset) - var(--dialog-bottom-inset))); overflow-y: auto;
   color: var(--ink); padding: 20px; line-height: var(--text-body-line);
 }
 .user-sync-row, .user-sync-tools { display:flex; flex-wrap:wrap; align-items:center; }

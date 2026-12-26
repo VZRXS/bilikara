@@ -398,3 +398,15 @@ for (const kind of ['host', 'remote']) test(`${kind} poster stars and moon stay 
     }
   }
 });
+
+test('the share of a tag is one of the songs that can carry tags', {skip, timeout: 60000}, async t => {
+  // 4 of 15 plays, of which 7 came from elsewhere; an older Host does not name the number.
+  for (const [plays, share, lead] of [[8, '50%', 'stats.tagOfBilibili'], [15, '27%', 'stats.tagOf'], [undefined, '27%', 'stats.tagOf']]) {
+    const {page} = await open(t, 'host', 390, {reducedMotion: 'reduce', data: range => { const reply = summary(range); reply.data.tag_plays = plays; return reply; }});
+    const seen = await page.evaluate(key => {
+      const card = document.querySelector('#play-stats .sc--tag'), line = document.querySelector('#play-stats .sc--summary .t-tag');
+      return {share: card.querySelector('.big').textContent.trim().slice(-3), bar: card.querySelector('.tag-bars .pc').textContent, lead: [...card.querySelectorAll('.sc-p')].some(n => n.textContent === t(key)), tile: line.textContent.includes('27%') ? '27%' : line.textContent.includes('50%') ? '50%' : line.textContent};
+    }, lead);
+    assert.deepEqual(seen, {share, bar: share, lead: true, tile: share}, String(plays));
+  }
+});

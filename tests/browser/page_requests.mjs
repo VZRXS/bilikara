@@ -16,11 +16,23 @@ export function settledRequests(page) {
   page.on('request', request => { if (poll(request)) polls.add(request); if (ours(request)) { pending.add(request); last = Date.now(); } });
   page.on('requestfinished', done);
   page.on('requestfailed', done);
-  return async () => {
+  const quiet = async () => {
     for (let i = 0; i < 400; i++) {
       if (!pending.size && !polls.size && Date.now() - last > 300) return;
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     assert.fail(`still waiting for ${[...pending].map(request => request.url()).join(', ')}`);
   };
+  // The clock may ask again right after the silence. A page that is about to be left
+  // asks no more, so that nothing is cut off on the way to the next address.
+  quiet.leave = async address => {
+    await page.evaluate(() => {
+      const ask = window.fetch;
+      window.fetch = (...request) => /\/api\/ear-monitor\/clock/.test(String(request[0]?.url || request[0]))
+        ? new Promise(() => {}) : ask(...request);
+    });
+    await quiet();
+    return page.goto(address);
+  };
+  return quiet;
 }
