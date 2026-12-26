@@ -19,7 +19,7 @@ const DANGER = ['#clear-playlist-button', '#clear-history-button', '#cache-clear
   '#user-sync-clear', '#cast-wait-disconnect', '#developer-tag-reset-confirm', '#developer-tag-reset-delete-mid',
   '#session-user-trash', '[data-action="remove"]', '[data-action="history-remove"]'];
 const DISCONNECT = '断开';
-const DANGER_CONFIRMATIONS = ['clear-playlist', 'clear-backup', 'clear-history', 'clear-cache', 'reset-data', 'reset-player', 'remove-item', 'remove-history', 'remove-sources'];
+const DANGER_CONFIRMATIONS = ['clear-playlist', 'clear-backup', 'clear-history', 'clear-cache', 'reset-data', 'reset-player', 'remove-item', 'remove-history', 'remove-sources', 'user-sync-off'];
 const OTHER_CONFIRMATIONS = ['duplicate-add', 'export-history', 'gatcha-uid-add', 'install-app-update', 'prepare-download-source', 'reorder-item', 'restart-application'];
 // Labels with such a word that lose nothing of the kind.
 const LOSS_WORDS = '清空|清除|清理|删除|移除|断开|重置|拉黑|关闭房间';
@@ -156,9 +156,9 @@ async function checkBanner(page) {
 }
 
 test('every confirmation of the Host is named as danger or not', () => {
-  const source = readFileSync(path.join(root, 'static/app.js'), 'utf8');
-  const types = new Set([...source.matchAll(/openConfirm\(\{\s*type: "([\w-]+)"/g)].map(match => match[1]));
-  assert.equal([...source.matchAll(/\bopenConfirm\(\{/g)].length, [...source.matchAll(/openConfirm\(\{\s*type: "/g)].length, 'the type comes first');
+  const source = ['app.js', 'user-sync.js'].map(file => readFileSync(path.join(root, 'static', file), 'utf8')).join('\n');
+  const types = new Set([...source.matchAll(/openConfirm\(\{\s*type: ?"([\w-]+)"/g)].map(match => match[1]));
+  assert.equal([...source.matchAll(/\bopenConfirm\(\{/g)].length, [...source.matchAll(/openConfirm\(\{\s*type: ?"/g)].length, 'the type comes first');
   assert.deepEqual([...types].sort(), [...DANGER_CONFIRMATIONS, ...OTHER_CONFIRMATIONS].sort());
 });
 

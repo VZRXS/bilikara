@@ -310,12 +310,18 @@ pub(super) fn refresh_now(
             session.network.wifi.capability = capability;
             session.revision += 1;
         }
+        let available = session.network.change.lan_available;
         let changed = publish(session, seen, access, reason);
+        let recovered = !available && session.network.change.lan_available;
         let snapshot = NetworkSnapshot {
             network: session.network.snapshot(),
             remote_access: session.host_remote_access(),
         };
-        Ok((snapshot, changed.then_some(session.network.change)))
+        let change = changed.then_some(session.network.change);
+        if recovered {
+            super::user_sync::network_recovered(app);
+        }
+        Ok((snapshot, change))
     })?;
     if let Some(change) = change {
         context.network.changes.send_replace(change);

@@ -6,6 +6,27 @@ use crate::app_state::{
 use reqwest::blocking::Client;
 use std::io::Read;
 
+mod delivery;
+mod reconcile;
+#[cfg(test)]
+use delivery::Evidence;
+use delivery::{MirrorUse, Operation};
+pub(crate) use reconcile::Flight;
+pub(super) use reconcile::{network_recovered, start};
+
+// Only closed action/phase labels and locally generated codes enter diagnostics.
+// No server body, URL, identifier or account state is retained in the ring.
+#[derive(serde::Serialize)]
+pub(crate) struct SyncFailure {
+    at_ms: u64,
+    count: u32,
+    action: &'static str,
+    phase: &'static str,
+    code: &'static str,
+    http_status: Option<u16>,
+    retry_after_seconds: u64,
+    pending_batches: usize,
+}
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +40,40 @@ fn unavailable() -> ApiError {
 }
 fn stale() -> ApiError {
     ApiError::new(409, "user_sync_changed", "账号状态已变更")
+}
+fn numbered(mut error: ApiError, id: u64) -> ApiError {
+    error.extra["delete_id"] = id.into();
+    error
+}
+
+// A failed read cannot start a second operation. Distinguish joining the
+// existing question from being blocked by an unrelated one. A failed
+// checkpoint before a new intent must never inherit the previous number.
+fn check_failed(error: ApiError, same: Option<u64>) -> ApiError {
+    if error.extra.get("delete_id").is_some()
+        || matches!(
+            error.code.as_str(),
+            "user_sync_changed" | "user_sync_save_failed"
+        )
+    {
+        return error;
+    }
+    let mut reply = if let Some(id) = same {
+        numbered(
+            ApiError::new(503, "user_sync_delete_pending", "删除结果待确认"),
+            id,
+        )
+    } else {
+        ApiError::new(
+            409,
+            "user_sync_delete_busy",
+            "上一次删除还没核对完，这次没有删，请稍后再试",
+        )
+    };
+    if let Some(wait) = error.extra.get("retry_after_seconds") {
+        reply.extra["retry_after_seconds"] = wait.clone();
+    }
+    reply
 }
 pub(super) fn root(config: &str, desktop: bool) -> String {
     let override_url = (desktop || cfg!(debug_assertions))
@@ -72,6 +127,8 @@ pub(super) fn expire(app: &mut AppState) -> Result<(), ApiError> {
     s.login_expired = true;
     s.generation += 1;
     s.qr_prompt = false;
+    s.deletion = Default::default();
+    reconcile::wake(app);
     Ok(())
 }
 
@@ -90,6 +147,7 @@ pub(super) fn login(
     let runtime = app.sync_runtime()?;
     runtime.active = None;
     runtime.status = "conflict".into();
+    reconcile::wake(app);
     let (generation, resolve, run) = app.sync_change(|s| {
         let resolve = !cookie.is_empty() && user == Ok(None) && !s.root.is_empty();
         let status = if user.is_err() {
@@ -99,15 +157,12 @@ pub(super) fn login(
         } else {
             "pending"
         };
+        s.resume_retry_limits(ms());
         s.login(user.ok().flatten(), status);
         s.login_prompt(qr_completed);
         let enabled = s.enabled();
         if enabled {
-            let account = s.account_mut().unwrap();
-            account.needs_pull = true;
-            if account.retry_at > ms() {
-                s.status = "retry".into();
-            }
+            prepare_pull(s);
         }
         Ok((s.generation, resolve, enabled))
     })?;
@@ -137,8 +192,7 @@ pub(super) fn login(
                             }
                             s.login_prompt(qr_completed);
                             if s.enabled() {
-                                let account = s.account_mut().unwrap();
-                                account.needs_pull = true;
+                                prepare_pull(s);
                             }
                             Ok(s.enabled())
                         })
@@ -176,23 +230,6 @@ fn client() -> Result<Client, ApiError> {
         .build()
         .map_err(|_| unavailable())
 }
-fn endpoint(g: u64) -> Result<String, ApiError> {
-    with_app(|app| {
-        let s = app.sync_store()?;
-        check(s, g)?;
-        if s.accounts
-            .get(s.active.as_ref().unwrap())
-            .is_some_and(|a| a.retry_at > ms())
-        {
-            return Err(ApiError::new(429, "backoff", "请稍后重试"));
-        }
-        Ok(format!(
-            "{}/v1/users/{}",
-            s.root,
-            s.active.as_ref().unwrap()
-        ))
-    })
-}
 fn change<T>(g: u64, f: impl FnOnce(&mut Store) -> Result<T, ApiError>) -> Result<T, ApiError> {
     with_app(|app| {
         app.sync_change(|s| {
@@ -210,103 +247,98 @@ fn retry_delay(value: &str, now: u64) -> Option<u64> {
         .and_then(|d| u64::try_from(d.timestamp_millis()).ok())
         .map(|t| t.saturating_sub(now))
 }
-fn http(g: u64, request: reqwest::blocking::RequestBuilder) -> Result<Value, ApiError> {
-    let response = request.send();
-    let reconcile = response
-        .as_ref()
-        .is_ok_and(|r| r.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY);
-    let after = response
-        .as_ref()
-        .ok()
-        .and_then(|r| r.headers().get("retry-after"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| retry_delay(v, ms()))
-        .unwrap_or(0);
-    let value = response
-        .ok()
-        .filter(|r| r.status().is_success())
-        .and_then(|r| {
-            let mut b = Vec::new();
-            r.take(2_000_001).read_to_end(&mut b).ok()?;
-            (b.len() <= 2_000_000)
-                .then(|| serde_json::from_slice(&b).ok())
-                .flatten()
-        });
-    value.ok_or_else(|| {
-        let _ = change(g, |s| {
-            let account = s.account_mut().unwrap();
-            account.failed(ms(), after);
-            account.needs_pull |= reconcile;
-            s.status = "retry".into();
-            Ok(())
-        });
-        unavailable()
-    })
-}
-fn pull(g: u64, c: &Client) -> Result<Rows, ApiError> {
-    let value = http(g, c.get(endpoint(g)?))?;
-    if !["singers", "songs", "sources", "favlists"]
-        .iter()
-        .all(|k| value[k].is_array())
+fn prepare_pull(s: &mut Store) {
+    let account = s.account_mut().unwrap();
+    account.needs_pull = true;
+    let now = ms();
+    if account.server_wait(now) > 0
+        || account.network_retry_at > now
+        || account
+            .background_until
+            .is_some_and(|t| t > std::time::Instant::now())
     {
-        return Err(unavailable());
+        s.status = "retry".into();
     }
-    serde_json::from_value::<Rows>(value)
-        .ok()
-        .filter(Rows::valid)
-        .ok_or_else(unavailable)
 }
+
 fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
+    dispatch(g, if pull_first { "login" } else { "archive" })
+}
+fn dispatch(g: u64, action: &'static str) -> Result<(), ApiError> {
     let _lock = DELIVERY.lock().map_err(|_| unavailable())?;
-    endpoint(g)?;
-    let c = client()?;
-    let reconcile = with_app(|app| {
+    let _arm = reconcile::Rearm(g);
+    let op = Operation { g, action };
+    deliver_locked(op, MirrorUse::Restore).inspect_err(|e| op.note_local(e))
+}
+// The caller still owns DELIVERY. An archive may have been skipped while
+// frozen. Drain once, using the ordinary gates, independently of the delete
+// response. A failure leaves work for the next ordinary delivery trigger.
+fn resume_after_delete(g: u64) {
+    let work = with_app(|app| {
         let s = app.sync_store()?;
         check(s, g)?;
-        Ok(s.accounts[s.active.as_ref().unwrap()]
-            .pending_delete
-            .is_some()
-            || s.accounts[s.active.as_ref().unwrap()].needs_pull)
+        let a = &s.accounts[s.active.as_ref().unwrap()];
+        Ok(a.pending_delete.is_none() && (a.needs_pull || !a.sealed.is_empty()))
+    });
+    if matches!(work, Ok(true)) {
+        let op = Operation {
+            g,
+            action: "archive",
+        };
+        let _ = deliver_locked(op, MirrorUse::AfterDelete).inspect_err(|e| op.note_local(e));
+    }
+}
+fn deliver_locked(op: Operation, mode: MirrorUse) -> Result<(), ApiError> {
+    let pull_first = op.action != "archive";
+    let g = op.g;
+    let (pending, needs_pull) = with_app(|app| {
+        let s = app.sync_store()?;
+        check(s, g)?;
+        let a = &s.accounts[s.active.as_ref().unwrap()];
+        Ok((a.pending_delete.is_some(), a.needs_pull))
     })?;
-    if pull_first || reconcile {
-        let cloud = pull(g, &c)?;
-        change(g, |s| {
-            s.account_mut().unwrap().restore(cloud);
-            let a = s.account_mut().unwrap();
-            if a.sealed.is_empty() {
-                a.failures = 0;
-            }
-            s.status = "ready".into();
-            s.note_synced(ms());
-            Ok(())
-        })?;
+    if pending && !pull_first {
+        // Archive bursts cannot advance the timer or drain frozen batches.
+        return Ok(());
+    }
+    op.endpoint()?;
+    let c = client()?;
+    if pull_first || needs_pull {
+        op.read(&c, pending, mode)?;
     }
     loop {
         let next = with_app(|app| {
             let s = app.sync_store()?;
             check(s, g)?;
-            Ok(s.accounts[s.active.as_ref().unwrap()]
-                .sealed
-                .front()
-                .cloned())
+            let account = &s.accounts[s.active.as_ref().unwrap()];
+            if account.pending_delete.is_some() {
+                return Err(numbered(
+                    ApiError::new(503, "user_sync_delete_pending", "删除结果待确认"),
+                    s.deletion.id,
+                ));
+            }
+            Ok(account.sealed.front().cloned())
         })?;
         let Some(batch) = next else { break };
-        let value = http(
-            g,
-            c.post(format!("{}/merge", endpoint(g)?))
-                .json(&batch.merge_body()),
-        )?;
-        if value["ok"] != true {
-            return Err(unavailable());
-        }
+        let request = c
+            .post(format!("{}/merge", op.endpoint()?))
+            .json(&batch.merge_body());
+        with_app(|app| {
+            let s = app.sync_runtime()?;
+            check(s, g)?;
+            s.mark_upload(std::time::Instant::now());
+            Ok(())
+        })?;
+        op.write("upload", request)?;
         change(g, |s| {
             let a = s.account_mut().unwrap();
             if a.sealed.front() != Some(&batch) {
                 return Err(stale());
             }
             a.acknowledge(&batch);
-            s.status = "ready".into();
             s.note_synced(ms());
+            s.upload_resolved();
+            s.status = "ready".into();
             Ok(())
         })?;
     }
@@ -314,14 +346,41 @@ fn deliver(g: u64, pull_first: bool) -> Result<(), ApiError> {
 }
 fn summary(s: &Store, present: &dyn Fn(&str) -> bool) -> Value {
     let account = s.active.as_ref().and_then(|u| s.accounts.get(u));
-    json!({"generation":s.generation,"status":s.label(),
+    let mut value = json!({"generation":s.generation,"status":s.label(),
       "enabled":s.enabled(),"uid":s.active.as_ref().filter(|_|!s.login_expired),"view":account.filter(|_|s.enabled()).map(|a|&a.view),"bindings":account.filter(|_|s.enabled()).map(|a|&a.bindings),
       // The "choose a previous name" list: each name once, preferring the
       // profile a present room member is already bound to (Rows::past_names).
       "past_names":account.filter(|_|s.enabled()).map(|a|a.view.past_names(|singer|a.bindings.iter()
-        .any(|(member,profile)|*profile==singer.singer_id && present(member))))})
+        .any(|(member,profile)|*profile==singer.singer_id && present(member))))});
+    s.project_delete(&mut value);
+    value
 }
 pub(super) fn route(
+    context: &Arc<HostContext>,
+    identity: &Identity,
+    method: &Method,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let result = handle(context, identity, method, body);
+    if let Err(error) = &result {
+        let action = match body["action"].as_str() {
+            Some("delete") => "delete",
+            Some("clear") => "clear",
+            Some("rename") => "rename",
+            Some("bind") => "bind",
+            Some("toggle") => "toggle",
+            _ => return result,
+        };
+        Operation {
+            g: body["generation"].as_u64().unwrap_or(0),
+            action,
+        }
+        .note_local(error);
+    }
+    result
+}
+
+fn handle(
     context: &Arc<HostContext>,
     identity: &Identity,
     method: &Method,
@@ -345,13 +404,29 @@ pub(super) fn route(
     let g = body["generation"].as_u64().ok_or_else(stale)?;
     let action = body["action"].as_str().unwrap_or("");
     let id = body["singer_id"].as_str().unwrap_or("");
-    with_app(|app| {
+    let (waiting_for_target, flight) = with_app(|app| {
         app.native_authorize(identity, true)?;
         let s = app.sync_store()?;
         if s.generation != g || s.root.is_empty() || s.active.is_none() || s.login_expired {
             return Err(stale());
         }
-        Ok(())
+        let same = s.pending_target().is_some_and(|target| {
+            (action == "clear" && target.is_empty()) || (action == "delete" && target == id)
+        });
+        let waiting = same.then_some(s.deletion.id);
+        let flight = if same {
+            app.native()
+                .sync_check
+                .as_ref()
+                .filter(|f| f.g == g)
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(f) = &flight {
+            f.manual.store(true, Ordering::Release);
+        }
+        Ok((waiting, flight))
     })?;
     if action == "remote_names" {
         let allow = body["enabled"].as_bool().ok_or_else(stale)?;
@@ -372,10 +447,15 @@ pub(super) fn route(
         });
     }
     if action == "restore" {
-        deliver(g, true)?;
+        dispatch(g, "restore")?;
         return current();
     }
-    let _lock = DELIVERY.lock().map_err(|_| unavailable())?;
+    // A switch-off must fence the generation even during a slow check.
+    let _lock = if action == "toggle" {
+        None
+    } else {
+        Some(DELIVERY.lock().map_err(|_| unavailable())?)
+    };
     match action {
         "toggle" => {
             let enabled = body["enabled"].as_bool().ok_or_else(stale)?;
@@ -391,26 +471,26 @@ pub(super) fn route(
                     s.qr_prompt = false;
                     if enabled {
                         s.account_mut().unwrap().disabled = false;
+                        prepare_pull(s);
                     } else {
                         s.account_mut().unwrap().disable();
                         s.cancel_items(None);
                     }
+                    s.resume_delete();
                     Ok(enabled.then_some(s.generation))
                 })
+                .inspect(|_| reconcile::wake(app))
             })?;
             if let Some(g) = next {
                 context
                     .spawn("user-sync-enable", move || {
-                        let _ = deliver(g, true);
+                        let _ = dispatch(g, "enable");
                     })
                     .map_err(|_| unavailable())?;
             }
         }
         "rename" => change(g, |s| {
-            if s.account_mut()
-                .unwrap()
-                .rename(id, body["name"].as_str().unwrap_or(""), ms())
-            {
+            if s.rename_profile(id, body["name"].as_str().unwrap_or(""), ms()) {
                 Ok(())
             } else {
                 Err(ApiError::invalid("Invalid name"))
@@ -468,65 +548,107 @@ pub(super) fn route(
             super::library::enqueue_restored(identity, path, &body, g)?;
         }
         "delete" | "clear" => {
-            let url = endpoint(g)?;
-            if action == "delete" && !uuid4(id) {
-                return Err(ApiError::invalid("Invalid singer"));
-            }
-            let c = client()?;
-            let url = if action == "clear" {
-                url
+            let _arm = reconcile::Rearm(g);
+            let target = if action == "clear" {
+                ""
             } else {
-                format!("{url}/singers/{id}")
+                if !uuid4(id) {
+                    return Err(ApiError::invalid("Invalid singer"));
+                }
+                id
             };
-            let pending = with_app(|app| {
+            let op = Operation {
+                g,
+                action: if target.is_empty() { "clear" } else { "delete" },
+            };
+            let (pending, same, removed) = with_app(|app| {
                 let s = app.sync_store()?;
                 check(s, g)?;
-                Ok(s.accounts[s.active.as_ref().unwrap()]
-                    .pending_delete
-                    .is_some())
-            })?;
-            if pending {
-                let cloud = pull(g, &c)?;
-                let already_removed = change(g, |s| {
-                    let account = s.account_mut().unwrap();
-                    account.restore(cloud);
-                    Ok(if action == "clear" {
-                        account.view.count() == 0
+                if waiting_for_target.is_some_and(|n| n != s.deletion.id) {
+                    return Err(stale());
+                }
+                let view = &s.accounts[s.active.as_ref().unwrap()].view;
+                let removed = s.deletion.result == Some("removed");
+                if waiting_for_target.is_some()
+                    && removed
+                    && if target.is_empty() {
+                        view.count() != 0
                     } else {
-                        !account.view.singers.iter().any(|s| s.singer_id == id)
-                    })
-                })?;
-                if already_removed {
-                    return current();
+                        view.singers.iter().any(|row| row.singer_id == target)
+                    }
+                {
+                    return Err(stale());
+                }
+                Ok((
+                    s.pending_target().is_some(),
+                    (s.pending_target() == Some(target)).then_some(s.deletion.id),
+                    removed,
+                ))
+            })?;
+            let answer = |number: u64| {
+                let value = current().map_err(|e| numbered(e, number))?;
+                if value["generation"] != g || value["delete_id"] != number {
+                    return Err(numbered(stale(), number));
+                }
+                Ok(value)
+            };
+            // DELIVERY is now ours. A check already in flight at admission
+            // also owns the answer to this click, including a refused write.
+            if let Some(f) = flight {
+                f.result
+                    .get()
+                    .ok_or_else(stale)?
+                    .clone()
+                    .map_err(|e| check_failed(e, waiting_for_target))?;
+            }
+            if let Some(number) = waiting_for_target
+                && !pending
+                && removed
+            {
+                return answer(number);
+            }
+            let before = |e| if pending { check_failed(e, same) } else { e };
+            let url = op.endpoint().map_err(before)?;
+            let c = client().map_err(before)?;
+            if pending {
+                let removed = op.read(&c, true, MirrorUse::CheckOnly).map_err(before)?;
+                if removed.as_deref() == Some(target) {
+                    resume_after_delete(g);
+                    return answer(same.ok_or_else(stale)?);
+                }
+                // The read was complete, but an upload may still arrive.
+                if with_app(|app| Ok(app.sync_store()?.pending_target().is_some()))? {
+                    let open = ApiError::new(503, "user_sync_delete_pending", "删除结果待确认");
+                    return Err(before(open));
                 }
             }
-            change(g, |s| {
-                s.cancel_items((action == "delete").then_some(id));
-                s.account_mut()
-                    .unwrap()
-                    .prepare_delete(if action == "clear" { "" } else { id });
-                Ok(())
-            })?;
-            let r = http(g, c.delete(url))?;
-            if r["ok"] != true {
-                return Err(unavailable());
-            }
-            change(g, |s| {
-                s.cancel_items((action == "delete").then_some(id));
-                let a = s.account_mut().unwrap();
-                if action == "clear" {
-                    a.clear_records();
-                } else {
-                    a.remove(id);
-                    a.pending_delete = None;
+            let number = change(g, |s| Ok(s.begin_delete(target))).inspect_err(|_| {
+                if pending {
+                    resume_after_delete(g);
                 }
-                Ok(())
             })?;
+            let result = remove(op, &c, &url, target);
+            resume_after_delete(g);
+            result.map_err(|e| numbered(e, number))?;
+            return answer(number);
         }
         _ => return Err(ApiError::invalid("Unknown action")),
     }
     current()
 }
+/// Sends a deletion that `begin_delete` has saved. No target is the account.
+fn remove(op: Operation, c: &Client, url: &str, target: &str) -> Result<(), ApiError> {
+    let url = if target.is_empty() {
+        url.to_owned()
+    } else {
+        format!("{url}/singers/{target}")
+    };
+    let sent = std::time::Instant::now();
+    op.write("delete", c.delete(url))?;
+    // Another Host may have added to the account since: clear it only once.
+    op.deleted(sent, if target.is_empty() { 0 } else { 3 })
+}
+
 pub(super) fn imported(app: &mut AppState, value: &Value, folders: bool) -> Result<(), ApiError> {
     if !app.sync_store()?.records_locally() {
         return Ok(());

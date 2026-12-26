@@ -1,0 +1,62 @@
+{
+  "idle": {
+    "user_sync": {"enabled": true, "generation": 7, "status": "ready", "delete_id": 0, "unsent_songs": 0},
+    "capabilities": {"account_history": {"status": "ready", "account": true}},
+    "state_epoch": "host-a"
+  },
+  "single_pending": {
+    "user_sync": {"enabled": true, "generation": 7, "status": "retry", "delete_state": "pending", "delete_id": 1, "unsent_songs": 0},
+    "capabilities": {"account_history": {"status": "deleting", "account": true, "delete_pending": true}},
+    "state_epoch": "host-a"
+  },
+  "single_before_restore": {
+    "user_sync": {"enabled": true, "generation": 1, "status": "pending", "delete_state": "pending", "delete_id": 1, "unsent_songs": 0},
+    "capabilities": {"account_history": {"status": "deleting", "account": false, "delete_pending": true}},
+    "state_epoch": "host-b"
+  },
+  "clear_pending": {
+    "user_sync": {"enabled": true, "generation": 7, "status": "retry", "delete_state": "pending", "delete_id": 2, "unsent_songs": 0},
+    "capabilities": {"account_history": {"status": "deleting", "account": false}},
+    "state_epoch": "host-a"
+  },
+  "removed_with_other_batches": {
+    "user_sync": {"enabled": true, "generation": 7, "status": "retry", "delete_state": "removed", "delete_id": 1, "unsent_songs": 3},
+    "capabilities": {"account_history": {"status": "retry", "account": true}},
+    "state_epoch": "host-a"
+  },
+  "kept": {
+    "user_sync": {"enabled": true, "generation": 7, "status": "ready", "delete_state": "kept", "delete_id": 1, "unsent_songs": 0},
+    "capabilities": {"account_history": {"status": "ready", "account": true}},
+    "state_epoch": "host-a"
+  },
+  "disabled": {
+    "user_sync": {"enabled": false, "generation": 8, "status": "disabled"},
+    "capabilities": {"account_history": {"status": "disabled", "account": false}},
+    "state_epoch": "host-a"
+  },
+  "another_login": {
+    "user_sync": {"enabled": true, "generation": 9, "status": "pending", "delete_id": 0, "unsent_songs": 0},
+    "capabilities": {"account_history": {"status": "pending", "account": false}},
+    "state_epoch": "host-a"
+  },
+  "restart_same_numbers": {
+    "user_sync": {"enabled": true, "generation": 1, "status": "ready", "delete_state": "removed", "delete_id": 1, "unsent_songs": 0},
+    "capabilities": {"account_history": {"status": "ready", "account": true}},
+    "state_epoch": "host-c"
+  },
+  "signed_out": {
+    "state_epoch": "host-a",
+    "user_sync": {"enabled": false, "generation": 10, "status": "signedOut"}
+  },
+  "responses": {
+    "same_check_unavailable": {"ok": false, "code": "user_sync_delete_pending", "error": "删除结果待确认", "delete_id": 1, "retry_after_seconds": 3},
+    "other_check_unavailable": {"ok": false, "code": "user_sync_delete_busy", "error": "上一次删除还没核对完，这次没有删，请稍后再试", "retry_after_seconds": 3},
+    "changed_after_intent": {"ok": false, "code": "user_sync_changed", "error": "账号状态已变更", "delete_id": 1},
+    "first_success": {"ok": true, "data": {"enabled": true, "generation": 7, "status": "ready", "delete_id": 1, "unsent_songs": 0, "delete_state": "removed"}},
+    "second_clear_pending": {"ok": false, "code": "user_sync_delete_pending", "retry_after_seconds": 2, "delete_id": 2},
+    "rejected": {"ok": false, "code": "user_sync_rejected", "delete_id": 3},
+    "save_while_checking_previous": {"ok": false, "code": "user_sync_save_failed"},
+    "save_new_intent": {"ok": false, "code": "user_sync_save_failed"},
+    "save_after_intent": {"ok": false, "code": "user_sync_save_failed", "delete_id": 4}
+  }
+}

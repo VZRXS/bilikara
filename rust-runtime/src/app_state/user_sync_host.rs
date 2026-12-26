@@ -32,7 +32,7 @@ impl AppState {
         let result = f(&mut next.user_sync)?;
         if !next.user_sync.durable_eq(self.sync_store()?) {
             self.persist_native(&next)
-                .map_err(|e| ApiError::new(503, e.kind, e.message))?;
+                .map_err(|_| ApiError::new(503, "user_sync_save_failed", "账号同步保存失败"))?;
         }
         self.note_account_records(&next);
         self.data = Some(next);
@@ -107,7 +107,7 @@ impl AppState {
         });
         next.revision += 1;
         self.persist_native(&next)
-            .map_err(|e| ApiError::new(503, e.kind, e.message))?;
+            .map_err(|_| ApiError::new(503, "user_sync_save_failed", "账号同步保存失败"))?;
         self.note_account_records(&next);
         self.data = Some(next);
         self.native_session.revision += 1;

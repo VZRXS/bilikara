@@ -21360,7 +21360,7 @@ function renderConfirmPopover() {
   // player belongs here too: it discards custom playback settings and unmutes
   // at full volume.
   const destructive = ["clear-playlist", "clear-backup", "clear-history", "clear-cache", "reset-data", "reset-player",
-    "remove-item", "remove-history", "remove-sources"].includes(intent.type);
+    "remove-item", "remove-history", "remove-sources", "user-sync-off"].includes(intent.type);
   elements.confirmOk.classList.toggle("next-button", !isExport && !destructive);
   elements.confirmOk.classList.toggle("toolbar-button", isExport || destructive);
   elements.confirmOk.classList.toggle("action-destructive", destructive);
@@ -26059,6 +26059,12 @@ elements.confirmOk.addEventListener("click", async () => {
       const pending = intent.sourceEditor.confirmRemoval(intent.captured);
       closeConfirm();
       await pending;
+      return;
+    }
+    if (intent.type === "user-sync-off") {
+      // The switch shows the progress and the result.
+      closeConfirm();
+      intent.confirmed();
       return;
     }
     if (intent.type === "clear-playlist") {

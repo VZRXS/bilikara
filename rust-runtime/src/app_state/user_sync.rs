@@ -1,9 +1,12 @@
 //! Private account checkpoint. Remote sharing projects only opted-in names and their room aliases.
 use super::*;
+#[cfg(feature = "native-host")]
+mod restore;
 #[cfg(test)]
 mod tests;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::time::Instant;
 
 pub(crate) fn decimal(s: &str) -> bool {
     !s.is_empty() && s.len() <= 20 && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())
@@ -81,12 +84,10 @@ pub(crate) struct Rows {
     pub favlists: Vec<Favlist>,
     pub sources: Vec<Source>,
 }
-/// Previous names that are written the same are listed once. Profiles keep
-/// their own ids (another device may have created one for the same name before
-/// it pulled the first); only the listing compares this key, which keeps every
-/// visible glyph: canonical composition (NFC, as profiles are stored) without
-/// surrounding whitespace. Width, case, compatibility forms and joiners still
-/// tell names apart.
+/// Shared by the previous-name list and provisional profile matching on restore.
+/// Two cloud profiles keep their own IDs even if listed under the same name.
+/// Compare canonical composition (NFC) without surrounding whitespace. Width,
+/// case, compatibility forms and joiners still tell names apart.
 pub(crate) fn past_name_key(name: &str) -> String {
     icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
         .normalize(name.trim())
@@ -177,6 +178,7 @@ impl Rows {
         }
         latest(&mut self.sources, 500, |s| (s.added_at, &s.source_uid));
     }
+    #[cfg(any(feature = "native-host", test))]
     fn remove(&mut self, id: &str) {
         self.singers.retain(|s| s.singer_id != id);
         self.songs.retain(|s| s.singer_id != id);
@@ -272,7 +274,16 @@ pub(crate) struct Account {
     draft: Rows,
     pub sealed: VecDeque<Rows>,
     pub bindings: BTreeMap<String, String>,
+    // Persist server deadlines. Older checkpoints mixed both kinds of wait;
+    // honor an unexpired legacy deadline conservatively.
     pub retry_at: u64,
+    #[serde(skip)]
+    pub network_retry_at: u64,
+    // Monotonic limits cannot be extended by rolling the wall clock back.
+    #[serde(skip)]
+    server_until: Option<Instant>,
+    #[serde(skip)]
+    pub background_until: Option<Instant>,
     pub failures: u32,
     pub pending_delete: Option<String>,
     pub needs_pull: bool,
@@ -285,15 +296,9 @@ impl Account {
     }
     #[cfg(any(feature = "native-host", test))]
     pub fn restore(&mut self, mut cloud: Rows) {
-        // A read settles an ambiguous DELETE without issuing another one.
-        if let Some(id) = self.pending_delete.take() {
-            if id.is_empty() && cloud.count() == 0 {
-                self.clear_records();
-            } else if !id.is_empty() && !cloud.singers.iter().any(|s| s.singer_id == id) {
-                self.remove(&id);
-            }
-        }
-        self.retry_at = 0;
+        // The caller settles pending writes (including item ownership) before merging.
+        debug_assert!(self.pending_delete.is_none());
+        self.clear_waits();
         self.needs_pull = false;
         let confirmed: std::collections::BTreeSet<_> =
             cloud.singers.iter().map(|s| s.singer_id.clone()).collect();
@@ -328,29 +333,15 @@ impl Account {
         self.confirmed_singers
             .extend(batch.singers.iter().map(|s| s.singer_id.clone()));
         self.sealed.pop_front();
-        self.retry_at = 0;
-        self.failures = 0;
-    }
-    /// Songs that this Host has not delivered yet.
-    #[cfg(feature = "native-host")]
-    pub fn pending_songs(&self) -> impl Iterator<Item = &Song> {
-        self.sealed
-            .iter()
-            .chain([&self.draft])
-            .flat_map(|rows| &rows.songs)
+        self.reset_failures();
     }
     pub fn record(&mut self, rows: Rows) {
-        if self.pending_delete.as_deref() == Some("") {
-            return;
-        }
-        let mut rows = rows;
-        if let Some(id) = &self.pending_delete {
-            rows.remove(id);
-        }
+        // Already attributed plays can end during HTTP. Keep them in the frozen
+        // outbox too, so rejection cannot lose a performance.
         self.view.merge(&rows);
         self.draft.merge(&rows);
     }
-    #[cfg(feature = "native-host")]
+    #[cfg(any(feature = "native-host", test))]
     pub fn rename(&mut self, id: &str, name: &str, now: u64) -> bool {
         let Some(mut singer) = self
             .view
@@ -383,17 +374,36 @@ impl Account {
     }
     #[cfg(any(feature = "native-host", test))]
     pub fn prepare_delete(&mut self, id: &str) {
-        if id.is_empty() {
-            self.sealed.clear();
-            self.draft = Rows::default();
-        } else {
-            self.draft.remove(id);
-            for batch in &mut self.sealed {
-                batch.remove(id);
-            }
-            self.sealed.retain(|b| b.count() > 0);
-        }
+        // Delivery checks this durable barrier before reading the next batch.
+        debug_assert!(self.pending_delete.is_none());
         self.pending_delete = Some(id.into());
+    }
+    #[cfg(feature = "native-host")]
+    pub(crate) fn pending_songs(&self) -> impl Iterator<Item = &Song> {
+        self.sealed
+            .iter()
+            .chain([&self.draft])
+            .flat_map(|r| &r.songs)
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn was_confirmed(&self, id: &str) -> bool {
+        self.confirmed_singers.contains(id)
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn finish_delete(&mut self, removed: bool) -> Option<String> {
+        let id = self.pending_delete.take()?;
+        if !removed {
+            return None;
+        }
+        if id.is_empty() {
+            self.clear_records();
+        } else {
+            self.remove(&id);
+            if self.sealed.is_empty() && !self.needs_pull {
+                self.reset_failures();
+            }
+        }
+        Some(id)
     }
     #[cfg(any(feature = "native-host", test))]
     pub fn clear_records(&mut self) {
@@ -409,12 +419,49 @@ impl Account {
         self.draft = Rows::default();
         self.sealed.clear();
         self.failures = 0;
+        self.network_retry_at = 0;
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn reset_failures(&mut self) {
+        self.failures = 0;
+        self.clear_waits();
+    }
+    #[cfg(any(feature = "native-host", test))]
+    fn clear_waits(&mut self) {
+        self.network_retry_at = 0;
         self.retry_at = 0;
+        self.server_until = None;
+        self.background_until = None;
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn set_retry_after(&mut self, now: u64, delay: u64) {
+        let delay = delay.min(3_600_000);
+        self.retry_at = if delay == 0 {
+            0
+        } else {
+            now.saturating_add(delay)
+        };
+        self.server_until = Some(Instant::now() + std::time::Duration::from_millis(delay));
+    }
+    #[cfg(any(feature = "native-host", test))]
+    pub fn server_wait(&self, now: u64) -> u64 {
+        let wall = self.retry_at.saturating_sub(now);
+        self.server_until.map_or(wall, |until| {
+            wall.min(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos()
+                    .div_ceil(1_000_000) as u64,
+            )
+        })
     }
     #[cfg(any(feature = "native-host", test))]
     pub fn failed(&mut self, now: u64, after: u64) {
         self.failures = self.failures.saturating_add(1);
-        self.retry_at = now.saturating_add(after.max(1000 << self.failures.min(12)));
+        self.network_retry_at = now.saturating_add(1000 << self.failures.min(12));
+        if after > 0 {
+            self.set_retry_after(now, after);
+        }
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -423,9 +470,32 @@ pub(super) struct Attribution {
     singer_id: String,
     event_id: String,
 }
+// Bound to the current login only. A checkpoint carries the question
+// (pending_delete), never permission to issue another destructive write.
+#[cfg(feature = "native-host")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Deletion {
+    pub id: u64,
+    pub result: Option<&'static str>,
+    pub retries_left: u8,
+    pub next: Option<Instant>,
+    pub step: u8,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Store {
+    #[cfg(feature = "native-host")]
+    #[serde(skip)]
+    pub(crate) restore_guards: Arc<BTreeMap<String, restore::Guards>>,
+    #[cfg(feature = "native-host")]
+    #[serde(skip)]
+    pub deletion: Deletion,
+    // Snapshot reads greatly outnumber changes. Invalidate before mutable
+    // account access or a switch, not on unrelated room/snapshot revisions.
+    #[cfg(feature = "native-host")]
+    #[serde(skip)]
+    pub(crate) unsent: std::sync::OnceLock<usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub suppress_remote_names_prompt: bool,
     #[serde(skip)]
@@ -484,6 +554,12 @@ impl Store {
             && self.suppress_remote_names_prompt == other.suppress_remote_names_prompt
     }
     #[cfg(feature = "native-host")]
+    pub fn note_synced(&mut self, now: u64) {
+        if let Some(uid) = &self.active {
+            self.synced.insert(uid.clone(), now);
+        }
+    }
+    #[cfg(feature = "native-host")]
     pub fn label(&self) -> &str {
         if self.root.is_empty() {
             "unconfigured"
@@ -500,13 +576,9 @@ impl Store {
             &self.status
         }
     }
-    #[cfg(feature = "native-host")]
-    pub fn note_synced(&mut self, now: u64) {
-        if let Some(uid) = &self.active {
-            self.synced.insert(uid.clone(), now);
-        }
-    }
     pub fn account_mut(&mut self) -> Option<&mut Account> {
+        #[cfg(feature = "native-host")]
+        self.unsent.take();
         Some(Arc::make_mut(
             self.accounts.entry(self.active.clone()?).or_default(),
         ))
@@ -542,7 +614,21 @@ impl Store {
                 .is_some_and(|a| a.view.singers.len() >= 30)
     }
     #[cfg(any(feature = "native-host", test))]
+    pub fn resume_retry_limits(&mut self, now: u64) {
+        // Restore all accounts once at startup, including inactive legacy ones.
+        for a in self.accounts.values_mut() {
+            if a.retry_at > 0 && a.server_until.is_none() {
+                let remaining = a.retry_at.saturating_sub(now);
+                Arc::make_mut(a).set_retry_after(now, remaining);
+            }
+        }
+    }
+    #[cfg(any(feature = "native-host", test))]
     pub fn login(&mut self, uid: Option<String>, status: &str) {
+        #[cfg(feature = "native-host")]
+        {
+            self.deletion = Deletion::default();
+        }
         self.generation += 1;
         self.login_expired = false;
         self.qr_prompt = false;
@@ -559,12 +645,93 @@ impl Store {
         self.items.retain(|_, v| Some(&v.uid) == uid.as_ref());
         self.active = uid;
         self.status = status.to_owned();
+        #[cfg(feature = "native-host")]
+        self.resume_delete();
+    }
+    #[cfg(feature = "native-host")]
+    pub fn resume_delete(&mut self) {
+        self.unsent.take();
+        // A new login can recover a question, never permission to replay it.
+        self.deletion = Deletion {
+            id: u64::from(self.enabled() && self.pending_target().is_some()),
+            ..Default::default()
+        };
+    }
+    #[cfg(feature = "native-host")]
+    pub fn begin_delete(&mut self, target: &str) -> u64 {
+        self.account_mut().unwrap().prepare_delete(target);
+        self.deletion = Deletion {
+            id: self.deletion.id + 1,
+            ..Default::default()
+        };
+        self.deletion.id
     }
     #[cfg(feature = "native-host")]
     pub fn cancel_items(&mut self, singer: Option<&str>) {
         self.items.retain(|_, v| {
             Some(&v.uid) != self.active.as_ref() || singer.is_some_and(|s| s != v.singer_id)
         });
+    }
+    #[cfg(feature = "native-host")]
+    pub fn pending_target(&self) -> Option<&str> {
+        self.accounts
+            .get(self.active.as_ref()?)?
+            .pending_delete
+            .as_deref()
+    }
+    #[cfg(feature = "native-host")]
+    pub fn project_delete(&self, value: &mut serde_json::Value) {
+        if !self.enabled() {
+            return;
+        }
+        value["delete_id"] = self.deletion.id.into();
+        let count = self.unsent.get_or_init(|| {
+            let Some(a) = self.active.as_ref().and_then(|uid| self.accounts.get(uid)) else {
+                return 0;
+            };
+            a.sealed
+                .iter()
+                .chain(std::iter::once(&a.draft))
+                .flat_map(|rows| &rows.songs)
+                .map(|song| song.event_id.as_str())
+                .collect::<HashSet<_>>()
+                .len()
+        });
+        value["unsent_songs"] = (*count).into();
+        if let Some(state) = self
+            .pending_target()
+            .map(|_| "pending")
+            .or(self.deletion.result)
+        {
+            value["delete_state"] = state.into();
+        }
+    }
+    #[cfg(feature = "native-host")]
+    pub fn finish_delete(&mut self, removed: bool) -> Option<String> {
+        self.pending_target()?;
+        if removed {
+            self.remember_deleted();
+        }
+        self.deletion = Deletion {
+            id: self.deletion.id,
+            result: Some(if removed { "removed" } else { "kept" }),
+            ..Default::default()
+        };
+        let account = self.account_mut()?;
+        let id = account.finish_delete(removed)?;
+        self.settled_status();
+        self.cancel_items((!id.is_empty()).then_some(id.as_str()));
+        Some(id)
+    }
+    #[cfg(feature = "native-host")]
+    pub fn settled_status(&mut self) {
+        let a = self.account_mut().unwrap();
+        if a.sealed.is_empty() && !a.needs_pull {
+            a.reset_failures();
+            self.status = "ready".into();
+        } else {
+            self.status = "retry".into();
+        }
     }
     pub(super) fn request(&mut self, item: &str, member: &str, name: &str, now: u64) {
         if !self.records_locally() {
@@ -594,12 +761,8 @@ impl Store {
                 last_used_at: now,
             }
         };
-        if a.pending_delete
-            .as_ref()
-            .is_some_and(|id| id.is_empty() || id == &singer.singer_id)
-        {
-            return;
-        }
+        // A pending deletion blocks delivery, not attribution. A refusal must
+        // preserve even new requests and new members during a pending clear.
         a.bindings.insert(member.into(), singer.singer_id.clone());
         a.draft.singer(&singer);
         a.view.singer(&singer);
@@ -639,6 +802,8 @@ impl Store {
         {
             return;
         }
+        #[cfg(feature = "native-host")]
+        self.unsent.take();
         Arc::make_mut(account).record(Rows {
             songs: vec![Song {
                 event_id: who.event_id,

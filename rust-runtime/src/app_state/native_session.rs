@@ -582,6 +582,9 @@ pub(crate) struct NativeSession {
     pub media_client: String,
     pub network_diagnostics: bool,
     pub user_sync_base_url: String,
+    pub sync_failures: VecDeque<crate::native_host::user_sync::SyncFailure>,
+    pub sync_reconcile: Option<std::sync::mpsc::SyncSender<()>>,
+    pub sync_check: Option<std::sync::Arc<crate::native_host::user_sync::Flight>>,
     pub cache_policy: crate::native_host::preferences::CachePolicy,
     pub cache_usage_bytes: u64,
     pub ui_language: Option<crate::native_host::preferences::UiLanguage>,
@@ -1717,6 +1720,7 @@ impl AppState {
             value["user_sync"] = json!({"generation":sync.generation,"status":sync.label(),"enabled":sync.enabled(),
                 "allow_remote_names":sync.shared_account().is_some(), "qr_prompt":sync.qr_prompt,
                 "singer_capacity_reached":sync.singer_capacity_reached()});
+            sync.project_delete(&mut value["user_sync"]);
             value["network_diagnostics_enabled"] = json!(session.network_diagnostics);
             value["startup_warning"] = json!(session.startup_warning);
         }
@@ -2721,6 +2725,7 @@ impl AppState {
         "bilibili_login":self.native_session.login_diagnostics,
         "library_refresh":self.native_session.library_diagnostics,
         "ratings":self.native_session.ratings.events,
+        "user_sync_failures":self.native_session.sync_failures,
         "purek":null,
         "cast":null,
         "cast_self_test":null,

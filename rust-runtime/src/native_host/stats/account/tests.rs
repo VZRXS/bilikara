@@ -304,7 +304,12 @@ fn deleting_a_singer_hides_it_at_once_and_clearing_hides_the_account() {
         (400, "invalid_stats_query".into())
     );
 
-    change(&mut app, |s| s.account_mut().unwrap().prepare_delete(""));
+    // One deletion at a time: the service kept Alice before all are cleared.
+    change(&mut app, |s| {
+        let account = s.account_mut().unwrap();
+        account.finish_delete(false);
+        account.prepare_delete("");
+    });
     let state = capability(&app);
     assert_eq!(state["account"], false);
     assert_eq!(state["status"], "deleting");
