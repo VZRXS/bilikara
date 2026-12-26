@@ -6057,3 +6057,44 @@ button:active { transform: none !important; }
   html .remote-request-tabs-viewport,
   html .audio-variant-popover.is-scrollable { touch-action: manipulation; }
 }
+
+/* A landscape tablet, or a phone held sideways, shows what is waiting beside
+   what is being requested. Reading and tab order stay request, queue, lucky
+   pick. */
+@media (min-width: 900px), (min-width: 730px) and (max-height: 480px) {
+  .remote-shell {
+    width: min(1180px, 100%);
+    grid-template-columns: minmax(0, 5fr) minmax(360px, 4fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    align-items: start;
+  }
+  .remote-shell > .remote-header { grid-column: 1 / -1; }
+  .remote-shell > .request-panel { grid-area: 2 / 1; }
+  .remote-shell > .gatcha-panel { grid-area: 3 / 1; }
+  .remote-shell > .queue-panel { grid-area: 2 / 2 / span 2; }
+  .playback-dock { max-width: 1148px; }
+}
+/* Sideways a phone has almost no height: equal columns and a one-line dock. */
+@media (min-width: 730px) and (max-height: 480px) {
+  .remote-shell { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: max(10px, env(safe-area-inset-top)); }
+  .remote-shell > .panel { padding: 14px; }
+  .remote-shell.has-playback-dock { padding-bottom: calc(64px + max(8px, env(safe-area-inset-bottom, 0px))); }
+  html { scroll-padding-bottom: calc(60px + max(8px, env(safe-area-inset-bottom, 0px))); }
+  :root .app-toast { bottom: calc(max(8px, env(safe-area-inset-bottom, 0px)) + 60px); }
+  .playback-dock, .playback-sheet-dock-ghost { height: 48px; }
+  .playback-dock { bottom: max(8px, env(safe-area-inset-bottom, 0px)); border-radius: 14px; }
+  .playback-dock-content { grid-template-columns: 64px minmax(0, 1fr); padding: 5px 14px 5px 6px; }
+  .playback-dock-cover { width: 64px; height: 36px; border-radius: 8px; }
+  .playback-dock.is-idle .playback-dock-content { grid-template-columns: 36px minmax(0, 1fr); }
+  .playback-dock.is-idle .playback-dock-cover { width: 36px; }
+  .playback-dock-copy { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+  .playback-dock-requester { display: grid; }
+  /* The link and its two actions share a line where they fit, above the dock. */
+  #request-form { display: flex; flex-wrap: wrap; }
+  #request-form > .requester-row { flex: 1 0 100%; }
+  #request-form > #url-input { flex: 1 1 150px; width: auto; text-overflow: ellipsis; }
+  #request-form > .request-action-row { flex: 0 1 auto; grid-template-columns: auto auto; }
+  #request-form .request-action-row > button { padding-inline: 14px; }
+  /* Half the width is a phone's upright width: English source actions wrap as they do there. */
+  :root[data-ui-client="remote"]:lang(en) .source-uid-form > button { padding: 2px 8px; line-height: 18px; white-space: normal; }
+}

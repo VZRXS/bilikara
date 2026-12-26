@@ -959,6 +959,11 @@ Choose a component by its role and reuse the shared definition. How to choose em
   replaces the oldest without a queue. Replays and translations do not extend them. They take no input and
   no focus, and cast no shadow, which would darken the card beside them.
 
+**Remote page in two columns**
+
+- In a wide window and on a phone held sideways the page shows Request beside the queue. Reading and tab
+  order stay Request, queue, lucky pick.
+
 **Remote playback sheet**
 
 - The transport stands next to the song without a stretched gap, and a change between one and two columns

@@ -89,12 +89,24 @@ for (const engine of [chromium, webkit]) test(`${engine.name()} empty Remote doc
   // The dock is as wide as the cards, on a phone and in a wide window.
   for (const width of [360, 393, 700, 721, 744, 768, 1180, 1440]) {
     await page.setViewportSize({width, height:844});
-    const edges = await page.evaluate(() => ['.playback-dock', '.request-panel'].map(name => {
-      const box = document.querySelector(name).getBoundingClientRect(); return [box.left, box.right];
+    const edges = await page.evaluate(() => ['.playback-dock', '.request-panel, .queue-panel'].map(name => {
+      const boxes = [...document.querySelectorAll(name)].map(node => node.getBoundingClientRect());
+      return [Math.min(...boxes.map(box => box.left)), Math.max(...boxes.map(box => box.right))];
     }));
     const [[left, right], [cardLeft, cardRight]] = edges;
     const past = [cardLeft - left, right - cardRight];
     assert.ok(past.every(gap => Math.abs(gap) < 1), `${width}: ${JSON.stringify(edges)}`);
+  }
+  // Held sideways a phone shows the queue beside Request over a low dock, with messages just above it.
+  for (const [width, height, beside] of [[844,390,true],[932,430,true],[1180,820,true],[390,844,false],[720,360,false]]) {
+    await page.setViewportSize({width, height});
+    const view = await page.evaluate(() => {
+      const box = name => document.querySelector(name).getBoundingClientRect(), request = box('.request-panel'), queue = box('.queue-panel');
+      const dock = box('.playback-dock'), toast = parseFloat(getComputedStyle(document.querySelector('.app-toast')).bottom);
+      return {beside: queue.left >= request.right && Math.abs(queue.top - request.top) < 1, dock: dock.height,
+        message: Math.round(innerHeight - toast - dock.top), overflow: document.documentElement.scrollWidth - innerWidth};
+    });
+    assert.deepEqual(view, {beside, dock: beside && height < 480 ? 48 : 68, message: -12, overflow: 0}, `${width}x${height}`);
   }
   assert.deepEqual(errors, []); assert.deepEqual(commands, []);
 });
